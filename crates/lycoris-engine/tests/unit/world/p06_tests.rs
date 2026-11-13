@@ -53,7 +53,7 @@ fn opcode41_admits_in_priority_then_number_order_before_next_command() -> io::Re
     ] {
         admit(&mut world, n, p, m);
     }
-    // Same FuncRun: admit, then delete the newly admitted person 9. Deferred
+    // Same function run: admit, then delete the newly admitted person 9. Deferred
     // Actors-phase admission would miss this delete and leave person 9 alive.
     let payload = evd(&[
         header(0x41, 0, 0, true),
@@ -154,7 +154,7 @@ fn reaction_latch_survives_restore_before_next_clock_phase() -> io::Result<()> {
 
 #[test]
 fn selector15_16_first_nonzero_store_into_unset_byte_adds_one() {
-    // USA CharaParaCode_015/016: an authored kick counter's first +1 lands
+    // Character parameters 15/16: an authored kick counter's first +1 lands
     // on 2, so its >=3 battle branch is reached on the second kick.
     let (mut world, _) = setup();
     let mut host = WorldHost {
@@ -175,7 +175,7 @@ fn selector15_16_first_nonzero_store_into_unset_byte_adds_one() {
 }
 
 #[test]
-fn field_initializer_gate_preserves_authored_clear_and_native_completion() -> io::Result<()> {
+fn field_initializer_gate_preserves_authored_clear_and_normal_completion() -> io::Result<()> {
     for map in [101, 222] {
         for saved_fast in [false, true] {
             for authored_clear in [false, true] {

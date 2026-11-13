@@ -1,5 +1,5 @@
-// USA State_AttachPartyStart 0x3D1F74..3D1FE4 reads the s16 revision+4E that
-// only GuardBackAttack (special-effect type 0x73, BtlStart 0x2E6794) writes.
+// The party-start state reads a signed 16-bit revision value that only the
+// back-attack guard (special-effect type 0x73, at battle start) writes.
 
 #[test]
 fn ambush_negation_sums_type_73_words_and_takes_one_random_100() {

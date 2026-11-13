@@ -88,8 +88,8 @@ impl LinkCampPage {
     }
 }
 
-/// Draws the native Link plates and detail diagram from archive-5 PAF members.
-/// Text comes from source RMF packets; transition clocks approximate native
+/// Draws the Link plates and detail diagram from archive-5 PAF members.
+/// Text comes from source RMF packets; transition clocks approximate the game's
 /// animation and queue gates without claiming window-object timing parity.
 pub fn draw(
     items: &mut Vec<OverlayItem>,
@@ -156,8 +156,9 @@ pub fn draw(
         diagnostics,
     )?;
 
-    // Navi Update sets the generic Link heading on object 3. Empty equipped
-    // slots use generic packet 39; nonzero slots use OtherData1/member7.
+    // The navigator's update sets the generic Link heading on object 3. Empty
+    // equipped slots use generic packet 39; nonzero slots use OtherData1
+    // member 7.
     draw_packet(
         items,
         images,
@@ -329,7 +330,7 @@ pub fn draw(
         let mut member = page.member(base)?.clone();
         replay_paf_animation(&mut member, page.member(570)?, link.child_clock());
         let member_alias = [textures.alias(base, mode), 0];
-        // These PAF primitives are native message-object anchors. Update
+        // These PAF primitives are message-object anchors. The update
         // replaces their source placeholder quads with RMF text.
         let mut suppressed = vec![3, 25]; // heading and Remove
         suppressed.extend(15..25); // ten visible/hidden name anchors
@@ -407,9 +408,8 @@ pub fn draw(
             }
         }
     }
-    // Closed DInfo windows still play their exit (CCampDtlCmtWinBase
-    // DeleteThis USA31B7E0: exit PAF 8) under the open one; their diagram
-    // went with them (CCampLinkDInfoWindow::DeleteThis 3F7AF8..3F7B14).
+    // Closed detail windows still play their exit (PAF 8) under the open
+    // one; their diagram goes with them.
     let serials = link.detail_exit_serials();
     let mut exits = link
         .detail_exits()
@@ -490,12 +490,11 @@ pub fn draw(
                 diagnostics,
             )?;
         }
-        // CCampLinkDiagramWindow::Init 3F7E40 takes its Setup from an
-        // eleven-word table (41AC00: 0, then 0x242..0x254 for ids 1..10);
-        // a larger id reads past it on the stack, so no diagram is drawn.
-        // LinkDInfo::Run creates a separate diagram only after its nine-frame
-        // entry animation and window queue settle. Diagram::Init uses the
-        // one-based object 7 anchor and literal PAF574 entry animation.
+        // The diagram's setup comes from an eleven-word table (0, then
+        // 0x242..0x254 for ids 1..10); a larger id has no entry, so no
+        // diagram is drawn. The detail window creates the diagram only after
+        // its nine-frame entry animation and window queue settle; the diagram
+        // uses the one-based object 7 anchor and PAF 574 as its entry.
         if !closing && (1..=10).contains(&id) && link.detail_clock() >= 9.0 {
             if let Some(anchor) = primitives(&detail).get(6) {
                 let member_id = 578 + (u16::from(id) - 1) * 2;
@@ -547,8 +546,8 @@ fn draw_packet(
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<usize> {
-    // A message the engine's text pool gave no slot has no sprites (SetMsg
-    // USA2EAB08); a glyph with no cell is laid as PutText lays it.
+    // A message the engine's text pool gave no slot has no sprites; a glyph
+    // with no cell is laid as the text writer lays it.
     if pool.is_some_and(|text| !text.shown()) {
         return Ok(0);
     }
@@ -586,7 +585,7 @@ fn draw_packet(
         sequence,
         diagnostics,
     )?;
-    // Each Link message anchor carries bit27, so its glyphs take the same
+    // Each Link message anchor carries bit 27, so its glyphs take the same
     // wide squeeze as the plate primitives around them.
     if center_shift != 0 {
         for glyph in &mut items[start..] {

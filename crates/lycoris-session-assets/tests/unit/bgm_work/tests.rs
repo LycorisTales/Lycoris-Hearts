@@ -2,7 +2,7 @@ use super::*;
 use lycoris_core::digest::Digest;
 
 #[test]
-fn embedded_catalog_and_room_table_match_the_retail_boot_spans() {
+fn embedded_catalog_and_room_table_match_the_disc_boot_spans() {
     assert_eq!(
         Digest::digest_hex(CATALOG),
         "5723cf20ce44a491000000000000000000000000000000000000000000000000"
@@ -12,9 +12,9 @@ fn embedded_catalog_and_room_table_match_the_retail_boot_spans() {
 }
 
 #[test]
-fn both_retail_releases_own_a_bgm_factory() {
+fn both_releases_own_a_bgm_factory() {
     for build in [GameBuild::Usa, GameBuild::Japan] {
-        let mut factory = BgmSourceFactory::for_game(build).expect("retail BGM factory");
+        let mut factory = BgmSourceFactory::for_game(build).expect("BGM factory for this release");
         assert_eq!(factory.build, build);
         factory.qualify().unwrap();
     }

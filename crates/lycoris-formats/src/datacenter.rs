@@ -10,7 +10,7 @@ const GROUPS: [(u32, u32, u32, u32); 5] = [
     (3001, 3186, 3000, 1939),
     (4001, 4299, 4000, 2126),
 ];
-/// LoadCharaParameterData2C2B20 validates kind<8 and loads disk18+kind.
+/// Character parameter kinds below 8 load disc file 18 + kind.
 pub fn parameter_file(kind: u32) -> Option<DiskIndex> {
     (kind < 8).then(|| DiskIndex(18 + kind))
 }
@@ -54,7 +54,7 @@ pub struct MapFile {
     pub bytes: u64,
 }
 
-/// GetMapFileNumber2C1340: reject IDs>=1000, add206, require storage length.
+/// Map files: reject IDs >= 1000, add 206, require a storage length.
 /// Missing/empty entries are absent; other source failures retain their error.
 pub fn map_file(source: &dyn AssetSource, map: u32) -> io::Result<Option<MapFile>> {
     if map >= 1000 {
@@ -177,8 +177,8 @@ impl DataCenter {
         self.regions(entity, file_bytes)
     }
 
-    /// Native GetKodsDataAlias (USA0x304CF0): an absent table, slot or second
-    /// table has no alias. Lookup uses the retained index only; no file size or
+    /// An entry's file alias: an absent table, slot or second table has no
+    /// alias. Lookup uses the retained index only; no file size or
     /// source reads are needed. The caller's loader stores the low 16 bits.
     pub fn file_alias(&mut self, entity: u32, kind: u8, list: u16) -> io::Result<Option<u16>> {
         let location =
@@ -202,8 +202,8 @@ impl DataCenter {
         Ok(Some(entries.raw(usize::from(list), true)? as u16))
     }
 
-    /// The nine kind regions of `entity`'s file and the entries
-    /// `GetCharacterFileDatas` (USA 0x2A9DD0) can load from each. A kind that
+    /// The nine kind regions of `entity`'s file and the entries the
+    /// character loader can load from each. A kind that
     /// does not fit the file is an error for the whole entity (a wrong
     /// file/entity pairing); one entry the file cannot hold is absent alone.
     pub fn regions(&mut self, entity: u32, file_bytes: u64) -> io::Result<Vec<Region>> {
@@ -233,26 +233,21 @@ impl DataCenter {
                 continue;
             };
             let mut entries = Vec::new();
-            // `GetCharacterFileIndex` (USA 0x2A9B90) sizes the kind before it
-            // looks at the kind's entry table: `GetKodsDataOffset` answers -2
-            // for an empty kind (0x304BD8..0x304BE4) and the lookup gives up
-            // there (0x2A9D60..0x2A9D74). An empty kind has no loadable entry,
-            // whatever table a packer left for it (ReMiX entity 59's kind 5).
-            // The entry table itself is `GetKodsAddress`'s answer (0x2A9D94),
-            // so a slot past the group table's count, a pointer past the
-            // group, or a table `GetKodsDataOffset` refuses (0x304AC4..0x304AF4)
-            // leaves this kind without entries and the other kinds untouched.
+            // The kind is sized before its entry table is looked at, and an
+            // empty kind ends the lookup: it has no loadable entry, whatever
+            // table a packer left for it. A slot
+            // past the group table's count, a pointer past the group, or a
+            // refused table leaves this kind without entries and the other
+            // kinds untouched.
             if span.start != span.end
                 && let Ok(Some(base)) = outer.internal_address(slot + kind + 1)
                 && let Ok(entries_header) = Kods::parse(blob, base)
             {
-                // `GetCharacterFileDatas` (0x2A9DD0) adds the entry's offset to
-                // the kind's (0x2A9E40..0x2A9E58) and bounds neither, so an
-                // entry may lie anywhere in the file. One whose end slot is a
-                // sentinel or runs backwards (`GetKodsDataOffset` checks
-                // neither, 0x304BB0..0x304BB4, and the size wraps), or that
-                // ends past the file, reads bytes the file does not hold. That
-                // entry alone is absent (ReMiX entity 182's kind 5 ends with a
+                // The entry's offset is added to the kind's and neither is
+                // bounded, so an entry may lie anywhere in the file. One whose
+                // end slot is a sentinel or runs backwards (the size wraps), or
+                // that ends past the file, reads bytes the file does not hold.
+                // That entry alone is absent (a modded kind can end with a
                 // sentinel after its terminator).
                 let room = file_bytes.saturating_sub(span.start);
                 for entry in 0..entries_header.count.saturating_sub(1) {

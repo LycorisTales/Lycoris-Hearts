@@ -66,9 +66,9 @@ fn native_save_normalizes_copied_bonuses_without_clamping_original_hp() -> io::R
     Ok(())
 }
 
-/// The save list's place (header 0x58) is cfg+0x500 unless the metadata
-/// names one: a camp save (mod feature `camp-save`) names 0, "Other", and
-/// its config keeps event value 60.
+/// The save list's place (header 0x58) is the config's own unless the
+/// metadata names one: a camp save (mod feature `camp-save`) names 0,
+/// "Other", and its config keeps event value 60.
 #[test]
 fn place_override_writes_only_the_header() -> io::Result<()> {
     let mut state = PersistentGameState::blank()?;

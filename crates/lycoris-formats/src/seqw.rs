@@ -24,21 +24,21 @@ fn bad_range(error: ReadError) -> io::Error {
 
 pub const SEQW_MAGIC: &[u8; 4] = b"SEQW";
 pub const WAV_MAGIC: &[u8; 4] = b"WAV ";
-/// `Csd_ sub_004A04` `0x004BFC`: the bank pointer the EE hands the IOP.
+/// Offset of the sequence bank the EE hands the IOP.
 pub const SEQUENCE_BANK_OFFSET: usize = 0x20;
 /// The word at the bank pointer that selects the offset-table shape.
 pub const INDEXED_SENTINEL: u32 = 0xffff_ffff;
 /// Instrument records start here, relative to the `WAV ` block.
 pub const INSTRUMENT_TABLE_OFFSET: usize = 0x20;
-/// The smallest instrument record the legacy walk accepts: one zone, no
-/// articulation. `+0x14` — the zone's sample field — is inside it.
+/// The smallest instrument record the walk accepts: one zone, no articulation.
+/// `+0x14`, the zone's sample field, is inside it.
 pub const MIN_INSTRUMENT_BYTES: usize = 0x1c;
-/// `Csm_ sub_002FA8` reads a zone through `ZONE_BYTES` of header.
+/// A zone is read through `ZONE_BYTES` of header.
 pub const ZONE_BYTES: usize = 0x14;
-/// `Csm_`'s default articulation, legacy `.rodata 0x57E8`: ADSR1, ADSR2 and the
-/// `level | pan << 8` word. Used by every zone whose `+0x02` link is zero.
+/// The sound driver's default articulation: ADSR1, ADSR2 and the `level | pan << 8`
+/// word. Used by every zone whose `+0x02` link is zero.
 pub const DEFAULT_ARTICULATION: (u16, u16, u32) = (0x053f, 0x5fc3, 0x0000_407f);
-/// `Csd_ sub_004A04`: one sequence tick per 1/60 s at this tempo.
+/// One sequence tick per 1/60 s at this tempo.
 pub const TEMPO_REFERENCE: u8 = 75;
 
 /// A container declaring more instrument records than this is refused.
@@ -49,8 +49,8 @@ pub const MAX_ZONES: usize = 4096;
 pub const MAX_SEQUENCE_IDS: usize = 65536;
 /// Events decoded from one track before decoding stops and reports truncation.
 pub const MAX_TRACK_COMMANDS: usize = 65536;
-/// Bytes accepted in one variable-length quantity. The driver has no limit; the
-/// legacy `read_vlq` stops at four, and no shipped track reaches even that.
+/// Bytes accepted in one variable-length quantity. The driver has no limit; no
+/// shipped track reaches even four.
 pub const MAX_VLQ_BYTES: usize = 5;
 
 fn byte(reader: Reader<'_>, offset: usize) -> io::Result<u8> {
@@ -66,14 +66,14 @@ fn as_usize(value: u32, what: &str) -> io::Result<usize> {
     usize::try_from(value).map_err(|_| invalid(what))
 }
 
-/// The 0x20-byte container header. Field names at `+0x08` and `+0x0C` are the
-/// legacy inspector's; the engine only uses `+0x04` and the bank at `+0x20`.
+/// The 0x20-byte container header. The engine only uses `+0x04` and the bank
+/// at `+0x20`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Header {
     pub wav_offset: u32,
-    /// Legacy "table end".
+    /// `+0x08`, named "table end"; the engine does not use it.
     pub table_end: u32,
-    /// Legacy "sequence start".
+    /// `+0x0C`, named "sequence start"; the engine does not use it.
     pub sequence_start: u32,
     pub unknown_10: u32,
     pub wave_data_size: u32,
@@ -88,9 +88,8 @@ pub struct WavHeader {
     pub block_size: u32,
     /// ADPCM starts at `offset + header_size`.
     pub header_size: u32,
-    /// Bytes of instrument-record table after `+0x20`. The legacy inspector
-    /// calls this `sequence_start`; `SeqwBank.programs` bounds its record walk
-    /// with it while the inspector bounds it with the ADPCM offset instead.
+    /// Bytes of instrument-record table after `+0x20`; it bounds the engine's
+    /// record walk ([`Seqw::record_table_end`]).
     pub record_table_size: u32,
     pub data_size_1: u32,
     /// The stored ADPCM area, the one every extent is bounded by.
@@ -197,9 +196,9 @@ pub struct Articulation {
     pub pan: u8,
     /// `level_word >> 16`, preserved: no engine read is known for it.
     pub unknown_level_high: u16,
-    /// `+0x08`, read by `Csm_ 000794/0010F8`. `None` when unreadable.
+    /// `+0x08`, the portamento time. `None` when unreadable.
     pub portamento_time: Option<u8>,
-    /// `+0x0C` signed link to a level modulation list (legacy keep-SE §5.6).
+    /// `+0x0C` signed link to a level modulation list.
     pub level_modulation_link: Option<i16>,
     /// `+0x10` signed link to a pan modulation list.
     pub pan_modulation_link: Option<i16>,
@@ -274,7 +273,7 @@ pub struct AdsrController {
     pub shift: u8,
 }
 
-/// The complete family, `Csm_` track record `+0x10..+0x17`.
+/// The complete family, track record `+0x10..+0x17`.
 pub const ADSR_CONTROLLERS: [AdsrController; 8] = [
     AdsrController {
         controller: 0x18,
@@ -327,8 +326,7 @@ pub const ADSR_CONTROLLERS: [AdsrController; 8] = [
 ];
 
 /// A track's ADSR keep/override masks: `(zone.adsr & keep) | override`.
-/// `Csm_ sub_002E30` `0x002E3C`-`0x002E6C` resets them on program select, which
-/// is the behaviour the legacy KEEPSE control tests assert.
+/// A program select resets them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct AdsrOverride {
     pub keep1: u16,
@@ -390,7 +388,7 @@ pub struct SequenceBank {
     pub id_count: usize,
 }
 
-/// One sequence record: the 12-byte header `Csd_ sub_004A04` copies into the
+/// One sequence record: the 12-byte header the driver copies into the
 /// sequence slot, plus its track offsets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SequenceRecord {
@@ -417,8 +415,8 @@ impl SequenceRecord {
     pub fn gate_is_delta(&self) -> bool {
         self.gate_mode == 1
     }
-    /// A zero relative offset names no stream: `Csd_` PlaySe 0x004DC4 leaves
-    /// the track pointer null, so the interpreter never reads it.
+    /// A zero relative offset names no stream: the track pointer stays null,
+    /// so the interpreter never reads it.
     pub fn track_absent(&self, index: usize) -> bool {
         self.track_offsets.get(index) == Some(&(self.offset + 0x0c))
     }
@@ -442,7 +440,7 @@ impl Command {
     }
 }
 
-/// `Csd_ sub_0007BC`'s event grammar. A status below `0x80` is a note whose
+/// The sequence event grammar. A status below `0x80` is a note whose
 /// number is the status itself; everything else takes two data bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -464,13 +462,13 @@ pub enum CommandKind {
         velocity: u8,
         alternate: bool,
     },
-    /// `0xA0`, dispatched at `Csm_ 0x002DD0`; no record in the resident bank
-    /// uses it.
+    /// `0xA0`; no record in the resident bank uses it.
     Aftertouch {
         data1: u8,
         data2: u8,
     },
-    /// `0xB0`. Controllers `0x7A..0x7F` never reach `Csm_`.
+    /// `0xB0`. Controllers `0x7A..0x7F` are the sequencer's own and never
+    /// reach the sound module.
     Control {
         controller: u8,
         value: u8,
@@ -483,7 +481,7 @@ pub enum CommandKind {
         data2: u8,
         program: u16,
     },
-    /// `0xD0`; `Csm_ 0x002928` takes the first data byte, masked to 7 bits.
+    /// `0xD0`; takes the first data byte, masked to 7 bits.
     ChannelPressure {
         data1: u8,
         data2: u8,
@@ -502,11 +500,11 @@ pub enum CommandKind {
     },
 }
 
-/// The six controllers `Csd_` handles itself, `.rodata 0x5B30`.
+/// The six controllers the sequencer handles itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sequencer {
-    /// `0x7A`: retime, `[seq+0x18] = tempo * (value << 10) / 75`.
+    /// `0x7A`: retime, the tempo becomes `tempo * (value << 10) / 75`.
     Retime,
     /// `0x7B`: the gate-humanising input.
     GateHumanise,
@@ -674,12 +672,12 @@ impl<'a> Seqw<'a> {
             .ok_or_else(|| invalid("SEQW record cursor overflow"))?;
         while cursor + 4 <= limit && instruments.len() < MAX_INSTRUMENTS {
             // A declared count of zero means "walk until a record stops being
-            // one", which is what the legacy walk does.
+            // one".
             if declared != 0 && instruments.len() >= declared {
                 break;
             }
             let size = usize::from(reader.u16(cursor).map_err(bad_range)?);
-            // The legacy walk stops rather than failing on a malformed record;
+            // The walk stops rather than failing on a malformed record;
             // records already read stay valid, so keep that and report the count.
             if size < MIN_INSTRUMENT_BYTES || cursor.checked_add(size).is_none_or(|end| end > limit)
             {
@@ -755,8 +753,8 @@ impl<'a> Seqw<'a> {
         &self.instruments
     }
     /// The `WAV ` record-table end the engine walk uses (`WAV +0x0C`), against
-    /// the ADPCM offset the inspector uses. They agree on shipped data; the
-    /// corpus report counts any container where they do not.
+    /// the ADPCM offset. They agree on shipped data; the corpus report counts
+    /// any container where they do not.
     pub fn record_table_end(&self) -> Option<usize> {
         self.wav
             .offset
@@ -801,9 +799,9 @@ impl<'a> Seqw<'a> {
 
     // --- zones -------------------------------------------------------------
 
-    /// Walk one instrument's zone chain. `Csm_ sub_002FA8`: zones are linked by
-    /// the signed halfword at `+0x00` and the chain ends at a zero word or a
-    /// non-positive link.
+    /// Walk one instrument's zone chain: zones are linked by the signed
+    /// halfword at `+0x00` and the chain ends at a zero word or a non-positive
+    /// link.
     pub fn zones(&self, index: usize) -> io::Result<Vec<Zone>> {
         let record = self
             .instruments
@@ -862,8 +860,8 @@ impl<'a> Seqw<'a> {
         Ok(zones)
     }
 
-    /// `Csm_ sub_003064` `0x0032BC`: the articulation is `zone + zone[0] - zone[2]`,
-    /// or the module default when `zone[2]` is zero.
+    /// The articulation is `zone + zone[0] - zone[2]`, or the module default
+    /// when `zone[2]` is zero.
     fn articulation(&self, zone: usize, next: i16, link: i16) -> io::Result<Articulation> {
         if link == 0 {
             return Ok(Articulation::module_default());
@@ -893,9 +891,9 @@ impl<'a> Seqw<'a> {
         })
     }
 
-    /// program number -> the first record declaring it, in stored order.
-    /// `Csm_ sub_002E30` compares the halfword at `record+0x02`; the first
-    /// match wins, so a duplicated program is unreachable.
+    /// program number -> the first record declaring it, in stored order. The
+    /// halfword at `record+0x02` is compared and the first match wins, so a
+    /// duplicated program is unreachable.
     pub fn program(&self, program: u16) -> Option<&Instrument> {
         self.instruments
             .iter()
@@ -1175,9 +1173,9 @@ fn classify(status: u8, data1: u8, data2: u8) -> CommandKind {
     }
 }
 
-/// `Csd_ 0x0008EC`: 7 bits a byte, the high bit continuing. `None` when the
-/// quantity runs off the end of the record. The engine has no width limit;
-/// [`MAX_VLQ_BYTES`] bounds it here and refuses anything wider.
+/// A variable-length quantity: 7 bits a byte, the high bit continuing. `None`
+/// when the quantity runs off the end of the record. The engine has no width
+/// limit; [`MAX_VLQ_BYTES`] bounds it here and refuses anything wider.
 fn read_vlq(reader: Reader<'_>, cursor: &mut usize, end: usize) -> io::Result<Option<u32>> {
     let mut value: u32 = 0;
     for index in 0..MAX_VLQ_BYTES {
@@ -1207,11 +1205,11 @@ pub const DATACENTER_INDEX: u32 = 5;
 pub const SOUND_SLOT_BIAS: usize = 2;
 
 pub const KEEP_SE_DISK: u32 = 3;
-/// `GetMapFileNumber`: map *n* is disk file *n* + 206.
+/// Map *n* is disk file *n* + 206.
 pub const MAP_DISK_BASE: u32 = 206;
 /// The map archive Kods slot holding the map's SEQW, uploaded as SE bank 8.
 pub const MAP_SEQW_SLOT: usize = 9;
-/// `GetMapFileNumber` rejects map ids at or above this.
+/// Map ids at or above this are rejected.
 pub const MAP_ID_LIMIT: u32 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1282,8 +1280,8 @@ impl SoundIndex {
         Ok(Self { bytes })
     }
 
-    /// One kind's alias table. `GetKodsIndexFromAlias` refuses a header without
-    /// the second parallel table outright, and so does this.
+    /// One kind's alias table. A header without the second parallel table is
+    /// refused outright.
     pub fn table(&self, kind: &SoundKind) -> io::Result<SoundTable<'_>> {
         let outer = Kods::parse(&self.bytes, 0)?;
         let entry = kind
@@ -1331,15 +1329,15 @@ impl SoundTable<'_> {
         }
         self.table.raw(slot, true)
     }
-    /// `GetKodsDataOffset`: the slot's byte range inside its disk file, bounded
-    /// by that file's real length. `None` is an empty (sentinel) slot.
+    /// The slot's byte range inside its disk file, bounded by that file's real
+    /// length. `None` is an empty (sentinel) slot.
     pub fn span(&self, slot: usize, disk_bytes: u64) -> io::Result<Option<Range<u64>>> {
         if slot >= self.len() {
             return Err(invalid("sound alias slot is the terminator or beyond"));
         }
         self.table.external_span(slot, disk_bytes)
     }
-    /// `GetKodsIndexFromAlias`: the scan is linear and the first match wins.
+    /// The scan is linear and the first match wins.
     pub fn slot_of(&self, alias: u32) -> io::Result<usize> {
         (0..self.len())
             .find(|&slot| self.alias(slot).is_ok_and(|value| value == alias))

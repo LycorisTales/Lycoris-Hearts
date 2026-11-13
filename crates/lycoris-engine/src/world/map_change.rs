@@ -32,9 +32,9 @@ pub const INIT_TRIGGER_RESUME_SETTING_MAP_ARGUMENT: u16 =
 
 pub const STAND_PLACEMENT_FLAG: u32 = 220;
 
-/// ClearMapInitScriptFlag271850..271A38 writes each flag separately, in
-/// this order. Every flag receives the argument's low bit; the intervening
-/// native shifts do not select subsequent argument bits.
+/// The map-init script flags are cleared one at a time, in this order. Every
+/// flag receives the argument's low bit; later argument bits are never
+/// selected.
 pub const MAP_INIT_SCRIPT_FLAGS: [u32; 8] = [266, 267, 268, 269, 270, 275, 921, 4696];
 
 pub const CHANGE_FADE_FRAMES: f32 = 60.0;
@@ -61,8 +61,8 @@ impl ChangeMapResult {
     }
 }
 
-/// Publish only native flag write edges, never derive the flag each Run from
-/// transition presence: authored initializers may clear it before state10.
+/// Publish only real flag write edges, never derive the flag each frame from
+/// transition presence: authored initializers may clear it before state 10.
 fn publish_flag(
     world: &mut World,
     interpreter: Option<&mut crate::interpreter::Interpreter>,
@@ -93,7 +93,7 @@ pub(crate) fn clear_map_init_script_flags(
 pub(crate) fn resume_field_initializer(world: &mut World, map: u32) {
     let saved_model_fast = world.model_resources.fast();
     world.model_resources.set_fast(true);
-    publish_flag(world, None, 99, true); // USA2750E4..275100
+    publish_flag(world, None, 99, true);
     world.map.transition = Some(super::MapTransition {
         from_slot: 0,
         to_slot: 0,
@@ -109,7 +109,7 @@ pub(crate) fn resume_field_initializer(world: &mut World, map: u32) {
 
 pub(crate) fn change_map(world: &mut World, slot: usize, flags: u16) -> ChangeMapResult {
     if world.map.transition.is_some() {
-        clear_map_init_script_flags(world, None, 0); // USA275090..275098
+        clear_map_init_script_flags(world, None, 0);
         return ChangeMapResult::AlreadyInFlight;
     }
     if slot >= 4 {
@@ -164,12 +164,11 @@ pub(crate) fn setting_map_with_init_suppressed(
     setting_map_with_random(world, assets, argument, suppress_init, None)
 }
 
-/// CBackGround::AttachData_Main creates slot 0's tree (2758F4: its object
-/// admission and MakeFlare draws) before it hands slot 4 to
-/// CSafController::CreateControllers (275A80). A SAF that creates no
-/// controllers makes it return -1 (275A94), and SettingMap (274494) and
-/// ChangeMapProcess (271E3C) delete the slot, tree and flares with it. True
-/// when that happened here; the caller then deletes the slot.
+/// Main attachment creates slot 0's tree (its object admission and flare
+/// draws) before it hands slot 4 to the SAF controller setup. A SAF that
+/// creates no controllers makes it return -1, and map setting and map change
+/// delete the slot, tree and flares with it. True when that happened here; the
+/// caller then deletes the slot.
 fn main_attach_refused(
     world: &mut World,
     assets: &mut dyn crate::world::EventAssets,
@@ -193,7 +192,7 @@ fn main_attach_refused(
     world.note_once(
         "session.map.attach_refused",
         format!(
-            "map {}: its background animation (slot 4) is not an HFAS version 9 SAF, so CreateControllers creates nothing, AttachData_Main fails and the map is deleted, as on the console",
+            "map {}: its background animation (slot 4) is not an HFAS version 9 SAF, so no controllers are created, the map data fails to attach and the map is deleted",
             resource.map
         ),
         None,
@@ -201,9 +200,9 @@ fn main_attach_refused(
     Ok(true)
 }
 
-/// SettingMap with the shared Random its AttachData_Main's CreateTree draws
-/// from (MakeFlare). A caller without one leaves the flares to the
-/// Modifiers phase of the same Run.
+/// Map setting with the shared Random its tree build draws flares from. A
+/// caller without one leaves the flares to the Modifiers phase of the same
+/// frame.
 pub(crate) fn setting_map_with_random(
     world: &mut World,
     assets: &mut dyn crate::world::EventAssets,
@@ -211,8 +210,8 @@ pub(crate) fn setting_map_with_random(
     suppress_init: bool,
     random: Option<&mut crate::rng::EngineRandom>,
 ) -> io::Result<i32> {
-    // Original USA SettingMap274470..2744A8 refuses pending raw data before
-    // any scene query/publication. Command42 skips its wait on this -4 result.
+    // Map setting refuses pending raw data before any scene
+    // query/publication. Command 0x42 skips its wait on this -4 result.
     let new_tree = world.map.slots.slots()[0].status & 0x40 == 0;
     let mut random = random;
     if !world.map.slots.attach_main(0)
@@ -230,16 +229,16 @@ pub(crate) fn setting_map_with_random(
         return Ok(-4);
     }
 
-    // USA AttachData_Main 0x275630 creates the Ssf object tree at 0x2758F4;
-    // retained status0x2000 also recreates its tree at 0x275F24.
-    // Raw-load status4 has not registered objects yet. Publish this admission
-    // before attachment callbacks can admit characters or frame filters.
+    // Main attachment creates the SSF object tree; a retained status 0x2000
+    // also recreates its tree. Raw-load status 4 has not registered objects
+    // yet. Publish this admission before attachment callbacks can admit
+    // characters or frame filters.
     world.reconcile_object_registration_maps();
     if let Some(resource) = world.map.slots.slots()[0].resource {
         world
             .object_registration
             .register_map_tree(resource, new_tree)?;
-        // AttachData_Main 2758F4 / 275F24: CreateTree's MakeFlare draws.
+        // The tree build's flare draws.
         if new_tree && let Some(random) = random {
             world.map_tree_created(assets, resource, random)?;
         }
@@ -283,10 +282,10 @@ pub(crate) fn setting_map_with_random(
     );
 
     world.camera_system.native_rail_init();
-    // SettingMap 274538..274590: every attach restores transparency and
-    // colour rate indices 0..2 to 1.0 at once (NULL-name PlayTransparentAnim
-    // and PlayColorRateAnim flags 0xE, duration 0), so an event's fade of the
-    // background never outlives the map it ran on.
+    // Every attach restores transparency and colour rate indices 0..2 to 1.0
+    // at once (unnamed transparency and colour-rate animations, flags 0xE,
+    // duration 0), so an event's fade of the background never outlives the
+    // map it ran on.
     let display_current = world
         .map
         .object_display
@@ -352,9 +351,9 @@ pub(crate) fn setting_map_with_random(
         }
     }
 
-    // USA274884 jumps directly to274C40 while config220 is set,
-    // bypassing the field startup-event test at274C20. Command16 retains
-    // the return event in that same field throughout the battle.
+    // While config flag 220 is set the field startup-event test is
+    // bypassed. Command 0x16 retains the return event in that same field
+    // throughout the battle.
     if !placement_override
         && world
             .session_seed
@@ -365,7 +364,7 @@ pub(crate) fn setting_map_with_random(
         return Ok(-2);
     }
     if argument & 2 == 0 {
-        clear_map_init_script_flags(world, None, 0); // USA274C78..274C84
+        clear_map_init_script_flags(world, None, 0);
         return Ok(-2);
     }
     if suppress_init {
@@ -421,7 +420,7 @@ pub(crate) fn process_with_scripts(
                     world.note_once(
                         "session.map.change_stop_se",
                         format!(
-                            "change map process state 1 (debug {arm:#010x}) calls stop type se(4, 45) and (3, 45) and stops a running mode-3 script 298; this session publishes the two stops as SeStop requests and the fade is applied"
+                            "change map process state 1 (arm {arm:#010x}) calls stop type se(4, 45) and (3, 45) and stops a running mode-3 script 298; this session publishes the two stops as SeStop requests and the fade is applied"
                         ),
                         Some(0x44),
                     );
@@ -446,7 +445,7 @@ pub(crate) fn process_with_scripts(
                     sound.set_sound_play_gate(1);
                 } else {
                     world.note_once("session.map.sound_gate_unowned",
-                        format!("change map state3 (debug {arm:#010x}) requires the CRadiSound+E9 play gate; the native sound owner is unavailable"), Some(0x44));
+                        format!("change map state 3 (arm {arm:#010x}) requires the sound play gate; the sound owner is unavailable"), Some(0x44));
                 }
                 if transition.flags & 2 != 0 {
                     let victims: Vec<_> = world
@@ -497,7 +496,7 @@ pub(crate) fn process_with_scripts(
                 if loading {
                     return Ok(());
                 }
-                // USA271CE8..271D18: save previous bit before enabling fast.
+                // Save the previous bit before enabling fast.
                 let previous = world.model_resources.fast();
                 if let Some(transition) = world.map.transition.as_mut() {
                     transition.saved_model_fast = previous;
@@ -554,7 +553,7 @@ pub(crate) fn process_with_scripts(
                 {
                     return Ok(());
                 }
-                // USA271E2C..271E40 deletes slot0 only on attachment failure.
+                // Slot 0 is deleted only on attachment failure.
                 let new_tree = world.map.slots.slots()[0].status & 0x40 == 0;
                 if !world.map.slots.attach_main(0)
                     || main_attach_refused(
@@ -572,8 +571,8 @@ pub(crate) fn process_with_scripts(
                     world
                         .object_registration
                         .register_map_tree(resource, new_tree)?;
-                    // AttachData_Main's CreateTree (2758F4 / 275F24) draws
-                    // the tree's flares here, with the shared Random.
+                    // The tree build draws the tree's flares here, with the
+                    // shared Random.
                     if new_tree && let Some(scripts) = interpreter.as_deref_mut() {
                         world.map_tree_created(assets, resource, &mut scripts.random)?;
                     }
@@ -593,7 +592,7 @@ pub(crate) fn process_with_scripts(
                 world.note_once(
                     "session.map.attach_data_unowned",
                     format!(
-                        "change map process state 6 (debug {arm:#010x}) calls attach data main and delete data for the slot it swapped; this session owns the slot record and no scene, so the attach is recorded and only the record moves"
+                        "change map process state 6 (arm {arm:#010x}) calls attach data main and delete data for the slot it swapped; this session owns the slot record and no scene, so the attach is recorded and only the record moves"
                     ),
                     Some(0x44),
                 );
@@ -629,11 +628,11 @@ pub(crate) fn process_with_scripts(
                 if world.map_script_running {
                     return Ok(());
                 }
-                // USA271F00..271F2C restores the saved bit, not always false.
+                // Restore the saved bit, not always false.
                 world.model_resources.set_fast(transition.saved_model_fast);
-                // USA271F40 follows initializer completion and precedes the
-                // state increment. Battle-only map initializers may leave
-                // flag270 set; the next normal map uses it to skip FadeIn.
+                // This follows initializer completion and precedes the state
+                // increment. Battle-only map initializers may leave flag 270
+                // set; the next normal map uses it to skip FadeIn.
                 clear_map_init_script_flags(world, interpreter.as_deref_mut(), 0);
                 advance(world);
 
@@ -650,7 +649,7 @@ pub(crate) fn process_with_scripts(
                 world.note_once(
                     "session.map.script_file_queue_unowned",
                     format!(
-                        "change map process state 9 reads script runtime's selected file row +0x1C and get load status & 3 at debug (USA/Japan). This prepared session has no asynchronous script-file row, so PlaybackPolicy::loading_wait_runs supplied {remaining} remaining Run(s); zero is the synchronous-host answer"
+                        "change map process state 9 waits on the load status of the script runtime's selected file row. This prepared session has no asynchronous script-file row, so PlaybackPolicy::loading_wait_runs supplied {remaining} remaining Run(s); zero is the synchronous-host answer"
                     ),
                     Some(0x44),
                 );
@@ -660,11 +659,11 @@ pub(crate) fn process_with_scripts(
                     }
                     return Ok(());
                 }
-                publish_flag(world, interpreter.as_deref_mut(), 562, false); // USA271FD0
+                publish_flag(world, interpreter.as_deref_mut(), 562, false);
                 advance(world);
             }
             10 => {
-                publish_flag(world, interpreter.as_deref_mut(), 99, false); // USA272030
+                publish_flag(world, interpreter.as_deref_mut(), 99, false);
                 world.map.transition = None;
                 return Ok(());
             }

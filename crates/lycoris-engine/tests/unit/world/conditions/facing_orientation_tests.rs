@@ -63,8 +63,8 @@ fn missing_stand_in_orientation_mode_compares_angle_zero_outside_the_field() -> 
     struct Assets;
     impl EventAssets for Assets {}
 
-    // USA 2C93A0: a failed stand lookup gives target angle 0; 2C8E10 has no
-    // field gate, so `field_active` stays false here.
+    // A failed stand lookup gives target angle 0; the condition has no field
+    // gate, so `field_active` stays false here.
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     world.map.displayed = Some(1);
     let CreateOutcome::Created(subject) = world.actors.create(1, 0, None, 0)? else {
@@ -90,12 +90,11 @@ fn missing_stand_in_orientation_mode_compares_angle_zero_outside_the_field() -> 
     Ok(())
 }
 #[test]
-fn orientation_compare_wraps_and_includes_native_boundary() {
+fn orientation_compare_wraps_and_includes_the_boundary() {
     let tau = f32::from_bits(0x40c9_0fdb);
-    // 2C91D0..2C9208: -0.1 wraps by fmodf then add.s 2pi. The adder keeps
-    // one guard bit of -0.1 (exponent difference 6, its 5 lowest word bits
-    // cleared), so the sum chops to 0x40C5DCA8 (ee-division-rounding.md
-    // "Screen matrix check"); the exact sum would chop to 0x40C5DCA7.
+    // -0.1 wraps by fmodf then add.s 2pi. The adder keeps one guard bit of
+    // -0.1 (exponent difference 6, its 5 lowest word bits cleared), so the
+    // sum chops to 0x40C5DCA8; the exact sum would chop to 0x40C5DCA7.
     assert!(facing_yaws(-0.1, f32::from_bits(0x40c5_dca8), 0.0));
     assert!(!facing_yaws(-0.1, f32::from_bits(0x40c5_dca7), 0.0));
     assert_eq!((tau - 0.1).to_bits(), 0x40c5_dca8);
@@ -105,8 +104,8 @@ fn orientation_compare_wraps_and_includes_native_boundary() {
     assert!(!facing_yaws(0.0, std::f32::consts::PI, 1.0));
 }
 
-/// CheckCondition_17 2C8178..2C82A8 (base 0x11 point mode): the probe point
-/// is add.s(mul.s(degree constant, 90), yaw) through fast_sincosf, then the
+/// Condition 0x17 (base 0x11 point mode): the probe point is
+/// add.s(mul.s(degree constant, 90), yaw) through the fast sine/cosine, then the
 /// mula.s/madd.s turn of (0, 0, 100) and add.s of the position.
 #[test]
 fn line_of_sight_point_uses_fast_sincosf_and_cop1() {

@@ -1,4 +1,4 @@
-//! USA CComThinkNavigatorSefaid (0x3E0130..0x3E0BCC).
+//! The Sefaid battle AI navigator: a route through the map's STAND points.
 use super::*;
 use crate::camera_runtime::{ControlPoint, Controller, calc_tangent_vector, r5900};
 
@@ -14,7 +14,7 @@ pub(super) struct AiSefaidNavigator {
     current: i32,
     negative: bool,
 }
-/// _LoadStart 3E09AC..3E09C0 and 3E0A64..3E0A7C: `sub.s`, `mul.s` z then x,
+/// XZ distance as the route load computes it: `sub.s`, `mul.s` z then x,
 /// `add.s` x + z, `sqrt.s`.
 fn distance_xz(a: [f32; 3], b: [f32; 3]) -> f32 {
     use crate::fall_control::ee;
@@ -22,8 +22,8 @@ fn distance_xz(a: [f32; 3], b: [f32; 3]) -> f32 {
     let z = ee::sub(a[2], b[2]);
     ee::sqrt(ee::add(ee::mul(x, x), ee::mul(z, z)))
 }
-/// The console's exponent-255 magnitudes have no IEEE value; the port's finite
-/// maximum stands in for them where a register result returns to `f32` code.
+/// EE exponent-255 magnitudes have no IEEE value; the finite maximum stands
+/// in for them where a register result returns to `f32` code.
 fn finite_register(value: f32) -> f32 {
     if value.to_bits() & 0x7f80_0000 == 0x7f80_0000 {
         f32::MAX.copysign(value)
@@ -31,10 +31,10 @@ fn finite_register(value: f32) -> f32 {
         value
     }
 }
-/// Controller NormalizeFrameNumber 0x1D3C00..1D3C74 with repeat modes 2/2
-/// (neither nibble of +52 is 3, so 0x1D3CA0 is skipped). The console never
-/// refuses: `div.s` by a zero span is +/-Fmax by the sign product, `cvt.w.s`
-/// saturates the loop number, and the frame keeps `time - loop * span`.
+/// The controller's frame normalization with repeat modes 2/2 (neither repeat
+/// nibble is 3). It never refuses: `div.s` by a zero span is +/-Fmax by the
+/// sign product, `cvt.w.s` saturates the loop number, and the frame keeps
+/// `time - loop * span`.
 fn normalize_frame_number(time: f32, first: f32, total: f32) -> f32 {
     let mut quotient = r5900::div_register(r5900::add_register(time, -first), total);
     if time < first {
@@ -47,9 +47,9 @@ fn normalize_frame_number(time: f32, first: f32, total: f32) -> f32 {
     let looped = r5900::mul_register(r5900::cvt_s_w(loop_number), total);
     finite_register(r5900::add_register(time, -looped))
 }
-/// _Process 0x3E0580..3E0590: `add.s`, `div.s`, `mul.s` with no test. Standing
-/// on both keys divides 0 by 0, which the console reads as +Fmax; the span
-/// between two such keys is 0, so the product is 0.
+/// `add.s`, `div.s`, `mul.s` with no test. Standing on both keys divides 0 by
+/// 0, which the EE reads as +Fmax; the span between two such keys is 0, so the
+/// product is 0.
 fn route_partial(shorter: f32, dc: f32, dn: f32) -> f32 {
     let ratio = r5900::div_register(dc, r5900::add_register(dc, dn));
     finite_register(r5900::mul_register(shorter, ratio))
@@ -66,10 +66,10 @@ impl AiSefaidNavigator {
             if point.into_iter().any(|value| !value.is_finite()) {
                 return Err(invalid("Sefaid STAND has a nonfinite position"));
             }
-            // 0x3E0994 tests the authored STAND index, rather than key count.
+            // The test is on the authored STAND index, rather than key count.
             // If STAND160 is absent, the first later key reads uninitialized
             // stack coordinates. That source state is not a normal zero route.
-            // 3E09C4 accumulates with `add.s`.
+            // The route time accumulates with `add.s`.
             if index != 0 {
                 let step = distance_xz(
                     previous.ok_or_else(|| {
@@ -151,7 +151,7 @@ impl AiSefaidNavigator {
                 ))
             })
     }
-    /// GetNearPointIndex 3E0270: VU0 `vsub` key - position, `vmul`, then
+    /// The nearest key: VU0 `vsub` key - position, `vmul`, then
     /// (x + y) + z through ACC (`vadday`/`vmaddz`), `vsqrt`, `c.lt.s`.
     fn nearest(&self, position: [f32; 3]) -> io::Result<i32> {
         use crate::fall_control::ee;
@@ -198,7 +198,7 @@ impl AiSefaidNavigator {
             let offset = 2 + host.runtime.random().draw_modulo(3) as i32;
             let forward = host.runtime.random().draw() & 1 != 0;
             let count = self.count()?;
-            // Retail 0x3E0810/0x3E0880 uses the OLD destination, initially -1,
+            // This uses the OLD destination, initially -1,
             // rather than the newly computed current index.
             if forward {
                 self.destination = self.destination.wrapping_add(offset);
@@ -225,7 +225,7 @@ impl AiSefaidNavigator {
             .first()
             .ok_or_else(|| invalid("Sefaid route has no control points"))?
             .frame;
-        // Controller+44 is last - first (AttachControlPoints 0x1D3F9C..1D3FAC).
+        // The controller's total is last - first, as attaching its keys sets it.
         let total = r5900::add_register(self.controller.last_frame(), -first);
         let normalized = normalize_frame_number(time, first, total);
         Ok(self.controller.value(normalized))
@@ -259,7 +259,7 @@ impl AiSefaidNavigator {
         let next_key = self.key(next)?;
         let dc = distance_xz(position, current.value);
         let dn = distance_xz(position, next_key.value);
-        // _Process 3E0538..3E05C4: `abs.s` of the `sub.s` frame span,
+        // `abs.s` of the `sub.s` frame span,
         // `min.s` with |span - total|, then current -/+ (`add.s` 200 + partial).
         use crate::fall_control::ee;
         let abs = |value: f32| f32::from_bits(value.to_bits() & 0x7fff_ffff);
@@ -289,7 +289,7 @@ impl AiSefaidNavigator {
                 flags: self.flags,
             },
         )?;
-        // 3E0610..3E06B8: the next key's frame `add.s`/`sub.s` the total
+        // The next key's frame `add.s`/`sub.s` the total
         // when the route wraps, compared with `c.le.s`.
         let next_time = if self.negative {
             if self.current < next {
@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(navigator.wrapped_value(-900.0).unwrap(), keys[1].value);
         assert!(AiSefaidNavigator::new(vec![None, Some([1.0; 3])]).is_err());
     }
-    /// 3E09C0 `sqrt.s` rounds to nearest (ee-division-rounding.md case C):
+    /// The route load's `sqrt.s` rounds to nearest:
     /// sqrt(5) is 0x400F1BBD, where a truncated root is 0x400F1BBC.
     #[test]
     fn route_lengths_use_the_nearest_ee_root() {
@@ -377,10 +377,10 @@ mod tests {
         assert_eq!(empty.nearest([0.0; 3]).unwrap(), -1);
         assert!(empty.wrapped_value(1.0).is_err());
     }
-    /// NormalizeFrameNumber 0x1D3C10 and _Process 0x3E0584 divide untested:
+    /// Frame normalization and the route partial divide untested:
     /// a zero span gives +/-Fmax, a saturated loop number and `time - loop * 0`.
     #[test]
-    fn zero_length_route_keeps_the_console_arithmetic() {
+    fn zero_length_route_keeps_the_ee_arithmetic() {
         assert_eq!(normalize_frame_number(1500.0, 0.0, 1200.0), 300.0);
         assert_eq!(normalize_frame_number(-900.0, 0.0, 1200.0), 300.0);
         assert_eq!(normalize_frame_number(200.0, 0.0, 0.0), 200.0);

@@ -1,9 +1,9 @@
 use super::*;
 
-/// InitProjectorTexture USA 209F94..209FE8 with m_ulTransparentAlphaTable
-/// (0x329220): `+0x2BE` 2 is entry 0x44, `(Cs-Cd)*As+Cd`, with ABE added to
-/// the record's PRIM; 0 leaves ABE clear (no blending) but still adds TME.
-/// MakeTag 20C368: `+0x796` 1 clamps, 2 repeats.
+/// Projector texture setup with the transparent alpha table: projector mode 2
+/// is entry 0x44, `(Cs-Cd)*As+Cd`, with ABE added to the record's PRIM; 0
+/// leaves ABE clear (no blending) but still adds TME. The receiving object's
+/// address mode 1 clamps, 2 repeats.
 #[test]
 fn the_projection_pass_takes_the_transparent_table_entry_and_tme() {
     // A TRISTRIP GIFtag upper word with PRE and IIP: PRIM 0x0C at bit 15.

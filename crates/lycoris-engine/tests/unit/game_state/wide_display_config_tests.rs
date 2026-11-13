@@ -39,7 +39,11 @@ fn the_live_option_owns_the_installed_and_saved_config_bit() -> io::Result<()> {
     assert_eq!(bit(&world), Some(false));
 
     world.set_wide_display(true);
-    assert_eq!(bit(&world), Some(true), "SetConfigWideDisplay 276F44");
+    assert_eq!(
+        bit(&world),
+        Some(true),
+        "setting wide display sets the config bit"
+    );
     assert!(world.messages.windows.session_widescreen);
 
     world.set_display_option(DisplayOption::from_config_byte(0x01));

@@ -1,17 +1,17 @@
-//! Where the touch controls sit (plan `docs/touch_controls`, §1.1 and §3).
+//! Where the touch controls sit.
 //!
 //! Everything is in window pixels. The context controls are placed from the
-//! screen's edges in shares of its short side `u`, as measured from the
-//! reference recording, then pulled inside the safe area, so nothing sits
-//! under the notch, the island or the home bar and nothing is ever cut. The
-//! full pad (•••) is laid out from the safe area's own edges.
+//! screen's edges in shares of its short side `u`, then pulled inside the safe
+//! area, so nothing sits under the notch, the island or the home bar and
+//! nothing is ever cut. The full pad (•••) is laid out from the safe area's
+//! own edges.
 //!
 //! On a tall shape the controls can take the band below the picture instead
-//! ([`Screen::band_below`], fit-to-window plan §2.5).
+//! ([`Screen::band_below`]).
 use egui::{Pos2, Rect, pos2, vec2};
 
 /// The share of the width the band below a tall shape's picture needs
-/// before the controls move into it (fit-to-window plan §2.5).
+/// before the controls move into it.
 const BAND_MIN: f32 = 0.3;
 
 /// The layout unit of `rect`: its short side, but never more than 3/4 of its
@@ -61,7 +61,7 @@ impl Circle {
     }
 }
 
-/// The cluster's slots, anchored to the bottom-right corner (§3).
+/// The cluster's slots, anchored to the bottom-right corner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Slot {
     /// The big button (Genshin's attack).
@@ -84,12 +84,11 @@ impl Screen {
         unit(self.full)
     }
 
-    /// Tall shapes (fit-to-window plan §2.5): the picture, `aspect` wide
-    /// (width ÷ height), across the whole width from the safe area's top,
-    /// and the band below it as the controls' screen, as portrait emulators
-    /// lay out. None while the band inside the safe area is under
-    /// [`BAND_MIN`] of the width: the controls then lie over a centred
-    /// picture as in landscape.
+    /// Tall shapes: the picture, `aspect` wide (width ÷ height), across the
+    /// whole width from the safe area's top, and the band below it as the
+    /// controls' screen, as portrait emulators lay out. None while the band
+    /// inside the safe area is under [`BAND_MIN`] of the width: the controls
+    /// then lie over a centred picture as in landscape.
     pub(crate) fn band_below(&self, aspect: f32) -> Option<(Rect, Screen)> {
         if !(aspect.is_finite() && aspect > 0.0) {
             return None;
@@ -138,7 +137,7 @@ impl Screen {
         }
     }
 
-    /// A cluster slot (§3 table).
+    /// The circle of one cluster slot.
     pub(crate) fn slot(&self, slot: Slot) -> Circle {
         let u = self.u();
         let (across, up, radius) = match slot {
@@ -192,7 +191,7 @@ impl Screen {
         )
     }
 
-    /// The stick's rest ring (§3, §8): fixed, it never follows the finger.
+    /// The stick's rest ring: fixed, it never follows the finger.
     pub(crate) fn stick_origin(&self) -> Pos2 {
         let u = self.u();
         self.place(false, 0.41 * u, 0.24 * u, 0.12 * u * self.size)
@@ -244,12 +243,12 @@ pub(crate) enum PadControl {
     Dpad,
     LeftStick,
     RightStick,
-    /// A PS2 button bit (`lycoris_engine::pad`).
+    /// A pad button bit (`lycoris_engine::pad`).
     Button(u16),
 }
 
 /// The full pad, laid out from the safe area's edges with `u` its layout
-/// unit (§1.1), so every control lies inside it.
+/// unit, so every control lies inside it.
 pub(crate) fn full_pad(screen: &Screen) -> Vec<(PadControl, Circle)> {
     use lycoris_engine::pad::*;
     let area = screen.safe;

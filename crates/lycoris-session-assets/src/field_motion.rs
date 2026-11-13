@@ -5,7 +5,7 @@ use std::io;
 const READ_LIMIT: usize = 16 * 1024 * 1024;
 /// Distinct `(disk, set)` answers retained for the session.
 ///
-/// A port bound with no engine counterpart — the console re-reads. Fixed
+/// A port bound with no engine counterpart (the game re-reads each time). Fixed
 /// inline storage, so the cost is stated rather than allocated; a longer run
 /// recycles the oldest entry instead of growing.
 const CACHE_ENTRIES: usize = 64;
@@ -84,8 +84,9 @@ impl Cache {
         set: u32,
         group: u8,
     ) -> io::Result<Option<u8>> {
-        // CFldMotionAtrb fills seven stride-30 groups; CBtlMotionAtrb fills
-        // five stride-50 groups. Both use the same CheckNoMotion bit layout.
+        // The field motion attributes fill seven stride-30 groups; the battle
+        // ones fill five stride-50 groups. Both use the same no-motion bit
+        // layout.
         let kind = set >> ANIM_KIND_SHIFT;
         let groups = match kind {
             FIELD_MOTION_KIND => GROUP_COUNT,

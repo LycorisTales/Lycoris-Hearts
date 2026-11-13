@@ -9,7 +9,7 @@ fn name_words() -> [u16; 16] {
     words
 }
 
-/// A record six Runs into its appear (USA Process 2F4A70): 128 texels wide,
+/// A record six updates into its appearance: 128 texels wide,
 /// corner alphas 60 and 36; the text alpha is set by hand.
 fn record(mirror: bool) -> NamePlateSnapshot {
     NamePlateSnapshot {
@@ -73,7 +73,7 @@ fn compose_routed(
     )
 }
 
-/// USA `_SetText` 2F59D8..2F59FC: the plate keeps 256 until the name's
+/// Setting the text: the plate keeps 256 until the name's
 /// right edge plus 60 passes it.
 #[test]
 fn name_plate_full_width_stretches_past_256_only() {
@@ -84,7 +84,7 @@ fn name_plate_full_width_stretches_past_256_only() {
     assert_eq!(name_plate_full_width(Some(300)), 360);
 }
 
-/// USA `RefreshPrimPosition` 2F561C..2F5784: +20 from the anchor, or the
+/// The plate's position: +20 from the anchor, or the
 /// name's width and 20 left of it on the mirrored side.
 #[test]
 fn name_text_starts_twenty_from_the_anchor_on_either_side() {
@@ -94,7 +94,7 @@ fn name_text_starts_twenty_from_the_anchor_on_either_side() {
 
 /// The sprite is the record's width in texels with the record's corner
 /// alphas; a mirrored one starts its full width left of the anchor and a
-/// stretched one scales x by full / 256 (USA 2F55C0, 2F5A04).
+/// stretched one scales x by full / 256.
 #[test]
 fn name_plate_sprite_follows_the_record() -> io::Result<()> {
     let plain = name_plate_sprite(&record(false), 256)?;
@@ -214,10 +214,9 @@ fn routed_mirrored_name_plate_right_justifies_the_name() -> io::Result<()> {
     Ok(())
 }
 
-/// Both records are live while a new name takes over (USA Show 2F4560): the
-/// leaving plate is submitted first. A plate outlives the dialogue window
-/// (USA _CbEnd 2F31E4), and a record whose text this tick does not publish
-/// is left out whole.
+/// Both records are live while a new name takes over: the leaving plate is
+/// submitted first. A plate outlives the dialogue window, and a record whose
+/// text this tick does not publish is left out whole.
 #[test]
 fn routed_name_plates_draw_both_records_and_outlive_the_window() -> io::Result<()> {
     let Some(font) = usa_font()? else {

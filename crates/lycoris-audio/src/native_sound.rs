@@ -1,6 +1,6 @@
 //! One source-qualified Csd/Csm service and its two physical SPU2 cores.
 //!
-//! EE management, native handles, and synthesized PCM share the existing IOP
+//! EE management, sound handles, and synthesized PCM share the existing IOP
 //! credits. Reverb DMA advances in IOP cycles while the frame thread waits;
 //! hardware voices and effect sampling continue throughout that wait.
 use crate::{
@@ -136,13 +136,13 @@ struct SoundLane {
     synth: Synth,
     mixer: Mixer,
     cores: [ReverbCore; 2],
-    /// Native incarnation -> physical sequence slot. Sequence replacement is
+    /// Handle incarnation -> physical sequence slot. Sequence replacement is
     /// qualified by this map, not by a repeated packed EE identity.
     handles: BTreeMap<i32, usize>,
     pending_events: Vec<VoiceEvent>,
     /// File sources (bank, alias) whose admission answered "no body": the
-    /// GetSoundDatas failure of USA2A9148/2A9174. Held only while a queued
-    /// Play still names one; that Play retires with no handle.
+    /// sound-data lookup failed. Held only while a queued Play still names one;
+    /// that Play retires with no handle.
     absent_files: Vec<(i32, u32)>,
 }
 
@@ -182,7 +182,7 @@ impl SoundLane {
             absent_files: Vec::new(),
         };
         for core in &mut lane.cores {
-            // Csm Init4068/4070 ->39E0: HALL, depth zero until the native
+            // Sound-module init: HALL, depth zero until the
             // fifty driver-wake countdown publishes EVOL. Clear preserves
             // sample phase/FIR histories just as later room writes do.
             core.apply(EffectWrite::Enable(false))?;
@@ -302,13 +302,13 @@ impl SoundLane {
                     play.request.bank == binding.slot
                         && (binding.slot >= 0 || play.request.id == binding.alias)
                 });
-            // USA13EA60's transient TAP pool queries its four handles and
-            // clears completed holders at13EB2C..13EB8C before admitting the
-            // next body at13ED10..13ED68. File aliases are not permanent
-            // residents. Collect at admission, retaining physical ADPCM/ADSR
-            // tails and pending KON packets independently of sequence EOS.
-            // A superseding immutable admission replaces the same selection;
-            // its queued requests will use the newly selected incarnation.
+            // The transient TAP pool queries its four handles and clears
+            // completed holders before admitting the next body. File aliases
+            // are not permanent residents. Collect at admission, retaining
+            // physical ADPCM/ADSR tails and pending KON packets independently
+            // of sequence EOS. A superseding immutable admission replaces the
+            // same selection; its queued requests will use the newly selected
+            // incarnation.
             if (binding.slot < 0 || !selected)
                 && !reserved
                 && !requested
@@ -457,7 +457,7 @@ impl SoundLane {
         }
         self.mixer.set_speech_mask(mask);
     }
-    /// One native sample and the dry speech share already inside it.
+    /// One driver sample and the dry speech share already inside it.
     fn render_sample(&mut self, wet_mask: bool) -> io::Result<([i16; 2], [i16; 2])> {
         let buses = self.mixer.render_buses(&self.banks, &mut self.synth, 1)?;
         let clamp = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
@@ -659,12 +659,12 @@ pub struct NativeSoundDriver {
     wet_mask: bool,
     last_command_serial: u64,
     deferred_plays: Vec<DeferredPlay>,
-    /// The EE manager owns one task4/ReadyData source. Held service credits
+    /// The EE manager owns one ready-data source. Held service credits
     /// can receive its command before the next joined immutable preparation.
     deferred_bank_load: Option<DeferredBankLoad>,
-    /// Map Attach's decoded member9 is prepared outside Run. Its physical
-    /// bank8 selection belongs to the credited ReadyData completion, not
-    /// to that immutable preparation (USA275E28/27602C,12EB50,13E4F0).
+    /// Map Attach's decoded member9 is prepared outside Run. Its physical bank8
+    /// selection belongs to the credited ready-data completion, not to that
+    /// immutable preparation.
     pending_map_bank: Option<NativeSoundBankAdmission>,
     reported_gap: Option<(String, String)>,
 }
@@ -898,10 +898,10 @@ impl NativeSoundDriver {
     }
     fn accept_play(&mut self, admin: u64, request: NativeSePlay) -> io::Result<NativeSoundReceipt> {
         if self.primary.absent_file(request) {
-            // USA PlaySe2DE4B8 returns -1 when GetSoundDatas fails, before
-            // PlayFileSE allocates a handle or Csd sees an RPC; _CbPlaySe
-            // 2F14DC then leaves the page unvoiced. Retire the EE row with no
-            // handle and consume no native identity in either lane.
+            // A sound-effect play returns -1 when the sound-data lookup fails,
+            // before a handle is allocated or the sound driver sees an RPC, so
+            // the page stays unvoiced. Retire the EE row with no handle and
+            // consume no sound identity in either lane.
             return Ok(NativeSoundReceipt::Play {
                 admin,
                 handle: None,
@@ -966,7 +966,7 @@ impl NativeSoundDriver {
             }
         }
         // A historical body can still belong to keyed ADSR/ADPCM tails. Only
-        // the current exact physical selection completes ReadyData13E4F0.
+        // the current exact physical selection completes the ready-data load.
         Ok(self.primary.bindings.iter().any(|binding| {
             (
                 binding.slot,
@@ -1163,7 +1163,7 @@ impl NativeSoundWork for NativeSoundDriver {
                     "map ReadyData admission differs from its pending request",
                 ));
             }
-            // A held credit can complete ReadyData after the host snapshots
+            // A held credit can complete the ready-data load after the host snapshots
             // its preparation demands. Re-admitting that completed selection
             // must not create another pending load with no RPC to retire it.
             if next.pending_map_bank.is_none()
@@ -1176,7 +1176,7 @@ impl NativeSoundWork for NativeSoundDriver {
                 next.validate()?;
                 return Ok(Arc::new(next));
             }
-            // Native map row+D8/task4 owns one ReadyData source at a time.
+            // The map's sound row owns one ready-data source at a time.
             // Keep the current bank and all keyed tails until the actual
             // joined source credit selects this replacement.
             if next.pending_map_bank.as_ref().is_some_and(|pending| {
@@ -1206,13 +1206,13 @@ impl NativeSoundWork for NativeSoundDriver {
         admission: &NativeSoundBankAdmission,
     ) -> io::Result<Option<NativeSoundBankRecovery>> {
         // This fallback owns only the immutable preparation cache. Malformed
-        // bytes, source identities, and actual ReadyData RPCs are not ignored.
+        // bytes, source identities, and actual ready-data RPCs are not ignored.
         admission.validate()?;
         self.validate()?;
         if admission.slot < 0 && !admission.is_absent() {
             // A file source that cannot be held (slot or byte budget) leaves
             // its queued Play waiting forever. Answer it as the absent source
-            // GetSoundDatas reports (USA2A9148/2A9174): that Play retires with
+            // sound-data lookup reports: that Play retires with
             // no handle. The caller publishes the original error as SC17.
             let mut next = self.clone();
             next.primary.mark_absent(admission.slot, admission.alias)?;
@@ -1267,12 +1267,12 @@ impl NativeSoundWork for NativeSoundDriver {
         }
         let mut next = self.clone();
         let mut receipts = Vec::new();
-        // ReadyData's source completion is independent of the Csm7 frame
+        // The ready-data source completion is independent of the driver's frame
         // semaphore. Admission alone emits no receipt; the next real credit
-        // delivers this original RPC identity before ready deferred Plays.
+        // delivers this RPC identity before ready deferred Plays.
         next.drain_deferred_bank_load(&mut receipts)?;
         if !next.frame_waiting {
-            // This accepted credit is the next native wake after preparation.
+            // This accepted credit is the next driver wake after preparation.
             // Earlier ready RPCs precede new commands arriving at that cut.
             next.drain_deferred_plays(&mut receipts)?;
         }

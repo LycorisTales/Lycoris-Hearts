@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn usa_manager_append_order_survives_handler_retirement_and_checkpoint() -> io::Result<()> {
+fn manager_append_order_survives_handler_retirement_and_checkpoint() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let CreateOutcome::Created(first) = world.actors.create(1, 0, None, 0)? else {
         panic!("first actor");
@@ -54,8 +54,8 @@ fn registration_bounds_map_lifetimes_without_recycling_serials() -> io::Result<(
     registrations.retain_maps(&maps[1..]);
     assert_eq!(registrations.map(maps[0]), 0);
     assert_eq!(registrations.register_map(next)?, 5);
-    // USA 0x275F24 re-develops retained data. Its file identity survives, but
-    // the new object tree is appended after intervening filters/characters.
+    // Re-developing retained data keeps its file identity, but the new
+    // object tree is appended after intervening filters/characters.
     let intervening_filter = registrations.allocate()?;
     let recreated = registrations.register_map_tree(maps[1], true)?;
     assert!(recreated > intervening_filter);

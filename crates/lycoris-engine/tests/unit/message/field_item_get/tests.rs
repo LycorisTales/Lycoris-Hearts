@@ -49,7 +49,7 @@ fn held_cross_closes_the_card_once_it_settles() {
     assert_eq!(window.phase, ItemGetPhase::Exiting);
 }
 
-/// CItemGetCard::InitTextPos USA392630: `(float)(plate - row) / 2.0 + plate_x`
+/// The item-get card's text positions: `(float)(plate - row) / 2.0 + plate_x`
 /// truncated by cvt.w.s (an odd remainder drops its half), the name at the
 /// unrounded start plus the caption; money moves the number object back by
 /// its blank digits and puts the mark after the whole number object.
@@ -63,8 +63,8 @@ fn init_text_pos_centres_with_ee_truncation() {
         money_text_positions(-200, 400, 80, 96, 40, 16),
         [-68, -44, 52]
     );
-    // A caption narrower than the blank digits converts as unsigned
-    // (392928..392950) and the halfword keeps cvt.w.s's saturation.
+    // A caption narrower than the blank digits converts as unsigned and the
+    // halfword keeps cvt.w.s's saturation.
     let [_, number, _] = money_text_positions(-200, 400, 10, 96, 12, 16);
     assert_eq!(number, -1);
 }

@@ -83,7 +83,7 @@ fn the_advance_adds_sixty_ticks_a_run_to_a_running_counter() {
 }
 
 /// A stopped counter does not move, and neither gate is assumed open:
-/// `[cfg+0x00]` bit 28 and the counter's own bit 30/31 both have to be set.
+/// the clock's enable bit and the counter's own running bit both have to be set.
 #[test]
 fn a_stopped_counter_does_not_advance() {
     let mut clock = WorldClock::default();
@@ -93,7 +93,7 @@ fn a_stopped_counter_does_not_advance() {
     clock.running = [true, true];
     clock.enabled = false;
     clock.advance(1.0);
-    assert_eq!(clock.counters, [0, 0], "[cfg+0x00] bit 28 gates both");
+    assert_eq!(clock.counters, [0, 0], "the clock's enable bit gates both");
     assert!(!clock.runnable(0) && !clock.runnable(1));
 }
 
@@ -156,7 +156,7 @@ fn command_11_pushes_and_pops_the_time_environment() -> io::Result<()> {
         running: [true, false],
         ..WorldClock::default()
     });
-    // USA PushRadiTimeEnable control2 enables cfg+3 bit4; selector bit5 stays unchanged.
+    // Control 2 of the time push enables the clock; the selector stays unchanged.
     apply(&mut world, &command(0x11, 0, &[1, 2]))?;
     assert_eq!(world.map.world_clock.selected, 0);
     assert!(world.map.world_clock.enabled);
@@ -174,7 +174,7 @@ fn command_11_pushes_and_pops_the_time_environment() -> io::Result<()> {
     assert_eq!(world.map.world_clock.selected, 0);
     assert!(world.map.world_clock.running[0]);
     assert!(world.map.world_clock.saved.is_none());
-    // An empty native mask leaves the clock alone without a missing-owner report.
+    // An empty mask leaves the clock alone without a missing-owner report.
     apply(&mut world, &command(0x11, 1, &[0, 0]))?;
     assert!(
         !world
@@ -198,7 +198,8 @@ fn command_c5_writes_the_day_and_arms_the_transition() -> io::Result<()> {
 
     let mut world = world_with(WorldClock {
         counters: [8_538_780, 0],
-        // c5 reads and writes [cfg+0x08] even when bit 29 names the other.
+        // Command 0xC5 reads and writes counter 0 even when the selector
+        // names the other.
         selected: 1,
         ..WorldClock::default()
     });

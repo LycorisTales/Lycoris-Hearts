@@ -82,8 +82,8 @@ fn movie_sac_prepares_tables_once_and_pcm_does_not_request_them() -> Result<(), 
 }
 
 #[test]
-fn the_table_driven_console_ipu_conversion_matches_the_per_pixel_expression()
--> Result<(), Box<dyn Error>> {
+fn the_table_driven_ipu_conversion_matches_the_per_pixel_expression() -> Result<(), Box<dyn Error>>
+{
     const WIDTH: usize = 64;
     const HEIGHT: usize = 32;
     let luma_bytes = WIDTH * HEIGHT;
@@ -236,9 +236,9 @@ fn pcm_block(left: i16, right: i16) -> Vec<u8> {
     bytes
 }
 
-/// A retail-encrypted program stream carrying `video` (an MPEG-2 elementary
-/// stream) in video PES packets that all start at PTS 9000, then two PCM
-/// audio packets.
+/// An encrypted program stream, as the disc's movies are, carrying `video` (an
+/// MPEG-2 elementary stream) in video PES packets that all start at PTS 9000,
+/// then two PCM audio packets.
 fn encrypted_fixture(video: &[u8]) -> io::Result<Arc<[u8]>> {
     let mut plain = program_stream_fixture(video)?;
     encrypt_retail(&mut plain)?;
@@ -711,7 +711,7 @@ fn decoded_audio_waits_aside_only_while_the_decoder_is_short_of_pictures() {
     assert!(audio_may_wait_for_video(3, 5, 0));
 }
 
-/// Retail movies 8 and 9 carry their SAC audio up to 39 s ahead of their
+/// The disc's movies 8 and 9 carry their SAC audio up to 39 s ahead of their
 /// pictures. A full decoded-audio queue must not stop the source worker while
 /// the decoder needs pictures, and nothing set aside may be lost or reordered.
 #[test]

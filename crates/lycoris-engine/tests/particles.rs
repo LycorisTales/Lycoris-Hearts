@@ -34,7 +34,7 @@ impl ReferenceLcg {
 }
 
 // ---------------------------------------------------------------------------
-// Synthetic `SSFPARTICLE` payloads
+// Synthetic particle record payloads
 // ---------------------------------------------------------------------------
 
 struct Payload(Vec<u8>);
@@ -88,7 +88,7 @@ fn point_emitter() -> Payload {
 }
 
 #[test]
-fn radial_birth_uses_all_six_native_blocks_in_rng_order() -> io::Result<()> {
+fn radial_birth_uses_all_six_blocks_in_rng_order() -> io::Result<()> {
     let mut payload = point_emitter()
         .byte(off::KIND, 3)
         .byte(off::ANGLE_RADIUS_ENABLE, 1);
@@ -211,7 +211,7 @@ fn a_full_normal_launch_pool_draws_only_its_volume_and_replays_the_same_state() 
 }
 
 // ---------------------------------------------------------------------------
-// USA birth attenuation: channel admission, distance and the local +Y cone.
+// Birth attenuation: channel admission, distance and the local +Y cone.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -594,7 +594,7 @@ fn one_tick_of_one_emitter_spends_the_stated_budget() -> io::Result<()> {
     // 120/s at 1/60 s is exactly two spawns per tick.
     let parameters = point_emitter()
         .byte(off::RANGE_MODE, 1) // box: 3 LCG + 3 Knuth
-        .byte(off::COLOUR_MODE, 1) // 4 LCG; +0x1CC colour-speed mode stays constant
+        .byte(off::COLOUR_MODE, 1) // 4 LCG; the colour-speed mode stays constant
         .byte(off::LAUNCH_MODE, 1) // 3 LCG
         .byte(off::ACCEL_MODE, 2) // none
         .vector(off::EXTENT, [1.0, 1.0, 1.0, 0.0])
@@ -730,7 +730,7 @@ fn plane_death_frees_its_slot_before_a_same_pool_inherit_birth() -> io::Result<(
 }
 
 #[test]
-fn three_point_stream_vertices_keep_native_history_and_restore_it() -> io::Result<()> {
+fn three_point_stream_vertices_keep_their_history_and_restore_it() -> io::Result<()> {
     let parameters = point_emitter()
         .byte(off::RENDERER, 0)
         .byte(off::CONNECTION, 3)
@@ -768,9 +768,9 @@ fn three_point_stream_vertices_keep_native_history_and_restore_it() -> io::Resul
     Ok(())
 }
 
-/// Renderer 1 builds the dot renderer's class (CreateParticleObject USA table
-/// 371D60), so its stream is the head and its `connection - 1` tails, head
-/// first, which `vu1_lineparticle_renderer` strings into one LINESTRIP.
+/// Renderer 1 builds the dot renderer's class, so its stream is the head and
+/// its `connection - 1` tails, head
+/// first, which the line renderer strings into one LINESTRIP.
 #[test]
 fn a_line_strip_engine_publishes_its_head_then_its_tails() -> io::Result<()> {
     let parameters = point_emitter()
@@ -797,9 +797,9 @@ fn a_line_strip_engine_publishes_its_head_then_its_tails() -> io::Result<()> {
     Ok(())
 }
 
-/// Emit USA 1FD990..1FDA60: a renderer-5 element's quad lane w is one fast
-/// draw `+0x43C + +0x440 * r - 0.5 * +0x440` (SSFPARTICLE `+0x1D6` = 1),
-/// taken after the two scale draws and before the angle speed's.
+/// A renderer-5 element's quad lane w is one fast draw `size + range * r -
+/// 0.5 * range` (particle record `+0x1D6` = 1), taken after the two scale draws
+/// and before the angle speed's.
 #[test]
 fn a_filter_sprite_birth_draws_its_size_between_scale_and_angle_speed() -> io::Result<()> {
     let parameters = point_emitter()
@@ -841,9 +841,9 @@ fn a_filter_sprite_birth_draws_its_size_between_scale_and_angle_speed() -> io::R
     Ok(())
 }
 
-/// A size mode that installs no setter (emitter `+0x490 = 0`) leaves Emit's
-/// lane w store out (USA 1FD990..1FD9AC), so a slot keeps the lane its
-/// previous element had; mode 0 overwrites it with `+0x43C`.
+/// A size mode that installs no setter leaves the emit's lane w store out, so
+/// a slot keeps the lane its previous element had; mode 0 overwrites it with
+/// the filter size.
 #[test]
 fn a_filter_sprite_without_a_size_setter_keeps_its_slots_lane_w() -> io::Result<()> {
     let lane_after_birth = |mode: u8| -> io::Result<f32> {
@@ -871,9 +871,9 @@ fn a_filter_sprite_without_a_size_setter_keeps_its_slots_lane_w() -> io::Result<
     Ok(())
 }
 
-/// Authored life 5 asks `IExtendLife::m_pExtendLife`, which no USA code stores:
-/// the procedure's arm returns at its null test (USA 261D7C..261D84), so the
-/// element outlives any life parameter and the world has nothing to report.
+/// Authored life 5 asks an extend-life callback that is never installed: the
+/// arm returns at its null test, so the element outlives any life parameter
+/// and the world has nothing to report.
 #[test]
 fn a_callback_life_element_never_dies_of_its_life_and_reports_nothing() -> io::Result<()> {
     let parameters = point_emitter()
@@ -898,10 +898,9 @@ fn a_callback_life_element_never_dies_of_its_life_and_reports_nothing() -> io::R
     Ok(())
 }
 
-/// CParticleEmitter::Run (USA 1FEEE0..1FEFE8) advances the age, then returns
-/// (or deletes the emitter) once it reaches the life `+0x404`, before the
-/// rate clock's Random(10000) at 1FF220. The Run that crosses the life draws
-/// nothing and emits nothing.
+/// The emitter's Run advances the age, then returns (or deletes the emitter)
+/// once it reaches its life, before the rate clock's Random(10000). The Run
+/// that crosses the life draws nothing and emits nothing.
 #[test]
 fn an_expiring_emitter_neither_draws_nor_emits_on_its_last_run() -> io::Result<()> {
     let parameters = point_emitter()

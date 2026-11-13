@@ -38,7 +38,7 @@ fn stored(bytes: &[u8]) -> Vec<u8> {
 }
 
 fn set(magic: &[u8; 4], version: u32) -> Vec<u8> {
-    // AttachTactics consumes the native eight-byte APT set extension before
+    // Attaching tactics consumes the eight-byte APT set extension before
     // its parameters; API sets retain the common sixteen-byte header.
     let header = if magic == b"0TPA" { 24 } else { 16 };
     let mut bytes = vec![0u8; 12 + header];
@@ -161,7 +161,7 @@ fn source(attack_padding: u8) -> Source {
 }
 
 #[test]
-fn prepared_loader_aliases_retain_native_slots_without_source_io() -> io::Result<()> {
+fn prepared_loader_aliases_retain_their_slots_without_source_io() -> io::Result<()> {
     let original_source = source(0);
     let mut center = lycoris_formats::datacenter::DataCenter::load(&original_source, 1024 * 1024)?;
     let reads = original_source.reads.get();
@@ -178,8 +178,7 @@ fn prepared_loader_aliases_retain_native_slots_without_source_io() -> io::Result
 }
 
 #[test]
-fn tables_preserve_native_slots_and_aliases_and_cached_admission_performs_no_io() -> io::Result<()>
-{
+fn tables_preserve_slots_and_aliases_and_cached_admission_performs_no_io() -> io::Result<()> {
     let source = source(0);
     let mut cache = Cache::default();
     let prepared = cache.prepare_tables(&source, GameBuild::Usa, None)?;
@@ -293,13 +292,12 @@ fn prepared_technique_names_use_only_the_admitted_archive() -> io::Result<()> {
             names
         );
     }
-    // No record matches style 3: an empty slot (SetupTecData USA31BC90), not
-    // a broken source.
+    // No record matches style 3: an empty technique slot, not a broken source.
     assert!(
         cached_technique_names(Some(&archive), 1, 3, 6)
             .is_err_and(|error| lycoris_formats::camp_technique::is_empty_slot(&error))
     );
-    // No alias for character 2 (GetData USA31B9D8): also an empty slot.
+    // No alias for character 2: also an empty slot.
     assert!(
         cached_technique_names(Some(&archive), 2, 2, 6)
             .is_err_and(|error| lycoris_formats::camp_technique::is_empty_slot(&error))
@@ -359,7 +357,7 @@ fn algorithm_lists_and_absent_characters_are_retained_without_replay_reads() -> 
     let mut cache = Cache::default();
     let prepared = cache.prepare_algorithms(&original_source, None, &[1, 1, 305])?;
     assert_eq!(prepared.keys().copied().collect::<Vec<_>>(), vec![(1, 1)]);
-    assert!(!prepared.contains_key(&(1, 0))); // native missing selector remains absent
+    assert!(!prepared.contains_key(&(1, 0))); // the game's missing selector remains absent
     assert_eq!(cache.character_count(), 2);
     let program = prepared[&(1, 1)].clone();
     let reads = original_source.reads.get();

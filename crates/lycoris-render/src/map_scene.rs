@@ -220,7 +220,7 @@ pub enum ScriptVisibility {
 /// Everything that changes which records, groups or lights a map scene holds.
 #[derive(Debug, Clone)]
 pub struct MapSceneOptions {
-    /// The `BGDATINFO` zone this scene occupies, `0..4`. Reported, not used to
+    /// The background load slot this scene occupies, `0..4`. Reported, not used to
     /// address anything: one call prepares one zone's archive.
     pub zone: u8,
 
@@ -297,7 +297,7 @@ pub struct RuntimeVisibilityNode {
     pub parent: Option<u32>,
     pub name: Option<Vec<u8>>,
     /// The tree entry's +0x0E category and +0x0F type, which decide whether
-    /// the slot's SetNoRenderFlag (USA 239020) reaches the object.
+    /// the slot's no-render flag reaches the object.
     pub class: (u8, u8),
 
     pub object_flags: u16,
@@ -352,28 +352,27 @@ pub struct Placement {
     /// map that cannot be affected by the zone rule says so with a count.
     pub zone_nodes: Vec<HiddenNode>,
     pub lights: Vec<MapLight>,
-    /// Type-7 nodes with a `PRGL` (native "LGRP") record, and the members
+    /// Type-7 nodes with a `PRGL` (byte-reversed "LGRP") record, and the members
     /// each level shows.
     pub lod_groups: Vec<LodGroup>,
 }
 
-/// One CLodGroup. CSsfHandler::CreateTree USA 23A864..23A8A0 copies the
-/// `LGRP` payload's level count and per-level `[min, max)` screen ratios
-/// (`+0x04`/`+0x24`); 23EB68..23EBD8 then registers each child of the
-/// group's authored child array, in that order, as one level: the level
-/// starts at the member count so far and SetLodMember 238C30 adds the
-/// child's subtree, every member hidden (`+0x6C` 0x08).
+/// One LOD group. Tree creation copies the `LGRP` payload's level count and
+/// per-level `[min, max)` screen ratios (`+0x04`/`+0x24`), then registers
+/// each child of the group's authored child array, in that order, as one
+/// level: the level starts at the member count so far and the child's
+/// subtree is added, every member hidden (draw bit 0x08).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LodGroup {
     pub node_index: u32,
-    /// The group's `+0x20` as CreateTree leaves it: its authored position
+    /// The group's point as tree creation leaves it: its authored position
     /// plus its first member's (`lycoris_assets::transform::LodPlacement`).
-    /// CLodGroup::Run 1E6A30 takes this local position through the view
-    /// matrix as if it were a world point.
+    /// The group's run takes this local position through the view matrix as
+    /// if it were a world point.
     pub point: [f32; 3],
     pub levels: Vec<LodLevel>,
-    /// Members past CLodGroup::AddChild's 64 slots (1E6BE0): SetLodMember
-    /// still hid them, and Run never shows them again.
+    /// Members past the group's 64 slots: they were still hidden, and the
+    /// run never shows them again.
     pub never_shown: Vec<u32>,
 }
 
@@ -381,20 +380,20 @@ pub struct LodGroup {
 pub struct LodLevel {
     pub min: f32,
     pub max: f32,
-    /// The level's members, in SetLodMember's pre-order walk.
+    /// The level's members, in the member walk's pre-order.
     pub nodes: Vec<u32>,
 }
 
 /// The eight-slot `LGRP` record: count, then `min[8]`, then `max[8]`.
 const LGRP_LEVEL_SLOTS: usize = 8;
 
-/// CLodGroup::AddChild 1E6BE0: `slti at, v1, 0x40`.
+/// A LOD group holds at most 64 members.
 const LOD_MEMBER_SLOTS: usize = 64;
 
 fn lod_groups(tree: &ssf::Tree<'_>, segments: &[Segment<'_>]) -> io::Result<Vec<LodGroup>> {
     let mut groups = Vec::new();
     for (index, node) in tree.nodes.iter().enumerate() {
-        // CreateTree builds a CLodGroup for category 1, type 7 (23A750).
+        // Tree creation builds a LOD group for category 1, type 7.
         if node.category() != 1 || node.node_type() != 7 {
             continue;
         }
@@ -402,7 +401,7 @@ fn lod_groups(tree: &ssf::Tree<'_>, segments: &[Segment<'_>]) -> io::Result<Vec<
             continue;
         };
         let segment = &segments[segment];
-        // The chain tag reads `PRGL` (the native "LGRP" word, byte-reversed).
+        // The chain tag reads `PRGL` (the "LGRP" word, byte-reversed).
         if segment.magic != *b"PRGL" {
             continue;
         }
@@ -427,7 +426,7 @@ fn lod_groups(tree: &ssf::Tree<'_>, segments: &[Segment<'_>]) -> io::Result<Vec<
                     f32::from_bits(word(0x24 + 4 * level)?),
                 )
             } else {
-                // Run 1E6AC8 tests only `count` ranges; a later child can
+                // The run tests only `count` ranges; a later child can
                 // never be selected.
                 (f32::INFINITY, f32::INFINITY)
             };
@@ -447,10 +446,10 @@ fn lod_groups(tree: &ssf::Tree<'_>, segments: &[Segment<'_>]) -> io::Result<Vec<
     Ok(groups)
 }
 
-/// CSsfHandler::SetLodMember 238C30: a modifier record (handler byte 0, set
-/// only by CreateTree's modifier branch for category 0/2 types 0x40..0x47)
-/// stops the walk with its subtree; any other node joins (AddChild, up to 64)
-/// and the walk recurses over its authored child array.
+/// The member walk: a modifier record (handler byte 0, set only by tree
+/// creation's modifier branch for category 0/2 types 0x40..0x47) stops the
+/// walk with its subtree; any other node joins (up to 64) and the walk
+/// recurses over its authored child array.
 fn lod_members(
     tree: &ssf::Tree<'_>,
     index: usize,
@@ -458,7 +457,7 @@ fn lod_members(
     never_shown: &mut Vec<u32>,
     depth: usize,
 ) -> io::Result<()> {
-    // The native walk has no guard; a cyclic child list would never end.
+    // The game's walk has no guard; a cyclic child list would never end.
     if depth > tree.nodes.len() {
         return Ok(());
     }
@@ -755,7 +754,7 @@ pub fn prepare(slots: &MapSlots<'_>, options: &MapSceneOptions) -> io::Result<Ma
                 tree: None,
                 node: None,
                 reason: format!(
-                    "slot 3 opcode-4 walk refused, scene asset handler+0x9E stays clear: {error}"
+                    "slot 3 opcode-4 walk refused, the scene asset's scale flags stay clear: {error}"
                 ),
             });
             false

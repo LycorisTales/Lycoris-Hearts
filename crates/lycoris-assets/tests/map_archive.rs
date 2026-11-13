@@ -79,7 +79,7 @@ impl AssetSource for Source {
 /// A read made inside an open session must not re-establish the session's
 /// identity: `AssetSource::revision` is `O(files)` on a folder source and
 /// `validate_revision`'s default takes it a second time, so one call is two
-/// full enumerations — half a second on the retail USA folder, charged to
+/// full enumerations — half a second on a full game folder, charged to
 /// whichever thread asked. `lycoris_formats::revision` states the rule
 /// ("preparation-boundary metadata revisions, never invoked from
 /// simulation/audio") and this test is where it is kept.
@@ -191,8 +191,8 @@ fn preparation_bounds_reads_and_retains_attachment_order() -> io::Result<()> {
     assert!(PreparedMapArchive::load(&source, 303, 60).is_err());
     source.changed = false;
     source.bytes[12..16].copy_from_slice(&100u32.to_le_bytes());
-    // GetKodsAddress (USA 0x304DD0) resolves each slot on its own: an
-    // attachment pointing past the archive is absent and the rest are kept.
+    // Each slot resolves on its own: an attachment pointing past the
+    // archive is absent and the rest are kept.
     let damaged =
         PreparedMapArchive::load(&source, 303, 60)?.ok_or_else(|| io::Error::other("missing"))?;
     assert_eq!(damaged.attachments()[0], None);

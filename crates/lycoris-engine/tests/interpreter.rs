@@ -269,11 +269,11 @@ fn timer_blocks_exact_frames() -> std::io::Result<()> {
     Ok(())
 }
 
-/// `[scr+0x34]`, ten words. Two slots must not see each other's locals.
+/// A slot's ten local words. Two slots must not see each other's locals.
 #[test]
 fn local_values_are_script_local() -> std::io::Result<()> {
     let mut host = TestHost::default();
-    // Command_14: control kind 1 (event value) both sides, operation 0 (copy).
+    // Command 0x14: control kind 1 (event value) both sides, operation 0 (copy).
     let payload = evd(&[
         0,
         0,
@@ -336,7 +336,7 @@ fn start_with_inherit_values_and_the_wait_record() -> std::io::Result<()> {
     let query = record.script_query();
     assert_eq!(query.script, Some(0x0063));
     assert_eq!(query.mode, Some(1));
-    assert_eq!(query.selector, 1, "the slot SetScriptNumber returned");
+    assert_eq!(query.selector, 1, "the slot set_script_number returned");
     assert_eq!(
         interpreter.slot(1).map(|slot| slot.script_number),
         Some(0x63)
@@ -422,7 +422,7 @@ fn command_01_replaces_an_arbitrary_slot_and_restores_the_lineage() -> std::io::
     );
     assert_eq!(
         replaced.values.mode, 0,
-        "script state+0x01 is fresh target state"
+        "the script state's mode is fresh target state"
     );
     assert_eq!(replaced.float_slot, [1, 2, 3, 4]);
     assert_eq!(replaced.angle_slot, [5, 6, 7, 8]);
@@ -438,8 +438,8 @@ fn command_01_replaces_an_arbitrary_slot_and_restores_the_lineage() -> std::io::
     Ok(())
 }
 
-/// A modded 0x01 whose count is 0 still names its target: USA Command_01
-/// reads word 0 through the cursor (0x2CDD98) without testing the count, so
+/// A modded 0x01 whose count is 0 still names its target: command 0x01
+/// reads word 0 through the cursor without testing the count, so
 /// the word after the header is the script it replaces itself with.
 #[test]
 fn command_01_with_a_short_count_reads_its_word_from_the_stream() -> std::io::Result<()> {
@@ -503,7 +503,7 @@ fn the_evd_headers_duplicate_class_decides_whether_a_second_copy_starts() -> std
     );
     host.payloads.push(Arc::from(resident(6).as_slice()));
     let refused = interpreter.set_script_number(&mut host, 3, 201, 1, 0, 0.0)?;
-    assert_eq!(refused.slot, None, "0x002E40C4: SetScriptNumber returns -3");
+    assert_eq!(refused.slot, None, "a duplicate start is refused with -3");
     assert!(refused.failed);
     assert!(refused.duplicate_refused);
     assert!(!refused.completed_during_install);

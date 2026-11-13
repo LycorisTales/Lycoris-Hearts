@@ -63,7 +63,7 @@ fn the_colour_rate_ramps_to_the_507_1_shade_and_scales_the_base_colour() {
         let scaled = ambient[lane] * product[lane];
         assert!(
             (scaled - expected[lane]).abs() < 1e-5,
-            "lane {lane}: {scaled} vs the console's {}",
+            "lane {lane}: {scaled} vs the expected {}",
             expected[lane]
         );
     }

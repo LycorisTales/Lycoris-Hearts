@@ -1,11 +1,12 @@
-//! AttachData_Main's source-owned member9 bank, independent of scene mode.
+//! A map's member-9 sound bank, attached from the map data independently of
+//! scene mode.
 use super::{EventAssets, World, audio::MapSoundBank};
 use crate::{bgm_control::BgmOrigin, native_sound::NativeBankLoad};
 use std::io;
 
 impl World {
-    /// USA275E28..54 and27602C..5C run only when a tree is attached/recreated.
-    /// Absent member9 leaves bank8 alone; a nonzero D8 refuses replacement.
+    /// Runs only when a tree is attached/recreated. An absent member 9 leaves
+    /// bank 8 alone; a pending bank load refuses replacement.
     pub(super) fn attach_map_sound_bank(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -53,8 +54,8 @@ impl World {
         Ok(())
     }
 
-    /// Stage D8's exact source before Sound. Its task4 admission still runs
-    /// after music processing and before the room request in CRadiSound::Run.
+    /// Stage the pending bank's exact source before Sound. Its load admission
+    /// still runs after music processing and before the room request.
     pub(crate) fn stage_map_sound_bank_load(&mut self) -> io::Result<()> {
         let Some(source) = self.audio.pending_map_bank else {
             return Ok(());
@@ -74,8 +75,9 @@ impl World {
         Ok(())
     }
 
-    /// The source receipt, followed by native Sync, publishes count+98 and
-    /// releases DC/D8. Reset can have already released an older DC owner.
+    /// The source receipt, followed by the sound Sync, publishes the bank
+    /// count and releases the pending load. Reset can have already released
+    /// an older load owner.
     pub(crate) fn complete_map_sound_bank_load(&mut self) -> io::Result<()> {
         let Some(load) = self
             .audio
@@ -93,7 +95,7 @@ impl World {
             .pending_map_bank
             .is_none_or(|source| load.request < source.request.serial)
         {
-            return Ok(()); // Native Reset retired that older RadiSound DC.
+            return Ok(()); // A sound reset retired that older load.
         }
         Err(io::Error::new(
             io::ErrorKind::InvalidData,

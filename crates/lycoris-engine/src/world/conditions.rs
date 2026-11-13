@@ -46,8 +46,8 @@ pub(super) fn condition_base_with_values(
     answer
 }
 
-/// USA CheckCondition_19(2C7D10) compares active Param hit/guard counters.
-/// Early-outs leave control bit7 clear, so inversion remains a predicate fold.
+/// Condition 0x19 compares the active parameter's hit/guard counters.
+/// Early-outs leave control bit 7 clear, so inversion remains a predicate fold.
 fn battle_attack_count(
     host: &mut WorldHost<'_>,
     word0: u32,
@@ -64,8 +64,8 @@ fn battle_attack_count(
         return Some(BaseResult::returned(false));
     }
     let (number, variant) = resolve_with_slot(host, word0 & 0xffff, (word0 >> 16) & 0xff, slots)?;
-    // SetAll3B6360 visits physical character slots. NumberID3B913C compares
-    // only the order instance's low byte, with no live/attach/team filter.
+    // Visits physical character slots and compares only the order instance's
+    // low byte, with no live/attach/team filter.
     let Some(character) = host
         .world
         .battle
@@ -79,10 +79,10 @@ fn battle_attack_count(
         return Some(BaseResult::returned(false));
     };
     let count = match host.world.battle.plugins.get(&character.actor)?.ids[3] {
-        // Base383xxx getters397550/397540 both return zero, including when
+        // The base parameter's getters both return zero, including when
         // another retained parameter object owns nonzero counters.
         0x400 => 0,
-        // Standard3AE100/3AE120 and Shot3AD140/3AD160 read their own counters.
+        // The standard and shot parameters read their own counters.
         0x401 | 0x402 => {
             if word0 & 0x1000_0000 != 0 {
                 character.attack_hit_times
@@ -101,11 +101,11 @@ fn battle_attack_count(
     ))
 }
 
-/// A NULL SCR_DATA caller (exit rows, RMF Jump). 2C7840 reads no SCR_DATA
-/// for 9900..9949 (2A88F0) or for the unused numbers that give (0, 0); the
-/// other arms dereference near-NULL memory and keep the port's stand-ins.
+/// A caller with no script data (exit rows, RMF Jump). Script abstraction
+/// reads no script data for 9900..9949 or for the unused numbers that give
+/// (0, 0); the other arms read near-null memory and keep the port's stand-ins.
 fn resolve(world: &World, number: u32, variant: u32) -> Option<(u32, u32)> {
-    // USA 2C7A80: 9963..9969 and numbers above 9971 resolve to (0, 0).
+    // 9963..9969 and numbers above 9971 resolve to (0, 0).
     if matches!(number, 9963..=9969 | 9972..) {
         return Some((0, 0));
     }
@@ -130,12 +130,12 @@ fn resolve(world: &World, number: u32, variant: u32) -> Option<(u32, u32)> {
     }
 }
 
-/// Native condition handlers receive the caller's SCR_DATA. In particular,
+/// Condition handlers receive the caller's script data. In particular,
 /// 9953..9962 are packed references in its ten locals, not global persons.
-/// A 99xx number that survives 2C7840 (a local holding 9900, say) resolves
-/// again: GetCharacterClass2 does so for every character lookup (280EF0), and
-/// bases 07/0C/0D/0E/10 call 2A88F0 explicitly (2C9778, 2C87F8, 2C86D8,
-/// 2C85E8, 2C8390), as SieveByNumberID does for base 13 (3B6DE4).
+/// A 99xx number that survives script abstraction (a local holding 9900, say)
+/// resolves again: the character lookup does so for every lookup, and bases
+/// 07/0C/0D/0E/10 call the global abstraction explicitly, as the battle
+/// number search does for base 13.
 fn resolve_with_slot(
     host: &mut WorldHost<'_>,
     number: u32,
@@ -149,8 +149,8 @@ fn resolve_with_slot(
     ))
 }
 
-/// CRadiScript::GetAbstractionCharacterNumber (USA 2C7840) alone, for base
-/// 0A, whose SearchScriptSlot (2C69D0) compares the result as it stands.
+/// Script abstract character numbers alone, for base 0A, whose script-slot
+/// search compares the result as it stands.
 fn abstract_with_slot(
     host: &mut WorldHost<'_>,
     number: u32,
@@ -173,9 +173,9 @@ fn character_parameter_with_slot(
 ) -> Option<BaseResult> {
     let (number, variant) = resolve_with_slot(host, word0 & 0xffff, 0, slots)?;
     let code = (word0 >> 16) & 255;
-    // CheckCondition07 passes getter mode1. Native26 returns the packed
-    // resolved identity (USA2885C0), including empty party slots as zero.
-    // USA 2C9780: a code of 75 or more calls no getter and compares 0.
+    // Condition 07 passes getter mode 1. Code 26 returns the packed resolved
+    // identity, including empty party slots as zero. A code of 75 or more
+    // calls no getter and compares 0.
     let left = if code >= 75 {
         Some(0)
     } else if code == 26 {
@@ -198,7 +198,7 @@ fn identity_with_slot(
     word0: u32,
     slots: &ConditionSlots<'_>,
 ) -> Option<BaseResult> {
-    // 2C950C passes an unwritten variant slot; 2C7840 fills it only for the
+    // An unwritten variant slot is passed; abstraction fills it only for the
     // forms that carry one, and the port starts it at zero.
     let (number, variant) = resolve_with_slot(host, word0 & 0xffff, 0, slots)?;
     identity_resolved(host.world, number, variant, (word0 >> 24) as u8)
@@ -213,7 +213,7 @@ fn character_parameter_resolved(
     word0: u32,
     word1: u32,
 ) -> Option<BaseResult> {
-    // Limit this newly validated native service to the field opt-in.
+    // Limit this newly validated service to the field opt-in.
     if !world.field_active {
         return None;
     }
@@ -242,9 +242,9 @@ fn character_parameter_resolved(
             .get(number)
             .map(crate::experience::total)
             .unwrap_or(0) as i32,
-        // Retail ENG286770: missing character/motion switch returns0.
-        // 2867B0 loads float+98; cvt.w.s returns its truncated integer.
-        // This is the clip-frame counter, not a float-bit comparison.
+        // A missing character/motion returns 0. The main motion's frame is a
+        // float; cvt.w.s returns its truncated integer. This is the
+        // clip-frame counter, not a float-bit comparison.
         69 => world
             .actors
             .find(number, variant)
@@ -265,14 +265,14 @@ fn facing_orientation_with_slot(
     word1: u32,
     slots: &ConditionSlots<'_>,
 ) -> Option<BaseResult> {
-    // USA 2C8E10 has no field gate: the facing test also runs in battle.
+    // No field gate: the facing test also runs in battle.
     let selector = (word1 >> 28) & 7;
-    // 2C8F60/2C92EC: selectors 3..7 compare against an unwritten f22.
+    // Selectors 3..7 compare against an unwritten f22.
     if selector > 2 {
         return None;
     }
     let subject = resolve_with_slot(host, word0 & 0xffff, (word0 >> 16) & 0xff, slots)?;
-    // Native checks subject presence before resolving the target abstraction.
+    // Subject presence is checked before resolving the target abstraction.
     if host.world.actors.find(subject.0, subject.1).is_none() {
         return Some(BaseResult::returned(false));
     }
@@ -314,8 +314,8 @@ fn facing_orientation_resolved(
     let yaw = placement.posture.yaw;
     let packed = (word1 >> 16) as u16;
     let radians = f32::from_bits(0x3c8e_fa35);
-    // CheckCondition_09 2C8E94..2C8F10: cvt.s.w, then mul.s by 11.25 and by
-    // the degree constant; the tolerance is one mul.s of twice the count.
+    // Condition 0x09: cvt.s.w, then mul.s by 11.25 and by the degree
+    // constant; the tolerance is one mul.s of twice the count.
     let offset = ee::mul(radians, ee::mul(11.25, f32::from(packed & 0x1f)));
     let tolerance = ee::mul(radians, f32::from(((packed >> 5) & 0x7f) * 2));
     if selector == 0 {
@@ -353,7 +353,7 @@ fn facing_orientation_resolved(
         2 => {
             let pose = match stand? {
                 StandLookup::Pose(pose) => pose,
-                // USA 2C93A0: orientation mode compares against angle 0.
+                // Orientation mode compares against angle 0.
                 StandLookup::Missing if orientation => {
                     return Some(BaseResult::returned(facing_yaws(
                         ee::add(yaw, offset),
@@ -387,8 +387,7 @@ fn facing_position(
     offset: f32,
     tolerance: f32,
 ) -> bool {
-    // CheckCondition_09 2C9040..2C90CC (and 2C9140..2C91CC): sub.s deltas,
-    // `c.eq.s 0` on both, atan2f 121678 (__ieee754_atan2f 11F0B8), add.s pi,
+    // Condition 0x09: sub.s deltas, `c.eq.s 0` on both, atan2f, add.s pi,
     // sub.s offset, then the fmodf/add.s 2pi wrap before the shared compare.
     let dx = ee::sub(subject[0], target[0]);
     let dz = ee::sub(subject[1], target[1]);
@@ -406,8 +405,7 @@ fn facing_position(
     facing_yaws(yaw, wrap_tau(target_yaw), tolerance)
 }
 
-/// fmodf 1216A8 (__ieee754_fmodf 11F4F0) by 2pi, then add.s 2pi when below
-/// zero.
+/// fmodf by 2pi, then add.s 2pi when below zero.
 fn wrap_tau(angle: f32) -> f32 {
     let tau = f32::from_bits(0x40c9_0fdb);
     let angle = super::fall_ground::fmodf(angle, tau);
@@ -418,8 +416,8 @@ fn wrap_tau(angle: f32) -> f32 {
     }
 }
 
-/// CheckCondition_09 2C91D0..2C92C4: both yaws wrapped, the sub.s arc folded
-/// past pi (sub.s from 2pi), abs.s, then `c.le.s` against the tolerance.
+/// Condition 0x09: both yaws wrapped, the sub.s arc folded past pi (sub.s
+/// from 2pi), abs.s, then `c.le.s` against the tolerance.
 fn facing_yaws(subject: f32, target: f32, tolerance: f32) -> bool {
     let tau = f32::from_bits(0x40c9_0fdb);
     let (subject, target) = (wrap_tau(subject), wrap_tau(target));
@@ -439,8 +437,8 @@ fn pad_buttons(
     word1: u32,
     slots: &ConditionSlots<'_>,
 ) -> Option<BaseResult> {
-    // USA 2C9E10/2C9E60 read GetConfigEventFlag(891/892) live, so a Command10
-    // earlier in the same Run is seen; the seed is the fallback without one.
+    // Config event flags 891/892 are read live, so a command 0x10 earlier in
+    // the same Run is seen; the seed is the fallback without one.
     let flag = |id| {
         slots
             .config_flag(id)
@@ -457,9 +455,8 @@ fn pad_buttons(
         flag(pad::BUTTON_CONFIG_FLAG_B),
     );
 
-    // IsWorkingFade(-1) (USA 2C9ED8 → 2B1770) ORs every fade slot, the
-    // battle-in fade included, as the port's own evidence does
-    // (battle_lifecycle `any_fade_working`).
+    // The fade test ORs every fade slot, the battle-in fade included, as the
+    // port's own `any_fade_working` does.
     let fade_running = world
         .dissolve
         .as_ref()
@@ -505,9 +502,9 @@ fn item_count_with_slot(
     word1: u32,
     slots: &ConditionSlots<'_>,
 ) -> Option<BaseResult> {
-    // CheckCondition_16 (USA 2C8310) abstracts the item only once the
-    // personal record exists: GetAbstractionItemNumber (2C74E0) reads
-    // 9900..9909 from the caller's locals and leaves other numbers as written.
+    // Condition 0x16 abstracts the item only once the personal record exists:
+    // abstract item numbers read 9900..9909 from the caller's locals and leave
+    // other numbers as written.
     let item = |item: u32| match slots.caller() {
         Some(slot) => Some(crate::abstraction::item(item, &slot.values).unwrap_or(item)),
         None => (!(9900..=9909).contains(&item)).then_some(item),
@@ -604,13 +601,12 @@ fn world_clock(world: &mut World, word0: u32, word1: u32) -> Option<BaseResult> 
 }
 
 impl World {
-    /// Stand 1012 of GetAbstractionStandPosNumber (USA 2C76F0..2C7750) with
-    /// config flag 220 set: step1_02 SieveByNumberID 3B6DC0 takes the
-    /// caller's raw default through 2A88F0 and the low byte of each order
-    /// instance, in SetAll 3B6360's physical slot order. The first match's
-    /// CBtlCharacter+8 (the order's stand, Initialize 38A91C) is the stand;
-    /// `Some(None)` is its -1 (no match). `None`: no battle task keeps
-    /// step1_02 resident, so the console calls whatever overlay is loaded.
+    /// Stand 1012 with config flag 220 set: the battle number search takes the
+    /// caller's raw default through the global abstraction and the low byte
+    /// of each order instance, in physical slot order. The first match's
+    /// battle character stand (the order's stand) is the stand; `Some(None)`
+    /// is its -1 (no match). `None`: no battle task is resident, so there is
+    /// no battle code to call.
     pub(crate) fn battle_formation_stand(
         &self,
         character: u16,
@@ -686,9 +682,9 @@ fn stand_lookup(
                 empty: false,
             }));
         }
-        // USA 2C76D0..2C76E8: with config flag 220 clear 1012 fails (-1).
-        // Set, the caller's default names a battle character (2C7718,
-        // step1 3B6DC0) whose formation stand is read like a literal one.
+        // With config flag 220 clear 1012 fails (-1). Set, the caller's
+        // default names a battle character whose formation stand is read like
+        // a literal one.
         1012 => {
             let battle = slots.config_flag(220).or_else(|| {
                 host.world
@@ -709,13 +705,13 @@ fn stand_lookup(
             }
         }
         0..=999 => code,
-        // Native SetError then -1 for values above 1013.
+        // An error is set, then -1 for values above 1013.
         _ => return Some(StandLookup::Missing),
     };
     let map = host.world.map.data_map()?;
-    // CBackGround::GetStandPosition (USA 2735B0) returns -1 with no
-    // landscape, for an index past the count (2B3CF8) and for an empty record;
-    // the provider answers `Ok(None)` for the first two.
+    // The stand position returns -1 with no landscape, for an index past the
+    // count and for an empty record; the provider answers `Ok(None)` for the
+    // first two.
     match host.assets.map_stand_position(map, code) {
         Ok(Some(pose)) if !pose.empty => Some(StandLookup::Pose(pose)),
         Ok(_) => Some(StandLookup::Missing),
@@ -723,7 +719,7 @@ fn stand_lookup(
     }
 }
 
-/// Native condition06 compares squared distance with the encoded 14-bit radius.
+/// Condition 6 compares squared distance with the encoded 14-bit radius.
 fn distance(
     host: &mut WorldHost<'_>,
     word0: u32,
@@ -804,8 +800,8 @@ fn identity_resolved(
         4 => (2001..2251).contains(&number),
         5 => (3001..3187).contains(&number),
         6 => (4001..4300).contains(&number),
-        // USA 2C9688..2C96F4: CBtlCharacterManager (sub-manager 0x12) holds
-        // a battle character in this character's slot (+0x20 + 4 * index).
+        // The battle character manager (sub-manager 0x12) holds a battle
+        // character in this character's slot.
         7 => {
             world.battle.managers_present
                 && world
@@ -863,7 +859,7 @@ fn script_running_or_resolvable(
     let byte7 = (word1 >> 24) as u8;
     let script = if byte7 & 0x20 != 0 {
         // The interpreter prepares this with the caller's locals, globals,
-        // and shared RNG. Native keeps the full returned 32-bit word.
+        // and shared RNG. The full returned 32-bit word is kept.
         slots.resolved_script_number()?
     } else {
         word1 & 0xffff
@@ -1026,10 +1022,10 @@ fn character_present_resolved(world: &mut World, number: u32, variant: u32) -> O
         return Some(BaseResult::returned(false));
     };
     let actor = world.actors.get(id)?;
-    // CheckCondition_14 USA2C85A8 reads the character's own +0x0A bit 0.
-    // Command11's character hide writes the SSF handler's flag instead
-    // (PushCharacterDisp 2C21B0), so a saved scene still counts its
-    // characters present; read the pre-push state while that hide is live.
+    // Condition 0x14 reads the character's own no-render bit 0. Command
+    // 0x11's character hide writes the SSF handler's flag instead, so a saved
+    // scene still counts its characters present; read the pre-push state
+    // while that hide is live.
     let own_hidden = world
         .script_environment
         .character_hidden
@@ -1069,11 +1065,10 @@ fn finish_word(world: &World, word0: u32) -> Option<BaseResult> {
     Some(BaseResult::returned(operand == actual))
 }
 
-/// CheckCondition_17 2C8178..2C82A8 (condition base 0x11, point mode):
-/// cvt.s.w of the unsigned radius (word1 low half) and degrees (bits
-/// 16..30), add.s(mul.s(degree constant, degrees), yaw), fast_sincosf
-/// 1E8E60, (0, 0, radius) turned by mula.s/madd.s, then add.s of the
-/// character's +0x20 position.
+/// Condition 0x17 (condition base 0x11, point mode): cvt.s.w of the unsigned
+/// radius (word1 low half) and degrees (bits 16..30), add.s(mul.s(degree
+/// constant, degrees), yaw), fast sin/cos, (0, 0, radius) turned by
+/// mula.s/madd.s, then add.s of the character's position.
 fn line_of_sight_point(position: [f32; 3], yaw: f32, word1: u32) -> [f32; 3] {
     let radius = (word1 & 0xffff) as f32;
     let degrees = (word1 >> 16) & 0x7fff;
@@ -1145,8 +1140,8 @@ fn line_of_sight(
     };
     let map = host.world.map.data_map();
     let mut ground = AssetGround::new(host.assets, map);
-    // CheckChara(s)BetweenLandLine (USA 2A2E20..2A2E44, 2A1CF0..2A1D10)
-    // return 0 when gpBackGround has no landscape.
+    // The between-land-line checks return 0 when the background has no
+    // landscape.
     if !ground.landscape() {
         return Some(BaseResult::returned(false));
     }

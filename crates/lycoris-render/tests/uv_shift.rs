@@ -78,7 +78,7 @@ fn record(selector: u32, parameter_address: u16, slot: u32) -> Vec<u8> {
 }
 
 /// The selector is VU quad 5 lane x of the batch-header UNPACK, and a record
-/// whose selector is not `_$Vu1UVShiftShader` consumes no pair at all.
+/// whose selector is not the UV-shift shader consumes no pair at all.
 #[test]
 fn a_records_selector_decides_whether_it_consumes_a_pair() -> std::io::Result<()> {
     let shifted = record(UV_SHIFT_SHADER as u32, 189, 0);
@@ -133,7 +133,7 @@ fn the_parameter_quads_low_bit_picks_the_pair() -> std::io::Result<()> {
     Ok(())
 }
 
-/// The native dispatcher reaches later lanes and stops at the first zero.
+/// The dispatcher reaches later lanes and stops at the first zero.
 #[test]
 fn shader_chain_reaches_uv_shift_after_vif_state_and_padding() -> std::io::Result<()> {
     let mut header = [[0u32; 4]; 7];

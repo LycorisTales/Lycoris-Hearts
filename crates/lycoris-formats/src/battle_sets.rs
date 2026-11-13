@@ -15,8 +15,8 @@ pub enum BattleSetKind {
     Tactics,
 }
 
-/// APT_SET_HEAD +0x10..+0x18, retained independently of the shared APC header.
-/// USA AttachTactics (0x385C00) starts APC_ONE_DATA at set +0x18.
+/// The APT set header's +0x10..+0x18, retained independently of the shared APC
+/// header. Attaching tactics starts the APC data at set +0x18.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TacticsMetadata {
     pub cost: u8,

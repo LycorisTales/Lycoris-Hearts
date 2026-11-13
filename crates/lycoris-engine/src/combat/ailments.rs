@@ -1,8 +1,8 @@
-//! Native CBtlChrQueerControl subclasses (USA 3B0E80..3B61E0).
+//! Battle ailment controllers, one per ailment kind.
 //!
-//! The level2 SE manager owns ailment duration/struggle. Param401 runs these
-//! onset and poison/fire controllers later in native actor order; damage
-//! callbacks return before timer/base stores on KO (3B2900/3B36F8).
+//! The level2 SE manager owns ailment duration/struggle. The parameter update
+//! runs these onset and poison/fire controllers later, in actor order; damage
+//! callbacks return before their timer and base stores on KO.
 use crate::actors::ActorId;
 use std::io;
 
@@ -49,9 +49,10 @@ pub enum AilmentOp {
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AilmentObservation {
-    /// Animation +C0 low24: the currently running motion number, or zero.
+    /// The animation's running motion (low 24 bits), or zero.
     pub effect_motion: u32,
-    /// IsDoingMotion also admits the current controller when +C0 is zero.
+    /// The motion test also admits the current controller when the motion is
+    /// zero.
     pub effect_motion_busy: bool,
     pub controlled_hero: bool,
     pub owner_attached: bool,
@@ -61,7 +62,7 @@ pub struct AilmentObservation {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AilmentControl {
-    /// Portable identity of the native allocated controller pointer. Zero is
+    /// Portable identity of the allocated controller pointer. Zero is
     /// an unowned pure constructor; World assigns a fresh identity on admission.
     pub incarnation: u64,
     pub ailment: u8,
@@ -76,9 +77,9 @@ pub struct AilmentControl {
     pub model_changed: bool,
     pub initialised: bool,
     pub snow_face_pending: bool,
-    /// Poison subclass +24; constructed at180 (3B2A60).
+    /// Poison timer; constructed at 180.
     pub poison_timer: f32,
-    /// Fire subclass +28 damage timer60 and +24 reaction timer180 (3B3800).
+    /// Fire damage timer (60); `fire_jump_timer` is the reaction timer (180).
     pub fire_timer: f32,
     pub fire_jump_timer: f32,
 }
@@ -110,8 +111,8 @@ impl AilmentControl {
             fire_jump_timer: if ailment == 4 { 180.0 } else { 0.0 },
         })
     }
-    /// Fire and Death use the inherited predicate (3AF4E0); the other eight
-    /// subclasses add their onset-step test. In particular Fire never reaches2.
+    /// Fire and Death use the inherited predicate; the other eight kinds add
+    /// their onset-step test. In particular Fire never reaches 2.
     pub fn effective(&self) -> bool {
         !self.neglect && (matches!(self.ailment, 4 | 10) || self.stage >= 2)
     }
@@ -222,7 +223,7 @@ impl AilmentControl {
         self.stage = 1;
     }
     /// Pure onset/base adapter. The live world uses the two phases separately
-    /// so native poison/fire callbacks occur before inherited Process.
+    /// so the poison/fire callbacks occur before the inherited base step.
     pub fn run(
         &mut self,
         sync: f32,
@@ -279,10 +280,9 @@ impl AilmentControl {
                 _ => {}
             }
         }
-        // Myopia::Process places its effect only while the LOOK pointer +0x24
-        // is live (USA 3B1FA0..3B1FB4). ModelingChanged 3B5C20 clears it and
-        // ModelingChangeFinished 3B5C50 resolves it again only after base
-        // Process sees the owner reattached (3B56A0..3B56CC).
+        // Myopia places its effect only while its LOOK node is live. A model
+        // change clears it, and the change's end resolves it again only after
+        // the base update sees the owner reattached.
         if self.ailment == 8
             && !self.model_changed
             && self.model_generation == observation.owner_model_generation
@@ -303,11 +303,12 @@ impl AilmentControl {
         self.advance_elapsed(sync, battle_loop)?;
         Ok(out)
     }
-    /// Base Process's callback precedes its fresh BattleLoop query.
+    /// The base step's callback precedes its fresh BattleLoop query.
     pub fn run_model_change(&mut self, observation: AilmentObservation) -> Vec<AilmentOp> {
         let mut out = Vec::new();
-        // Base Process runs after the subclass. A modelling change reapplies
-        // synchronization and owner state only once Attach2 is actually done.
+        // The base step runs after the subclass. A modelling change reapplies
+        // synchronization and owner state only once the second data attach is
+        // actually done.
         if self.model_generation != observation.owner_model_generation {
             self.model_changed = true;
             self.model_generation = observation.owner_model_generation;
@@ -324,14 +325,14 @@ impl AilmentControl {
                         exclude_particles: self.ailment == 7,
                     });
                     out.push(AilmentOp::Palette {
-                        // This arm admits only3/5/7: native palette IDs are2/3/4.
+                        // This arm admits only 3/5/7, whose palette IDs are 2/3/4.
                         index: u32::from(self.ailment / 2) + 1,
                         value: f32::from(u8::from(!self.neglect)),
                         immediate: true,
                     });
                 }
-                // Myopia's ModelingChangeFinished (USA 3B5C50) only resolves
-                // LOOK again; its mosaic filter belongs to stage0 alone.
+                // Myopia's model-change end only resolves LOOK again; its
+                // mosaic filter belongs to stage 0 alone.
                 4 => out.push(AilmentOp::VisualSetup(self.ailment)),
                 _ => {}
             }
@@ -359,14 +360,14 @@ impl AilmentControl {
                     exclude_particles: self.ailment == 7,
                 });
                 out.push(AilmentOp::Palette {
-                    // This arm admits only3/5/7: native palette IDs are2/3/4.
+                    // This arm admits only 3/5/7, whose palette IDs are 2/3/4.
                     index: u32::from(self.ailment / 2) + 1,
                     value: f32::from(u8::from(!value)),
                     immediate: true,
                 });
             }
-            // Myopia::SetNeglect (USA 3B1C90) toggles only its filter's
-            // +0x6C bit0 (VisualNeglect); it does not place the effect.
+            // Myopia's neglect toggles only its filter's hide bit
+            // (VisualNeglect); it does not place the effect.
             _ => {}
         }
         out
@@ -458,8 +459,8 @@ impl AilmentControl {
         }
     }
 }
-/// Literal unsigned-to-float lane from387F30/3B3680. Native uses the
-/// half/odd conversion for the high bit, before the ordered f32 arithmetic.
+/// Literal unsigned-to-float lane: the half/odd conversion for the high bit,
+/// before the ordered f32 arithmetic.
 fn unsigned_float(value: u32) -> f32 {
     let high_bit = (value as i32) < 0;
     let lane = if high_bit {

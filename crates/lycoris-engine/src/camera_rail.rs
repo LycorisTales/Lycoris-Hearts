@@ -11,7 +11,7 @@ pub struct RailTransition {
     duration: f32,
 }
 
-/// The values one call to RailTransition::run writes this Run.
+/// The values one call to RailTransition::run writes this frame.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailTransitionSample {
     pub pose: PosePair,
@@ -125,8 +125,8 @@ pub struct RailControlPoint {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailCameraFacts {
     pub index: u8,
-    /// `[rail+0x28]`, `[rail+0x30]`: the control points of the **target**
-    /// node's position channel, in key order.
+    /// The control points of the **target** node's position channel, in key
+    /// order.
     pub points: Vec<RailControlPoint>,
 
     pub target_rest: [f32; 3],
@@ -134,7 +134,7 @@ pub struct RailCameraFacts {
     pub camera_rest: [f32; 3],
 
     pub camera_animated: bool,
-    /// `[rail+0x24] != 0`: the target node has a SAF controller.
+    /// The target node has a SAF controller.
     pub target_animated: bool,
 }
 
@@ -168,13 +168,13 @@ impl RailTable {
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RailSolve {
-    /// Index into [`RailTable::cameras`] of `[this+0x10]`, the winning rail.
+    /// Index into [`RailTable::cameras`] of the winning rail.
     pub camera: usize,
 
     pub index: u8,
 
     pub frame: f32,
-    /// `[this+0x08]`, the winning distance.
+    /// The winning distance.
     pub distance: f32,
     /// Refinement rounds the winning camera used.
     pub rounds: u32,

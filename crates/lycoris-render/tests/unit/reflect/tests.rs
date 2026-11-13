@@ -42,7 +42,7 @@ fn live_basis_changes_azimuth_and_strips_nonuniform_scale() -> io::Result<()> {
 }
 
 #[test]
-fn identity_reflector_uses_native_vector_sign_and_quadrants() -> io::Result<()> {
+fn identity_reflector_uses_the_vector_sign_and_quadrants() -> io::Result<()> {
     for (eye, u) in [
         ([1., 0., 0.], 0.25),
         ([-1., 0., 0.], 0.75),

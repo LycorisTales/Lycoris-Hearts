@@ -10,10 +10,10 @@ impl CampCameraSnapshot {
         let mut fresh = SessionCamera::default();
         fresh.scene_map = camera.scene_map;
         fresh.display_option = camera.display_option;
-        // PushCameraSystem2C1E34..64 creates, initializes and activates the
-        // new camera. TransPers30B120..134 may build its matrix immediately,
-        // independently of the halted background camera-controller Run.
-        // This is the fresh constructor's actual pose, not the parked frame.
+        // Pushing a camera creates, initializes and activates it, and its
+        // perspective matrix may be built immediately, independently of the
+        // halted background camera controller. This is the fresh
+        // constructor's actual pose, not the parked frame.
         fresh.frame = Some(
             fresh
                 .system

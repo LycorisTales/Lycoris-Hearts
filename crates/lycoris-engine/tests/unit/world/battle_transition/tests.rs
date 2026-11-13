@@ -46,7 +46,7 @@ fn mode_request(mode: u8) -> crate::commands::request::EngineRequest {
 }
 
 #[test]
-fn authored_field_return_preserves_native_rejection_order() -> io::Result<()> {
+fn authored_field_return_preserves_rejection_order() -> io::Result<()> {
     let mut world = return_owner_world()?;
     world.battle.scene_mode = 3;
     world.map.displayed = None;
@@ -54,8 +54,8 @@ fn authored_field_return_preserves_native_rejection_order() -> io::Result<()> {
     assert_eq!(world.battle.scene_mode, 3);
     assert_eq!(world.field_transition_flags, [(0, false)]);
     assert!(world.accuracy_fault.is_none());
-    // With no map change in flight BG+14E8 reads 0 even with no map shown:
-    // CBackGround::Initialize (2764D0..27654C) cleared it.
+    // With no map change in flight the background mode reads 0 even with no
+    // map shown: background initialisation cleared it.
     world.battle.scene_mode = 0;
     world.execute(&mut super::super::NoAssets, mode_request(1))?;
     assert!(world.accuracy_fault.is_none());
@@ -96,7 +96,7 @@ fn authored_field_return_preserves_native_rejection_order() -> io::Result<()> {
 
 #[test]
 fn mode_zero_clears_flag_zero_and_skips_flag_99() -> io::Result<()> {
-    // ChangeGameMode 2C2E64..2C2EB4 rejects mode 0 before reading any owner.
+    // The game mode change rejects mode 0 before reading any owner.
     let mut world = World::new(
         lycoris_core::GameBuild::Usa,
         super::super::PlaybackPolicy::default(),
@@ -109,7 +109,7 @@ fn mode_zero_clears_flag_zero_and_skips_flag_99() -> io::Result<()> {
 
 #[test]
 fn a_mode_past_six_is_admitted_then_left_pending_by_the_scene() -> io::Result<()> {
-    // ChangeGameMode 2C2F68 admits it; GameModeChangeProc 2C467C has no arm.
+    // The mode change admits it, but the scene's mode switch has no arm for it.
     let mut world = return_owner_world()?;
     world.battle.runtime = None;
     world.execute(&mut super::super::NoAssets, mode_request(9))?;
@@ -126,7 +126,7 @@ fn a_mode_past_six_is_admitted_then_left_pending_by_the_scene() -> io::Result<()
 }
 
 #[test]
-fn preparation_starts_native_combat_only_after_an_accepted_request() {
+fn preparation_starts_combat_only_after_an_accepted_request() {
     let mut world = World::new(
         lycoris_core::GameBuild::Usa,
         super::super::PlaybackPolicy::default(),
@@ -149,9 +149,9 @@ fn preparation_starts_native_combat_only_after_an_accepted_request() {
     assert!(!world.apply_battle_transition(origin, &command(0x0a, 3)));
     let mut flags = crate::flags::EventFlags::from_words([0; 256]);
     world.capture_reaction_battle_flags(22, 0, &flags);
-    flags.set(0, true); // Authored fight prelude, before Command0A.
+    flags.set(0, true); // Authored fight prelude, before command 0x0A.
     assert!(world.apply_battle_transition(origin, &command(0x0a, 0x82)));
-    // ChangeGameMode sets flag 0; Command_0a 2CD4F8 then sets flag 99.
+    // The mode change sets flag 0; command 0x0A then sets flag 99.
     assert_eq!(world.field_transition_flags, vec![(0, true), (99, true)]);
     let request = world.battle_transition.last_request.as_ref().unwrap();
     assert_eq!(request.character, 22);
@@ -159,8 +159,8 @@ fn preparation_starts_native_combat_only_after_an_accepted_request() {
     assert_eq!(request.preparation.participants.len(), 1);
     assert!(!request.alternate);
     assert!(world.apply_battle_transition(origin, &command(0x0a, 6)));
-    // A second request while the battle owns the scene takes ChangeGameMode's
-    // native rejection path; it cannot replace the live receipt or roster.
+    // A second request while the battle owns the scene takes the mode
+    // change's rejection path; it cannot replace the live receipt or roster.
     assert_eq!(world.battle_transition.sequence, 1);
     assert_eq!(world.field_transition_flags.last(), Some(&(0, false)));
     assert!(

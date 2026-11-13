@@ -1,6 +1,5 @@
-// Mod feature `global-friend-exp` (ReMiX's GlobalFriendExp at USA 3824E0):
-// after Liquidate's participant award, every recruited friend outside the
-// party also gets the share.
+// Mod feature `global-friend-exp`: after the battle's participant award,
+// every recruited friend outside the party also gets the share.
 
 /// Actors 1 and 2 win as attached field-party members. Character 3 is in the
 /// configured party but not attached, so it earns no award; 4 and 5 are

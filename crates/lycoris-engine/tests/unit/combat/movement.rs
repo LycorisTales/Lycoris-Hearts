@@ -143,7 +143,7 @@ fn physical_approach_uses_closest_point_difference_and_apc_stop_range() {
         })
     );
     // The auxiliary point is the chosen self volume's centre. A far target
-    // must keep moving: native f7-f1 is100-10, not10-100.
+    // must keep moving: the difference is 100-10, not 10-100.
     let query = Query::default();
     assert_eq!(
         state.process(facts(), &query).unwrap().result,
@@ -179,7 +179,7 @@ fn physical_approach_uses_closest_point_difference_and_apc_stop_range() {
 }
 
 #[test]
-fn native_walkability_early_exits_and_line_attributes() {
+fn walkability_early_exits_and_line_attributes() {
     let collision = Some(WalkCollision {
         flags: 4,
         radius: 8.0,
@@ -433,8 +433,9 @@ fn crowded_fallback_cannot_reintroduce_an_actor_outside_initial_search() {
         &[],
     )
     .unwrap();
-    // 3AAD84 admitted only actors within20;3AB448 can only reduce that
-    // set. It must not add the actor50 units away and restore forward motion.
+    // Only actors within 20 are admitted, and the later pass can only reduce
+    // that set. It must not add the actor 50 units away and restore forward
+    // motion.
     assert_eq!(baseline, with_outside);
     assert_eq!(with_outside.detour_count, 1);
     assert!(with_outside.direction[0] < -0.99);
@@ -442,8 +443,8 @@ fn crowded_fallback_cannot_reintroduce_an_actor_outside_initial_search() {
 
 #[test]
 fn attack_approach_rejects_dead_targets_before_geometry_but_character_move_does_not() {
-    // Near/Far variants of both native movement plugins test IsLive first.
-    // Ordinary MoveToChara instead tests whether its transmitter is attached.
+    // Near/Far variants of both movement plugins test liveness first. Ordinary
+    // move-to-character instead tests whether its transmitter is attached.
     for kind in [MovementKind::Ground, MovementKind::Flying] {
         let query = Query {
             target: Some(MovementTarget {
@@ -484,7 +485,8 @@ fn attack_approach_rejects_dead_targets_before_geometry_but_character_move_does_
             assert!(frame.desired_move.is_none());
             assert!(query.requests.borrow().is_empty());
         }
-        // The same retained dead actor remains a valid MoveToChara target.
+        // The same retained dead actor remains a valid move-to-character
+        // target.
         state.start(id(0), character_request(), 0.0).unwrap();
         let frame = state.process(facts(), &query).unwrap();
         assert_eq!(frame.result, MovementResult::Moving);
@@ -494,8 +496,8 @@ fn attack_approach_rejects_dead_targets_before_geometry_but_character_move_does_
 
 #[test]
 fn move_to_direction_turns_with_libm_and_adds_on_vu0() {
-    // State_Run_MoveToDirection 3A89E4..3A8B44: sinf/cosf 1214D0/1212F8 of
-    // +0x50 turn (0, 0, 1, 0), `vmulx` by +0x78, `vadd` the own position.
+    // Move to direction: sinf/cosf of the turn rotate (0, 0, 1, 0), `vmulx` by
+    // the distance, `vadd` the own position.
     let query = Query::default();
     let mut state = MovementState::default();
     state.set_avert_distance(50.0).unwrap();
@@ -528,8 +530,8 @@ fn move_to_direction_turns_with_libm_and_adds_on_vu0() {
     );
 }
 
-/// SetMove 392E50..392E70: a non-zero bonus is div.s(cvt.s.w(bonus + 100),
-/// 100) then mul.s; the hero's zero bonus becomes 20 (392E40..392E48).
+/// A non-zero bonus is div.s(cvt.s.w(bonus + 100), 100) then mul.s; the hero's
+/// zero bonus becomes 20.
 #[test]
 fn movement_motion_scales_the_rate_like_set_move() {
     let direction = [3.0, 0.0, 4.0];
@@ -548,7 +550,7 @@ fn movement_motion_scales_the_rate_like_set_move() {
     assert_eq!(plain.rate.to_bits(), magnitude.to_bits());
 }
 
-/// NotObstacleDirection 3AC0A0..3AC304: conj(q) * (0, 0, w, 0) * q on VU0.
+/// Obstacle direction: conj(q) * (0, 0, w, 0) * q on VU0.
 #[test]
 fn model_forward_turns_the_position_w_axis_by_the_handler_quaternion() {
     // The identity keeps (0, 0, w).

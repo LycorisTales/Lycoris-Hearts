@@ -979,7 +979,7 @@ fn the_deadline_is_the_exact_rational_the_engine_states() {
 }
 
 #[test]
-fn reset_title_transport_refuses_a_world_without_a_native_receipt() -> io::Result<()> {
+fn reset_title_transport_refuses_a_world_without_a_reset_receipt() -> io::Result<()> {
     let mut worker = preparing_worker(31)?;
     worker.awaiting_preparation = None;
     worker.playing = false;

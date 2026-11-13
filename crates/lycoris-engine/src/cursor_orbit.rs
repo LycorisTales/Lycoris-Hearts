@@ -2,7 +2,7 @@ const SLOTS: usize = 20;
 const NEW_ALPHA: u8 = 0x26;
 
 /// EE `cvt.w.s` truncates a finite float to signed32 before the cursor stores
-/// its low signed halfword. Nonfinite geometry has no qualified native owner.
+/// its low signed halfword. Nonfinite geometry has no defined result.
 pub fn native_cursor_halfword(value: f32) -> Option<i16> {
     value.is_finite().then(|| value as i32 as i16)
 }
@@ -14,8 +14,8 @@ pub fn native_cursor_position(position: [f32; 2]) -> Option<[i16; 2]> {
     ])
 }
 
-/// USA31EDC0 rekeys target/current at the remaining duration, then 31EE34
-/// subtracts sync before evaluating the two zero-tangent controllers.
+/// Rekeys target/current at the remaining duration, then subtracts sync
+/// before evaluating the two zero-tangent controllers.
 pub fn moving_position(current: [f32; 2], target: [f32; 2], remaining: f32, sync: f32) -> [f32; 2] {
     if remaining <= 0.0 {
         return target;
@@ -69,8 +69,8 @@ impl CursorOrbit {
         }
     }
 
-    /// 2FD290: subtract two from each start alpha, propagate it to the
-    /// previous endpoint, and erase at most one fully expired oldest quad.
+    /// Subtracts two from each start alpha, propagates it to the previous
+    /// endpoint, and erases at most one fully expired oldest quad.
     pub fn decay(&mut self) {
         let mut at = self.head;
         let mut previous: Option<usize> = None;
@@ -91,9 +91,9 @@ impl CursorOrbit {
         }
     }
 
-    /// 2FD370: head==tail denotes empty, leaving at most nineteen active
-    /// slots. Overflow erases the oldest point before appending. The new
-    /// point is a degenerate quad until the next point supplies its endpoint.
+    /// head==tail denotes empty, leaving at most nineteen active slots.
+    /// Overflow erases the oldest point before appending. The new point is a
+    /// degenerate quad until the next point supplies its endpoint.
     pub fn set_point(&mut self, position: [i16; 2]) {
         let next = (self.tail + 1) % SLOTS as u8;
         if next == self.head {
@@ -108,9 +108,9 @@ impl CursorOrbit {
         segment.from = position;
         segment.to = position;
         segment.from_alpha = NEW_ALPHA;
-        // Native 2FD784..7A4 rewrites start colour and all four positions,
-        // but preserves this slot's old endpoint alpha. Usually it is zero;
-        // after overflow it can affect how long a resting point is retained.
+        // The start colour and all four positions are rewritten, but this
+        // slot's old endpoint alpha is kept. Usually it is zero; after
+        // overflow it can affect how long a resting point is retained.
         self.tail = next;
     }
 
@@ -140,9 +140,9 @@ impl CampOrbit {
         orbit: CursorOrbit::EMPTY,
         previous: None,
     };
-    /// 319550: decay before sampling. The first sample waits for a valid stop
-    /// and initializes only the remembered coordinate. Hidden presentation
-    /// does not reset this owner; deletion/recreation constructs a new one.
+    /// Decays before sampling. The first sample waits for a valid stop and
+    /// initializes only the remembered coordinate. Hidden presentation does not
+    /// reset this owner; deletion/recreation constructs a new one.
     pub fn run(&mut self, position: Option<[f32; 2]>, has_stop: bool) {
         let point = match position {
             Some(position) => match native_cursor_position(position) {
@@ -176,9 +176,9 @@ impl CampOrbit {
     }
 }
 
-/// Retained float coordinates and controllers shared by ordinary Camp cursors.
-/// USA31F970 keys target at time zero and current position at the remaining
-/// duration. Run31ED54..31EEB8 retargets a moving stop before decrementing that
+/// Retained float coordinates and controllers shared by ordinary camp cursors.
+/// The target is keyed at time zero and the current position at the remaining
+/// duration. Each frame retargets a moving stop before decrementing that
 /// duration; it does not reconstruct the departure object on a later picture.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]

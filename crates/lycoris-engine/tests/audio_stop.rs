@@ -6,7 +6,7 @@ use lycoris_engine::world::audio::{
 };
 use std::io;
 
-/// USA Command76 2D8D98..2D8E58: class-3 modes 1 and 2 always narrow to the
+/// Command 0x76: class-3 modes 1 and 2 always narrow to the
 /// resolved character; modes 0 and 3 keep the class mask.
 #[test]
 fn class_three_modes_one_and_two_always_narrow_to_one_character() -> io::Result<()> {
@@ -40,7 +40,7 @@ fn class_three_modes_one_and_two_always_narrow_to_one_character() -> io::Result<
         stop_se_key(0x30, 0, 0, ScriptIdentity::default()),
         (0x3000_0000, 0x7000_0000)
     );
-    // Class 1 mode 1 reloads its key from word1 (2D8D40): word0's byte goes.
+    // Class 1 mode 1 reloads its key from word 1: word 0's byte goes.
     assert_eq!(
         stop_se_key(0x11, 0x0142_0000, 0x0003_0004, ScriptIdentity::default()),
         (0x1000_0000 | (0x0003_0004 << 8), 0x7fff_ffff)

@@ -41,7 +41,7 @@ fn idle(hero: bool) -> ActionState {
 }
 
 #[test]
-fn full_volty_aura_uses_native_gates_and_success_only_unclamped_cooldown() -> io::Result<()> {
+fn full_volty_aura_uses_its_gates_and_success_only_unclamped_cooldown() -> io::Result<()> {
     let mut action = idle(false);
     action.motion_attribute = 2;
     let eligible = FullVoltyAuraFacts {
@@ -142,7 +142,7 @@ fn full_volty_aura_uses_native_gates_and_success_only_unclamped_cooldown() -> io
 }
 
 #[test]
-fn status_priority_matches_native_pending_requests() {
+fn status_priority_orders_pending_requests() {
     let mut a = idle(true);
     a.guard_latch = 2;
     a.backstep_state = 1;
@@ -374,7 +374,7 @@ fn chain_timers_count_down_and_juggle_resets_on_landing() {
 }
 
 #[test]
-fn magic_requires_countdown_event_and_strict_time_and_has_native_luck_levels() {
+fn magic_requires_countdown_event_and_strict_time_and_has_luck_levels() {
     let source = catalog();
     let mut a = idle(true);
     let mut random = EngineRandom::from_seed(7);
@@ -697,7 +697,7 @@ fn physical_arrival_waits_one_process_before_motion_and_replays_that_boundary() 
     let checkpoint = action.clone();
     let mut replay = checkpoint.clone();
     let mut replay_random = random.clone();
-    // Phase2 tests facing; it no longer reads the movement stop status.
+    // The second phase tests facing, not the movement stop status.
     let facing = ActionFrameFacts {
         approach: ApproachStatus::Failed,
         ..arrived
@@ -723,8 +723,8 @@ fn physical_arrival_waits_one_process_before_motion_and_replays_that_boundary() 
     Ok(())
 }
 
-/// USA ChangeStatus 0x397430..39744C keeps the prayer count as a word that
-/// stops at 0x7FFFFFFF; USA 0x3985F0..398604 stops the guard latch byte at 0.
+/// A status change keeps the prayer count as a word that stops at 0x7FFFFFFF;
+/// the guard latch byte stops at 0.
 #[test]
 fn prayer_count_is_a_word_capped_at_i32_max_and_guard_latch_stops_at_zero() -> io::Result<()> {
     let mut action = idle(true);
@@ -758,10 +758,10 @@ fn prayer_count_is_a_word_capped_at_i32_max_and_guard_latch_stops_at_zero() -> i
     Ok(())
 }
 
-/// USA Process 0x39861C..39863C and 0x3990B8..399128: +2AC and +2A0..+2A8
-/// are lowered by `sub.s` while above 0 and stored without a clamp.
+/// Action processing lowers the get-up and guard-counter windows by `sub.s`
+/// while above 0 and stores them without a clamp.
 #[test]
-fn guard_and_get_up_windows_go_below_zero_like_retail() -> io::Result<()> {
+fn guard_and_get_up_windows_go_below_zero_unclamped() -> io::Result<()> {
     let mut a = idle(true);
     a.post_get_up_window = 0.5;
     a.advance_latches(ActionFrameFacts {
@@ -784,8 +784,7 @@ fn guard_and_get_up_windows_go_below_zero_like_retail() -> io::Result<()> {
     Ok(())
 }
 
-/// USA 0x398A78..398ADC: without the conversation manager (battle task
-/// +0x1C) the magic charge draws no Random(100).
+/// Without the conversation manager the magic charge draws no Random(100).
 #[test]
 fn magic_charge_draws_only_with_a_conversation_manager() -> io::Result<()> {
     for manager in [true, false] {
@@ -809,7 +808,7 @@ fn magic_charge_draws_only_with_a_conversation_manager() -> io::Result<()> {
 
 #[test]
 fn prohibited_magic_charge_sets_link_refusal_only_from_zero() {
-    // DoMagicCharge 39A654..39A660: `bnez` +2CE skips the store of 1.
+    // A nonzero link refusal skips the store of 1.
     let source = catalog();
     let mut a = idle(true);
     a.prohibit_attack = true;

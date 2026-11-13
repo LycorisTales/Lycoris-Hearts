@@ -32,7 +32,7 @@ fn command(pop: bool, mask: u32, control: u32) -> Command11 {
 }
 
 #[test]
-fn ambient_get_value_keeps_native_time_zero_and_negative_duration_cancels() -> io::Result<()> {
+fn ambient_value_keeps_time_zero_and_negative_duration_cancels() -> io::Result<()> {
     let mut state = BackgroundEnvironment::default();
     state.attach(resource(733), Some(static_source([0.2, 0.4, 0.6])), true);
     state.play(0, 30.0, None, [1.0; 3])?;
@@ -63,7 +63,7 @@ fn animated_ambient_save_restores_full_quad_without_rewinding_its_live_writer() 
         }),
         true,
     );
-    // CreateTree's known manager copy is valid until the first SAF write.
+    // The tree build's known manager copy is valid until the first SAF write.
     assert!(world.map.environment.ambient_quad_qualified);
     let saved = [0.328125f32, 0.328125, 0.328125, 1.65625].map(f32::to_bits);
     let later = [0.5f32, 0.5, 0.5, 5.0].map(f32::to_bits);
@@ -111,7 +111,8 @@ fn unowned_ambient_quad_push_still_saves_and_restores_the_clear_colour() -> io::
         }),
         true,
     );
-    // A Run without a qualified SAF quad leaves +0x1460 to the live sampler.
+    // A run without a qualified SAF quad leaves the ambient colour to the
+    // live sampler.
     world.map.environment.run(None);
     assert!(!world.map.environment.ambient_quad_qualified);
     let live = world.map.environment.raw_1460;
@@ -124,12 +125,12 @@ fn unowned_ambient_quad_push_still_saves_and_restores_the_clear_colour() -> io::
             .iter()
             .any(|event| event.code == "session.clock.save_environment_partial")
     );
-    // PushAmbient's flag bit 4 keeps the first save across a repeat push.
+    // The ambient push's flag bit 4 keeps the first save across a repeat push.
     world.map.environment_colour = Some(0x00ab_cdef);
     world.script_environment_command(command(false, 4, 0))?;
     world.script_environment_command(command(true, 4, 0))?;
-    // PopAmbient's SetClearEnviromentColor (2C28DC) does not depend on the
-    // quad; the unowned quad keeps its live value and qualification.
+    // The pop's environment colour restore does not depend on the quad; the
+    // unowned quad keeps its live value and qualification.
     assert_eq!(world.map.environment_colour, Some(0x0012_3456));
     assert_eq!(
         world.camera_system.system.environment_colour(),
@@ -142,7 +143,7 @@ fn unowned_ambient_quad_push_still_saves_and_restores_the_clear_colour() -> io::
 }
 
 #[test]
-fn background_ambient_uses_native_day_or_pre_advance_clock_and_obeys_halt() -> io::Result<()> {
+fn background_ambient_uses_the_day_or_pre_advance_clock_and_obeys_halt() -> io::Result<()> {
     use crate::background::{BackgroundSlot, BackgroundSlots};
     use crate::world::{EventAssets, background_global};
     struct Assets {

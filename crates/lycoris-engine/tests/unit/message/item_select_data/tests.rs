@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn gift_membership_uses_retail_permission_and_variant_not_recipient_capacity() -> io::Result<()> {
+fn gift_membership_uses_item_permission_and_variant_not_recipient_capacity() -> io::Result<()> {
     let mut bytes = parameters();
     bytes[28 + 0x16] = 4;
     bytes[56 + 0x16] = 4;

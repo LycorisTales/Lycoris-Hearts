@@ -10,7 +10,7 @@ pub struct TrailVertex {
     pub colour: Vector,
 }
 
-/// The engine's own cap on `Alloc`. A pool larger than this is a finding, not a
+/// The engine's own cap on a pool allocation. A pool larger than this is a finding, not a
 /// silent success: nothing on the disc authors one and the DMA packet the
 /// engine builds per pass is bounded.
 pub const MAX_CAPACITY: usize = 1 << 16;
@@ -29,7 +29,7 @@ pub struct Pool {
     capacity: usize,
 
     alive: Vec<u64>,
-    /// `engine+0xAB8`, the round-robin cursor.
+    /// The round-robin cursor.
     cursor: usize,
     live: usize,
     pub position: Vec<Vector>,
@@ -39,8 +39,8 @@ pub struct Pool {
     pub colour: Vec<Vector>,
 
     pub previous_colour: Vec<Vector>,
-    /// Native stream tails: `connection - 1` for POINT, one for the owned
-    /// BROADLINE segment. Preprocedure shifts position/alpha, keeping birth RGB.
+    /// Stream tails: `connection - 1` for POINT, one for the owned
+    /// BROADLINE segment. Each frame shifts position/alpha, keeping birth RGB.
     pub trails: Vec<Vec<TrailVertex>>,
     pub velocity: Vec<Vector>,
     pub acceleration: Vec<Vector>,
@@ -130,7 +130,7 @@ impl Pool {
         self.trails[slot].fill(vertex);
     }
 
-    /// Shift from the tail towards the head, as native Preprocedure does.
+    /// Shift from the tail towards the head, as the game's per-frame preprocessing does.
     /// Each copied alpha loses `ordinal * alpha_step`; RGB is not shifted.
     pub fn advance_trail(&mut self, slot: usize, alpha_step: f32) {
         let head = TrailVertex {

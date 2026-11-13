@@ -188,7 +188,7 @@ fn supplied_disc_images_initialise_from_their_own_tables() -> io::Result<()> {
     for (name, build) in [
         ("LYCORIS_USA_ISO", GameBuild::Usa),
         ("LYCORIS_JAPAN_ISO", GameBuild::Japan),
-        // A modified USA disc: its own tables differ from the retail ones and
+        // A modified USA disc: its own tables differ from the shipped ones and
         // it must still initialise.
         ("LYCORIS_ALTERNATE_USA_ISO", GameBuild::Usa),
     ] {

@@ -1,4 +1,4 @@
-//! Retail field pad control in the CGame task after SceneAfter.
+//! Field pad control in the field game task, after the scene step.
 use super::{EventAssets, World};
 use crate::{
     animation_driver::{EzProcessor, EzResolution, FieldLasting},
@@ -102,9 +102,9 @@ impl World {
         pad: Ps2PadState,
         interpreter: &mut Interpreter,
     ) -> io::Result<()> {
-        // step1_01 CharacterControlByJoyPad3BC8E0 clears held and edge while
-        // CDebugFreeCameraTask owns gDebugFlag bit23. Native analog radius
-        // and connected state are still read at3BCD58; preserve those lanes.
+        // The pad's held and edge words are cleared while the debug free camera
+        // owns its debug flag. The analog radius and connected state are still
+        // read; keep those lanes.
         #[cfg(feature = "step2-debug")]
         let pad = if self.debug_runtime.native_flags & crate::debug_actions::FREE_CAMERA_FLAG != 0 {
             Ps2PadState {
@@ -115,9 +115,8 @@ impl World {
         } else {
             pad
         };
-        // CGame::CharacterControlByJoyPad USA387FCC..387FE0: a newly pressed
-        // Circle removes Cross from the new-press word before every later
-        // test, so the kick (3889E4) cannot start in that Run.
+        // A newly pressed Circle removes Cross from the new-press word before
+        // every later test, so the kick cannot start in that frame.
         let pad = if pad.pressed & crate::pad::CIRCLE != 0 {
             Ps2PadState {
                 pressed: pad.pressed & !crate::pad::CROSS,
@@ -150,15 +149,14 @@ impl World {
             );
         }
 
-        // CGame::Run 385390..3853A8 runs no Step while Radi+0x1AC (the
-        // pending game mode, ChangeGameMode 2C2F68) is nonzero.
+        // The field game runs no step while a game mode change is pending.
         if self.game_mode.pending != 0 {
             return Ok(());
         }
-        // CGame::Step5 383A90: after a camp request (+0x14 = 5) the next Run
-        // that sees the mode over (Radi+0x1AC != 3 for state 1, != 4 for
-        // state 2) calls PreLoad_PartyEquipment(true), sets Radi+0x176 bit5
-        // and returns to Step2 (+0x18 = 0, +0x14 = 2). No Step2 that Run.
+        // Step 5: after a camp request, the next frame that sees the mode over
+        // (pending mode != 3 for state 1, != 4 for state 2) preloads the party
+        // equipment, sets `flags_176` bit 5 and returns to step 2. No step 2
+        // that frame.
         if self.application.field_game.step5_state != 0 {
             let mode = if self.application.field_game.step5_state == 1 {
                 3
@@ -166,19 +164,17 @@ impl World {
                 4
             };
             if self.application.field_game.step5_state <= 2 && self.game_mode.pending != mode {
-                // PreLoad_PartyEquipment(true) 3833E0 → PreLoad_PartyWeapons
-                // 296490 (the equipment manager exists in the field).
+                // Preloading the party equipment preloads the party's weapons
+                // (the equipment manager exists in the field).
                 self.preload_field_party_weapons(assets)?;
                 self.application.flags_176 |= 0x20;
                 self.application.field_game.step5_state = 0;
             }
             return Ok(());
         }
-        // CharacterControlByJoyPad 387EE0..387F2C: no character slot, config
-        // flag 0 or 99, or CGame+0x34 bit0 returns at once. Bit0 is the
-        // talk/action lock CheckAround sets (387DDC..387E00) and
-        // RunPersonsAct rebuilds from the live mode 12/13 scripts
-        // (38C0A8..38C0C8, 38C450..38C4EC): the port's `talk_action_running`.
+        // No character slot, config flag 0 or 99, or the talk/action lock
+        // returns at once. The lock is set when looking around starts a talk
+        // and rebuilt from the live mode 12/13 scripts: `talk_action_running`.
         if invalidated
             || self.talk_action_running
             || self.persons.rebuild_stage != 0
@@ -192,26 +188,23 @@ impl World {
         else {
             return Ok(());
         };
-        // Field Step3 raises Radi+0x176 bit3 after a settled map attachment.
+        // Field step 3 raises `flags_176` bit 3 after a settled map attachment.
         if self.map.displayed.is_some() && self.map.transition.is_none() {
             self.application.flags_176 |= 0x08;
         }
 
-        // CharacterControlByJoyPad 387F78..387F9C: sp+0x140 is set when the
-        // hero has a move class whose byte +0x1E4 is nonzero. That byte is
-        // CCharacterFallControl (move+0x160) +0x84, the section ChangeSection
-        // 2B24F4 stores: the hero is jumping or falling. It gates the camp
-        // buttons (388008) and the heading request (3887D0).
+        // The hero counts as falling when it has a move class whose fall
+        // control is in its jumping or falling section. That gates the camp
+        // buttons and the heading request.
         let falling = self
             .actors
             .get(id)
             .and_then(|actor| actor.fall.as_ref())
             .is_some_and(|fall| fall.section != 0);
 
-        // 387FE8..388044: new-press & 0x1800, Radi+0x176 bit3, not falling,
-        // IsWorkingFade(0) == 0 and gpTalk+0xB5 == -1. No pending-mode test:
-        // a busy ChangeGameMode refuses inside 2C2E50 after the SE and the
-        // posture writes have run.
+        // New-press & 0x1800, `flags_176` bit 3, not falling, no fade working in
+        // slot 0 and the talk idle. No pending-mode test: a busy game mode
+        // change refuses after the SE and the posture writes have run.
         if pad.connected
             && pad.pressed & (crate::pad::TRIANGLE | crate::pad::R1) != 0
             && !falling
@@ -246,20 +239,18 @@ impl World {
                     p8: 0,
                 },
             });
-            // CRadiScene::ChangeGameMode 2C2E50: an accepted request stores
-            // config event flag 0 = 1 (2C2F80..2C2F94); every refusal stores
-            // it 0 (2C2E88, 2C2EE8, 2C2F38). 388150 returns either way.
+            // An accepted game mode change stores config event flag 0 = 1;
+            // every refusal stores 0. Control returns either way.
             let accepted = self.game_mode.request(mode, &mut self.application, 0)
                 == super::game_mode::ModeRequest::Accepted;
             interpreter.flags.set(0, accepted);
-            // 3880C8 CGame+0x14 = 5; 388104/388148 +0x18 = 1 (Triangle) or 2.
+            // Step 5 is entered with state 1 (Triangle) or 2.
             self.application.field_game.step5_state = if mode == 3 { 1 } else { 2 };
             return Ok(());
         }
 
-        // 388158..388198: the kick branch needs GetCharaLandAtari 290810 (a
-        // collision class) and motion +0xC0 & 0xFFFFFF == 8. It returns at
-        // 388338 before the clock message below is sent.
+        // The kick branch needs a land collision class and playing motion 8
+        // (low 24 bits). It returns before the clock message below is sent.
         if self.actors.get(id).is_some_and(|actor| {
             actor.collision_present
                 && actor
@@ -267,15 +258,15 @@ impl World {
                     .running()
                     .is_some_and(|clip| clip.index & 0x00ff_ffff == 8)
         }) {
-            // 3881A8..3881C8: ChangeMap before the +0x98 test.
+            // Change map before the next test.
             self.application.field_game.change_map = true;
-            // KickProcess 387160's bool is flag 0 | flag 99 (388300..388334),
-            // false here after the entry test.
+            // The kick's flag is config flag 0 | flag 99, false here after the
+            // entry test.
             self.run_field_kick(assets, id, pad, false, Some(&mut *interpreter))?;
             return Ok(());
         }
-        // 388340..38837C: held word (Radi+0x528) & 0x400 sends clock message
-        // 0xB, else 0xC, after the kick branch.
+        // Held word & 0x400 sends clock message 0xB, else 0xC, after the kick
+        // branch.
         let clock_message =
             if pad.connected && pad.held & crate::message::clock_window::CLOCK_PAD_BIT != 0 {
                 11
@@ -288,9 +279,9 @@ impl World {
             clock_message,
             None,
         );
-        // From here retail always reaches the tail ChangeMap (388C10) unless
-        // CheckAround starts a talk; the port's asset-missing returns below
-        // keep that request.
+        // From here the field game always reaches the tail map change unless
+        // looking around starts a talk; the asset-missing returns below keep
+        // that request.
         self.application.field_game.change_map = true;
         let Some(actor) = self.actors.get(id) else {
             return Ok(());
@@ -339,9 +330,8 @@ impl World {
                 flags: 6,
             },
         )?;
-        // 388428..3884AC read the ReadPad polar pair, pad+0x40 radius and
-        // pad+0x30 angle (ReadPad 2BE190..2BE23C: EE mul/add, sqrt.s, the 90
-        // clamp, atan2f 121678), each zero without the analog byte +0x5A.
+        // The pad's polar pair, radius and angle (EE mul/add, sqrt.s, the 90
+        // clamp, atan2f), each zero without the analog byte.
         let (angle, radius) = super::stick_rotate::stick_polar(pad.native_stick_position());
         let [look_x, look_z] = camera_look_xz(
             self.camera.position.as_array(),
@@ -363,18 +353,17 @@ impl World {
         });
         constrain_motion(&mut intent, effect_2074, flag334, flag890);
 
-        // 3887D0..3887E0: a falling hero (sp+0x140) takes the same
-        // no-heading branch as neutral input, 3888A8's posture freeze.
+        // A falling hero takes the same no-heading branch as neutral input,
+        // with the posture freeze.
         let mut heading = intent;
         heading.heading_requested &= !falling;
         self.request_field_heading(id, heading, current_motion);
-        // 3888E8..388944: CGame+0x28, then +0x24, count down.
+        // The two field-game timers count down.
         self.application.field_game.count_down(sync);
         let talk_started = self.run_actor_interaction(assets, id, pad, Some(&mut *interpreter))?;
 
-        // 3889E4..388A60: the kick-start gate. With it passed but no kick
-        // motion (+0x334 → +0x10 bit1), 388A60 still branches to 388B80 and
-        // the Run keeps its own rate.
+        // The kick-start gate. With it passed but no kick motion, control still
+        // skips to the rate tail and the frame keeps its own rate.
         let kick_gate = !talk_started
             && pad.connected
             && pad.pressed & crate::pad::CROSS != 0
@@ -389,18 +378,18 @@ impl World {
             && self.application.field_game.kick_wait == 0.0;
         let kicked = self.run_field_kick(assets, id, pad, talk_started, Some(&mut *interpreter))?;
         if kicked {
-            // 388A84..388AC8: f21 = 1.0 and the posture freeze, then 388B80.
+            // Rate 1.0 and the posture freeze.
             if let Some(actor) = self.actors.get_mut(id) {
                 actor.rotate.freeze_current();
             }
             intent.rate = 1.0;
         } else if talk_started {
-            // 388B70: motion 1, group 0; the rate stays.
+            // Motion 1, group 0; the rate stays.
             self.animation.move_end_differ_bits(&mut self.actors, id);
             select_talk_stop(&mut intent);
         } else if !kick_gate {
-            // 388AD8..388B6C. A passed kick gate without a kick motion
-            // (388A60 → 388B80) keeps the rate select_intent left.
+            // A passed kick gate without a kick motion keeps the rate
+            // select_intent left.
             let hero_percent = self.session_seed.as_ref().map_or(100, |seed| {
                 let configured = seed.state.config.hero_speed_setting();
                 hero_speed_percent(
@@ -439,7 +428,7 @@ impl World {
             actor.anim.set_play_speed(intent.rate);
         }
         self.change_field_zone(assets, id)?;
-        // 388C04..388C14: ChangeMap unless CheckAround started a talk.
+        // Change map unless looking around started a talk.
         self.application.field_game.change_map = !talk_started;
         Ok(())
     }
@@ -449,18 +438,15 @@ impl World {
         assets: &mut dyn EventAssets,
         id: crate::actors::ActorId,
     ) -> io::Result<()> {
-        // step1_01 388BAC..388BD4: with a collision class, GetCharaLandAtari
-        // 290810 is collision+0x10, so its +9 is the land camera word's
-        // second byte; one other than slot 0's +8 calls ChangeBgZone(0, zone,
-        // 0.0).
+        // With a collision class, the land collision's second camera byte; one
+        // other than slot 0's changes the background zone (0, zone, 0.0).
         if let Some(actor) = self.actors.get(id).filter(|actor| actor.collision_present) {
             let zone = (actor.floor.land_camera >> 8) as u8;
             if zone != self.map.visibility.zone(0) {
                 self.map.visibility.change_zone(0, zone);
-                // 273D60..273DA4: a shown type-1 "Zone" object also takes
-                // +0x570 = (1,1,1,1) and its +0x8C recompute, the slot-0 store
-                // of SetProgrammableColorRate 307070. Alpha 0.0 sends a hidden
-                // one down 273D00..273D18, which writes no colour.
+                // A shown type-1 "Zone" object also takes colour rate (1,1,1,1)
+                // and its recompute, the slot-0 programmable colour store. Alpha
+                // 0.0 sends a hidden one down the path that writes no colour.
                 if let Some(map) = self.map.data_map()
                     && let Some(pack) = assets.map_display_pack(map)?
                 {
@@ -480,17 +466,16 @@ impl World {
         Ok(())
     }
 
-    /// USA CGame::HeroProcess385CB0, between the Step dispatch and
-    /// RunPersonsAct. Above the120% speed-up rate (Feather Earring), the
-    /// hero's ground class receives one P_smoke01 request (+F0 bit2) each
-    /// time CGame+2C reaches `K - |Collision+40.xz|`; ChrGroundEffectRun
-    /// 295C60 emits it on the next Run.
+    /// Runs between the step dispatch and the persons' actions. Above the 120%
+    /// speed-up rate (Feather Earring), the hero's ground class receives one
+    /// P_smoke01 request each time the smoke timer reaches `K - |velocity.xz|`;
+    /// the ground effect emits it on the next frame.
     pub(crate) fn run_hero_speed_smoke(
         &mut self,
         sync: f32,
         interpreter: &Interpreter,
     ) -> io::Result<()> {
-        // GetCharacterClass2(9900, 0, null, 0xff) resolves the abstraction.
+        // The character-class lookup (9900, 0, null, 0xff) resolves the abstraction.
         let Some(id) = self
             .actors
             .find(u32::from(self.policy.current_character), 0)
@@ -518,10 +503,9 @@ impl World {
             self.hero_speed_smoke_timer = 0.0;
             return Ok(());
         }
-        // CGame::HeroProcess (step1_01) 385D1C..385DC8: the collision
-        // velocity +0x40 with Y cleared, VU0 length (`vaddq.x` 0 + Q),
+        // The collision velocity with Y cleared, VU0 length (`vaddq.x` 0 + Q),
         // `c.le.s` 0; `neg.s` speed `add.s` base, `c.lt.s` timer < that, then
-        // `add.s` gfSyncCount (385E54).
+        // `add.s` the sync count.
         use crate::fall_control::ee;
         let speed = crate::vu0::add(
             0.0,
@@ -540,7 +524,7 @@ impl World {
             return Ok(());
         }
         self.hero_speed_smoke_timer = 0.0;
-        // 385E30 sets +F0 bit2 only through an allocated ground class.
+        // The request bit is set only through an allocated ground class.
         self.battle_navigator_ground_pulse(id)
     }
 
@@ -574,14 +558,12 @@ impl World {
     }
 }
 
-/// CCamera::GetCameraLookAt 1B47C0: lanes 8, 0x18 and 0x28 of
-/// CHierarchicalObject::GetMatrix 1B3E40 (camera +0x90), i.e. column 2.
-/// MakeCameraMatrix 1B4E20 builds that matrix with MakeLookAtMatrix 1E8980,
-/// whose column 2 is the normalized eye-to-target direction and whose column
-/// 3 is the eye (+0x9C/+0xAC/+0xBC); the roll only turns columns 0 and 1, so
-/// column 2 is `look_at_world`'s forward column for any roll. Returns its x and
-/// z. A coincident eye and target (no direction to normalize) keeps the raw
-/// zero difference.
+/// The camera's look-at direction: column 2 of the camera's world matrix,
+/// which the look-at build makes the normalized eye-to-target direction
+/// (column 3 is the eye). The roll only turns columns 0 and 1, so column 2 is
+/// `look_at_world`'s forward column for any roll. Returns its x and z. A
+/// coincident eye and target (no direction to normalize) keeps the raw zero
+/// difference.
 pub(super) fn camera_look_xz(eye: [f32; 3], target: [f32; 3]) -> [f32; 2] {
     match crate::camera_runtime::look_at_world(eye, target, 0.0) {
         Ok(matrix) => [matrix[0][2], matrix[2][2]],
@@ -589,9 +571,7 @@ pub(super) fn camera_look_xz(eye: [f32; 3], target: [f32; 3]) -> [f32; 2] {
     }
 }
 
-/// CharacterControlByJoyPad 3883D0..388424: fmodf(3pi/2 - atan2f(look.z,
-/// look.x), 2pi) (sub.s at 3883F8, fmodf 1216A8), plus 2pi (add.s 388420)
-/// when below zero.
+/// fmodf(3pi/2 - atan2f(look.z, look.x), 2pi), plus 2pi when below zero.
 fn field_camera_yaw(look_x: f32, look_z: f32) -> f32 {
     const THREE_HALF_PI: f32 = f32::from_bits(0x4096_cbe4);
     const TAU: f32 = f32::from_bits(0x40c9_0fdb);

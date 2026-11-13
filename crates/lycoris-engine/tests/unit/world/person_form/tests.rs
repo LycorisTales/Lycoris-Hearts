@@ -164,9 +164,9 @@ fn form_party_model_gates_transition_finish_and_checkpoint() -> io::Result<()> {
 
 #[test]
 fn form_equipment_callback_grows_by_the_shared_random() -> io::Result<()> {
-    // Item 383's 0x9034 reaches grow row 2E16A0 inside the form; it draws
-    // Random(open stats) from the one global table (2E1808), in 2C/2E/2F/30
-    // order, like a script's D5.
+    // Item 383's 0x9034 reaches the stat-growth row inside the form; it draws a
+    // random open stat from the one global random table, in 2C/2E/2F/30 order,
+    // like a script's D5.
     let mut world = form_world(false, 0x9034)?;
     let mut random = crate::rng::EngineRandom::from_seed(7);
     let mut expected = random.clone();
@@ -191,7 +191,7 @@ fn form_equipment_callback_grows_by_the_shared_random() -> io::Result<()> {
 
 #[test]
 fn an_item_form_value_transforms_person_45() -> io::Result<()> {
-    // 2DFA70 on another character's item: value 1 is 2E4020 on literal 45.
+    // A form value on another character's item: value 1 transforms person 45.
     let world = form_world(false, 0x201c)?;
     let mut state = world.session_seed.as_ref().unwrap().state.clone();
     let mut effects = world.special_effects.clone().unwrap();

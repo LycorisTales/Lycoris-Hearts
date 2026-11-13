@@ -21,18 +21,12 @@ struct Triangle {
 /// collect, blend and commit passes and dispatches) and clears, writes and
 /// reads four RGBA16F mask lanes per region sample, plus its source arena
 /// twice. A layered pass costs a pass break and a destination snapshot of
-/// its layer's footprint. Fitted on a GTX 970 (DX12, 720p 4x): the title's
-/// few screen-sized triangles cost 3.4 ms of GPU layered against 17.6 ms
-/// ordered; `laggy_battle_new`'s 1,116 small chameleon triangles (~380
-/// layers in 7 batches) cost about the same either way.
+/// its layer's footprint. On a GTX 970 (DX12, 720p 4x) a few screen-sized
+/// triangles cost 3.4 ms layered against 17.6 ms ordered.
 ///
-/// Each pass also costs the CPU, which bounds a busy battle first: wgpu's
-/// begin and end, the snapshot copy and their barriers, recorded and then
-/// translated at `finish`. [`PASS_CPU_BYTES`] charges that in the same
-/// units. The Archdemon battle (`archdemon_orbs`, 2026-11-03) drew about
-/// 490 layers a picture: 43.5 ms of scene CPU and 47 ms frames layered,
-/// against 15.2 ms and 20 ms with every run ordered, and less GPU time too
-/// (6.5 ms against 6.9). That is about 58 us a layer.
+/// Each pass also costs the CPU, which bounds a busy battle first (pass begin
+/// and end, the snapshot copy and their barriers); [`PASS_CPU_BYTES`] charges
+/// that in the same units, about 58 us a layer.
 const ORDERED_BATCH_BYTES: u64 = 64 << 20;
 const ORDERED_SAMPLE_BYTES: u64 = 128;
 const LAYERED_PASS_BYTES: u64 = 1 << 20;
@@ -484,12 +478,10 @@ impl OrderedAlpha {
             return Ok(None);
         }
         // On DX12 a projected batch of more than one primitive draws wrong
-        // samples: the ParCame battle (laggy_battle_new, ticks 1416/1500)
-        // showed dotted lines where a chameleon's SHADOW_00 meets the target
-        // cursor. One primitive per batch, the layered projected path, or the
-        // same GPU through Vulkan all match the layered picture exactly; scene
-        // records batch correctly. Projected shadows are a few triangles, so
-        // they stay layered there (the battle's GPU time is unchanged).
+        // samples (dotted lines where a shadow meets the target cursor); one
+        // primitive per batch, the layered projected path or Vulkan all match
+        // the layered picture. Projected shadows are a few triangles, so they
+        // stay layered there.
         if self.projected_failed
             || self
                 .gpu
@@ -842,15 +834,14 @@ fn plan(
             }
             // A run of records with no surviving indices (wholly clipped)
             // records no colour draw on either path, so it must not end the
-            // pending Alpha run. Each such boundary cost a whole span: ReMiX
-            // 500/19's star field had 17 per picture, separated only by empty
-            // records.
+            // pending Alpha run; otherwise each such boundary would cost a
+            // whole span.
             if unit.indices.is_none() && selected.iter().all(|&(_, _, count)| count == 0) {
                 continue;
             }
-            // A DATE record (TEST_1 from `+0x59C`, USA 20E89C..20E8F4) tests the
-            // destination alpha, which the ordered batch does not model. It
-            // stays legacy, where its triangles take layered snapshots.
+            // A DATE record tests the destination alpha, which the ordered
+            // batch does not model. It stays legacy, where its triangles take
+            // layered snapshots.
             let blend = match selected {
                 [(item, _, count)] if *count != 0 => scene
                     .items
@@ -1085,9 +1076,9 @@ fn uniform_fba(
         let flags = u32::from_le_bytes(vertex[24..28].try_into().ok()?);
         // Unknown flags may acquire geometry semantics. Admit only today's
         // known non-point flags. FLAG_SCREEN_CAPTURE changes only the texel
-        // source (the CFilterTexture capture under the fragment, a copy taken
+        // source (the filter-texture capture under the fragment, a copy taken
         // before bucket 8, not the target), so its footprint is the triangle's;
-        // left out, every camouflage triangle (ParCame) fell back to one
+        // otherwise every camouflage triangle would fall back to one
         // destination snapshot per overlap layer.
         let known = FLAG_TEXTURED
             | FLAG_PREMULTIPLY

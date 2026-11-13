@@ -60,10 +60,10 @@ fn shader_chain_uses_matching_parameter_lane_and_stops_at_zero() -> io::Result<(
 }
 
 #[test]
-fn native_enemy_coefficients_replace_alpha_after_one_plus_normal_z() -> io::Result<()> {
-    // Retail 1602 member1 main body, q5=[4,48,44,0]. Offline native GIF
-    // TEX0 0x000788061D30B040 emits alpha64..76; paired additive TEX0
-    // 0x00078A061D40B0C0 emits19..57. These are authored coefficients,
+fn enemy_coefficients_replace_alpha_after_one_plus_normal_z() -> io::Result<()> {
+    // 1602 member 1's main body, q5=[4,48,44,0]. Its GIF TEX0
+    // 0x000788061D30B040 emits alpha 64..76; the paired additive TEX0
+    // 0x00078A061D40B0C0 emits 19..57. These are authored coefficients,
     // not fitted opacity constants.
     let body = Fresnel {
         bias: 76.8,

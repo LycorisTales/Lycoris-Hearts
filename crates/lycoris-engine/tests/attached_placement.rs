@@ -342,7 +342,7 @@ fn a_halted_parent_draws_and_carries_children_where_it_last_ran() -> io::Result<
     world.run_actors(&mut assets, 1.0)?;
     assert!(close(placed(&world, child), [-8901.0, -40.0, 612.0]));
 
-    // +0x09 set: no CCharacterManager::Run mask admits it, so neither its
+    // Halted: no character manager run mask admits it, so neither its
     // drawn root nor its children move with the PRS written meanwhile.
     if let Some(entry) = world.actors.get_mut(parent) {
         entry.halt_mask = 1;
@@ -387,9 +387,8 @@ fn a_model_less_parent_is_made_once_by_its_first_child() -> io::Result<()> {
     let mut assets = Assets::default();
     attach(&mut world, child, parent, [0u8; 16], false);
     world.run_actors(&mut assets, 1.0)?;
-    // AttachParent 28A918 links the bare handler; the child's MakeMatrix
-    // 1CEB18 makes it from its PRS, as 757/2's 4001 v1-v3 under 1062 v1 /
-    // 1064 show on console.
+    // Attaching links the bare handler; the child's matrix update makes it
+    // from its PRS, as 757/2's 4001 v1-v3 under 1062 v1 / 1064 show.
     assert!(
         close(placed(&world, child), [100.0, -100.0, 50.0]),
         "{:?}",
@@ -426,9 +425,9 @@ fn a_hidden_parent_holds_its_last_made_matrices_for_visible_children() -> io::Re
     };
     attach(&mut world, child, parent, name("HandBox_R"), false);
     world.run_actors(&mut assets, 1.0)?;
-    // USA SetCharaPosition28AE34 only dirties the hidden model's PRS. The
-    // child's MakeMatrix1CEAF0 reads the hand as last made, under the never
-    // run handler's identity +0x90 (757/2 console: 4089 at (47.3, -73, -1.3)).
+    // Placing the character only dirties the hidden model's PRS. The child's
+    // matrix update reads the hand as last made, under the never run
+    // handler's identity world matrix (757/2: 4089 at (47.3, -73, -1.3)).
     assert!(
         close(placed(&world, child), [20.0, -75.0, 13.0]),
         "{:?}",

@@ -89,7 +89,7 @@ pub struct Layout {
     pub offsets: Vec<Option<usize>>,
     /// Where the packets end and the tail begins: `+0x0C` when it lies
     /// between the table and the file end with every packet at or before it
-    /// (every USA and Japanese file), the file end otherwise.
+    /// (every shipped file), the file end otherwise.
     pub area_end: usize,
     /// Whether `+0x0C` is [`Self::area_end`] (and so moves with it).
     pub area_end_from_header: bool,

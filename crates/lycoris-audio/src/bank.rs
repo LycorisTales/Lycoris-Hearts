@@ -68,7 +68,7 @@ impl<'a> Bank<'a> {
 pub struct SeBank {
     slot: i32,
     label: String,
-    /// The bound body, saved once per allocation in a native sound snapshot.
+    /// The bound body, saved once per allocation in a sound-driver snapshot.
     #[serde_as(as = "lycoris_core::snapshot::SharedBytes")]
     bytes: Arc<Vec<u8>>,
     // The raw body is immutable between admission and vocal replacement.
@@ -143,7 +143,7 @@ impl SeBank {
     pub fn container(&self) -> io::Result<Seqw<'_>> {
         Seqw::parse(&self.bytes)
     }
-    /// `Csm_ sub_002E30` compares the halfword at record `+0x02`; the first
+    /// Looks up the halfword at record `+0x02`; the first
     /// match in stored order wins, so a duplicated program is unreachable.
     pub fn program(&self, program: u16) -> Option<&BankProgram> {
         self.programs.iter().find(|entry| entry.program == program)
@@ -252,7 +252,7 @@ impl SeBankSet {
     }
     /// Dialogue file incarnations retained solely for a tail do not become
     /// program providers for a successor. Ordinary resident-bank search keeps
-    /// its existing native load order.
+    /// its existing load order.
     pub(crate) fn isolate_file_programs(&mut self) {
         self.file_programs_home_only = true;
     }
@@ -275,13 +275,13 @@ impl SeBankSet {
             return;
         }
         let index = self.banks.len();
-        // Private identity only; never exposed as native pad/script state.
+        // Private identity only; never exposed as the game's pad/script state.
         bank.slot = i32::MIN + i32::try_from(index).expect("bank index fits i32");
         self.banks.push(Some(bank));
         self.file_banks.insert(key, index);
     }
     /// Keep the old body alive for voices while selecting the new resident
-    /// pointer for new sequences and native cross-bank program lookup.
+    /// pointer for new sequences and cross-bank program lookup.
     pub(crate) fn insert_resident_incarnation(
         &mut self,
         bank: SeBank,

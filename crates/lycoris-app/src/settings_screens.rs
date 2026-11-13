@@ -1,12 +1,13 @@
-//! The Settings menu in r_InitialSetting's own shape (USA step2_00).
+//! The Settings menu in the shape of the game's own Config menu.
 //!
-//! The top menu and each category use CConfigTopMenuWindow's layout (PAF
+//! The top menu and each category use the top-menu window's layout (PAF
 //! 0x1B2: a title, up to six rows at 44 px pitch, End). Every option opens
-//! CConfigSettingWindowBase (PAF 0x1B8): up to five choices at 32 px pitch,
+//! the setting window (PAF 0x1B8): up to five choices at 32 px pitch,
 //! an underline marker on the stored value and a three-line comment that
 //! follows the cursor. Confirm applies at once and the window stays open;
-//! Back returns to the row it came from. Retail rows keep their message data
-//! 9 packets; the port's own rows use the same layout with its own text.
+//! Back returns to the row it came from. The game's own rows keep their
+//! message data 9 packets; the app's own rows use the same layout with its
+//! own text.
 use crate::{
     game_settings::{ControllerDeviceView, ControlsEditor},
     native_settings::{NativeSettingsContext, NativeSettingsPicker, Page, RowAction},
@@ -14,7 +15,7 @@ use crate::{
     settings_text as words,
 };
 
-/// Text a window draws: a packet of message data 9, or the port's own words.
+/// Text a window draws: a packet of message data 9, or the app's own words.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ScreenText {
     Packet(u16),
@@ -41,7 +42,7 @@ impl ScreenText {
     }
 }
 
-/// USA message data 9 (CConfigMsg, disc file 204), packets 0..=33.
+/// USA message data 9 (disc file 204), packets 0..=33.
 const PACKETS: [&str; 34] = [
     "Settings Menu",
     "Screen",
@@ -92,14 +93,14 @@ pub(crate) const OPTION_PITCH: f32 = 32.0;
 pub(crate) const OPTION_ROWS: usize = 5;
 pub(crate) const TITLE_AT: [f32; 2] = [291.0, 30.0];
 pub(crate) const COMMENT_AT: [f32; 2] = [156.0, 282.0];
-/// CConfigSettingWindowBase::SetComment 0x419AB0: ChangeLinesPitch(0x1C).
+/// The option comment's line pitch, 0x1C.
 pub(crate) const COMMENT_PITCH: f32 = 28.0;
 pub(crate) const COMMENT_LINES: usize = 3;
 /// Where a step row's value starts, right of its label.
 pub(crate) const VALUE_OFFSET: f32 = 170.0;
 /// Custom Voices' value column: past "Light Guardsman".
 pub(crate) const VOICE_VALUE_OFFSET: f32 = 220.0;
-/// Mods is the port's own window: its rows start this much further left
+/// Mods is the app's own window: its rows start this much further left
 /// (near the comment's left edge) so longer mod names fit. Every other
 /// window keeps the original layout.
 pub(crate) const MODS_ROW_SHIFT: f32 = -140.0;
@@ -108,9 +109,9 @@ pub(crate) const MODS_VALUE_OFFSET: f32 = VOICE_VALUE_OFFSET - MODS_ROW_SHIFT;
 /// The marker's alpha once faded in (PAF 0x1BA: +12 for three frames).
 pub(crate) const MARKER_ALPHA: f32 = 36.0;
 
-/// Where the source's PAF 0x1B2/0x1B8 put the row objects. CCampCursor reads
-/// its target from the object, so a source that moves them (ReMiX's top menu
-/// has seven row slots, title at y 8 and End as object 9) moves the cursor too.
+/// Where the source's PAF 0x1B2/0x1B8 put the row objects. The cursor reads
+/// its target from the object, so a source that moves them (a modded top menu
+/// with seven row slots and End as object 9) moves the cursor too.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MenuLayout {
     /// Top-menu rows: objects 2.. up to End, the last object.
@@ -166,8 +167,8 @@ impl MenuLayout {
     pub(crate) fn top_slots(&self) -> usize {
         self.top_rows.len().min(TOP_ROWS)
     }
-    /// CCampCursor::GetTargetPosition 0x31FC40: the label's x and its
-    /// 32-high box bottom at scale 1.4, minus five.
+    /// The cursor's target: the label's x and its 32-high box bottom at
+    /// scale 1.4, minus five.
     pub(crate) fn cursor_point(&self, kind: WindowKind, slot: usize) -> [f32; 2] {
         let [x, y] = self.row(kind, slot);
         [x, y + 32.0 * 1.4 - 5.0]
@@ -193,9 +194,9 @@ pub(crate) fn window_ramp(ticks: f32) -> u8 {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WindowKind {
-    /// CConfigTopMenuWindow, PAF 0x1B2.
+    /// The top-menu window, PAF 0x1B2.
     Top,
-    /// CConfigSettingWindowBase, PAF 0x1B8.
+    /// The option window, PAF 0x1B8.
     Option,
 }
 
@@ -210,7 +211,7 @@ pub(crate) struct FrameRow {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FrameWindow {
     pub kind: WindowKind,
-    /// The window's alpha on the PS2 0..=128 scale.
+    /// The window's alpha on the GS 0..=128 scale.
     pub alpha: u8,
     pub title: ScreenText,
     pub rows: Vec<FrameRow>,
@@ -232,7 +233,7 @@ pub(crate) struct FrameWindow {
 }
 
 /// What the speaker room shows: the four configured speakers at their
-/// config+854 angles, Flau where the player walked her (room x, z), and the
+/// stored angles, Flau where the player walked her (room x, z), and the
 /// focused speaker's slot with whether it is picked up.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct RoomFrame {
@@ -497,7 +498,7 @@ pub(crate) fn category_rows(
                 rows.push(CategoryRow::option(OptionId::HapticStrength));
             }
             rows.push(CategoryRow::option(OptionId::Controller));
-            // The touch controls send PS2 buttons directly: no bindings to
+            // The touch controls send pad buttons directly: no bindings to
             // remap and no stick to calibrate, only their own rows.
             if game.selected_device.as_deref() == Some(crate::touch_overlay::DEVICE_ID) {
                 rows.push(CategoryRow::option(OptionId::TouchControls));
@@ -608,7 +609,8 @@ impl OptionRow {
 pub(crate) struct OptionWindow {
     pub title: ScreenText,
     pub rows: Vec<OptionRow>,
-    /// The stored value's row (`GetSelectIndex` - 1); `None` shows no marker.
+    /// The stored value's row (the selection index minus one); `None` shows
+    /// no marker.
     pub selected: Option<usize>,
 }
 
@@ -672,7 +674,7 @@ const ANTI_ALIASING: [&str; 5] = [
     "anti_aliasing.msaa8",
 ];
 
-/// Speaker Settings rows. Config+854 stores atan2(z, x) angles in the order
+/// Speaker Settings rows. The config stores atan2(z, x) angles in the order
 /// front right, front left, rear left, rear right; the menu shows each as
 /// degrees from straight ahead, limited so the four stay in pan order.
 pub(crate) struct SpeakerRow {
@@ -757,7 +759,7 @@ fn volume_value(audio: &crate::config::AudioSettings, row: usize) -> f32 {
     .unwrap_or(1.0)
 }
 
-/// A Speaker Settings row's config+854 slot; `None` for Default Positions.
+/// A Speaker Settings row's angle slot; `None` for Default Positions.
 pub(crate) fn speaker_slot(row: usize) -> Option<usize> {
     SPEAKERS.get(row).map(|speaker| speaker.slot)
 }
@@ -1046,7 +1048,7 @@ pub(crate) fn option_window(
             }
             // One row for the other source: Locate Other ISO until a valid
             // one is attached (both languages available), Clear Other Source
-            // from then on (user, 2026-11-10). A source that was refused
+            // from then on. A source that was refused
             // leaves the Locate row, whose help says why.
             if both && app.audio.alternate_voice_source.is_some() {
                 rows.push(OptionRow::keyed_command(

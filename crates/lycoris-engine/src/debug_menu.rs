@@ -1,5 +1,5 @@
-//! The requested subset of CRadiDebug from step2_99. Navigation is a Run
-//! input, so menu edits are replayed from the same native pad journal.
+//! The requested subset of the game's debug menu. Navigation is an update
+//! input, so menu edits are replayed from the same pad journal.
 use crate::{
     debug_actions::{DebugClockComponent, DebugMenuCommand, DebugRuntimeSnapshot},
     debug_editors::{DebugEditorFrame, DebugEditorKind},
@@ -25,8 +25,8 @@ pub enum DebugMenuItem {
     StartNewDay,
     StopTime,
     ShowAllFriends,
-    /// FuncNishiBtlQuickExit (debug step2_99 46B4B0): pick a result and the
-    /// battle ends on it. Only offered while a battle runs.
+    /// Battle quick exit: pick a result and the battle ends on it. Only offered
+    /// while a battle runs.
     EndBattle,
     BattleParameters,
     LoadScript,
@@ -35,7 +35,8 @@ pub enum DebugMenuItem {
     FriendList,
     EventFlags,
     EventValues,
-    /// Not native: gives an item through ItemGet10, as a field pickup does.
+    /// Not in the game's menu: gives an item through the item-get message, as a
+    /// field pickup does.
     AddItem,
 }
 impl DebugMenuItem {
@@ -66,7 +67,7 @@ impl DebugMenuItem {
             Self::AddItem => "Add Item",
         }
     }
-    /// Original SJIS pairs from the live step2_99 records95 and96.
+    /// The menu's Shift-JIS label pairs (records 95 and 96).
     pub const fn label_shift_jis(self) -> Option<&'static [u16]> {
         match self {
             Self::EventFlags => Some(&[
@@ -102,7 +103,7 @@ impl DebugMenuItem {
     }
 }
 
-// Keep the original relative order and fill the native fourteen-row page
+// Keep the original relative order and fill the fourteen-row page
 // before starting the next. Omitted handlers have no placeholder rows.
 pub const DEBUG_MENU_ROWS_PER_PAGE: usize = 14;
 pub const DEBUG_MENU_PAGES: [&[DebugMenuItem]; 2] = [
@@ -193,7 +194,7 @@ pub struct DebugMenuState {
     clock_numbers: [i32; 4],
     stand: u8,
     repeat: Repeat,
-    /// gDebugCharaNumber, also updated by the native character editor.
+    /// The debug character number, also updated by the character editor.
     pub selected_character: u32,
     processing_script: Option<u32>,
     processing_map_location: Option<u32>,
@@ -764,9 +765,9 @@ impl World {
                     self.apply_debug_menu_command(assets, interpreter, command)?
                 }
                 Action::Editor(kind) => {
-                    // FuncNishiBtlQuickExit returns to the main menu when
-                    // config flag 0xDC (in battle) is clear or a result is
-                    // already set (debug Radi+0x320, USA +0x31C).
+                    // Battle quick exit returns to the main menu when config
+                    // flag 0xDC (in battle) is clear or a result is already
+                    // set.
                     if kind == DebugEditorKind::BattleResult
                         && (!interpreter.flags.get(0xDC) || self.battle.result_word != 0)
                     {
@@ -808,8 +809,8 @@ impl World {
             }
         }
         if was_open && !self.debug_menu.is_open() {
-            // Scene already saw cause9 on this Run. Native watcher calls
-            // TaskEnd and Pause(0) before the following Scene boundary.
+            // The scene already saw cause 9 on this update. The menu's watcher
+            // ends the task and unpauses before the following scene boundary.
             self.debug_menu.pending_close = true;
         }
         self.debug_menu_refresh_processing(interpreter);
@@ -817,7 +818,7 @@ impl World {
     }
 
     /// Refresh after the script phase, immediately before a TickSnapshot is
-    /// published. The native CGame producer exists only during field gameplay.
+    /// published. The game's producer exists only during field gameplay.
     pub fn debug_menu_refresh_processing(&mut self, interpreter: &Interpreter) {
         if self.field_active && self.debug_runtime_snapshot().show_processing_status {
             self.debug_menu.processing_map_location = Some(interpreter.values.global[35]);
@@ -834,7 +835,7 @@ impl World {
         }
     }
 
-    /// CGame prints this before dispatching its field step. Capture after the
+    /// The game prints this before dispatching its field step. Capture after the
     /// script phase and before transition owners run, or on a held Sync Run.
     pub(crate) fn debug_menu_latch_field_step(&mut self) {
         self.debug_menu.processing_field_step = self.debug_processing_field_step();

@@ -1,7 +1,7 @@
 use crate::interpreter::ScriptSlot;
 use std::{collections::BTreeMap, sync::Arc};
 pub const PERSON_COUNT: usize = 0x131;
-/// DataCenter+0x50 holds 0x200 selection entries (RunScdListScr 3836EC).
+/// The schedule-selection list holds 0x200 entries.
 pub const SELECTION_CAPACITY: usize = 0x200;
 #[serde_with::serde_as]
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -134,9 +134,9 @@ pub struct PersonManager {
     pub requested_refresh: bool,
 
     pub cohort: u8,
-    /// USA EnablePersonManager(false) 283270 at CGame::TaskEnd removes
-    /// submanager 0x11 until the next Step0 (384FAC). Records stay alive and
-    /// gpCharaManager+0x54 stays set; only the 0x11 lookups see it absent.
+    /// Disabling the person manager at the game task's end removes
+    /// submanager 0x11 until the next startup step. Records stay alive and
+    /// reachable; only the 0x11 lookups see it absent.
     pub retired: bool,
 }
 impl Default for PersonManager {
@@ -162,11 +162,9 @@ impl PersonManager {
     pub fn get_mut(&mut self, number: u16) -> Option<&mut Person> {
         self.people.get_mut(number as usize)
     }
-    /// The schedule-selection list is DataCenter+0x50, 0x200 entries of
-    /// (person, slot). A finished entry is zeroed in place (RunScdListScr
-    /// 3835B8/383604..383610), and both writers put a person into the first
-    /// entry whose person word is 0 (SetScheduleListNumber 389160..389184,
-    /// MakeAllCharaSchedule 3839E8..383A0C), leaving the slot word alone; a
+    /// The schedule-selection list holds 0x200 entries of (person, slot). A
+    /// finished entry is zeroed in place, and both writers put a person into
+    /// the first entry whose person word is 0, leaving the slot word alone; a
     /// full list drops the person. Here a hole is person 0.
     pub fn push_selection(&mut self, person: u16) {
         if let Some(entry) = self.selection.iter_mut().find(|entry| entry.person == 0) {
@@ -202,8 +200,8 @@ pub(crate) fn run_selection(
         world.persons.requested_refresh = false;
         world.persons.initialized = true;
         world.persons.rebuild_stage = 2;
-        // MakeAllCharaSchedule stage 1 (383780..383884) leaves the
-        // DataCenter+0x50 list as it is.
+        // Stage 1 of building every schedule leaves the selection list as it
+        // is.
         for number in 1..PERSON_COUNT as u16 {
             let p = world.persons.get_mut(number).unwrap();
             p.previous_list = p.list;
@@ -248,7 +246,7 @@ pub(crate) fn run_selection(
     }
     match world.persons.rebuild_stage {
         2 => {
-            // USA3838FC..38390C: ShuffleLiveFlags, then Revival(0).
+            // Shuffle the live flags, then revive with 0.
             world.shuffle_chara_put_live_flags(assets, interpreter)?;
             world.revive_chara_put_live_flags(assets, interpreter, 0)?;
             let mut host = WorldHost { world, assets };
@@ -267,16 +265,15 @@ pub(crate) fn run_selection(
             {
                 return Ok(true);
             }
-            // 3839D0..383A18: persons 1..0x130 each take the first free
-            // entry.
+            // Persons 1..0x130 each take the first free entry.
             for number in 1..PERSON_COUNT {
                 world.persons.push_selection(number as u16);
             }
             world.persons.rebuild_stage = 4;
         }
         4 => {
-            // CGame::RunScdListScr 383500..38371C, in entry order. A
-            // finished entry becomes a hole in place; the call returns 1
+            // Run the schedule-list scripts in entry order. A finished entry
+            // becomes a hole in place; the call returns 1
             // while any entry holds a running slot or was just given one.
             let mut waiting = false;
             let mut i = 0;
@@ -284,12 +281,12 @@ pub(crate) fn run_selection(
                 let entry = world.persons.selection[i].clone();
                 let index = i;
                 i += 1;
-                // 383540..383544: an empty entry is skipped.
+                // An empty entry is skipped.
                 if entry.person == 0 {
                     continue;
                 }
                 if let Some(slot) = entry.slot {
-                    // 3835C8..383618: the slot's mode nibble 11 keeps it.
+                    // The slot's mode nibble 11 keeps it.
                     if interpreter
                         .slot(slot)
                         .is_some_and(|s| s.live() && s.mode() == 11)
@@ -297,8 +294,7 @@ pub(crate) fn run_selection(
                         waiting = true;
                         continue;
                     }
-                    // 383604..383610: both words zeroed, then the
-                    // DeleteOneCharacter check (383620..3836E4).
+                    // Both words zeroed, then the character-deletion check.
                     world.persons.selection[index] = Selection {
                         person: 0,
                         slot: None,
@@ -306,7 +302,7 @@ pub(crate) fn run_selection(
                     world.finish_person_selection(assets, interpreter, entry.person)?;
                     continue;
                 }
-                // 383558..3835C4: no free slot from 24 returns 1 at once.
+                // No free slot from 24 returns 1 at once.
                 let Some(slot) = interpreter.empty_slot(24) else {
                     waiting = true;
                     break;
@@ -322,11 +318,11 @@ pub(crate) fn run_selection(
                     0.0,
                 )?;
                 if let Some(slot) = result.slot {
-                    // 3835A0: +4 = the slot.
+                    // The entry's slot word takes the slot.
                     host.world.persons.selection[index].slot = Some(slot);
                     waiting = true;
                 } else {
-                    // 3835B0..3835B8: +0 = 0, then the deletion check.
+                    // The person word becomes 0, then the deletion check.
                     host.world.persons.selection[index] = Selection {
                         person: 0,
                         slot: None,
@@ -345,8 +341,7 @@ pub(crate) fn run_selection(
             {
                 world.persons.selection.pop();
             }
-            // MakeAllCharaSchedule 383A38..383A50: a 0 return clears +0x20
-            // and moves to stage 5.
+            // A 0 return releases the common slot and moves to stage 5.
             if !waiting {
                 world.persons.common_slot = None;
                 world.persons.rebuild_stage = 5;
@@ -456,10 +451,9 @@ pub fn run(
         if p.list == 0 {
             continue;
         }
-        // USA ActRun 38B30C..38B31C: +0x332 bit 0 calls
-        // CheckScheduleListChange 38B220 before the +0x7C test. Bit 0 is
-        // only set with a list (SetScheduleListNumber 389250, Step0
-        // 3851A8), so testing the list first cannot differ.
+        // Flag bit 0 checks for a schedule-list change before the list test.
+        // Bit 0 is only set with a list, so testing the list first cannot
+        // differ.
         if p.flags[2] & 1 != 0 {
             let payload = world
                 .persons
@@ -468,14 +462,13 @@ pub fn run(
                 .and_then(|a| a.lists.get(&(number, p.list)))
                 .cloned();
             let p = world.persons.get_mut(number).unwrap();
-            // 38B254: +0x02 = 0 in the delay slot, whether or not
-            // LoadStatusScdListData reports the list loaded (bit 2).
+            // The phase becomes 0 whether or not the list reports itself
+            // loaded (bit 2).
             p.phase = 0;
-            // 38B250: not loaded returns; ActRun goes on with this phase.
+            // Not loaded returns; the person's run goes on with this phase.
             if let Some(payload) = payload {
-                // 38B264..38B2B0: +0x258 = GetScdListData, +0x25C = 0,
-                // +0x260 = the person, +0x250 low nibble 0xF, bit 0
-                // cleared, +0x340 = 0 and +0x70 = 0. +0x33C is not written.
+                // A fresh schedule slot on the list data (status 0xF, the
+                // person), flag bit 0 cleared and both clocks zeroed.
                 let mut slot = ScriptSlot::empty(crate::interpreter::SLOT_COUNT);
                 slot.defaults.status = 15;
                 slot.defaults.character = number;
@@ -491,10 +484,9 @@ pub fn run(
             world.check_person_through(number);
         }
         crate::person_progress::run_person(world, assets, interpreter, number)?;
-        // USA ActRun 38B2D0 has no CheckMapInOut 389430. Its only callers are
-        // SettingMap 274AA4, Command_c1 2DAFBC, AllCheckMapInOut 389340/389384
-        // and RestartScheduleList 38A53C/38A550/38A678, so an actor an event
-        // script creates off the person's schedule map is never deleted here.
+        // The person's run has no map in/out check (only map setup, command
+        // 0xC1 and schedule restarts make one), so an actor an event script
+        // creates off the person's schedule map is never deleted here.
         let reaction_phase = world.persons.get(number).unwrap().phase >= 16;
         world.run_person_actor_entry(assets, interpreter, number)?;
         if reaction_phase {

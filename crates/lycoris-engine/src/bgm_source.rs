@@ -59,7 +59,7 @@ impl BgmBoundary {
     }
 }
 
-/// Catalog proof includes the actual selected retail entry, independently of
+/// Catalog proof includes the actual selected catalog entry, independently of
 /// the SAC body. A numeric music/disk mapping is never sufficient admission.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmCatalogEntryIdentity {
@@ -127,10 +127,10 @@ impl BgmSourceDescriptor {
             || self.catalog.table_address != 0x146740
         {
             return Err(invalid(
-                "BGM descriptor is outside the qualified retail kind0 zero-offset domain",
+                "BGM descriptor is outside the supported kind-0 zero-offset table",
             ));
         }
-        // The built-in table is the contiguous kind0 disk42..175 table.
+        // The built-in table is the contiguous kind-0 table of disks 42..175.
         if self.disk != self.music + 41 {
             return Err(invalid(
                 "BGM descriptor selected catalog row identity mismatch",
@@ -202,7 +202,7 @@ pub struct BgmOutputSpan {
     pub ee_tick: u64,
     pub iop_frame: u64,
     pub service_serial: u64,
-    /// Session-global logical serial, including native Reset/Stop/Play/Pop.
+    /// Session-global logical serial, including driver Reset/Stop/Play/Pop.
     pub span_serial: u64,
     pub source_rate: u32,
     pub ring_before: u32,
@@ -614,7 +614,7 @@ impl BgmWorkState {
     /// ownership and publication use the separately typed fingerprint above.
     pub fn digest(&self) -> [u8; 32] {
         let mut sha = Digest::new();
-        // Keep the canonical fresh traversal, including every native sound
+        // Keep the canonical fresh traversal, including every sound-driver
         // checkpoint word, while sending SHA complete blocks instead of one
         // four-byte update per word. The byte stream and its order are exact.
         let mut block = [0u8; 64];
@@ -813,7 +813,7 @@ impl BgmWorkState {
             });
         }
         // Optional host-only timing: separate immutable bank binding from
-        // music work and the exact native 800-sample sound advancement.
+        // music work and the exact 800-sample sound advancement.
         if let Some(cost) = &mut cost {
             cost.mark();
         }
@@ -927,9 +927,9 @@ impl BgmWorkState {
                             step.next.current.as_mut().ok_or_else(|| {
                                 unsupported("BGM Pop has no live synthesis owner")
                             })?;
-                        // USA Csd 0x37F0 matches the requested source to Push,
-                        // while both manager Play/Pop use CSound+0x90's CSac
-                        // (0x12F3A8/0x12F508). Rebind only the IOP producer;
+                        // The driver matches the requested source to the Push,
+                        // while manager Play and Pop both use the sound
+                        // object's one SAC stream. Rebind only the IOP producer;
                         // the latest track's live EE history/ring continue.
                         owner.checkpoint.restore_producer(&saved.producer)?;
                         admission.work.validate_checkpoint(&owner.checkpoint)?;
@@ -937,16 +937,16 @@ impl BgmWorkState {
                         owner.token = token;
                         owner.handle = 1;
                         owner.fault = None;
-                        // Successful Csd admission consumes saved-valid at
-                        // 0x3800. A later Push may establish another snapshot.
+                        // Successful driver admission consumes the saved-valid
+                        // flag. A later Push may establish another snapshot.
                         step.next.retained = None;
                         step.next.controls.ramp = crate::native_audio_ramp::LevelRamp::settled(0);
                         step.next.controls.ramp.to(127, ramp);
                     } else {
                         let checkpoint = if let Some(owner) = &step.next.current {
-                            // CSac::Play 0x13B3D0 resets queues on the existing
-                            // object; synthesis is zeroed only by its constructor
-                            // at 0x13C830. Replacement must keep this lineage for
+                            // A SAC Play resets queues on the existing object;
+                            // synthesis is zeroed only when the object is
+                            // constructed. Replacement must keep this lineage for
                             // a subsequent different-source Pop as well.
                             let mut checkpoint = owner.checkpoint.clone();
                             checkpoint.restart_producer(&admission.work.identity)?;
@@ -964,16 +964,17 @@ impl BgmWorkState {
                             retiring_stage: 0,
                             fault: None,
                         });
-                        // The legacy start_offset name denotes CSound Play
-                        // request+8: Csd 4AD4 latches its low16 fade-in duration,
-                        // not a compressed-byte or PCM seek. Fresh Play resets
+                        // The legacy start_offset name denotes the Play
+                        // request's fade word: the driver latches its low 16
+                        // bits as the fade-in duration, not a compressed-byte
+                        // or PCM seek. Fresh Play resets
                         // the producer and ramp; the existing EE synthesis and
                         // IOP ring owner survive. The wake below steps the ramp
                         // before the first Prepare.
                         step.next.controls.ramp = crate::native_audio_ramp::LevelRamp::settled(0);
                         if resume {
                             // The fresh fallback of a Pop keeps the Pop ramp
-                            // (PopMusic 12E0F0 stores +0x3C = 60) and drops
+                            // (a Pop fades in over 60) and drops
                             // any snapshot, as an admitted Pop does.
                             step.next.retained = None;
                             step.next.controls.ramp.to(127, ramp);
@@ -981,7 +982,7 @@ impl BgmWorkState {
                             step.next.controls.ramp.to(127, start_offset as u16);
                         }
                     }
-                    // Csd 0x4B54 clears the native played counter for both
+                    // The driver clears the played counter for both
                     // ordinary Play and producer Pop before the first wake.
                     step.next.controls.played_counter = 0;
                     step.next.emit(
@@ -1016,15 +1017,13 @@ impl BgmWorkState {
                     }
                 }
                 BgmSourceCommand::Push { token, handle } => {
-                    // CSoundManager::PushMusic 12E144..12E15C sends
-                    // CSound::PushSac 13F2C0 (SIF 0x18) with no handle, also
+                    // A music Push is sent (SIF 0x18) with no handle, also
                     // before the Play reply has given the EE one. In FIFO
                     // order the Play this slot sent is already applied, so
                     // the live owner is snapshotted by token alone. A Push
                     // that reaches no live owner of its slot (its Play not
-                    // yet sent) saves nothing valid; the Csd side of that
-                    // case was not read, so the snapshot is cleared and a
-                    // later Pop starts its source fresh (see Play above).
+                    // yet sent) saves nothing valid, so the snapshot is
+                    // cleared and a later Pop starts its source fresh.
                     let _ = handle;
                     step.next.retained = match step
                         .next
@@ -1041,8 +1040,8 @@ impl BgmWorkState {
                     };
                 }
                 BgmSourceCommand::QueryPlayed { token, handle } => {
-                    // CSound Main queries the global Csd played counter even
-                    // before PlayReply supplies a positive slot handle.
+                    // The sound main loop queries the global played counter
+                    // even before the Play reply supplies a positive handle.
                     let _ = handle;
                     let accepted = true;
                     step.next.emit(
@@ -1088,8 +1087,8 @@ impl BgmWorkState {
         // cannot retroactively make this wake report positive played time.
         step.next.controls.iop_frame = credit.iop_frame;
         if let Some(owner) = &mut step.next.current {
-            // Csd1B7C..1B98 counts entry first-on before the Stop-bit branch
-            // clears it at1C8C. The cleanup wake is still a played wake.
+            // The driver counts entry first-on before the Stop-bit branch
+            // clears it. The cleanup wake is still a played wake.
             if owner.handle == 1 && owner.checkpoint.first_on && owner.fault.is_none() {
                 step.next.controls.played_counter =
                     step.next.controls.played_counter.wrapping_add(1);
@@ -1246,7 +1245,7 @@ impl BgmWorkState {
                             &mut operations,
                             budget,
                         )?;
-                        // Csd 0x3D14/1C transfers B1 in header+0x14
+                        // The driver transfers the stream's end flag
                         // independently of prepared count / returned PCM.
                         // The cooperative FIFO cut may finish its one
                         // already-selected decode below before importing the
@@ -1308,18 +1307,19 @@ impl BgmWorkState {
         }
         if received_eof {
             if let Some(owner) = &mut step.next.current {
-                // USA CSac Main 0x13BFBC/0x13BFFC observes header+0x14,
-                // invokes handle-1 Stop(fade0), and enters +AC2. Keep every
-                // queued final cell / short tail until the actual next wake's
-                // Stop cleanup. Neither source EOF nor endpoint consumption
-                // clears liveness or fabricates a final 1024-frame return.
+                // On the end flag the SAC main loop stops handle 1 with
+                // fade 0 and starts retiring. Keep every queued final cell /
+                // short tail until the actual next wake's Stop cleanup.
+                // Neither source EOF nor endpoint consumption clears liveness
+                // or fabricates a final 1024-frame return.
                 owner.stop_pending = true;
                 owner.retiring_stage = 1;
                 step.next.cut()?;
             }
         }
-        // Actual management replies drive retiring SAC +AC independently of
-        // the already-cleared EE slot. A new Play still refuses at +AC2/3/4.
+        // Actual management replies drive the SAC's retiring stage
+        // independently of the already-cleared EE slot. A new Play is still
+        // refused while it retires.
         if let Some(owner) = &mut step.next.current {
             match owner.retiring_stage {
                 2 => {

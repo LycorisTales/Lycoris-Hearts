@@ -1,5 +1,5 @@
 //! The mission list and the training list read the Run's pad words
-//! themselves (CCampCursor::Run USA31EF3C/31EF4C) and consume nothing, so
+//! themselves through their camp cursors and consume nothing, so
 //! two open lists both act on one press. Each case passes the semantic input
 //! the session derives from the same words, as `session.rs` does.
 use super::*;
@@ -77,8 +77,8 @@ fn two_open_lists_both_move_on_one_down_press() {
 #[test]
 fn a_new_cross_drops_the_same_run_direction_in_both_lists() {
     let mut manager = open_both();
-    // CCampCursor::Run 31EF60..31EF78: Cross is in 0xFF0F, so neither
-    // cursor moves and each OnPush takes the Cross.
+    // Cross is in the cursor's 0xFF0F mask, so neither cursor moves and
+    // each list's push handler takes the Cross.
     manager.set_save_load_pad(CROSS | DOWN, CROSS | DOWN);
     manager.run(2, 1.0, Some(WindowInput::Confirm), None);
     assert_eq!(mission(&manager).cursor, 0);
@@ -101,7 +101,7 @@ fn a_new_cross_drops_the_same_run_direction_in_both_lists() {
 #[test]
 fn a_held_down_repeats_in_both_lists() {
     let mut manager = open_both();
-    // Repeat pulses with no new press (Radi+0x54C only).
+    // Repeat pulses with no new press (the repeat word only).
     for tick in 2..=4 {
         manager.set_save_load_pad(0, DOWN);
         manager.run(tick, 1.0, Some(WindowInput::Down), None);
@@ -141,7 +141,7 @@ fn the_detail_reads_new_press_cross_only() {
     window.send(11);
     window.run(MODAL_TRANSITION, None);
     assert_eq!(window.focus, MissionFocus::CurrentDetail);
-    // The 60-frame dwell (38F634..38F64C) runs out first.
+    // The 60-frame dwell runs out first.
     window.run_with_pad(61.0, None, (0, 0));
     // A held Cross pulse on the repeat word alone is not a new press.
     window.run_with_pad(1.0, None, (0, CROSS));
@@ -154,8 +154,8 @@ fn the_detail_reads_new_press_cross_only() {
     assert_eq!(window.phase, MissionPhase::Exiting);
 }
 
-/// CMissionSelectList::SetCursorPoints 38EC60..38EC84: with ten rows or
-/// fewer the last point's down link is the first point (and the first's up
+/// With ten rows or fewer the mission list's last cursor point's down link
+/// is the first point (and the first's up
 /// the last), so Up on the first row wraps to the last.
 #[test]
 fn up_on_the_first_of_five_rows_wraps_to_the_last() {

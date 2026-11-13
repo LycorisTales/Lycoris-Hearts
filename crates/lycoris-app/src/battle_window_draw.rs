@@ -1,4 +1,4 @@
-//! Battle HUD and talk fence drawn from their live native PAF primitive pools.
+//! Battle HUD and talk fence drawn from their live PAF primitive pools.
 use lycoris_engine::combat::{presentation::BattleHudFrame, window_frame::BattleWindowFrame};
 use lycoris_formats::paf;
 use lycoris_render::{
@@ -33,12 +33,12 @@ pub(crate) fn draw(
         )?;
     }
     if let Some(fence) = &frame.fence {
-        // FenceIn2ED0E8 seeds its helper's page with zero (system art).
+        // The fence helper's page is seeded with zero (system art).
         let start = items.len();
         draw_pose(items, images, frame, fence, None, 0, display, &mut sequence)?;
-        // FenceIn2ED0DC..F8 submits this helper at gnDefaultZ-0xF01001.
+        // The fence helper is submitted at the default depth minus 0xF01001.
         // Its PAF sprites use local depth32, but sorting that against text50
-        // reverses the native helper order and paints the border over text.
+        // reverses the helpers' submission order and paints the border over text.
         for item in &mut items[start..] {
             item.helper_priority = Some(overlay::PRIM_DEPTH_BASE - 0x00f0_1001);
         }
@@ -56,7 +56,7 @@ pub(crate) fn draw(
                 display,
                 &mut sequence,
             )?;
-            // Damage numbers and status icons sit where the retail lens puts
+            // Damage numbers and status icons sit where the game's lens puts
             // them and keep only their own hide tests, so in Fit to window
             // they also show over side-area characters. Volty and tactics
             // windows are laid out in the composed frame.
@@ -229,7 +229,7 @@ fn unsigned_float(value: u32) -> f32 {
     }
 }
 
-/// USA321B70: zero hides; the single-precision width conversion truncates.
+/// Gauge fill width: zero hides; the single-precision width conversion truncates.
 pub(crate) fn gauge_width(width: u16, value: u32, maximum: u32) -> io::Result<Option<u16>> {
     if value == 0 {
         return Ok(None);
@@ -256,8 +256,8 @@ pub(crate) fn draw_number(
 ) -> io::Result<()> {
     let scale = primitive.scale.unwrap_or([1.0, 1.0]);
     let position = primitive.position.unwrap_or([0, 0]);
-    // USA s_HeroNumberTexInfo: U0=0,V0=224,separatorU=200,V=224,
-    // digit20x32,PSMT4HH(44),CLUT4, native texture slot0x18.
+    // Hero number glyphs: U0=0, V0=224, separator U=200, V=224, digits 20x32,
+    // PSMT4HH (44), CLUT4, texture slot 0x18.
     let binding = paf::TexturePage::from_word(0x0041_2c18).binding(paf::PSMT8H);
     let page = page(images, frame, 0x18, binding)?;
     let strip = match maximum {
@@ -274,7 +274,7 @@ pub(crate) fn draw_number(
     for digit in strip.into_iter().filter(|digit| !digit.hidden) {
         let uv = sprites::page_uv([digit.u, 224], [20, 32], page.dimensions)?;
         let x = position[0].wrapping_add(digit.x as i16);
-        // ReflectSpriteState322470/78 copies the source origin to every
+        // The source origin is copied to every
         // digit; Volty's authored (20,24) centers it in the circular socket.
         let rect = sprites::plane_sprite(
             [x, position[1]],
@@ -303,7 +303,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gauge_truncates_and_hides_native_zero() {
+    fn gauge_truncates_and_hides_zero() {
         assert_eq!(gauge_width(280, 1, 3).unwrap(), Some(93));
         assert_eq!(gauge_width(280, 0, 0).unwrap(), None);
         assert_eq!(gauge_width(280, u32::MAX, u32::MAX).unwrap(), Some(280));

@@ -162,7 +162,7 @@ fn retained_scrolls_keep_duplicate_attachment_identity_and_camera_mode() -> io::
     assert_eq!(binding.scrolls[0].index, 2);
     assert_eq!(binding.scrolls[0].offset, [3, -4]);
     // A mode-2 attachment still binds with its retained counters. The draw
-    // camera updates those counters immediately before SetTag copies texels.
+    // camera updates those counters immediately before the texels are copied.
     let mut camera_bytes = bytes.clone();
     camera_bytes[0xe8..0xec].copy_from_slice(&2u32.to_le_bytes());
     let camera_segment = Segment {

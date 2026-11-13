@@ -59,7 +59,7 @@ pub struct Name<'a> {
     pub offset: usize,
     /// `+0x00`; both located consumers skip it (they pass `name + 4`).
     pub weight: f32,
-    /// 16 bytes, NUL padded, compared with `StrnCmp(..., 0x10)`.
+    /// 16 bytes, NUL padded, compared over at most 16 bytes.
     pub bytes: &'a [u8],
 }
 impl<'a> Name<'a> {

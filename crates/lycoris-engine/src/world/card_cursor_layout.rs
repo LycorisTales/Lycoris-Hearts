@@ -179,7 +179,7 @@ impl CardCursorLayout {
                 };
                 let entry = if shop { 72 } else { 12 };
                 match state.focus {
-                    // USA2F9000,39A9C0 register objects21..28.
+                    // The shop and present lists register objects 21..28.
                     Focus::List if !state.rows.is_empty() => self.target(
                         base,
                         entry,
@@ -188,7 +188,7 @@ impl CardCursorLayout {
                         state.cursor as u32,
                         wide,
                     ),
-                    // USA31B200: price-row anchor is copied when quantity opens.
+                    // The price-row anchor is copied when quantity opens.
                     Focus::Quantity => {
                         let list = self.plate(base, entry, f32::MAX, wide)?;
                         let anchor = self
@@ -207,7 +207,7 @@ impl CardCursorLayout {
                                 .float_target(),
                         )))
                     }
-                    // USA2F7CB0/2F7950: objects7/8, same manager as the list.
+                    // Objects 7/8, same manager as the list.
                     Focus::Confirm | Focus::Equip | Focus::Leave => {
                         let base = if state.focus == Focus::Equip {
                             410
@@ -305,8 +305,8 @@ impl CardCursorLayout {
             WindowProcessState::CampStyle(window) => {
                 if let Some(state) = &window.event_item_replacement {
                     use crate::message::event_item_replace::Phase;
-                    // The list's cursor is back on its stop while the ask
-                    // window plays its exit (CEvLastAskWindow, USA3943F0).
+                    // The list's cursor is back on its stop while the last
+                    // question window plays its exit.
                     if state.exiting || state.finished || state.panel_clock() < 9. {
                         return Ok(None);
                     }
@@ -358,7 +358,7 @@ impl CardCursorLayout {
                         _ => Ok(None),
                     };
                 }
-                // USA39EDF0/39F700/39D800: all party panels share one owner.
+                // All party panels share one owner.
                 for card in window
                     .camp_cards()
                     .into_iter()

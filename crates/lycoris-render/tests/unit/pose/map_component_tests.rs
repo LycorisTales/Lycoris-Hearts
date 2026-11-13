@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn measured_nuevo_moon_rotation_reproduces_native_basis() -> io::Result<()> {
+fn measured_nuevo_moon_rotation_reproduces_the_basis() -> io::Result<()> {
     let rotation = [-0.052_411_918, -0.547_763_6, 0.037_116_49, 0.834_164_5];
     let pose = ScenePose::stored().with_measured_node_rotation(16, 272, 271, rotation)?;
     assert_eq!(pose.node(271).rotation, Some(rotation));
@@ -127,9 +127,9 @@ fn inherited_visibility_resolves_later_runtime_parents_and_rejects_cycles() -> i
     Ok(())
 }
 
-/// CSsfHandler::CreateTree USA 23BFF8 serves types 6 and 9 alike and calls
-/// SetVisibility(+0x20) (23C094), so a type-6 parent's authored 0.0 hides an
-/// inheriting child. Type 10 (23C0C8) never calls it and keeps 1.0.
+/// Building the tree serves types 6 and 9 alike and sets the authored
+/// visibility (`+0x20`), so a type-6 parent's authored 0.0 hides an
+/// inheriting child. Type 10 never sets it and keeps 1.0.
 #[test]
 fn type_six_reads_authored_visibility_and_emitters_keep_one() -> io::Result<()> {
     let mut records = [[0u8; 0x90]; 3];

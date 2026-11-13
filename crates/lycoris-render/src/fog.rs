@@ -44,8 +44,8 @@ pub struct FogRecord {
     pub near: i32,
     /// `+0x18`, a signed integer distance.
     pub far: i32,
-    /// `+0x0F`, `+0x1A`, `+0x1B` and the high byte of `+0x10`: still unread by
-    /// any located handler, kept so the claim stays checkable.
+    /// `+0x0F`, `+0x1A`, `+0x1B` and the high byte of `+0x10`: unused, kept so
+    /// the record stays checkable.
     pub still_unread: [u8; 4],
 }
 
@@ -145,7 +145,7 @@ pub struct FogDayChannels {
     /// The frame the channels were evaluated at, through
     /// [`crate::ambient::ambient_channel_frame`].
     pub frame: f32,
-    /// Independent native fog colour/control argument.
+    /// Independent fog colour/control frame argument.
     pub colour_control_frame: Option<f32>,
     pub colour: ChannelValue,
     pub near_rate: ChannelValue,
@@ -258,7 +258,7 @@ pub fn sample_day_fog(
     sample_fog_at_frames(slot4, segment_limit, limits, frame, frame)
 }
 
-/// Keep native distance and colour/control frames distinct. The colour
+/// Keep the distance and colour/control frames distinct. The colour
 /// evaluator retains its explicit qualified domain; no wrapped fallback.
 pub fn sample_fog_at_frames(
     slot4: Option<&[u8]>,

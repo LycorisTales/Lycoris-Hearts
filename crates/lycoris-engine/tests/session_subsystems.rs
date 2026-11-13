@@ -128,7 +128,7 @@ impl EventAssets for TestAssets {
     ) -> io::Result<Option<lycoris_engine::world::PackageFacts>> {
         Ok(Some(lycoris_engine::world::PackageFacts {
             present: true,
-            // These synthetic packages deliberately exercise the native
+            // These synthetic packages deliberately exercise the
             // Option-owned head-look/Eye/face commands (RCAD+09 bit4).
             attributes: lycoris_engine::actors::AttributeFacts {
                 option_class: true,
@@ -314,7 +314,7 @@ fn every_integrated_family_executes_its_representative_command() -> io::Result<(
         .ok_or_else(|| io::Error::other("no actor"))?;
 
     assert!(actor.render.no_render, "argument bit 7 hides");
-    assert!(actor.render.inhibited, "InhibitionCharacter always runs");
+    assert!(actor.render.inhibited, "the inhibition step always runs");
     assert_eq!(actor.ground_airborne_mask, 0);
     assert_eq!(
         actor.ground_effect_warmup, 3,
@@ -322,19 +322,19 @@ fn every_integrated_family_executes_its_representative_command() -> io::Result<(
     );
     assert!(
         actor.render.hierarchy_transform,
-        "+0x0A bit 2 is always set"
+        "the hierarchy-transform bit is always set"
     );
     // Head-look: the option arm armed a capture and the IK bit.
     assert_eq!(
         actor.head_look.flags & (0x01 | 0x04),
         0x05,
-        "the option arm sets the IK bit (0x002F06E0) and arms the capture"
+        "the option arm sets the IK bit and arms the capture"
     );
     assert!(actor.animation.head_look_requested);
     // Movement: one allocated point and a running walk.
     assert_eq!(actor.movement.points().len(), 1);
-    assert_eq!(actor.movement.state(), 1, "MoveStart armed PointMove");
-    // This script-only fixture has no native field class2. E0 completes its
+    assert_eq!(actor.movement.state(), 1, "move start armed point move");
+    // This script-only fixture has no field class 2. E0 completes its
     // source NULL-manager branch without retaining a placement life binding.
     assert!(world.chara_put.is_empty());
     // Camera: the pose the frame was built from.
@@ -384,7 +384,7 @@ fn the_snapshot_publishes_the_camera_frame_the_message_page_and_the_actor_state(
         ],
     ));
     // Keep the mode-1 script alive while observing its talk window.
-    // Command00 now releases slot 2 and closes that window natively.
+    // Command 0x00 releases slot 2 and closes that window natively.
     words.extend(command(0x03, 0, &[1, 60.0_f32.to_bits()]));
     words.extend(command(0x00, 0, &[]));
     let assets = TestAssets {
@@ -426,7 +426,7 @@ fn the_snapshot_publishes_the_camera_frame_the_message_page_and_the_actor_state(
     assert_eq!(
         actor.head_look.counters,
         [15.0, 15.0],
-        "InitParam starts both ease counters at 15.0 and no target has moved"
+        "initialization starts both ease counters at 15.0 and no target has moved"
     );
     assert_eq!(actor.move_state, 0);
     assert_eq!(actor.move_index, -1);
@@ -474,7 +474,7 @@ fn a_checkpoint_round_trip_restores_the_camera_message_head_look_and_movement_st
     ));
     words.extend(command(0x2a, 0x01, &[selector(1061, 0), 0]));
     // Keep the mode-1 script alive while observing its talk window.
-    // Command00 now releases slot 2 and closes that window natively.
+    // Command 0x00 releases slot 2 and closes that window natively.
     words.extend(command(0x03, 0, &[1, 60.0_f32.to_bits()]));
     words.extend(command(0x00, 0, &[]));
     let assets = TestAssets {
@@ -575,9 +575,9 @@ fn the_camera_runs_after_the_characters_and_the_message_after_both() -> io::Resu
     let camera = index_of(RunPhase::Camera);
     let message = index_of(RunPhase::Message);
     let publication = index_of(RunPhase::Publication);
-    assert!(script < actors, "FuncRun 0x002E230C before 0x002E2328");
+    assert!(script < actors, "scripts run before the characters");
     assert!(actors < camera, "the capture reads the posed characters");
-    assert!(actors < message, "0x002E2478 follows 0x002E23D0");
+    assert!(actors < message, "the message runs after the characters");
     assert!(camera < message);
     assert!(
         message < publication,
@@ -587,7 +587,7 @@ fn the_camera_runs_after_the_characters_and_the_message_after_both() -> io::Resu
     let mut words = vec![0, 0];
     words.extend(command(0x89, 0x01 | 0x04, &[selector(280, 0), 0]));
     // Keep the mode-1 script alive while observing its talk window.
-    // Command00 now releases slot 2 and closes that window natively.
+    // Command 0x00 releases slot 2 and closes that window natively.
     words.extend(command(0x03, 0, &[1, 60.0_f32.to_bits()]));
     words.extend(command(0x00, 0, &[]));
     let assets = TestAssets {

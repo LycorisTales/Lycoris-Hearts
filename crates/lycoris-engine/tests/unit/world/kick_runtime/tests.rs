@@ -161,7 +161,7 @@ fn successful_contact_is_consumed_once_and_empty_space_keeps_authored_window() -
         1.,
     )?;
     actor.kick_contact = true;
-    // 388184: the kick branch needs a collision class (GetCharaLandAtari).
+    // The kick branch needs a collision class.
     actor.collision_present = true;
     let mut assets = Assets::default();
     world.run_field_kick(&mut assets, hero, Ps2PadState::default(), false, None)?;
@@ -184,8 +184,8 @@ fn successful_contact_is_consumed_once_and_empty_space_keeps_authored_window() -
         crate::vibration::VibState::Stopped,
         "empty space and land events play no kick rumble"
     );
-    // CheckKickWall/CheckKickChara: PlayVibration(0, 10, 200, 0) follows
-    // PlayEffectKick even when the effect itself creates nothing.
+    // The wall and character kick checks vibrate (0, 10, 200, 0) after the
+    // kick effect even when the effect itself creates nothing.
     world.play_field_kick_contact(&mut assets, hero, 1, None)?;
     assert_eq!(
         world.vibration.player.state,
@@ -207,7 +207,7 @@ fn successful_contact_is_consumed_once_and_empty_space_keeps_authored_window() -
 }
 
 #[test]
-fn native_kick_finishes_into_idle_without_restarting_on_held_input() {
+fn kick_finishes_into_idle_without_restarting_on_held_input() {
     assert_eq!(
         field_locomotion_plan(1, 0, 4, 0, 6, 0, 0, false)
             .unwrap()
@@ -239,12 +239,12 @@ fn kick_volume_rejects_behind_high_and_inside_segments() {
     assert!(kick_hits([0.; 3], 0., [0., 0., 60.], 0., volume));
     assert!(!kick_hits([0.; 3], 0., [0., 0., -60.], 0., volume));
     assert!(!kick_hits([0.; 3], 0., [0., 150., 60.], 0., volume));
-    // IsCrossLineAndCircle 2A54D0: a line with both ends inside never counts.
+    // Line and circle crossing: a line with both ends inside never counts.
     assert!(chr_collision::is_cross_line_and_circle([0., 0.], [1., 0.], [0., 0.], 20.).is_none());
 }
 
-/// CheckKickChara 386BD8..386DDC: the tip and the three offsets, stepped in
-/// retail order with fast_sincosf and the COP1 helpers.
+/// The character kick check: the tip and the three offsets, stepped in order
+/// with the fast sin/cos and the COP1 helpers.
 #[test]
 fn check_kick_chara_builds_three_lines_from_the_tip_and_side_offset() {
     let origin = [10.0, 4.0, -3.0];
@@ -269,8 +269,8 @@ fn check_kick_chara_builds_three_lines_from_the_tip_and_side_offset() {
     );
 }
 
-/// CheckKickWall 38626C..3863B0: both headings through atan2f and the
-/// fmodf wrap; 3863D0..3864A8 turns (0, 0, reach) by fast_sincosf.
+/// The wall kick check: both headings through atan2f and the fmodf wrap, then
+/// (0, 0, reach) turned by the fast sin/cos.
 #[test]
 fn kick_wall_headings_and_probe_use_ee_routines() {
     // Edge along +Z, ray along +X: a quarter turn, inside the band.

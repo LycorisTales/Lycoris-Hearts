@@ -1,4 +1,4 @@
-//! Native Formation104 control, using the existing action, FAS and terrain owners.
+//! Battle formation control, using the existing action, FAS and terrain owners.
 use super::{
     EventAssets, World,
     battle_formation::{BattleFormationHost, BattleFormationRuntime},
@@ -42,7 +42,7 @@ fn refuse(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// GetDistanceTo 3D3DB0..3D3DE0: `sub.s` own - point, `mul.s` z then x,
+/// The horizontal distance: `sub.s` own - point, `mul.s` z then x,
 /// `add.s` x*x + z*z, `sqrt.s`.
 fn wave_distance_to(own: [f32; 3], point: [f32; 3]) -> f32 {
     use crate::fall_control::ee;
@@ -51,9 +51,9 @@ fn wave_distance_to(own: [f32; 3], point: [f32; 3]) -> f32 {
     ee::sqrt(ee::add(ee::mul(dx, dx), ee::mul(dz, dz)))
 }
 
-/// Wave _GetRegulationDirection 3CA470..3CA488: atan2f of the `sub.s` deltas
-/// previous - own. There is no equal-position case: atan2f 11F0B8 answers
-/// +0 for two +0 words.
+/// The wave formation's regulation direction: atan2f of the `sub.s` deltas
+/// previous - own. There is no equal-position case: atan2f answers +0 for
+/// two +0 words.
 fn wave_direction(previous: [f32; 3], own: [f32; 3]) -> f32 {
     use crate::fall_control::ee;
     super::fall_ground::atan2f(ee::sub(previous[0], own[0]), ee::sub(previous[2], own[2]))
@@ -62,8 +62,8 @@ fn wave_direction(previous: [f32; 3], own: [f32; 3]) -> f32 {
 struct BattleNavigationHost<'a> {
     base: BattleFormationHost<'a>,
     move_box: Option<[[f32; 4]; 4]>,
-    /// Collision volumes for Wave's GetDistanceTo 3D3D60 (prepared only
-    /// for a Wave navigator with geometry admitted).
+    /// Collision volumes for the wave formation's distance query (prepared
+    /// only for a wave navigator with geometry admitted).
     hit_geometry: Option<super::battle_geometry::BattleHitGeometry>,
 }
 
@@ -107,14 +107,14 @@ impl FormationNavigationHost for BattleNavigationHost<'_> {
             yaw: character.yaw,
             radius: self.base.actor(id)?.actor.radius,
             status: character.action.public_status(),
-            // The differ in world space, through the handler +0x90 (28AF38).
+            // The differ in world space, through the handler's object matrix.
             displacement: actor
                 .animation
                 .world_root_delta_in_frame(&actor.world_matrix()),
             suitable_distance: plugin.movement.suitable_distance,
             speed_bonus: character.revisions.move_speed,
-            // USA Pad IsHold reads the global held Circle bit; it is unrelated
-            // to a character being grabbed. Base/ComThink IsHold is false.
+            // The pad control's hold reads the global held Circle bit; it is
+            // unrelated to a character being grabbed. Other controls never hold.
             held: plugin.ids[0] == 0x101
                 && world.battle.pad.connected
                 && world.battle.pad.held & crate::pad::CIRCLE != 0,
@@ -164,16 +164,15 @@ impl FormationNavigationHost for BattleNavigationHost<'_> {
         }
         let actors = self.base.world.battle_formation_actors()?;
         // Guard and Wide compute their points from factual actor position and
-        // yaw; their source bodies do not query a MoveBox matrix.
+        // yaw; they do not query a move-box controller's matrix.
         let matrix = if matches!(manager.id, 4 | 6) {
             [[0.0; 4]; 4]
         } else {
             self.move_box
                 .ok_or_else(|| invalid("navigator regulation MoveBox was not admitted"))?
         };
-        // Wave _GetRegulationPoint 3CA88C: GetDistanceTo 3D3D60 measures from
-        // the own model position to the previous member's collision shortest
-        // point (vt+40 on +A0, mask 0x20).
+        // The wave regulation point measures from the own model position to
+        // the previous member's nearest collision point (mask 0x20).
         let wave_distance = if manager.id == 1 && manager.wave_moving {
             let previous = (0..usize::from(navigation.slot))
                 .rev()
@@ -495,9 +494,9 @@ impl FormationNavigationHost for BattleNavigationHost<'_> {
                     1,
                 )?;
                 if let Some(effect) = effect {
-                    // MakeExplode3C7B5C..6C calls Param vt13C, i.e.
-                    // SetAttackParamID3AD1B0. APT5 parameter0 only detects
-                    // contact; parameter1 is the damaging explosion.
+                    // The explosion selects attack parameter 1: APT5
+                    // parameter 0 only detects contact; parameter 1 is the
+                    // damaging explosion.
                     world.battle_set_attack_parameter(effect, 1)?;
                     if let Some(point) = point {
                         world
@@ -540,8 +539,8 @@ impl FormationNavigationHost for BattleNavigationHost<'_> {
 }
 
 impl World {
-    /// GetDifference/GetMaxFrame of the current active MoveBox position
-    /// controller (USA3CC5E0), using the retained KODS owner at both endpoints.
+    /// The difference and frame count of the current active move-box position
+    /// controller, using the retained KODS owner at both endpoints.
     fn battle_navigation_dist_per_time(
         &self,
         assets: &mut dyn EventAssets,
@@ -753,7 +752,7 @@ impl World {
         random: &mut EngineRandom,
     ) -> io::Result<()> {
         // The owning manager performs member effects and restores the cached
-        // control; use its existing DeleteMember path, including its outputs.
+        // control; use its existing member removal path, including its outputs.
         self.battle_leave_formation(assets, id, leader, random)
     }
 
@@ -817,12 +816,11 @@ impl World {
                     .get(target.actor)
                     .and_then(|actor| actor.camera_walk)
                     .map_or(0.0, |walk| walk.radius);
-                // ComboBranchCallback 3CBBB8..3CBC14: extent + (reach + stop)
-                // (`add.s`), VU0 length own - target minus both radii
-                // (`sub.s`), refused on `c.lt.s` limit < distance.
+                // The combo branch test: extent + (reach + stop) (`add.s`),
+                // VU0 length own - target minus both radii (`sub.s`), refused
+                // on `c.lt.s` limit < distance.
                 use crate::fall_control::ee;
-                // 3CBBCC..3CBBF0: VU0 `vsub`, `vmul`, `vadday`/`vmaddz`,
-                // VSQRT, `vaddq.x` 0 + Q.
+                // VU0 `vsub`, `vmul`, `vadday`/`vmaddz`, VSQRT, `vaddq.x` 0 + Q.
                 let length = crate::vu0::add(
                     0.0,
                     crate::vu0::distance(character.position, target.position),

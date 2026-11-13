@@ -1,6 +1,5 @@
-//! The shop and present lists read the Run's pad words themselves
-//! (CCampCursor::Run USA31EF3C/31EF4C), so a physical press reaches them
-//! beside any other open window and nothing consumes it; the Run's one
+//! The shop and present lists read the Run's pad words themselves, so a
+//! physical press reaches them beside any other open window and nothing consumes it; the Run's one
 //! `WindowInput` acts only in a Run with no live word (the queue, the policy).
 use super::*;
 use crate::message::window::{
@@ -98,8 +97,8 @@ fn shop_sounds(manager: &mut WindowRuntime) -> Vec<u32> {
 }
 
 /// (a) A message box opened first and the shop list after it both act on one
-/// Cross: CMessageBoxWindow::Run (USA2FFD4C) and CCampCursor::Run (31EF4C)
-/// each read Radi+0x54E. The session's derived Confirm in the same Run adds
+/// Cross: the message box and the list cursor each read the new-press pad
+/// word. The session's derived Confirm in the same Run adds
 /// nothing: one decide sound.
 #[test]
 fn a_message_box_and_the_shop_list_both_take_one_cross() {
@@ -123,9 +122,9 @@ fn a_message_box_and_the_shop_list_both_take_one_cross() {
     }
 }
 
-/// (b) CCampCursor::Run USA31EF60..31EF78: a new Cross drops the Run's
-/// directions, so Cross + Down decides on the row the cursor was on. A new
-/// button OnPush ignores (Triangle) drops them too.
+/// (b) A new Cross drops the Run's directions, so Cross + Down decides on the
+/// row the cursor was on. A new button the list ignores (Triangle) drops them
+/// too.
 #[test]
 fn a_new_button_with_a_direction_acts_and_the_cursor_stays() {
     let mut manager = opened(&[SHOP], 3);
@@ -148,7 +147,7 @@ fn a_new_button_with_a_direction_acts_and_the_cursor_stays() {
     assert!(shop_sounds(&mut manager).is_empty());
 }
 
-/// (c) The list moves on the repeat word (31F3E8): the first press and each
+/// (c) The list moves on the repeat word: the first press and each
 /// repeat pulse of a held Down move it; a Run with the direction only held
 /// (no pulse) does not.
 #[test]
@@ -194,7 +193,7 @@ fn the_queue_and_the_policy_still_drive_the_shop_list() {
     assert_eq!(shop_sounds(&mut manager), vec![2], "one cancel sound");
 }
 
-/// CLotteryCard::Work (USA391C64) reads Radi+0x54E itself; opened before the
+/// The lottery card reads the new-press word itself; opened before the
 /// shop, it no longer takes the Run's derived Confirm, so the shop list gets
 /// the same Cross from the words and each acts once.
 #[test]
@@ -220,7 +219,7 @@ fn the_lottery_card_leaves_a_physical_cross_for_the_shop_list() {
     assert_eq!(shop_sounds(&mut manager), vec![1], "one decide");
 }
 
-/// CMoneyWindowBase::Work USA38CEAC (the shop's money window): a new Cross
+/// The shop's money window: a new Cross
 /// snaps the rolling amount whatever the cursor does, here with the list
 /// busy deciding on the same press.
 #[test]

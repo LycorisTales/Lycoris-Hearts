@@ -9,8 +9,8 @@ const ACTION_CLASSES: [i32; 22] = [
     1, 1, 1, 6, 7, 2, 3, 5, 4, 4, 0, 0, 9, 6, 7, 6, 7, 6, 9, 9, 8, 1,
 ];
 
-/// Every retail table entry is deliberately enumerated. DEBUG/F000 entries
-/// and unknown table indices are faults, never Nop aliases.
+/// Every command-table entry is deliberately enumerated. The F000 debug
+/// entries and unknown table indices are faults, never Nop aliases.
 pub const RETAIL_OPCODES: [u16; 88] = [
     0x0000, 0x0001, 0x0002, 0x0003, 0x0004, 0x0005, 0x0006, 0x0007, 0x0008, 0x0009, 0x000a, 0x000b,
     0x000c, 0x000d, 0x000e, 0x000f, 0x0010, 0x0011, 0x0012, 0x0013, 0x0014, 0x0015, 0x0016, 0x1000,
@@ -204,13 +204,12 @@ impl ComThinkEngine {
                 let offset = self.int(command, 1, 0, host, shared)?;
                 let mut global = (word(command, 0)? as i32).wrapping_add(offset);
                 let mut state = self.int(command, 2, 2, host, shared)?;
-                // USA Command_ChangeGlobalByNumber 0x3D9B40 clamps both numbers
-                // itself: 0x3D9B98..3D9BD0 global < 0 -> SystemError(0), 0;
-                // count - 1 < global -> SystemError(0), count - 1; and
-                // 0x3D9BF8..3D9C30 the same for the state against the clamped
+                // The command clamps both numbers itself: global < 0 ->
+                // SystemError(0), 0; count - 1 < global -> SystemError(0),
+                // count - 1; and the same for the state against the clamped
                 // global's state count. The two empty-table refusals below are
-                // stand-ins: retail's count - 1 = -1 becomes record 0xFFFF,
-                // which is memory outside the AI file.
+                // stand-ins: count - 1 = -1 would become record 0xFFFF, which
+                // is memory outside the AI file.
                 let ng = self.source.globals().len();
                 if ng == 0 {
                     return Err(AiFault::bare(AiFaultKind::InvalidFlow {
@@ -541,7 +540,7 @@ impl ComThinkEngine {
             }
             0x200f => self.set_guard(self.int(command, 0, 0, host, shared)? != 0),
             0x2010 => shared.r[0] = AiRegister::integer(i32::from(self.guard_mode())),
-            // These two table entries are empty functions in USA retail.
+            // These two table entries are empty functions.
             0x2011..=0x2012 => {}
             0x2013 => {
                 let character = self.character_operand(command, 0, 0, host, shared)?;
@@ -572,7 +571,7 @@ impl ComThinkEngine {
                         .get(usize::from(character.status))
                         .ok_or_else(|| {
                             AiFault::bare(AiFaultKind::Host(
-                                "action status exceeds the retail AI class table".into(),
+                                "action status exceeds the AI action class table".into(),
                             ))
                         })?;
                     shared.r[0] = AiRegister::integer(class);
@@ -728,7 +727,7 @@ impl ComThinkEngine {
             }
             0x2022 => {
                 let id = self.int(command, 0, 0, host, shared)?;
-                // USA 0x3DC49C has only a signed upper bound.
+                // The id has only a signed upper bound.
                 if id >= 31 {
                     execution.diagnostic(7, shared, opcode);
                 } else {
@@ -958,7 +957,7 @@ impl ComThinkEngine {
             execution.diagnostic(14, shared, command.opcode);
             return Ok(());
         }
-        // USA RegDiv tests the source union word, before converting its type.
+        // Division tests the source union word, before converting its type.
         if command.opcode == 0x1004 && b.bits == 0 {
             execution.diagnostic(5, shared, command.opcode);
             return Ok(());
@@ -1168,7 +1167,7 @@ impl ComThinkEngine {
             i32::MAX => -1,
             _ => self.emit(host, AiAction::Attack { id, target })?,
         };
-        // USA 0x3DF0C8/CC stores true only for the virtual action's zero code.
+        // True only for the virtual action's zero code.
         shared.r[0] = AiRegister::integer(i32::from(result == 0));
         self.auto_chain_rate = 0;
         Ok(())
@@ -1268,7 +1267,7 @@ impl ComThinkEngine {
                         selected -= 1;
                     }
                 }
-                // Native retains the script id when source counts disagree.
+                // The game keeps the script id when source counts disagree.
                 Ok(id)
             }
         }
@@ -1429,17 +1428,16 @@ fn compare<T: PartialOrd>(a: T, b: T, operator: u8) -> AiResult<bool> {
     })
 }
 
-/// Command_GetNearLandscapeDistance 3DF880..3DF894: `sub.s`, `mul.s`,
-/// `add.s` x*x + z*z, `sqrt.s`.
+/// The X/Z distance in single precision: `sub.s`, `mul.s`, `add.s`
+/// x*x + z*z, `sqrt.s`.
 pub(super) fn xz_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     use crate::fall_control::ee;
     let x = ee::sub(b[0], a[0]);
     let z = ee::sub(b[2], a[2]);
     ee::sqrt(ee::add(ee::mul(x, x), ee::mul(z, z)))
 }
-/// atan2f 121678 of the `sub.s` deltas b - a (GetDirectionTo 3DBEA0,
-/// GetNearLandscapeDistance 3DF8B4); GetDirectionTo's fmodf fold is left to
-/// the callers' angle_difference.
+/// atan2f of the `sub.s` deltas b - a; the direction command's fmodf fold is
+/// left to the callers' angle_difference.
 pub(super) fn direction_to(a: [f32; 3], b: [f32; 3]) -> f32 {
     use crate::fall_control::ee;
     crate::world::fall_ground::atan2f(ee::sub(b[0], a[0]), ee::sub(b[2], a[2]))

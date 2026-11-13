@@ -61,8 +61,8 @@ fn repeated_script_portrait_create_reuses_actor_and_erase_leaves_no_orphans() ->
     Ok(())
 }
 
-/// USA Command8B 2D976C..2D9778: an absent character returns -1 before
-/// BustupDisp, so the slot's portrait is not retired or replaced.
+/// Command 0x8B: an absent character returns -1 before the portrait is
+/// drawn, so the slot's portrait is not retired or replaced.
 #[test]
 fn absent_character_leaves_the_bustup_slot_alone() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());

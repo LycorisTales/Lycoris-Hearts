@@ -309,7 +309,7 @@ fn discard_waits_for_count_action_and_list_parent_work() -> io::Result<()> {
 }
 
 #[test]
-fn held_count_direction_uses_shared_native_repeat_and_checkpoint() -> io::Result<()> {
+fn held_count_direction_uses_the_shared_repeat_and_checkpoint() -> io::Result<()> {
     use super::super::game_mode::CampItemsFocus;
     let mut seed = crate::game_state::SessionSeed::blank(
         GameBuild::Usa,
@@ -678,8 +678,8 @@ fn camp_task_only_starts_after_source_artifact_and_run_stage() -> io::Result<()>
         super::super::game_mode::ModeRequest::Accepted
     );
     world.advance_application_mode(true);
-    // SetProcessTask reuses the retained decoded image at raw5/readiness3;
-    // a fresh disk-read stage3/readiness2 is not repeated.
+    // Setting the process task reuses the retained decoded image at raw 5 /
+    // readiness 3; a fresh disk-read stage 3 / readiness 2 is not repeated.
     assert_eq!(world.application.task_readiness(3), 3);
     assert_eq!(
         world
@@ -724,15 +724,15 @@ fn field_start_reopens_world_clock_saved_under_pushed_time_enable() -> io::Resul
         sha256: "field".into(),
         decoded: vec![1, 2, 3].into()
     }));
-    // USA CGame::Step1 384D18..28 sets cfg+3 bit4 on every field start.
+    // Every field start enables the world clock in the config.
     assert!(world.map.world_clock.enabled);
     let config = &world.session_seed.as_ref().unwrap().state.config;
     assert!(config.world_clock().enabled);
     Ok(())
 }
-// CCampItemListWindow::OnPush 406968: Select sorts every possession by its
-// OtherData 1 member 9 key, keeps the cursor index and plays PlayOrderlySound
-// (SE8); the special bank (+2D5) takes the press and changes nothing.
+// The camp item list's Select sorts every possession by its OtherData 1
+// member 9 key, keeps the cursor index and plays the sort sound (SE 8); the
+// special bank takes the press and changes nothing.
 #[test]
 fn items_select_sorts_the_possessions_and_keeps_the_cursor_index() -> io::Result<()> {
     use super::super::game_mode::CampItemsFocus;
@@ -827,8 +827,8 @@ fn items_select_sorts_the_possessions_and_keeps_the_cursor_index() -> io::Result
     Ok(())
 }
 
-// CCampCursor::Run USA31EF60..31EF78: a button newly pressed in the same Run
-// as a direction masks the pad words with 0xFF0F, so the cursor stays.
+// A button newly pressed in the same frame as a direction masks the camp
+// cursor's pad words with 0xFF0F, so the cursor stays.
 #[test]
 fn camp_new_button_drops_the_same_run_direction() -> io::Result<()> {
     let mut seed = crate::game_state::SessionSeed::blank(
@@ -862,9 +862,9 @@ fn camp_new_button_drops_the_same_run_direction() -> io::Result<()> {
     Ok(())
 }
 
-// The Link cursor moves from the repeat word (Radi+0x54C, CCampCursor::Run
-// USA31F368..31F55C): a held Down moves on the press, again on the 13th Run
-// after it (ReadPad delay 12) and then every fourth Run (interval 3).
+// The Link cursor moves from the pad's repeat word: a held Down moves on the
+// press, again on the 13th frame after it (delay 12) and then every fourth
+// frame (interval 3).
 #[test]
 fn link_list_cursor_repeats_a_held_direction() -> io::Result<()> {
     use crate::message::window_link::LinkStage;
@@ -921,9 +921,9 @@ fn link_list_cursor_repeats_a_held_direction() -> io::Result<()> {
     Ok(())
 }
 
-// CRadiCastleMapDisp::OnPush USA415944..415A54: a D-pad Up or Down in the
-// Run's words steps the floor and CRadiMapDispBase::OnPush (Circle, R1, L1)
-// is not reached, so Up and Circle pressed together do not leave the map.
+// On the castle map a D-pad Up or Down in the frame's words steps the floor
+// and the base map's buttons (Circle, R1, L1) are not read, so Up and Circle
+// pressed together do not leave the map.
 #[test]
 fn castle_map_direction_precedes_the_leave_button() -> io::Result<()> {
     let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
@@ -955,9 +955,8 @@ fn castle_map_direction_precedes_the_leave_button() -> io::Result<()> {
     Ok(())
 }
 
-// CRadiCastleMapDisp::OnPush USA 415904..41593C: while the floor-number
-// window (+0x12C) is moving, the whole OnPush returns, so neither a floor
-// step nor Circle is taken during the exit (0x2A4) and entry (0x2A2) slides.
+// While the castle map's floor-number window is moving, input is ignored, so
+// neither a floor step nor Circle is taken during the exit and entry slides.
 #[test]
 fn castle_map_ignores_input_while_the_floor_number_slides() -> io::Result<()> {
     let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
@@ -1008,10 +1007,9 @@ fn castle_map_ignores_input_while_the_floor_number_slides() -> io::Result<()> {
     Ok(())
 }
 
-// CRadiCampBasic::state_TopLoop USA40FFB0 tests Cross (410040) before Circle
-// (410318). On a denied tag (TagMenuState 2, flags 439/440) Cross plays
-// Warning (4100DC..4100E8) and Circle in the same Run is never read, so Camp
-// does not start its exit.
+// The camp's top loop tests Cross before Circle. On a denied tag (tag menu
+// state 2, flags 439/440) Cross plays the warning and Circle in the same
+// frame is never read, so Camp does not start its exit.
 #[test]
 fn camp_top_cross_is_read_before_circle() -> io::Result<()> {
     let mut seed = crate::game_state::SessionSeed::blank(
@@ -1054,9 +1052,9 @@ fn camp_top_cross_is_read_before_circle() -> io::Result<()> {
     Ok(())
 }
 
-// CCampFreeCursor::Run USA31C220 runs with or without point records: a map
-// whose cursor was never placed takes a stick push without refusing the Run,
-// and Circle still leaves (CRadiMapDispBase::OnPush 416C98).
+// The free map cursor runs with or without point records: a map whose cursor
+// was never placed takes a stick push without refusing the frame, and Circle
+// still leaves.
 #[test]
 fn map_without_point_records_carries_on() -> io::Result<()> {
     let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
@@ -1087,8 +1085,8 @@ fn map_without_point_records_carries_on() -> io::Result<()> {
 
 /// Mod feature `camp-save`: the Load row opens a Save/Load choice read like
 /// the Use/Discard window (Up/Down without wrapping, Circle closes); Save
-/// opens Window19 in Save mode and returns to the rows as a cancelled Load
-/// does. Off, the row is retail's Load.
+/// opens window 19 in Save mode and returns to the rows as a cancelled Load
+/// does. Off, the row is the plain Load.
 #[test]
 fn camp_save_choice_opens_the_save_screen_and_returns_to_the_rows() -> io::Result<()> {
     use super::super::game_mode::CampCursorPoint;
@@ -1133,7 +1131,7 @@ fn camp_save_choice_opens_the_save_screen_and_returns_to_the_rows() -> io::Resul
             .collect()
     };
 
-    // Off: Cross on Load requests Load, as retail.
+    // Off: Cross on Load requests Load.
     let (mut world, mut interpreter) = open(false)?;
     world.run_application_mode(&mut interpreter, pad(crate::pad::CROSS), 1.)?;
     assert_eq!(world.game_mode.menu.request, Some(CampRequest::Load));
@@ -1254,11 +1252,10 @@ fn camp_save_choice_opens_the_save_screen_and_returns_to_the_rows() -> io::Resul
     Ok(())
 }
 
-/// Camp Load (state_LoadLoop USA 0x40F940): Window19 opens over the camp
-/// Clear(false) emptied, under the Load row's held black, and a cancelled
-/// Load comes back through state_Init with state_Loading's 15-frame fade in
-/// from that black. No camp frame under or after the save screen shows the
-/// camp before that fade in.
+/// Camp Load: window 19 opens over the emptied camp, under the Load row's
+/// held black, and a cancelled Load comes back through the camp's init state
+/// with the loading state's 15-frame fade in from that black. No camp frame
+/// under or after the save screen shows the camp before that fade in.
 #[test]
 fn camp_load_cancel_returns_from_black_through_state_init() -> io::Result<()> {
     use super::super::game_mode::{CampCursorPoint, CampRowPhase};
@@ -1297,7 +1294,7 @@ fn camp_load_cancel_returns_from_black_through_state_init() -> io::Result<()> {
 
     world.run_application_mode(&mut interpreter, pad(crate::pad::CROSS), 1.)?;
     assert_eq!(world.game_mode.menu.request, Some(CampRequest::Load));
-    // Window19 waits for the Load row's fade to hold black.
+    // The save-menu window waits for the Load row's fade to hold black.
     loop {
         frame(&mut world)?;
         if world.fade.get(0).is_some_and(|fade| fade.working() != 1) {
@@ -1343,7 +1340,7 @@ fn camp_load_cancel_returns_from_black_through_state_init() -> io::Result<()> {
     assert_eq!(windows.save_load_snapshot().unwrap().result, 1);
     assert_eq!(frame(&mut world)?, black);
 
-    // The camp's own return: state_Init and state_Loading rebuild Top.
+    // The camp's own return: its init and loading states rebuild Top.
     world.run_application_mode(&mut interpreter, pad(0), 1.)?;
     assert_eq!(world.game_mode.menu.request, None);
     assert!(!world.game_mode.menu.load_started);
@@ -1355,7 +1352,7 @@ fn camp_load_cancel_returns_from_black_through_state_init() -> io::Result<()> {
     );
     assert_eq!(row(&world), CampRowPhase::Set);
     assert!(world.camp_presentation().is_some());
-    // state_Loading's fade in starts at black and clears over 15 frames,
+    // The loading state's fade in starts at black and clears over 15 frames,
     // then releases (mode 0x10 does not hold).
     assert_eq!(world.fade.get(0).map(|fade| fade.working()), Some(1));
     let mut alphas = Vec::new();

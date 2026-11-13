@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn native_hp_edits_keep_a_positive_hp_cap_alive_and_preserve_bonus() {
+fn hp_edits_keep_a_positive_hp_cap_alive_and_preserve_bonus() {
     let mut b = [0; 0x84];
     put_i32(&mut b, 0, 75);
     put_i32(&mut b, 4, 95);

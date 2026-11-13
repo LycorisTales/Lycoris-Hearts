@@ -6,8 +6,7 @@ pub const LIGHT_ROWS: usize = 4;
 
 pub const HEMISPHERE_LIGHT_ROWS: usize = 3;
 /// The VU quadword-0 upper clamp `MINI` uses before `FTOI0`. A vertex colour is
-/// a GS byte, so 255 is the maximum the packet can carry; `native/geometry.h`
-/// clamps the same value as `255.0f/128.0f` on the divided scale.
+/// a GS byte, so 255 is the maximum the packet can carry.
 pub const VERTEX_COLOUR_MAXIMUM: f32 = 255.0;
 
 pub const PREPARED_ALPHA_LIMIT: f32 = f32::from_bits(0x3f7e_353f);
@@ -99,8 +98,8 @@ impl ShadingLight {
             object_position[2] - self.world_position[2],
         ];
         // An object exactly at the light: the EE's reciprocal square root of
-        // 0 is MAX and 0 * MAX is 0, so the console lights it along a zero
-        // direction (no diffuse term) and carries on.
+        // 0 is MAX and 0 * MAX is 0, so it is lit along a zero direction (no
+        // diffuse term) and shading carries on.
         if delta.iter().all(|value| *value == 0.) {
             return Ok([0.; 3]);
         }
@@ -110,15 +109,15 @@ impl ShadingLight {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Hemisphere {
-    /// `gpLightManager+0x360`, negated into the row like every other direction.
+    /// The hemisphere direction, negated into the row like every other
+    /// direction.
     pub direction: [f32; 3],
-    /// `gpLightManager+0x3A0`, stored into the last colour column.
+    /// The hemisphere colour coefficient, stored into the last colour column.
     pub colour: [f32; 3],
 }
 
-/// `gpLightManager`'s hemisphere colours: the sky `+0x370` and the ground
-/// `+0x380`, as CreateTree's hemisphere node (23E01C/23E02C) or SetValue
-/// types 332-335 (228F10, 228FF0) left them.
+/// The light manager's hemisphere colours, sky and ground, as the tree's
+/// hemisphere node or animation value types 332-335 left them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HemisphereColours {
     pub sky_370: [f32; 3],
@@ -126,10 +125,10 @@ pub struct HemisphereColours {
 }
 
 impl HemisphereColours {
-    /// CLightManager::CalcHemisphereCoefficient 1E4840, lane by lane:
-    /// `+0x390` is `mula.s` 0.5 x ground then `madd.s` 0.5 x sky, `+0x3A0`
-    /// is `mula.s` 0.5 x sky then `msub.s` 0.5 x ground. Halving is exact,
-    /// so each lane is one truncated EE add or subtract.
+    /// The hemisphere coefficients, lane by lane: the ambient is `mula.s` 0.5
+    /// x ground then `madd.s` 0.5 x sky, the colour is `mula.s` 0.5 x sky then
+    /// `msub.s` 0.5 x ground. Halving is exact, so each lane is one truncated
+    /// EE add or subtract.
     #[must_use]
     pub fn coefficients(&self) -> ([f32; 3], [f32; 3]) {
         use lycoris_engine::camera_runtime::r5900;
@@ -148,9 +147,9 @@ impl HemisphereColours {
 #[derive(Debug, Clone, Copy)]
 pub struct ManagerShading {
     pub ambient: [f32; 4],
-    /// Present exactly when `gpLightManager+0x3D7` is nonzero, which is also
-    /// what reduces the ordinary row capacity to [`HEMISPHERE_LIGHT_ROWS`] and
-    /// selects the `+0x390` ambient above.
+    /// Present exactly when the manager's hemisphere flag is set, which also
+    /// reduces the ordinary row capacity to [`HEMISPHERE_LIGHT_ROWS`] and
+    /// selects the hemisphere ambient.
     pub hemisphere: Option<Hemisphere>,
 }
 
@@ -181,8 +180,8 @@ pub fn base_colour(renderer_580: [f32; 4], manager_340: [f32; 4]) -> io::Result<
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LightState {
-    /// Row `i` is light `i`'s negated shading direction, stored at
-    /// `gpLightManager` plus `0x90 + 16*i`. VU quadwords 1..3 hold the same
+    /// Row `i` is light `i`'s negated shading direction, as the light manager
+    /// stores it. VU quadwords 1..3 hold the same
     /// values transposed, one component per quadword;
     /// [`LightState::direction_columns`] produces that layout.
     pub directions: [[f32; 3]; LIGHT_ROWS],
@@ -199,7 +198,7 @@ pub struct LightState {
 
 impl LightState {
     /// The direction matrix as VU quadwords 1..3: quadword `c` holds component
-    /// `c` of all four lights. `_$Vu1ShaderLambert` reduces against this
+    /// `c` of all four lights. The Lambert shader reduces against this
     /// layout, so an uploader must transpose; the manager stores rows.
     pub fn direction_columns(&self) -> [[f32; LIGHT_ROWS]; 3] {
         std::array::from_fn(|component| {
@@ -282,7 +281,7 @@ impl LightState {
         clamped.trunc() as u8
     }
 
-    /// `_$Vu1ShaderColorRate`, VU slots `0x55F..0x573`: the unlit path, where
+    /// The colour-rate shader: the unlit path, where
     /// the stored byte is converted with `ITOF0`, multiplied by quadword 13
     /// alone and written straight back. A mesh takes this path when its FPS
     /// `+0x4E` light-enable byte is zero.
@@ -294,9 +293,8 @@ impl LightState {
         Ok(result)
     }
 
-    /// `_$Vu1ShaderLambert`'s emit loop, VU slots `0x594..0x5AA`: the stored
-    /// byte times the light colour computed for this vertex, through the same
-    /// clamp and truncation.
+    /// The Lambert shader's emit loop: the stored byte times the light colour
+    /// computed for this vertex, through the same clamp and truncation.
     pub fn shade_vertex(&self, normal: [f32; 3], colour: [u8; 4]) -> io::Result<[u8; 4]> {
         let lit = self.lit_colour(normal)?;
         Self::shade_with_colour(lit, colour)
@@ -311,7 +309,7 @@ impl LightState {
         Ok(result)
     }
 
-    /// One mesh's vertex colours in stored PS2 scale, ready to upload with no
+    /// One mesh's vertex colours in stored GS scale, ready to upload with no
     /// further colour arithmetic. `lit` is the FPS `+0x4E` gate: false selects
     /// the colour-rate path and ignores `normals`.
     pub fn shade_block(
@@ -760,7 +758,7 @@ pub fn sample_live_light_rates_with_objects(
     )
 }
 
-/// Direct native background frame; no clock wrapping or tick reconstruction.
+/// Direct background frame; no clock wrapping or tick reconstruction.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_live_light_rates_with_objects_at_frame(
     slot4: Option<&[u8]>,

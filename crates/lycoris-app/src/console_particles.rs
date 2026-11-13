@@ -24,7 +24,7 @@ const MAX_CAPACITY: u32 = 4096;
 /// scan allocate without bound.
 const MAX_ENGINES: usize = 256;
 
-/// One live element, exactly as the console holds it.
+/// One live element, exactly as the savestate holds it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ConsoleElement {
     pub slot: usize,
@@ -48,7 +48,7 @@ pub struct ConsoleEngine {
     pub vtable: u32,
     pub pool: u32,
     pub capacity: usize,
-    /// `engine+0xAAC`: how many elements the **last completed `Run`** wrote into
+    /// `engine+0xAAC`: how many elements the **last completed update** wrote into
     /// the draw chain. Not the pool's occupancy — see [`ConsoleEngine::alive`]
     /// and the module note on why the two are allowed to disagree.
     pub live: usize,
@@ -59,7 +59,7 @@ pub struct ConsoleEngine {
     pub aa0: f32,
     pub aa4: f32,
     pub aa8: f32,
-    /// `SSFPARTICLE+0x2F`.
+    /// The SSF particle node's blend index (its byte 0x2F).
     pub blend_index: u8,
     pub layer: u8,
     pub renderer: u8,
@@ -81,8 +81,8 @@ impl ConsoleEngine {
         self.elements.len()
     }
 
-    /// `+0xAAC - alive`: the elements the chain-building `Run` drew and then
-    /// retired (positive), or the ones an emitter has spawned since that `Run`
+    /// `+0xAAC - alive`: the elements the chain-building update drew and then
+    /// retired (positive), or the ones an emitter has spawned since that update
     /// (negative). Zero on a pool observed between the two.
     #[must_use]
     pub fn chain_lag(&self) -> i64 {
@@ -264,8 +264,8 @@ fn read_engine(memory: &Memory, address: u32, vtable: u32) -> io::Result<Option<
         let colour = memory.vector(element + 0x20)?;
         let quad = memory.vector(element + 0x80)?;
         // A live slot of a real pool holds numbers the VU wrote. Unrelated heap
-        // that happens to sit behind a matching vtable does not, and this is
-        // the second half of what the equality used to buy.
+        // that happens to sit behind a matching vtable does not, so finite
+        // elements are required as well.
         if !position
             .iter()
             .chain(colour.iter())
@@ -314,16 +314,14 @@ fn read_engine(memory: &Memory, address: u32, vtable: u32) -> io::Result<Option<
     }))
 }
 
-/// The largest distance at which a console engine's translation is taken to be
-/// a pack tree node's.
-///
-/// The map-6 readings match the decoded `engine_matrix` translations exactly —
-/// `(332.0869, -53.7403, 213.5126)` and `(311.4103, -79.1047, 212.1151)` — so
-/// this is a float-comparison tolerance, not a search radius.
+/// The largest distance at which a savestate engine's translation is taken to
+/// be a pack tree node's. The decoded `engine_matrix` translations match the
+/// savestate readings exactly, so this is a float-comparison tolerance, not a
+/// search radius.
 pub const MATCH_EPSILON: f32 = 1.0e-2;
 
-/// Match each console engine to the pack tree node whose authored engine matrix
-/// puts it in the same place.
+/// Match each [`ConsoleEngine`] to the pack tree node whose authored engine
+/// matrix puts it in the same place.
 ///
 /// Returns `(engine index, tree index)` pairs. An engine that matches no node
 /// belongs to a package this pack is not — an actor's tree, or another map's —
@@ -379,7 +377,7 @@ pub fn engine_draws(
             .map_err(other)?;
         let mut minimum = [f32::INFINITY; 3];
         let mut maximum = [f32::NEG_INFINITY; 3];
-        // A filter sprite (renderer 5) samples the FilterTexture capture and
+        // A filter sprite (renderer 5) samples the filter-texture capture and
         // has no FISP sequence to index.
         let records = entry.textured && entry.image.is_some();
         for element in &engine.elements {
@@ -466,7 +464,7 @@ pub fn engine_draws(
             };
             let tail_element_colour = match (entry.shape, element.tail_colour) {
                 (particle_draw::ElementShape::BroadLine { .. }, Some(colour)) => {
-                    // Console Preprocedure already reduced the stored tail
+                    // The engine's preprocess already reduced the stored tail
                     // alpha. Program 5 reads it directly and only FTOI0s it;
                     // applying the publication adapter's loss would fade twice.
                     Some(colour)
@@ -527,11 +525,11 @@ pub fn engine_draws(
             sphere: particle_draw::engine_sphere(minimum, maximum, engine.elements.len(), bounds),
             sphere_complete: true,
             elements,
-            // The savestate's pool holds the element colours **before**
-            // `_$Vu1ShaderColorRateEnter` scales them: the shader writes back
-            // into the VIF packet in VU memory, never into `pool+0x20`. So the
+            // The savestate's pool holds the element colours **before** the
+            // VU1 colour-rate shader scales them: the shader writes back into
+            // the VIF packet in VU memory, never into `pool+0x20`. So the
             // comparison render applies the same colour rate the playback path
-            // does, from this node's own `SSFPARTICLE+0x2E`/`+0x58`.
+            // does, from this node's own particle record `+0x2E`/`+0x58`.
             lit: node.is_some_and(|node| node.parameters.light_enable),
             light_rate: node.map_or(0.0, |node| node.parameters.light_rate),
             position: node.map_or([0.0; 3], |node| {
@@ -575,7 +573,7 @@ pub fn scene_particles(
     for engine in &engines {
         if engine.chain_lag() != 0 {
             notes.push(format!(
-                "particles.console-pool-chain-lag: engine {:#010x} holds {} alive slot(s) while engine+0xAAC reads {} ({:+}); the bitmap is what the pool holds, +0xAAC is the element count of the last Run's chain (zeroed, accumulated), and the pool procedure draws and counts an element (,) before retiring it",
+                "particles.console-pool-chain-lag: engine {:#010x} holds {} alive slot(s) while engine+0xAAC reads {} ({:+}); the bitmap is what the pool holds, +0xAAC is the element count of the last update's chain (zeroed, then accumulated), and the pool draws and counts an element before retiring it",
                 engine.address,
                 engine.alive(),
                 engine.live,
@@ -584,7 +582,7 @@ pub fn scene_particles(
         }
     }
     Ok(SceneParticles {
-        // A console comparison is a still: there is no published tick.
+        // A savestate comparison is a still: there is no published tick.
         tick: 0,
         page: None,
         sources: vec![ParticleSourceDraws {

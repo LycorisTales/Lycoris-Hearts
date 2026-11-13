@@ -24,7 +24,7 @@ pub struct SequenceDraw<'a> {
     pub clock: f32,
 
     pub offset: [i16; 2],
-    /// The `prim+0x0C` the caller seeded before the first frame ran.
+    /// The attribute word the caller seeded before the first frame ran.
     pub seed: u32,
 
     pub priority: u16,
@@ -52,7 +52,7 @@ impl<'a> SequenceDraw<'a> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SequenceItems {
     pub items: Vec<OverlayItem>,
-    /// Primitives the seed left hidden (`prim+0x0C` bit 31), which is how a
+    /// Primitives the seed left hidden (attribute bit 31), which is how a
     /// sequence keeps a sprite off screen between frames.
     pub hidden: usize,
 
@@ -82,22 +82,22 @@ pub fn sequence_items(
 pub struct PrimitiveOverride {
     /// Drop the primitive entirely.
     pub hide: bool,
-    /// Force `prim+0x0C` bit 31 — [`lycoris_formats::paf::ATTRIBUTE_HIDDEN`],
+    /// Force attribute bit 31 — [`lycoris_formats::paf::ATTRIBUTE_HIDDEN`],
     /// the `XYZ3` rewrite — **clear**, whatever the frame authored.
     pub show: bool,
-    /// `prim+0x24`/`prim+0x28`, per axis.
+    /// The primitive's scale, per axis.
     pub scale: Option<[f32; 2]>,
     /// Owner-written sprite width/height; also bounds the source texel span.
     pub size: Option<[u16; 2]>,
 
     pub corner_colours: Option<[u32; 4]>,
-    /// Added to `prim+0x14`/`prim+0x16` after the sequence's own offset.
+    /// Added to the primitive's position after the sequence's own offset.
     pub translate: [i16; 2],
-    /// Added to `prim+0x18`, the source `U0` — which slides the sampling
-    /// window along the 2-D page without changing its size.
+    /// Added to the source `U0`, which slides the sampling window along the
+    /// 2-D page without changing its size.
     pub source_u_shift: i16,
-    /// Owner-written source `U0`/`V0` (`prim+0x18`/`+0x1A`), e.g.
-    /// `CCampObject::SetQueerIcon` 0x3256C0. Applied before the U shift.
+    /// Owner-written source `U0`/`V0`, e.g. the camp's queer-icon setter.
+    /// Applied before the U shift.
     pub source_uv: Option<[u16; 2]>,
 
     pub page: Option<PageRef>,
@@ -161,8 +161,8 @@ pub fn sequence_items_with(
         {
             primitive.source_uv = Some([uv[0].wrapping_add_signed(over.source_u_shift), uv[1]]);
         }
-        // The owner's overrides, applied where the console applies them: the
-        // sprite object, after the frame wrote it.
+        // The owner's overrides, applied to the sprite object after the frame
+        // wrote it.
         if let Some(colour) = draw.colour {
             primitive.colours = Some([colour; 4]);
         }

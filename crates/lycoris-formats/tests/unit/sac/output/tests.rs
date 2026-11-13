@@ -1,5 +1,5 @@
 use super::*;
-// Ordinary finite cases only. This is not a console arithmetic backend.
+// Ordinary finite cases only. This is not a hardware arithmetic backend.
 struct FiniteTest;
 impl VuArithmetic for FiniteTest {
     fn itof0(&mut self, _: i32) -> io::Result<u32> {

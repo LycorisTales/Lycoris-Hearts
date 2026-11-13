@@ -75,7 +75,7 @@ pub fn open_source(path: &Path, read_limit: u64) -> io::Result<Box<dyn AssetSour
 }
 
 /// Open the files on disk with no layer: for readers that must see the
-/// unmodded disc (UNDUB detection, the mod layer itself).
+/// unmodded disc (voice language detection, the mod layer itself).
 pub fn open_base_source(path: &Path, read_limit: u64) -> io::Result<Box<dyn AssetSource>> {
     if path.is_dir() {
         Ok(Box::new(FolderSource::open(path, read_limit)?))

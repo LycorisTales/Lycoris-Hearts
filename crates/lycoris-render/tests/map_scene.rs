@@ -495,7 +495,7 @@ fn spawn_visibility_comes_from_the_file_and_the_entry_script() -> io::Result<()>
             .collect::<Vec<_>>(),
         vec![1]
     );
-    // `wall01` and its child; the prefix match is the engine's `StrnCmp`.
+    // `wall01` and its child; the name matches as a prefix.
     assert_eq!(
         placement
             .hidden_by_script

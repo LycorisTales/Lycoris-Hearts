@@ -1,7 +1,6 @@
-//! The camp-style cursors and the warp map read the Run's pad words
-//! themselves (CCampCursor::Run USA31EF3C/31EF4C, CCampFreeCursor::Run
-//! 31C674/31C67C, CPartySelectWindowManager::winRun 3A1F28), so a physical
-//! press reaches them beside any other open window and nothing consumes it;
+//! The camp-style cursors, the free cursor, the party selector and the warp
+//! map read the Run's pad words themselves, so a physical press reaches them
+//! beside any other open window and nothing consumes it;
 //! the Run's one `WindowInput` acts only in a Run with no live word.
 use super::*;
 use crate::message::camp_windows::PartyFocus;
@@ -81,8 +80,7 @@ fn sounds_of(manager: &mut WindowRuntime, id: u32) -> Vec<u32> {
 }
 
 /// (a) A message box opened first and the party selector after it both act
-/// on one Cross (CMessageBoxWindow::Run USA2FFD4C, CCampCursor::Run 31EF4C).
-/// The session's derived Confirm in the same Run adds nothing.
+/// on one Cross. The session's derived Confirm in the same Run adds nothing.
 #[test]
 fn a_message_box_and_the_party_selector_both_take_one_cross() {
     for derived in [None, Some(WindowInput::Confirm)] {
@@ -101,9 +99,9 @@ fn a_message_box_and_the_party_selector_both_take_one_cross() {
     }
 }
 
-/// (b) winRun sorts on the new L1 (USA3A21E8) before the cursors run, and
-/// the masked Cross (31EF60..31EF78 keep buttons) still reaches OnPush: both
-/// act in one Run. Down + Cross decides on the slot the cursor was on.
+/// (b) The party selector sorts on the new L1 before the cursors run, and the
+/// masked Cross (buttons are kept) still reaches the push handler: both act
+/// in one Run. Down + Cross decides on the slot the cursor was on.
 #[test]
 fn party_selector_sorts_and_decides_on_one_runs_words() {
     let mut manager = party_manager(false);
@@ -127,7 +125,7 @@ fn party_selector_sorts_and_decides_on_one_runs_words() {
     assert_eq!(window.party_focus, PartyFocus::Friends);
 }
 
-/// (c) The current-party cursor moves on the repeat word (31F3E8): the first
+/// (c) The current-party cursor moves on the repeat word: the first
 /// press and each repeat pulse of a held Down, not the Runs between.
 #[test]
 fn a_held_direction_moves_the_party_cursor_on_each_repeat_pulse() {
@@ -164,7 +162,7 @@ fn the_policy_still_drives_the_party_selector() {
 }
 
 /// The cursor classes (13, and 20's list, confirm and notices) name the
-/// CCampCursor push of the words; the cards (2, 23, and 24 before its lists)
+/// camp cursor's push of the words; the cards (2, 23, and 24 before its lists)
 /// read the words in their own Work and get none.
 #[test]
 fn each_camp_class_names_its_push_from_the_words() {
@@ -200,10 +198,9 @@ fn warp_manager() -> WindowRuntime {
     manager
 }
 
-/// CRadiWarpMapDisp::OnPush tests the new-press Circle (USA3A6810) before
-/// Cross (3A6848) on CCampFreeCursor::Run's unmasked words (31C674..31C6A8):
-/// Circle + Cross leaves with the cancel sound. Cross alone with no settled
-/// point only warns (3A6864).
+/// The warp map tests the new-press Circle before Cross on the free cursor's
+/// unmasked words: Circle + Cross leaves with the cancel sound. Cross alone
+/// with no settled point only warns.
 #[test]
 fn the_warp_map_tests_circle_before_cross_on_the_words() {
     let mut manager = warp_manager();

@@ -153,7 +153,7 @@ fn equipment_replacement_orders_effects_and_preserves_other_flags() -> std::io::
 }
 
 #[test]
-fn resolved_command_routes_native_gates_and_stops_on_owner_error() -> std::io::Result<()> {
+fn resolved_command_checks_its_gates_and_stops_on_owner_error() -> std::io::Result<()> {
     use lycoris_engine::equipment::{EquipmentCommandOwner, EquipmentRequest, execute_resolved};
     #[derive(Default)]
     struct Owner {

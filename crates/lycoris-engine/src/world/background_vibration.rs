@@ -1,10 +1,10 @@
-//! USA CBackGround+1470 position vibration and the pre-SAF Root store.
+//! The background's position vibration and the pre-SAF Root store.
 //!
-//! Command4A (2D5370) changes the embedded oscillator, independently of map
-//! resource lifetime. BackGroundProcess (272170..2721E0) runs it after object
-//! display/collision, then calls the named Root hierarchy object's SetPosition
-//! before CSafController::SetValues. That store replaces the local position;
-//! later SAF position channels may replace individual lanes or the whole value.
+//! Command 0x4A changes the embedded oscillator, independently of map resource
+//! lifetime. The background runs it after object display/collision, then sets
+//! the named Root hierarchy object's position before the SAF controller
+//! applies its values. That store replaces the local position; later SAF
+//! position channels may replace individual lanes or the whole value.
 
 use super::{MapResource, World};
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
 };
 use std::io;
 
-/// A loader-qualified result of the native SearchName("Root") call.
+/// A loader-qualified result of the game's search for the node named "Root".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RootPositionTarget {
     Missing,
@@ -43,8 +43,8 @@ struct RootWrite {
     value: RootPosition,
 }
 
-/// The native oscillator survives DetachData/DeleteData/SettingMap. The last
-/// hierarchy stores belong to the four actual map allocations, not map numbers.
+/// The oscillator survives map detach, delete and setting. The last hierarchy
+/// stores belong to the four actual map allocations, not map numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BackgroundVibration {
@@ -67,8 +67,8 @@ impl BackgroundVibration {
             .first()
             .ok_or_else(|| invalid("Command4A life word is missing"))?;
         if life == 0 {
-            // USA 2D53D4..2D53EC clears life and output only. Existing hierarchy
-            // positions are changed by a later eligible Background.Run.
+            // Clears life and output only. Existing hierarchy positions are
+            // changed by a later eligible background run.
             self.vector.life = 0.0;
             self.vector.output = [0.0; 4];
         } else {
@@ -104,7 +104,7 @@ impl BackgroundVibration {
             .map(|write| write.value)
     }
 
-    /// Call only after source lookup qualification and the native settled/halt
+    /// Call only after source lookup qualification and the game's settled/halt
     /// gate. FastRandom is the shared EE stream; no other RNG is consumed here.
     fn run(
         &mut self,

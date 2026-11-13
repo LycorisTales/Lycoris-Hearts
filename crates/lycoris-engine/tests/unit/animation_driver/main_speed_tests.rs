@@ -75,7 +75,7 @@ fn fixture() -> io::Result<(World, ActorId)> {
     Ok((world, id))
 }
 #[test]
-fn native_main_speed_precedence_reaches_clock_pose_and_restores() -> io::Result<()> {
+fn main_speed_precedence_reaches_clock_pose_and_restores() -> io::Result<()> {
     for (fall, restore, immediate, lasting, expected, cleared) in [
         (2.0, 3.0, Some((4.0, 0x40)), Some((5.0, 0x40)), 2.0, true),
         (0.0, 3.0, Some((4.0, 0x40)), Some((5.0, 0x40)), 3.0, true),

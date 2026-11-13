@@ -1,9 +1,9 @@
-//! Packing files: disc `2425 + n` (`CRadiDataCenter::LoadPackingFile`).
+//! Packing files: disc `2425 + n`.
 //!
 //! A pack is a Kods with a second table. Each first-table slot but the last
 //! (a terminator) is a member running from its offset to the next slot's;
 //! the second table names it by alias `(kind & 15) << 28 | entry << 16 |
-//! entity`. `GetKodsIndexFromAlias` takes the first slot whose alias matches
+//! entity`. A lookup takes the first slot whose alias matches
 //! exactly, and a packed member wins over the entity file's own entry
 //! (`lycoris-engine` `world::packing_files`). On the shipped discs a member is
 //! normally a byte copy of the entity entry its alias names; some are not.
@@ -21,7 +21,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 /// Pack `n` is disc `DISK_BASE + n`; pack 1 is disc 2426.
 pub const DISK_BASE: u32 = 2425;
 
-/// The alias `GetDataFromPackingFile` searches for an entity entry.
+/// The alias the packing-file lookup searches for an entity entry.
 pub fn alias(kind: u8, entry: u8, entity: u16) -> u32 {
     (u32::from(kind & 15) << 28) | (u32::from(entry) << 16) | u32::from(entity)
 }

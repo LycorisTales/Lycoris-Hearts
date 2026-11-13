@@ -1,5 +1,5 @@
-//! USA CPersistence207420. This pass belongs to one accepted native Draw,
-//! between object-manager buckets3 and4. GUI redraws must not advance it.
+//! The persistence (frame history) pass. It belongs to one accepted game Draw,
+//! between object-manager buckets 3 and 4. GUI redraws must not advance it.
 use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use lycoris_engine::world::global_visual::persistence::{
@@ -40,8 +40,8 @@ pub(crate) struct PersistencePass {
     composite_layout: wgpu::BindGroupLayout,
     active: usize,
     initialized: bool,
-    /// The CPersistence restart count `initialized` belongs to. A later
-    /// InitializePersist (USA 2B5A40) clears +97 (2B5ADC) again.
+    /// The persistence restart count `initialized` belongs to. A later
+    /// restart clears the initialization bit again.
     restarts: u32,
     /// This history's identity, its imports and its advances, for
     /// [`PersistenceCheckpoint`].
@@ -62,7 +62,7 @@ impl PersistencePass {
         samples: u32,
     ) -> Result<Self, String> {
         if target.contains(&0) || !matches!(samples, 1 | 2 | 4 | 8 | 16) {
-            return Err("CPersistence requires a nonempty supported presentation target".into());
+            return Err("persistence requires a nonempty supported presentation target".into());
         }
         let make = |label, size: [u32; 2], usage| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -81,7 +81,7 @@ impl PersistencePass {
             })
         };
         let scene = make(
-            "CPersistence preceding buckets0..3",
+            "persistence preceding buckets 0..3",
             target,
             wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
         );
@@ -90,8 +90,8 @@ impl PersistencePass {
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST;
         let history = [
-            make("CPersistence historyA", [128, 256], history_usage),
-            make("CPersistence historyB", [128, 256], history_usage),
+            make("persistence historyA", [128, 256], history_usage),
+            make("persistence historyB", [128, 256], history_usage),
         ];
         let texture = |binding, visibility| wgpu::BindGroupLayoutEntry {
             binding,
@@ -114,11 +114,11 @@ impl PersistencePass {
             count: None,
         };
         let copy_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("CPersistence immutable scene snapshot"),
+            label: Some("persistence immutable scene snapshot"),
             entries: &[texture(0, wgpu::ShaderStages::FRAGMENT)],
         });
         let compute_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("CPersistence retained history update"),
+            label: Some("persistence retained history update"),
             entries: &[
                 texture(0, wgpu::ShaderStages::COMPUTE),
                 texture(1, wgpu::ShaderStages::COMPUTE),
@@ -136,7 +136,7 @@ impl PersistencePass {
             ],
         });
         let composite_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("CPersistence sequential DATE layers"),
+            label: Some("persistence sequential DATE layers"),
             entries: &[
                 texture(0, wgpu::ShaderStages::FRAGMENT),
                 texture(1, wgpu::ShaderStages::FRAGMENT),
@@ -144,7 +144,7 @@ impl PersistencePass {
             ],
         });
         let snapshot_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("CPersistence scene snapshot shader"),
+            label: Some("persistence scene snapshot shader"),
             source: wgpu::ShaderSource::Wgsl(
                 "@group(0) @binding(0) var source:texture_2d<f32>;
                  @vertex fn vs(@builtin(vertex_index)i:u32)->@builtin(position)vec4<f32>{
@@ -156,7 +156,7 @@ impl PersistencePass {
             ),
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("CPersistence GS integer sprites"),
+            label: Some("persistence GS integer sprites"),
             source: wgpu::ShaderSource::Wgsl(include_str!("persistence_pass.wgsl").into()),
         });
         let layout = |label, bindings: &wgpu::BindGroupLayout| {
@@ -198,22 +198,22 @@ impl PersistencePass {
                 })
             };
         let copy_pipeline = render_pipeline(
-            "CPersistence snapshot",
+            "persistence snapshot",
             &copy_layout,
             &snapshot_shader,
             "fs",
             1,
         );
         let compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("CPersistence history sprites"),
-            layout: Some(&layout("CPersistence history", &compute_layout)),
+            label: Some("persistence history sprites"),
+            layout: Some(&layout("persistence history", &compute_layout)),
             module: &shader,
             entry_point: Some("history"),
             compilation_options: Default::default(),
             cache: None,
         });
         let composite_pipeline = render_pipeline(
-            "CPersistence main target sprites",
+            "persistence main target sprites",
             &composite_layout,
             &shader,
             "composite",
@@ -271,8 +271,8 @@ impl PersistencePass {
         self.restarts
     }
 
-    /// Host target changes replace only presentation resources. The native
-    /// 128x256 image and its initialization bit belong to the running game.
+    /// Host target changes replace only presentation resources. The 128x256
+    /// history image and its initialization bit belong to the running game.
     pub fn configure_target(
         &mut self,
         device: &wgpu::Device,
@@ -315,15 +315,15 @@ impl PersistencePass {
                 .checked_add(viewport[3])
                 .is_none_or(|end| end > self.target[1])
         {
-            return Err("CPersistence viewport lies outside its presentation target".into());
+            return Err("the persistence viewport lies outside its presentation target".into());
         }
         if (self.samples > 1) != resolve_view.is_some() {
             return Err(
-                "CPersistence resolve attachment disagrees with the target sample count".into(),
+                "the persistence resolve attachment disagrees with the target sample count".into(),
             );
         }
-        // InitializeDB's InitializePersist (2B5E08 -> 2B5ADC) clears +97, so
-        // the first painted frame after a restart initialises the history.
+        // A restart clears the initialization bit, so the first painted
+        // frame after it initialises the history.
         let initialized = self.initialized && state.restarts == self.restarts;
         let plan = state
             .compile(initialized, tex1)
@@ -336,9 +336,9 @@ impl PersistencePass {
         }
         let descriptor = parameter_bytes(plan, viewport);
         // A distinct mapped buffer per accepted Draw prevents a later host
-        // upload from changing an earlier queued native packet's operands.
+        // upload from changing an earlier queued packet's operands.
         let parameters = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("CPersistence accepted Draw parameters"),
+            label: Some("persistence accepted Draw parameters"),
             size: descriptor.len() as u64,
             usage: wgpu::BufferUsages::UNIFORM,
             mapped_at_creation: true,
@@ -354,7 +354,7 @@ impl PersistencePass {
         let next_index = self.active ^ usize::from(advance);
         let next = self.history[next_index].create_view(&Default::default());
         let copy_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("CPersistence snapshot source"),
+            label: Some("persistence snapshot source"),
             layout: &self.copy_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -367,11 +367,11 @@ impl PersistencePass {
             None,
             &self.copy_pipeline,
             &copy_bindings,
-            "CPersistence capture preceding buckets",
+            "persistence capture preceding buckets",
         );
         if advance {
             let compute_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("CPersistence old and next history"),
+                label: Some("persistence old and next history"),
                 layout: &self.compute_layout,
                 entries: &[
                     texture_binding(0, &snapshot),
@@ -385,7 +385,7 @@ impl PersistencePass {
             });
             {
                 let mut pass = encoder.timed_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("CPersistence warp and alpha-tested image capture"),
+                    label: Some("persistence warp and alpha-tested image capture"),
                     timestamp_writes: None,
                 });
                 pass.set_pipeline(&self.compute_pipeline);
@@ -394,7 +394,7 @@ impl PersistencePass {
             }
         }
         let composite_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("CPersistence main destination and sampled history"),
+            label: Some("persistence main destination and sampled history"),
             layout: &self.composite_layout,
             entries: &[
                 texture_binding(0, &snapshot),
@@ -411,7 +411,7 @@ impl PersistencePass {
             resolve_view,
             &self.composite_pipeline,
             &composite_bindings,
-            "CPersistence sequential DATE sprites",
+            "persistence sequential DATE sprites",
         );
         self.active = next_index;
         if advance {
@@ -435,7 +435,7 @@ impl PersistencePass {
             return Ok(());
         };
         if pixels.len() != HISTORY_BYTES {
-            return Err("CPersistence history must contain128x256 RGBA pixels".into());
+            return Err("the persistence history must contain 128x256 RGBA pixels".into());
         }
         queue.write_texture(
             self.history[self.active].as_image_copy(),
@@ -460,7 +460,7 @@ impl PersistencePass {
             return Ok(None);
         }
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("CPersistence checkpoint history readback"),
+            label: Some("persistence checkpoint history readback"),
             size: HISTORY_BYTES as u64,
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
@@ -496,12 +496,12 @@ impl PersistencePass {
                     break;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    return Err("CPersistence readback receipt disconnected".into());
+                    return Err("the persistence readback receipt disconnected".into());
                 }
                 Err(mpsc::TryRecvError::Empty) if std::time::Instant::now() < deadline => {
                     std::thread::yield_now();
                 }
-                Err(_) => return Err("CPersistence readback exceeded ten seconds".into()),
+                Err(_) => return Err("the persistence readback exceeded ten seconds".into()),
             }
         }
         let view = buffer

@@ -37,9 +37,9 @@ fn speakers_initialised(state: &TalkState) -> usize {
         .count()
 }
 
-/// USA Command89 hands RmfStart the script's own SCR_DATA+0x10/+0x12
-/// (`0x002D997C`, `0x002D9984`); an explicit word0 character only selects
-/// the attachment. Character-0 speakers take that default (`0x002EC330`).
+/// Command 0x89 starts the talk with the script's own default character; an
+/// explicit word-0 character only selects the attachment. Character-0
+/// speakers take that default.
 #[test]
 fn character_zero_speakers_take_the_script_default() -> io::Result<()> {
     let mut raw: Vec<u8> = [1u32, 1, 0]
@@ -60,8 +60,8 @@ fn character_zero_speakers_take_the_script_default() -> io::Result<()> {
     Ok(())
 }
 
-/// `RmfStart` refuses a speaker byte of 11 or more before its speaker loop
-/// (`0x002EC304`); ten still open.
+/// The talk start refuses a speaker byte of 11 or more before its speaker
+/// loop; ten still open.
 #[test]
 fn eleven_speakers_are_refused_before_any_speaker() -> io::Result<()> {
     let mut refused = TalkState::default();
@@ -77,7 +77,7 @@ fn eleven_speakers_are_refused_before_any_speaker() -> io::Result<()> {
     Ok(())
 }
 
-/// ReMiX `186#999/3~0/1` packet 1: the speaker byte is 4, so `RmfStart` reads
+/// A modded script's packet 1: the speaker byte is 4, so the talk start reads
 /// four speakers, but the stream lies tens of megabytes before the packet.
 /// No window opens; nothing is refused as an error.
 #[test]
@@ -103,9 +103,9 @@ fn a_stream_outside_the_packet_opens_no_window() -> io::Result<()> {
     Ok(())
 }
 
-/// CTalk::Process USA2EB310..2EB314 latches the new-press word and the
-/// key-wait tests Cross on that copy (`_CbWaitTime` 2F2750), so a direction
-/// or shoulder edge of the same Run does not take the press away.
+/// The talk latches the new-press word and the key-wait tests Cross on that
+/// copy, so a direction or shoulder edge of the same frame does not take the
+/// press away.
 #[test]
 fn cross_with_a_direction_in_the_same_run_still_ends_the_key_wait() -> io::Result<()> {
     use crate::message::WindowInput;

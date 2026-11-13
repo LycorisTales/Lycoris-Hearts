@@ -113,13 +113,13 @@ fn fresh_opponent_temporary_parameters_restore_after_combat() -> io::Result<()> 
     assert_eq!(
         i16::from_le_bytes([person.prefix()[0x7a], person.prefix()[0x7b]]),
         231,
-        "USA Push/Pop preserves only the unsigned low byte of emotion"
+        "push/pop preserves only the unsigned low byte of emotion"
     );
     Ok(())
 }
 
 #[test]
-fn usa_popparams_explicitly_restores_raw_q_when_cached_q_already_matches() -> io::Result<()> {
+fn parameter_finish_explicitly_restores_raw_q_when_cached_q_already_matches() -> io::Result<()> {
     let (sources, mut person, mut order) = fixture();
     person.prefix_mut()[..4].copy_from_slice(&37i32.to_le_bytes());
     person.prefix_mut()[0x54] = 3;

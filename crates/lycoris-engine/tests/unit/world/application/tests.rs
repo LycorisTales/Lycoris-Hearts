@@ -36,7 +36,7 @@ fn title_preload_order_preserves_camp_before_field_selector12() {
 }
 
 #[test]
-fn native_release_keeps_loaded_images_and_waits_for_running_task_end() {
+fn task_release_keeps_loaded_images_and_waits_for_running_task_end() {
     let mut app = ApplicationTasks::default();
     let index = app.set_process_task(4, 3).unwrap();
     let source: std::sync::Arc<[u8]> = vec![4, 5, 6].into();

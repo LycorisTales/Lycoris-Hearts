@@ -68,7 +68,7 @@ fn applying_a_profile_writes_the_config_bytes_the_engine_reads() -> io::Result<(
     assert_eq!(state.config.current_character(), 7);
     assert_eq!(state.config.party(), [7, 1, 0, 0, 0]);
     // The typed flag/value copies and the config bytes must agree: the flags
-    // live at `cfg+0x10` and the globals at `cfg+0x410`.
+    // live at config byte 0x10 and the globals at 0x410.
     let bytes = state.config.bytes();
     let word =
         |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
@@ -79,7 +79,7 @@ fn applying_a_profile_writes_the_config_bytes_the_engine_reads() -> io::Result<(
     assert_eq!(
         person(&state, 1)?.money(),
         100,
-        "character parameter 006 stores Money at character data+0x5C"
+        "character parameter 006 stores Money in the character record's word at 0x5C"
     );
     Ok(())
 }
@@ -163,7 +163,7 @@ fn delete_possession_item_indexes_across_both_bank_sentinels() -> io::Result<()>
     Ok(())
 }
 
-/// A native header-bit0 initializer mutates personal data during installation.
+/// A header bit 0 initializer mutates personal data during installation.
 /// This covers both a yield into ordinary Run and an entry ending immediately;
 /// neither may discard its prologue or replay its grants a second time.
 #[test]

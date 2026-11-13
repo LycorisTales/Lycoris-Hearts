@@ -32,8 +32,8 @@ fn translation(x: f32, y: f32, z: f32) -> Matrix {
     matrix
 }
 
-/// Command_3a 2CEA70..2CEAC8 connects with a life +05 bit 7 never counts
-/// down; CharacterRun 284A40 takes the captured point into the parent frame.
+/// Script command 0x3A connects with a life flag byte 5 bit 7 never counts
+/// down; the character update takes the captured point into the parent frame.
 #[test]
 fn connected_capture_writes_the_parent_local_point() -> io::Result<()> {
     let mut object = FixObject::default();
@@ -56,7 +56,7 @@ fn connected_capture_writes_the_parent_local_point() -> io::Result<()> {
     Ok(())
 }
 
-/// 2CE818 binds the release's own object before 2CEAD8, so the restore
+/// The release's own object is bound before the release, so the restore
 /// writes back the locals it has just read.
 #[test]
 fn release_restores_the_object_it_just_bound() -> io::Result<()> {

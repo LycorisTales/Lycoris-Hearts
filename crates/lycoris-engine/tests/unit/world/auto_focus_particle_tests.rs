@@ -5,7 +5,7 @@ use crate::world::auto_focus::{
 
 const DRAW: [i32; 2] = [576, 416];
 
-/// A camera at the origin looking down +z with the retail depth words.
+/// A camera at the origin looking down +z with the game's depth words.
 fn projection() -> ScreenProjection {
     let (near, far) = (10.0, 100_000.0);
     let terms = screen_depth_terms(
@@ -100,8 +100,8 @@ fn a_depth_writing_particle_in_front_is_hit_and_a_masked_one_is_not() {
         "{near}"
     );
     assert!(near > behind);
-    // A non-zero blend index sets state +0x2C; an element's +0x0C bytes set
-    // packet +0x104: either masks the engine's depth.
+    // A non-zero blend index or an element's +0x0C bytes: either masks the
+    // engine's depth.
     let element = ElementBytes {
         any_pass: true,
         any_of_four: true,
@@ -131,7 +131,7 @@ fn a_depth_writing_particle_in_front_is_hit_and_a_masked_one_is_not() {
 
 #[test]
 fn only_buckets_before_the_store_are_painted_before_it() {
-    // IsTransparent 202260..202328.
+    // The particle transparency buckets.
     assert_eq!(bucket(false, 3, true, 0), 1);
     assert_eq!(bucket(false, 3, true, 1), 5);
     assert_eq!(bucket(false, 3, false, 1), 0);

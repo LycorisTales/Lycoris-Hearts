@@ -16,7 +16,7 @@ pub struct WarpPoint {
     pub bearing: i16,
 
     pub floor: i8,
-    /// Record+0x0D: nonzero shows the point cursor's arrow (object 2).
+    /// The record's arrow byte: nonzero shows the point cursor's arrow (object 2).
     pub arrow: u8,
 
     pub cover: u8,
@@ -62,7 +62,7 @@ pub const WORLD_MAP_COVERS: [(u8, u8); 16] = [
 ];
 
 /// The shown [`WORLD_MAP_COVERS`] entries as a bit mask. An index of 0x25 or
-/// more reads as unset (`sltiu at, v0, 0x25`), so its object is shown.
+/// more reads as unset, so its object is shown.
 #[must_use]
 pub fn world_map_covers(mut flag: impl FnMut(u32) -> bool) -> u16 {
     WORLD_MAP_COVERS
@@ -80,8 +80,8 @@ pub struct WarpRegion {
     pub name_rmf: Arc<[u8]>,
 }
 
-/// Native name candidates are separate from kind-1 Warp icons. Conditions
-/// come from the live configuration before each manager Run.
+/// Name candidates are separate from kind-1 Warp icons. Conditions come from
+/// the live configuration before each manager Run.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WarpNamePoint {
     pub map: u16,
@@ -91,9 +91,9 @@ pub struct WarpNamePoint {
     pub unvisited: bool,
 }
 
-/// USA3A7778..78C8: last hit of kind2 wins over kind3; otherwise last kind3
-/// wins.3A7A18..7AD4 hides an unvisited winner. Warp vtable15D580+D8
-/// ->3A8C10 returns1, omitting the base current-map/snap handling.
+/// The last hit of kind 2 wins over kind 3; otherwise the last kind 3 wins. An
+/// unvisited winner is hidden. The warp window answers 1 here, omitting the
+/// base current-map/snap handling.
 pub fn hovered_name(points: &[WarpNamePoint], position: [f32; 2]) -> Option<u16> {
     let position = position.map(|v| f32::from(v.round_ties_even() as i32 as i16));
     let mut named: Option<&WarpNamePoint> = None;
@@ -181,17 +181,16 @@ pub const fn point_member(region: u8) -> Option<u16> {
     }
 }
 
-/// The free cursor's object 1: CCampCursor::Init (USA31FF20) builds it from
-/// PAF member 2 of the window's archive, whose single record sets size
-/// 42 x 42 and scale 1.0 x 1.0 in both the field archive (PAF slot 8) and
-/// the Camp one (slot 5) (read from disc file 203 through disc 5's PAF
-/// directory, members 8 and 5).
+/// The free cursor's object 1, built from PAF member 2 of the window's
+/// archive, whose single record sets size 42 x 42 and scale 1.0 x 1.0 in both
+/// the field archive (PAF slot 8) and the Camp one (slot 5) (read from disc
+/// file 203 through disc 5's PAF directory, members 8 and 5).
 pub const FREE_CURSOR_EXTENT: [i32; 2] = [42, 42];
 pub const FREE_CURSOR_SCALE: [f32; 2] = [1.0, 1.0];
 
-/// CCampFreeCursor::Run USA31C38C..31C3E0 (and 31C4CC..31C520): the half
-/// extent is `cvt.w.s((float)(u16)width * scale)` divided by two with C
-/// truncation (the `+1` before `sra` for a negative word).
+/// The free cursor's half extent: `cvt.w.s((float)(u16)width * scale)`
+/// divided by two with C truncation (the `+1` before `sra` for a negative
+/// word).
 #[must_use]
 pub fn free_cursor_half_extent(axis: usize) -> i32 {
     use crate::camera_runtime::r5900;
@@ -211,8 +210,8 @@ pub fn free_cursor_step(position: [f32; 2], axis: [i16; 2], analog: bool, sync: 
             *value += f32::from(word / 16) * sync;
         }
     }
-    // 31C3E0..31C4B4 / 31C520..31C5F4: below `-(320 - half)` the position
-    // becomes that bound; above 320 (240) it becomes 320 (240).
+    // Below `-(320 - half)` the position becomes that bound; above 320 (240)
+    // it becomes 320 (240).
     let clamp = |value: f32, half: i32, limit: f32| {
         let low = -(limit - half as f32);
         let value = if value < low { low } else { value };

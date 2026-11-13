@@ -199,7 +199,7 @@ fn a_negative_look_duration_is_the_only_continuous_capture() -> io::Result<()> {
     for target in targets {
         let state = arm(target.clone(), -1.0);
         close(state.duration, 1.0, 0., "continuous stores 1.0")?;
-        assert!(state.continuous, "[option+0x55] bit 7 is set");
+        assert!(state.continuous, "the continuous option bit is set");
         assert_eq!(state.flags & flags::CAPTURE, flags::CAPTURE);
         // Any other negative takes the same branch — the magnitude is dropped.
         let state = arm(target.clone(), -90.0);
@@ -211,7 +211,7 @@ fn a_negative_look_duration_is_the_only_continuous_capture() -> io::Result<()> {
             close(state.duration, frames, 0., "verbatim")?;
             assert!(
                 !state.continuous,
-                "the bit-7 clear at 0x002B47C8 is unconditional ({frames:?})"
+                "the continuous bit is always cleared ({frames:?})"
             );
         }
     }
@@ -263,7 +263,7 @@ fn a_negative_look_duration_is_the_only_continuous_capture() -> io::Result<()> {
     assert_eq!(
         state.raw,
         [0.5, 0.5],
-        "an expired capture never reaches Capture_sub (0x002A8A94)"
+        "an expired capture never reaches the capture step"
     );
     close(state.duration, 0.0, 0., "and nothing further is spent")?;
 
@@ -480,7 +480,7 @@ fn a_clone_copies_the_master_chain_by_parent_ordinal() -> io::Result<()> {
 
 #[allow(clippy::excessive_precision, clippy::approx_constant)]
 #[test]
-fn the_console_char_savestate_is_what_this_arithmetic_produces() -> io::Result<()> {
+fn the_captured_char_savestate_is_what_this_arithmetic_produces() -> io::Result<()> {
     let jack = [-364.0f32, 5.0067901611328125e-05, 306.99993896484375];
     let adele = [
         32.09269332885742f32,
@@ -496,16 +496,16 @@ fn the_console_char_savestate_is_what_this_arithmetic_produces() -> io::Result<(
         yaw: 1.0471976,
     };
     assert!(state.calc_look_direction(jack, adele, root_yaw, &limits));
-    close(state.raw[1], -0.011546, 6e-4, "console raw yaw")?;
+    close(state.raw[1], -0.011546, 6e-4, "reference raw yaw")?;
     // Both roots are on the same floor, so this arithmetic gives exactly zero
-    // pitch and the console's -0.019630 is the two head heights.
+    // pitch and the reference -0.019630 is the two head heights.
     close(
         state.raw[0],
         0.0,
         1e-6,
-        "console raw pitch from the two roots",
+        "reference raw pitch from the two roots",
     )?;
-    // Nothing clipped on the console, and nothing clips here either.
+    // Nothing clipped in the reference, and nothing clips here either.
     assert_eq!(state.raw, state.target);
     Ok(())
 }

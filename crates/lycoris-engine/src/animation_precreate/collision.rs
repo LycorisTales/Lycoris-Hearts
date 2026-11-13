@@ -5,7 +5,7 @@ use std::io;
 pub struct CollisionNode {
     pub name: [u8; 16],
     pub volume_index: i16,
-    /// RTA +9 gates the node's entire subtree in CCollision::Intersect.
+    /// RTA byte +9 gates the node's entire subtree in intersection tests.
     pub volume_channel: u8,
     /// RTA +8 selects this node's volume list (and shortest-point traversal).
     pub broad_channel: u8,
@@ -191,8 +191,8 @@ pub struct CollisionEntryBinding {
 pub struct CollisionRuntimeState {
     installed: bool,
     layout: CollisionControllerLayout,
-    /// CCharacterCollision+104, initialized by SetupCollisionData once at
-    /// handler admission. SAF volume stores do not rewrite this cache.
+    /// The cached move-collision radius, set up once at handler admission.
+    /// SAF volume stores do not rewrite this cache.
     move_collision_radius_bits: u32,
     volumes: Vec<[u32; 8]>,
     main_bindings: Vec<CollisionEntryBinding>,
@@ -228,17 +228,17 @@ impl CollisionRuntimeState {
     pub fn layout(&self) -> &CollisionControllerLayout {
         &self.layout
     }
-    /// USA GetMoveCollisionRadius 0x3899A0 reads this field independently of
-    /// the optional MoveAtr / CharacterWalk record.
+    /// The move-collision radius, read independently of the optional move
+    /// attribute or character walk record.
     pub fn move_collision_radius(&self) -> f32 {
         f32::from_bits(self.move_collision_radius_bits)
     }
     pub fn set_move_collision_radius(&mut self, value: f32) {
         self.move_collision_radius_bits = value.to_bits();
     }
-    /// CharacterAttachData 0x29F934 reruns SetupCollisionData when mask1
-    /// allocates a fresh field Collision class with an existing RTA handler.
-    /// That admission observes the handler's current volume fields.
+    /// Reruns the radius setup when an attach with mask 1 allocates a fresh
+    /// field collision with an existing RTA handler. That admission observes
+    /// the handler's current volume fields.
     pub fn setup_move_collision_radius(&mut self) -> io::Result<()> {
         self.move_collision_radius_bits = setup_move_collision_radius(&self.layout, &self.volumes)?;
         Ok(())
@@ -433,12 +433,11 @@ impl CollisionRuntimeState {
     }
 }
 
-/// USA SetupCollisionData 0x2A20B4..0x2A2160 caches the first admitted
-/// iterator volume's GetScale().x from a node with +8 bit0x20 set. A node
-/// without that bit skips its entire list, but not its children (2A2108..28).
-/// Shape-disable bit0x10 and the node's volume channel do not gate this query.
-/// Iterator 0x30F3E0 uses
-/// DFS child/sibling order and stops the entire iteration at 32 ancestors.
+/// Caches the first admitted volume's x scale from a node with +8 bit 0x20
+/// set. A node without that bit skips its own list, but not its children.
+/// Shape-disable bit 0x10 and the node's volume channel do not gate this
+/// query. The walk is depth-first in child/sibling order and stops entirely
+/// at 32 ancestors.
 fn setup_move_collision_radius(
     layout: &CollisionControllerLayout,
     volumes: &[[u32; 8]],
@@ -469,7 +468,7 @@ fn setup_move_collision_radius(
             let volume = volumes
                 .get(node.volume_index as usize)
                 .ok_or_else(|| io::Error::other("RTA move-radius volume outside prepared array"))?;
-            // GetScale 0x30F140: a box reads extentX; all other kinds read W.
+            // The scale: a box reads its x extent; all other kinds read W.
             return Ok(if volume[3] & 0x0f == 0 {
                 volume[0]
             } else {

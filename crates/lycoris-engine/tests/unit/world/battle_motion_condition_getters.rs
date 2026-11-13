@@ -1,5 +1,5 @@
-//! Actual USA private-motion/battle conditions for CharaPara54 and64.
-//! Code54 is active Action.vt108; code64 is CCharacter byte8.
+//! Private-motion/battle conditions for character parameters 54 and 64.
+//! Code 54 asks the active action; code 64 is the character's byte 8.
 use super::*;
 use crate::{
     actors::CreateOutcome,

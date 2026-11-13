@@ -176,11 +176,10 @@ impl<'a> Vfs<'a> {
         for step in &address.steps {
             match *step {
                 Step::Internal(slot) => {
-                    // `GetKodsAddress` (USA 0x304DD0..0x304DF4) answers -1 for
-                    // a buffer without the `Kods` magic, as for an empty slot.
-                    // ReMiX entity 12's model entries 3 and 5 start mid-way
-                    // through other bytes (its packer rounded the entry
-                    // offsets down to a sector), so they hold no table.
+                    // A buffer without the `Kods` magic answers -1, as for an
+                    // empty slot. A packer that rounds entry offsets down to a
+                    // sector starts an entry mid-way through other bytes, so it
+                    // holds no table.
                     if data.get(..4) != Some(b"Kods") {
                         return Err(invalid("missing internal Kods slot"));
                     }

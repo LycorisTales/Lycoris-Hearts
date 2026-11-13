@@ -56,12 +56,12 @@ pub enum RotateCapture {
         target: connect::CaptureTarget,
         name: [u8; 16],
         offset: [f32; 3],
-        /// SetTargetCharacter/MapObject flags:8 copies posture,16 rotates
-        /// the position offset,32 premultiplies the posture offset.
+        /// Character/map-object target flags: 8 copies posture, 16 rotates
+        /// the position offset, 32 premultiplies the posture offset.
         flags: u8,
     },
-    /// SetTargetCharacterDiffer29E220: face the character's own movement
-    /// (Character+0x10). `lanes` is rotate+0x10 bits 2..4 (pitch, yaw, roll).
+    /// Face the character's own movement (its position differ). `lanes` is
+    /// the rotate mode's bits 2..4 (pitch, yaw, roll).
     Differ {
         character: u32,
         variant: u32,
@@ -74,7 +74,7 @@ pub struct CharacterRotate {
     pub capture: Option<RotateCapture>,
     pub target: crate::placement::Posture,
     pub current: crate::placement::Posture,
-    // Native +0x20/+0x30 retain quaternions across Runs. The public Euler
+    // The target and current quaternions persist across Runs. The public Euler
     // postures are views; rebuilding the quaternions from them each Run loses
     // the sign and introduces repeated decomposition error.
     target_quaternion: [f32; 4],
@@ -88,13 +88,12 @@ pub struct CharacterRotate {
     speed_limited: bool,
     angular_speed: f32,
     speed_ramp: Option<RotateSpeedRamp>,
-    /// Rotate+0x08 == 3 (Command_2d operation 6, 2D1C58): BodyRotateProcess
-    /// 29EE30 takes the target from the left stick. Any other +0x08 write
-    /// ends it.
+    /// Rotate type 3 (command 0x2D operation 6): the body rotation takes the
+    /// target from the left stick. Any other type write ends it.
     #[serde(default)]
     stick: bool,
-    /// BodySlopeProcess29EF70: rotate+0x10 bits 5..6, +0x70 target, +0x80
-    /// current, +0x90 rate and +0x94 frame clock.
+    /// Body slope: the rotate mode's bits 5..6, then the slope target,
+    /// current, rate and frame clock.
     slope_mode: u8,
     slope_target: [f32; 4],
     slope_current: [f32; 4],
@@ -144,7 +143,7 @@ impl CharacterRotate {
             angular_speed: std::f32::consts::PI,
             speed_ramp: None,
             stick: false,
-            // CCharacterRotate29F670 zeroes +0x10 and the quaternions; +0x90 0.2.
+            // The constructor zeroes the mode and the quaternions; rate 0.2.
             slope_mode: 0,
             slope_target: [0.0, 0.0, 0.0, 1.0],
             slope_current: [0.0, 0.0, 0.0, 1.0],
@@ -153,14 +152,14 @@ impl CharacterRotate {
         }
     }
 
-    /// SettingCharacter281A00..281A38: rotate+0x10 bits 5..6 from RCAD+09
-    /// bit 6. The same writes clear the bit-7 snap, which nothing here sets.
+    /// Character setup sets the slope mode (bits 5..6) from RCAD byte 9 bit
+    /// 6. The same writes clear the bit-7 snap, which nothing here sets.
     pub fn set_body_slope_mode(&mut self, mode: u8) {
         self.slope_mode = mode & 3;
     }
 
-    /// BodySlopeProcess29EF70. `land` is GetCharaLandAtari: the collision's
-    /// land word (+0x10) and normal (+0x30), `None` without a collision class.
+    /// Body slope. `land` is the collision's land word and normal, `None`
+    /// without a collision class.
     /// Mode 2 always follows the normal, mode 1 only on land type 2.
     pub fn body_slope(&mut self, land: Option<(u32, [f32; 3])>, sync: f32) {
         let normal = match (self.slope_mode, land) {
@@ -184,7 +183,7 @@ impl CharacterRotate {
         }
     }
 
-    /// Rotate+0x80, which Run 29F3A8..29F488 multiplies after the facing.
+    /// The current slope, which Run multiplies after the facing.
     pub fn body_slope_quaternion(&self) -> [f32; 4] {
         self.slope_current
     }
@@ -323,7 +322,7 @@ impl CharacterRotate {
         self.timed = None;
 
         self.speed_limited = false;
-        // SetTarget* 29E1E4/29E37C/29E5BC/29E7E0/29E978 store their own +0x08.
+        // Every target setter stores its own rotate type.
         self.stick = false;
     }
 
@@ -333,13 +332,13 @@ impl CharacterRotate {
         self.active = false;
         self.timed = None;
         self.speed_limited = false;
-        // Command_2d 2D16B4/2D18A8: +0x08 = 0.
+        // Command 0x2D resets the rotate type to 0.
         self.stick = false;
     }
 
-    /// Command_2d operation 6 (jump table 372BB0 entry 6), 2D1C58..2D1C64:
-    /// +0x08 = 3, +0x0C = 0, after the prologue's CaptureInitialize and
-    /// +0x40 = 0.2 (2D1840..2D18B8). +0x20/+0x30 keep their values.
+    /// Command 0x2D operation 6: rotate type 3, after the prologue resets the
+    /// capture and sets rate 0.2. The target and current quaternions keep
+    /// their values.
     pub fn set_stick_turn(&mut self) {
         self.reset();
         self.rate = 0.2;
@@ -347,13 +346,13 @@ impl CharacterRotate {
         self.stick = true;
     }
 
-    /// Rotate+0x08 == 3.
+    /// Whether the rotate type is 3 (stick turn).
     pub fn stick_turn(&self) -> bool {
         self.stick
     }
 
-    /// BodyRotateProcess 29EF28..29EF50: CQuaternion::Euler 1EA830 of
-    /// (0, yaw, 0) into +0x20.
+    /// The body rotation's stick target: the quaternion of Euler
+    /// (0, yaw, 0) becomes the target.
     pub fn set_stick_yaw(&mut self, yaw: f32) {
         self.target = crate::placement::Posture {
             pitch: 0.0,
@@ -384,7 +383,7 @@ impl CharacterRotate {
         self.timed = None;
 
         self.speed_limited = false;
-        // SetCharaPostureSmooth 29E9E8: +0x08 = 0.
+        // A smooth posture set resets the rotate type to 0.
         self.stick = false;
     }
 
@@ -424,7 +423,7 @@ impl CharacterRotate {
         self.current_quaternion = quaternion;
     }
 
-    /// USA290C04..290C10 copies the supplied quaternion to both retained
+    /// Copies the supplied quaternion to both retained
     /// rotation fields without replacing the existing capture or mode.
     pub(crate) fn set_chara_quaternion(&mut self, quaternion: [f32; 4]) {
         self.target_quaternion = quaternion;
@@ -448,8 +447,8 @@ impl CharacterRotate {
         object_posture: crate::placement::Posture,
         differ: [f32; 4],
     ) -> bool {
-        // BodyRotateProcess 29EA1C: type 3 branches past type 0's product
-        // with the rotation differ (29EA48..29EA80).
+        // Rotate type 3 branches past type 0's product with the rotation
+        // differ.
         if self.capture.is_some() || self.timed.is_some() || self.stick {
             return false;
         }
@@ -468,7 +467,7 @@ impl CharacterRotate {
         self.current = self.target;
         self.current_quaternion = self.target_quaternion;
         self.rate = 1.0;
-        // Command2D2D1D34..2D1E70 publishes the posture and rate without
+        // Command 0x2D publishes the posture and rate without
         // changing the capture's authored duration, including indefinite -1.
     }
 
@@ -493,7 +492,7 @@ impl CharacterRotate {
         self.duration = None;
         self.speed_limited = false;
         self.active = true;
-        // SetMovePosture 29DFB8: +0x08 = 2.
+        // A timed move posture sets rotate type 2.
         self.stick = false;
     }
 
@@ -502,8 +501,8 @@ impl CharacterRotate {
         self.target_quaternion = posture_quaternion(self.target);
     }
 
-    /// Capture.Calculate29178C..2918BC composes and normalizes the node
-    /// quaternion before BodyRotateProcess29EBA8 masks any disabled axes.
+    /// The capture composes and normalizes the node quaternion before the
+    /// body rotation masks any disabled axes.
     pub(crate) fn set_captured_posture(&mut self, quaternion: [f32; 4], offset_first: bool) {
         let offset = posture_quaternion(self.offset);
         let quaternion = if offset_first {
@@ -568,8 +567,7 @@ impl CharacterRotate {
                 *remaining -= sync;
             }
         }
-        // CCharacterRotate::Run 29F314..29F388: 1 - powf(1 - rate, sync)
-        // (powf 1216C0, __ieee754_powf 11F6C0), or the speed limit as
+        // The rotate step: 1 - powf(1 - rate, sync), or the speed limit as
         // min.s(mul.s speed * sync div.s angle, 1.0) with `c.eq.s 0` giving 0.
         use crate::fall_control::ee;
         let amount = if self.speed_limited {
@@ -581,7 +579,7 @@ impl CharacterRotate {
                 if ee::lt(1.0, amount) { 1.0 } else { amount }
             }
         } else {
-            // No rate shortcut: a rate of 1 (snap, Command_2D) takes powf(0,
+            // No rate shortcut: a rate of 1 (snap, command 0x2D) takes powf(0,
             // sync) = 0 and FastSlerp by 1 like any other rate.
             ee::sub(
                 1.0,
@@ -600,10 +598,9 @@ fn quaternion_facing_angle(from: [f32; 4], to: [f32; 4]) -> f32 {
         let matrix = crate::dynamics::quaternion_rows(quaternion, [0.0; 3]);
         [matrix[0][2], matrix[1][2], matrix[2][2]]
     };
-    // CCharacterRotate::GetQuaternionDif 29F1C4..29F250: mul.s per lane,
-    // add.s z + (x + y), `c.le.s 1.0` / `c.lt.s -1.0` clamps, then acosf
-    // 121648 (__ieee754_acosf 11E8F0). The forward columns come from a VU0
-    // microprogram (vcallms 0xE4) the port forms on the host.
+    // The quaternion difference: mul.s per lane, add.s z + (x + y),
+    // `c.le.s 1.0` / `c.lt.s -1.0` clamps, then acosf. The forward columns
+    // come from a VU0 microprogram, formed here on the host.
     use crate::fall_control::ee;
     let a = forward(from);
     let b = forward(to);
@@ -629,8 +626,7 @@ fn quaternion_posture(quaternion: [f32; 4]) -> crate::placement::Posture {
 }
 
 fn quaternion_with_differ(quaternion: [f32; 4], differ: [f32; 4]) -> [f32; 4] {
-    // CQuaternion::Normalize USA1EA1F0 (VU0 micro 0xCE): a zero product
-    // stays zero, as on the console.
+    // The VU0 quaternion normalize: a zero product stays zero.
     crate::vu0::micro_normalize4(crate::dynamics::quaternion_multiply(quaternion, differ))
 }
 
@@ -789,18 +785,17 @@ pub fn is_less(a: f32, b: f32) -> bool {
     matches!(a.partial_cmp(&b), Some(std::cmp::Ordering::Less))
 }
 
-/// The inline CVector length every retail caller of this helper uses
-/// (CCharacterMove::CalcTotalDistance 29B7C0, Run 29A044, CalcRotate
-/// 2994F4, the walking distance 28AE98): vmul.xyz, vadday.x, vmaddz.x, VSQRT.
+/// The inline vector length every caller of this helper uses (path
+/// distances, the move Run, its turn and the walking distance): vmul.xyz,
+/// vadday.x, vmaddz.x, VSQRT.
 pub fn length3(vector: [f32; 3]) -> f32 {
     crate::vu0::length(vector)
 }
 
-/// CVector::LookAtYAxis1EADF0 from the origin with angle 0: the Euler
-/// triple that turns +Y onto `direction`.
+/// A Y-axis look-at from the origin with angle 0: the Euler triple that
+/// turns +Y onto `direction`.
 pub(crate) fn look_at_y_axis(direction: [f32; 3]) -> [f32; 3] {
-    // 1EAE38..1EAEAC: mul.s squares, `c.eq.s 0`, add.s, sqrt.s, then
-    // atan2f 121678 (__ieee754_atan2f 11F0B8) twice.
+    // mul.s squares, `c.eq.s 0`, add.s, sqrt.s, then atan2f twice.
     use crate::fall_control::ee;
     use crate::world::fall_ground::atan2f;
     let [dx, dy, dz] = direction;
@@ -820,9 +815,9 @@ pub(crate) fn look_at_y_axis(direction: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// CVector::LookAt 1EAEE0 with angle 0: sub.s deltas, mul.s squares,
-/// `c.eq.s 0`, add.s, sqrt.s, then atan2f 121678 (__ieee754_atan2f 11F0B8)
-/// for the pitch (-dy over the root) and the yaw (dx over dz).
+/// A vector look-at with angle 0: sub.s deltas, mul.s squares, `c.eq.s 0`,
+/// add.s, sqrt.s, then atan2f for the pitch (-dy over the root) and the yaw
+/// (dx over dz).
 pub fn look_at(from: [f32; 3], to: [f32; 3]) -> (f32, f32) {
     use crate::fall_control::ee;
     use crate::world::fall_ground::atan2f;
@@ -1141,7 +1136,7 @@ pub struct TickOutcome {
     pub motion: Option<EzMotionRequest>,
 
     pub motion_data_arrival: bool,
-    /// `[move+0x28]` after the call.
+    /// The distance left after the call.
     pub remaining: f32,
     pub diagnostics: Diagnostics,
 }
@@ -1189,31 +1184,31 @@ pub fn published_root_delta(
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CharacterMove {
-    /// `+0x14`.
+    /// The movement state.
     state: u16,
 
     points: Vec<MovePoint>,
-    /// `+0x1C`.
+    /// The path flags.
     flags: u16,
-    /// `+0x1E`; -1 means the path is finished.
+    /// The current point; -1 means the path is finished.
     index: i16,
 
     last: i16,
-    /// `+0x22`.
+    /// The point buffer's capacity.
     capacity: u16,
-    /// `+0x24`.
+    /// The path's total length.
     total: f32,
-    /// `+0x28`.
+    /// The distance left.
     remaining: f32,
-    /// `+0x2C`.
+    /// The transition frames.
     transition_frames: f32,
-    /// `+0x34`.
+    /// The facing rate.
     facing: Option<AutoRate>,
 
     last_root_speed: f32,
-    /// `+0x3C`.
+    /// The position rate.
     position_rate: Option<VectorRate>,
-    /// `+0x40`, the state-2 stall timer.
+    /// The state-2 stall timer.
     stall: f32,
 
     vibration: Option<VibrationParams>,
@@ -1221,11 +1216,11 @@ pub struct CharacterMove {
     throw: Option<ThrowParams>,
 
     straight: Option<StraightParams>,
-    /// [move+0x00], the previous solver output subtracted before publishing.
+    /// The previous solver output, subtracted before publishing.
     special_pending: [f32; 4],
 
     straight_current: [f32; 4],
-    /// The vector's +0x00 output quad; separate from the movement pending quad.
+    /// The vector's output quad; separate from the movement pending quad.
     straight_output: [f32; 4],
 
     catch_camera: Option<CatchCameraParams>,
@@ -1233,7 +1228,7 @@ pub struct CharacterMove {
     catch_current: [f32; 4],
     catch_saved: [f32; 4],
     catch_last: [f32; 4],
-    /// Native embedded Capture+60 and connection parameters+110..152.
+    /// The embedded capture and connection parameters.
     connection: connect::MovementConnect,
     /// Whether [`MovementDiagnostic::TrigonometrySubstituted`] has been
     /// reported for this object yet.
@@ -1533,12 +1528,12 @@ impl CharacterMove {
                 });
             }
         } else {
-            // 2B26E8..2B28B0: accumulate integer leg lengths in table order.
+            // Accumulate integer leg lengths in table order.
             // The terminal record is handled by the separate endpoint arm.
             let mut cumulative = 0.0f32;
             let mut previous_percent = 0.0f32;
             let mut selected = None;
-            // USA MoveStart 29B2E0..29B360: add.s of the leg's cvt.s.w, mul.s
+            // The move start: add.s of the leg's cvt.s.w, mul.s
             // by 100, div.s by the total (+Fmax when it is 0), `c.lt.s`, and
             // the fraction as two sub.s and a div.s.
             use crate::fall_control::ee;
@@ -1569,7 +1564,7 @@ impl CharacterMove {
                         posture: [0.0, self.move_rotate(position, self.index), 0.0],
                     });
                 }
-                // Native +12 relative to s3 is the next record's leg, not an
+                // The distance left is the next record's leg, not an
                 // interpolated position or distance at the requested fraction.
                 self.remaining = self
                     .points
@@ -1579,7 +1574,7 @@ impl CharacterMove {
                 break;
             }
             if selected.is_none() {
-                // 2B28B8..2B29C8: exhausted paths snap to their final point,
+                // Exhausted paths snap to their final point,
                 // request idle, set index=-1, and leave movement state alone.
                 let last = self.last as usize;
                 self.index = self.last;
@@ -1703,9 +1698,9 @@ impl CharacterMove {
                 self.index = -1;
                 self.state = 0;
                 self.flags &= !move_flags::PAUSED;
-                // MovePause29B0F8..29B158 deletes only these three special
+                // Pausing the move deletes only these three special
                 // controllers. Position rate, catch camera, pending output,
-                // and the embedded connection survive a native Stop.
+                // and the embedded connection survive a Stop.
                 self.vibration = None;
                 self.throw = None;
                 self.straight = None;
@@ -1791,7 +1786,7 @@ impl CharacterMove {
         }
     }
 
-    /// Native common tail after general movement/Connect and BEFORE camera
+    /// The common tail after general movement/Connect and BEFORE camera
     /// catch. The supplied Fall transaction also runs for ordinary state0.
     pub fn run_with_special_root_native(
         &mut self,
@@ -1903,7 +1898,7 @@ impl CharacterMove {
             self.catch_last = self.catch_current;
             params.field_44 = 0;
         } else {
-            // Native computes (x*x + y*y) + z*z for each vector and
+            // This computes (x*x + y*y) + z*z for each vector and
             // compares their squared-length difference, without sqrt.
             let square = |v: [f32; 3]| (v[0] * v[0] + v[1] * v[1]) + v[2] * v[2];
             let delta = (square(candidate)
@@ -1994,8 +1989,8 @@ impl CharacterMove {
         } else {
             input.sync_count
         };
-        // CVibrationVector::Run 2BE610: every step is a COP1 add.s/mul.s/
-        // sub.s, the wrap is fmodf 1216A8 (__ieee754_fmodf 11F4F0).
+        // The vibration vector: every step is a COP1 add.s/mul.s/sub.s, the
+        // wrap is fmodf.
         use crate::fall_control::ee;
         let limit = if attr & 8 != 0 {
             std::f32::consts::PI
@@ -2004,7 +1999,7 @@ impl CharacterMove {
         };
         params.field_0c = ee::add(params.field_0c, ee::mul(params.field_10, rate));
         let old_amplitude = params.field_18;
-        // 2BE6E8: `c.le.s phase, limit` true skips the wrap.
+        // `c.le.s phase, limit` true skips the wrap.
         if !ee::le(params.field_0c, limit) {
             params.field_0c = crate::world::fall_ground::fmodf(params.field_0c, limit);
             if attr & 16 != 0 {
@@ -2044,8 +2039,8 @@ impl CharacterMove {
             VibrationCount::Raw(count) => count & 0x7fff_ffff != 0,
             VibrationCount::One => true,
         };
-        // 2BE84C/2BE860: fast_sinf 1E9220, or fast_cosf 1E9060 with bit 7
-        // (the w and z lanes of fast_sincosf 1E8E60).
+        // The fast sine, or the fast cosine with bit 7 (the w and z lanes of
+        // the fast sine/cosine).
         let mut wave = if !active_after {
             0.0
         } else if attr & 128 != 0 {
@@ -2062,7 +2057,7 @@ impl CharacterMove {
                 return outcome;
             };
             if vibration_noise_draw(seed) < params.field_24 {
-                // 2BE988..2BE998: mul.s, then add.s or sub.s.
+                // mul.s, then add.s or sub.s.
                 let kick = ee::mul(params.field_20, vibration_noise_draw(seed));
                 if params.attribute & (1 << 31) != 0 {
                     wave = ee::sub(wave, kick);
@@ -2072,7 +2067,7 @@ impl CharacterMove {
                 params.attribute ^= 1 << 31;
             }
         }
-        // 2BE9CC: mul.s by the amplitude read before the update.
+        // mul.s by the amplitude read before the update.
         let value = ee::mul(wave, old_amplitude);
         let output = [
             if attr & 1 != 0 { value } else { 0.0 },
@@ -2115,17 +2110,16 @@ impl CharacterMove {
             if params.field_0c != -1.0 && params.field_0c <= params.field_08 {
                 params.field_08 = params.field_0c;
             }
-            // CThrowVector::Run 2BF060: every product is a plain mul.s
-            // (2BF0D4, 2BF0E8, 2BF100..2BF10C, 2BF124) and the height is one
-            // sub.s (2BF110). None overflows to Inf: SetParam's Fmax words in
-            // [+0x1C]/[+0x20] times the clock stay at Fmax.
+            // The throw vector: every product is a plain mul.s and the height
+            // is one sub.s. None overflows to Inf: the parameters' Fmax words
+            // (`field_1c`/`field_20`) times the clock stay at Fmax.
             // The chain stays in register words (an Fmax rise minus a small
             // fall is still an exponent-255 word); only the stores are held
             // as host floats.
             use crate::fall_control::ee;
             let time = params.field_08;
             let along = ee::mul(params.field_20, time);
-            // 2BF0D0: fast_sincosf 1E8E60, sine in w (x lane), cosine in z.
+            // The fast sine/cosine, sine in w (x lane), cosine in z.
             let [cosine, sine] = crate::particles::math::fast_sincos(params.field_18);
             output[0] = ee_finite(ee::mul(along, sine));
             output[2] = ee_finite(ee::mul(along, cosine));
@@ -2350,12 +2344,12 @@ impl CharacterMove {
             let running = rate.run(input.sync_count);
             self.facing = Some(rate);
             if !running || !is_less(gain, REAIM_SPEED_GAIN * input.sync_count) {
-                // USA299BC8 publishes the step before CalcRotate299C10 reads
-                // character+10 and latches its magnitude at2995F4. A point
-                // speed can differ from the incoming animation speed. Reusing
-                // that old speed restarts the turn every Run for fast paths.
-                // CalcRotate only uses the differ's length; the rigid handler
-                // rotation performed by SetCharaDiffer preserves that length.
+                // The step is published before the turn reads the character's
+                // differ and latches its magnitude. A point speed can differ
+                // from the incoming animation speed; reusing that old speed
+                // restarts the turn every Run for fast paths. The turn only
+                // uses the differ's length, which the rigid handler rotation
+                // of the differ preserves.
                 let published = TickInput {
                     root_delta: std::array::from_fn(|lane| world[lane] - live[lane]),
                     ..*input
@@ -2562,13 +2556,13 @@ pub struct CharacterCollision<'a> {
     pub candidates: &'a [CollisionCandidate],
 
     pub resolve: bool,
-    /// The walker owns this Run's `CHRCOL_CHECKDATA` row: FirstSetting
-    /// enrolled its slot (USA `0x002A2700..0x002A2710`). An unenrolled walker
-    /// skips every character check in `CharacterRun_Field` (`0x002A29F0`).
+    /// The walker owns this Run's collision check row: its first setup
+    /// enrolled its slot. An unenrolled walker skips every character check in
+    /// the field character run.
     pub enrolled: bool,
 }
 
-/// GetMoveCollisionPosition 2A1EF0 (`chr_collision::get_move_collision_position`).
+/// The move collision position (`chr_collision::get_move_collision_position`).
 #[must_use]
 pub fn move_collision_position(world: [f32; 3], volume: WalkVolume, yaw: f32) -> [f32; 3] {
     chr_collision::get_move_collision_position(world, volume, yaw)
@@ -2577,7 +2571,7 @@ pub fn move_collision_position(world: [f32; 3], volume: WalkVolume, yaw: f32) ->
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CollisionOutcome {
     /// The differ after the call: unchanged, pushed out, or with its X and Z
-    /// lanes zeroed by the hard stop at `0x002BB B20`.
+    /// lanes zeroed by the hard stop.
     pub differ: [f32; 3],
     /// The engine's own `int` return: 1 when the walker was stopped, 0 when it
     /// was pushed clear or nothing was in the way.
@@ -2587,15 +2581,15 @@ pub struct CollisionOutcome {
     pub diagnostics: Diagnostics,
 }
 
-/// CChrCollisionManager::CollisionCheckOfChara 2A4150..2A4480 (EE): the
-/// walker's centre `position + differ` (`add.s`) against each enrolled row in
-/// row order. A row counts when the `mula.s`/`madd.s` square is `c.lt.s` the
-/// squared radius sum, `target.y - height` is `c.lt.s` the row's y and the
-/// target is not `c.le.s` the row's y minus its height. Two circles push out
-/// to r1 + r2 + 0.2 along the centre line (`sqrt.s`, a zero root taken as 1,
-/// `div.s`); a box goes through CollisionCheckOfChara2 2A35D0. The first hit
-/// is the manager's +0x1D54. Unresolved, a hit zeroes differ x/z and returns
-/// 1; resolved, the pushed differ is re-checked unresolved (2A438C, 2A4404).
+/// The character collision check: the walker's centre `position + differ`
+/// (`add.s`) against each enrolled row in row order. A row counts when the
+/// `mula.s`/`madd.s` square is `c.lt.s` the squared radius sum,
+/// `target.y - height` is `c.lt.s` the row's y and the target is not
+/// `c.le.s` the row's y minus its height. Two circles push out to
+/// r1 + r2 + 0.2 along the centre line (`sqrt.s`, a zero root taken as 1,
+/// `div.s`); a box goes through the box check. The first hit is recorded.
+/// Unresolved, a hit zeroes differ x/z and returns 1; resolved, the pushed
+/// differ is re-checked unresolved.
 pub fn collision_check_of_chara(
     collision: &CharacterCollision<'_>,
     position: [f32; 3],
@@ -2611,7 +2605,7 @@ pub fn collision_check_of_chara(
         diagnostics,
     };
 
-    // 2A41C8..2A41F8: no Collision class or no walk returns 0.
+    // No collision class or no walk returns 0.
     let Some(walk) = collision.volume else {
         diagnostics.push(MovementDiagnostic::CharacterCollisionUnported);
         outcome.diagnostics = diagnostics;
@@ -2662,7 +2656,7 @@ pub fn collision_check_of_chara(
             return stop(outcome, diagnostics);
         }
         if !walk.box_shape && !row.volume.box_shape {
-            // 2A4314..2A4390.
+            // Two circles: push out along the centre line.
             let mut distance = ee::sqrt(square);
             if ee::eq(0.0, distance) {
                 distance = 1.0;
@@ -2731,7 +2725,7 @@ pub trait GroundQuery {
         true
     }
 
-    /// A qualified native absent/disabled GetCross clears the shared query
+    /// A qualified absent/disabled cross query clears the shared query
     /// payload. Legacy providers may have no such owner and preserve it.
     fn absent_cross(&mut self) -> io::Result<()> {
         Ok(())
@@ -2815,9 +2809,9 @@ pub fn cross_vector<Q: GroundQuery + ?Sized>(
     let Some(segment) = segment.filter(|_| high & 4 != 0) else {
         return blocked(query, diagnostics);
     };
-    // CBackGround::GetCrossVector 272AD8..272E0C, the same EE-word slide the
-    // Fall ground runs: atan2f/fmodf, the VU0 length with the cross point's
-    // Y (272D78..272DC8) and precious_cosf/precious_sinf.
+    // The background cross vector, the same EE-word slide the Fall ground
+    // runs: atan2f/fmodf, the VU0 length with the cross point's Y and the
+    // precise cosine/sine.
     let quad = |point: [f32; 3]| {
         crate::fall_control::NativeQuad::from_f32([point[0], point[1], point[2], 1.0])
     };
@@ -2856,8 +2850,8 @@ pub fn land_attribute_byte(
         0..=2 => Some((land_normal >> (8 * u32::from(index))) & 0xff),
         3..=5 => Some((land_event >> (8 * u32::from(index - 3))) & 0xff),
         6 => Some(land_camera & 0xff),
-        // USA 2C89B8/2C8A90 (`sltiu a1,7`): selectors 7..15 never write the
-        // compared value, so CheckCondition_11 reads an uninitialised slot.
+        // Selectors 7..15 never write the compared value, so script
+        // condition 0x11 reads an uninitialised slot.
         _ => None,
     }
 }
@@ -2886,17 +2880,17 @@ pub struct FloorFollow {
     pub climb_limit: f32,
 
     pub unlimited_once: bool,
-    /// `[col+0x64]`, the last cast's `out.y`.
+    /// The last cast's `out.y`.
     pub last_height: f32,
 
     pub land_normal: u32,
     pub land_event: u32,
 
     pub land_camera: u32,
-    /// Collision+40/+50, published only by a completed native collision Run.
+    /// Published only by a completed collision Run.
     pub previous_velocity: [f32; 4],
     pub previous_posture: [f32; 4],
-    /// Native Battle2 full terrain snapshots and contact/correction flags.
+    /// The battle floor's full terrain snapshots and contact/correction flags.
     pub battle: battle_floor::BattleFloorState,
 }
 
@@ -2934,7 +2928,7 @@ pub struct FloorInput {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FloorOutcome {
     pub character_contacts: [Option<usize>; 2],
-    /// The corrected `[ch+0x10]`.
+    /// The corrected position differ.
     pub differ: [f32; 3],
 
     pub world_position: [f32; 3],
@@ -2958,15 +2952,15 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
     let current = input.world_position;
     let mut differ = input.differ;
 
-    // USA 0x002A271C branches to 0x002A29F0 without the walker's own row:
-    // `clear` stays false, so neither the moving check (0x002A28C4) nor the
-    // settle after GetCrossVector (0x002A2B98) runs. CharacterRun 0x002A2D98
-    // sends flag 0xDC to Battle2, so its 0x002A272C skip never applies here.
+    // Without the walker's own row `clear` stays false, so neither the
+    // moving check nor the settle after the cross query runs. The battle
+    // character run sends flag 0xDC to the battle floor, so its skip never
+    // applies here.
     let mut character_contacts = [None, None];
     let clear = collision.enrolled && {
-        // 2A2740..2A27C8: the standing check turns the walk by CQuaternion::
-        // ToEuler 1EA360 of Collision+0x50 (the quaternion the previous Run
-        // published), fmodf-wrapped, with a zero differ.
+        // The standing check turns the walk by the Euler yaw of the
+        // quaternion the previous Run published, fmodf-wrapped, with a zero
+        // differ.
         let yaw = chr_collision::wrap_angle(
             crate::particles::frame::quaternion_to_euler(follow.previous_posture)[1],
         );
@@ -2979,8 +2973,8 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
         diagnostics.extend(standing.diagnostics);
         !standing.blocked
     };
-    // 2A28CC..2A2924: the moving check and the settle use the live yaw,
-    // fmodf-wrapped (the port's yaw stands for ToEuler of handler +0x30).
+    // The moving check and the settle use the live yaw, fmodf-wrapped (the
+    // yaw stands for the Euler yaw of the handler's rotation).
     let yaw = chr_collision::wrap_angle(input.yaw);
     let moving_collision = CharacterCollision { yaw, ..*collision };
     let collision = &moving_collision;
@@ -3002,7 +2996,7 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
         return Ok(FloorOutcome {
             character_contacts,
             differ,
-            // 2A2CD8..2A2CEC: add.s per lane.
+            // add.s per lane.
             world_position: std::array::from_fn(|lane| ee::add(current[lane], differ[lane])),
             hit: false,
 
@@ -3020,8 +3014,7 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
     }
     let flags =
         group_word | (u32::from(follow.touched) << 9) | (((follow.attribute >> 8) & 1) << 10);
-    // 2A2A84..2A2A9C, 2A2B08..2A2B2C: add.s/sub.s lanes around
-    // GetCrossVector.
+    // add.s/sub.s lanes around the cross query.
     let tentative = std::array::from_fn(|lane| ee::add(current[lane], differ[lane]));
     let cross = cross_vector(query, current, tentative, flags)?;
     diagnostics.extend(cross.diagnostics);
@@ -3038,7 +3031,7 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
     if follow.attribute & 2 == 0 {
         limit = -f32::MAX;
     }
-    // 2A2A24 div.s 1/sync; 2A2B70..2A2B88 mul.s, c.lt.s, add.s.
+    // div.s 1/sync; then mul.s, c.lt.s, add.s.
     if ee::lt(ee::mul(extra, ee::div(1.0, input.sync_count)), limit) {
         differ[1] = ee::add(differ[1], extra);
     }
@@ -3062,7 +3055,7 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
     Ok(FloorOutcome {
         character_contacts,
         differ,
-        // 2A2C5C..2A2C7C: add.s per lane.
+        // add.s per lane.
         world_position: std::array::from_fn(|lane| ee::add(current[lane], differ[lane])),
         hit,
 
@@ -3106,8 +3099,8 @@ pub fn decode_point_buffer(
     operands: &[u32],
 ) -> io::Result<PointBufferRequest> {
     let count = usize::from(operand_count) / 3;
-    // USA 2D31BC still calls AllocBuffer(0) for fewer than three words; it
-    // returns -1 before Clear (29BA50) and no point is read. An empty request
+    // Fewer than three words still allocate an empty buffer, which answers
+    // -1 before it is cleared, and no point is read. An empty request
     // stands for that call, which `command_28` issues as no world call.
     if operands.len() < count * 3 {
         return Err(io::Error::new(
@@ -3237,7 +3230,7 @@ pub fn float_to_u32(value: f32) -> u32 {
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VibrationParams {
-    /// `+0x04`, the `POSVIB_ATTR` word verbatim.
+    /// The vibration attribute word, verbatim.
     pub attribute: u32,
 
     pub count: VibrationCount,
@@ -3245,11 +3238,11 @@ pub struct VibrationParams {
     pub field_0c: f32,
 
     pub field_10: f32,
-    /// `+0x14`, arg 2 verbatim.
+    /// Argument 2, verbatim.
     pub field_14: f32,
-    /// `+0x18`, arg 3 verbatim.
+    /// Argument 3, verbatim.
     pub field_18: f32,
-    /// `+0x1C`, arg 4 verbatim.
+    /// Argument 4, verbatim.
     pub field_1c: f32,
 
     pub field_20: f32,
@@ -3304,9 +3297,9 @@ pub struct ThrowParams {
     pub field_14: f32,
 
     pub field_18: f32,
-    /// `+0x1C`.
+    /// The rise speed.
     pub field_1c: f32,
-    /// `+0x20`.
+    /// The horizontal speed.
     pub field_20: f32,
 
     pub field_24: f32,
@@ -3337,8 +3330,8 @@ pub fn throw_set_param(
     } else {
         magnitude
     };
-    // CThrowVector::SetParam 2BEF90: fast_sincosf 1E8E60 (2BF028), then
-    // mul.s of the w (sine) and z (cosine) lanes by the magnitude.
+    // The fast sine/cosine, then mul.s of the w (sine) and z (cosine) lanes
+    // by the magnitude.
     let [cosine, sine] = crate::particles::math::fast_sincos(pitch);
     ThrowParams {
         attribute,
@@ -3363,10 +3356,10 @@ fn ee_finite(value: f32) -> f32 {
     }
 }
 
-/// CThrowVector::SetParam 2BEDC0, the CVector overload. None of its four
-/// div.s (2BEEB4, 2BEF1C, 2BEF48 and the shared 2BEF50) tests its divisor and
-/// sqrt.s 2BEF04 does not test its operand: a jump straight up or down, or a
-/// zero speed, leaves Fmax words where the host would store Inf or NaN.
+/// The throw parameters toward a point. None of its four div.s tests its
+/// divisor and its sqrt.s does not test its operand: a jump straight up or
+/// down, or a zero speed, leaves Fmax words where the host would store Inf or
+/// NaN.
 pub fn throw_set_param_to_point(
     attribute: u32,
     target: [f32; 3],
@@ -3376,20 +3369,20 @@ pub fn throw_set_param_to_point(
     field_24: f32,
 ) -> ThrowParams {
     use crate::fall_control::ee;
-    // 2BEE2C..2BEE48: VU0 length of (x, 0, z) — vmul, vadday, vmaddz, VSQRT.
+    // VU0 length of (x, 0, z) — vmul, vadday, vmaddz, VSQRT.
     let horizontal = crate::vu0::length([target[0], 0.0, target[2]]);
-    // 2BEE58: `c.eq.s 0, z`; both arms call atan2f 121678 with x in f12.
+    // `c.eq.s 0, z`; both arms call atan2f with x first.
     let heading = if ee::eq(0.0, target[2]) {
         crate::world::fall_ground::atan2f(target[0], 0.0)
     } else {
         crate::world::fall_ground::atan2f(target[0], target[2])
     };
-    // 2BEE1C: abs.s.
+    // abs.s.
     let speed = f32::from_bits(speed.to_bits() & 0x7fff_ffff);
     let height = target[1];
     let (field_1c, field_20);
     if solve_from_speed {
-        // 2BEF24..2BEF48: mula.s height * (-speed * speed), madd.s 0.5 *
+        // mula.s height * (-speed * speed), madd.s 0.5 *
         // (horizontal * (rise * horizontal)), div.s by speed * horizontal.
         let along = ee::mul(horizontal, ee::mul(rise, horizontal));
         let square = ee::mul(ee::neg(speed), speed);
@@ -3399,16 +3392,16 @@ pub fn throw_set_param_to_point(
             ee::mul(speed, horizontal),
         );
     } else if ee::eq(0.0, height) {
-        // 2BEEAC..2BEEB4: div.s by 2.0 * speed.
+        // div.s by 2.0 * speed.
         field_20 = ee::div(ee::mul(rise, horizontal), ee::mul(2.0, speed));
         field_1c = speed;
     } else {
-        // 2BEECC..2BEF1C.
+        // Solve the quadratic for the horizontal speed.
         let along = ee::mul(horizontal, ee::mul(rise, horizontal));
         let half = ee::neg(ee::mul(0.5, along));
         let discriminant = ee::mul(ee::mul(4.0, height), half);
         let linear = ee::mul(speed, horizontal);
-        // 2BEF04: sqrt.s of a negative operand (a height the speed cannot
+        // sqrt.s of a negative operand (a height the speed cannot
         // reach) is the root of its magnitude, not NaN.
         let root = ee::sqrt(ee::sub(ee::mul(linear, linear), discriminant));
         field_20 = ee::div(ee::add(ee::neg(linear), root), ee::mul(2.0, height));
@@ -3417,7 +3410,7 @@ pub fn throw_set_param_to_point(
     ThrowParams {
         attribute,
         field_08: 0.0,
-        // 2BEF50: div.s by the [+0x20] word itself, so horizontal / Fmax
+        // div.s by the `field_20` word itself, so horizontal / Fmax
         // underflows to zero; the stores hold Fmax as f32::MAX.
         field_0c: ee_finite(ee::div(horizontal, field_20)),
         field_10: rise,
@@ -3470,13 +3463,13 @@ pub fn straight_set_param(
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CatchCameraParams {
-    /// `+0x30`, argument 3.
+    /// Argument 3.
     pub field_30: f32,
-    /// `+0x34`, argument 4.
+    /// Argument 4.
     pub field_34: f32,
 
     pub field_38: f32,
-    /// `+0x3C`, argument 2.
+    /// Argument 2.
     pub field_3c: f32,
 
     pub field_40: f32,
@@ -3503,21 +3496,21 @@ pub struct ConnectParams {
     pub offset: [f32; 4],
 
     pub second: [f32; 4],
-    /// `+0x130`, `pi`.
+    /// Initially `pi`.
     pub angle_x: f32,
-    /// `+0x134`, `pi`.
+    /// Initially `pi`.
     pub angle_y: f32,
-    /// `+0x138`, `0.05`.
+    /// Initially `0.05`.
     pub rate_a: f32,
-    /// `+0x13C`, `0.05`.
+    /// Initially `0.05`.
     pub rate_b: f32,
-    /// `+0x140`, `-1.0`.
+    /// Initially `-1.0`.
     pub limit_a: f32,
-    /// `+0x144`, `0.1`.
+    /// Initially `0.1`.
     pub speed_a: f32,
-    /// `+0x148`, `0.1`.
+    /// Initially `0.1`.
     pub speed_b: f32,
-    /// `+0x14C`, `-1.0`.
+    /// Initially `-1.0`.
     pub limit_b: f32,
 
     pub priority_delta: i8,
@@ -3550,7 +3543,7 @@ impl Default for ConnectParams {
     }
 }
 
-/// CQuaternion::GetLookAtVector 1E9720 on COP1: (2(xz - wy), 2(yz + wx),
+/// A quaternion's look-at vector on COP1: (2(xz - wy), 2(yz + wx),
 /// 1 - 2(xx + yy), 1), each pair a mula.s with madd.s/msub.s.
 #[must_use]
 pub fn quaternion_look_at_vector(q: [f32; 4]) -> [f32; 4] {
@@ -3564,10 +3557,9 @@ pub fn quaternion_look_at_vector(q: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// CRadiScript::Command_2a MoveThrow arm 2D2970..2D29BC: `c.eq.s 0, z` of
-/// CQuaternion::GetLookAtVector 1E9720's vector, then atan2f 121678
-/// (__ieee754_atan2f 11F0B8) of (x, y) or (x, z), passed straight to
-/// CCharacterMove::ThrowPosition 29ABC0 with no add.s or fmodf.
+/// Command 0x2A's throw arm: `c.eq.s 0, z` of the
+/// [`quaternion_look_at_vector`], then atan2f of (x, y) or (x, z), passed
+/// straight to the throw with no add.s or fmodf.
 pub fn throw_heading(look: [f32; 4]) -> f32 {
     use crate::world::fall_ground::atan2f;
     if crate::fall_control::ee::eq(0.0, look[2]) {
@@ -3634,7 +3626,7 @@ impl CharacterMove {
         self.catch_last = [0.0; 4];
     }
 
-    /// `[+0x44]`.
+    /// The vibration controller's parameters.
     pub fn vibration(&self) -> Option<VibrationParams> {
         self.vibration
     }
@@ -3643,12 +3635,12 @@ impl CharacterMove {
         self.throw
     }
 
-    /// `[+0x4C]`.
+    /// The straight controller's parameters.
     pub fn straight(&self) -> Option<StraightParams> {
         self.straight
     }
 
-    /// `[+0x50]`.
+    /// The catch camera's parameters.
     pub fn catch_camera(&self) -> Option<CatchCameraParams> {
         self.catch_camera
     }
@@ -3776,8 +3768,8 @@ pub fn rotate_posture_product(target: [f32; 4], source: [f32; 4]) -> [f32; 4] {
 }
 
 pub fn rotate_posture_normalize(q: [f32; 4]) -> io::Result<[f32; 4]> {
-    // CQuaternion::Normalize USA1EA1F0 (VU0 micro 0xCE) never refuses: a
-    // zero quaternion normalises to zero.
+    // The VU0 quaternion normalize never refuses: a zero quaternion
+    // normalises to zero.
     Ok(crate::vu0::micro_normalize4(q))
 }
 

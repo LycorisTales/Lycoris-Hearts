@@ -15,9 +15,9 @@ pub struct WaveFilter {
 
     pub depth_always: bool,
     pub blend_index: u8,
-    /// Runtime +0x274/278/27C after SetAngles0x001D5320.
+    /// The three wave angles, as last set.
     pub angles: [f32; 3],
-    /// Runtime +0x268/26C/270 after SetAmps0x001D52E0.
+    /// The three wave amplitudes, as last set.
     pub amplitudes: [f32; 3],
     pub inner_radius: f32,
     pub outer_radius: f32,
@@ -52,7 +52,7 @@ pub struct ProjectionContext {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProjectedVertex {
     pub source_gs: [f32; 3],
-    /// GS XYZ after Vu0FilterPerspective's FTOI4, expressed in pixels/depth.
+    /// GS XYZ after the VU0 filter perspective's FTOI4, expressed in pixels/depth.
     pub destination_gs: [f32; 3],
     /// Coordinates normalized to the AA image retained by the app. The GS's
     /// allocated texture padding is represented separately by capture sampling.
@@ -354,7 +354,7 @@ impl WaveFilter {
             self.set_amplitudes(value);
         }
         if let Some(value) = control.inner_alpha {
-            // SetValue2280x0023A4E8 preserves low24 colour bits.
+            // Setting the alpha preserves the low 24 colour bits.
             self.inner_colour[3] = colour_word(value)? as u8;
         }
         Ok(())

@@ -14,8 +14,8 @@ pub fn counter_state() -> wgpu::DepthStencilState {
         depth_write_enabled: Some(false),
         // GS `ZTST = 3` (GREATER) with larger-is-nearer depth; this pass's depth
         // increases away from the camera, so the strict comparison is `Less`.
-        // `LYCORIS_SHADOW_PROBE=legacy-depth` restores the earlier `LessEqual`
-        // so the law's before/after pair comes out of one build.
+        // `LYCORIS_SHADOW_PROBE=legacy-depth` selects `LessEqual` instead, so
+        // both comparisons can be measured from one build.
         depth_compare: Some(if crate::shadow_pass::probe().legacy_depth {
             wgpu::CompareFunction::LessEqual
         } else {
@@ -64,21 +64,15 @@ pub fn check(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), Box<dyn s
 /// The carry rectangle draws the same picture as a whole-target copy.
 ///
 /// Each batch of an ordered shadow pass copies the previous colour into the slot
-/// it writes, because it reads that colour as a texture. It used to copy the
-/// **whole** target every time, at sample frequency; it now copies only the
-/// rectangle the previous batch's resolve could have written
-/// (`shadow_pass::carry_rect`), which is a claim about pixels and is measured
-/// here rather than asserted: one scene of overlapping and disjoint volumes is
-/// encoded twice into two separate resolved targets, and the two readbacks must
-/// be **equal byte for byte**.
+/// it writes, because it reads that colour as a texture. Only the rectangle the
+/// previous batch's resolve could have written (`shadow_pass::carry_rect`) is
+/// copied, which is a claim about pixels and is measured here: one scene of
+/// overlapping and disjoint volumes is encoded twice into two resolved targets,
+/// and the two readbacks must be **equal byte for byte**.
 ///
-/// The seeded colour varies per pixel, so a copy that missed a pixel shows up;
-/// the batches carry different colours and alphas, so the ping-pong order
-/// matters; and the volumes' rectangles are deliberately a mixture, so the
-/// carried rectangle is sometimes small, sometimes the whole target and
-/// sometimes empty. The batches' setups and phases mix as a scene's do, so
-/// the prime, publish and resolve a settled batch trims
-/// (`shadow_pass::Settled`) are compared too.
+/// Seeded per-pixel colours expose a missed pixel, differing batch colours make
+/// the ping-pong order matter, and the rectangles mix small, whole and empty
+/// carries; a settled batch's trims (`shadow_pass::Settled`) are compared too.
 pub fn check_carried_copy(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -1265,7 +1259,7 @@ pub fn check_at(
         drop(data);
         readback.unmap();
         // Partially covered pixels exist only where several samples disagree,
-        // so the MSAA-edge requirement applies at 4x and not at the console's
+        // so the MSAA-edge requirement applies at 4x and not at one sample,
         // one sample, where every pixel is fully in or fully out by definition.
         if !correct || (multisampled && case == 8 && mode < 4 && mode != 2 && mixed == 0) {
             return Err(format!(

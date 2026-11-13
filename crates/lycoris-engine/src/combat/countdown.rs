@@ -1,4 +1,4 @@
-//! USA CCountDownWindow (3019F0, 3F1460..3F1B30).
+//! The battle countdown window.
 //!
 //! This facade owns an ordinary character model. The finish checker owns the
 //! remaining-time word; the facade only seeks its authored motion to that word.
@@ -63,7 +63,7 @@ impl CountdownWindow {
         self.flags = (self.flags & !2) | (u8::from(stopped) << 1);
     }
     pub(crate) fn set_parameter(&mut self) {
-        // OnSetParameter ignores its pointer, including null.
+        // Setting the parameter ignores its pointer, including null.
         self.flags &= !4;
         if self.state == CountdownState::Dormant {
             self.state = CountdownState::Create;
@@ -81,7 +81,7 @@ impl CountdownWindow {
         self.flags &= !1;
     }
     pub fn frame(remaining: u32) -> f32 {
-        // SUBU then CVT.S.W at3F18EC..3F190C uses the EE's RTZ mode.
+        // SUBU then CVT.S.W uses the EE's round-toward-zero mode.
         // Construct the single-precision significand by discarding low bits,
         // rather than the host integer cast's round-to-nearest conversion.
         let word = 5940u32.wrapping_sub(remaining) as i32;

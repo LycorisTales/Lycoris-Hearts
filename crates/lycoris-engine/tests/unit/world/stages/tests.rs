@@ -127,7 +127,7 @@ fn clone_copied_head_chain_survives_world_state_restore() -> io::Result<()> {
 }
 
 #[test]
-fn random_eye_mode_needs_shared_rng_only_after_native_binding() -> io::Result<()> {
+fn random_eye_mode_needs_shared_rng_only_after_eye_binding() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0)? else {
         panic!("actor creation refused");
@@ -139,7 +139,7 @@ fn random_eye_mode_needs_shared_rng_only_after_native_binding() -> io::Result<()
         .head_look
         .eye
         .set_eye_move_type(1);
-    // A script request alone cannot create the option+0x331/eye+0x24 gate.
+    // A script request alone cannot create the option/eye gate.
     world.eye_control_stage(None)?;
     {
         world.actors.get_mut(id).unwrap().data_attached = true;
@@ -180,7 +180,7 @@ fn turning_actor(world: &mut World, number: u32, limit: Option<f32>) -> ActorId 
     id
 }
 
-/// USA0029F49C..F574 uses the angle AFTER interpolation and clears the
+/// The rotation uses the angle AFTER interpolation and clears the
 /// character displacement only. The source animation keeps progressing.
 #[test]
 fn rotation_blocks_displacement_until_the_remaining_angle_is_below_rcad() {
@@ -281,7 +281,7 @@ fn native_collision_actor(
 }
 
 #[test]
-fn native_actor_walk_option_rng_follows_actor_priority() -> io::Result<()> {
+fn actor_walk_option_rng_follows_actor_priority() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let later_slot0 = native_collision_actor(&mut world, 1, 0.0, 2)?;
     let earlier_slot1 = native_collision_actor(&mut world, 2, 100.0, 0)?;
@@ -300,9 +300,9 @@ fn native_actor_walk_option_rng_follows_actor_priority() -> io::Result<()> {
         // leave both eyes unchanged after its probabilistic trigger draws.
         eye.set_eye_move_type(2);
     }
-    // The USA Option process draws the shared Knuth stream at29CEB8 in each
-    // completed character turn. Use the native eye controller directly as an
-    // independent reference for the priority1-before-slot0 sequence.
+    // The option process draws the shared Knuth stream in each completed
+    // character turn. Use the eye controller directly as an independent
+    // reference for the priority 1 before slot 0 sequence.
     let mut expected_random = crate::rng::EngineRandom::from_seed(17);
     let mut expected_first = world
         .actors
@@ -340,8 +340,9 @@ fn battle_floor_source_radius_blocks_walk_and_attack_displacement() -> io::Resul
     use crate::animation_precreate::collision::{
         CollisionControllerLayout, CollisionNode, CollisionRuntimeState,
     };
-    // USA1207#0.1/2~0 (Jack) and1519#0.1/2~0 (enemy1008), in tree order.
-    // Field MoveAtr and hit volumes precede or follow the movement volume.
+    // 1207#0.1/2~0 (Jack) and 1519#0.1/2~0 (enemy 1008), in tree order.
+    // Field move-attribute and hit volumes precede or follow the movement
+    // volume.
     let source_volumes = [
         [(0x13, 25.0f32), (4, 25.0), (0x20, 50.0)],
         [
@@ -399,8 +400,8 @@ fn battle_floor_source_radius_blocks_walk_and_attack_displacement() -> io::Resul
             .reflect_actor_differ(&mut world.actors, hero);
         let separation = world.actors.get(peer).unwrap().placement.position.x
             - world.actors.get(hero).unwrap().placement.position.x;
-        // Native radii50+16.5 and the first-pass one-unit margin. The old
-        //25+15 radii allowed both requested movements through this boundary.
+        // Radii 50 + 16.5 and the first-pass one-unit margin. Radii of
+        // 25 + 15 would let both requested movements through this boundary.
         assert_eq!(separation, 67.5, "incoming displacement{displacement}");
     }
     Ok(())
@@ -410,22 +411,22 @@ fn battle_floor_source_radius_blocks_walk_and_attack_displacement() -> io::Resul
 fn collision_reciprocal_clamps_instead_of_overflowing() {
     use super::ee_float::{div, mul};
     let one = 1f32.to_bits();
-    // USA2A2A24 div.s: 1/0 and 1/denormal are the signed 0x7FFFFFFF, never Inf.
+    // div.s: 1/0 and 1/denormal are the signed 0x7FFFFFFF, never Inf.
     assert_eq!(div(one, 0), 0x7fff_ffff);
     assert_eq!(div(one, 0x8000_0001), 0xffff_ffff);
-    // 2A2C80 mul.s: products clamp or stay exponent-255 words; zero stays zero.
+    // mul.s: products clamp or stay exponent-255 words; zero stays zero.
     assert_eq!(mul(one, 0x7fff_ffff), 0x7fff_ffff);
     assert_eq!(mul(0.25f32.to_bits(), 0x7fff_ffff), 0x7eff_ffff);
     assert_eq!(mul((-0.0f32).to_bits(), 0x7fff_ffff), 0x8000_0000);
-    // In range the divide is the R5900 `div.s`, rounded to nearest
-    // (ee-division-rounding.md): 1/3 is 0x3EAAAAAB.
+    // In range the divide is the R5900 `div.s`, rounded to nearest: 1/3 is
+    // 0x3EAAAAAB.
     let third = crate::camera_runtime::r5900::div(1.0, 3.0);
     assert_eq!(div(one, 3f32.to_bits()), third.to_bits());
     assert_eq!(div(one, 3f32.to_bits()), 0x3eaa_aaab);
 }
 
-/// FirstSetting 2A1C34..2A1C54 leaves a clipped-out character out of the
-/// collision cache unless its clone chain (+0x54) is set.
+/// First setting leaves a clipped-out character out of the collision cache
+/// unless its clone chain is set.
 #[test]
 fn clipped_out_character_enrols_in_collision_only_with_a_clone_chain() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());

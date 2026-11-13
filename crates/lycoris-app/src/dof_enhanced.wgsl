@@ -1,5 +1,5 @@
 // Enhanced depth of field: a per-pixel circle of confusion from the same
-// optics the console filter uses (`FocusOptics`, `DofPlan`), gathered at a
+// optics the game's filter uses (`FocusOptics`, `DofPlan`), gathered at a
 // working resolution (`WORK` full pixels per texel: 2, or 4 from 1440p) in
 // linear light and composited at full resolution.
 //
@@ -14,7 +14,7 @@ struct Lens {
     rect: vec4<f32>,
     // Working size, then the tile grid's size.
     half: vec4<f32>,
-    // Depth law: native GS z flag, console offset and scale, MSAA samples.
+    // Depth law: native GS z flag, GS depth offset and scale, MSAA samples.
     law: vec4<f32>,
     // Inspection law: screen offset and scale; distance clamp near and far.
     screen: vec4<f32>,
@@ -62,7 +62,7 @@ fn to_display(c: vec3<f32>) -> vec3<f32> {
     return pow(max(c, vec3(0.)), vec3(1. / 2.2));
 }
 
-// The nearest of a pixel's samples, as the console's own z resolve keeps it.
+// The nearest of a pixel's samples, as a single-sample z buffer keeps it.
 fn pixel_distance(at: vec2<i32>) -> f32 {
     let samples = i32(max(lens.law.w, 1.));
     let native = lens.law.x != 0.;
@@ -103,19 +103,19 @@ fn coc_full(distance: f32) -> f32 {
         cap = lens.coc.y;
         side = 1.;
     }
-    // Defocus finer than the tolerance reads as in focus, as it did on the
-    // console's own pixels; past it the blur ramps in from zero, scaled to
-    // the console filter's visible strength but never past its widest layer.
+    // Defocus finer than the tolerance reads as in focus, as it does at
+    // native resolution; past it the blur ramps in from zero, scaled to the
+    // game filter's visible strength but never past its widest layer.
     let cap_px = cap * lens.coc.x;
     let optics_px = min(raw, cap) * lens.coc.x;
     // The strength widens the near side only; behind the focus plane the
-    // console's own shot keeps the optics' radius.
+    // game's filter keeps the optics' radius.
     let strength = select(lens.misc.w, 1., side > 0.);
     let px = min(max(optics_px - lens.misc.z, 0.) * strength, cap_px);
     return select(side * px, 0., px < 0.5);
 }
 
-// How much of the far blur shows over the picture. CastDOFLayer lays the
+// How much of the far blur shows over the picture. The layer pass lays the
 // behind layer over the frame rather than replacing it: a pixel's weight is
 // its palette G (`clut_g`: 0.5 + 128 r over the knot radius, opaque at 128),
 // none under the palette's alpha floor, then the mask's doubled gain

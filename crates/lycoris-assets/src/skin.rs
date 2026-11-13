@@ -61,8 +61,8 @@ pub struct SkinMatrix {
 }
 
 impl SkinMatrix {
-    /// MakeBoneMatrix computes three rows at each stage and preserves the bone's
-    /// fourth row, then enters TransposeMatrixRight. Inputs are engine memory rows.
+    /// The bone matrix computes three rows at each stage and preserves the
+    /// bone's fourth row, then transposes. Inputs are engine memory rows.
     /// The caller must supply the engine's inverse-mesh matrix, not a general inverse.
     pub fn from_engine_rows(
         inverse_mesh: &MatrixRows,
@@ -151,17 +151,10 @@ pub fn deform_meshes(
 /// [`deform_meshes`] writing each result back over the vertices it was
 /// computed from.
 ///
-/// Every output vertex is a function of the **input vertex of the same index**
-/// and nothing else — `deform_block`'s accumulator reads `positions[vertex]`
-/// and `normals[vertex]` for each influence of that vertex and never a
-/// neighbour — so writing the result back in place is the same arithmetic in
-/// the same order, and the two functions produce identical vertices. What it
-/// avoids is a second copy of every position and normal per record per tick,
-/// which is what a per-tick content rewrite pays for otherwise.
-///
-/// The checks, their order and their messages are `deform_meshes`' own. A
-/// failure part way through leaves the meshes before it deformed: the caller
-/// discards the whole preparation on an error, and this states that it must.
+/// Each output vertex depends only on the input vertex of the same index, so
+/// writing in place gives identical vertices without a second copy per tick.
+/// The checks match `deform_meshes`; a failure part way through leaves the
+/// earlier meshes deformed, so the caller must discard the whole preparation.
 pub fn deform_meshes_in_place(
     header: &lycoris_formats::physique::Header<'_>,
     palette: &[SkinMatrix],

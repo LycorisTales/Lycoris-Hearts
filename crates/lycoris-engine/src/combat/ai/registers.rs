@@ -1,6 +1,6 @@
 use super::{AiFault, AiFaultKind, AiResult, ComThinkEngine, ComThinkHost};
 
-/// Native register type 3 means uninitialised. Bits are retained verbatim so
+/// Register type 3 means uninitialised. Bits are retained verbatim so
 /// clone/digest preserve signed zero, float bits, and bit-write arithmetic.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiRegister {
@@ -53,8 +53,8 @@ pub(super) fn truncate_i32(value: f32) -> AiResult<i32> {
     Ok(value as i32)
 }
 
-/// Retail counters use the two-conversion unsigned MIPS sequence. Preserve
-/// its bits even when the result's script register is read as signed.
+/// Counters use the two-conversion unsigned MIPS sequence. Preserve its bits
+/// even when the result's script register is read as signed.
 pub(super) fn truncate_u32_bits(value: f32) -> AiResult<u32> {
     if value >= 2_147_483_648.0 {
         Ok(truncate_i32(value - 2_147_483_648.0)? as u32 | 0x8000_0000)
@@ -63,9 +63,10 @@ pub(super) fn truncate_u32_bits(value: f32) -> AiResult<u32> {
     }
 }
 
-/// Storage includes the single saved register and the shelter flag. USA
-/// PushRegT's 12-byte stride aliases these fields, so an ordinary value array
-/// would lose observable behavior when Push/Pop occur inside sender handlers.
+/// Storage includes the single saved register and the shelter flag. The
+/// register push's 12-byte stride aliases these fields, so an ordinary value
+/// array would lose observable behavior when Push/Pop occur inside sender
+/// handlers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiShelter {
     pub(super) bytes: [u8; 28],
@@ -76,8 +77,8 @@ impl Default for AiShelter {
         let mut bytes = [0; 28];
         bytes[4] = 3;
         bytes[16] = 3;
-        // Retain native vtable words because the partial byte copy can expose
-        // them through later overlapping PushRegT/LoadCommandParams copies.
+        // Retain the game's vtable words because the partial byte copy can expose
+        // them through later overlapping register-push and parameter copies.
         bytes[8..12].copy_from_slice(&0x0016_0728u32.to_le_bytes());
         bytes[20..24].copy_from_slice(&0x0016_0738u32.to_le_bytes());
         Self { bytes }
@@ -160,7 +161,7 @@ pub(super) struct AiCommandState {
     pub retcode: u8,
 }
 
-/// USA file-scope banks are shared by every AI engine in a battle. Keep one
+/// The file-scope banks are shared by every AI engine in a battle. Keep one
 /// value in the battle owner; cloning it checkpoints every mutable VM word.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ComThinkShared {

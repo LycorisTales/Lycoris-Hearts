@@ -661,7 +661,7 @@ fn the_head_look_chain_turns_looks_parents_and_skips_a_zero_weight() -> io::Resu
     assert!(pose.node(1).rotation.is_none(), "zero weight turns nothing");
     assert!(pose.node(0).rotation.is_some(), "Bip01 Neck1 turned");
     assert!(pose.node(3).rotation.is_none(), "LOOK itself never turns");
-    // D007: the solve writes the virtual `+0x34` quaternion and nothing else.
+    // The solve writes the node's rotation and nothing else.
     assert_eq!(pose.node(2).position, None);
     assert_eq!(pose.node(2).position_axis, [None; 3]);
     Ok(())

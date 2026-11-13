@@ -67,11 +67,11 @@ fn blur_grows_monotonically_away_from_focus_on_both_sides() {
 }
 
 /// The caps are the plan's own: the behind layer's radius and the near
-/// radius the console's palette saturates to, scaled by the disc factor.
+/// radius the layer palette saturates to, scaled by the disc factor.
 /// The near side reaches its cap through the strength; the far side keeps
 /// the bare optics (less the focus tolerance), under its cap.
 #[test]
-fn each_side_stops_at_the_console_plan_s_cap() {
+fn each_side_stops_at_the_plan_s_cap() {
     let focus = fade_in(576.0);
     let scale = pixels_per_unit(576.0);
     let far = coc_pixels(&focus, 576.0, 1.0e7);
@@ -102,11 +102,11 @@ fn a_camera_without_front_layers_casts_no_near_blur() {
     assert_eq!(coc_pixels(&focus, 576.0, 40.0), 0.0);
 }
 
-/// The far blur shows by the console layer's own opacity: not at all under
+/// The far blur shows by the game layer's own opacity: not at all under
 /// the palette's alpha floor, and at most the layer's alpha, which the
 /// fixture's 0.672 radius (under 1.2) holds at r / 1.2.
 #[test]
-fn the_far_blur_shows_by_the_console_layer_s_opacity() {
+fn the_far_blur_shows_by_the_layer_opacity() {
     let focus = fade_in(1280.0);
     let layer = focus
         .plan
@@ -130,7 +130,7 @@ fn taps_under_shown_black_bars_lie_outside_the_picture() {
         visible_rows(&focus, rect(720), 360, 2),
         [0.0, 360.0, 0.0, 0.0]
     );
-    // 52 of the console's 416 rows are 90 of 720, 45 working rows at half
+    // 52 of the 416 native rows are 90 of 720, 45 working rows at half
     // and 22.5 at a quarter.
     focus.covered_rows = 52.0;
     assert_eq!(

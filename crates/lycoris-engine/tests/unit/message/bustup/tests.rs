@@ -21,12 +21,12 @@ fn three_speakers_rank_along_the_camera_axis() {
     assert_eq!(
         table.first().copied(),
         Some(-100),
-        "0x0030FF50: the maximum takes -100 — Jack, the console's own byte"
+        "the maximum takes -100 — Jack, the game's own byte"
     );
     assert_eq!(
         table.last().copied(),
         Some(100),
-        ": the minimum takes +100 — character 68, the console's own byte"
+        ": the minimum takes +100 — character 68, the game's own byte"
     );
     assert_eq!(
         slot_from_camera_side(table[0]),
@@ -45,7 +45,7 @@ fn the_name_plate_sits_opposite_the_portrait() {
     let mut runtime = BustupRuntime::new();
     assert!(
         !runtime.publish().name_plate_mirrored(who(1)),
-        "0x00317534: no bust-up leaves param+0x07 at 0, the left plate"
+        "no bust-up leaves the plate side at 0, the left plate"
     );
     runtime.create(0, who(1), 0, 0, None);
     assert!(
@@ -87,7 +87,7 @@ fn a_create_that_finds_its_bustup_asks_for_no_clone() {
     let moved = runtime
         .search(who(1))
         .unwrap_or_else(|| panic!("the bust-up moved slot, it did not vanish"));
-    assert_eq!(moved.0, 1, "0x003134D4: it is stored in the requested slot");
+    assert_eq!(moved.0, 1, "it is stored in the requested slot");
     assert_eq!(
         moved.1.clone,
         Some(clone.actor),
@@ -99,13 +99,11 @@ fn a_create_that_finds_its_bustup_asks_for_no_clone() {
     );
 }
 
-/// CTalkBustup::SetVisiblity 2EF7C0 hands a rendered clone to
-/// SetVisibilityWithChild(0.0, "SHADOW"). A new bust-up leaves Init
-/// (2F0460..2F0490) with erase count 2, so SetDefaultCloneParam's call
-/// (2F0318) keeps it unrendered; the second Process reaches 0 and makes the
-/// call (2EFD10..2EFD1C). Moving a live bust-up to the other slot calls it
-/// twice at once (Create 2EED7C, then ReInit's SetDefaultCloneParam 2F0318);
-/// a hide (2EEE28) does not.
+/// Making a bust-up visible hides a rendered clone's "SHADOW" child (alpha
+/// 0.0). A new bust-up leaves init with erase count 2, so the default clone
+/// setup keeps it unrendered; the second process reaches 0 and makes the
+/// call. Moving a live bust-up to the other slot calls it twice at once (on
+/// create, then on re-init); a hide does not.
 #[test]
 fn a_new_bustup_renders_and_hides_its_shadow_on_its_second_process() {
     let mut runtime = BustupRuntime::new();
@@ -154,24 +152,24 @@ fn hide_and_erase_follow_their_own_clocks() {
 }
 
 #[test]
-fn the_bustup_projection_reproduces_the_retail_screen_matrix() {
+fn the_bustup_projection_reproduces_the_captured_screen_matrix() {
     let camera = BustupCamera::configure(576, 416, true);
 
     assert!(
         (camera.scale_x() - 791.273_7).abs() < 0.01,
-        "sx {} against the console's 791.27368",
+        "sx {} against the expected 791.27368",
         camera.scale_x()
     );
-    // Row 1's gain, the console's own +0x300 m11.
+    // Row 1's gain, the screen matrix's m11.
     assert!(
         (camera.scale_y() - 1_088.524_3).abs() < 0.02,
-        "sy {} against the console's 1088.52429",
+        "sy {} against the expected 1088.52429",
         camera.scale_y()
     );
 
     assert!(
         (camera.near_plane() - 49.454_605).abs() < 0.001,
-        "near {} against the console's 49.454605",
+        "near {} against the game's 49.454605",
         camera.near_plane()
     );
     assert_eq!(camera.far_plane.to_bits(), 0x4B7F_E3D0);
@@ -190,11 +188,10 @@ fn clone_at(index: u16, no_render: bool) -> CloneAttachment {
     }
 }
 
-/// CTalkBustup::Process 2EFCC0: the erase bits count first (2EFCE0..2EFD1C);
-/// while the erase delay runs, and in the call whose delay runs out and
-/// starts the fade (FadeStart 2EFD58), it returns before the child checks
-/// and SetPosition (2EFD28..2EFD80). A working fade goes on to SetPosition
-/// (2EFD88..2EFDE8). Each `run` is one Run's Process.
+/// A bust-up's process counts the erase bits first; while the erase delay
+/// runs, and in the call whose delay runs out and starts the fade, it returns
+/// before the child checks and the position update. A working fade goes on
+/// to the position update. Each `run` is one Run's process.
 #[test]
 fn process_takes_no_set_position_while_the_erase_delay_runs() {
     let mut runtime = BustupRuntime::new();
@@ -203,13 +200,13 @@ fn process_takes_no_set_position_while_the_erase_delay_runs() {
     assert_eq!(
         runtime.take_set_positions(),
         vec![clone.actor],
-        "SetDefaultCloneParam 2F0378 inside Init"
+        "init sets the clone's default parameters"
     );
     runtime.run(1.0);
     assert_eq!(
         runtime.take_set_positions(),
         vec![clone.actor],
-        "count 2 -> 1 and no delay: SetPosition 2EFDE8"
+        "count 2 -> 1 and no delay: the position is set"
     );
     runtime.erase_start(0, 2.0, DEFAULT_FADE_FRAMES);
     runtime.run(1.0);
@@ -228,10 +225,10 @@ fn process_takes_no_set_position_while_the_erase_delay_runs() {
     );
 }
 
-/// Create 2EEC00: a bust-up moved to the other slot takes SetVisiblity(1)
-/// (2EED7C) and ReInit (2EED8C), whose SetDefaultCloneParam (2EFFCC) calls
-/// SetPosition (2F0378) in the same callback, as a new bust-up's Init does.
-/// A Create for the slot it already holds returns after Unerase (2EED18).
+/// A bust-up moved to the other slot is made visible and re-initialised,
+/// whose default clone setup updates the position in the same callback, as a
+/// new bust-up's init does. A create for the slot it already holds returns
+/// after un-erasing.
 #[test]
 fn a_slot_move_takes_set_position_inside_its_own_create_call() {
     let mut runtime = BustupRuntime::new();
@@ -252,9 +249,9 @@ fn a_slot_move_takes_set_position_inside_its_own_create_call() {
     );
 }
 
-/// CTalkBustup::Init 2F0434..2F0454 copies the clone's +0x0A bit 0 into
-/// +0x10 bit 0; ReInit's SetDefaultCloneParam then sets it (SetVisiblity(1),
-/// 2F0318), so either clone leaves Create visible with erase count 2.
+/// Init copies the clone's no-render bit into the bust-up's bit 0; the
+/// default clone setup then sets it (visible), so either clone leaves create
+/// visible with erase count 2.
 #[test]
 fn init_takes_bit_0_from_the_clone_before_set_default_clone_param_sets_it() {
     for no_render in [false, true] {

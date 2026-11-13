@@ -1,5 +1,5 @@
-//! Temporary step2_99 debug action contract. Commands are consumed at a Run
-//! boundary; the recorded native pad is the only input to these tools.
+//! Debug menu action contract. Commands are consumed at a Run boundary; the
+//! recorded pad is the only input to these tools.
 use crate::{
     actors::ActorId,
     camera_runtime::CameraLens,
@@ -15,7 +15,7 @@ pub const HUD_SIZE: [u16; 2] = [16, 16];
 pub const HUD_COLOR: u32 = 0x80ff_ffff;
 pub const HUD_SHADOW: u32 = 0x8010_1010;
 
-/// CText submitted by the free-camera task before that Run's controls.
+/// Text submitted by the free-camera task before that Run's controls.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum DebugFreeCameraHud {
     Position {
@@ -33,7 +33,7 @@ pub enum DebugFreeCameraHud {
 }
 
 impl DebugFreeCameraHud {
-    /// The native labels, punctuation and truncation from 456BF0..457060.
+    /// The game's own labels, punctuation and truncation.
     pub fn lines(self) -> Vec<String> {
         match self {
             Self::Position {
@@ -99,7 +99,7 @@ impl DebugFreeCameraHud {
     }
 }
 
-/// The rotating native target and independently admitted free-camera text.
+/// The rotating target marker and independently admitted free-camera text.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugFreeCameraFrame {
     pub marker_position: [f32; 3],
@@ -196,7 +196,7 @@ pub struct DebugStandPositions {
     pub saved_yaw: f32,
 }
 
-/// CObjectManager's cached world pose, copied to the painting buffer next Run.
+/// The object manager's cached world pose, copied to the painting buffer next Run.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugFreeCameraMarker {
     pub position: [f32; 3],
@@ -208,28 +208,30 @@ pub struct DebugFreeCameraMarker {
 pub struct DebugFreeCamera {
     pub eye: [f32; 3],
     pub target: [f32; 3],
-    /// Native task+0x34: zero edits the camera position/target, one edits lens.
+    /// False edits the camera position/target, true edits the lens.
     pub lens_mode: bool,
     pub lens: CameraLens,
     pub source_map: Option<u32>,
     pub source_camera: Option<SceneCameraName>,
     pub repeat: PadState,
     pub export_number: i32,
-    /// Target+828, raw: movement resets2; stable Runs subtract0.05 past zero.
+    /// Raw marker alpha: movement resets it to 2; stable Runs subtract 0.05
+    /// past zero.
     pub target_alpha: f32,
-    /// Target+830/+840 compare vector lengths against the last movement.
+    /// Compared by vector length against the last movement.
     pub previous_target: [f32; 3],
     pub previous_eye: [f32; 3],
     pub marker_quaternion: [f32; 4],
     pub cached_marker: DebugFreeCameraMarker,
     pub hud: Option<DebugFreeCameraHud>,
-    /// Task+0x28 remembers ProcessTaskReady(6)==4; not the current frame's state.
+    /// Whether process task 6 was last seen ready (state 4); not the current
+    /// frame's state.
     pub last_menu_ready: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DebugRuntimeState {
-    /// Transient gDebugFlag, separate from saved config/event flags.
+    /// Transient debug flags, separate from saved config/event flags.
     pub native_flags: u64,
     pub map_change_pending: Option<u16>,
     pub stand_positions: Option<DebugStandPositions>,
@@ -244,8 +246,8 @@ pub struct DebugRuntimeState {
 impl Default for DebugRuntimeState {
     fn default() -> Self {
         Self {
-            // ResetParameter2CF604..628 sets bit8; unrelated bits33/37/46 are
-            // outside this temporary subset and remain with their own owners.
+            // A parameter reset sets bit 8; bits 33, 37 and 46 belong to
+            // other owners.
             native_flags: PROCESSING_STATUS_FLAG,
             map_change_pending: None,
             stand_positions: None,

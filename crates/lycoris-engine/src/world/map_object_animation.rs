@@ -66,7 +66,7 @@ fn name_len(name: &[u8]) -> usize {
 }
 
 impl State {
-    /// DetachData0x0028AD80 clears the whole table and the detached objects.
+    /// Detaching data clears the whole table and the detached objects.
     pub fn clear(&mut self) {
         *self = Self::default();
     }
@@ -135,9 +135,9 @@ impl State {
 
         if flags & 0x10 != 0 {
             if object.sections.is_empty() {
-                // USA PlayAnimation_sub1 0x002784E8..0x00278598 returns0
-                // before allocating or recursing without a kind10 controller.
-                // Its caller continues the remaining children (0x002786F8).
+                // Without a kind-10 controller the play returns 0 before
+                // allocating or recursing; its caller continues the remaining
+                // children.
                 return Ok(());
             }
             begin = 0.0;
@@ -186,7 +186,7 @@ impl State {
         } else if valid && existing.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "PlayAnimation_sub2 0x0028DC40: all63 map play slots occupied",
+                "all 63 map animation play slots are occupied",
             ));
         }
 
@@ -225,7 +225,7 @@ impl State {
         }
         nodes
     }
-    /// StopAnimation_sub0x0028D83C: flag1 finishes current lap, otherwise
+    /// Flag 1 finishes the current lap, otherwise
     /// frees immediately. It never resets the object's last applied channels.
     pub fn stop(&mut self, name: &[u8], flags: u16) {
         for node in self.targets(name, flags & 2 != 0) {
@@ -244,7 +244,7 @@ impl State {
             }
         }
     }
-    /// SetAnimationSpeed_sub0x0028DA2C..3C clears character-sync bit8000
+    /// Clears the character-sync bit 0x8000
     /// and replaces speed. The named overload resolves one exact object.
     pub fn set_speed(&mut self, name: &[u8], flags: u16, speed: f32) {
         for node in self.targets(name, flags & 2 != 0) {

@@ -1,9 +1,7 @@
 //! The flag-8000 debug-block scanner and the two commands a block prints with.
 //!
-//! Every expectation is the debug-overlay transcription in
-//! `lycoris_engine::debug_block` / `debug_text` / `world::pad`, not a captured
-//! run: the addresses are in the module docs and repeated here so a failing
-//! test names the instruction it disagrees with.
+//! Every expectation follows `lycoris_engine::debug_block` / `debug_text` /
+//! `world::pad`, not a captured run.
 use lycoris_engine::{
     commands::DecodedCommand,
     condition::Comparator,

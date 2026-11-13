@@ -1,18 +1,13 @@
 //! The explicit "reduced effects" report.
 //!
-//! `gui-capture-research-audit.md` finding 2 records that the legacy GUI
-//! silently dropped the shadow volume, silently changed texture filtering and
-//! hid roughly thirty environment switches, surfacing a reduction only inside a
-//! report dict or a small fallback label. The plan's M2 rule is the opposite:
-//! *do not silently reduce effects or sample count*.
-//!
-//! So this module states, for the scene actually on screen, every effect the
-//! current renderer does not produce. It is a plain data structure with a
-//! machine-readable serialisation, and the shell shows its length as a header
-//! badge and its contents in the diagnostics drawer. While the inspection
-//! renderer lacks shadows, lighting, transparency ordering and full material
-//! state, [`report`] cannot return an empty list for a displayed scene, and a
-//! test holds that.
+//! Effects and sample counts are never reduced silently: this module states,
+//! for the scene actually on screen, every effect the current renderer does
+//! not produce. It is a plain data structure with a machine-readable
+//! serialisation, and the shell shows its length as a header badge and its
+//! contents in the diagnostics drawer. While the inspection renderer lacks
+//! shadows, lighting, transparency ordering and full material state,
+//! [`report`] cannot return an empty list for a displayed scene, and a test
+//! holds that.
 use std::fmt::Write as _;
 
 /// One effect the renderer does not produce, with a stable code.
@@ -69,8 +64,8 @@ pub struct SceneFacts {
     /// and cull state. False keeps the older unordered-inspection reduction.
     pub ordered_submission: bool,
     /// True when every texture slot named by a **submitted** record resolved to
-    /// pixels. Headers no submitted record binds are not counted, because the
-    /// console never samples them.
+    /// pixels. Headers no submitted record binds are not counted, because they
+    /// are never sampled.
     pub all_texture_slots_bound: bool,
     /// Records that carry no state block of their own and therefore draw with
     /// whatever object was painted before. The archive cannot answer that.
@@ -165,8 +160,8 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
             "msaa.sample-count",
             "fewer MSAA samples than requested",
             format!(
-                "requested {}x, adapter reports {}x for {}. The M2 exit names 1280x720 at 4x MSAA; \
-                 a reduced sample count fails it.",
+                "requested {}x, adapter reports {}x for {}, so edges are antialiased with fewer \
+                 samples than requested.",
                 graphics.requested_samples, graphics.obtained_samples, graphics.surface_format
             ),
         ));
@@ -191,7 +186,7 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
             "shadows.no-receiver",
             "shadow volumes have nothing to fall on",
             format!(
-                "{} retained caster triangles are excluded from the RGB/depth pass, as make tag submits them with FBMSK = 0x00FFFFFF and ZMSK = 1. The scene has no background placement, so `PaintList::shadow_resolve_index` has no insertion point and no volume is prepared: a z-pass volume with nothing drawn before it cancels its own entries and exits. Draw this model over a map to obtain a receiver.",
+                "{} retained caster triangles are excluded from the RGB/depth pass, as they are submitted with FBMSK = 0x00FFFFFF and ZMSK = 1. The scene has no background placement, so `PaintList::shadow_resolve_index` has no insertion point and no volume is prepared: a z-pass volume with nothing drawn before it cancels its own entries and exits. Draw this model over a map to obtain a receiver.",
                 scene.retained_shadow_triangles
             ),
         ));
@@ -213,10 +208,9 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
         ));
     }
     // The scene pass binds every slot a submitted record names, with the GS
-    // address mode and the frozen nearest filter, and outputs real alpha; the
-    // old first-slot row describes a path that no longer runs. What can still
-    // be missing is a reference that resolves to nothing, which keeps its own
-    // `materials.unresolved` row below.
+    // address mode and the frozen nearest filter, and outputs real alpha. What
+    // can still be missing is a reference that resolves to nothing, which keeps
+    // its own `materials.unresolved` row below.
     if !scene.ordered_submission {
         entries.push(effect(
             "materials.first-slot-rgb-only",
@@ -234,7 +228,7 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
         None => entries.push(effect(
             "lighting.none",
             "no lighting",
-            "No ambient multiply, no authored light state and no time-of-day term. Records whose FPS header opts into lighting draw with their vertex colour alone; `prepare light` and the light manager's direction/colour matrices are not applied."
+            "No ambient multiply, no authored light state and no time-of-day term. Records whose FPS header opts into lighting draw with their vertex colour alone; light preparation and the light manager's direction/colour matrices are not applied."
                 .to_owned(),
         )),
         Some(source) => {
@@ -243,7 +237,7 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
                     "lighting.ambient-substituted",
                     "the ambient term was supplied by the operator",
                     format!(
-                        "`gpLightManager+0x310` was set on the command line, so it is not the value the archive holds. `lycoris_render::ambient` decodes the FSS opcode-4 record `create tree` seeds the manager with and would have supplied it; `--ambient` overrides that decode. {} Light state: {source}.",
+                        "The light manager's ambient value was set on the command line, so it is not the value the archive holds. `lycoris_render::ambient` decodes the FSS opcode-4 record that seeds the light manager and would have supplied it; `--ambient` overrides that decode. {} Light state: {source}.",
                         scene.ambient_note
                     ),
                 ));
@@ -310,9 +304,8 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
                 .to_owned(),
         ));
         // The alpha test is no reduction: every model and particle packet copies
-        // the camera's TEST_1 (ATE=1, ATST=GREATER, AREF=0; ChangeParameter USA
-        // 20E89C..20E938, particle PrepareForRendering USA 201E74..201ED0), so
-        // one form for every submission is what the console draws. See
+        // the camera's TEST_1 (ATE=1, ATST=GREATER, AREF=0), so one form for
+        // every submission is what the game draws. See
         // `scene_pass::AlphaTestPolicy`.
         if scene.game_projection && scene.game_near_plane {
             // Projection, near-plane stage and depth key are all the engine's:
@@ -321,14 +314,14 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
             entries.push(effect(
                 "camera.near-plane-inspection",
                 "game projection, inspection near-plane stage",
-                "The picture is drawn with `view::GameCamera`: `make camera matrix`'s screen scales, the `+0x3DD` near rule, `clip matrix` and a restricted viewport for the 4:3/16:9 letterbox. `ScenePass::prepare` still runs the CPU near-plane policy at the inspection volume's own near_z with `screen_scales: None`, so `clip matrix`'s side bands reject nothing, and the within-bucket depth key is scored from an eye placed behind the fitted centre rather than from the camera position."
+                "The picture is drawn with `view::GameCamera`: the game camera's screen scales, its near-plane rule, the clip matrix and a restricted viewport for the 4:3/16:9 letterbox. `ScenePass::prepare` still runs the CPU near-plane policy at the inspection volume's own near_z with `screen_scales: None`, so the clip matrix's side bands reject nothing, and the within-bucket depth key is scored from an eye placed behind the fitted centre rather than from the camera position."
                     .to_owned(),
             ));
         } else {
             entries.push(effect(
                 "camera.inspection-projection",
                 "inspection camera, not a game camera",
-                "An orthographic orbit fitted to the model's bounds. No RMAC/script camera, no perspective near/far, and therefore no `clip matrix` side bands: the CPU near-plane stage runs the EngineFrustum policy with no screen scales."
+                "An orthographic orbit fitted to the model's bounds. No RMAC/script camera, no perspective near/far, and therefore no clip-matrix side bands: the CPU near-plane stage runs the EngineFrustum policy with no screen scales."
                     .to_owned(),
             ));
         }
@@ -338,15 +331,15 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
             "particles.state-unread",
             "particle depth writes follow the engine's two flags where it publishes them",
             format!(
-                "{} particle engine(s) are drawn two-sided, depth-tested and alpha-tested as the console draws them: the sprite program makes no facing test, and TEST_1 is the camera's (ZTST=GEQUAL, ATE=1 GREATER 0). The console masks depth (ZBUF_1.ZMSK) when the FISP element's four +0x0C bytes or the authored blend index are non-zero (particle renderer first chunk, VU 0x0F.y | VU 0x61.w), and this pass follows the engine's reading of that. Only an engine a `particles.zmsk-unresolved` note names is masked by its blended equation instead.",
+                "{} particle engine(s) are drawn two-sided, depth-tested and alpha-tested as the game draws them: the sprite program makes no facing test, and TEST_1 is the camera's (ZTST=GEQUAL, ATE=1 GREATER 0). Depth is masked (ZBUF_1.ZMSK) when the FISP element's four +0x0C bytes or the authored blend index are non-zero, and this pass does the same. Only an engine a `particles.zmsk-unresolved` note names is masked by its blended equation instead.",
                 scene.particle_engines
             ),
         ));
         entries.push(effect(
             "particles.bucket-overrides-unevaluated",
-            "two runtime IsTransparent inputs are held at their constructor values",
+            "two runtime draw-bucket inputs are held at their constructor values",
             format!(
-                "{} particle engine(s) take their draw bucket from CParticleEngine::IsTransparent (USA 202260): the forced-transparent node flag, the filter renderer, the +0xAEE gate and the layer are evaluated. Engine +0x59D bit 4 (bucket 10) and +0x210 (default bucket 2) are runtime state this pass does not hold and reads as clear. A set flag would move an engine in the draw order, not change its quads.",
+                "{} particle engine(s) take their draw bucket from the forced-transparent node flag, the filter renderer, the transparency gate and the layer. The engine's bucket-10 flag and its default-bucket-2 flag are runtime state this pass does not hold and reads as clear. A set flag would move an engine in the draw order, not change its quads.",
                 scene.particle_engines
             ),
         ));
@@ -356,7 +349,7 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
             "particles.sort-sphere-partial",
             "particle sort spheres omit the renderer's width term",
             format!(
-                "{} of {} particle engine(s) were prepared without the pool's width (SSFPARTICLE+0x20), the term CParticleEngine::Run adds to +0xAA4 before the radius (USA 2018D4..2018DC), so their sort radius is a lower bound. This can affect ordering among transparent objects without changing their quad geometry.",
+                "{} of {} particle engine(s) were prepared without the SSF particle node's width, which is added to the per-axis margin before the radius is taken, so their sort radius is a lower bound. This can affect ordering among transparent objects without changing their quad geometry.",
                 scene.particle_partial_spheres, scene.particle_engines
             ),
         ));
@@ -377,7 +370,7 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
             "state.inherited-across-objects",
             "some records inherit GS state the archive cannot answer",
             format!(
-                "{} records carry no state block, so the console draws them with whatever object \
+                "{} records carry no state block, so the game draws them with whatever object \
                  was painted before; {} of those are drawn with depth writes because ZBUF_1.ZMSK \
                  is equally unknown. The reference's defaults (textured, two-sided, ZMSK unset) \
                  are used and counted, not treated as readings.",
@@ -423,7 +416,7 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
                         .to_owned()
                 } else {
                     format!(
-                        "The slot-2 entry script's `set bg visibility` hides are applied: {} node(s) resolved by `map_scene::prepare` are carried in `ScenePackage::hidden_nodes` and skipped at submission, which is where the engine's own take effect — `setting map` starts that script and `change map process` will not leave its phase until no type-3 script runs. What is still not evaluated is the script itself: `map_scene` takes the union of every mode-1 0x47 call in file order and skips mode-2 calls, which need interpreter state.",
+                        "The slot-2 entry script's `set bg visibility` hides are applied: {} node(s) resolved by `map_scene::prepare` are carried in `ScenePackage::hidden_nodes` and skipped at submission, which is where the engine's own take effect — map setup starts that script and the map change will not leave its phase until no type-3 script runs. What is still not evaluated is the script itself: `map_scene` takes the union of every mode-1 0x47 call in file order and skips mode-2 calls, which need interpreter state.",
                         scene.script_hidden_nodes
                     )
                 }
@@ -431,14 +424,14 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
         ));
         entries.push(effect(
             "map.zone-zero-only",
-            "one BGDATINFO load slot drawn, record 0",
+            "one background load slot drawn, record 0",
             concat!(
-                "`background` holds four `BGDATINFO` load slots and `back ground process` walks them ",
+                "`background` holds four background load slots and the background update walks them ",
                 "only to advance their load state machine; every drawing step is ",
                 "gated on record 0 alone, so drawing one is the engine's behaviour. ",
                 "What is unmodelled is a composed multi-archive frame, which no shipped path ",
-                "builds. The spatial zone is the separate Zone-node rule of change bg zone ",
-                ", armed only by character control by joy pad and ",
+                "builds. The spatial zone is the separate Zone-node rule",
+                ", armed only by joypad character control and ",
                 "implemented by map_scene::zone_selection."
             )
             .to_owned(),
@@ -446,7 +439,7 @@ pub fn report(graphics: &GraphicsFacts, scene: Option<&SceneFacts>) -> Vec<Reduc
         entries.push(effect(
             "map.placement-model-index",
             "every placement shares one paint-order model index",
-            "`map_scene.md` step 2 makes each `FSS\\0` segment of the slot-3 chain a placement \
+            "Each `FSS\\0` segment of the slot-3 chain becomes a placement \
              whose chain ordinal is its `model_index`, the paint-order tie-break. `ScenePackage` \
              carries one index per package and the chain is one package, so the GPU order breaks \
              ties between placements on node/record order instead. Each placement's own ordinal \

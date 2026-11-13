@@ -1,32 +1,15 @@
-//! The shared vocabulary of the real-time playback pipeline.
+//! The shared vocabulary of the real-time playback pipeline: a main thread
+//! for window, GUI and GPU submission, one authoritative simulation worker,
+//! one picture preparation worker, an audio callback fed from a bounded queue
+//! and a bounded loading service. This module owns the types those threads
+//! exchange; no thread is started here.
 //!
-//! Plan section 3 fixes the shape: one main thread for window, GUI and GPU
-//! submission; **one** authoritative simulation worker; **one** selected-picture
-//! preparation worker; an audio callback consuming prepared PCM from a bounded
-//! queue; and a bounded loading service. This module owns the types those
-//! threads exchange and nothing else — no thread is started here.
-//!
-//! Four rules are structural rather than documented:
-//!
-//! * **The session's asset provider is not the application's.** It is
-//!   [`lycoris_session_assets::SourceAssets`], the same type `lycoris
-//!   session-run` drives, aliased here as [`SessionSource`]. An asset answer is
-//!   a simulation input; when this module owned a second implementation the two
-//!   binaries published different digests for the same event at the same tick.
-//! * **Display state cannot reach a Run.** [`TransportCommand`] carries no
-//!   window size, aspect, camera or draw option, and the simulation worker
-//!   accepts nothing else. `runtime-modules-audit.md` finding 14 records the
-//!   legacy `NativePlaybackRuntime.advance_one(display)` that made resizing a
-//!   window change published bytes.
-//! * **Picture selection is driven by the audio timeline**, never by a redraw.
-//!   [`PictureSelector`] takes an [`AudioTimeline`] and falls back to the wall
-//!   clock only when nothing is playing — and says which it used, because plan
-//!   section 6 gates the picture/audio phase and a silent fallback would make
-//!   that gate meaningless.
-//! * **Backpressure is explicit and bounded.** Every queue here has a fixed
-//!   capacity and a named refusal. `runtime-modules-audit.md` finding 3 records
-//!   three legacy queues that raised at capacity and stopped playback
-//!   mid-event; finding 1 records the one that was unbounded.
+//! The session's asset provider is [`lycoris_session_assets::SourceAssets`]
+//! (aliased as [`SessionSource`]), the same type `lycoris session-run` drives.
+//! [`TransportCommand`] carries no display state, so nothing a window does can
+//! reach a Run. [`PictureSelector`] follows the audio timeline and falls back
+//! to the wall clock only when nothing plays, saying which it used. Every
+//! queue has a fixed capacity and a named refusal.
 use lycoris_core::{DiskIndex, GameBuild, SessionGeneration, Tick};
 use lycoris_engine::{
     actors::ActorId,
@@ -48,10 +31,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Plan section 3: "Keep three reusable frame-buffer sets".
+/// The number of reusable frame-buffer sets.
 pub const FRAME_BUFFER_SETS: usize = 3;
 /// The rate `device::OutputDevice` is opened at and every logical sample
-/// position in `audio-transport.md` is counted in. It is stated here so a
+/// position is counted in. It is stated here so a
 /// selector that has no timeline attached still reports a real rate rather than
 /// zero; nothing in this module opens a device.
 pub const PREPARED_SAMPLE_RATE: u32 = 48_000;
@@ -83,19 +66,20 @@ pub struct PlayRequest {
     pub script: u32,
 
     pub mode: u8,
-    /// The Knuth RNG seed. There is no defensible default — the console takes
-    /// it from an EE timer at boot — so it is stated.
+    /// The Knuth RNG seed. The game takes it from a timer at boot, so there is
+    /// no fixed default and it is stated.
     pub seed: u32,
 
     pub fast_seed: Option<u32>,
-    /// Saved-world `[cfg+0x830]`, used whenever a script names `0x26AC`.
+    /// The saved world's current character, used whenever a script names `0x26AC`.
     pub current_character: u16,
 
     pub widescreen: bool,
     pub dialogue_mode: lycoris_engine::game_state::DialogueMode,
-    /// Native config byte0 bits2..3; part of the portable launch baseline.
+    /// The game config's sound output (byte 0, bits 2..3); part of the
+    /// portable launch baseline.
     pub sound_output: u8,
-    /// Speaker Settings' config+854 angles (radians); `None` keeps the
+    /// Speaker Settings' angles (radians); `None` keeps the
     /// seed's own. Part of the portable launch baseline.
     pub speaker_angles: Option<[f32; 4]>,
 
@@ -109,32 +93,21 @@ pub struct PlayRequest {
     /// Execute the Runs below this count **unpaced**, then hand the session
     /// back to the fixed-step clock.
     ///
-    /// This is a *host pacing* value and nothing else: every Run below it is
-    /// the same Run, executed in the same order, publishing the same snapshot —
-    /// the fixed-step clock simply stops being consulted about when it is due,
-    /// and is rebased to the Runs executed so the paced stretch that follows
-    /// starts at zero debt. No script, RNG draw, trigger or published byte can
-    /// read it, which is why a fast-forwarded capture is byte-identical to a
-    /// paced one rather than merely similar.
-    ///
-    /// `None` is ordinary paced playback, which is what every interactive
-    /// session and every timing measurement takes.
+    /// A host pacing value only: every Run below it is the same Run in the
+    /// same order publishing the same snapshot, and the clock is rebased
+    /// afterwards so the paced stretch starts at zero debt. Nothing the session
+    /// runs can read it, so a fast-forwarded capture is byte-identical to a
+    /// paced one. `None` is ordinary paced playback.
     pub fast_forward: Option<u64>,
     /// Hold the session at this tick until the host says the picture of that
     /// tick was painted, then carry on.
     ///
-    /// Picture selection is "the newest eligible tick", which is the right rule
-    /// for real-time playback and the wrong one for a *targeted capture*: a
-    /// presenter that spends one frame on a layout rebuild finds two or three
-    /// newer ticks published when it next looks, and the tick that was asked
-    /// for is skipped — 170 of 306 pictures were skipped in a paced 757/2 run
-    /// whose capture landed by luck. Holding at the tick makes it the newest
-    /// published one, so it cannot be superseded by a newer picture, and the
-    /// wait is a *host* pause: no active playback time accrues, no Run is
-    /// dropped, added or reordered, and the picture is the same picture. The
-    /// hold is bounded and expires with a note rather than a failure.
-    ///
-    /// `None` for every session that captures nothing.
+    /// Picture selection takes the newest eligible tick, so a targeted capture
+    /// could otherwise be skipped when the presenter falls a frame behind.
+    /// Holding makes the tick the newest published one; the wait is a host
+    /// pause (no playback time accrues, no Run is dropped, added or
+    /// reordered). The hold is bounded and expires with a note rather than a
+    /// failure. `None` for every session that captures nothing.
     pub capture_hold: Option<u64>,
     /// Ordered post-egui window captures. Each requested tick uses the same
     /// exact-picture hold as `capture_hold`; empty for ordinary and legacy
@@ -157,13 +130,13 @@ pub struct PlayRequest {
 
     pub session_seed: Option<lycoris_engine::game_state::SessionSeed>,
     /// Temporary game-shell development entry; runs the fresh initializer and
-    /// starts the retail field loop rather than an isolated viewer event.
+    /// starts the game's field loop rather than an isolated viewer event.
     pub field_entry: Option<lycoris_engine::game_state::SeedSource>,
 
     pub normal_playtime: Option<u32>,
     /// Initial title file-presence observation; damaged occupied slots still count.
     pub title_save_available: Option<bool>,
-    /// Actual authored928..931 pairs captured before title load-menu entry.
+    /// Actual authored flag pairs 928..931 captured before title load-menu entry.
     pub title_resume_flags: Option<lycoris_engine::boot::TitleScriptFlags>,
 
     pub debug_block: bool,
@@ -175,7 +148,7 @@ pub struct PlayRequest {
     /// `None` follows [`Self::player_attached`], which is what every
     /// interactive Play takes. `Some(n)` with `n >= 0` supplies the confirm
     /// `n` Runs after the window's own stage machine reaches its input stage,
-    /// and a negative value is the console's wait-forever. It exists because a
+    /// and a negative value waits forever. It exists because a
     /// capture or a scoreboard run is unattended and may need to walk *past* a
     /// window that a player would dismiss; naming it on the command line keeps
     /// that a stated session input instead of a silent default.
@@ -183,7 +156,7 @@ pub struct PlayRequest {
     /// `--play-message-auto-advance`, the same idea for the dialogue: press
     /// the pad on a page whose `0F 20` dwell is `0xFFFF` and on no other
     /// (`lycoris_engine::world::PlaybackPolicy::message_auto_advance`). False
-    /// is the console.
+    /// waits for the player.
     pub message_auto_advance: bool,
     /// The dual-language recording mode's **second** voice asset source
     /// (`--voice-source-2` / `audio_voice_source_2`). Attached to the session
@@ -199,7 +172,7 @@ pub struct PlayRequest {
     pub primary_voice_plan: lycoris_formats::voice_cast::VoicePlan,
     /// `--dual-voice-wait` / `audio_dual_voice_wait`
     /// ([`lycoris_engine::world::PlaybackPolicy::dual_voice_wait`]). Off by
-    /// default and a stated departure from console timing.
+    /// default; it departs from the game's page timing.
     pub dual_voice_wait: bool,
 }
 
@@ -268,8 +241,8 @@ pub fn window_auto_confirm(player_attached: bool) -> Option<u32> {
 
 fn playback_policy(request: &PlayRequest, fast_seed: u32) -> PlaybackPolicy {
     PlaybackPolicy {
-        // Like the console, the game never stops on behavior this port has
-        // not implemented: it is logged and play continues.
+        // Play never stops on behaviour that is not implemented: it is
+        // logged and play continues.
         accuracy: lycoris_engine::accuracy::AccuracyPolicy::Preview,
         current_character: request.current_character,
         widescreen: request.widescreen,
@@ -482,9 +455,8 @@ pub fn start_session_with_preparation(
         mark_phase("script-discovery");
         // The map a trigger-launched event enters on is named by no command in the
         // event's own script, so discovery cannot see it
-        // (`lycoris_engine::trigger_entry`). Naming it here is what keeps the
-        // loading service from meeting it in play, which
-        // `runtime-tests-audit.md` finding 4 makes a gate failure.
+        // (`lycoris_engine::trigger_entry`). Naming it here keeps the loading
+        // service from meeting it in play.
         if let Some(map) = entry_map {
             prepared.add_map_dependency(map);
         }
@@ -664,7 +636,7 @@ pub fn start_session_with_preparation(
 }
 
 /// Mod feature `global-friend-exp`: the percent its `[global-friend-exp]`
-/// table gives, or ReMiX's 50 when it gives none. A negative percent awards
+/// table gives, or 50 when it gives none. A negative percent awards
 /// nothing. `None` when no active mod switches the feature on.
 fn global_friend_exp_percent() -> Option<u32> {
     if !crate::mods_state::feature_enabled("global-friend-exp") {
@@ -732,7 +704,8 @@ pub enum TransportCommand {
     FinishAudioOnCompletion,
 
     TitleReturn,
-    /// Warm native Reset1 title sources without running or replacing the session.
+    /// Warm the title sources after a game reset without running or replacing
+    /// the session.
     PrepareTitleAfterReset,
     /// Admit OpeningTitleInit at the next recorded real Run.
     StartTitleAfterReset {
@@ -767,8 +740,8 @@ pub enum TransportCommand {
 
 /// Where the pipeline is, as one explicit state rather than a set of flags.
 ///
-/// `Buffering` and `Failed` are the "explicit buffering/error states" plan
-/// section 3 requires in place of unbounded queues and dropped Runs. Any time
+/// `Buffering` and `Failed` are explicit buffering/error states in place of
+/// unbounded queues and dropped Runs. Any time
 /// spent in `Buffering` during play fails the uninterrupted-playback gate, so
 /// it is a state the report can count, not a silent stall.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -814,15 +787,10 @@ impl PlaybackPhase {
 
 /// The typed hook the audio timeline plugs into.
 ///
-/// `audio-transport.md` records that the event-scheduling half of the audio
-/// wave is still in flight, so this pipeline consumes `lycoris_audio::clock`'s
-/// logical sample position through this trait instead of reaching into a module
-/// that does not exist yet. When the timeline lands it implements this and
-/// nothing else in the pipeline changes.
-///
-/// The implementation is read from the picture worker, so it must be `Send` and
-/// must not block, allocate or log — the same discipline the audio callback
-/// itself is held to.
+/// The pipeline consumes `lycoris_audio::clock`'s logical sample position
+/// through this trait. The implementation is read from the picture worker, so
+/// it must be `Send` and must not block, allocate or log — the same discipline
+/// the audio callback itself is held to.
 pub trait AudioTimeline: Send {
     /// The logical media sample frame the *output* is at, or `None` when no
     /// audio is playing. Never a device timestamp guess dressed as a fact.
@@ -850,14 +818,9 @@ impl AudioTimeline for SilentTimeline {
 }
 
 /// A timeline driven by a shared logical [`lycoris_audio::clock::SampleClock`]
-/// position. The audio wave advances the counter for rendered frames only;
-/// this side never writes it.
-///
-/// Nothing constructs one yet: `audio-transport.md` records that event
-/// scheduling is still in flight, so the pipeline runs on [`SilentTimeline`]
-/// and says so in every report. This is the typed hook the timeline plugs into
-/// when it lands — kept here, with its tests, so the seam is real rather than
-/// promised.
+/// position. The audio side advances the counter for rendered frames only;
+/// this side never writes it. Nothing constructs one yet: the pipeline runs on
+/// [`SilentTimeline`] and says so in every report.
 #[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct SampleClockTimeline {
@@ -909,36 +872,16 @@ impl AudioTimeline for SampleClockTimeline {
 
 /// A device position that advances between the device's own reports.
 ///
-/// # The problem this exists for
-///
-/// A host endpoint publishes its consumed position from **inside its callback**
-/// and nowhere else, so the position an `AudioTimeline` can read is a staircase
-/// whose tread is one callback period — 480 frames, 10 ms, on the endpoint the
-/// release-gate series used. A 60 Hz tick is 800 frames. Mapping a 10 ms
-/// staircase onto 16.7 ms ticks makes the eligible tick advance at 10, 20 and
-/// 20 ms, never at 16.7, so a presenter sampling it every vsync finds two new
-/// ticks on some frames and none on others. `LYCORIS_CADENCE_PROBE` measured
-/// exactly that: over one 600-Run run, 148 of 533 frames found nothing new (a
-/// redraw, and a 33 ms swap interval) and 143 of 382 swaps advanced two ticks
-/// at once — the one-deep transition slot dropped the first, a skipped picture.
-///
-/// # The model
-///
-/// The console's audio is DMA-clocked — SPU2 walks its ring at a constant rate
-/// and the position it reports advances every sample — while presentation is
-/// vsync-locked. That is the model here: the position **free-runs at the
-/// timeline's own rate and is servoed onto the device's own report**, inside
-/// the interval `[raw, raw + one callback]` that the true position provably
-/// lies in — the same bound `AudioClockReading::uncertainty_frames` publishes.
-///
-/// The correction is a first-order pull, never a snap, because a snap is the
-/// defect in another form: the presenter's vsync and the tick boundary run at
-/// the same nominal rate, so their phase *dwells* near zero for seconds, and a
-/// millisecond of boundary jitter there flips frame after frame between a
-/// redraw and a doubled tick.
-///
-/// **This corrects nothing.** It advances no Run, alters nothing audible, and
-/// the reported drift is still read straight off the clock, not from here.
+/// A host endpoint publishes its consumed position only from inside its
+/// callback, so the raw position is a staircase of one callback period (often
+/// 10 ms) against a 16.7 ms tick, and a vsync presenter would find two new
+/// ticks on some frames and none on others. Here the position free-runs at the
+/// timeline's own rate and is servoed onto the device's report, within
+/// `[raw, raw + one callback]` (the bound `AudioClockReading::uncertainty_frames`
+/// publishes). The correction is a first-order pull, never a snap: vsync and
+/// tick boundaries share a nominal rate, so a snap near zero phase would flip
+/// frames between a redraw and a doubled tick. It advances no Run, alters
+/// nothing audible, and the reported drift is still read off the clock.
 #[derive(Debug, Default)]
 pub struct DevicePositionFilter {
     /// The tracked position in timeline frames, and the instant it is for.
@@ -1072,8 +1015,7 @@ pub enum SelectionBasis {
     /// The audio timeline's logical sample position mapped onto ticks.
     AudioTimeline,
     /// No audio was playing, so the session's own active wall clock was used.
-    /// Stated in every report: plan section 6 gates the picture/audio phase,
-    /// and a silent fallback would make that gate unfalsifiable.
+    /// Stated in every report, so a fallback is never silent.
     WallClock,
 }
 
@@ -1128,16 +1070,12 @@ impl PictureSelector {
 
     /// How long until [`Self::eligible`] would answer one tick later.
     ///
-    /// The picture worker sleeps for this instead of a fixed poll interval.
-    /// A fixed 4 ms poll on a 16.7 ms tick makes the picture for a tick appear
-    /// up to 4 ms after that tick became eligible, and a picture that misses
-    /// its vsync by any margin costs a redraw; collecting after another tick
-    /// becomes due can also supersede the late picture. This is arithmetic on the same two clocks
-    /// [`Self::eligible`] reads and it advances nothing: the caller may sleep
-    /// less, never more.
-    ///
-    /// The audio basis counts in the timeline's own frames, so a device that
-    /// runs slightly slow makes this slightly short — which is the safe
+    /// The picture worker sleeps for this instead of a fixed poll interval, so
+    /// a tick's picture is prepared as soon as it is eligible rather than up to
+    /// a poll late, which can miss its vsync. This is arithmetic on the same
+    /// two clocks [`Self::eligible`] reads and advances nothing: the caller may
+    /// sleep less, never more. The audio basis counts in the timeline's own
+    /// frames, so a slightly slow device makes this slightly short — the safe
     /// direction, and the caller bounds it anyway.
     #[must_use]
     pub fn until_next_tick(&self, audio: Option<(u64, u32)>, active_nanos: u128) -> Duration {
@@ -1196,8 +1134,7 @@ impl PictureSelector {
 pub enum MailboxRefusal {
     /// The mailbox already holds its capacity and the oldest entry was
     /// superseded. The **Run still executed**: this is a picture the presenter
-    /// never had a chance to show, counted separately from tick-tagged skips
-    /// (`runtime-modules-audit.md` finding 6).
+    /// never had a chance to show, counted separately from tick-tagged skips.
     Superseded {
         tick: u64,
     },
@@ -1210,7 +1147,7 @@ pub enum MailboxRefusal {
 ///
 /// Capacity matches [`FRAME_BUFFER_SETS`]: there is no point holding more
 /// leases than there are frame-buffer sets to turn them into pictures. When it
-/// is full the viewer's **oldest** entry is superseded, never the newest — the plan's
+/// is full the viewer's **oldest** entry is superseded, never the newest — the
 /// rule is "the newest eligible picture", so an old lease is the one with no
 /// remaining value. A superseded lease is dropped, which releases the history
 /// entry for recycling; the snapshot itself remains in the session's bounded
@@ -1514,8 +1451,8 @@ pub struct MailboxStats {
 
 /// One actor's placement in the prepared picture.
 ///
-/// The package bytes are **referenced**, not copied: plan section 3's "Publish
-/// only dynamic presentation inputs; reference immutable assets".
+/// The package bytes are **referenced**, not copied: only dynamic presentation
+/// inputs are published, and immutable assets are referenced.
 #[derive(Debug, Clone)]
 pub struct ScenePlacement {
     pub actor: ActorId,
@@ -1524,7 +1461,7 @@ pub struct ScenePlacement {
     pub disk: Option<DiskIndex>,
 
     pub selector: Option<u8>,
-    /// Native ordinary SSF camera binding, separate from SC2D portraits.
+    /// Ordinary SSF camera binding, separate from SC2D portraits.
     pub model_camera_binding: Option<lycoris_engine::session::ModelCameraBinding>,
     /// The VFS address the package was read from, when one resolved.
     pub address: Option<String>,
@@ -1564,8 +1501,8 @@ pub struct ScenePlacement {
     /// the Map312 savestate verifies
     /// (`lycoris_render::published::posture_is_yaw_only`).
     pub yaw_only: bool,
-    /// Stable package identity derived from the character slot. Native
-    /// registration order is published separately because slots are reused.
+    /// Stable package identity derived from the character slot. Registration
+    /// order is published separately because slots are reused.
     pub model_index: u32,
     pub object_registration: u64,
     pub position: [f32; 3],
@@ -1596,9 +1533,8 @@ pub struct ScenePlacement {
 
 /// The map scene a picture is drawn on.
 ///
-/// The prepared scene is **referenced**, not copied — plan section 3's "Publish
-/// only dynamic presentation inputs; reference immutable assets" — and the
-/// reference is what keeps the loading service from evicting it: an entry a
+/// The prepared scene is **referenced**, not copied, and the reference is what
+/// keeps the loading service from evicting it: an entry a
 /// packet still holds has a strong count above one and is never a candidate.
 ///
 /// The facts beside it are the ones a report states without touching the scene:
@@ -1608,7 +1544,7 @@ pub struct ScenePlacement {
 #[derive(Debug, Clone)]
 pub struct MapPlacement {
     pub object_registration: u64,
-    /// Renderer +59D captured when this retained map tree was constructed.
+    /// Renderer constructor flags captured when this retained map tree was constructed.
     /// Each renderer class applies its own post-construction persistence write.
     pub renderer_constructor_flags_59d: Option<u8>,
     pub object_alphas: Vec<(usize, f32)>,
@@ -1617,7 +1553,7 @@ pub struct MapPlacement {
     /// Palette fields written by the background manager's named records.
     pub palette_morphs: Vec<lycoris_engine::session::NodePaletteMorphPresentation>,
     pub map: u32,
-    /// `GetMapFileNumber`'s disk for this map.
+    /// The disk holding this map's file.
     pub disk: u32,
     /// [`crate::map_view::EnvironmentControls::revision`] — the second half of
     /// the loading service's cache key.
@@ -1752,13 +1688,12 @@ pub struct FramePacket {
     pub epoch: u64,
     pub selection: SelectionBasis,
     /// Bumped whenever the placement set changes identity — a new actor, a
-    /// removed one, a different package. Plan section 3: "Reuse compatible
-    /// layouts across visibility changes; replace generations when topology,
-    /// ordering or ownership changes."
+    /// removed one, a different package. Compatible layouts are reused across
+    /// visibility changes.
     pub layout: u64,
     /// Whether this picture kept the previous picture's layout generation. The
     /// reuse rate a report quotes is the share of pictures for which this is
-    /// true (`playback-pipeline.md`).
+    /// true.
     pub layout_reused: bool,
     /// The identity of everything **inside** one layout that a drawn picture
     /// depends on: every resolved placement's composed root and every published
@@ -1801,7 +1736,7 @@ pub struct FramePacket {
     pub battle_in: Option<lycoris_engine::combat::presentation::BattleInFrame>,
     pub myopia: Option<lycoris_engine::combat::myopia::MyopiaFrame>,
     pub mosaics: Vec<lycoris_engine::tail_effects::MosaicDraw>,
-    /// The live CLightGlare/CLightFlare state (ObjectManager +0x4470/+0x4474).
+    /// The live light glare and light flare state.
     pub light_filters: Option<lycoris_engine::world::background_environment::LightSnapshot>,
     /// Exclusive milliseconds the preparation stage spent on this packet.
     pub preparation_ms: f64,
@@ -1810,7 +1745,7 @@ pub struct FramePacket {
     pub diagnostics: Vec<String>,
 }
 
-/// One prepared list retained through the following OnPaint. Its frame-buffer
+/// One prepared list retained through the following paint. Its frame-buffer
 /// set is returned even when a runtime retires before that Draw is submitted.
 pub(crate) struct RetainedPicture {
     pub packet: Option<FramePacket>,
@@ -1979,7 +1914,7 @@ impl FramePacket {
             .persistence
             .is_some_and(|state| state.alpha_cap_enabled)
         {
-            // A global37F130-only change rewrites polygon alpha even when
+            // An alpha-cap-only change rewrites polygon alpha even when
             // every pose and placement remains identical.
             fold(0x059d_353f);
         }
@@ -2119,8 +2054,8 @@ impl FramePacket {
 
 /// The layout generation over the placement set, and how often it was reused.
 ///
-/// Plan section 3: "Reuse compatible layouts across visibility changes; replace
-/// generations when topology, ordering or ownership changes." The key is
+/// Compatible layouts are reused across visibility changes; a generation is
+/// replaced when topology, ordering or ownership changes. The key is
 /// [`FramePacket::layout_key`] — the ordered `(model index, disk, tree segment)`
 /// of every placement that resolved — so a picture in which only a pose, a
 /// placement or a visibility flag moved keeps its generation, and a picture
@@ -2176,12 +2111,10 @@ impl LayoutTracker {
 
 /// Three reusable frame-buffer sets, with explicit retirement.
 ///
-/// Plan section 3 names the count. A set is *acquired* by the picture worker,
-/// *filled*, handed to presentation, and *released* only after the GPU work
-/// that reads it has been submitted — which is why release is a call and not a
-/// `Drop`: `runtime-tests-audit.md` legacy compromise 5 records a generation
-/// that retired only after `gc.collect()`, and this is the deterministic
-/// ownership point that replaces it.
+/// A set is *acquired* by the picture worker, *filled*, handed to
+/// presentation, and *released* only after the GPU work that reads it has been
+/// submitted; release is a call and not a `Drop` so that ownership point is
+/// deterministic.
 pub struct FrameBufferSets {
     free: Mutex<Vec<FramePacket>>,
     signal: Condvar,
@@ -2286,18 +2219,14 @@ struct CollectionClock {
 /// audio clock.
 ///
 /// [`crate::simulation_worker::Worker`] publishes the hold only after the Run
-/// has produced this tick and stops before executing another Run. Requiring the
-/// held tick to still be the simulation's current tick makes expiry, transport
-/// changes and stale status ordinary audio-gated cases again. A first-picture
-/// hold requires the worker's live epoch/tick receipt or a matching republished
-/// boundary record. Initial held audio cannot earn the next EE tick while the
-/// worker waits for this exact picture to paint. Admitting its live receipt
-/// breaks that circular wait without advancing the audio clock or another Run.
-/// An older receipt or boundary at the same numeric tick cannot authorize a new
-/// epoch.
-/// Transition endpoints keep the ordinary audio gate: simulation can run ahead
-/// of the presenter, so admitting an endpoint immediately would discard the
-/// intermediate fade pictures that are still due before it.
+/// has produced this tick and stops before executing another Run; the held
+/// tick must still be the simulation's current tick. A first-picture hold
+/// requires the worker's live epoch/tick receipt or a matching republished
+/// boundary record, which breaks the circular wait (held audio cannot earn the
+/// next tick while the worker waits for this picture) without advancing the
+/// audio clock. An older receipt at the same numeric tick cannot authorize a
+/// new epoch. Transition endpoints keep the ordinary audio gate, so the fade
+/// pictures still due before them are not discarded.
 pub(crate) fn held_picture_admission_tick(
     status: &crate::simulation_worker::SimulationStatus,
 ) -> Option<Tick> {

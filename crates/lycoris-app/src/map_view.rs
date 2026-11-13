@@ -23,7 +23,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// No console camera reports are loaded unless a directory is supplied.
+/// No captured camera reports are loaded unless a directory is supplied.
 pub const DEFAULT_CONSOLE_FRAMES: &str = "";
 
 /// The map scene's node/segment budget, the value every other map reader here
@@ -54,7 +54,7 @@ pub struct EnvironmentControls {
     /// `0..120` world-clock day frame. Selects the schedule band and, through
     /// `lycoris_render::ambient`, the manager ambient.
     pub day_frame: f64,
-    /// Immutable per-picture native frames. Viewer clock controls leave this None.
+    /// Immutable per-picture environment frames. Viewer clock controls leave this None.
     pub environment_phases: Option<lycoris_engine::world::background_global::EnvironmentPhases>,
     /// Which `RLF2` group kinds this build contributes.
     pub groups: GroupSelection,
@@ -234,7 +234,7 @@ pub struct ConsoleCamera {
     pub projection: CameraProjectionState,
     pub placement: ScreenPlacement,
     pub world: MatrixRows,
-    /// The console's own `+0x278`, for checking this port's recomputation.
+    /// The captured horizontal screen scale, for checking the recomputation.
     pub stored_scale_x: f32,
 }
 
@@ -260,13 +260,13 @@ pub enum CameraPreset {
     FreeFly,
     /// The map's own authored camera at this index.
     Authored(usize),
-    /// The console-frame preset with this stem.
+    /// The captured-frame preset with this stem.
     Console(String),
 }
 
 impl CameraPreset {
     /// The command-line spelling: `orbit`, `free-fly`, `authored:N`,
-    /// `console:<stem>`. A bare stem is a console preset and a bare number an
+    /// `console:<stem>`. A bare stem is a captured preset and a bare number an
     /// authored index, so `--map-camera camera_move` works.
     pub fn parse(text: &str) -> io::Result<Self> {
         let text = text.trim();
@@ -328,7 +328,7 @@ pub struct ResolvedCamera {
     pub game_projection: bool,
     /// The camera itself, when there is one. `ScenePass::prepare` takes it for
     /// the near-plane policy and the depth key, the shadow pass takes its
-    /// `+0x278` for the sideways branch, and the report reads
+    /// horizontal screen scale for the sideways branch, and the report reads
     /// [`Self::game_projection`] from whether it is present.
     pub camera: Option<GameCamera>,
     pub summary: String,
@@ -353,7 +353,7 @@ pub struct PlacementFacts {
     pub hidden_by_script_named: Vec<(u32, Option<String>)>,
 
     pub visibility_nodes: Vec<lycoris_render::map_scene::RuntimeVisibilityNode>,
-    /// CLodGroup levels; the camera selects which level's members draw.
+    /// LOD group levels; the camera selects which level's members draw.
     pub lod_groups: Vec<lycoris_render::map_scene::LodGroup>,
     /// `(node, name)` for each node the FSS hides at spawn.
     pub hidden_at_spawn_named: Vec<(u32, Option<String>)>,
@@ -576,12 +576,12 @@ fn compose_live_hidden_nodes(
             hidden.remove(&(tree, node));
         }
     }
-    // ChangeBgZone 273D0C: a "Zone" object's +0x6C no-render bit, while that
-    // write is later than the slot's display write. It only adds: the
-    // writers above own bit 0x40, which a clear bit 0 does not undo. When the
-    // display write hid the map and a later zone shows objects, the map is
-    // drawn per object: every object keeps its own bit 0 (SetNoRenderFlag
-    // 239020 for its class, ChangeBgZone for "Zone" names).
+    // A zone change sets a "Zone" object's no-render bit while that write is
+    // later than the slot's display write. It only adds: the writers above
+    // own bit 0x40, which a clear bit 0 does not undo. When the display write
+    // hid the map and a later zone shows objects, the map is drawn per
+    // object: every object keeps its own bit 0 (from its class, or from the
+    // zone change for "Zone" names).
     let per_object = zone_draws_while_hidden(placements, visibility);
     for placement in placements {
         for node in &placement.visibility_nodes {
@@ -599,8 +599,8 @@ fn compose_live_hidden_nodes(
     hidden.into_iter().collect()
 }
 
-/// SetBgDisp 274328 hid the slot and a later ChangeBgZone 273D60 showed at
-/// least one "Zone" object again. Otherwise the whole-map display answer
+/// A background hide hid the slot and a later zone change showed at least
+/// one "Zone" object again. Otherwise the whole-map display answer
 /// stands and no object needs its own bit.
 fn zone_draws_while_hidden(
     placements: &[PlacementFacts],
@@ -674,8 +674,8 @@ impl PreparedMap {
 
     /// What this prepared map costs the 512 MiB package cache.
     ///
-    /// **Capacity**-based, the rule `playback-session.md` §9 fixed for the
-    /// session's own byte accounting: `clear()` releases nothing, so a figure
+    /// **Capacity**-based, like the session's own byte accounting:
+    /// `clear()` releases nothing, so a figure
     /// built from lengths would understate a retained buffer. The two decoded
     /// chains dominate — the slot-3 scene the pass submits and the slot-5
     /// `RLF2` the shadow plane is queried against — and the row vectors are
@@ -1386,13 +1386,13 @@ pub fn authored_cameras(scene: &[u8]) -> io::Result<(Vec<AuthoredCamera>, Vec<St
     Ok((cameras, refused))
 }
 
-// ----------------------------------------------- console-frame camera reports
+// ---------------------------------------------- captured-frame camera reports
 
 /// Read every `<stem>.camera.json` in `directory` that names a map id.
 ///
-/// Missing directory is not an error: the console frames are workspace
-/// evidence, so a run without them simply offers no console presets and says
-/// so. A file that does not carry the fields is skipped with its name.
+/// Missing directory is not an error: the captured frames are optional, so a
+/// run without them simply offers no captured presets and says so. A file
+/// that does not carry the fields is skipped with its name.
 pub fn load_console_cameras(directory: &Path) -> (Vec<ConsoleCamera>, Vec<String>) {
     let mut cameras = Vec::new();
     let mut refusals = Vec::new();
@@ -1547,7 +1547,7 @@ pub fn clear_colour(background: BackgroundColour) -> wgpu::Color {
 ///
 /// The whole slot-3 chain is one package, drawn at the map origin with
 /// `model_index` 0 and `receiver` taken from the terrain: a map whose `RLF2`
-/// groups bound to scene objects is what the console paints before the shadow
+/// groups bound to scene objects is what the game paints before the shadow
 /// resolve. Lights are the map's own authored `TGIL` records, and the ambient
 /// is the engine state `lycoris_render::ambient` decoded for this day frame.
 ///
@@ -1692,14 +1692,14 @@ pub fn map_lights_at(
             .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case("off"));
         if live_rate_off {
             notes.push(
-                "lighting: LYCORIS_LIGHT_RATE=off, so every light keeps create tree's authored light+0x22C instead of the value back ground process holds at this day frame"
+                "lighting: LYCORIS_LIGHT_RATE=off, so every light keeps its authored intensity instead of the animated value at this day frame"
                     .to_owned(),
             );
         } else if let Some(rates) = rates.or(prepared.live_lights.as_ref()) {
             match bindings.apply_live_light_rates(rates.clone()) {
                 Ok(rows) => notes.extend(rows),
                 Err(error) => notes.push(format!(
-                    "lighting: the live light rate for {} could not be applied ({error}), so every light keeps create tree's authored +0x22C",
+                    "lighting: the live light rate for {} could not be applied ({error}), so every light keeps its authored intensity",
                     prepared.address
                 )),
             }
@@ -1882,8 +1882,8 @@ pub struct MapShadows {
 
     pub branches: Vec<ShadowBranch>,
     /// True when a plane came from the sideways branch, whose displacement
-    /// `(+0x850 * +0x78) / camera +0x278` reads the camera, so the plan has to
-    /// be prepared again when the camera moves. The flat branch's two height
+    /// divides by the camera's horizontal screen scale, so the plan has to be
+    /// prepared again when the camera moves. The flat branch's two height
     /// queries do not, so an all-flat scene keeps its plan.
     pub camera_dependent: bool,
     /// `MapTerrain::bind`'s `(attached, total)` `RLF2` group counts.
@@ -1932,8 +1932,7 @@ const SHADOW_TRIANGLE_BUDGET: usize = 1_000_000;
 const PROGRAMMABLE_COLOUR_RATE: lycoris_assets::shadow::ProgrammableColourRate =
     lycoris_assets::shadow::ProgrammableColourRate::IDENTITY;
 /// `CounterSetup` as the offscreen scene shadow pass declares it: no
-/// destination alpha test, and `LYCORIS_SHADOW_PRIME = draw` primes seven
-/// (`render-evidence-decisions.md` §3).
+/// destination alpha test, and `LYCORIS_SHADOW_PRIME = draw` primes seven.
 pub const SCENE_COUNTER_SETUP: lycoris_assets::shadow::CounterSetup =
     lycoris_assets::shadow::CounterSetup {
         destination_alpha_test: false,
@@ -2050,7 +2049,7 @@ fn prepare_bound_shadows(
     if casters == 0 {
         shadows.plan.diagnostics.try_reserve(1).map_err(other)?;
         shadows.plan.diagnostics.push(format!(
-            "this map archive places no shadow volume object: 0 of its submissions take create tree's shadow branch, so the height interface is bound ({} of {} RLF2 groups attached) and no volume is prepared",
+            "this map archive places no shadow volume object: 0 of its submissions take the tree's shadow branch, so the height interface is bound ({} of {} RLF2 groups attached) and no volume is prepared",
             terrain.attached, terrain.groups
         ));
         return Ok(shadows);
@@ -2264,7 +2263,7 @@ pub const ABSENT_HIDDEN_BY_ZONE: &str =
     "hidden by change bg zone's Zone-name rule for the selected zone";
 pub const ABSENT_NO_RECORDS: &str = "no drawable record: the node is not an FSS polygon object (camera, light, target, RLF, \
      particle or empty)";
-pub const ABSENT_NEAR_PLANE: &str = "every triangle rejected by near_clip::EngineFrustum at this camera: nearer than camera+0x298 or outside a clip matrix band, so the node is off screen rather than missing";
+pub const ABSENT_NEAR_PLANE: &str = "every triangle rejected by near_clip::EngineFrustum at this camera: nearer than the camera's near plane or outside a clip matrix band, so the node is off screen rather than missing";
 
 /// Join the prepared map's node census with the frame's own near-plane
 /// outcomes, one row per `(tree, node)` in tree/node order.

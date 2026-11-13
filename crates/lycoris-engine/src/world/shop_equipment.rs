@@ -26,9 +26,8 @@ impl World {
                 update_inventory_equipment: true,
                 equipment_flags: 1,
                 display_type: kind,
-                // CShopWindowBase::ItemEquip2F9D94..98 calls EquipAllType
-                // with mode2 (stowed) in field and battle shops alike;
-                // EquipmentRequest encodes native mode plus one.
+                // Shop equipping uses mode 2 (stowed) in field and battle
+                // shops alike; the request encodes the mode plus one.
                 display_operation: 3,
             },
         )?;
@@ -124,8 +123,7 @@ impl World {
                 crate::actors::ModelLoadState::Idle
             };
             actor.set_animation_slot(0, set);
-            // A kind 1 set's attach makes slot 0's CMotionAtrb (MakeMotionAtrb
-            // 2BB960 via AttachAnimationData 281758).
+            // A kind 1 set's attach makes slot 0's motion attributes.
             if let Some(bytes) = &source {
                 actor.animation.motion_attributes[0] =
                     Some(super::fall_control::motion_attribute_bit(bytes)?);

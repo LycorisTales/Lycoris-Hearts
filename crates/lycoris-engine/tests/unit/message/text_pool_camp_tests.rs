@@ -1,9 +1,9 @@
 use super::*;
 
-/// GetMsgID 320F20 answers an index's id while it holds one and otherwise
-/// the bitmap's first free id; ClearMsgCache 320DA0 (every Update) frees the
-/// ids and marks their cells stale but leaves the message slots, which only
-/// ClearMsg / the next SetMsg release.
+/// An id lookup answers an index's id while it holds one and otherwise the
+/// bitmap's first free id; the cache clear (every update) frees the ids and
+/// marks their cells stale but leaves the message slots, which only clearing
+/// the message or the next message release.
 #[test]
 fn update_retakes_ids_and_clear_msg_cache_keeps_the_slots() {
     let mut pool = TextPool::new();
@@ -23,8 +23,8 @@ fn update_retakes_ids_and_clear_msg_cache_keeps_the_slots() {
     assert!(pool.slot_live(1));
     assert_eq!(pool.held_cells(), 0);
 
-    // The next Update takes id 1 again; SetCharaName's ClearMsg frees
-    // slot 1 before TextOut, which takes it again.
+    // The next update takes id 1 again; the character name setter frees
+    // slot 1 before writing, which takes it again.
     let id = window.get_msg_id(&mut ids, 0);
     assert_eq!(id, 1);
     window.set_words(0, id, Some(&[0x0130u16][..]), &mut pool);
@@ -32,10 +32,10 @@ fn update_retakes_ids_and_clear_msg_cache_keeps_the_slots() {
     assert_eq!(pool.live_slots(), 1);
 }
 
-/// ConvetStringFromSJIS 2B9C30: a two-byte code found in the font's tables
-/// is its glyph word, 0x8140 and an unknown code are spaces, `\n\n` is one
-/// newline and any other single byte writes nothing. TextOutforSJIS
-/// 2B9E30 then looks up a cell per glyph; the space takes a draw index.
+/// Shift-JIS conversion: a two-byte code found in the font's tables is its
+/// glyph word, 0x8140 and an unknown code are spaces, `\n\n` is one newline
+/// and any other single byte writes nothing. Writing then looks up a cell
+/// per glyph; the space takes a draw index.
 #[test]
 fn sjis_conversion_and_its_cells_follow_convet_string_from_sjis() {
     let bytes = [

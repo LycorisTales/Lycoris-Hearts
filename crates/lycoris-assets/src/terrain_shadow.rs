@@ -139,7 +139,8 @@ impl ProjectionInputs {
     /// Prepare inputs for an ordinary culling update of a loaded volume using
     /// its currently attached FPS. None is the engine's unattached fallback.
     /// Caller must handle skipped culling and flag 0x400 separately by retaining
-    /// or copying +0x78; do not recompute these inputs unconditionally per frame.
+    /// or copying the previous inputs; do not recompute these inputs
+    /// unconditionally per frame.
     pub fn from_attached_mesh(
         scene: &crate::terrain_scene::StaticTerrainScene,
         shadow: crate::terrain_scene::ObjectId,
@@ -198,7 +199,7 @@ impl TerrainHeightProvider<'_, '_, '_, crate::terrain_scene::StaticTerrainScene>
     ) -> io::Result<crate::lights::PreparedShadowLights> {
         let loaded = self.scene.volume(bound.shadow)?;
         let caster = loaded.caster;
-        // PrepareForRendering0x243934 reads the volume's retained +0x840.
+        // The volume's retained colour rate.
         let base_shadow_rate = loaded.projection.colour_rate;
         let caster_mask = self.scene.light_mask(caster)?;
         self.prepare_bound_volume_lighting(
@@ -443,7 +444,7 @@ impl<S: TerrainScene> TerrainHeightProvider<'_, '_, '_, S> {
     /// Prepare one selected row against its actual shadow object. The scene
     /// owner must instantiate/resolve secondary shadow objects before this call.
     /// Caster world position supplies the sample point; both height callbacks
-    /// receive the shadow identity (0x24315C and 0x243244), not the caster.
+    /// receive the shadow identity, not the caster.
     pub fn prepare_selected_shadow(
         &mut self,
         parameters: &lycoris_formats::ssf::VolumeShadowParameters,

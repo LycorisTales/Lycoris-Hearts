@@ -7,7 +7,7 @@ pub struct WorldWind {
     pub node: usize,
     pub magnitude: f32,
     pub randomness: f32,
-    /// Run0x001CBDAC rotates cpcV1=(0,-1,0) without translation.
+    /// (0,-1,0) rotated by the node's world matrix, without translation.
     pub direction: [f32; 3],
 
     pub exclusion_mask: u32,
@@ -22,26 +22,24 @@ impl WorldWind {
     }
 }
 
-/// FSS node type CreateTree turns into a CCdCircleWind (23AA2C → 23DA98,
-/// CreateObject 0x28) and a CCdOmniWind (23AA24 → 23DB50, CreateObject
-/// 0x29). Both are appended to `CConnectDynamicsManager::m_cdForceEmitter`
-/// (0x37A180) with the task manager's Add (23DB30..23DB3C, 23DBE0..23DBEC).
+/// FSS node types that become a circle wind (object type 0x28) and an omni
+/// wind (0x29) when the tree is created. Both are appended to the connect
+/// dynamics' force-emitter list.
 pub const NODE_CIRCLE_WIND: u8 = 0x1b;
 pub const NODE_OMNI_WIND: u8 = 0x1c;
 
 /// The authored half of one connect-dynamics force emitter of a model tree.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ForceEmitterParameters {
-    /// 23DAFC..23DB24: payload `+0..+0xC` → `+0x270` magnitude, `+0x274`
-    /// randomness, `+0x278` radius, `+0x27C` falloff.
+    /// Payload words 0x0..0xC: magnitude, randomness, radius, falloff.
     Circle {
         magnitude: f32,
         randomness: f32,
         radius: f32,
         falloff: f32,
     },
-    /// 23DBB4..23DBD4: payload `+0..+8` → `+0x220` magnitude, `+0x224`
-    /// randomness, `+0x228` radius (negative: the swirl form).
+    /// Payload words 0x0..0x8: magnitude, randomness, radius (negative: the
+    /// swirl form).
     Omni {
         magnitude: f32,
         randomness: f32,
@@ -53,13 +51,13 @@ pub enum ForceEmitterParameters {
 pub struct ForceEmitterNode {
     /// The node's index in its FSS tree.
     pub node: usize,
-    /// The node name the handler's SearchName finds it by.
+    /// The node name the handler's name search finds it by.
     pub name: [u8; 16],
     pub parameters: ForceEmitterParameters,
 }
 
 /// Every circle/omni wind node of a package, in FSS segment and node order:
-/// the CreateTree order, and so their order in `m_cdForceEmitter`.
+/// the tree-creation order, and so their order in the force-emitter list.
 pub fn force_emitters_from_package(package: &[u8]) -> io::Result<Vec<ForceEmitterNode>> {
     use lycoris_formats::{chain, ssf};
     let segments = chain::segments(package, 65_536)?;
@@ -124,11 +122,10 @@ pub fn force_emitters_from_package(package: &[u8]) -> io::Result<Vec<ForceEmitte
     Ok(out)
 }
 
-/// A model force emitter's Run state. CCdCircleWind::Run 1B9890 keeps the
-/// transposed world matrix `+0x150`, its inverse `+0x220` and the direction
-/// `cpcV1` turned by it `+0x260`, rebuilt whenever MakeMatrix rebuilt the
-/// world (it clears `+0x20E` bit 3, 1CEB90..1CEBE4). CCdOmniWind::Run
-/// 1B9840 copies the world translation (`+0x9C/+0xAC/+0xBC`) every Run.
+/// A model force emitter's Run state. A circle wind keeps the transposed
+/// world matrix, its inverse and the direction turned by it, rebuilt whenever
+/// the world matrix was rebuilt. An omni wind copies the world translation
+/// every Run.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ForceEmitterState {
     pub node: ForceEmitterNode,
@@ -158,12 +155,11 @@ impl ForceEmitterState {
                 radius,
                 falloff,
             } => {
-                // Run 1B9890 first calls MakeMatrix (vtable +0x60), and
-                // MakeMatrix 1CEB90..1CEBE4 clears +0x20E bits 3..5 whenever it
-                // rebuilds the world matrix; Run then rebuilds +0x150, the
-                // inverse (1B993C, CHierarchicalObject::Inverse 1CE6B0) and
-                // the direction. So the derived values follow the current
-                // world; bit 3 only skips recomputing an unchanged one.
+                // The run first makes the matrix, which clears the latch bits
+                // whenever it rebuilds the world matrix; the run then rebuilds
+                // the transposed matrix, the inverse and the direction. So the
+                // derived values follow the current world; the latch only
+                // skips recomputing an unchanged one.
                 if let Some(world) = world {
                     self.latched = Some((
                         crate::projector::object_inverse(world),
@@ -201,13 +197,13 @@ impl ForceEmitterState {
     }
 }
 
-/// `cpcV1` (0,-1,0) turned by the world rotation (1B9944..1B9970).
+/// (0,-1,0) turned by the world rotation.
 #[must_use]
 pub fn wind_direction(world: &[[f32; 4]; 4]) -> [f32; 3] {
     std::array::from_fn(|axis| (world[axis][0] * 0.0 - world[axis][1]) + world[axis][2] * 0.0)
 }
 
-/// CCdCircleWind (connectdynamics.cpp).
+/// A circle wind: a falloff force along a latched direction, inside a radius.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CircleWind {
     pub inverse: [[f32; 4]; 4],
@@ -219,7 +215,7 @@ pub struct CircleWind {
     pub exclusion_mask: u32,
 }
 
-/// CCdOmniWind (connectdynamics.cpp).
+/// An omni wind: a radial force from a point, or a swirl for a negative radius.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OmniWind {
     pub position: [f32; 3],
@@ -229,9 +225,8 @@ pub struct OmniWind {
     pub exclusion_mask: u32,
 }
 
-/// One entry of `m_cdForceEmitter`, walked oldest first by
-/// CConnectDynamicsManager::Run (1BBCD4..1BBDC8, the `+8` chain) for every
-/// joint, each calling its EmitForce (vtable `+0x84`).
+/// One entry of the force-emitter list, walked oldest first by the connect
+/// dynamics for every joint, each emitting its force.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ForceEmitter {
     World(WorldWind),
@@ -249,7 +244,6 @@ impl ForceEmitter {
         use crate::camera_runtime::r5900::{add, div_register, mul, sub};
         match self {
             Self::World(wind) => wind.force(receiver, random),
-            // 1BA230..1BA3CC.
             Self::Circle(wind) => {
                 if wind.exclusion_mask & receiver != 0 {
                     return [0.0; 3];
@@ -264,7 +258,7 @@ impl ForceEmitter {
                         m[r][3],
                     )
                 });
-                // 1BA298..1BA2C4: the horizontal distance against radius².
+                // The horizontal distance against radius².
                 let flat = add(mul(local[0], local[0]), mul(local[2], local[2]));
                 if !(flat <= mul(wind.radius, wind.radius)) {
                     return [0.0; 3];
@@ -280,7 +274,6 @@ impl ForceEmitter {
                 let scale = mul(ratio, add(wind.magnitude, mul(wind.randomness, unit)));
                 wind.direction.map(|axis| mul(axis, scale))
             }
-            // 1BA0C0..1BA224.
             Self::Omni(wind) => {
                 if wind.exclusion_mask & receiver != 0 {
                     return [0.0; 3];
@@ -289,14 +282,14 @@ impl ForceEmitter {
                     std::array::from_fn(|lane| sub(point[lane], wind.position[lane]));
                 let mut radius = wind.radius;
                 if radius < 0.0 {
-                    // 1BA120..1BA130: the swirl turns (x, z) to (-z, x).
+                    // The swirl turns (x, z) to (-z, x).
                     radius = -radius;
                     d = [-d[2], d[1], d[0]];
                 }
                 let radius2 = mul(radius, radius);
                 let length2 = add(add(mul(d[0], d[0]), mul(d[1], d[1])), mul(d[2], d[2]));
-                // 1BA154 VRSQRT 1/|d| and 1BA210 VDIV radius²/(|d|² + radius²)
-                // are VU0 macro ops: the truncating VU0 model, not div.s.
+                // VRSQRT 1/|d| and VDIV radius²/(|d|² + radius²) are VU0
+                // macro ops: the truncating VU0 model, not div.s.
                 let reciprocal = crate::fall_control::ee::vrsqrt(1.0, length2);
                 let denominator = add(length2, radius2);
                 let unit = random.unit();
@@ -348,12 +341,11 @@ impl MapWindOwner {
 }
 
 impl World {
-    /// `m_cdForceEmitter` for this Run's connect dynamics, in list order: the
-    /// emitters are appended as their trees are created (CreateTree 23DB30,
-    /// 23DBE0, 23DC88), so the map's world winds and each model's circle and
-    /// omni winds follow their trees' creation serials, and within a tree
-    /// their node order. Each model emitter takes its Run (CCdCircleWind::Run
-    /// 1B9890, CCdOmniWind::Run 1B9840) against its node's world matrix.
+    /// The force-emitter list for this Run's connect dynamics, in list order:
+    /// the emitters are appended as their trees are created, so the map's
+    /// world winds and each model's circle and omni winds follow their trees'
+    /// creation serials, and within a tree their node order. Each model
+    /// emitter runs against its node's world matrix.
     pub(super) fn force_emitter_list(
         &mut self,
         assets: &mut dyn EventAssets,

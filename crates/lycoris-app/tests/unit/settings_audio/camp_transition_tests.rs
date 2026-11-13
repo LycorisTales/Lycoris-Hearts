@@ -283,6 +283,6 @@ fn await_paused(control: &crate::audio_lane::AudioControl) -> io::Result<()> {
 }
 
 #[test]
-fn camp_entry_cue_continues_on_caller_through_native_fades_and_settings_hold() -> io::Result<()> {
+fn camp_entry_cue_continues_on_caller_through_fades_and_settings_hold() -> io::Result<()> {
     assert_camp_handoff_preserves_pcm(confirm_bank()?, Vec::new(), 0, false)
 }

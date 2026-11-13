@@ -1,9 +1,7 @@
-//! CCharacter::SetHaltFlag (USA 28A430): the character's halt byte (+9) and,
-//! through its model handler (+58), every particle node
-//! (SetNameParticleHalt 3125E0) and connected dynamics manager
-//! (SetNameConnectDynamicsHalt 312110) with the same value and mask.
-//! CRadiSceneSaveEnv::PushCharacterHalt 2C23F0 and PopCharacterHalt 2C2310
-//! reach every character through it, so a pause also stops their effects.
+//! Character halt: sets a character's halt byte and, through its model
+//! handler, every particle node and connected dynamics manager with the same
+//! value and mask. The scene's push and pop of character halts reach every
+//! character through it, so a pause also stops their effects.
 use super::*;
 
 impl World {
@@ -26,7 +24,7 @@ impl World {
         }
     }
 
-    /// PushCharacterHalt's per-character SetHaltFlag.
+    /// Sets every character's halt with `value` and `mask` (the halt push).
     pub(crate) fn set_all_character_halts(&mut self, value: u8, mask: u8) {
         for index in 0..crate::actors::ACTOR_SLOTS {
             if let Some(id) = self.actors.id_at_index(index) {
@@ -35,7 +33,7 @@ impl World {
         }
     }
 
-    /// PopCharacterHalt's SetHaltFlag(saved, mask) for each occupied slot.
+    /// Restores each occupied slot's saved halt under `mask` (the halt pop).
     pub(crate) fn restore_character_halts(
         &mut self,
         saved: [u8; crate::actors::ACTOR_SLOTS],

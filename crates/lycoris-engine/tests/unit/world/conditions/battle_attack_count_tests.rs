@@ -1,4 +1,4 @@
-//! USA CheckCondition_19: current attack contacts, not damage-chain counters.
+//! Condition 0x13 counts current attack contacts, not damage-chain counters.
 use super::*;
 use crate::{
     actors::{ActorId, CreateOutcome},
@@ -56,7 +56,7 @@ fn flags(battle: bool) -> EventFlags {
 }
 
 #[test]
-fn native_word_addition_uses_signed_compare_and_draws_rhs_once_after_lookup() -> io::Result<()> {
+fn word_addition_uses_signed_compare_and_draws_rhs_once_after_lookup() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let id = actor(&mut world, 1, 0, 0x401)?;
     counts(&mut world, id, u32::MAX, 0);
@@ -99,9 +99,9 @@ fn native_word_addition_uses_signed_compare_and_draws_rhs_once_after_lookup() ->
         0x13,
         u64::from(0x8000_0001u32),
     );
-    // GetEventValueForScript2C7390 reads the old event0 into s0, refreshes
-    // global0 with one draw at2C73CC..E8, and returns s0. The comparator must
-    // consume that previous word; the refreshed word belongs to the next read.
+    // The event-value read returns the old event word and refreshes global 0
+    // with one draw. The comparator must consume that previous word; the
+    // refreshed word belongs to the next read.
     assert_eq!(result.right, previous_rhs as i32);
     assert!(result.substituted_event_value);
     assert_eq!(interpreter.values.global[0], refreshed_rhs);

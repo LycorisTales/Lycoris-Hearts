@@ -38,13 +38,13 @@ pub const INVERSE_TAU: f32 = texture_order::SCROLL_INVERSE_TAU;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ColourRate {
-    /// `+0x560`, the base rate.
+    /// The base rate.
     pub base: [f32; 4],
-    /// `+0x570`, the slot FAS channel types 37..39 and 42..44 drive.
+    /// The multiplier slot FAS channel types 37..39 and 42..44 drive.
     pub multiplier: [f32; 4],
-    /// `+0x820` and `+0x830`, programmable slots 1 and 2.
+    /// Programmable slots 1 and 2.
     pub programmable: [[f32; 4]; 2],
-    /// `+0x580`, the product in the engine's own multiplication order.
+    /// The product in the engine's own multiplication order.
     pub combined: [f32; 4],
 
     pub extend_transparent: u8,
@@ -123,7 +123,7 @@ pub struct ScrollAnimation {
     pub record: ScrollRecord,
 
     pub index: u8,
-    /// `anim+0x2F0` and `anim+0x2F4`, the integer scroll counters.
+    /// The integer scroll counters.
     pub offset: [i32; 2],
 }
 
@@ -421,11 +421,11 @@ impl MaterialAnimationState {
     pub fn morphs(&self) -> &[MorphAnimation] {
         &self.morphs
     }
-    /// The object's `+0x748` array as attachment left it.
+    /// The object's slot flag array as attachment left it.
     pub fn slot_flags(&self) -> &[u8; SLOT_FLAGS] {
         &self.slot_flags
     }
-    /// `obj+0x7D0`..`+0x7DC`.
+    /// The object's four UV shift values.
     pub fn uv_shift(&self) -> [f32; 4] {
         self.uv_shift
     }

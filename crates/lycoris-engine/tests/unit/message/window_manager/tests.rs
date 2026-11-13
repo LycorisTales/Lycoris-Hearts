@@ -165,7 +165,7 @@ fn shop_and_gramophone_close_poll_reaches_minus_one_before_script_stop() {
     }
 }
 
-/// The debug-room party script's id-13 window publishes the native
+/// The debug-room party script's id-13 window publishes the
 /// current-party and friends components, edits one slot, and only commits
 /// through the End/cancel confirmation child.
 #[test]
@@ -188,7 +188,7 @@ fn party_selector_publishes_and_commits_a_changed_party() {
         .find(|card| card.party_panel == Some(PartyPanel::CurrentParty));
     assert!(
         current.is_some_and(|card| card.party() == [1, 2, 3] && card.party_cursor == 1),
-        "CPartyNowListWindow::Init USA 0x0039F318 opens on the second slot"
+        "the current-party list opens on the second slot"
     );
     let friends = snapshot
         .camp_cards
@@ -217,7 +217,7 @@ fn party_selector_publishes_and_commits_a_changed_party() {
         step(&mut manager, 8, 1.0, None);
     }
     manager.send(9, 13, message::PUBLISH_RESULT, None);
-    assert_eq!(manager.result, 1, "IsPartyChange USA 0x003A0D90");
+    assert_eq!(manager.result, 1, "the party change is reported");
     assert_eq!(manager.take_party_change(), Some([1, 4, 3, 0, 99]));
     assert_eq!(manager.take_party_change(), None, "commit is one-shot");
     assert_eq!(
@@ -266,7 +266,7 @@ fn a_camp_window_runs_to_its_result() {
     assert_eq!(manager.result, 0, "the acknowledged card is exiting");
     step(&mut manager, tick + 1, 9.0, None);
     manager.send(tick + 1, 23, message::PUBLISH_RESULT, None);
-    assert_eq!(manager.result, 1, "USA391820..58 waits for the exit");
+    assert_eq!(manager.result, 1, "the result waits for the exit");
 }
 
 /// The map-disp stores authored point IDs, up to 24, independent of the
@@ -306,7 +306,7 @@ fn warp_result_uses_authored_selected_id_and_cancel_is_independent() {
     else {
         panic!("warp state")
     };
-    window.warp_table_index = 1; // +0x1F8 written by the previous display Work
+    window.warp_table_index = 1; // Written by the previous display step.
     manager.push_input(WindowInput::Confirm);
     step(&mut manager, 5, 1.0, None);
     manager.send(5, 18, message::PUBLISH_RESULT, None);
@@ -457,10 +457,9 @@ fn box_stage_of(manager: &WindowRuntime) -> u32 {
     }
 }
 
-/// CMoneyWindowBase::Work (USA38CEAC) reads Radi+0x54E itself and clears
-/// nothing, so a box opened after the money card still gets the press: as
-/// the real pad words (CMessageBoxWindow::Run 2FFD4C) and as the queued
-/// Confirm.
+/// The money card reads the new-press pad word itself and clears nothing, so
+/// a box opened after it still gets the press: as the real pad words and as
+/// the queued Confirm.
 #[test]
 fn money_card_leaves_the_press_for_a_later_message_box() {
     for real_pad in [true, false] {
@@ -492,7 +491,7 @@ fn money_card_leaves_the_press_for_a_later_message_box() {
     }
 }
 
-/// CLotteryCard::Work (USA391C64) reads the new-press word itself: a window
+/// The lottery card reads the new-press word itself: a window
 /// opened earlier that takes the Run's one input cannot starve it.
 #[test]
 fn lottery_card_is_not_starved_by_an_earlier_window() {
@@ -514,12 +513,11 @@ fn lottery_card_is_not_starved_by_an_earlier_window() {
     assert_eq!(lottery.revealed, 1, "the same press reveals the first card");
 }
 
-/// USA CRadiSceneAfter::Run 2C4D10..2C4D44 deletes a window whose Run
-/// answers non-zero. CItemGetWindowManager::winRun answers 1 in the Run its
-/// exit animation ends with no failure talk (392FE0..393054), and in the Run
-/// after the failure talk ended (state 4, 392F64..393100).
+/// The scene deletes a window whose Run answers non-zero. The item-get
+/// window answers 1 in the Run its exit animation ends with no failure talk,
+/// and in the Run after the failure talk ended (state 4).
 #[test]
-fn a_finished_item_get_card_leaves_the_list_in_the_run_retail_deletes_it() {
+fn a_finished_item_get_card_leaves_the_list_in_the_run_it_finishes() {
     use crate::message::field_item_get::TRANSITION_FRAMES;
     for granted in [true, false] {
         let mut manager = field_manager();
@@ -553,18 +551,18 @@ fn a_finished_item_get_card_leaves_the_list_in_the_run_retail_deletes_it() {
         }
         assert_eq!(manager.closed, 1);
         assert!(manager.open_ids().is_empty());
-        // The script's later poll and STOP find no window (USA 301348).
+        // The script's later poll and STOP find no window.
         manager.send(6, 10, message::PUBLISH_RESULT, None);
         assert_eq!(manager.result, WINDOW_RESULT_ABSENT);
         assert!(!manager.send(6, 10, message::STOP, None));
     }
 }
 
-/// USA CTalk::_CbNameWindow 2F27C0: `cmd[4]` bit 3 sends window 5 START,
-/// the parameter (y -0x8000, frames 0) and OPEN; a later source-0 command
-/// with bit 3 sends it CLOSE. CFieldMapNameDispWindow::Hide 390650 starts
-/// Disappear (4 calls, then the 60-unit exit ramp), and Run 3905C0 answers 1
-/// once state 0 is back, so the list deletes it on the 64th Run.
+/// A talk's name command: `cmd[4]` bit 3 sends window 5 START, the parameter
+/// (y -0x8000, frames 0) and OPEN; a later source-0 command with bit 3 sends
+/// it CLOSE. Hiding the map-name plate starts its disappearance (4 calls,
+/// then the 60-unit exit ramp), and its Run answers 1 once state 0 is back,
+/// so the list deletes it on the 64th Run.
 #[test]
 fn talk_name_command_routes_bit_3_to_window_5_until_its_close_deletes_it() {
     use crate::message::window_camp::MapNameSource;
@@ -593,7 +591,7 @@ fn talk_name_command_routes_bit_3_to_window_5_until_its_close_deletes_it() {
     assert!(!plate.text.simple);
     assert_eq!(plate.text.character, 3);
     assert_eq!(plate.text.name, Some([0x006C; 16]));
-    // Frames 0 hold until hidden (2F52BC).
+    // Frames 0 hold until hidden.
     for tick in 3..400 {
         manager.run(tick, 1.0, None, None);
     }
@@ -612,7 +610,7 @@ fn talk_name_command_routes_bit_3_to_window_5_until_its_close_deletes_it() {
     assert!(!manager.publish().name_disp_routed);
 }
 
-/// USA CFieldMapNameDispWindow::Run 3905F4..390600: a plate shown on one map
+/// The map-name plate: a plate shown on one map
 /// answers 1 without Process once another map is displayed.
 #[test]
 fn a_map_name_plate_is_deleted_when_the_displayed_map_changes() {
@@ -627,10 +625,10 @@ fn a_map_name_plate_is_deleted_when_the_displayed_map_changes() {
     assert!(manager.get(5).is_none());
 }
 
-/// CEventChrInOutWindowManager::winFrameIn 3A0010..3A0048: a joiner already
-/// in the party takes the abort arm (+0x11E3 = 1, state_end). That Run's
-/// winRun runs state_end (result 1, member null, 3A0610) and answers 0; the
-/// next one answers +0x11E3 (3A0BF0..3A0BFC) and the list deletes it.
+/// The party join/leave window: a joiner already in the party takes the abort
+/// arm (abort flag 1, end state). That Run runs the end state (result 1,
+/// member null) and answers 0; the next one answers the abort flag and the
+/// list deletes it.
 #[test]
 fn the_event_party_abort_arm_is_deleted_one_run_after_its_answer() {
     let mut manager = field_manager();
@@ -652,9 +650,9 @@ fn the_event_party_abort_arm_is_deleted_one_run_after_its_answer() {
     assert!(manager.get(20).is_none());
 }
 
-/// CEvItemGetWindowManager::winFrameIn 3976D0..397700: an empty list takes
-/// state 4 with +0x60C = 2; winRun counts it down and answers 1 once it is
-/// negative (397A78..397A90), on its third call.
+/// The event item-get window: an empty list takes state 4 with a countdown
+/// of 2; its Run counts it down and answers 1 once it is negative, on its
+/// third call.
 #[test]
 fn an_empty_event_item_window_is_deleted_on_its_third_win_run() {
     let mut manager = field_manager();
@@ -669,9 +667,8 @@ fn an_empty_event_item_window_is_deleted_on_its_third_win_run() {
     assert!(manager.get(24).is_none());
 }
 
-/// CMoneyWindowManager::winFrameOut 3936D0 latches +0x2AC and starts the
-/// card's exit; winRun 3937E0..3937F8 answers 1 once the element count is
-/// back at 0.
+/// The money window's frame-out latches its closing flag and starts the
+/// card's exit; its Run answers 1 once the element count is back at 0.
 #[test]
 fn a_framed_out_money_window_is_deleted_when_its_card_has_left() {
     let mut manager = field_manager();
@@ -692,8 +689,7 @@ fn a_framed_out_money_window_is_deleted_when_its_card_has_left() {
     assert!(manager.get(2).is_none());
 }
 
-/// CCampStyleWindowBase::basestate_Init 3178CC..3178EC: a failed
-/// SettingManager answers -1.
+/// A camp-style window's init state: a failed manager setup answers -1.
 #[test]
 fn a_camp_window_without_a_manager_answers_its_first_run() {
     use super::super::window_camp::{CampStyleWindow, program};
@@ -705,8 +701,8 @@ fn a_camp_window_without_a_manager_answers_its_first_run() {
     assert!(!built.run_answer);
 }
 
-/// CWarpWindowManager::winEnd 3A40B0, run by the window's destructor, sets
-/// Radi+0x176 bit 5; the world applies it once.
+/// The warp window's end step, run by the window's destructor, sets a game
+/// flag bit (5); the world applies it once.
 #[test]
 fn deleting_the_warp_window_reports_its_win_end() {
     let mut manager = field_manager();

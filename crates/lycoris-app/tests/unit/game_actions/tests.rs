@@ -62,7 +62,7 @@ fn held_stick_and_direction_resume_across_area_and_dialogue_contexts() {
     }
 }
 #[test]
-fn unchanged_native_buttons_continue_but_remapped_bindings_require_release() {
+fn unchanged_buttons_continue_but_remapped_bindings_require_release() {
     let mut gate = InputReleaseGate::default();
     let mut pad = lycoris_engine::pad::Ps2PadState::default();
     pad.sample(true, 8192, [128; 4], [0; 12]);
@@ -105,7 +105,7 @@ fn unchanged_native_buttons_continue_but_remapped_bindings_require_release() {
     assert!(gate.allows());
 }
 #[test]
-fn native_defaults_and_context_isolation() {
+fn default_bindings_and_context_isolation() {
     let keys = keyboard_defaults();
     assert_eq!(
         resolve(

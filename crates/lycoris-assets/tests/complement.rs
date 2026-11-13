@@ -313,7 +313,7 @@ fn complement_skips_once_stores_without_discarding_other_channel_motion() -> io:
     let mut scratch = Scratch::new();
     let mut report = ComplementReport::prepare(&animation)?;
     // Before the first nonnegative apply, both channels interpolate. Later
-    // negative calls also retain the once store; they do not reset +6A.
+    // negative calls also keep the once store; they do not reset the applied flag.
     for (frame, applied, expected_blends) in [
         (-5.0, false, 2),
         (0.0, false, 0),
@@ -454,7 +454,7 @@ fn an_unsettled_class_is_cut_per_channel_and_reported() -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// The recipe of animation-blending.md section 5, frame by frame
+// The blending recipe, frame by frame
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -554,7 +554,7 @@ fn the_frame_by_frame_recipe_runs_minus_ten_to_zero() -> io::Result<()> {
 }
 
 #[test]
-fn native_channel_targets_blend_distinct_nodes_without_name_rebinding() -> io::Result<()> {
+fn per_channel_targets_blend_distinct_nodes_without_name_rebinding() -> io::Result<()> {
     let bytes = package(
         30.0,
         &[TrackSpec::new(

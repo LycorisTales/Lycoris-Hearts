@@ -154,7 +154,7 @@ pub enum MessageDiagnostic {
         /// `message.record.unsimulated`.
         #[serde_as(as = "crate::snapshot::StaticStr")]
         code: crate::snapshot::StaticName,
-        /// The `_Cb*` label from `ms_pCommandFuncTable`'s dispatch index.
+        /// The handler label for the command's dispatch index.
         #[serde_as(as = "crate::snapshot::StaticStr")]
         callback: crate::snapshot::StaticName,
         dispatch: u8,
@@ -229,9 +229,8 @@ impl MessageDiagnostic {
 /// The tick publication: everything a presentation or overlay pass needs from
 /// the message runtime, with no borrow of the packet it came from.
 ///
-/// This is the message half of `TickSnapshot` (`rust_port_plan.md` section 3):
-/// the session publishes one per Run, the overlay pass consumes it through
-/// `lycoris_render::text_layout`.
+/// This is the message half of `TickSnapshot`: the session publishes one per
+/// Run, the overlay pass consumes it through `lycoris_render::text_layout`.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MessageSnapshot {
     pub tick: u64,
@@ -241,7 +240,7 @@ pub struct MessageSnapshot {
     pub packet: u16,
 
     pub text_slot: i32,
-    /// `gpCTMessage`'s slots and glyph cells as digest words
+    /// The message system's slots and glyph cells as digest words
     /// ([`text_pool::TextPool::digest_words`]), shared by every text user.
     #[serde(default)]
     pub text_pool_words: Vec<u32>,
@@ -266,7 +265,7 @@ pub struct MessageSnapshot {
     pub cursor: Option<f32>,
 
     pub speaker: Option<(usize, SpeakerEntry)>,
-    /// The live message template's colour (`_MES_DATA+0x00`) and dimensions.
+    /// The live message template's colour and dimensions.
     pub style: PageStyle,
     /// Bust-up state per speaker index, in speaker-table order.
     pub portraits: Vec<PortraitState>,
@@ -337,13 +336,12 @@ pub struct NameWindow {
     pub message: u16,
     /// The speaker the plate names, when one is resolved.
     pub speaker: Option<usize>,
-    /// Source 1's text: SetTextCharaName2F5DB0 (from Disp2F6574) copies the
-    /// speaker's live `personal+0x2C` words once, when the command runs.
+    /// Source 1's text: the speaker's live personal name words, copied once
+    /// when the command runs.
     /// `None` when this session owns no personal record for the speaker.
     pub name: Option<[u16; 16]>,
-    /// Voice Only on a voiced page (USA _CbNameWindow 2F2900..2F293C): the
-    /// plate is sent only beside a live bust-up, at y 0xB8 and with the
-    /// bust-up side flag (`param+7`) inverted.
+    /// Voice Only on a voiced page: the plate is sent only beside a live
+    /// bust-up, at y 0xB8 and with the bust-up side flag inverted.
     pub flipped: bool,
 }
 

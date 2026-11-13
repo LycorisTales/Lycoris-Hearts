@@ -19,13 +19,11 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 impl SplitDecoder {
-    /// `CSplitDecompress::InitDecode` (USA 0x132650) and `Decode` (0x132560,
-    /// which hands `DecodeLZWordSplit` 0x131670, `DecodeLZOnlySplit` 0x1320F0
-    /// or `DecodeLZRunSplit` 0x131B70 the COMPINFO) keep a source pointer and
-    /// no input length. A stream that outruns `block` reads on into memory
-    /// nothing loaded, so what it writes from there is unknowable: the decode
-    /// finishes with the last byte the loaded input decodes to
-    /// (`slz::decode_loaded_prefix`).
+    /// The split decoder (word, LZ-only and run variants, all driven by the
+    /// COMPINFO) keeps a source pointer and no input length. A stream that
+    /// outruns `block` reads on into memory nothing loaded, so what it writes
+    /// from there is unknowable: the decode finishes with the last byte the
+    /// loaded input decodes to (`slz::decode_loaded_prefix`).
     pub fn new(block: &[u8], output_limit: usize) -> io::Result<Self> {
         let h = slz::Header::parse(block)?;
         let raw_size = h.raw_size as usize;
@@ -155,7 +153,7 @@ impl SplitDecoder {
         }
         let start = self.output.len();
         loop {
-            // LZRun's end check precedes the budget test; the other two modes
+            // The LZ-run mode's end check precedes the budget test; the other two modes
             // must consume a terminator on a later call if budget was exhausted.
             if self.mode == 2 && self.output.len() == self.raw_size {
                 self.finished = true;
@@ -184,7 +182,7 @@ impl SplitDecoder {
                 }
                 continue;
             }
-            // Native zero-distance terminator leaves the input pointer on it.
+            // A zero-distance terminator leaves the input pointer on it.
             let token_start = self.input;
             let lo = self.take()?;
             let hi = self.take()?;

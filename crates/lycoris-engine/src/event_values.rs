@@ -1,4 +1,4 @@
-//! Event-value helpers recovered at debug 2E4E10..2E4FDC.
+//! Event-value helpers.
 use std::io;
 
 /// Global values belong to the session; locals and mode byte belong to a script

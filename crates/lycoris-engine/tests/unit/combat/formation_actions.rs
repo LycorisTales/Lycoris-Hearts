@@ -311,7 +311,7 @@ fn wide_completes_three_attacks_and_restores_attack_prohibition() {
 }
 
 #[test]
-fn square_keeps_native_rotation_camera_restoration_and_cooldown() {
+fn square_keeps_rotation_camera_restoration_and_cooldown() {
     let mut host = Host::new();
     let mut manager = host.manager(9);
     let mut state = FormationActionState::default();
@@ -336,10 +336,10 @@ fn square_keeps_native_rotation_camera_restoration_and_cooldown() {
     assert_eq!(manager.carry, -5.0);
     assert_eq!(state.square.stage, SquareStage::Spinning);
     assert!(!manager.can_finish());
-    // Square Process 3C0FBC..3C0FD8: `div.s` 1 / cvt(3), then `mul.s` each
-    // summed lane. `div.s` rounds to nearest (ee-division-rounding.md), so
-    // 1/3 is 0x3EAAAAAB; the `mul.s` products truncate to 0x40D55555 and
-    // 0x42055555 (the same words as the host's 20/3 and 100/3).
+    // Square's centre: `div.s` 1 / cvt(3), then `mul.s` each summed lane.
+    // `div.s` rounds to nearest, so 1/3 is 0x3EAAAAAB; the `mul.s` products
+    // truncate to 0x40D55555 and 0x42055555 (the same words as the host's
+    // 20/3 and 100/3).
     let third = crate::fall_control::ee::div(1.0, 3.0);
     assert_eq!(third.to_bits(), 0x3eaa_aaab);
     let center = state.square.center;
@@ -375,7 +375,7 @@ fn square_keeps_native_rotation_camera_restoration_and_cooldown() {
 }
 
 #[test]
-fn wave_leader_uses_wrapped_predecessor_and_native_hermite_owner() {
+fn wave_leader_uses_wrapped_predecessor_and_hermite_owner() {
     let mut host = Host::new();
     let mut manager = host.manager(1);
     let mut state = FormationActionState::default();
@@ -422,8 +422,8 @@ fn deleting_a_started_wave_releases_a_member_halted_mid_attack() {
                 signal: 1,
             })
     );
-    // The formation ends there (DeleteThis 3C5ED0 -> DeleteMember 3C5D30 ->
-    // Wave DeleteMemberEffect 3C4B70): every member's halt is released.
+    // The formation ends there, deleting each member's Wave effect: every
+    // member's halt is released.
     host.commands.clear();
     state.delete(&mut manager, &mut host).unwrap();
     for member in 0..3 {
@@ -439,10 +439,10 @@ fn deleting_a_started_wave_releases_a_member_halted_mid_attack() {
 }
 
 /// The other links that halt members mid-move release them the same way
-/// when the link ends: Wide's DeleteMemberEffect 3C23A0 and Square's 3C0B70
-/// for every member, Arrow's 3C2090 for the leader together with its rush
-/// flag and movement. Line, Guard, Circle, Kamikaze, Surround and Attack
-/// only change attack rules, which the base removal resets.
+/// when the link ends: Wide's and Square's member effects for every member,
+/// Arrow's for the leader together with its rush flag and movement. Line,
+/// Guard, Circle, Kamikaze, Surround and Attack only change attack rules,
+/// which the base removal resets.
 #[test]
 fn deleting_a_started_link_releases_every_halt_it_set() {
     fn halted(host: &Host) -> bool {
@@ -612,12 +612,11 @@ fn assert_zero_duration_summon_cleanup(
 }
 
 #[test]
-fn wave_leader_at_predecessor_gap_keeps_zero_vector_and_replays_its_native_summon() -> io::Result<()>
-{
+fn wave_leader_at_predecessor_gap_keeps_zero_vector_and_replays_its_summon() -> io::Result<()> {
     let mut host = Host::new();
     host.actor_mut(2).actor.position = [64.0, 12.0, 300.0];
     host.actor_mut(1).actor.position = [64.0, 12.0, 450.0];
-    // Wave Process 3C4530..3C4594: (0, -gap) turned by fast_sincosf with
+    // Wave's placement: (0, -gap) turned by the fast sine/cosine with
     // `mula.s`/`madd.s`, then `add.s` the predecessor. Stepped with the EE
     // helpers so the leader stands exactly on the summon point.
     use crate::fall_control::ee;
@@ -653,7 +652,7 @@ fn wave_leader_at_predecessor_gap_keeps_zero_vector_and_replays_its_native_summo
             .contains(&FormationActionCommand::ConfigureHermite {
                 controller: 1,
                 times: [0.0; 3],
-                // 3C04A8..3C0558: Y = (12 + 12) * 0.5 - 0x3F333333 * 100,
+                // Y = (12 + 12) * 0.5 - 0x3F333333 * 100,
                 // each an EE operation (truncating: -57.999992, not -58).
                 points: [
                     origin,
@@ -674,7 +673,7 @@ fn wave_leader_at_predecessor_gap_keeps_zero_vector_and_replays_its_native_summo
 
 #[test]
 fn manager_bearings_use_libm_atan2f_on_ee_differences() {
-    // Square 3C10A8..3C10AC: atan2f(member - centre) on `sub.s` lanes.
+    // Square's facing: atan2f(member - centre) on `sub.s` lanes.
     assert_eq!(
         direction([4.0, 9.0, 6.0], [1.0, 0.0, 2.0]).to_bits(),
         crate::world::fall_ground::atan2f(3.0, 4.0).to_bits()
@@ -683,10 +682,10 @@ fn manager_bearings_use_libm_atan2f_on_ee_differences() {
 
 #[test]
 fn close_yaw_folds_across_the_full_turn_and_summon_reciprocal_is_ee() {
-    // Wave 3C4960..3C4A6C: 6.25 and 0.0 differ by about 0.033 after the fold.
+    // Wave's yaw test: 6.25 and 0.0 differ by about 0.033 after the fold.
     assert!(close_yaw(6.25, 0.0));
     assert!(!close_yaw(0.2, 0.0));
-    // 3C464C `div.s` 1 / 0 gives +Fmax rather than infinity.
+    // `div.s` 1 / 0 gives +Fmax rather than infinity.
     assert_eq!(ee_normalization_reciprocal(0.0), f32::MAX);
     assert_eq!(ee_min(550.0, 1.0e9), 550.0);
 }

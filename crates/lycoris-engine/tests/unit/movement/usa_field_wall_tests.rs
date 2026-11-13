@@ -67,7 +67,7 @@ fn world_rotated_root_step_can_retreat_from_the_same_wall() -> io::Result<()> {
 }
 
 #[test]
-fn native_slide_flag_follows_edge_and_rechecks_floor() -> io::Result<()> {
+fn slide_flag_follows_edge_and_rechecks_floor() -> io::Result<()> {
     let mut floor = EdgeFloor::default();
     let result = movement::cross_vector(&mut floor, [0.0, 7.0, -1.0], [3.0, 7.0, 1.0], 0x500)?;
     assert!(result.hit);
@@ -78,7 +78,7 @@ fn native_slide_flag_follows_edge_and_rechecks_floor() -> io::Result<()> {
 }
 
 #[test]
-fn native_landscape_block_retains_contact_on_block_and_clears_on_follow_off() -> io::Result<()> {
+fn landscape_block_retains_contact_on_block_and_clears_on_follow_off() -> io::Result<()> {
     struct TaggedFloor {
         accepted: bool,
         queries: usize,

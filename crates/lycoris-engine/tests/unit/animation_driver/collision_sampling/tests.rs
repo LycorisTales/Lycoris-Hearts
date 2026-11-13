@@ -35,7 +35,7 @@ impl EventAssets for DeferredCloneAssets {
 }
 
 #[test]
-fn deferred_clone_model_prepare_preserves_native_null_rta_handler() -> io::Result<()> {
+fn deferred_clone_model_prepare_preserves_the_null_rta_handler() -> io::Result<()> {
     let mut actors = ActorStore::new();
     let file = character_file(1141, GameBuild::Usa);
     let CreateOutcome::Created(source) = actors.create(1141, 0, file, 0)? else {

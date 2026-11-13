@@ -156,8 +156,8 @@ fn start_and_circle_are_explicit_one_run_skip_inputs() -> io::Result<()> {
     Ok(())
 }
 
-/// CMovieManager::Run USA2BDC4C..2BDC5C masks the pad word with 0x6008:
-/// Cross stops a skippable movie as Circle and Start do; nothing else does.
+/// The movie manager masks the pad word with 0x6008: Cross stops a skippable
+/// movie as Circle and Start do; nothing else does.
 #[test]
 fn cross_stops_a_skippable_movie_and_other_buttons_do_not() -> io::Result<()> {
     let mut manager = MovieManager::default();
@@ -224,9 +224,9 @@ fn options() -> SessionOptions {
     common::session_options()
 }
 
-/// `SessionCheckpoint` restores manager `+0x4C/+0x5C/+0x60/+0x64`, active
-/// id and generation/serial. A feedback record accepted on a Run boundary is
-/// a recorded input, so a replay reproduces the same movie digest instead of
+/// `SessionCheckpoint` restores the manager's state words, active id and
+/// generation/serial. A feedback record accepted on a frame boundary is a
+/// recorded input, so a replay reproduces the same movie digest instead of
 /// auto-settling the wait.
 #[test]
 fn a_replay_restores_movie_state_and_digest() -> io::Result<()> {
@@ -282,9 +282,9 @@ fn a_replay_restores_movie_state_and_digest() -> io::Result<()> {
     Ok(())
 }
 
-/// CMovieManager::Run USA2BDC48..2BDC5C reads the repeat word (Radi+0x54C),
-/// not the held one: a Cross held since before the movie stops it on the
-/// first repeat pulse, thirteen samples after its edge, not on the next Run.
+/// The movie manager reads the repeat word, not the held one: a Cross held
+/// since before the movie stops it on the first repeat pulse, thirteen
+/// samples after its edge, not on the next frame.
 #[test]
 fn a_held_cross_stops_the_movie_on_the_repeat_pulse() -> io::Result<()> {
     use lycoris_engine::pad::{CROSS, Ps2PadState};

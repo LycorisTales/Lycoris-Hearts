@@ -1,4 +1,4 @@
-//! Typed boundary between the retail ComThink VM and the battle's plugin owners.
+//! Typed boundary between the ComThink VM and the battle's plugin owners.
 
 use crate::rng::EngineRandom;
 use std::io;
@@ -16,7 +16,7 @@ pub struct AiGlobals {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiLastAdInfo {
     pub other: Option<u32>,
-    /// Native AD+4 owner, used ahead of AD+0 for rear-hit weakness.
+    /// The hit's owner, used ahead of `other` for rear-hit weakness.
     pub owner: Option<u32>,
     pub value: i32,
     pub kind: u8,
@@ -32,12 +32,12 @@ pub struct AiAttackChoice {
     pub cure_mask: u16,
 }
 
-/// Values from the source-backed `CBtlAttackSelectInfo`, not guessed actions.
+/// Values from the source-backed attack-select record, not guessed actions.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiAttackSelect {
     pub entries: Vec<AiAttackChoice>,
-    /// Low-byte effect IDs visited by InitParameter's complete parameter walk,
-    /// before attack class/combination exclusion (USA 0x386850).
+    /// Low-byte effect IDs visited by the complete parameter walk, before
+    /// attack class/combination exclusion.
     pub analyze_effects: Vec<u8>,
     pub counts: [u8; 6],
     pub composition: u8,
@@ -49,7 +49,7 @@ pub struct AiAttackSelect {
 }
 
 impl Default for AiAttackSelect {
-    /// USA ClearMember 0x386680, also called by the Param401 constructor.
+    /// The cleared state a new parameter block also starts from.
     fn default() -> Self {
         Self {
             entries: Vec::new(),
@@ -72,7 +72,7 @@ pub struct AiTactics {
 }
 
 /// A factual snapshot at the time a command reads the battle plugins.
-/// `yaw` is in radians; positions/radius retain the native world units.
+/// `yaw` is in radians; positions/radius are in world units.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AiCharacter {
     pub handle: u32,
@@ -143,7 +143,7 @@ impl AiCharacter {
         }
     }
 
-    /// USA `IsCanComThinkTargetBtlCharacter` (0x3D57B0).
+    /// Whether the AI may target this character.
     /// Its byte-versus-0x200 ailment comparison never rejects a byte value.
     /// The true argument additionally excludes sucking and down characters.
     pub fn can_think_target(&self, exclude_disabled: bool) -> bool {
@@ -277,7 +277,7 @@ pub enum AiHostAnswer {
 }
 
 /// Each variant corresponds to a real action/param/movement plugin call.
-/// The host returns the native call result (negative means action refused).
+/// The host returns the plugin call's result (negative means action refused).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AiAction {
     StopAllMove,
@@ -380,16 +380,16 @@ pub trait ComThinkHost {
     /// Publish current engine-owned fields before reading character snapshots.
     /// This lets the world borrow the running VM independently of its plugins.
     fn publish_ai_state(&mut self, actor: u32, state: AiLocalFacts);
-    /// Drain TacticsReceive's native engine+A4 bit while the world has lent
-    /// out this VM. The event scan reads it after target-change callbacks.
+    /// Drain the tactics-received bit while the world has lent out this VM.
+    /// The event scan reads it after target-change callbacks.
     fn take_tactics_received(&mut self, _actor: u32) -> io::Result<bool> {
         Ok(false)
     }
-    /// USA Process+0x974 runs an installed navigator before guard refresh.
+    /// Runs an installed navigator before guard refresh.
     fn process_navigator(&mut self, actor: u32) -> io::Result<()>;
     fn random(&mut self) -> &mut EngineRandom;
     fn globals(&self) -> AiGlobals;
-    /// Return attached battle shells in their native `CCharacter` pool order.
+    /// Return attached battle shells in their character pool order.
     fn characters(&self) -> Vec<AiCharacter>;
     fn character(&self, handle: u32) -> Option<AiCharacter> {
         self.characters().into_iter().find(|c| c.handle == handle)

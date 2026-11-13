@@ -1,9 +1,8 @@
-//! CRadiSceneAfter::Run (USA2C4BE0..2C4F28) runs, in one frame: the window
-//! list (2C4CF8..2C4D44), CTalk::Process (2C4D80), the bust-ups' Process
-//! (CTalkBustupTotalControl::Process 2C4D98) and PutText for the message
-//! slots (2C4DC8..2C4DF4), whose callbacks are the talk commands. So what a
-//! talk command sends a window or a bust-up in frame N is first acted on by
-//! that owner in frame N+1, while the frame-N draw already sees the message.
+//! The after-scene step runs, in one frame: the window list, the talk's
+//! process, the bust-ups' process and the text output for the message slots,
+//! whose callbacks are the talk commands. So what a talk command sends a
+//! window or a bust-up in frame N is first acted on by that owner in frame
+//! N+1, while the frame-N draw already sees the message.
 use super::*;
 use crate::message::{AttachMode, SpeakerEntry, TalkRmfRequest};
 
@@ -45,12 +44,12 @@ fn talking_world(character: u16, commands: &[u8], tail: &[u8]) -> io::Result<Wor
     Ok(world)
 }
 
-/// `_CbNameWindow` (dispatch 0x1E): speaker 1, source 1, window 6, y 96.
+/// The name-window command (dispatch 0x1E): speaker 1, source 1, window 6, y 96.
 const NAME_COMMAND: [u8; 10] = [0x0e, 0x4e, 1, 0, 1, 0, 0x60, 0, 0, 0];
-/// `_CbWaitTime` for ever (0xFFFF).
+/// The timed wait, for ever (0xFFFF).
 const WAIT_FOR_EVER: [u8; 6] = [0x0f, 0x20, 0xff, 0xff, 0, 0];
 
-/// Runs the message phase until `seen` holds; answers the Run count.
+/// Runs the message phase until `seen` holds; answers the frame count.
 fn run_until(
     world: &mut World,
     random: &mut crate::rng::EngineRandom,
@@ -70,10 +69,9 @@ fn live_plate(world: &World) -> Option<crate::message::window::NamePlateSnapshot
     disp.plates[(disp.record & 1) as usize]
 }
 
-/// `_CbNameWindow` 2F29A0..2F29E4 sends window 6 START, the parameter and
-/// OPEN inside PutText: Show leaves the plate at wipe 0 (Appear 2F54D0), and
-/// the window's first Process (CCharaNameDispWindow::Run 2F43C0, wipe +1 at
-/// 2F4B30) is the next frame's window list.
+/// The name-window callback sends window 6 START, the parameter and OPEN
+/// during text output: showing leaves the plate at wipe 0, and the window's
+/// first process (wipe +1) is the next frame's window list.
 #[test]
 fn talk_name_plate_opens_on_the_command_run_and_first_wipes_on_the_next() -> io::Result<()> {
     use crate::message::window::name_disp::state;
@@ -89,9 +87,9 @@ fn talk_name_plate_opens_on_the_command_run_and_first_wipes_on_the_next() -> io:
     Ok(())
 }
 
-/// `_CbEnd` 2F31E4 sends window 6 0x0C (Hide 2F4470 -> Disappear 2F54A0:
-/// state 4, a delay of 4 Process calls). The calls run in the window list of
-/// frames N+1..N+4; the fourth arms the 3-unit exit ramp and steps it.
+/// The end callback sends window 6 0x0C (hide, then disappear: state 4, a
+/// delay of 4 process calls). The calls run in the window list of frames
+/// N+1..N+4; the fourth arms the 3-unit exit ramp and steps it.
 #[test]
 fn talk_end_hides_the_name_plate_and_its_ramp_moves_on_the_fourth_run_after() -> io::Result<()> {
     use crate::message::window::name_disp::state;
@@ -108,7 +106,7 @@ fn talk_end_hides_the_name_plate_and_its_ramp_moves_on_the_fourth_run_after() ->
         assert_eq!(
             (plate.plate_alpha, plate.text_alpha),
             (hidden.plate_alpha, hidden.text_alpha),
-            "Process call {run} only counts the delay down (2F4A84..2F4AD8)"
+            "process call {run} only counts the delay down"
         );
     }
     world.run_message(&mut Assets, 1.0, &mut random)?;
@@ -117,10 +115,9 @@ fn talk_end_hides_the_name_plate_and_its_ramp_moves_on_the_fourth_run_after() ->
     Ok(())
 }
 
-/// `_CbBupVisible` mode 2 (2F2F78) -> CreateBustup -> BustupDisp -> Create
-/// inside PutText. CTalkBustup::Init (2F0460..2F0490) leaves erase count 2;
-/// the bust-ups' Process (2EFCE0..2EFD1C) counts it in frames N+1 and N+2,
-/// and the clone is rendered from the call that reaches 0.
+/// Bust-up visibility mode 2 creates the bust-up during text output. Its init
+/// leaves erase count 2; the bust-ups' process counts it in frames N+1 and
+/// N+2, and the clone is rendered from the call that reaches 0.
 #[test]
 fn talk_bustup_create_renders_two_runs_after_the_command() -> io::Result<()> {
     use crate::message::bustup::{FLAG_ERASE_MASK, FLAG_VISIBLE};
@@ -149,10 +146,9 @@ fn talk_bustup_create_renders_two_runs_after_the_command() -> io::Result<()> {
     Ok(())
 }
 
-/// `_CbBupVisible` mode 0 (2F2F40) -> ReleaseBustup 2EB4C0 -> EraseStart
-/// (count, 5.0) 2EFE80 inside PutText: a count of 0 starts the fade at once
-/// (FadeStart 2EFEB0), and the bust-ups' Process first advances it in frame
-/// N+1.
+/// Bust-up visibility mode 0 releases the bust-up and starts its erase
+/// (count, 5.0) during text output: a count of 0 starts the fade at once, and
+/// the bust-ups' process first advances it in frame N+1.
 #[test]
 fn talk_bustup_release_starts_its_fade_on_the_command_run_and_steps_it_next() -> io::Result<()> {
     let release = [0x0e, 0x21, 1, 0, 0, 0];
@@ -175,9 +171,9 @@ fn talk_bustup_release_starts_its_fade_on_the_command_run_and_steps_it_next() ->
     Ok(())
 }
 
-/// The window a talk command starts (window 6, START at 2F29A0) is in the
-/// list, and published, from the command's Run; its first Run is the next
-/// frame's window list (2C4CF8..2C4D44), so its plate's wipe is still 0.
+/// The window a talk command starts (window 6, START) is in the list, and
+/// published, from the command's own frame; its first run is the next frame's
+/// window list, so its plate's wipe is still 0.
 #[test]
 fn a_window_the_talk_starts_is_listed_at_once_and_runs_from_the_next_run() -> io::Result<()> {
     let mut world = talking_world(3, &NAME_COMMAND, &WAIT_FOR_EVER)?;

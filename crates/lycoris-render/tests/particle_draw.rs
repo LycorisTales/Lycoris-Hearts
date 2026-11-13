@@ -24,7 +24,7 @@ fn close(actual: f32, expected: f32, what: &str) {
 }
 
 /// A 32x32 sprite record: corners `(-32,-32)..(32,32)` and a full-page UV
-/// window, which is what engine A's own `ANIMHEADER_PSIF` holds.
+/// window, which is what engine A's own animation header holds.
 fn record() -> SpriteRecord {
     SpriteRecord {
         p0: [-32.0, -32.0, 0.0, 255.0],
@@ -40,7 +40,7 @@ const PAYLOAD: usize = lycoris_engine::particles::parameters::PAYLOAD_BYTES;
 const BLEND_INDEX: usize = 0x2f;
 const ADDITIVE_INDEX: u8 = 1;
 
-/// A minimal, valid `SSFPARTICLE`: version 6 and the four bytes these tests
+/// A minimal, valid particle record: version 6 and the four bytes these tests
 /// vary. Every other mode byte stays zero, which is a decoded default.
 fn payload(together: bool, layer: u8, renderer: u8, blend: u8) -> Vec<u8> {
     use lycoris_engine::particles::parameters::{VERSION, offsets};
@@ -237,7 +237,7 @@ fn one_draw_per_engine_and_none_for_a_together_emitter() -> io::Result<()> {
 }
 
 #[test]
-fn a_console_live_element_expands_to_its_own_rotated_quad() {
+fn a_captured_live_element_expands_to_its_own_rotated_quad() {
     let source = record();
     let centre = [328.8481, -115.1994, 217.6915];
     let quad = sprites::quad_from_record(
@@ -296,10 +296,9 @@ fn the_camera_billboard_axes_are_the_view_rows_and_the_two_conventions_are_trans
     close(right[1], 0.0, "right y");
     close(right[2], -root, "right z");
     assert_eq!(up, [0.0, 1.0, 0.0]);
-    // The other convention's answer for the same matrix, which is what the
-    // scene pass used to take: still orthonormal, and still not the camera's
-    // plane. `right` picks up a world-z lane the camera's right axis has the
-    // opposite sign of.
+    // The other convention's answer for the same matrix: still orthonormal, and
+    // still not the camera's plane. `right` picks up a world-z lane the
+    // camera's right axis has the opposite sign of.
     let (wrong_right, wrong_up) = sprites::billboard_axes(&view);
     assert_ne!(wrong_right, right);
     assert_eq!(wrong_up, [0.0, 1.0, 0.0]);
@@ -356,8 +355,8 @@ fn the_lit_colour_rate_is_recalccolorrate_over_the_engine_s_own_lightstate() {
         )
     });
     // Every light colour row is zero for this object, so `(C0+C1+C2+C3)*0.5`
-    // contributes nothing and the rate is the ambient. The `w` lane is VU 13's,
-    // which `SQ.xyz` at slot 0x316 leaves as the base colour's alpha.
+    // contributes nothing and the rate is the ambient. The `w` lane stays the
+    // base colour's alpha, which the `SQ.xyz` store leaves in place.
     close(rate[0], LAMP_AMBIENT[0], "rate red");
     close(rate[1], LAMP_AMBIENT[1], "rate green");
     close(rate[2], LAMP_AMBIENT[2], "rate blue");
@@ -623,10 +622,10 @@ fn camera_posture_follow_engine_publication_moves_existing_particle_draw_and_rep
     Ok(())
 }
 
-/// `SetAttribute` stores the blend index itself to `+0xAEE` for an engine with
-/// no element (USA 200500), `IsTransparent` keeps its default bucket while that
-/// byte is zero (USA 2022C0), and the renderer's first chunk masks depth only
-/// for a non-zero index.
+/// The particle attribute setter stores the blend index itself for an engine
+/// with no element, the transparency test keeps its default bucket while that
+/// byte is zero, and the renderer's first chunk masks depth only for a non-zero
+/// index.
 #[test]
 fn an_unblended_point_engine_takes_the_default_bucket_and_writes_depth() -> io::Result<()> {
     let pack = pack_with(1, [0, 0, 0], [0, 0, ADDITIVE_INDEX], [false; 3])?;

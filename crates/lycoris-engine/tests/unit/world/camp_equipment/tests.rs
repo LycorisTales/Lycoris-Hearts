@@ -472,12 +472,11 @@ fn held_r2_repeats_equipment_pages_after_a_warning_cross() -> io::Result<()> {
         let list = list(world);
         Ok((list.top, list.selected))
     };
-    // Same-Run Cross on an equipped row only warns (3FEA54), so the bound
-    // list (SetScrollParam from eight rows, 3FF2A0) still pages after it.
+    // Same-Run Cross on an equipped row only warns, so the bound list (bound
+    // from eight rows) still pages after it.
     assert_eq!(step(&mut world, CROSS | R2, CROSS | R2)?, (8, 10));
     assert!(!list(&mut world).commit_pending);
-    // CCampCursor::Run pages on the repeat word (31F238); only a fresh R2
-    // wraps (31D1D8).
+    // The camp cursor pages on the repeat word; only a fresh R2 wraps.
     assert_eq!(step(&mut world, 0, R2)?, (12, 14));
     assert_eq!(step(&mut world, 0, R2)?, (12, 19));
     assert_eq!(step(&mut world, 0, R2)?, (12, 19));
@@ -487,8 +486,8 @@ fn held_r2_repeats_equipment_pages_after_a_warning_cross() -> io::Result<()> {
 
 #[test]
 fn camp_armor_reload_retries_selector_one_after_a_failed_load() -> io::Result<()> {
-    // USA OnPush 3FEE00..3FEEF0: `bnez v0, 3FEEE0` after LoadModelingData,
-    // then `beq s3, 1` ends and anything else loops with s3 = 1.
+    // A nonzero model load result retries: selector 1 ends the loop, and
+    // anything else loops with selector 1.
     let run = |model: u16, worn: u8, codes: &[i32]| -> io::Result<(Vec<u16>, bool)> {
         let mut tried = Vec::new();
         let mut codes = codes.iter().copied();
@@ -500,11 +499,11 @@ fn camp_armor_reload_retries_selector_one_after_a_failed_load() -> io::Result<()
     };
     // The file has no selection 4 (-1): model 1 is loaded instead.
     assert_eq!(run(4, 2, &[-1, 0])?, (vec![4, 1], true));
-    // A resident model returns 1, which takes the same arm (3FEE98).
+    // A resident model returns 1, which takes the same arm.
     assert_eq!(run(4, 2, &[1, 0])?, (vec![4, 1], true));
-    // The retry is compared with the model worn before the commit (s2).
+    // The retry is compared with the model worn before the commit.
     assert_eq!(run(4, 1, &[-1])?, (vec![4], false));
-    // Selector 1 itself failing ends the loop (3FEEE4).
+    // Selector 1 itself failing ends the loop.
     assert_eq!(run(4, 2, &[-1, -1])?, (vec![4, 1], false));
     assert_eq!(run(1, 2, &[-2])?, (vec![1], false));
     assert_eq!(run(5, 2, &[0])?, (vec![5], true));
@@ -513,8 +512,8 @@ fn camp_armor_reload_retries_selector_one_after_a_failed_load() -> io::Result<()
 
 #[test]
 fn equipment_commit_leaves_out_an_unowned_effect_and_equips() -> io::Result<()> {
-    // USA OnPush 3FEBD0..3FEC40 reads no result of DisarmSpEffect 31A100 or
-    // DisplaySpEffect 31A190, and both skip a null manager (31A154, 31A27C).
+    // The commit reads no result of disarming or applying the effects, and
+    // both skip a missing manager.
     struct Assets;
     impl super::super::EventAssets for Assets {}
     let mut world = fixture()?;
@@ -557,9 +556,8 @@ fn equipment_commit_leaves_out_an_unowned_effect_and_equips() -> io::Result<()> 
     Ok(())
 }
 
-// CCampEquipSelectWindow::OnPush USA400210: Cross (400240) is read before
-// Square (400448); Square on an empty slot returns silently (400474) and only
-// a created detail plays OK (400550).
+// The equipment slot window reads Cross before Square; Square on an empty
+// slot returns silently and only a created detail plays OK.
 #[test]
 fn equip_slot_square_is_silent_on_an_empty_slot_and_yields_to_cross() -> io::Result<()> {
     use super::super::game_mode::CampSound;
@@ -598,13 +596,13 @@ fn equip_slot_square_is_silent_on_an_empty_slot_and_yields_to_cross() -> io::Res
     Ok(())
 }
 
-// CCampEquipListWindow::OnPush USA3FEA54..3FEF38 on an empty list: the one
-// kept point reads row 0, all zeros (memset 3FE850), so Cross does not warn;
-// SetEquipedItemByIndex(character, 0, 2) (3FEBFC, result unread) sets the
-// equipped bit of inventory row 0 when it is equippable, the accessory slot
-// bit goes to that same row (3FECEC..3FED14), and the list closes with OK.
+// The equipment list on an empty list: the one kept point reads row 0, all
+// zeros, so Cross does not warn; equipping by index (character, 0, mode 2,
+// result unread) sets the equipped bit of inventory row 0 when it is
+// equippable, the accessory slot bit goes to that same row, and the list
+// closes with OK.
 #[test]
-fn empty_equip_list_cross_commits_row_zero_like_retail() -> io::Result<()> {
+fn empty_equip_list_cross_commits_row_zero() -> io::Result<()> {
     use super::super::game_mode::CampSound;
     struct Assets;
     impl super::super::EventAssets for Assets {}
@@ -658,10 +656,9 @@ fn empty_equip_list_cross_commits_row_zero_like_retail() -> io::Result<()> {
     Ok(())
 }
 
-// SwapSkillData USA3FA1A0 with id 0 (an empty skill list's zero row): it
-// saves the old skill's rank and progress (3FA270..3FA314), aborts the 0xC000
-// skill effect (3FA340), writes +0x58..+0x5A = 0 and returns 1;
-// SetSkillSpecialEffect 2DF980 runs nothing for skill 0 (2DFA30).
+// Swapping in skill id 0 (an empty skill list's zero row) saves the old
+// skill's rank and progress, aborts the 0xC000 skill effect, writes personal
+// bytes 0x58..0x5A = 0 and returns 1; skill 0 installs no skill effect.
 #[test]
 fn skill_zero_clears_the_skill_and_its_effect() -> io::Result<()> {
     use super::super::special_effects::SpecialEffectCollection;
@@ -708,10 +705,9 @@ fn skill_zero_clears_the_skill_and_its_effect() -> io::Result<()> {
     Ok(())
 }
 
-// CCampEquipListWindow::OnPush USA3FEF80..3FEFF8 (and EntryItemDtlInfo
-// 3FFF7C..3FFFC8): Square opens a detail only while fewer than two detail
-// windows (GetSingleID 1, 412D70) are in the list; a closed one still counts
-// while its exit plays.
+// In the equipment list, Square opens a detail only while fewer than two
+// detail windows are in the window list; a closed one still counts while its
+// exit plays.
 #[test]
 fn equip_list_square_waits_for_two_detail_windows() -> io::Result<()> {
     let mut world = fixture()?;
@@ -751,8 +747,8 @@ fn equip_list_square_waits_for_two_detail_windows() -> io::Result<()> {
     Ok(())
 }
 
-// EntryItemDtlInfo USA3FFF50..3FFFFC gives each detail window the item of the
-// row it opened on (+0xE8); a closing detail keeps showing that item.
+// Each detail window gets the item of the row it opened on; a closing detail
+// keeps showing that item.
 #[test]
 fn equip_list_details_keep_their_own_items() -> io::Result<()> {
     let mut world = fixture()?;
@@ -781,9 +777,8 @@ fn equip_list_details_keep_their_own_items() -> io::Result<()> {
     Ok(())
 }
 
-// CCampEquipListWindow::OnPush USA3FEA60..3FEA74: while
-// CCharacterManager::IsLoadingData(0, 0, 0xFFFF) reports a pending read,
-// Cross is not taken (no commit, no Warning) and the list stays open.
+// While the character manager reports any pending data read, the equipment
+// list does not take Cross (no commit, no Warning) and stays open.
 #[test]
 fn equip_list_cross_waits_for_character_loads() -> io::Result<()> {
     let mut world = fixture()?;
@@ -830,8 +825,8 @@ fn equip_list_cross_waits_for_character_loads() -> io::Result<()> {
     Ok(())
 }
 
-// OnPush USA3FEB40..3FEBE4: a nonzero old item that no equipped row holds
-// leaves the row index at 0 (3FEB4C), so inventory row 0 is unequipped.
+// A nonzero old item that no equipped row holds leaves the row index at 0,
+// so inventory row 0 is unequipped.
 #[test]
 fn equip_commit_unequips_row_zero_when_the_old_item_has_no_row() -> io::Result<()> {
     struct Assets;

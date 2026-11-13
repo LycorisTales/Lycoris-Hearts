@@ -1,19 +1,18 @@
-//! Static census of the condition forms shipped data asks
-//! `CRadiScript::CheckCondition` (USA 2CA180) to answer.
+//! Static census of the condition forms shipped data asks the script
+//! condition check to answer.
 //!
-//! Retail reaches CheckCondition from Command01/02/04/05/0B (USA 2CDE24,
-//! 2CDCE0, 2CD6FC, 2CD5D4, 2CD3D0) and from the RMF Jump callback
-//! `CTalk::_CbJump` (USA 2F1608). This module finds those operands with the
-//! interpreter's own decoders ([`crate::commands::flow`],
-//! [`crate::message::packet::MessagePacket`]) and Command_02's own reads, and
-//! names the handler path each one selects. Which paths the port answers is
-//! [`ownership`]; the checked-in gaps are [`EXCEPTIONS`].
+//! Conditions are checked from commands 0x01/0x02/0x04/0x05/0x0B and from the
+//! RMF jump callback. This module finds those operands with the interpreter's
+//! own decoders ([`crate::commands::flow`],
+//! [`crate::message::packet::MessagePacket`]) and command 0x02's own reads,
+//! and names the handler path each one selects. Which paths the port answers
+//! is [`ownership`]; the checked-in gaps are [`EXCEPTIONS`].
 use crate::commands::{DecodedCommand, flow};
 use lycoris_formats::evd::{ENTRY_OFFSET, Instruction, Script};
 use std::io;
 
-/// StepProcess (USA 0x2C59D0..0x2C5A54) never tests the count: the
-/// stream-reading handlers see the words a short count leaves out.
+/// The script step never tests the count: the stream-reading handlers see
+/// the words a short count leaves out.
 fn stream_command(instruction: &Instruction<'_>, payload: &[u8]) -> io::Result<DecodedCommand> {
     let command = DecodedCommand::from_instruction(instruction)?;
     Ok(command.reading_stream(payload, flow::stream_words(command.opcode)))
@@ -30,7 +29,7 @@ pub const MARKER_LIMIT: usize = 4096;
 pub enum Carrier {
     /// An EVD command opcode (0x01, 0x02, 0x04, 0x05 or 0x0B).
     Command(u8),
-    /// RMF record 0x0F/7 (dispatch 0x27), `CTalk::_CbJump`.
+    /// RMF record 0x0F/7 (dispatch 0x27), the message jump callback.
     MessageJump,
 }
 
@@ -91,12 +90,11 @@ pub fn script_conditions(payload: &[u8]) -> io::Result<ScriptConditions> {
                     .collect()
             })
             .unwrap_or_default();
-    // StepProcess (USA 0x2C59D0) reaches a command by falling through, by a
-    // Command_02 jump (0x2CDD20) or through a marker. Past a command that
-    // ends the slot the linear walk is in bytes the console only reaches
-    // through one of those targets; bytes there that do not decode (a
-    // following script, an orphaned marker table) end the walk without a
-    // failure, since StepProcess never decodes them.
+    // The script step reaches a command by falling through, by a command 0x02
+    // jump or through a marker. Past a command that ends the slot the linear
+    // walk is in bytes the game only reaches through one of those targets;
+    // bytes there that do not decode (a following script, an orphaned marker
+    // table) end the walk without a failure, since they are never decoded.
     let mut targets = std::collections::BTreeSet::new();
     for index in 0..script.marker_count() {
         if let Ok(Some(target)) = script.marker(index) {
@@ -132,12 +130,11 @@ pub fn script_conditions(payload: &[u8]) -> io::Result<ScriptConditions> {
             });
         };
         let decoded = match instruction.opcode() {
-            // USA Command_02 reads word 0 through the cursor (2CDCAC) and the
-            // condition pair when its top byte is set (2CDCC0/2CDCC4). The
-            // target it stores (2CDCF0..2CDD20, a signed word displacement
-            // from the cursor past those words) is only recorded here: the
-            // walk is linear, and a target outside the script is the
-            // interpreter's to refuse, not a read failure.
+            // Command 0x02 reads word 0 through the cursor and the condition
+            // pair when its top byte is set. The target it stores (a signed
+            // word displacement from the cursor past those words) is only
+            // recorded here: the walk is linear, and a target outside the
+            // script is the interpreter's to refuse, not a read failure.
             0x02 => stream_command(&instruction, script.payload()).and_then(|command| {
                 let control = command.word(0)?;
                 let kind = (control >> 24) as u8;
@@ -164,9 +161,8 @@ pub fn script_conditions(payload: &[u8]) -> io::Result<ScriptConditions> {
                 .map(|stop| stop.condition.map(|operand| (stop.condition_id, operand))),
             _ => Ok(None),
         };
-        // Command_00 (USA 0x2CE030) and an unconditional Command_05
-        // (0x2CD5F8) stop the slot; an unconditional Command_02 never falls
-        // through.
+        // Command 0x00 and an unconditional command 0x05 stop the slot; an
+        // unconditional command 0x02 never falls through.
         let ends_slot = match instruction.opcode() {
             0x00 => true,
             0x05 => instruction.argument() == 0,
@@ -206,7 +202,7 @@ pub fn message_conditions(container: &[u8]) -> io::Result<Vec<ConditionSite>> {
     };
     use lycoris_formats::rmf::{GlyphTable, Limits, Options, PacketEnd, Rmf, TableBase};
     let glyphs = GlyphTable::empty();
-    // The layout choice of `message_asset_from_rmf` (USA order): the first
+    // The layout choice of `message_asset_from_rmf` (USA layout first): the first
     // table base whose packets all validate. Older map RMFs (header version
     // 201..205) use the 0x14 base; the last packet ends where a map's local
     // glyph block begins.
@@ -271,10 +267,10 @@ pub struct ConditionForm {
     pub path: u32,
 }
 
-/// `GetAbstractionStandPosNumber` (USA 2C7550) code classes: literal stand
-/// (<1000), caller local (1000..1009), exit stand of the caller's land
-/// (1010), caller float/angle slots (1011/1013), battle formation stand
-/// (1012, flag 220 + step1 3B6DC0), out of range (>1013, returns -1).
+/// Stand-position code classes: literal stand (<1000), caller local
+/// (1000..1009), exit stand of the caller's land (1010), caller float/angle
+/// slots (1011/1013), battle formation stand (1012, with flag 220), out of
+/// range (>1013, returns -1).
 const STAND_CLASSES: [&str; 7] = [
     "literal",
     "local",
@@ -313,44 +309,44 @@ impl ConditionForm {
         let byte7 = word1 >> 24;
         let stand = (word0 >> 24) | ((word1 & 0xff) << 8);
         let path = match base {
-            // CheckCondition_04: clock part selected by byte0.
+            // Clock part selected by byte 0.
             0x04 => word0 & 0xff,
-            // CheckCondition_05: byte0 bit0 picks elapsed time over result.
+            // Byte 0 bit 0 picks elapsed time over result.
             0x05 => word0 & 1,
-            // CheckCondition_06: byte7 bit6 picks a stand target.
+            // Byte 7 bit 6 picks a stand target.
             0x06 if byte7 & 0x40 != 0 => 0x10 | stand_class(stand),
-            // CheckCondition_07 (2C9710): pfnParamTbl index byte2 (<0x4B).
+            // Parameter getter index in byte 2 (<0x4B).
             0x07 => (word0 >> 16) & 0xff,
-            // CheckCondition_08 (2C9500): jump table 372AB0 on byte3 (<8).
+            // A jump table on byte 3 (<8).
             0x08 => byte3.min(8),
-            // CheckCondition_09 (2C8E10): selector byte7 bits4..6, bit7
-            // orientation, and the stand class for selector 2.
+            // Selector in byte 7 bits 4..6, bit 7 orientation, and the stand
+            // class for selector 2.
             0x09 => {
                 let selector = (word1 >> 28) & 7;
                 let stand = if selector == 2 { stand_class(stand) } else { 0 };
                 selector | ((word1 >> 31) << 3) | (stand << 4)
             }
-            // CheckCondition_10 (2C8C20): byte7 bits 4..7.
+            // Byte 7 bits 4..7.
             0x0a => byte7 >> 4,
-            // CheckCondition_11 (2C88C0): byte3 bit4 (every actor) and the
-            // attribute selector in its low nibble.
+            // Byte 3 bit 4 (every actor) and the attribute selector in its
+            // low nibble.
             0x0b => byte3 & 0x1f,
-            // CheckCondition_12 (2C8790): word1 >> 29 background slot.
+            // Word 1 >> 29: the background slot.
             0x0c => word1 >> 29,
-            // CheckCondition_13 (2C8680): word1 bit31 previous list.
+            // Word 1 bit 31: the previous list.
             0x0d => word1 >> 31,
-            // CheckCondition_16 (2C8310): GetAbstractionItemNumber (2C74E0)
-            // maps 9900..9909 to caller locals; item 0 counts everything.
+            // Item numbers 9900..9909 map to caller locals; item 0 counts
+            // everything.
             0x10 => match (word0 >> 14) & 0x3fff {
                 0 => 1,
                 9900..=9909 => 2,
                 _ => 0,
             },
-            // CheckCondition_17 (2C8070): word1 bit31 point target.
+            // Word 1 bit 31: a point target.
             0x11 => word1 >> 31,
-            // CheckCondition_18 (2C7EA0): byte3 bit4 stand position.
+            // Byte 3 bit 4: a stand position.
             0x12 if byte3 & 0x10 != 0 => 0x10 | stand_class(word0 & 0xffff),
-            // CheckCondition_19 (2C7D10): byte3 bit4 hits only.
+            // Byte 3 bit 4: hits only.
             0x13 => (byte3 >> 4) & 1,
             _ => 0,
         };
@@ -438,16 +434,16 @@ impl ConditionForm {
 /// only with world state present is still owned.
 pub fn ownership(form: ConditionForm) -> Result<(), &'static str> {
     let path = form.path;
-    // Stand 1012 (step1 SieveByNumberID 3B6DC0) is owned by
+    // Stand 1012 (the battle formation stand) is owned by
     // World::battle_formation_stand for bases 06/09/12.
     match form.base {
-        // 2C9780: codes of 75 and more compare 0 without a getter.
+        // Codes of 75 and more compare 0 without a getter.
         0x07 if path < 75 && !character_parameter_owned(path) => {
             Err("character parameter code without an engine arm")
         }
-        // 2C89B8/2C8A90: selectors 7..15 leave the compared value unwritten.
+        // Selectors 7..15 leave the compared value unwritten.
         0x0b if path & 0x0f > 6 => Err("land attribute selector above 6"),
-        // 2C8F60: selectors 3..7 compare against an uninitialised f22.
+        // Selectors 3..7 compare against an uninitialised register.
         0x09 if path & 7 > 2 => Err("facing selector above 2"),
         _ => Ok(()),
     }
@@ -468,8 +464,8 @@ fn character_parameter_owned(code: u32) -> bool {
             .is_some()
 }
 
-/// The character numbers a condition hands to
-/// `CRadiScript::GetAbstractionCharacterNumber` (USA 2C7840), per base.
+/// The character numbers a condition hands to the character-number
+/// resolver, per base.
 #[must_use]
 pub fn character_references(id: u8, operand: u64) -> Vec<u32> {
     let word0 = operand as u32;
@@ -491,8 +487,7 @@ pub fn character_references(id: u8, operand: u64) -> Vec<u32> {
     }
 }
 
-/// `GetAbstractionCharacterNumber` (USA 2C7840, common helper 2A88F0)
-/// classes of a character number.
+/// The character-number resolver's classes of a character number.
 #[must_use]
 pub fn reference_class(number: u32) -> &'static str {
     match number {

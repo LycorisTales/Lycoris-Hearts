@@ -1,7 +1,7 @@
-//! Native result data shared by acquisition and the results window.
+//! Result data shared by acquisition and the results window.
 //!
-//! USA2AE470 writes one six-byte growth record per gained level. The five
-//! baseline stats copied by GetParameter are HpMax, Atk, Def, Avd and Luk.
+//! One six-byte growth record is written per gained level. The five baseline
+//! stats it copies are HpMax, Atk, Def, Avd and Luk.
 
 use crate::{
     inventory::{ItemInfo, PersonalInventory, special_bank},
@@ -80,8 +80,8 @@ impl ReflectionRecord {
     }
 }
 
-/// CMyItemListWindow's twelve-byte source row: four original possession bytes,
-/// the physical GetItemInfo index, and the source selection-disable flag.
+/// The item list window's twelve-byte source row: four possession bytes, the
+/// physical item-info index, and the source selection-disable flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResultInventoryRow {
     pub item: ItemInfo,
@@ -89,8 +89,8 @@ pub struct ResultInventoryRow {
     pub unavailable: bool,
 }
 
-/// USA3FE438..530: preserve inventory order, exclude the special bank, and
-/// retain unavailable rows so cursor layout has the same source indices.
+/// The results window's inventory rows: inventory order kept, the special bank
+/// left out, and unavailable rows retained so cursor layout keeps the source indices.
 pub fn result_inventory_rows(
     inventory: &PersonalInventory,
     table: &ItemParameters<'_>,
@@ -110,10 +110,10 @@ pub fn result_inventory_rows(
     Ok(rows)
 }
 
-/// CPersonalData::ChangeItemInfo USA292690. Unlike adding an item, this writes
-/// all four possession bytes into an existing physical row. A normal item
-/// without byte16 bit4 may not replace a row when that item is already held.
-/// Native refusal leaves the inventory untouched and does not lose leftovers.
+/// Replaces the item in an existing inventory row. Unlike adding an item, this
+/// writes all four possession bytes into the physical row. A normal item without
+/// byte16 bit4 may not replace a row when that item is already held. A refusal
+/// leaves the inventory untouched and does not lose leftovers.
 pub fn replace_inventory_item(
     inventory: &mut PersonalInventory,
     table: &ItemParameters<'_>,

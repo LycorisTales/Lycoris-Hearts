@@ -259,31 +259,32 @@ const FLAG_SPHERE_MAP: u32 = 16;
 const FLAG_GS_ADD_TRUNCATE: u32 = 32;
 /// Cd + floor(-Cs*As/128) = Cd - ceil(Cs*As/128).
 const FLAG_GS_SUBTRACT_CEIL: u32 = 64;
-/// Node+59D bit1 supplies renderer FBA_1; the GS ORs written alpha with 128.
+/// The renderer's persistence flags bit 1 supplies FBA_1; the GS ORs written
+/// alpha with 128.
 const FLAG_FRAMEBUFFER_ALPHA: u32 = 256;
-// `_$Vu1ScreenUVShader` over CFilterTexture: the texel is the bucket-8
+// The screen-UV shader over the filter texture: the texel is the bucket-8
 // capture's pixel under the fragment.
 const FLAG_SCREEN_CAPTURE: u32 = 512;
 /// TEST_1 DATE=1, DATM=1: draw only where the destination alpha's bit 7 is
-/// set. `CPolygonObject::ChangeParameter` (USA 20E89C..20E8F4) ORs 0x4000
-/// when object `+0x59C != 0` and 0x8000 when it is 2; `CSsfHandler::CreateTree`
-/// stores 2 for node `+0x1C` bit 0x400 (USA 23B2A8..23B2BC type 1, 23B720..
-/// 23B734 type 8). No writer stores 1, so DATM=0 never occurs.
+/// set. A polygon object ORs 0x4000 into TEST_1 when its destination-alpha
+/// mode is nonzero and 0x8000 when it is 2; the scene tree sets mode 2 for
+/// node `+0x1C` bit 0x400 (types 1 and 8). Nothing sets mode 1, so DATM=0
+/// never occurs.
 const FLAG_DESTINATION_ALPHA_TEST: u32 = 1024;
 /// GS POINT (program 3): vs_main covers one native raster pixel.
 const FLAG_PARTICLE_POINT: u32 = 128;
-/// GS LINESTRIP segment (program 4, `vu1_lineparticle_renderer`): the vertex
+/// GS LINESTRIP segment (program 4, the line-particle VU program): the vertex
 /// carries the segment's other end in its normal lanes and its side in `u`;
 /// vs_main widens it to one native pixel after projection.
 const FLAG_PARTICLE_LINE: u32 = 2048;
-/// Filter sprite (program 8, `vu1_filterspriteparticle_renderer`): the texel is
+/// Filter sprite (program 8, the filter-sprite VU program): the texel is
 /// the FilterTexture capture at the fragment's clip position scaled about the
 /// view axis by the per-vertex normal lanes `uv_scale * (Sx, Sy)`.
 const FLAG_PARTICLE_FILTER: u32 = 4096;
-/// The projector pass (`_$Vu1ProjectionShader`, DEBUG `.vudata` 39C348): the
-/// normal lanes carry the shader's `itof12` (s, t, q); vs_main multiplies them
-/// by `1/w` as the standard polygonizer does (39AB48 `mulq`) and the fragment
-/// divides S and T by Q, as the GS does.
+/// The projector pass (the VU projection shader): the normal lanes carry the
+/// shader's `itof12` (s, t, q); vs_main multiplies them by `1/w` as the
+/// standard polygonizer does (`mulq`) and the fragment divides S and T by Q,
+/// as the GS does.
 const FLAG_PROJECTOR: u32 = 8192;
 /// The record's island lanes are live: a filtered tap stays inside the
 /// texels of its UV island (`uv_islands`). Texture coordinates only; the
@@ -293,9 +294,9 @@ const FLAG_UV_ISLAND: u32 = 16384;
 const NODE_DESTINATION_ALPHA_TEST: u32 = 0x400;
 
 /// Whether a mesh node's records draw under DATE=1, DATM=1. Only the
-/// renderer objects of the type 1 and type 8 CreateTree lanes test the bit
-/// (USA 23B2AC, 23B724); a particle node (type 10) carrying it keeps
-/// `+0x59C = 0`, since no other code stores to `+0x59C`.
+/// renderer objects of node types 1 and 8 test the bit; a particle node
+/// (type 10) carrying it keeps destination-alpha mode 0, since nothing else
+/// sets that mode.
 fn node_destination_alpha_test(node: Option<&lycoris_formats::ssf::Node<'_>>) -> bool {
     node.is_some_and(|node| {
         node.is_mesh()
@@ -306,10 +307,10 @@ fn node_destination_alpha_test(node: Option<&lycoris_formats::ssf::Node<'_>>) ->
 }
 
 fn framebuffer_alpha_flag(persistence_flags: Option<u8>) -> u32 {
-    // Ordinary MainLoop sets global37F130=1 at USA2B5AF0. The renderer
-    // constructor2195D8..2195F0 captures it in node+59D bit1. Inspection
-    // nodes without a publication use that ordinary constructor value;
-    // live objects publish their retained creation flags and later writes.
+    // The main loop sets the global persistence flag to 1, and the renderer
+    // constructor captures it in persistence flags bit 1. Inspection nodes
+    // without a publication use that ordinary constructor value; live
+    // objects publish their retained creation flags and later writes.
     if persistence_flags.unwrap_or(0x0b) & 2 != 0 {
         FLAG_FRAMEBUFFER_ALPHA
     } else {
@@ -414,19 +415,15 @@ impl SceneFog {
 
 /// Whether a single-sided record is culled, and which way round.
 ///
-/// `model_format_notes.md` ("Backface culling: per record, per triangle, in VU1
-/// — and the two-sided flag") establishes the rule at microcode level: the
-/// per-record `u16` at geometry record `+0xC0` selects between
-/// `_$ncnlnfts_entry`, a loop with **no** backface test, and `_$ncnlnf_loop`,
-/// which crosses the two most recent screen-space edges and sets ADC on the
-/// failing completion vertex. After the strip-parity normalisation
-/// `topology::triangles` already applies, **front is counter-clockwise on the
-/// console's y-down screen**. The inspection view negates game Y, which mirrors
-/// the screen once, so front is clockwise in this pass's framebuffer.
-/// `two_sided_raw` is 0, 1 or 2 and the polygonizer cancels two-sidedness only
-/// when it plus VU quad `0x29.z` is exactly 3; that global reads 0 everywhere
-/// checked, so non-zero means two-sided, which is what `RecordState::two_sided`
-/// already reports.
+/// The per-record `u16` at geometry record `+0xC0` selects a VU1 loop with
+/// **no** backface test or one that crosses the two most recent screen-space
+/// edges and sets ADC on the failing completion vertex. After the
+/// strip-parity normalisation `topology::triangles` applies, **front is
+/// counter-clockwise on the y-down GS screen**; the inspection view negates
+/// game Y, so front is clockwise in this pass's framebuffer. `two_sided_raw`
+/// is 0, 1 or 2 and two-sidedness is cancelled only when it plus VU quad
+/// `0x29.z` is exactly 3; that global is 0, so non-zero means two-sided, as
+/// `RecordState::two_sided` reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackfacePolicy {
     /// The engine reading above.
@@ -440,20 +437,15 @@ pub enum BackfacePolicy {
 
 /// Whether the camera's `TEST_1` alpha test is applied.
 ///
-/// Every record this pass draws takes its `TEST_1` from the camera's `+0x3C0`,
-/// which only `CCamera::CCamera` writes (USA 1B5548, `0x0005000D`: `ATE = 1`,
-/// `ATST = GREATER`, `AREF = 0`, `AFAIL = KEEP`, `ZTST = GEQUAL`):
-/// `CPolygonObject::ChangeParameter` (USA 20E89C..20E938) and
-/// `CParticleEngine::PrepareForRendering` (USA 201E74..201ED0) copy it into
-/// their packet's VU quad 0x12, replacing only DATE/DATM from `+0x59C`. The
-/// polygon form also forces `ZTST = ALWAYS` for `+0x798` bit 2, which the
-/// constructor clears (USA 20F474..20F494) and nothing sets. So the test is
-/// the same for every model and particle record and is no per-draw choice.
-///
-/// The `ATE = 0` words a savestate also holds are other classes' packets: the
-/// `CRendererObject` constructor default taken from the draw environment
-/// (`0x00050000`, USA 21950C..219520) before the first parameter update, and
-/// the shadow volume and screen filter passes' own `0x0003xxxx` words.
+/// Every record this pass draws takes its `TEST_1` from the camera, which sets
+/// it once at construction (`0x0005000D`: `ATE = 1`, `ATST = GREATER`,
+/// `AREF = 0`, `AFAIL = KEEP`, `ZTST = GEQUAL`): polygon and particle objects
+/// copy it into their packet's VU quad 0x12, replacing only DATE/DATM from the
+/// destination-alpha mode. A polygon object would also force `ZTST = ALWAYS`
+/// for a flag nothing sets. So the test is the same for every model and
+/// particle record and is no per-draw choice. Other `ATE = 0` words (the
+/// renderer's pre-update default `0x00050000`, and the shadow volume and
+/// screen filter passes' `0x0003xxxx`) belong to other packets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AlphaTestPolicy {
     /// `floor(alpha) < 1` discards, the `ATST = GREATER, AREF = 0` form.
@@ -487,7 +479,7 @@ pub struct PipelineKey {
     /// `PRIM.TME`. Kept in the key because the colour scale differs: a textured
     /// record modulates on the 128 = 1.0 scale, an untextured one is on 0..255.
     pub textured: bool,
-    /// TEST_1 DATE=1, DATM=1 from object `+0x59C == 2` (see
+    /// TEST_1 DATE=1, DATM=1 from destination-alpha mode 2 (see
     /// `FLAG_DESTINATION_ALPHA_TEST`). The fragment stage reads the
     /// destination snapshot, so these records always take a fresh capture.
     pub destination_alpha: bool,
@@ -497,7 +489,7 @@ impl PipelineKey {
     /// The pipeline one paint item asks for.
     ///
     /// `zmsk` is `None` when the record inherits its whole state block, which
-    /// the archive cannot answer (`scene-preparation.md`, "Evidence vs legacy").
+    /// the archive cannot answer.
     /// This treats an unknown `ZMSK` as 0 — the record writes depth — and the
     /// count of records that took that branch is reported so the choice is
     /// visible rather than buried.
@@ -592,13 +584,15 @@ fn submission_shader_flags(key: PipelineKey, alpha_test: AlphaTestPolicy, sphere
 /// is stated in the capture report, because each changes the picture.
 #[derive(Debug, Clone, Copy)]
 pub struct SceneOptions {
-    /// Actual InitializeDB AA draw dimensions for gpSubCameraManager.
+    /// The sub-camera manager's anti-aliased draw dimensions, as the display
+    /// setup initialized them.
     pub sub_camera_dimensions: Option<[u16; 2]>,
-    /// Native global37F130. Only renderer objects whose retained +59D bit1
-    /// is clear receive the polygon alpha cap at LIGHTSTATE preparation.
+    /// The global persistence flag. Only renderer objects whose retained
+    /// persistence flags bit 1 is clear receive the polygon alpha cap at
+    /// LIGHTSTATE preparation.
     pub polygon_alpha_cap_enabled: bool,
     /// Passed to `scene::BuildOptions`. **True** here, unlike the render
-    /// crate's structural-comparison default: the console submits these records
+    /// crate's structural-comparison default: the game submits these records
     /// and this pass retains them and reports them rather than dropping them
     /// before they can be counted.
     pub include_shadow: bool,
@@ -613,16 +607,16 @@ pub struct SceneOptions {
     /// The GS fog this frame draws with, or `None` for a pass that states none.
     /// `None` is not "no fog authored": it is "no fog state was supplied", and
     /// the two read identically only because a scene with no fog state draws
-    /// none. The console-comparison path always supplies one.
+    /// none. The reference-comparison path always supplies one.
     pub fog: Option<SceneFog>,
     /// Host presentation preference for ordinary 3-D map, actor and particle
     /// images. Engine-owned overlay and framebuffer-copy passes stay fixed.
     pub texture_filter: materials::TextureFilter,
     /// Host presentation preference for **minified** ordinary 3-D map and actor
-    /// images: the console's own `TEX1 MXL = 0` sampling, or a generated mip
+    /// images: the game's own `TEX1 MXL = 0` sampling, or a generated mip
     /// chain with optional anisotropy. Its default is the process-wide
     /// selection, so every scene-building path picks the user's choice up
-    /// without carrying it separately. Particle images keep the console
+    /// without carrying it separately. Particle images keep the game's own
     /// sampler in every mode.
     pub texture_filtering: materials::TextureFiltering,
 }
@@ -680,7 +674,7 @@ pub struct SceneStats {
 
     pub lit_records: usize,
     /// Submissions whose vertex colour came out of `LightState::shade_block` —
-    /// lit through `_$Vu1ShaderLambert` or unlit through `_$Vu1ShaderColorRate`.
+    /// lit through the Lambert shader or unlit through the colour-rate shader.
     pub shaded_records: usize,
     /// Submissions that kept their stored colour because no light state could
     /// be assembled for them. Each one is named in the diagnostics.
@@ -753,7 +747,7 @@ struct SceneItem {
     node: Option<(usize, u32)>,
     key: PipelineKey,
     material: usize,
-    /// Material packet's qualified TEX1_1 carry, checked when CPersistence
+    /// Material packet's qualified TEX1_1 carry, checked when the persistence filter
     /// consumes the preceding GS state. Inspection can retain unknown packets.
     tex1_1: Result<Option<u64>, String>,
     /// The selector-8 second pass whose UVs are generated from the camera.
@@ -852,7 +846,7 @@ pub struct SceneParticles {
     /// One entry per publishing owner, in publication order: the map's tree
     /// first, then each actor's in slot order.
     pub sources: Vec<ParticleSourceDraws>,
-    /// Character effect task level9 publishes fixed world-space ribbon strips.
+    /// Character effect task level 9 publishes fixed world-space ribbon strips.
     pub tails: Vec<lycoris_engine::tail_effects::TailDraw>,
     /// What the preparation refused or could not complete, already named.
     pub notes: Vec<String>,
@@ -916,10 +910,10 @@ pub(crate) static PARTICLE_PROBE_FRAME: std::sync::atomic::AtomicU64 =
 pub struct ParticleSourceDraws {
     pub pack: Arc<lycoris_engine::world::MapParticlePack>,
     pub draws: Vec<EngineDraw>,
-    /// Engine +59D from the CRendererObject constructor. PrepareForRendering
-    /// 201E44..201E70 writes bit1 to the packet's FBA_1, so with the ordinary
-    /// MainLoop flag every particle pixel stores alpha >= 128 and
-    /// CPersistence's alpha-LESS-128 capture never takes it.
+    /// The engine's persistence flags from the renderer constructor. Particle
+    /// preparation writes bit 1 to the packet's FBA_1, so with the ordinary
+    /// main-loop flag every particle pixel stores alpha >= 128 and the
+    /// persistence filter's alpha-LESS-128 capture never takes it.
     pub persistence_flags_59d: Option<u8>,
 }
 
@@ -953,16 +947,15 @@ struct ParticleBuild {
     page: Option<ParticlePage>,
     /// The **centre** of every quad, repeated once per corner.
     ///
-    /// This is what the near-plane stage sees, and it is the console's own
-    /// rule: VU1 transforms the element's position once and perturbs only
-    /// clip-space `x`/`y`, so all four corners share the centre's `z`/`w`
-    /// (micromem `0xDC`/`0x103`). A quad is therefore accepted or rejected as a
-    /// unit, exactly as it is on the console.
+    /// This is what the near-plane stage sees, and it is the VU1 program's
+    /// rule: the element's position is transformed once and only clip-space
+    /// `x`/`y` is perturbed, so all four corners share the centre's `z`/`w`. A
+    /// quad is therefore accepted or rejected as a unit.
     positions: Vec<[f32; 3]>,
     /// The expanded corner stream, which is a function of the camera and is
     /// rewritten by [`ScenePass::expand_particles`] whenever the basis moves.
     vertex_bytes: Vec<u8>,
-    /// Native Tail mesh bytes are independent of the picture camera.
+    /// Tail mesh bytes are independent of the picture camera.
     tail_vertex_bytes: Vec<u8>,
     tail_textures: Vec<Option<Arc<lycoris_engine::tail_effects::TailTexture>>>,
     /// Package-local: `vertex_base` and every triangle index start at zero.
@@ -1061,7 +1054,7 @@ fn apply_particle_colour_rates(
                 Ok(state) => state,
                 Err(error) => {
                     diagnostics.push(format!(
-                        "particles.colour-rate-refused: {} ({error}); its elements keep the actor programmable rate and omit only the light-manager factor (prepare for rendering debug)",
+                        "particles.colour-rate-refused: {} ({error}); its elements keep the actor programmable rate and omit only the light-manager factor",
                         draw.label
                     ));
                     return None;
@@ -1081,14 +1074,14 @@ fn apply_particle_colour_rates(
             && !draw.elements.is_empty()
         {
             applied.push(format!(
-                "{} lit={} SSFPARTICLE+0x58={} rate=({:.4}, {:.4}, {:.4}, {:.4})",
+                "{} lit={} light_rate={} rate=({:.4}, {:.4}, {:.4}, {:.4})",
                 draw.label, draw.lit, draw.light_rate, rate[0], rate[1], rate[2], rate[3]
             ));
         }
     }
     if !applied.is_empty() {
         diagnostics.push(format!(
-            "particles.colour-rate: {} engine(s) scaled by _$Vu1ShaderColorRateEnter (host) before the sprite loop reads their colour: {applied:?}",
+            "particles.colour-rate: {} engine(s) had their colour rate applied on the host before the sprite loop reads their colour: {applied:?}",
             applied.len()
         ));
     }
@@ -1142,8 +1135,8 @@ fn build_particle_content(
     for source in &particles.sources {
         build.draws.extend(source.draws.iter().cloned());
     }
-    // `_$Vu1ShaderColorRateEnter` runs on the whole element stream before
-    // `_$prnf_loop` reads one colour, so the rate is folded here — into the
+    // The VU colour-rate stage runs on the whole element stream before the
+    // particle loop reads one colour, so the rate is folded here — into the
     // retained draws `expand_particle_corners` writes from — and not into the
     // paint items below, which carry no colour.
     apply_particle_colour_rates(lights, build, diagnostics);
@@ -1176,11 +1169,10 @@ fn build_particle_content(
             textured: draw.textured,
             two_sided: state.two_sided,
             // `ZBUF_1.ZMSK`: every particle renderer's first chunk sends the
-            // camera's ZMSK 1 pair when packet +0x104 | state +0x2C is set
-            // (`particle_draw::depth_write_masked`, PrepareForRendering USA
-            // 201FC8..2020D4, SetAttribute 200524..200530). Only an engine
-            // whose bytes did not resolve keeps `SpriteState`'s blended rule.
-            // Stating it is the point: an unknown `ZMSK` writes depth.
+            // camera's ZMSK 1 pair when its depth-write mask is set
+            // (`particle_draw::depth_write_masked`). Only an engine whose bytes
+            // did not resolve keeps `SpriteState`'s blended rule. Stating it
+            // is the point: an unknown `ZMSK` writes depth.
             zmsk: Some(draw.zmsk.unwrap_or(state.zmsk)),
             lit: false,
             second_pass: false,
@@ -1200,9 +1192,8 @@ fn build_particle_content(
             // A GS raster pixel, after projection.
             particle_draw::ElementShape::Point => flags |= FLAG_PARTICLE_POINT,
             particle_draw::ElementShape::LineStrip => flags |= FLAG_PARTICLE_LINE,
-            // The capture under the fragment, as `_$Vu1ScreenUVShader`, with
-            // the filter's own scale (SetAttribute arm 5, USA 200690..2006CC:
-            // TRISTRIP | TME).
+            // The capture under the fragment, as the screen-UV shader reads
+            // it, with the filter's own scale (attribute arm 5: TRISTRIP | TME).
             particle_draw::ElementShape::FilterSprite { .. } => {
                 flags |= FLAG_SCREEN_CAPTURE | FLAG_PARTICLE_FILTER;
             }
@@ -1268,29 +1259,16 @@ fn build_particle_content(
     Ok(())
 }
 
-/// Write one tick's particle corners for one camera basis.
-///
-/// `right`/`up` are
-/// [`lycoris_render::particle_draw::camera_billboard_axes`] of the view the
-/// picture is drawn from. The quad follows the selected VU particle program;
-/// ordinary sprites use `M = R(theta) . diag(Sx, Sy)`, renderer 4 supplies its
-/// head/tail ribbon, and renderer 6 is camera-independent. Each GS corner
-/// colour is one whole byte per lane: record modulation and the VU colour-rate
-/// stage are already applied, and the VU's `ftoi0` truncation is reproduced.
-/// `locked` is the SubCamera's billboard basis: an engine that takes its
-/// owner's specified camera faces that camera, not the game camera.
-/// The retail clip judgement `vu1_lineparticle_renderer` makes per stream
-/// vertex: `CLIPw.xyz` of the position through VU 0x55..0x58, which
-/// `_$Vu1StandardInitMatrix` (DEBUG 391FF0, slots 111..123) stores as the
-/// camera's ClipMatrix (VU 0x38, `CCamera+0x340` built by CMatrix::ClipMatrix
-/// USA 1EB970 in MakeCameraMatrix 1B5148) times the object's view matrix. A
-/// vertex is inside when every lane of `clip.xyz` lies in `[-|w|, +|w|]`.
+/// The clip judgement the line-particle VU program makes per stream vertex:
+/// `CLIPw.xyz` of the position through VU 0x55..0x58, which hold the camera's
+/// clip matrix (VU 0x38) times the object's view matrix. A vertex is inside
+/// when every lane of `clip.xyz` lies in `[-|w|, +|w|]`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ParticleClip {
-    /// World to retail view (z forward), [`GameCamera::clip_rows`] of the
+    /// World to game view (z forward), [`GameCamera::clip_rows`] of the
     /// identity model.
     view: [[f32; 4]; 3],
-    /// [`GameCamera::clip_matrix`], the ported ClipMatrix.
+    /// [`GameCamera::clip_matrix`], the camera's clip matrix.
     clip: [[f32; 4]; 4],
 }
 
@@ -1313,7 +1291,7 @@ impl ParticleClip {
         Self { view, clip }
     }
 
-    /// No clip flag: the vertex is within the ClipMatrix box.
+    /// No clip flag: the vertex is within the clip matrix's box.
     pub(crate) fn inside(&self, point: [f32; 3]) -> bool {
         let row = |r: [f32; 4]| r[0] * point[0] + r[1] * point[1] + r[2] * point[2] + r[3];
         let view = [row(self.view[0]), row(self.view[1]), row(self.view[2]), 1.0];
@@ -1332,12 +1310,23 @@ pub(crate) struct ParticleFrame {
     /// The game camera's clip judgement; `None` (inspection camera, or a
     /// degenerate clip window) leaves every segment to host clipping.
     pub clip: Option<ParticleClip>,
-    /// The SubCamera's, for engines that take their owner's camera.
+    /// The sub camera's, for engines that take their owner's camera.
     pub locked_clip: Option<ParticleClip>,
-    /// `CFilterTexture::m_ucLatestFilterMode`, the capture mode.
+    /// The filter texture's latest capture mode.
     pub capture_mode: u8,
 }
 
+/// Write one tick's particle corners for one camera basis.
+///
+/// `right`/`up` are
+/// [`lycoris_render::particle_draw::camera_billboard_axes`] of the view the
+/// picture is drawn from. The quad follows the selected VU particle program;
+/// ordinary sprites use `M = R(theta) . diag(Sx, Sy)`, renderer 4 supplies its
+/// head/tail ribbon, and renderer 6 is camera-independent. Each GS corner
+/// colour is one whole byte per lane: record modulation and the VU colour-rate
+/// stage are already applied, and the VU's `ftoi0` truncation is reproduced.
+/// `locked` is the sub camera's billboard basis: an engine that takes its
+/// owner's specified camera faces that camera, not the game camera.
 fn expand_particle_corners(
     build: &ParticleBuild,
     right: [f32; 3],
@@ -1362,7 +1351,7 @@ fn expand_particle_corners(
         for element in &draw.elements {
             let mut quad = element.quad_for(draw.shape, right, up);
             match draw.shape {
-                // `fcand 0xFFF` after each CLIPw (DEBUG 392758, 392898): a
+                // `fcand 0xFFF` after each CLIPw: a
                 // vertex is stored with ADC when either end of its segment
                 // has a clip flag, so the segment draws nothing. Unwidened,
                 // the host quad has no area.
@@ -1374,8 +1363,8 @@ fn expand_particle_corners(
                         quad.uvs = [[0.0; 2]; 4];
                     }
                 }
-                // ST/Q adds VU 0x27's engine offset (+0xA78/+0xA7C) to the
-                // screen mapping; carried in native GS pixels in `uv`.
+                // ST/Q adds VU 0x27's engine offset to the screen mapping;
+                // carried in native GS pixels in `uv`.
                 particle_draw::ElementShape::FilterSprite { uv_offset, .. } => {
                     quad.uvs =
                         [particle_draw::filter_uv_offset_pixels(uv_offset, frame.capture_mode); 4];
@@ -1428,7 +1417,7 @@ fn append_particle_quad(
         word[20..24].copy_from_slice(&colour);
         word[24..28].copy_from_slice(&flags.to_le_bytes());
         if flags & FLAG_PARTICLE_POINT != 0 {
-            // Native POINT has no world-space width. Its four host vertices
+            // A GS POINT has no world-space width. Its four host vertices
             // share one position and encode raster-pixel corners for vs_main.
             word[28..32].copy_from_slice(&((corner & 1) as f32).to_le_bytes());
             word[32..36].copy_from_slice(&((corner >> 1) as f32).to_le_bytes());
@@ -1475,9 +1464,9 @@ fn resolve_particle_materials(
             other("particle content names images but its source pack is not pinned")
         })?;
         item.material = match image {
-            // CParticleEngine::InitFilterTexturePage (USA 1FFAA0) looks up
-            // the FilterTexture name (0x4674404C) and binds CFilterTexture's
-            // capture, the frame painted before bucket 8.
+            // The particle engine looks up the FilterTexture name
+            // (0x4674404C) and binds the filter texture's capture, the frame
+            // painted before bucket 8.
             None if flags & FLAG_PARTICLE_FILTER != 0 => library.filter_texture_material()?,
             Some(image) => library.resolve_particle(
                 device,
@@ -1639,8 +1628,8 @@ fn alpha_test_discards_triangle(
 
 /// Which part of the prepared submission order one colour pass records.
 ///
-/// The console resolves a character's shadow at an insertion point in the
-/// object manager's list — after the background receivers and before the
+/// A character's shadow is resolved at an insertion point in the object
+/// manager's list — after the background receivers and before the
 /// characters (`paint.rs::shadow_resolve_index`) — so the colour pass is
 /// recorded in two spans with the counter/stencil/resolve pass between them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2264,7 +2253,7 @@ struct TriangleCoverage {
     /// Only unclipped, finite triangles can qualify for the shared-edge rule.
     corners: Option<[RasterCorner; 3]>,
     // Shared endpoints require identical shader projection inputs, including
-    // the selected main/SubCamera and the actual pass viewport. No hash.
+    // the selected main/sub camera and the actual pass viewport. No hash.
     projection_rows: [[u32; 4]; 4],
     projection_viewport: [u32; 4],
     /// Rows of any transform the shader applies before `projection_rows`:
@@ -2479,7 +2468,8 @@ fn triangle_coverage(
 /// retained in its own content and concatenated into the scene's list.
 #[derive(Clone)]
 pub struct RetainedShadow {
-    /// Actual renderer+59D bit1 restored by the primary colour epilogue.
+    /// The renderer's persistence flags bit 1, restored by the primary colour
+    /// epilogue.
     pub framebuffer_alpha_msb: bool,
     pub native: lycoris_engine::animation_shadow::ShadowObject,
     pub model_index: u32,
@@ -2494,8 +2484,8 @@ pub struct RetainedShadow {
     pub parameters: Option<lycoris_formats::ssf::VolumeShadowParameters>,
     /// World-space triangle corners, three per triangle.
     pub vertices: Vec<[f32; 3]>,
-    /// World translation of the shadow object itself (`+0x9C/+0xAC/+0xBC`),
-    /// which the above-light gate and the height fade read.
+    /// World translation of the shadow object itself, which the above-light
+    /// gate and the height fade read.
     pub shadow_position: [f32; 3],
 
     pub caster_position: [f32; 3],
@@ -2526,7 +2516,7 @@ pub struct ScenePass {
 
     bustup_camera_buffer: [wgpu::Buffer; 2],
     bustup_camera_bind: [wgpu::BindGroup; 2],
-    /// The manager list's CLensFlare objects as this content holds them.
+    /// The manager list's lens-flare objects as this content holds them.
     lens_flares: Vec<materials::LensFlareSource>,
     /// Source-declared object-manager textures. Each target is rendered from
     /// its own camera immediately before the ordinary scene samples it.
@@ -2558,7 +2548,7 @@ pub struct ScenePass {
     /// local: no package's vertex base, item base or triangle indices move.
     particles: ParticleBuild,
     particle_offset: PackageOffsets,
-    /// Each receiving mesh's last projector (CPolygonObject `+0x780`).
+    /// Each receiving mesh's last projector.
     projector_memory: crate::projector_pass::ReceiverMemory,
     /// The flat buffers hold a projector block (between the packages and the
     /// particles). Only then, or while the map publishes projectors, does a
@@ -2620,7 +2610,7 @@ pub struct ScenePass {
     pub diagnostics: Vec<String>,
     pub stats: SceneStats,
     pub options: SceneOptions,
-    /// Model indices of the background placements the console paints before the
+    /// Model indices of the background placements painted before the
     /// shadow resolve. Empty means no receiver, which `shadow_resolve_index`
     /// answers with `None` and the report states as `shadows.no-receiver`.
     pub receivers: Vec<u32>,
@@ -2656,15 +2646,15 @@ pub(crate) struct SceneColourTarget<'a> {
 
 /// One package drawn into a scene, with the identity the paint order needs.
 ///
-/// The console's object array is append-only and `model_index` is its creation
-/// order (`scene-preparation.md`, "Explicit ordering"), so a map placed before
-/// a character gets the lower index and therefore paints first inside bucket 0
-/// — which is exactly where the shadow resolve is inserted.
+/// The object array is append-only and `model_index` is its creation order,
+/// so a map placed before a character gets the lower index and therefore
+/// paints first inside bucket 0 — which is exactly where the shadow resolve
+/// is inserted.
 pub struct ScenePackage<'a> {
-    /// Ordinary AttachData/clone camera receipt, distinct from SC2D bustups.
+    /// The ordinary attach/clone camera receipt, distinct from SC2D bustups.
     pub model_camera_binding: Option<lycoris_engine::session::ModelCameraBinding>,
     pub filter_capture_mode: Option<u8>,
-    /// +59D at CreateTree for a retained map resource. This remains valid for
+    /// The persistence flags at tree creation for a retained map resource. This remains valid for
     /// static maps and every FSS tree, independently of a sampled animation.
     pub renderer_constructor_flags_59d: Option<u8>,
     /// Optional immutable pixels from the loader, pinned to these exact bytes.
@@ -3762,31 +3752,14 @@ impl ScenePass {
 
     /// Rewrite the content of the placements one tick changed, in place.
     ///
-    /// This is the **content** half of the upload policy
-    /// ([`crate::presentation::PoseUploadPolicy`]). A scene's *topology* —
-    /// which packages are drawn, in which order, at which `model_index` — is a
-    /// layout generation and still rebuilds. What a tick changes inside one
-    /// generation is where each placement stands and how it is posed, and that
-    /// reaches the GPU as **vertex data**: `lycoris_render::pose::prepare_posed`
-    /// and `scene::build_package_posed` are re-run for the changed placements
-    /// only, and their world-space positions, UVs, shaded colours and flags are
-    /// written back into the vertex buffer at the offsets those placements
-    /// already occupy. The shader module, every pipeline, the material library
-    /// with its decoded images, the paint order and every unchanged package's
-    /// bytes are untouched.
-    ///
-    /// **A placement whose [`ContentKey`] is unchanged writes nothing.** The key
-    /// is the package bytes, the composed root matrix and the *address* of the
-    /// immutable published pose page ([`LivePlacement::page`]), which the
-    /// session republishes unchanged for as long as an actor's rows do not move.
-    /// The caller pins every uploaded page for as long as it is uploaded, so a
-    /// freed page's address can never be mistaken for a live one.
-    ///
-    /// A placement whose byte length **grows or shrinks** — a pose whose
-    /// visibility lanes changed which records the paint list carries — cannot
-    /// keep its offsets, so the scene is concatenated again from the retained
-    /// per-package content and the buffers are grown when the result no longer
-    /// fits. That is counted separately; it is not the per-tick path.
+    /// The **content** half of [`crate::presentation::PoseUploadPolicy`]: a
+    /// topology change still rebuilds, but changed placements re-run
+    /// `lycoris_render::pose::prepare_posed` and `scene::build_package_posed`
+    /// and write their vertex data back at the offsets they occupy. A
+    /// placement whose [`ContentKey`] (package bytes, root matrix and pinned
+    /// pose page address) is unchanged writes nothing. One whose byte length
+    /// **grows or shrinks** makes the scene concatenate again from the
+    /// retained per-package content, counted separately.
     pub fn rewrite_content(
         &mut self,
         device: &wgpu::Device,
@@ -4017,8 +3990,8 @@ impl ScenePass {
         rewrite.particles_rewritten = particles_changed;
         rewrite.particle_engines = self.particles.engines;
         rewrite.particle_quads = self.particles.quads;
-        // The map's projectors (CProjectorManager, published per picture).
-        // A projector moves every tick and GetProjector chooses per receiver,
+        // The map's projectors (the projector manager, published per picture).
+        // A projector moves every tick and the projector is chosen per receiver,
         // so while any exists, or the buffers still hold a projector block,
         // the scene is laid out again. With none, both are false and this
         // rewrite takes exactly the paths it took before projectors existed.
@@ -4217,26 +4190,15 @@ impl ScenePass {
 
     /// Expand this tick's particle quads for one camera and upload them.
     ///
-    /// The billboard is the only part of a sprite that depends on where the
-    /// picture is drawn from, and the camera is not known where the tick is
-    /// prepared: a Run publishes a `CameraFrame` or it does not, and the
-    /// presenter falls back to the free camera. So the tick's content carries
-    /// the elements and their centres, and the corners are written here, per
-    /// camera, exactly as the migration reference expands with the picture
-    /// camera in `ParticleCast.attach` — and, like it, this advances no pool
-    /// and reads no live world.
+    /// The billboard depends on the camera, which is not known where the tick
+    /// is prepared, so the corners are written here, per camera, advancing no
+    /// pool and reading no live world. An unmoved basis writes nothing.
     ///
-    /// A camera whose basis has not moved writes nothing.
-    ///
-    /// `view_rows` is `GameCamera::view()` — world-to-view applied as
-    /// `M * point`, so the camera's axes are the matrix's **rows** (the same
-    /// reading [`Self::eye`] makes of row 2). The billboard basis therefore
-    /// comes from [`lycoris_render::particle_draw::camera_billboard_axes`] and
-    /// **not** from `sprites::billboard_axes`, which takes the columns of this
-    /// crate's row-vector layout: the two conventions are transposes, and using
-    /// the wrong one leaves the quad square but in a plane that is not the
-    /// camera's, collapsing every sprite to a sliver whenever the camera is
-    /// rotated.
+    /// `view_rows` is `GameCamera::view()` (world-to-view as `M * point`), so
+    /// the camera's axes are its **rows**: the basis comes from
+    /// [`lycoris_render::particle_draw::camera_billboard_axes`], **not** from
+    /// `sprites::billboard_axes`, which takes columns; the transposed basis
+    /// collapses every sprite to a sliver whenever the camera is rotated.
     fn expand_particles(
         &self,
         queue: &wgpu::Queue,
@@ -4632,16 +4594,16 @@ impl ScenePass {
     }
 
     /// Fit to window: the canvas the main camera draws this picture into,
-    /// set before [`Self::prepare`]. The screen-locked SubCamera keeps its
-    /// retail window, lens, near plane and guard band; only its visible
-    /// window grows by the same extent, so the retail window lands on the
+    /// set before [`Self::prepare`]. The screen-locked sub camera keeps its
+    /// native window, lens, near plane and guard band; only its visible
+    /// window grows by the same extent, so the native window lands on the
     /// composed 16:9 frame at the size 16:9 mode gives it over the whole
     /// picture. [`lycoris_render::view::CanvasExtent::NONE`] keeps every bit.
     pub(crate) fn set_canvas(&self, canvas: lycoris_render::view::CanvasExtent) {
         self.canvas.set(canvas);
     }
 
-    /// The screen-locked SubCamera's scissor under a Fit to window canvas:
+    /// The screen-locked sub camera's scissor under a Fit to window canvas:
     /// the composed 16:9 frame inside `viewport`, within `outer` (the
     /// scissor the draw already has). None without a canvas, which keeps
     /// every draw as it was.
@@ -4752,9 +4714,9 @@ impl ScenePass {
         Ok(())
     }
 
-    /// SetTag mode 2 is evaluated at draw preparation, after the worker has
+    /// Texture tag mode 2 is evaluated at draw preparation, after the worker has
     /// posed each mesh and before this view samples its material. Only a real
-    /// game camera supplies the native camera pointer; the inspection orbit
+    /// game camera supplies the camera pointer; the inspection orbit
     /// leaves the constructor or last retained counters in place.
     fn prepare_camera_scrolls(
         &self,
@@ -5042,7 +5004,7 @@ impl ScenePass {
             // Fit to window: the portrait's 576x416 window is the composed
             // frame, and the camera is widened to the canvas as the scene's
             // own is, so the portrait draws over the whole picture. What the
-            // console's screen edge cut off then shows in the window's extra
+            // native screen edge cut off then shows in the window's extra
             // room, as the layout UI does, instead of a
             // straight cut at the frame's edge. No canvas leaves it as it was.
             let camera = camera.with_canvas(self.canvas.get());
@@ -5361,7 +5323,7 @@ impl ScenePass {
 
     /// Whether this record's fragments read a destination snapshot captured
     /// just before its layer: integer GS Alpha without framebuffer fetch, and
-    /// every DATE record (TEST_1 from `+0x59C`, USA 20E89C..20E8F4), whose
+    /// every DATE record (TEST_1 from the destination-alpha mode), whose
     /// test reads the destination alpha in any blend mode. A DATE record's
     /// triangles are layered like Alpha ones, so each sees the alpha the
     /// records before it wrote, as the GS tests pixel by pixel.
@@ -5772,12 +5734,10 @@ impl ScenePass {
     ) -> Vec<std::ops::Range<usize>> {
         let state = self.clip.borrow();
         debug_assert!(state.draws.get(span.clone()).is_some());
-        // Diagnostic discriminator for the residual Queen yaw-30 reset
-        // variance. This deliberately keeps the normal DX12 workaround
-        // unchanged unless the process opts in: if isolating every submitted
-        // primitive record is stable, the remaining interaction crosses an
-        // opaque/masked attachment write; if it is not, the interaction is
-        // inside a single submission (or outside this scene pass).
+        // `LYCORIS_DX12_PASS_PROBE=all` isolates every submitted primitive
+        // record, to tell whether residual DX12 sample variance crosses an
+        // opaque/masked attachment write or lies inside one submission; the
+        // normal DX12 partition is unchanged unless the process opts in.
         let isolate_all = std::env::var_os("LYCORIS_DX12_PASS_PROBE")
             .is_some_and(|value| value.to_string_lossy().eq_ignore_ascii_case("all"));
         isolate_ranges(span, |index| {
@@ -5874,23 +5834,14 @@ impl ScenePass {
 
     /// The ordered colour-pass units for one canonical submission span.
     ///
-    /// The established fallback splits additive submissions into one pass per
-    /// triangle, keeps other blended submissions at one pass per record, and
-    /// leaves opaque submissions in contiguous runs. On affected NVIDIA DX12
-    /// multisample adapters, the HAL attachment boundary permits one public
-    /// pass while additive records retain one indexed draw per triangle. A
-    /// one-draw-per-record synthetic control was stable after the additive
-    /// source term gained the GS's integer truncation, but actual Queen yaw 30
-    /// retained residual DX12 4x sample variance with that shape.
-    /// `LYCORIS_DX12_PASS_PROBE=records` restores the former all-blended-record
-    /// candidate; `disjoint` groups only additive triangles with conservatively
-    /// non-overlapping fragment-quad footprints; and `sphere-triangles`,
-    /// `blend-triangles`, and `triangles-all` retain narrower and broader
-    /// investigation controls. `same-pass` removes the diagnostic partition
-    /// boundaries while retaining one draw call per additive triangle;
-    /// `same-pass-records` also restores one indexed draw per record so the
-    /// automatic HAL boundary can be tested without public-pass restarts. All
-    /// preserve the canonical order and insertion coordinates.
+    /// Additive submissions get one pass per triangle, other blended ones one
+    /// pass per record, and opaque ones contiguous runs. On affected NVIDIA
+    /// DX12 multisample adapters the HAL attachment boundary permits one
+    /// public pass while additive records keep one draw per triangle.
+    /// `LYCORIS_DX12_PASS_PROBE` selects other partitions for measurement
+    /// (`records`, `disjoint`, `sphere-triangles`, `blend-triangles`,
+    /// `triangles-all`, `same-pass`, `same-pass-records`). All preserve the
+    /// canonical order and insertion coordinates.
     pub(crate) fn ordered_pass_ranges(
         &self,
         span: std::ops::Range<usize>,
@@ -6189,7 +6140,7 @@ impl ScenePass {
         (state.resolve_at, state.draws.len())
     }
 
-    /// USA1F1BE8..1F1C30 queues CPersistence after buckets0..3 and before4..12.
+    /// The persistence filter is queued after buckets 0..3 and before 4..12.
     /// Return the boundary in the same prepared submission coordinates used
     /// by `encode_colour_range`, retaining even fully clipped records.
     pub(crate) fn persistence_boundary(&self) -> io::Result<usize> {
@@ -6207,9 +6158,8 @@ impl ScenePass {
         Ok(state.draws.len())
     }
 
-    /// `MakePaintingListSub` paints lists 0..6 (`+0x43A8`, 1F2660..1F27A8),
-    /// then the unmasked CLightGlare and CLightGlarePrepare (1F27B0..1F2878),
-    /// then the depth-sorted list 7 (`+0x43C4`). Return the first draw of
+    /// The paint order is lists 0..6, then the unmasked light glare and its
+    /// preparation, then the depth-sorted list 7. Return the first draw of
     /// list 7 or later.
     pub(crate) fn light_prepare_boundary(&self) -> io::Result<usize> {
         let state = self.clip.borrow();
@@ -6230,9 +6180,8 @@ impl ScenePass {
         &self.lens_flares
     }
 
-    /// CLensFlare::IsTransparent 1DCC80 sets class 9, so it paints in list
-    /// `+0x43CC` (MakePaintingListSub files class n at `+0x43A8 + 4n`),
-    /// unsorted, in creation order. The flares were created with their tree
+    /// A lens flare is transparency class 9, so it paints in list 9 (class n
+    /// goes in list n), unsorted, in creation order. The flares were created with their tree
     /// and are placed after every other class-9 object, before class 10.
     pub(crate) fn lens_flare_boundary(&self) -> io::Result<usize> {
         let state = self.clip.borrow();
@@ -6249,9 +6198,9 @@ impl ScenePass {
         Ok(state.draws.len())
     }
 
-    /// CHDR_FrameFilter paints from MakePaintingListSub's slot `+0x447C`
-    /// (USA 1F2C38): after the bucket-8 list and CFilterLockFree, before the
-    /// bucket-9 list. Return the first draw of bucket 9 or later.
+    /// The depth-of-field filter paints after the bucket-8 list and the
+    /// lock-free filter, before the bucket-9 list. Return the first draw of
+    /// bucket 9 or later.
     pub(crate) fn depth_of_field_boundary(&self) -> io::Result<usize> {
         let state = self.clip.borrow();
         for (position, (index, _, _)) in state.draws.iter().enumerate() {
@@ -6267,8 +6216,8 @@ impl ScenePass {
         Ok(state.draws.len())
     }
 
-    /// CLightFlare paints after the transparent list (`MakePaintingListSub`
-    /// 0x1F2A38), before `CFilterTexture` and the bucket-8 list.
+    /// The light flare paints after the transparent list, before the filter
+    /// texture and the bucket-8 list.
     pub(crate) fn light_flare_boundary(&self) -> io::Result<usize> {
         let state = self.clip.borrow();
         for (position, (index, _, _)) in state.draws.iter().enumerate() {
@@ -6284,8 +6233,8 @@ impl ScenePass {
         Ok(state.draws.len())
     }
 
-    /// Camera Setup programs TEX1_1=0x61 (USA1B55F4..1B5644). Fold the
-    /// effective material packets in actual paint order up to CPersistence;
+    /// The camera setup programs TEX1_1=0x61. Fold the effective material
+    /// packets in actual paint order up to the persistence filter;
     /// clipping geometry does not remove a preceding GS register packet.
     pub(crate) fn persistence_tex1(&self) -> io::Result<u64> {
         let boundary = self.persistence_boundary()?;
@@ -6381,7 +6330,7 @@ impl ScenePass {
         retained.clear();
         retained.extend(orders.into_iter().filter(|(_, serial)| *serial != 0));
         // Tail mesh indices encode their shared object-manager admission key,
-        // so unsorted strips interleave with model births in native order.
+        // so unsorted strips interleave with model births in the game's order.
         retained.extend(tails::registration_order(&self.particles.paint));
     }
     fn filter_order_impl(
@@ -6481,7 +6430,7 @@ impl ScenePass {
         let mut phase = cost.as_ref().map(|_| Instant::now());
         // The ordinary camera pointer survives model cloning independently
         // of the constructor-cleared bucket bit. A sorted inherited object
-        // must therefore score depth from SubCamera, like its draw/culling.
+        // must therefore score depth from the sub camera, like its draw/culling.
         // Explicit portrait and multipass contexts override that pointer.
         let specified_eye = if bustup_slot.is_none() && multipass.is_none() {
             self.sub_camera.as_ref().map(camera_eye)
@@ -7282,7 +7231,7 @@ struct PackagePlan {
     /// The command-plan identity this plan was built under.
     paint: u64,
     renderer_constructor_flags_59d: Option<u8>,
-    /// Map tree nodes after AttachData's SetPersistenceAll(false). Keys use
+    /// Map tree nodes after attaching the data clears every persistence flag. Keys use
     /// the actual chain segment and local node, including unanimated trees.
     constructor_persistence: BTreeMap<(usize, usize), u8>,
 
@@ -7291,9 +7240,9 @@ struct PackagePlan {
     texture_record_digest: u64,
     static_texture_comparison: bool,
     /// The bust-up slot the items were submitted under. Each item carries it
-    /// for the per-slot draw filter, so a bust-up that changes slot (USA
-    /// `CTalkBustupTotalControl::Create` 0x2EEC00 moving an existing one,
-    /// 0x2EED00..0x2EED9C) must replan; a reused plan drew it in neither slot.
+    /// for the per-slot draw filter, so a bust-up that changes slot (creating
+    /// a bust-up can move an existing one) must replan; a reused plan drew it
+    /// in neither slot.
     bustup_slot: Option<u8>,
     /// The submitted paint items, after the entry script's hides.
     items: Vec<DrawItem>,
@@ -7344,7 +7293,7 @@ struct ReflectRecord {
     normals: Vec<[f32; 3]>,
     world: lycoris_assets::skin::MatrixRows,
     blocks: Vec<lycoris_render::reflect::CameraUvBlock>,
-    /// Selector 44 replaces alpha after the native lighting shader. Kept
+    /// Selector 44 replaces alpha after the lighting shader. Kept
     /// beside Reflect so a draw carrying both updates one vertex block once.
     fresnel: Option<lycoris_render::fresnel::Fresnel>,
     bustup: bool,
@@ -7353,7 +7302,8 @@ struct ReflectRecord {
     clone_passes: u32,
 }
 
-/// One draw's posed native object matrix and material owner for SetTag mode 2.
+/// One draw's posed object matrix and material owner for texture tag
+/// mode 2.
 #[derive(Clone, Copy)]
 struct CameraScrollRecord {
     item: usize,
@@ -7369,7 +7319,7 @@ struct PackageBuild {
     /// whole parameter set for a portrait package, `None` for a scene one.
     bustup: Option<BustupDraw>,
     /// The clone's posed `BustupBase` world matrix (or its root's), whole:
-    /// the portrait camera hangs off this node (USA 002EEB64), so it inherits
+    /// the portrait camera hangs off this node, so it inherits
     /// the node's rotation as well as its translation.
     bustup_node: Option<lycoris_assets::skin::MatrixRows>,
     /// The material-library identity this package's slots resolve under. It is
@@ -7413,7 +7363,7 @@ struct PackageBuild {
     items: Vec<SceneItem>,
     shadows: Vec<RetainedShadow>,
     sphere_centers: Vec<[f32; 3]>,
-    /// One world sphere per paint item: ViewFrustumCulling1F4170 scores the
+    /// One world sphere per paint item: the view-frustum culling scores the
     /// sorted-bucket depth from the object's placed sphere, not the authored
     /// FPS one, so each frame's node matrix moves it with the model.
     sort_spheres: Vec<Option<lycoris_render::paint::BoundingSphere>>,
@@ -7425,13 +7375,14 @@ struct PackageBuild {
 
 #[derive(Default)]
 struct ShadeInputs {
-    /// Class110 calls PrepareLight again after installing flatten*world.
+    /// Class 110 prepares its lights again after installing flatten*world.
     /// Own the exact manager facts used by this retained picture.
     projected_lights: Option<Arc<materials::LightBindings>>,
-    /// Native class110 replaces +560.W before PrepareLight's cap and VU FTOI.
+    /// Class 110 replaces the colour rate's W before the light preparation's
+    /// cap and VU FTOI.
     /// Keep the remaining renderer/manager factors separately from its bytes.
     projected_alpha: Vec<Option<ProjectedVertexAlpha>>,
-    /// The posed normals `_$Vu1ShaderLambert` reduces against the light
+    /// The posed normals the Lambert shader reduces against the light
     /// directions, in vertex order. Zero for a vertex whose record was not lit,
     /// which never reads them.
     normals: Vec<[f32; 3]>,
@@ -7817,7 +7768,7 @@ impl PreparedSceneContent {
                 self.particle_sources.clear();
             }
         }
-        // All named RGB equations now have native integer semantics: Alpha
+        // All named RGB equations have GS integer semantics: Alpha
         // reads the ordered destination, Add floors its source contribution,
         // and Subtract ceils the positive term before reverse subtraction.
         self.valid = true;
@@ -8486,14 +8437,13 @@ fn projector_pass_flags(key: PipelineKey, record_flags: u32) -> u32 {
         | FLAG_PROJECTOR
 }
 
-/// `CPolygonObject::SpecialTextureProcess` (USA 20E430) for one package's
-/// receiving records: which records receive and what GetProjector is given.
-/// A receiving record is a first-pass record of an FPS whose header `+0x54`
-/// has bit 1 and whose packet header quad `0x14 .x` (FPS record `+0x120`, by
-/// the `blend.rs` quad mapping) is set; GetProjector takes the node `+0x10`
-/// mask (CreateTree 23B35C stores it at `+0x590`) and the record's placed
-/// sphere (`+0x7B0`, GetBoundingSphere 20AF40). The first record's GIFtag
-/// upper word is InitProjectorTexture's `+0x114` source (209FD4).
+/// The projector-receiving records of one package, and what the projector
+/// choice is given. A receiving record is a first-pass record of an FPS whose
+/// header `+0x54` has bit 1 and whose packet header quad `0x14 .x` (FPS
+/// record `+0x120`, by the `blend.rs` quad mapping) is set; the projector
+/// choice takes the node `+0x10` mask and the record's placed bounding
+/// sphere. The first record's GIFtag upper word is the projector texture's
+/// source.
 fn projector_receivers<'a>(
     package: &ScenePackage<'_>,
     build: &'a PackageBuild,
@@ -8541,7 +8491,7 @@ fn projector_receivers<'a>(
                 .and_then(|at| segment.data.get(at..at.checked_add(4)?))
                 .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
         };
-        // `ilw.x vi2, 0x14(vi14)` (39C348) gates the shader per packet.
+        // `ilw.x vi2, 0x14(vi14)` gates the shader per packet.
         if word(record_index, 0x120).is_none_or(|flag| flag == 0) {
             continue;
         }
@@ -8658,7 +8608,7 @@ fn projector_pass_submission(
     ))
 }
 
-/// SpecialTextureProcess and the projector pass for every receiving record
+/// The projector texture processing and pass for every receiving record
 /// of the picture. Every fault is reported through `fault_log` and leaves
 /// that pass out; this never fails the picture.
 #[allow(clippy::too_many_arguments)]
@@ -9005,7 +8955,7 @@ fn build_plan(
         join_items(segments, instances, &preparation.list)?
     };
     if preparation.list.is_empty() {
-        // A package that assembles to nothing draws nothing on the console too;
+        // A package that assembles to nothing draws nothing in the game either;
         // it is a fact about that package, not a reason to refuse the scene the
         // other packages make. Named so the run report can say which one it was.
         plan.empty = true;
@@ -9190,7 +9140,7 @@ fn build_plan(
         });
         let mut live_texture =
             mesh_texture_records(package.texture_modifiers, mesh, segment.offset);
-        // SetTag runs for attached camera scrolls even when no SAF or script
+        // The texture tag runs for attached camera scrolls even when no SAF or script
         // has written their constructor-zero counters. Retain their exact FPS
         // record address so duplicate slots still bind independently.
         if let Some(binding) = item.texture {
@@ -9298,11 +9248,11 @@ fn build_plan(
                 item.node_index, item.record_index
             ));
         }
-        // USA SearchTexture 0x269E40 resolves the FilterTexture name to
-        // CFilterTexture's own texture (gpObjectManager+0x4464, +0xA8): the
-        // frame as painted before bucket 8. `_$Vu1ScreenUVShader` (selector 40)
-        // samples it at the vertex's own projected position, so the texel is
-        // that capture's pixel under the fragment.
+        // The texture search resolves the FilterTexture name to the filter
+        // texture's own texture: the frame as painted before bucket 8. The
+        // screen-UV shader (selector 40) samples it at the vertex's own
+        // projected position, so the texel is that capture's pixel under the
+        // fragment.
         let screen_capture = textured
             && !item.second_pass
             && item.texture.is_some_and(|binding| {
@@ -9325,9 +9275,9 @@ fn build_plan(
             };
         let mut key = PipelineKey::from_item(item, options.backface);
         key.textured = textured;
-        // USA 23B2A8..23B2BC / 23B720..23B734: node flag 0x400 makes the object
-        // +0x59C = 2, and ChangeParameter 20E89C..20E8F4 turns that into DATE=1,
-        // DATM=1 for every record of the packet, second passes included.
+        // Node flag 0x400 sets the object's destination-alpha mode to 2, which
+        // becomes DATE=1, DATM=1 for every record of the packet, second passes
+        // included.
         // Projected shadow objects keep their own destination-alpha passes.
         key.destination_alpha = !item.shadow && node_destination_alpha_test(node);
         let flags = submission_shader_flags(key, options.alpha_test, item.sphere_map)
@@ -9526,7 +9476,7 @@ fn prepare_package_content_inner(
                 ));
             }
             diagnostics.push(format!(
-                "{}: LYCORIS_MAP_BILLBOARD_PROBE=207:271 applies native object+0x30 {:?} to FSS node {} ({}) for a transform-only diagnostic",
+                "{}: LYCORIS_MAP_BILLBOARD_PROBE=207:271 applies the measured object rotation {:?} to FSS node {} ({}) for a transform-only diagnostic",
                 package.label,
                 rotation,
                 node_index,
@@ -9813,10 +9763,10 @@ fn object_colour_rate(
         .unwrap_or(fallback)
 }
 
-/// A shadow object's programmable rate. CAutoRateManager's handler walk
-/// (USA 270488..2704C8) admits mesh type 1, shadow objects included, and
-/// PlayTransparentAnimOne writes their slot through SetProgrammableColorRate
-/// (26FFD4), so a character's slot-0 fade fades its shadow with it.
+/// A shadow object's programmable rate. The auto-rate manager's handler walk
+/// admits mesh type 1, shadow objects included, and a transparency animation
+/// writes their slot through the programmable colour rate, so a character's
+/// slot-0 fade fades its shadow with it.
 fn shadow_programmable_rate(
     placement: Option<&LivePlacement<'_>>,
     pose_node: Option<usize>,
@@ -9839,7 +9789,7 @@ fn shadow_programmable_rate(
 }
 
 /// A pose uses local indices in one actual FSS tree. Concatenated ordinals
-/// select actor colour rates, but cannot select this renderer's +59D flags.
+/// select actor colour rates, but cannot select this renderer's persistence flags.
 fn attachment_pose_node(
     placement: Option<&LivePlacement<'_>>,
     attachment: Option<lycoris_assets::assembly::AttachmentSource>,
@@ -9860,8 +9810,8 @@ fn object_persistence_flags(
         .and_then(|(placement, node)| placement.pose.node(node).persistence_flags_59d)
 }
 
-/// Map AttachData invokes SetPersistenceAll(false) after each CreateTree
-/// (USA275928/275F44). A map need not have an animation or a LivePlacement:
+/// Attaching a map clears every persistence flag after each tree is created.
+/// A map need not have an animation or a LivePlacement:
 /// the renderer's birth flags belong to its resource, not its sampled pose.
 fn map_constructor_persistence_flags(
     constructor: Option<u8>,
@@ -9923,7 +9873,7 @@ fn lighting_colour_rate(
     rate
 }
 
-/// PrepareLight already folds the renderer rate into LIGHTSTATE. Keep the
+/// Light preparation already folds the renderer rate into LIGHTSTATE. Keep the
 /// RGBA modifier and the other pose lanes, but let only the admitted shader
 /// apply that rate. Unshaded records still need the posed-unpack colour path.
 fn colour_pose_before_lightstate(
@@ -9937,13 +9887,12 @@ fn colour_pose_before_lightstate(
 }
 
 /// The RGBA modifier's lanes come from the object that owns the modifier, not
-/// from whichever node draws its mesh. USA CreateControllers (22B4E0..22B508)
-/// binds an RGBA channel's CONTROLLIST+0x0C to the type-6 modifier in the
-/// target object's own +0x5A4 list, and SetValue (222C78) writes nothing when
-/// that is null. An attachment instance of the mesh (map 249's Lhana02..07,
+/// from whichever node draws its mesh. An RGBA channel binds to the type-6
+/// modifier in the target object's own modifier list, and writes nothing when
+/// there is none. An attachment instance of the mesh (map 249's Lhana02..07,
 /// drawing WLD_Lhana01's FPS) owns no modifier, so its own RGBA tracks are
 /// dead and the shared modifier keeps the owner's value. The instance keeps its
-/// own object colour rate (+0x560), which is not a modifier lane.
+/// own object colour rate, which is not a modifier lane.
 fn modifier_owner_pose(
     placement: Option<&LivePlacement<'_>>,
     posed: Option<lycoris_render::pose::NodePose>,
@@ -10276,7 +10225,7 @@ fn write_posed_content(
 
     let mut node_tree_fog: BTreeMap<(usize, usize), bool> = BTreeMap::new();
     // The whole world matrix, kept only for the shadow objects' authored
-    // bounding-sphere centre, which the object matrix at `+0x90` transforms.
+    // bounding-sphere centre, which the object matrix transforms.
     let mut node_matrix: BTreeMap<(usize, usize), lycoris_assets::skin::MatrixRows> =
         BTreeMap::new();
     for (tree_segment, segment) in segments
@@ -10353,7 +10302,7 @@ fn write_posed_content(
         );
     }
     if package.bustup.is_some() && build.bustup_node.is_none() {
-        // SetDefaultCloneParam falls back to clone+0x5C (USA 002F0368).
+        // The clone's default parameters fall back to its root object.
         build.bustup_node = Some(root.world);
     }
 
@@ -10363,7 +10312,7 @@ fn write_posed_content(
             .try_reserve_exact(instances.len())
             .map_err(other)?;
         for (index, instance) in instances.iter().enumerate() {
-            // PS2 floats have no NaN: an authored exponent-255 node position
+            // EE floats have no NaN: an authored exponent-255 node position
             // (battle map 367 `Box279`, 0x7FFFFFEB) is near 2^129 there, so
             // that object is never on screen and is not lit here either.
             let identity = instance
@@ -10521,7 +10470,7 @@ fn write_posed_content(
         }
     }
     if replanned {
-        // Which `+0x7D0` pair each record's `_$Vu1UVShiftShader` reads. Its
+        // Which shift pair each record's UV-shift shader reads. Its
         // selector and its parameter quad are stored bytes, so this is a
         // property of the plan and not of the tick.
         build.uv_shift_pairs.clear();
@@ -10661,7 +10610,7 @@ fn write_items(
     shifted
 }
 
-/// Apply the native finite fog comparison to one object's authored sphere
+/// Apply the game's finite fog comparison to one object's authored sphere
 /// after its live node matrix has placed and scaled it. This is kept outside
 /// the vertex loop so the threshold equality and the exact flag written by the
 /// loop can be tested together without reconstructing an FPS package.
@@ -10736,7 +10685,7 @@ fn write_item_rows<const PROBE: bool>(
             if !context.reported_fog_gate {
                 context.reported_fog_gate = true;
                 diagnostics.push(
-                    "fog: the finite object+0x67 sphere gate has no published game camera; affected objects remain unfogged rather than being classified from the inspection camera"
+                    "fog: the object's finite fog-sphere gate has no published game camera; affected objects remain unfogged rather than being classified from the inspection camera"
                         .into(),
                 );
             }
@@ -11731,7 +11680,7 @@ pub(crate) fn check_colour_arithmetic_on(
         },
         // Fog. F = 255 is the GS's own "no fog" byte and is **not** the
         // identity: (C*255 + FC*0) >> 8 loses the top LSB, which is why the
-        // console leaves PRIM.FGE clear on an unfogged record rather than
+        // game leaves PRIM.FGE clear on an unfogged record rather than
         // writing 255 into an enabled one.
         ColourProbe {
             name: "fog.f255",
@@ -12122,25 +12071,11 @@ fn inspection_eye(center: [f32; 3], view_rows: &[[f32; 4]; 4]) -> io::Result<[f3
     }))
 }
 
-/// `clip` with a restricted presentation viewport folded into it, so a pass
-/// that has no viewport of its own lands on the same pixels.
-///
-/// This is **not** a projection change: it is the viewport transform written in
-/// NDC. `set_viewport([x, y, w, h])` maps `pixel_x = (ndc_x*0.5 + 0.5)*w + x`,
-/// and the whole-target NDC of that pixel is
-/// `ndc_x * (w/width) + (w + 2x - width)/width`; the y form carries the row
-/// flip on both sides, so it reduces the same way. Rows 0 and 1 pick up that
-/// scale and offset against row 3; the field of view is untouched, and with the
-/// viewport equal to the target this is the identity.
-///
-/// The shadow counter pass needs it: `shadow_pass::encode` sets a scissor per
-/// volume but no viewport, so a letterboxed frame would otherwise stretch every
-/// volume across the full target while the receivers stayed inside the bars.
 /// The bust-up context's camera for one published slot and one anchor node.
 ///
-/// Free rather than a method so it can be pinned against the console's own
-/// words with no GPU: see
-/// `crate::scene_pass::bustup_tests::the_bustup_camera_reproduces_the_retail_screen_matrix`.
+/// Free rather than a method so it can be pinned against reference words
+/// with no GPU: see
+/// `crate::scene_pass::bustup_tests::the_bustup_camera_reproduces_the_captured_screen_matrix`.
 fn bustup_camera(
     builds: &[PackageBuild],
     slot: u8,
@@ -12163,9 +12098,9 @@ fn bustup_camera(
     Ok(Some((bustup_game_camera(&draw, &node)?, draw)))
 }
 
-/// `node` is the anchor's whole world matrix: SetCameraPosition parents the
-/// slot's hierarchical object to it (`+0x208`, USA 002EEB64), so a posed
-/// anchor rotation turns the camera with it.
+/// `node` is the anchor's whole world matrix: the camera position parents the
+/// slot's hierarchical object to it, so a posed anchor rotation turns the
+/// camera with it.
 pub fn bustup_game_camera(
     draw: &BustupDraw,
     node: &lycoris_assets::skin::MatrixRows,
@@ -12196,12 +12131,11 @@ pub fn bustup_game_camera(
         depth_3d0: configured.gs_z_max as f32,
     };
 
-    // Hierarchical object at (0, -offset.y, 0) in the anchor's frame (USA
-    // 002EEB78), turned by the offset record's rotation (SetPosture 002EEB8C ->
-    // CQuaternion::Euler 1EA830); camera at (0, 0, offset.z) in that object's
-    // (002EEB44), with the constructor's yaw pi (002EF30C, camera+0x208 at
-    // 002EF318). GetCharaOffset 002EF5F8 zeroes the rotation unless +0x10 bit 4
-    // (variant bit 6) is set; slot 1 negates its y (002EEB00..002EEB14).
+    // Hierarchical object at (0, -offset.y, 0) in the anchor's frame, turned
+    // by the offset record's rotation (Euler angles to a quaternion); camera
+    // at (0, 0, offset.z) in that object's, with the constructor's yaw pi. The
+    // character offset zeroes the rotation unless offset flag +0x10 bit 4
+    // (variant bit 6) is set; slot 1 negates its y.
     let [x, y, z] = draw.rotation;
     let rotation = if draw.slot == 1 {
         [x, -y, z]
@@ -12232,6 +12166,17 @@ pub fn bustup_game_camera(
     GameCamera::new(&state, placement, &world)
 }
 
+/// `clip` with a restricted presentation viewport folded into it, so a pass
+/// that has no viewport of its own lands on the same pixels.
+///
+/// This is the viewport transform written in NDC, not a projection change:
+/// `set_viewport([x, y, w, h])` maps `pixel_x = (ndc_x*0.5 + 0.5)*w + x`, whose
+/// whole-target NDC is `ndc_x * (w/width) + (w + 2x - width)/width` (y alike,
+/// with the row flip on both sides). Rows 0 and 1 pick up that scale and
+/// offset against row 3; with the viewport equal to the target this is the
+/// identity. The shadow counter pass needs it: it sets a scissor per volume
+/// but no viewport, so a letterboxed frame would otherwise stretch every
+/// volume across the full target.
 pub fn letterbox_clip(
     clip: &lycoris_assets::skin::MatrixRows,
     viewport: Option<[u32; 4]>,
@@ -12433,15 +12378,6 @@ fn build_pipeline_with(
     })
 }
 
-/// Pair every paint item with the assembled instance and mesh it came from.
-///
-/// `scene::build_package` visits FSS segments in package order and, inside
-/// each, nodes in ascending index; `assembly::prepare` walks the same trees in
-/// the same order and stamps each instance with its own `(tree segment, node)`.
-/// The paint list carries the node index but not the tree, so the tree is
-/// recovered by advancing whenever the node index falls, and **every** pairing
-/// is then verified against the mesh's own triangle count. A pairing that does
-/// not verify is an error, never a guess.
 /// Which paint items a package's [`ScenePackage::hidden_nodes`] removes.
 ///
 /// `identities` is one `(FSS tree ordinal, node index)` per item in submission
@@ -12458,6 +12394,15 @@ fn hidden_item_mask(identities: &[(Option<usize>, u32)], hidden: &[(usize, u32)]
         .collect()
 }
 
+/// Pair every paint item with the assembled instance and mesh it came from.
+///
+/// `scene::build_package` visits FSS segments in package order and, inside
+/// each, nodes in ascending index; `assembly::prepare` walks the same trees in
+/// the same order and stamps each instance with its own `(tree segment, node)`.
+/// The paint list carries the node index but not the tree, so the tree is
+/// recovered by advancing whenever the node index falls, and **every** pairing
+/// is then verified against the mesh's own triangle count. A pairing that does
+/// not verify is an error, never a guess.
 fn join_items(
     segments: &[chain::Segment<'_>],
     instances: &[lycoris_assets::assembly::Instance<'_>],

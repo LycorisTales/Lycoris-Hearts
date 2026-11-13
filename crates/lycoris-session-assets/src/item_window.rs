@@ -36,7 +36,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ItemIcon {
-    /// `record+0x04`, the tile.
+    /// The tile: the item record's u16 at 0x04.
     pub tile: u16,
     /// The item's own kind nibble, `record[0x14] >> 4`.
     pub kind: u8,
@@ -44,9 +44,9 @@ pub struct ItemIcon {
     pub group: u8,
 
     pub palette: u8,
-    /// `sprite+0x18`/`+0x1A`.
+    /// The source UV: the sprite record's u16s at 0x18/0x1A.
     pub source_uv: [u16; 2],
-    /// `sprite+0x20`/`+0x22`, always 32x32.
+    /// The size: the sprite record's u16s at 0x20/0x22, always 32x32.
     pub size: [u16; 2],
 }
 
@@ -229,7 +229,7 @@ impl FaceIcons {
         hash.finish()
     }
 
-    /// Load and index native face-icon disc file 205.
+    /// Load and index face-icon disc file 205.
     pub fn load(source: &dyn AssetSource) -> io::Result<Self> {
         let disk = DiskIndex(FACE_ICON_DISC_FILE);
         let size = source.size(disk)?;
@@ -262,7 +262,7 @@ impl FaceIcons {
                     archive.len()
                 )));
             }
-            // GetKodsIndexFromAlias returns the first matching table row.
+            // An alias lookup returns the first matching table row.
             members.entry(alias).or_insert(slice.offset..end);
         }
         Ok(Self {
@@ -318,7 +318,7 @@ impl FaceIcons {
         Ok(Some(page))
     }
 
-    /// Aliases present in the native archive. Useful for diagnostics without
+    /// Aliases present in the archive. Useful for diagnostics without
     /// decoding every portrait.
     #[must_use]
     pub fn records(&self) -> usize {

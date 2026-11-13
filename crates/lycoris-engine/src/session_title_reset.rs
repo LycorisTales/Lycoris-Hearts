@@ -1,7 +1,7 @@
-//! Same-MainLoop continuation of ResetParameter(reason1) (USA and Japan).
-//! Immutable sources warm while the host runs the native Enix-logo route.
-//! OpeningTitleInit383800 admits script256 at the next recorded real Run;
-//! it never republishes an initial picture or replaces the running clocks.
+//! Same-main-loop continuation of a reason-1 parameter reset (USA and Japan).
+//! Immutable sources warm while the host runs the Enix-logo route. The
+//! opening title admits script 256 at the next recorded real Run; it never
+//! republishes an initial picture or replaces the running clocks.
 use super::*;
 use crate::{
     boot::{TITLE_MAP, TITLE_SCRIPT},
@@ -32,7 +32,7 @@ impl PlaybackSession {
             return Err(crate::accuracy::UnsupportedBehavior::new(
                 "SC03",
                 format!(
-                    "native title continuation covers Reset1's Enix-logo route; reason {} with game-mode tag {} is CTitle's MemoryCardLoadField route",
+                    "title continuation covers the reset's Enix-logo route; reason {} with game-mode tag {} is the title's memory-card load route",
                     receipt.reason, receipt.game_mode_tag
                 ),
                 self.tick().0,
@@ -160,7 +160,7 @@ impl PlaybackSession {
                 "native reset title task registration was displaced",
             ));
         }
-        // CTitle.TitleInit383FB8 preloads Camp3(flags2), then field2(flags3).
+        // Title init preloads camp task 3 (flags 2), then field task 2 (flags 3).
         if self.world.application.set_process_task(3, 2).is_none()
             || self.world.application.set_process_task(2, 3).is_none()
         {

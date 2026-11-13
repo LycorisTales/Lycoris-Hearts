@@ -24,7 +24,7 @@ fn wash(alpha: u32) -> PublishedSprite {
 }
 
 #[test]
-fn native_mirror_swaps_edges_without_reflecting_origin() -> io::Result<()> {
+fn mirror_swaps_edges_without_reflecting_origin() -> io::Result<()> {
     let mut sprite = wash(128);
     sprite.sprite.position = [100, 200];
     sprite.sprite.origin = [3, 4];
@@ -44,7 +44,7 @@ fn native_mirror_swaps_edges_without_reflecting_origin() -> io::Result<()> {
 
 #[test]
 fn rotated_adjacent_tiles_keep_their_shared_edges() -> io::Result<()> {
-    // The console's 811/6 sprites are 512x256, scaled to 512x285 and
+    // Event 811/6's sprites are 512x256, scaled to 512x285 and
     // rotated by pi/2. Host-nearest trig shortened the width to 284.
     for (width, height, scale) in [(512, 256, 1.117f32), (96, 64, 1.0), (127, 53, 1.75)] {
         let step = (f32::from(height) * scale).trunc() as i16;

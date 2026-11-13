@@ -260,7 +260,7 @@ fn a_checkpoint_restore_reproduces_the_same_blocks() -> io::Result<()> {
 }
 
 #[test]
-fn native_master_follows_saturation_and_covers_both_voice_lanes() -> io::Result<()> {
+fn master_volume_follows_saturation_and_covers_both_voice_lanes() -> io::Result<()> {
     let mut timeline = AudioTimeline::try_new(48_000, 60, 1, 1).map_err(clock_error)?;
     timeline.arm_secondary_voice_lane();
     timeline.se_block[..2].copy_from_slice(&[20_000, -20_000]);

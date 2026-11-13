@@ -32,7 +32,7 @@ fn ribbon() -> TailDraw {
 }
 
 #[test]
-fn fixed_strips_keep_world_positions_uv_colour_and_native_render_state() -> io::Result<()> {
+fn fixed_strips_keep_world_positions_uv_colour_and_render_state() -> io::Result<()> {
     let draw = ribbon();
     let mut build = ParticleBuild::default();
     append_content(&[draw.clone()], SceneOptions::default(), &mut build)?;

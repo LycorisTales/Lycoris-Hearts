@@ -78,7 +78,7 @@ fn dialogue_stop_is_unconditional_and_keeps_publication_order() {
 }
 
 #[test]
-fn lip_sync_uses_the_voice_keys_with_the_native_lookahead_and_bias() -> io::Result<()> {
+fn lip_sync_uses_the_voice_keys_with_a_lookahead_and_bias() -> io::Result<()> {
     let lip = VoiceLipEnvelope::new(Arc::from([0u16, 12, 20, 30]), Arc::from([0u8, 7, 0, 3]))?;
     assert_eq!(lip.value_at(0.0, 6.0), 0, "t=9 selects values[0]");
     assert_eq!(lip.value_at(4.0, 6.0), 7, "t=13 selects values[1]");

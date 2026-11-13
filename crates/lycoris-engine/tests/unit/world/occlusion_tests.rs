@@ -32,8 +32,8 @@ fn wall_at(depth: f32) -> Matrix {
     world
 }
 
-/// MakeOccluder 1F5BD0 and micro 0x1AB: a quad facing the camera hides a
-/// sphere wholly behind it, not one in front, beside it or across its edge.
+/// A quad facing the camera hides a sphere wholly behind it, not one in front,
+/// beside it or across its edge.
 #[test]
 fn a_wall_hides_only_what_is_wholly_behind_it() {
     let camera = camera();
@@ -58,8 +58,8 @@ fn a_wall_hides_only_what_is_wholly_behind_it() {
     ));
 }
 
-/// 1F5DFC..1F5E28: a quad seen from behind flips its normals and still
-/// hides, unless it is one-sided.
+/// A quad seen from behind flips its normals and still hides, unless it is
+/// one-sided.
 #[test]
 fn a_quad_seen_from_behind_hides_only_when_two_sided() {
     let camera = camera();
@@ -75,8 +75,7 @@ fn a_quad_seen_from_behind_hides_only_when_two_sided() {
     assert!(listed.is_empty());
 }
 
-/// OcclusionCulling 1F39BC..1F39D8: every occluder's depth gate reads the
-/// first listed occluder's +0x218.
+/// Every occluder's depth gate reads the first listed occluder's depth.
 #[test]
 fn the_first_listed_occluder_gates_every_test() {
     let camera = camera();
@@ -89,8 +88,8 @@ fn the_first_listed_occluder_gates_every_test() {
     assert!(hidden(&listed, nearest, &camera, [0.0, 0.0, 2000.0], 10.0));
 }
 
-/// CreateTree 23DDA8..23DE50: a type-0x1F node's PLCO floats and byte, and
-/// its channels under the Root at the background Root position.
+/// A type-0x1F node's PLCO floats and byte, and its channels under the Root
+/// at the background Root position.
 #[test]
 fn a_tree_occluder_reads_its_segment_under_the_root() {
     let package = package();

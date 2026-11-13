@@ -62,7 +62,7 @@ fn digest(store: &TailStore) -> Vec<u32> {
 }
 
 #[test]
-fn authored_pairs_build_a_world_mesh_with_the_native_alpha_ramp() {
+fn authored_pairs_build_a_world_mesh_with_the_tail_alpha_ramp() {
     let mut store = make();
     let effect = &mut store.effects_mut()[0];
     assert!(effect.draw().is_none()); // Seed pair has no strip predecessor.
@@ -94,7 +94,7 @@ fn authored_pairs_build_a_world_mesh_with_the_native_alpha_ramp() {
 }
 
 #[test]
-fn pause_halt_and_invisibility_preserve_the_native_order() {
+fn pause_halt_and_invisibility_preserve_their_order() {
     let mut store = make();
     store.set_settings(
         owner(),
@@ -110,7 +110,7 @@ fn pause_halt_and_invisibility_preserve_the_native_order() {
     hidden.visibility = 0.0;
     hidden.owner_no_render = true;
     assert!(!store.effects_mut()[0].run(hidden, true));
-    assert_eq!(digest(&store), snapshot); // App pause skips Radi's whole branch.
+    assert_eq!(digest(&store), snapshot); // App pause skips the game's whole branch.
     hidden.halted = true;
     assert!(!store.effects_mut()[0].run(hidden, false));
     assert_eq!(store.effects()[0].head(), 4);
@@ -134,7 +134,7 @@ fn clear_retains_head_counter_material_and_checkpoint_replay() {
         let effect = &mut staged.effects_mut()[0];
         effect.clear(frame(7.0));
         assert_eq!(effect.head(), (before + 4) % 5);
-        assert_eq!(effect.live_count(), live + 1); // Native Init does not reset +3A.
+        assert_eq!(effect.live_count(), live + 1); // Init does not reset the live count.
         effect.run(frame(8.0), false);
         let draw = effect.draw().unwrap();
         assert_eq!(draw.transparent_mode, 1);
@@ -146,7 +146,7 @@ fn clear_retains_head_counter_material_and_checkpoint_replay() {
 #[test]
 fn character_mosaic_defaults_clamp_and_draw_after_the_second_run() {
     let mut mosaic = CharacterMosaic::new(owner(), 7, *b"Root\0\0\0\0\0\0\0\0\0\0\0\0", 0, 41);
-    // CMosaicFilter ctor 3068A0: intensity 1, distance 50, level 2.
+    // The mosaic's defaults: intensity 1, distance 50, level 2.
     assert_eq!(
         (mosaic.level, mosaic.distance, mosaic.intensity),
         (2, 50.0, 1.0)

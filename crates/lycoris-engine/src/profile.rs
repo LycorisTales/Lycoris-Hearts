@@ -36,7 +36,7 @@ pub enum FieldWidth {
 ///
 /// This is presentation metadata only: it changes no bound, no accessor and no
 /// stored byte. It exists so a UI can group the record into things a player
-/// recognises without inventing a name for a field this port cannot cite.
+/// recognises without inventing a name for a field whose meaning is unknown.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -107,7 +107,7 @@ pub struct PersonalField {
 }
 
 impl PersonalField {
-    /// True when this port knows what the field *is*, not merely where it is.
+    /// True when what the field *is* is known, not merely where it is.
     /// A player-facing page shows the rest only on request.
     #[must_use]
     pub fn is_named(&self) -> bool {
@@ -198,7 +198,7 @@ pub const PERSONAL_FIELDS: &[PersonalField] = &[
         min: 0,
         max: 999,
         read_only: false,
-        evidence: "no character parameter store arm found; offset/width from the Avoid/Luck base+bonus pair shape and the console record (Jack 25)",
+        evidence: "no character parameter store arm found; offset/width follow the Avoid/Luck base+bonus pairs, and Jack's record holds 25",
     },
     PersonalField {
         key: "attack_bonus",
@@ -210,7 +210,7 @@ pub const PERSONAL_FIELDS: &[PersonalField] = &[
         min: -999,
         max: 999,
         read_only: false,
-        evidence: "pair partner of +0x14, as +0x1E is of +0x1C (0x002A07B8-0x002A07C0)",
+        evidence: "pair partner of +0x14, as +0x1E is of +0x1C",
     },
     PersonalField {
         key: "defence",
@@ -318,7 +318,7 @@ pub const PERSONAL_FIELDS: &[PersonalField] = &[
         min: 0,
         max: 255,
         read_only: true,
-        evidence: "character parameter 067 USA286930 reads CLifeData+0x25 and has no store arm; parameter 012 reads ailment instead",
+        evidence: "character parameter 067 reads record offset 0x25 and has no store arm; parameter 012 reads ailment instead",
     },
     PersonalField {
         key: "ailment",
@@ -330,7 +330,7 @@ pub const PERSONAL_FIELDS: &[PersonalField] = &[
         min: 0,
         max: 255,
         read_only: true,
-        evidence: "character parameter 012 USA289280 reads raw ailment at CLifeData+0x54; its store is inert",
+        evidence: "character parameter 012 reads the raw ailment at record offset 0x54; its store is inert",
     },
     PersonalField {
         key: "field_55",
@@ -438,7 +438,7 @@ pub const PERSONAL_FIELDS: &[PersonalField] = &[
         min: 0,
         max: 255,
         read_only: false,
-        evidence: "character parameter 017 USA reads and writes character data+0x7E; native changed writes normalize nonzero +0x7C/+0x7D under character person+0x332 bit6 with +0x08 bit6 clear, then clear +0x08 bit6; the script owner handles raw signed requests before byte storage; Blackjack action 1470#7.1/2/1 writes 1 with person264 +0x332 clear",
+        evidence: "character parameter 017 reads and writes this byte; a changed write normalizes nonzero +0x7C/+0x7D while the person's bit 6 flag is set and +0x08 bit 6 is clear, then clears +0x08 bit 6; the script owner handles raw signed requests before byte storage; a Blackjack event action writes 1",
     },
     PersonalField {
         key: "field_7f",
@@ -673,9 +673,9 @@ impl From<ClockProfile> for WorldClock {
 pub struct GameProfile {
     /// Free-text note carried through the report.
     pub note: String,
-    /// `cfg+0x830`.
+    /// The config's current character.
     pub current_character: Option<u16>,
-    /// `cfg+0x834 + 4*i`. A stated party replaces all five words.
+    /// The config's five party slots. A stated party replaces all five words.
     pub party: Option<[u16; 5]>,
     pub clock: Option<ClockProfile>,
     /// Flags this profile sets or clears, by index `0..8191`. Absent indices
@@ -773,7 +773,7 @@ impl GameProfile {
                 && bank.len() > crate::inventory::SPECIAL_BANK_CAPACITY
             {
                 return Err(invalid(format!(
-                    "character {character}: {} special items exceed the ten-entry bank at character data+0x84",
+                    "character {character}: {} special items exceed the ten-entry bank at record offset 0x84",
                     bank.len()
                 )));
             }
@@ -781,7 +781,7 @@ impl GameProfile {
                 && bank.len() > crate::inventory::NORMAL_BANK_CAPACITY
             {
                 return Err(invalid(format!(
-                    "character {character}: {} normal items exceed the hundred-entry bank at character data+0xAC",
+                    "character {character}: {} normal items exceed the hundred-entry bank at record offset 0xAC",
                     bank.len()
                 )));
             }
@@ -936,25 +936,17 @@ impl GameProfile {
     // Persistence
     // -----------------------------------------------------------------------
 
-    /// The profile text format, version [`PROFILE_VERSION`].
-    ///
-    /// Line oriented, UTF-8, `#` comments, `key = value`. No serialization
-    /// crate is involved, so the format is exactly what this function writes
-    /// and [`GameProfile::parse`] reads, and a person can edit it by hand:
-    ///
+    /// The profile text format, version [`PROFILE_VERSION`], as
+    /// [`GameProfile::parse`] reads it: UTF-8 lines, `#` comments, `key = value`.
     /// ```text
     /// lycoris-profile 1
-    /// note = two flags flipped
-    /// current_character = 1
+    /// note = a hand-made profile
     /// party = 1, 2, 0, 0, 0
     /// clock = 8424000, 0, selected 0, running 1 0, enabled 1
     /// flag 1750 = 1
-    /// flag 1751 = 0
     /// flag 2000..2007 = 1
     /// value 17 = 1
-    /// character 1 money = 100
     /// character 1 special = 2:1:0, 7:1:0
-    /// character 1 normal = 823:2:0, 81:1:1
     /// ```
     pub fn to_text(&self) -> String {
         let mut out = String::new();

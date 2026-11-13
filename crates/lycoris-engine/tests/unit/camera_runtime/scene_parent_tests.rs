@@ -1,7 +1,7 @@
 use super::{AnimationValues, CameraMode, CameraSystem, SceneObject, TickInput};
 
-/// CameraProcess_Animation 278B00: SetOneValue's camera stores reach the
-/// active lens, and its nonzero return releases the slot before Run.
+/// Camera animation: single-value camera stores reach the active lens, and a
+/// nonzero return releases the slot before the camera runs.
 #[test]
 fn set_one_value_stores_the_camera_lens_and_its_loop_count_ends_the_slot() {
     let mut system = CameraSystem::new();
@@ -35,7 +35,7 @@ fn set_one_value_stores_the_camera_lens_and_its_loop_count_ends_the_slot() {
 }
 
 #[test]
-fn native_parent_uses_the_target_base_and_keeps_its_pivot_out_of_the_child_origin() {
+fn parent_uses_the_target_base_and_keeps_its_pivot_out_of_the_child_origin() {
     let mut system = CameraSystem::new();
     let target = SceneObject {
         position: [100.0, -20.0, 300.0],
@@ -95,10 +95,10 @@ fn authored_battle_pan_captures_the_subject_facing_and_retains_it_after_one_tick
     );
 }
 
-/// SetValue 2203F0 on CameraProcess_Animation's objects: SetPosture keeps
-/// the raw quaternion (1AD910), SetScale (1AD9F0) keeps that posture, so
-/// MakeMatrix rebuilds +D0 from both; a lane case replaces one lane of a
-/// copy of +0x20 (220810). Lens fields stay a camera's own.
+/// Value stores on the camera animation's objects: the posture store keeps
+/// the raw quaternion and the scale store keeps that posture, so the object
+/// matrix is rebuilt from both; a lane case replaces one lane of a copy of
+/// the position. Lens fields stay a camera's own.
 #[test]
 fn set_value_rotates_the_camera_and_scales_the_target_from_their_own_posture() {
     use super::{SetValueSample, set_value_store};
@@ -135,10 +135,9 @@ fn set_value_rotates_the_camera_and_scales_the_target_from_their_own_posture() {
     assert_eq!(node.basis, Some(scaled));
 }
 
-/// BackGroundProcess's SetValues (2721F8) run after CameraProcess made the
-/// look-at matrix (27910C): the eye stays CameraProcess's, MakeCameraMatrix
-/// projects with the stored +0x260, and the stored position carries into
-/// the next Run.
+/// The background's value stores run after the camera built its look-at
+/// matrix: the eye stays the camera's, the projection uses the stored angle,
+/// and the stored position carries into the next frame.
 #[test]
 fn background_set_values_reach_the_projection_and_the_next_run() {
     let mut system = CameraSystem::new();
@@ -161,11 +160,11 @@ fn background_set_values_reach_the_projection_and_the_next_run() {
     assert_eq!(next.eye, [0.0, 0.0, -50.0]);
 }
 
-/// SetValue 2203F0's stores outside the object: types 12/13 fill the SAF
-/// controller's +0x20 scratch and 19-21 its +0x4C, 79/80 gpLightManager's
-/// ambient clamped at 0 (2219A0), 82/84 the active camera's FOGCOL bytes
-/// (221C18, 221D60) and 86 its far rate. A fog store SetWldFog came after
-/// stands only where SetWldFog has no writer for the field.
+/// Value stores outside the object: types 12/13 fill the SAF controller's
+/// scratch vector and 19-21 its second vector, 79/80 the light manager's
+/// ambient clamped at 0, 82/84 the active camera's FOGCOL bytes and 86 its far
+/// rate. A fog store the world-fog command came after stands only where that
+/// command has no writer for the field.
 #[test]
 fn set_value_stores_reach_the_controller_the_light_manager_and_the_fog() {
     use super::{CameraFogStores, SetValueSample as V, set_value_lane, set_value_store};
@@ -208,11 +207,11 @@ fn set_value_stores_reach_the_controller_the_light_manager_and_the_fog() {
     );
 }
 
-/// SetValue cases that store CCamera fields MakeCameraMatrix reads: 237's
-/// -v at +0x288 and 2v at +0x290 (226DB8), 243's alpha packed into +0x298's
-/// top byte (2271D4), 277's bytes over +0x3DC..+0x3DF (+0x3DD the near-plane
-/// flag, +0x3DE the distance tracking); 101 lands in a matrix CCamera::Run
-/// rewrites, and 113 branches on unwritten heap.
+/// Value stores into the camera fields its matrix reads: 237's -v into the
+/// centre and 2v into the viewport, 243's alpha packed into the third viewport
+/// word's top byte, 277's bytes over the near-plane and distance-tracking
+/// flags; 101 lands in a matrix the camera rewrites every frame, and 113
+/// branches on unwritten memory.
 #[test]
 fn camera_field_stores_reach_the_lens_and_its_packed_words() {
     use super::{CameraLens, SetValueSample as V, set_value_store};
@@ -238,11 +237,10 @@ fn camera_field_stores_reach_the_lens_and_its_packed_words() {
     assert!(set_value_store(113, false, 0).is_err());
 }
 
-/// SetValue type 25 on a target and type 26 store +0x208 (220D88, 220E1C);
-/// type 26 marks the controller's +0x60 when +0x208 is not the next frame's
-/// object (220E00..220E0C), and SetValues samples the marked object's later
-/// entries, or an objectless one while unmarked, at the truncated frame
-/// (2201D8..2201F4); any other entry clears the mark (220210).
+/// Value type 25 on a target and type 26 store the parent node; type 26 marks
+/// the controller when the parent is not the next frame's object, and the
+/// value pass samples the marked object's later entries, or an objectless one
+/// while unmarked, at the truncated frame; any other entry clears the mark.
 #[test]
 fn type_26_marks_its_object_for_the_truncated_frame() {
     use super::{ObjectParent, SetValueSample as V, SetValueStore, SetValuesMark, set_value_store};
@@ -274,9 +272,9 @@ fn type_26_marks_its_object_for_the_truncated_frame() {
     assert_eq!(mark.entry_frame(Some(node), 2.75), 2.75);
 }
 
-/// The target's +0x208 node (type 25, 220D88): its MakeMatrix +0xD0 is the
-/// node's times its own (1CEBF0), so the look-at point follows the node,
-/// until SetCameraTarget clears +0x208 (27A0EC).
+/// The target's parent node (type 25): the target's matrix is the node's times
+/// its own, so the look-at point follows the node until the camera target is
+/// cleared.
 #[test]
 fn a_target_node_parent_moves_the_looked_at_point() {
     let mut system = CameraSystem::new();
@@ -295,8 +293,8 @@ fn a_target_node_parent_moves_the_looked_at_point() {
     assert_eq!(cleared.target, before.target);
 }
 
-/// 277/278 lay the float's low byte over +0x3DC: nonzero skips the camera's
-/// SetRenderingContext (1B4BD4), whose GS state the port does not keep.
+/// 277/278 lay the float's low byte over the context byte: nonzero skips the
+/// camera's rendering-context setup, whose GS state is not kept, so it is refused.
 #[test]
 fn a_nonzero_context_byte_is_refused() {
     use super::{SetValueSample as V, set_value_sample_refusal};

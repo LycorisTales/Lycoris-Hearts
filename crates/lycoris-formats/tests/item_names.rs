@@ -10,9 +10,8 @@ use lycoris_formats::{
 };
 use std::io;
 
-/// "Handmade Tunic II" as ReMiX's name table stores it for item 1
-/// (`docs/remix/work/params/24-clean.bin`): letters from 0x63/0x7D, spaces as
-/// word 1.
+/// "Handmade Tunic II" as a modded name table stores it for item 1: letters
+/// from 0x63/0x7D, spaces as word 1.
 const TUNIC_II: [u16; 17] = [
     0x6a, 0x7d, 0x8a, 0x80, 0x89, 0x7d, 0x80, 0x81, 0x01, 0x76, 0x91, 0x8a, 0x85, 0x7f, 0x01, 0x6b,
     0x6b,
@@ -125,7 +124,7 @@ fn every_record_reads_as_text_and_back() -> io::Result<()> {
 fn names_that_do_not_fit_or_encode_are_refused() -> io::Result<()> {
     let codec = GlyphCodec::english()?;
     let usa = GameBuild::Usa;
-    // 22 glyphs on USA, 17 on the Japanese records.
+    // 22 glyphs on the English records, 17 on the Japanese ones.
     let long = encode_name(&name("ABCDEFGHIJKLMNOPQRSTUV"), &codec, usa);
     assert!(error_text(long).contains("at most 21"));
     assert!(encode_name(&name("ABCDEFGHIJKLMNOPQ"), &codec, GameBuild::Japan).is_err());

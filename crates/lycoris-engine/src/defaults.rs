@@ -1,4 +1,4 @@
-//! Default script target setters, debug 2E4330/2E4400 and Command15.
+//! Default script target setters and command 0x15.
 use lycoris_formats::{evd::Instruction, reader::Reader};
 use std::io;
 
@@ -43,9 +43,8 @@ impl ScriptDefaults {
             };
             let character = value as u16;
             let variant = ((value >> 16) & 255) as u16;
-            // USA SetDefaultCharacter 2C69A0..2C69B4 skips the store in
-            // script modes 2/4 and Command_15 still sets the object name
-            // (2CC128); the DEBUG build's error 0x1ca (2E4480) is not in USA.
+            // The default character store is skipped in script modes 2/4,
+            // and the command still sets the object name.
             if active
                 && (self.character != character || self.variant != variant)
                 && !matches!(self.status & 15, 2 | 4)

@@ -33,7 +33,7 @@ fn load_menu_cancel_reloads_title_without_replaying_logos() {
     assert_eq!(controller.endpoint(), None);
 }
 #[test]
-fn full_logo_to_title_obeys_every_native_feedback_gate() {
+fn full_logo_to_title_obeys_every_feedback_gate() {
     let mut controller = BootController::default();
     let pad = Ps2PadState::default();
     let empty = BootFeedback::default();

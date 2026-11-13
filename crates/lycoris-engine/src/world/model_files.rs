@@ -1,4 +1,4 @@
-//! USA actor model admission282370, load-check2806C0 and manager release281300.
+//! Actor model admission, the load check and the manager release.
 use super::*;
 use crate::{
     actors::ModelLoadState,
@@ -6,7 +6,7 @@ use crate::{
 };
 
 impl World {
-    /// CSsfHandler.CreateTree admission, not raw package preload/readiness.
+    /// Tree-building admission, not raw package preload/readiness.
     /// Retain the constructor input before late metadata preparation; callbacks
     /// observe the same already-created objects throughout this model lifetime.
     pub(super) fn prepare_actor_renderer_constructors(
@@ -23,7 +23,7 @@ impl World {
         if actor.animation.renderer_constructors.is_none() {
             let birth = crate::animation_colour::RendererConstructors {
                 flags_59d: self.global_visual.renderer_constructor_flags(),
-                // USA281E24..281EC8 temporarily sets global37F160 from +9bit5.
+                // The attach flag forces the shadow volume during construction.
                 force_shadow_volume: actor.attributes.is_some_and(|attr| attr.attach_flag),
             };
             let actor = self.actors.get_mut(id).unwrap();
@@ -264,7 +264,7 @@ impl World {
         }
     }
 
-    /// USA2821B0: old selection detaches before replacement admission.
+    /// The old selection detaches before replacement admission.
     pub(super) fn load_shared_actor_animation_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -362,7 +362,7 @@ impl World {
             return Ok(false);
         };
         if actor.animation.loaded_sources[usize::from(slot)].is_some() {
-            // USA281720/281450: final argument0 enables old shared reference release.
+            // Detaching here releases the old shared reference.
             self.detach_animation_slots_with_scripts(
                 assets,
                 interpreter.as_deref_mut(),
@@ -371,8 +371,8 @@ impl World {
             )?;
             self.require_loadcheck_actor(id)?;
         }
-        // CharacterAnim28E9A0 recognizes SLZ, not SLE. Decode per actor;
-        // ordinary shared FileObject remains raw/status4.
+        // Character animation recognises SLZ, not SLE. Decode per actor; the
+        // ordinary shared file object remains raw (status 4).
         let source = if source.get(..3) == Some(b"SLZ") {
             let header = lycoris_formats::slz::Header::parse(&source)?;
             let payload = source
@@ -391,9 +391,9 @@ impl World {
         };
         let actor = self.actors.get_mut(id).unwrap();
         actor.set_animation_slot(slot, u32::from(selector));
-        // AttachAnimationData 281740..281768 (from LoadAnimationData 2822D0,
-        // CharacterRun 280874 and AttachData 281F3C): a kind 1/3 set makes the
-        // slot's CMotionAtrb (MakeMotionAtrb 2BB960) from the data attached.
+        // Attaching animation data (from a load, a character run or a model
+        // attach): a kind 1/3 set makes the slot's motion attribute from the
+        // data attached.
         if matches!(selector >> 10, 1 | 3) {
             actor.animation.motion_attributes[usize::from(slot)] =
                 Some(super::fall_control::motion_attribute_bit(&source)?);
@@ -464,7 +464,7 @@ impl World {
                 pending &= !0x801;
             }
         }
-        // USA280770: action completion is between model and animation checks.
+        // Action completion is between the model and animation checks.
         self.action_load_check_actor(id)?;
         for slot in 0..8u8 {
             let bit = 1u16 << (slot + 2);
@@ -527,7 +527,7 @@ impl World {
         let Some(actor) = self.actors.get(id) else {
             return Ok(false);
         };
-        // USA281DC8..DDC refuses an existing handler before mask1 callbacks.
+        // An existing handler is refused before the mask-1 callbacks.
         if actor.data_attached {
             return Ok(false);
         }
@@ -564,12 +564,12 @@ impl World {
         self.faces.detach_model(id);
         self.object_registration.register_actor(id)?;
         self.install_package_facts(assets, id)?;
-        // CharacterAttachData 292090 (mask 1) → MakeClipOutList 291E80.
+        // The mask-1 attach builds the clip-out list.
         self.make_clip_out_list(assets, id)?;
-        // The 757/2 console dump has hidden 1142's handler made at the PRS it
-        // held when its model attached, before its first move dirtied it.
-        // The make itself is not placed yet (hidden 3001 stays unmade); an
-        // already made handler keeps its matrix, since +5C outlives models.
+        // A handler is made at the PRS the actor held when its model attached,
+        // before its first move dirtied it. The make itself is not placed yet;
+        // an already made handler keeps its matrix, since the handler outlives
+        // models.
         if let Some(entry) = self.actors.get_mut(id)
             && entry.handler_made.is_none()
         {
@@ -582,7 +582,7 @@ impl World {
         }
         self.tail_model_attached(assets, id)?;
         self.ensure_actor_particle_tree(assets, id)?;
-        // AttachModeling 28B97C → CreateTree: MakeFlare's draws and the
+        // Building the model's tree: the flare draws and the
         // modifier/force-emitter registrations happen here, before the
         // animation attach's script callbacks.
         if let Some(scripts) = interpreter.as_deref_mut() {
@@ -609,15 +609,14 @@ impl World {
         }
 
         self.equipment_character_attached_with_scripts(assets, interpreter.as_deref_mut(), id, 1)?;
-        // USA sorted submanager callbacks: equipment2800 then AutoRate3000.
+        // Sorted sub-manager callbacks: equipment (0x2800) then auto-rate (0x3000).
         self.equipment_fade_attach(assets, id)?;
         self.event_leave_character_attach(id);
-        // USA282048 follows every sorted mask1 submanager callback.
+        // This follows every sorted mask-1 sub-manager callback.
         if let Some(actor) = self.actors.get_mut(id) {
             actor.setting_option_class();
         }
-        // CCharacterOption::AttachModeling (SettingCharacter 281B24 /
-        // CharaOptionManager::CharacterAttachData 285E04): Face Init draws.
+        // The character option's model attach: the face set-up draws.
         self.actor_option_attached(assets, id)?;
         Ok(true)
     }

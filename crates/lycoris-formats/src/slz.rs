@@ -82,7 +82,7 @@ pub fn decode_payload(
     Ok(out)
 }
 /// [`decode_payload`] for a `payload` that the end of the loaded bytes cut
-/// short (see [`stream_runs_past`]). The console decoders read on from there
+/// short (see [`stream_runs_past`]). The game's decoders read on from there
 /// into memory nothing loaded, so what they write from that point is
 /// unknowable: the output ends with the last byte the loaded input decodes
 /// to. A fault inside the loaded input is still an error.
@@ -193,14 +193,12 @@ fn decode_tokens(input: &[u8], mode: u8, out: &mut [u8], pos: &mut usize) -> io:
 /// Whether a block of the chain at the start of `data` (at most `max_blocks`
 /// of them) declares more stream than `data` holds: its header, its
 /// `compressed_size` bytes, or the block its `next_delta` names lies past the
-/// end. The console decoders take no input length (`CDecompress::Decode`, USA
-/// 0x12B480, hands `DecodeLZWord` 0x12A440, `DecodeLZRun` or `DecodeLZOnly`
-/// a source pointer; `DecodeLZWord` stops only on its zero-distance token,
-/// 0x12A49C..0x12A4A0), and `CFileObject::LoadFile` (0x304850) reads exactly
-/// the bytes asked for and leaves what follows them unwritten (it zeroes only
-/// the first 0x40 bytes of its allocation, 0x3048E0..0x3048E8), so such a block
-/// decodes bytes that were never loaded: undefined on the console. A block
-/// without the magic is a different fault and answers false.
+/// end. The game's decoders take no input length (the word decoder stops only
+/// on its zero-distance token), and the file loader reads exactly the bytes
+/// asked for and leaves what follows them unwritten (it zeroes only the first
+/// 0x40 bytes of its allocation), so such a block decodes bytes that were never
+/// loaded: undefined. A block without the magic is a different fault and
+/// answers false.
 pub fn stream_runs_past(data: &[u8], max_blocks: usize) -> bool {
     let mut offset = 0usize;
     for _ in 0..max_blocks {
@@ -287,24 +285,16 @@ pub fn decode_chain(
 }
 
 // ---------------------------------------------------------------------------
-// Encoder. The console decoders (`CDecompress::Decode`, USA 0x12B480) define
-// what a stream must hold:
-//
-// - mode 0: `memcpy` of `raw_size` bytes;
-// - mode 1: `DecodeLZOnly` (0x12ADF0) takes no length and stops only on a
-//   zero-distance token (0x12AE5C), so the stream ends with one;
-// - mode 2: `DecodeLZRun` (0x12A8E0) stops when the output reaches
-//   `raw_size` (0x12ADD0) and has no zero-distance check;
-// - mode 3: `DecodeLZWord` (0x12A440) takes no length, reads every literal
-//   as a whole halfword (0x12A484..0x12A48C) and stops only on a
-//   zero-distance token (0x12A4A0), so an odd last byte is a full literal
-//   with a zero pad byte, and the stream ends with a zero token.
-//
-// None of them bounds a token by `raw_size`, so no token here reaches past
-// it. Copies with a distance under 18 (mode 1: 19) units go unit by unit
-// forwards (0x12A898, 0x12AC70, 0x12B1B0) and longer distances cannot overlap
-// the longest token, so a match may overlap its own output exactly as in
-// [`decode_payload`]. Distances never reach before the first output byte.
+// Encoder. The game's decoders define what a stream must hold. Mode 0 is a
+// `memcpy` of `raw_size` bytes. Mode 1 (LZ) takes no length and stops only on a
+// zero-distance token, so the stream ends with one. Mode 2 (LZ with runs)
+// stops when the output reaches `raw_size`. Mode 3 (halfwords) takes no
+// length, reads every literal as a whole halfword and stops only on a
+// zero-distance token, so an odd last byte is a literal with a zero pad byte.
+// No decoder bounds a token by `raw_size`, so no token here reaches past it.
+// Copies with a distance under 18 (mode 1: 19) units go unit by unit forwards,
+// so a match may overlap its own output exactly as in [`decode_payload`].
+// Distances never reach before the first output byte.
 
 /// Hash-chain probes per position; bounds the work on degenerate input.
 const SEARCH_DEPTH: usize = 128;
@@ -540,7 +530,7 @@ fn encode_tokens(raw: &[u8], mode: u8) -> io::Result<Vec<u8>> {
     if let (3, [.., last]) = (mode, raw)
         && raw.len() % 2 == 1
     {
-        // The console stores a whole halfword: the pad lands one byte past
+        // The game's decoder stores a whole halfword: the pad lands one byte past
         // `raw_size` there, and is never read here.
         writer.flag(true);
         writer.out.extend_from_slice(&[*last, 0]);
@@ -552,7 +542,7 @@ fn encode_tokens(raw: &[u8], mode: u8) -> io::Result<Vec<u8>> {
 }
 
 /// Compress `raw` as a payload of `mode` (0 stored, 1 LZ, 2 LZ with runs,
-/// 3 LZ in halfwords) that [`decode_payload`] and the console decoders both
+/// 3 LZ in halfwords) that [`decode_payload`] and the game's decoders both
 /// read back to `raw`. Not encrypted; see [`encrypt`].
 pub fn encode_payload(raw: &[u8], mode: u8) -> io::Result<Vec<u8>> {
     match mode {
@@ -589,8 +579,8 @@ pub fn encode_block(raw: &[u8], mode: u8, encrypted: bool) -> io::Result<Vec<u8>
 
 /// Where a chained block starts after a re-encoded one, counted from the
 /// chain's first byte. The decoders follow `next_delta` and need no
-/// alignment; this copies the retail discs, whose chained blocks all start
-/// on four-byte boundaries.
+/// alignment; this copies the discs, whose chained blocks all start on
+/// four-byte boundaries.
 pub const CHAIN_ALIGNMENT: usize = 4;
 
 /// One stored block of a chain: its offset in the chain and its header.

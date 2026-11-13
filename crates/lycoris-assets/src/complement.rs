@@ -28,7 +28,7 @@ pub struct ComplementPoint {
     pub scale: [f32; 3],
 }
 
-/// A stamped value frozen from one native controller entry's target or
+/// A stamped value frozen from one controller entry's target or
 /// modifier at the switch. The target identity is resolved by the caller.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum EntryStamp {
@@ -104,7 +104,7 @@ impl Snapshot {
             }
         }
     }
-    /// Install a value read from the entry's actual native target or modifier.
+    /// Install a value read from the entry's actual target or modifier.
     pub fn set_channel_stamp(
         &mut self,
         track: usize,
@@ -155,12 +155,12 @@ impl Snapshot {
         Ok(())
     }
     /// Forget every stamp. The stored transforms stay, because a node an
-    /// earlier clip drove keeps that value on the console.
+    /// earlier clip drove keeps that value.
     pub fn clear_stamps(&mut self) {
         self.stamped.fill(false);
     }
     /// Seed a node's authored transform, so a node no clip has touched still
-    /// answers with what `obj+0x20/+0x30/+0x40` hold.
+    /// answers with the node's authored transform.
     pub fn seed(&mut self, node: usize, point: ComplementPoint) {
         self.write(node, point, false);
     }
@@ -472,8 +472,7 @@ fn parameter(t: f32, t0: f32, t1: f32, rule: SpanRule) -> f32 {
 /// The segment parameter between the complement point at `-T` and key 0, with
 /// the class's own zero-span rule and the compressed class's truncated time.
 ///
-/// There is **no clamp**: the engine has none, so a counter below `-T`
-/// extrapolates exactly as the console would.
+/// There is no clamp: a counter below `-T` extrapolates.
 pub fn complement_parameter(class: ControllerClass, t: f32, blend: f32, key0_time: f32) -> f32 {
     let t0 = match class {
         ControllerClass::CompRot => comp_rot_complement_time(blend),
@@ -697,7 +696,7 @@ pub fn sample_channel_complement<'a>(
     sample_channel_complement_with_stamp(channel, frame, blend, point, None, scratch)
 }
 
-/// The native entry's non-transform source is supplied only after the
+/// The entry's non-transform source is supplied only after the
 /// caller has captured it from that exact target/modifier.
 pub fn sample_channel_complement_with_stamp<'a>(
     channel: &'a Channel<'_>,
@@ -865,7 +864,7 @@ pub fn sample_complement_into(
     )
 }
 
-/// Native caller-selected per-entry frames, including parent-link fixup.
+/// Caller-selected per-entry frames, including parent-link fixup.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_complement_into_with_frames(
     animation: &Animation<'_>,
@@ -896,8 +895,8 @@ pub fn sample_complement_into_with_frames(
     )
 }
 
-/// USA2201C8..2201D4 skips flagged entries after this controller's first
-/// nonnegative application. This applies equally to ordinary and complement
+/// Flagged entries are skipped after this controller's first nonnegative
+/// application. This applies equally to ordinary and complement
 /// stores; skipping an entry leaves the destination's retained value intact.
 #[allow(clippy::too_many_arguments)]
 pub fn sample_complement_into_with_controller_state(

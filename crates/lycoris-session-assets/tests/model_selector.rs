@@ -246,9 +246,9 @@ fn model_caches_are_keyed_by_selector_and_never_answer_across_models() -> io::Re
     Ok(())
 }
 
-/// Face facts follow CExpressionControl::Initialize's own gate (USA
-/// 2AF5F0..2AF5FC): the entry whose RCAD+0x09 bit 7 names a CHRFM table
-/// answers it, and the entry without one answers nothing.
+/// Face facts follow the expression control's own gate: the entry whose
+/// RCAD+0x09 bit 7 names a CHRFM table answers it, and the entry without one
+/// answers nothing.
 #[test]
 fn face_facts_answer_only_an_entry_whose_rcad_names_a_chrfm_table() -> io::Result<()> {
     // CHRFM: blink interval base 1, range 2, no expression records.

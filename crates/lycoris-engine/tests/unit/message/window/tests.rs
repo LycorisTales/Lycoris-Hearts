@@ -110,7 +110,7 @@ fn message_box_plain_lifecycle() {
     }
     assert_eq!(window.stage, box_stage::ACTIVE);
     assert!(window.accepting_input());
-    assert_eq!(window.result(), 0, "a live box answers 0 (0x00325300)");
+    assert_eq!(window.result(), 0, "a live box answers 0");
     // Confirm: (0, 1) and the close animation.
     window.run(1.0, Some(WindowInput::Confirm), &mut se);
     assert_eq!(
@@ -139,7 +139,7 @@ fn message_box_choice_cursor_and_cancel() {
         open_se_bank: 0xFFFF,
         ..MessageBoxParam::defaults()
     });
-    assert_eq!(window.kind, box_kind::CHOICE, "0x00322AB4 folds 3 into 2");
+    assert_eq!(window.kind, box_kind::CHOICE, "kind 3 folds into kind 2");
     assert!(window.cancelable());
     let mut se = Vec::new();
     window.send(message::OPEN);
@@ -149,7 +149,7 @@ fn message_box_choice_cursor_and_cancel() {
         window.run(1.0, None, &mut se);
     }
     assert_eq!(window.stage, box_stage::ACTIVE);
-    // `+0x5C` is unowned, so the down arm's bound never releases.
+    // The row list is unowned, so the down arm's bound never releases.
     assert!(!window.rows_owned());
     window.rows = 3;
     window.run(1.0, Some(WindowInput::Down), &mut se);
@@ -163,7 +163,7 @@ fn message_box_choice_cursor_and_cancel() {
         }]
     );
     se.clear();
-    // USA2FFF70 blocks input until the six-frame controller releases.
+    // Input is blocked until the six-frame controller releases.
     // Its first Run samples time zero, so six Runs still hold row 1.
     for _ in 0..6 {
         window.run(1.0, Some(WindowInput::Up), &mut se);
@@ -195,15 +195,15 @@ fn message_box_choice_cursor_and_cancel() {
         window.run(1.0, None, &mut se);
     }
     assert_eq!(window.stage, box_stage::FINISHED);
-    assert_eq!(window.result(), -1, "0x003252F4");
+    assert_eq!(window.result(), -1, "a finished box answers -1");
 }
 
-/// CMessageBoxWindow::Run from the real (new-press, repeat) words: the
-/// choice box (USA2FFFEC..3000A4) takes Up only above row 0, else Down only
-/// above the last row, else Cross, else Circle when cancellable; the
-/// single-button box (2FFD38..2FFD54) tests new-press Cross alone.
+/// The message box's Run from the real (new-press, repeat) words: the choice
+/// box takes Up only above row 0, else Down only above the last row, else
+/// Cross, else Circle when cancellable; the single-button box tests new-press
+/// Cross alone.
 #[test]
-fn message_box_reads_the_pad_words_in_retail_order() {
+fn message_box_reads_the_pad_words_in_priority_order() {
     use crate::pad::{CIRCLE, CROSS, DOWN, UP};
     fn active(kind: u8) -> MessageBoxWindow {
         let mut window = MessageBoxWindow::new(MessageBoxParam {

@@ -1,4 +1,4 @@
-//! Retained renderer colour and automatic transparency, debug22CBF0/212E80.
+//! Retained renderer colour and automatic transparency.
 use std::io;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,10 +50,11 @@ impl RendererColour {
         Ok(class)
     }
 
-    /// Renderer constructor22D0C0 initializes each colour vector to one and
-    /// transparency to zero.59D bits5..7 survive; bits0/3 become one, bits2/4
-    /// zero and bit1 copies the manager byte's low bit. Keep those inputs
-    /// explicit rather than guessing allocator bytes or global manager state.
+    /// The renderer constructor initializes each colour vector to one and
+    /// transparency to zero. Flag byte bits 5..7 survive; bits 0/3 become one,
+    /// bits 2/4 zero and bit 1 copies the manager byte's low bit. Keep those
+    /// inputs explicit rather than guessing allocator bytes or global manager
+    /// state.
     pub fn from_constructor(previous_flags_59d: u8, manager_3b0bb0: u8) -> Self {
         Self {
             base_560: [1.; 4],

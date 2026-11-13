@@ -67,14 +67,14 @@ fn packet_item(published: &PublishedSprite, widescreen: bool) -> io::Result<Opti
             (if high { extent[axis] } else { 0.0 }) - origin[axis]
         });
         let [lx, ly] = edge;
-        // Native precious_sincosf Z/W lanes: x*cos+y*sin, y*cos-x*sin.
+        // The precise sin/cos Z/W lanes: x*cos+y*sin, y*cos-x*sin.
         [
             f64::from(f32::from(sprite.position[0]) + (lx * cos + ly * sin).trunc()).to_bits(),
             f64::from(f32::from(sprite.position[1]) + (ly * cos - lx * sin).trunc()).to_bits(),
         ]
     });
 
-    // Vertex 1 is the second strip corner (+0x50, SetSprite 3107C8).
+    // Vertex 1 is the second strip corner.
     let vertex1_x = f64::from_bits(points[1][0]) as i32;
     let points = points.map(|mut point| {
         if widescreen && sprite.attribute & 0x0800_0000 != 0 {
@@ -185,7 +185,7 @@ pub fn compose(
         return Ok(None);
     };
     // A packet SPRITE textures by its own PRIM's TME (FST checked by the
-    // engine); the strip's PRIM follows the attribute (SetAttribute 30DEC0).
+    // engine); the strip's PRIM follows the attribute.
     let textured = match draw {
         PacketDraw::Sprite { prim } => prim & 0x10 != 0,
         _ => published.sprite.textured(),
@@ -237,10 +237,9 @@ pub fn compose(
     )?;
     let uv = match draw {
         PacketDraw::WithoutVertex1 => [uv[2], uv[1], uv[0], uv[3]],
-        // SetSprite gives v2 (u, v+h) and v3 (u+w, v+h) (310200..310230), so
-        // the SPRITE reads the one row V = v+h: point sampling takes that
-        // row, the TEX1_2 MMAG bilinear (LOD 0 under LCM 1) halves it with
-        // the row above.
+        // The sprite's v2 is (u, v+h) and v3 (u+w, v+h), so the SPRITE reads
+        // the one row V = v+h: point sampling takes that row, the TEX1_2 MMAG
+        // bilinear (LOD 0 under LCM 1) halves it with the row above.
         PacketDraw::Sprite { .. } => {
             let [_, [_, row]] =
                 crate::sprites::sprite_uv_texels(published.sprite.source_uv, published.sprite.size);

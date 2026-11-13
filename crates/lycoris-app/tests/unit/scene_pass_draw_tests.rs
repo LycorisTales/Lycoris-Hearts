@@ -118,9 +118,8 @@ use lycoris_render::particle_draw::{DrawElement, EngineDraw, ParticleImage};
 fn particle_element(centre: [f32; 3]) -> DrawElement {
     DrawElement {
         centre,
-        // Foreign in-flight field worked around (not this task's file): `None`
-        // is the one-vertex element every renderer but `ElementShape::Line`
-        // draws.
+        // `None` is the one-vertex element every renderer but
+        // `ElementShape::Line` draws.
         tail: None,
         // No rotation, unit scale: the corners come out at +/-1 on the basis.
         rotation: [0.0, 1.0, 1.0],
@@ -271,7 +270,7 @@ fn two_owners_engines_both_submit_and_each_names_its_own_source() -> io::Result<
     Ok(())
 }
 
-/// Packet +0x104 | state +0x2C picks the camera's ZMSK pair (particle
+/// The element bytes or a blend index pick the camera's ZMSK pair (particle
 /// renderer first chunk): an Add engine whose bytes are all clear writes
 /// depth, and only an unresolved reading falls back to the blended rule.
 #[test]
@@ -381,9 +380,9 @@ fn line_and_filter_particles_carry_their_shader_lanes() -> io::Result<()> {
     Ok(())
 }
 
-/// `fcand 0xFFF` after CLIPw (DEBUG 392758): a segment with either end
-/// outside the ClipMatrix box is stored with ADC, so its host quad keeps no
-/// width; one with both ends inside is widened as usual.
+/// After the CLIPw test, a segment with either end outside the clip box is
+/// stored with ADC, so its host quad keeps no width; one with both ends inside
+/// is widened as usual.
 #[test]
 fn a_line_segment_with_an_end_outside_the_clip_box_is_left_out() -> io::Result<()> {
     // View = world with z forward; the clip box is |x|, |y| <= z and the depth
@@ -449,8 +448,8 @@ fn a_line_segment_with_an_end_outside_the_clip_box_is_left_out() -> io::Result<(
 
 #[test]
 fn particle_engines_take_fba_from_the_renderer_constructor() -> io::Result<()> {
-    // Console map 68/819 engines carry +59D = 0x0E: bit1 makes FBA_1 = 1, so
-    // particles never enter CPersistence's alpha-LESS-128 history capture.
+    // Map 68/819's engines carry persistence flags 0x0E: bit 1 makes FBA_1 = 1,
+    // so particles never enter the persistence filter's alpha-LESS-128 capture.
     let flags_for = |persistence: Option<u8>| -> io::Result<u32> {
         let mut scene = particles(vec![engine_draw(37, &[[0.0, 0.0, 30.0]])]);
         scene.sources[0].persistence_flags_59d = persistence;

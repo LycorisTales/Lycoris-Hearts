@@ -1,14 +1,12 @@
 //! Source-qualified libsd presets and a checkpointable SPU2 wet-return core.
 //!
-//! USA libsd 0x0C2C programs the topology; 0x0110 expands its address
-//! halfwords by four. Profiles parse libsd's own tables, built into the code
-//! byte-exact from the USA IRX, never replacement room presets. The sample arithmetic is an
-//! independently written scalar functional model: alternating 24 kHz channel
-//! processing, the documented 39-tap resampling filter, Q15 products, and
-//! saturated work RAM. It follows the primary SPU2 functional reference, not
-//! its host SIMD rounding shortcuts. Physical-console waveform equality has
-//! not been established. See PCSX2's SPU2/Reverb{,Resample}.cpp and the original
-//! hardware research at https://problemkaputt.de/psx-spx.htm#spureverbeffect.
+//! The sound library programs the topology and expands its address halfwords
+//! by four. Profiles parse the library's own tables, embedded byte-exact from
+//! its IRX module, never replacement room presets. The sample arithmetic is a
+//! scalar functional model: alternating 24 kHz channel processing, the
+//! documented 39-tap resampling filter, Q15 products, and saturated work RAM.
+//! See PCSX2's SPU2/Reverb{,Resample}.cpp and
+//! https://problemkaputt.de/psx-spx.htm#spureverbeffect.
 use std::{fmt, io, mem::size_of, sync::Arc};
 
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -41,10 +39,9 @@ pub struct QualifiedReverbProfile {
 }
 
 impl QualifiedReverbProfile {
-    /// The USA Sound_Device_Library tables, embedded from IRX file
-    /// 0x4B48..0x4E18 (ELF .data address0x4A98 size table, presets
-    /// address0x4AC0). Each preset has a leading u32 register mask followed
-    /// by32 raw hardware halfwords (stride68).
+    /// The sound library's effect tables, embedded from IRX file bytes
+    /// 0x4B48..0x4E18. Each preset has a leading u32 register mask followed
+    /// by 32 raw hardware halfwords (stride 68).
     pub fn usa_libsd() -> io::Result<Self> {
         Self::read_tables(&crate::embedded::LIBSD_REVERB_TABLES)
     }
@@ -106,24 +103,24 @@ impl QualifiedReverbProfile {
 }
 
 /// Calls at the actual driver hardware-write/clear completion boundaries.
-/// Csm dirty bytes, DMA acknowledgements, and EE task9 belong to the source
+/// Sound-driver dirty bytes, DMA acknowledgements, and EE task 9 belong to the source
 /// service, so applying a write here never fabricates another frame delay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectWrite {
-    /// libsd SetEffectAttr0x0C2C. Bit0x100 clears work RAM; bit0x200 chooses
-    /// the native DMA channel and has no further arithmetic effect here.
+    /// Sets the effect attributes. Bit 0x100 clears work RAM; bit 0x200 chooses
+    /// the DMA channel and has no further arithmetic effect here.
     SetEffectAttr {
         mode: u32,
         depth: [i16; 2],
         delay: u32,
         feedback: u32,
     },
-    /// Raw signed EVOLL/R; already transformed by Csm0x3D94 if appropriate.
+    /// Raw signed EVOLL/R; already transformed by the sound driver if appropriate.
     OutputLevel([i16; 2]),
     /// Disabling the effect inhibits RAM writes; reading its tail continues.
     Enable(bool),
-    /// Completed libsd work-area clear, end-aligned using this mode's size.
-    /// Csm room0x3B80 clears mode7, even when its requested room is HALL.
+    /// A completed work-area clear, end-aligned using this mode's size. The
+    /// room clear uses mode 7, even when its requested room is HALL.
     ClearWorkArea { mode: u8 },
     /// A physical zero-DMA copy into the full end-aligned49184-halfword area.
     /// Offsets/counts are halfwords. Partial copies remain audible if an
@@ -131,8 +128,8 @@ pub enum EffectWrite {
     ClearWorkRange { offset: u32, halfwords: u32 },
 }
 
-/// Csm0x3D94 divides signed products toward zero before writing low16 bits.
-/// The raw d byte is not clamped to127; phases1/2/3 negateL/R/both.
+/// Signed products divide toward zero before the low 16 bits are written.
+/// The raw d byte is not clamped to 127; phases 1/2/3 negate L/R/both.
 pub fn effect_output_levels(depth: [i16; 2], d: u8, phase: u8) -> [i16; 2] {
     let mut levels = [
         i32::from(depth[0]) * (127 - i32::from(d)) / 64,
@@ -151,9 +148,9 @@ pub fn effect_output_levels(depth: [i16; 2], d: u8, phase: u8) -> [i16; 2] {
 }
 
 /// One physical SPU2 effect core. No per-sample allocation or source I/O.
-/// RAM covers the largest native end-aligned region so an uncleared mode
+/// RAM covers the largest end-aligned region so an uncleared mode
 /// change retains the same overlapping words, including words outside the
-/// smaller currently selected region. The qualified native sound service
+/// smaller currently selected region. The qualified sound service
 /// owns two instances shared by all of its admitted voices.
 #[serde_with::serde_as]
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -192,7 +189,7 @@ impl fmt::Debug for ReverbCore {
 }
 
 impl ReverbCore {
-    /// Hardware cold state. Csm initialization must supply its actual HALL,
+    /// Hardware cold state. The sound driver's initialization must supply its actual HALL,
     /// EVOL and enable writes; construction does not silently select a room.
     pub fn new(profile: Arc<QualifiedReverbProfile>, core: usize) -> io::Result<Self> {
         let core = u8::try_from(core)
@@ -237,8 +234,8 @@ impl ReverbCore {
                     self.clear_area(self.mode)?;
                 }
                 let mut parameters = preset.parameters;
-                // USA libsd0x0E40..0x0F5C keeps raw32-bit attributes and
-                // publishes the low16 bits of these derived parameters.
+                // The library keeps raw 32-bit attributes and publishes the
+                // low 16 bits of these derived parameters.
                 if matches!(selected, 7 | 8) {
                     let offset = delay.wrapping_add(1).wrapping_shl(5);
                     parameters[10] = offset
@@ -290,7 +287,7 @@ impl ReverbCore {
 
     fn clear_area(&mut self, mode: u8) -> io::Result<()> {
         let count = self.profile.preset(mode)?.work_halfwords;
-        // Native clear mode0 returns before DMA and does not reset FIR/phase.
+        // Clear mode 0 returns before DMA and does not reset FIR/phase.
         if mode != 0 {
             let start = self.memory.len() - count;
             self.memory[start..].fill(0);
@@ -298,7 +295,7 @@ impl ReverbCore {
         Ok(())
     }
 
-    /// Consume the sum of native post-envelope/voice-volume wet contributions.
+    /// Consume the sum of post-envelope/voice-volume wet contributions.
     /// The returned wet stereo already includes signed EVOL Q15 scaling;
     /// the caller combines it with dry output and applies final saturation.
     pub fn process(&mut self, input: [i32; 2]) -> [i32; 2] {

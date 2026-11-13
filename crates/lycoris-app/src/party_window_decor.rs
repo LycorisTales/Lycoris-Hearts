@@ -35,8 +35,8 @@ pub(crate) fn draw_party_decor(
     }
 
     // The sort line and its L1/R1 icons are the sort-type window's own
-    // (`item_window_draw::draw_party_sort_type`, CPartySelectSortTypeWindow
-    // USA 39CEE0); drawing them here as well doubled them.
+    // (`item_window_draw::draw_party_sort_type`); drawing them here as well
+    // would double them.
     let _ = (font, raster);
     draw_centre_arrow(
         items,
@@ -167,10 +167,10 @@ fn rotated_arrow_x(x: i32, origin: u16, size: u16, scale_x: f32) -> Option<(i32,
         (x + scaled_origin - scaled_size, x + scaled_origin)
     })
 }
-/// PAF240/242: the destination sign is the final scale. Member240 takes the
-/// Current arrow from +1 to -1 for Friends; member242 takes it from -1 to +1
-/// for Current. Both keep the source value at clock0 and apply eight 0.25
-/// steps at clocks1..8.
+/// PAF 240/242: the destination sign is the final scale. Member 240 takes the
+/// Current arrow from +1 to -1 for Friends; member 242 takes it from -1 to +1
+/// for Current. Both keep the source value at clock 0 and apply eight 0.25
+/// steps at clocks 1..8.
 fn arrow_scale_x(card: &CampCardState) -> f32 {
     let destination = card.party_focus_turn;
     if destination == 0 {

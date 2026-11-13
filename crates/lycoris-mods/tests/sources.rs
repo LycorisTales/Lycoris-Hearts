@@ -213,7 +213,7 @@ fn put(record: &mut [u8], at: usize, bytes: &[u8]) {
 fn item_table() -> Vec<u8> {
     let mut table = vec![0u8; RECORD_BYTES * 8];
     // 1: a weapon (fire, capacity 9, class 2, attack 150, long reach, attach
-    // 1) with unknown bits in +0x14 and bit 25 of the last word.
+    // 1) with unknown bits in byte 0x14 and bit 25 of the last word.
     let weapon = record_mut(&mut table, 1);
     put(weapon, 0x00, &3186u16.to_le_bytes());
     put(weapon, 0x02, &491u16.to_le_bytes());
@@ -242,7 +242,7 @@ fn item_table() -> Vec<u8> {
     let book = record_mut(&mut table, 5);
     put(book, 0x14, &[0x6c, 0xca, 0x07, 0x00]);
     put(book, 0x18, &u32::to_le_bytes(0x0517));
-    // 6: a consumable with a whole last word and +0x17 set.
+    // 6: a consumable with a whole last word and byte 0x17 set.
     let consumable = record_mut(&mut table, 6);
     put(consumable, 0x08, &16u32.to_le_bytes());
     put(consumable, 0x14, &[0x70, 0xd6, 0x07, 0x5a]);
@@ -252,7 +252,7 @@ fn item_table() -> Vec<u8> {
     table
 }
 
-/// Names for the same eight items (USA records).
+/// Names for the same eight items (English records).
 fn name_table(codec: &GlyphCodec) -> io::Result<Vec<u8>> {
     let mut table = vec![0u8; 42 * 8];
     let names = [
@@ -334,7 +334,7 @@ fn changed_items_are_those_whose_record_or_name_differs() -> io::Result<()> {
     assert!(changed_items(&records, &names, &records, &names, BUILD).is_empty());
     let mut changed_records = records.clone();
     changed_records[3 * RECORD_BYTES + 0x0c] = 1;
-    // A table cut short mid-record (as ReMiX's packer leaves it) changes
+    // A table cut short mid-record (as a modded disc's can be) changes
     // nothing past its last whole record.
     changed_records.truncate(changed_records.len() - 16);
     let mut changed_names = names.clone();

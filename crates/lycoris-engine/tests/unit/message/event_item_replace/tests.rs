@@ -32,26 +32,25 @@ fn swap_preserves_displaced_stack_and_cancel_preserves_inventory() -> io::Result
     let checkpoint = window;
     window.advance(9.0);
     let press = |window: &mut Replacement, input| window.input_with_pads(Some(input), (0, 0));
-    // USA CEvItemGet_NewItemList::OnPush 395418..3954B8: Circle on a row
-    // only jumps the cursor to the End stop, with the Cancel sound.
+    // Circle on a row only jumps the cursor to the End stop, with the Cancel
+    // sound.
     assert_eq!(press(&mut window, WindowInput::Cancel), vec![2]);
     assert_eq!((window.phase, window.incoming_cursor), (Phase::Incoming, 1));
-    // 3954C0..3955E8: Circle on the End stop opens the ask window with the
-    // OK sound; CEvLastAskWindow::Init 39453C starts the cursor on point 1,
-    // the answer that leaves.
+    // Circle on the End stop opens the ask window with the OK sound; the ask
+    // window starts the cursor on point 1, the answer that leaves.
     assert_eq!(press(&mut window, WindowInput::Cancel), vec![1]);
     assert_eq!(window.phase, Phase::ConfirmLeave);
     assert!(window.leave_yes);
     window.advance(9.0);
-    // CPresentAskWindow::OnPush 399AC0: Circle answers 2 with the Cancel
-    // sound; NewItemList::Work 394FB0 hands the cursor back to the End stop
-    // at once while the ask window's exit 478 plays out.
+    // The ask window's Circle answers 2 with the Cancel sound; the list hands
+    // the cursor back to the End stop at once while the ask window's exit 478
+    // plays out.
     assert_eq!(press(&mut window, WindowInput::Cancel), vec![2]);
     assert_eq!((window.phase, window.incoming_cursor), (Phase::Incoming, 1));
     assert!(window.confirm_closing && window.accepting_input());
     assert!(!window.exiting && !window.finished);
-    // 395128..395258: Cross on the End stop asks again; 399A54: Cross on
-    // point 1 answers 1, and Work 394FE0 stops the list in the same Run.
+    // Cross on the End stop asks again; Cross on point 1 answers 1, and the
+    // list stops in the same update.
     assert_eq!(press(&mut window, WindowInput::Confirm), vec![1]);
     assert_eq!(window.phase, Phase::ConfirmLeave);
     assert!(!window.confirm_closing);
@@ -101,11 +100,11 @@ fn owned_list_square_opens_the_present_detail_until_any_press() -> io::Result<()
     window.input(WindowInput::Confirm);
     assert_eq!(window.phase, Phase::Owned);
     window.advance(9.0);
-    // CEvItemGet_MyItemList::OnPush 3962E0.
+    // The owned-item list's push.
     assert_eq!(window.input_with_pads(None, (SQUARE, SQUARE)), vec![1]);
     assert_eq!(window.detail(), Some((1, 0.0, None)));
     window.advance(1.0);
-    // 3964A0: Cross closes the detail silently; no swap is requested.
+    // Cross closes the detail silently; no swap is requested.
     assert!(
         window
             .input_with_pads(Some(WindowInput::Confirm), (CROSS, CROSS))
@@ -117,11 +116,10 @@ fn owned_list_square_opens_the_present_detail_until_any_press() -> io::Result<()
     assert_eq!(window.detail(), None);
     Ok(())
 }
-/// CEvItemGet_NewItemList::OnPush USA3950C0: the caution (+0xF0) opens on
-/// the End stop without IsCanEnd with the Warning sound, holds the cursor,
-/// and Cross or Circle closes it with OK (395650..39569C). Square warns on
-/// the End stop (3952D4) and opens a reward's detail with OK (3953F4),
-/// which any fresh button but R3 closes with OK (39563C).
+/// The new-item list's push: the caution opens on the End stop, when ending is
+/// not allowed, with the Warning sound, holds the cursor, and Cross or Circle
+/// closes it with OK. Square warns on the End stop and opens a reward's detail
+/// with OK, which any fresh button but R3 closes with OK.
 #[test]
 fn the_incoming_list_has_its_caution_and_detail_windows() -> io::Result<()> {
     use crate::pad::{CIRCLE, CROSS, DOWN, R3, SQUARE, UP};
@@ -149,7 +147,8 @@ fn the_incoming_list_has_its_caution_and_detail_windows() -> io::Result<()> {
     window.input_with_pads(Some(WindowInput::Down), (DOWN, DOWN));
     assert_eq!(window.incoming_cursor, 1);
     assert_eq!(window.input_with_pads(None, (SQUARE, SQUARE)), vec![3]);
-    // Cross on End without IsCanEnd: the caution, with the Warning sound.
+    // Cross on End when ending is not allowed: the caution, with the Warning
+    // sound.
     assert_eq!(
         window.input_with_pads(Some(WindowInput::Confirm), (CROSS, CROSS)),
         vec![3]
@@ -170,8 +169,8 @@ fn the_incoming_list_has_its_caution_and_detail_windows() -> io::Result<()> {
     assert_eq!(window.phase, Phase::Incoming);
     Ok(())
 }
-/// CEvItemGet_MyItemList::OnPush USA396200..396280: Cross with the index at
-/// or past the count warns; an empty list keeps one point (396570).
+/// The owned-item list's push: Cross with the index at or past the count warns;
+/// an empty list keeps one point.
 #[test]
 fn cross_on_an_empty_owned_list_warns() -> io::Result<()> {
     let bytes = data();
@@ -190,10 +189,9 @@ fn cross_on_an_empty_owned_list_warns() -> io::Result<()> {
     assert_eq!(window.pending_swap, None);
     Ok(())
 }
-/// CCampDtlCmtWinBase::GetSingleID (USA39CAA0) answers 1, so the lists'
-/// Square guard (MyItemList 3962EC..396340, NewItemList 3952E8..395338)
-/// counts every detail window in the manager, closing ones too, and opens no
-/// new one while two remain.
+/// Detail windows are single-instance (id 1), so the lists' Square guard counts
+/// every detail window in the manager, closing ones too, and opens no new one
+/// while two remain.
 #[test]
 fn square_opens_no_third_detail_while_two_are_closing() -> io::Result<()> {
     use crate::pad::{CROSS, SQUARE};

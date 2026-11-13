@@ -401,7 +401,7 @@ fn live_field_capture_uses_current_map_and_hero_pose() -> io::Result<()> {
         assert_eq!(
             i32::from_le_bytes(p.prefix()[0..4].try_into().unwrap()),
             150,
-            "USA final store preserves HP above unmodified base HP"
+            "the final store preserves HP above unmodified base HP"
         );
         assert_eq!(&p.prefix()[8..12], &[0; 4]);
         for offset in [0x16, 0x1a, 0x1e, 0x22] {
@@ -608,12 +608,12 @@ fn camp_save_lists_other_and_records_the_field_the_camp_returns_to() -> io::Resu
         unreachable!()
     };
     seed.state = representative_state()?;
-    // Event value 60 is cfg+0x500, the save list's place.
+    // Event value 60 holds the save list's place.
     let mut values = seed.state.global_values;
     values[60] = 23;
     let flags = seed.state.flags.clone();
     seed.state.update_script_domains(&flags, values);
-    // The camp stored the hero pose at entry (cfg+810/+820).
+    // The camp stored the hero pose at entry.
     seed.state.config.set_hero_position([5.0, 0.0, -9.0, 1.0]);
     seed.state.config.set_hero_posture([0.0, 0.5, 0.0, 0.0]);
     world.install_session_seed(*seed);

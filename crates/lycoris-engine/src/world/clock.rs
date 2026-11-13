@@ -35,12 +35,12 @@ pub const TICKS_PER_SYNC: f32 = 60.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct WorldClock {
-    /// `[cfg+0x08]` and `[cfg+0x0C]`, in ticks.
+    /// The two world-clock counters, in ticks.
     pub counters: [i32; 2],
-    /// `[cfg+0x00]` bit 29: which counter selector 0 and every "current clock"
-    /// reader names.
+    /// Config bit 29: which counter selector 0 and every "current clock" reader
+    /// names.
     pub selected: u8,
-    /// `[cfg+0x00]` bits 30 and 31.
+    /// Whether each counter runs (config bits 30 and 31).
     pub running: [bool; 2],
 
     pub enabled: bool,
@@ -71,7 +71,7 @@ impl Default for WorldClock {
 }
 
 impl WorldClock {
-    /// The counter every "current clock" reader takes, `[cfg+0x08 + 4*bit29]`.
+    /// The counter every "current clock" reader takes: the selected one.
     #[must_use]
     pub fn current(&self) -> i32 {
         self.counter(usize::from(self.selected & 1))
@@ -82,8 +82,8 @@ impl WorldClock {
         self.counters.get(index).copied().unwrap_or(0)
     }
 
-    /// `[cfg+0x00]` bit 28 and the counter's own bit 30/31, the last two of
-    /// GetRadiataTimeEnable's gates (`World::radiata_time_enable`).
+    /// Config bit 28 and the counter's own bit 30/31, the last two of the
+    /// world-time gates (`World::radiata_time_enable`).
     #[must_use]
     pub fn runnable(&self, index: usize) -> bool {
         self.enabled && self.running.get(index).copied().unwrap_or(false)
@@ -99,8 +99,8 @@ impl WorldClock {
         self.advance_counters(sync, [self.runnable(0), self.runnable(1)]);
     }
 
-    /// CRadiScene::Run 2C50F0..2C51D0 advances each counter whose
-    /// GetRadiataTimeEnable answered true.
+    /// The scene's run advances each counter whose world-time gate answered
+    /// true.
     pub fn advance_counters(&mut self, sync: f32, enabled: [bool; 2]) {
         let delta = Self::sync_delta(sync);
         for (counter, enabled) in self.counters.iter_mut().zip(enabled) {
@@ -111,9 +111,8 @@ impl WorldClock {
         }
     }
 
-    /// USA SetRadiataTimeEnable 2777D0: a negative index takes the selected
-    /// counter, any other is masked to `index & 1` (2777F0), so Command_13's
-    /// selector 3 (index 2) writes counter 0.
+    /// A negative index takes the selected counter, any other is masked to
+    /// `index & 1`, so command 0x13's selector 3 (index 2) writes counter 0.
     pub fn set_running(&mut self, index: i32, enable: bool) {
         let index = if index < 0 {
             usize::from(self.selected & 1)
@@ -191,8 +190,8 @@ impl WorldClock {
             enabled: self.enabled,
         });
         if select != 0 {
-            // USA2C2CCC..2CF4 writes cfg+3 bit4 (enable), not bit5
-            // (counter selector). The selected clock is only saved here.
+            // This writes config byte 3 bit 4 (enable), not bit 5 (counter
+            // selector). The selected clock is only saved here.
             self.enabled = (select - 1) & 1 != 0;
         }
     }
@@ -286,7 +285,7 @@ pub fn condition_left(clock: i32, byte0: u8) -> i32 {
 #[must_use]
 pub fn condition_clock_index(byte0: u8) -> Option<i32> {
     match (byte0 >> 4) & 3 {
-        // `bgez v0` fails for `sel - 1 == -1`, so selector 0 reads bit 29.
+        // The sign test fails for `sel - 1 == -1`, so selector 0 reads bit 29.
         0 => Some(-1),
         1 => Some(0),
         2 => Some(1),
@@ -403,9 +402,9 @@ pub const STEP4_BACKGROUND_BIT: u8 = 0x40;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TimeTransition {
     pub mode: u8,
-    /// `[cfg+0x848]`, `0..24`.
+    /// The target hour, `0..24`.
     pub target_hour: u8,
-    /// `[cfg+0x849]`, `0..60`.
+    /// The target minute, `0..60`.
     pub target_minute: u8,
 
     pub step: u8,
@@ -638,7 +637,7 @@ impl super::World {
         if self.application.flags_174 & 0x0c != 0 {
             self.note_once(
                 "session.clock.transition_halts_counters",
-                "A time change is requested (Radi+0x174 bits 2..3), so both world-clock counters remain paused until the transition clears it."
+                "A time change is requested (application flag bits 2..3), so both world-clock counters remain paused until the transition clears it."
                     .to_owned(),
                 None,
             );
@@ -650,29 +649,28 @@ impl super::World {
         self.map.world_clock.advance_counters(sync, enabled);
     }
 
-    /// CRadiApp::GetRadiataTimeEnable (USA 2775A0), asked for each counter by
-    /// CRadiScene::Run before it advances it (2C50F0..2C5100).
+    /// The world-time gate, asked for each counter by the scene's run before it
+    /// advances it.
     #[must_use]
     pub fn radiata_time_enable(&self, index: usize, flags: &crate::flags::EventFlags) -> bool {
         let application = self.application.flags_174;
         let system = self.system_parameters.app_flags_177();
-        // 2775C0: only counters 0 and 1.
+        // Only counters 0 and 1.
         index < 2
-            // 2775D8..2775F8: Radi+0x174's time-change request (bits 2..3)
-            // and its application request (bit 0).
+            // The application's time-change request (bits 2..3) and its
+            // application request (bit 0).
             && application & 0x0d == 0
-            // 277610..277670: Radi+0x177's debug pause (bit 7), IsPause
-            // (2A8E90), its pause/storage pair (bits 2..3) and reset bit 1.
+            // The system's debug pause (bit 7), its pause/storage pair
+            // (bits 2..3) and reset bit 1.
             && system & 0x8e == 0
             && self.in_game_pause.last_mask == 0
-            // 277680..277704: config event flags 0 and 99.
+            // Config event flags 0 and 99.
             && !flags.get(0)
             && !flags.get(99)
-            // 277738..27776C: the field task's +0x34 bit 0, which
-            // RunPersonsAct sets while a mode 12/13 reaction runs (38C0A8,
-            // 38C450..38C4A4).
+            // The field task's reaction bit, set while a mode 12/13
+            // reaction runs.
             && !(self.field_active && self.talk_action_running)
-            // 277710..277734 cfg bit 28, then 277778..2777AC the counter's bit.
+            // Config bit 28, then the counter's bit.
             && self.map.world_clock.runnable(index)
     }
 
@@ -748,8 +746,8 @@ impl super::World {
             let after =
                 usize::try_from(index).map_or(0, |index| self.map.world_clock.counter(index));
             if before as u32 / DAY_TICKS as u32 != after as u32 / DAY_TICKS as u32 {
-                // 2EAB00 reports native error 10026: Command12 does not
-                // rebuild schedules across days. C5 owns that transition.
+                // Error 10026: the clock-set command 0x12 does not rebuild
+                // schedules across days. Command 0xC5 owns that transition.
                 self.note(
                     Severity::Error,
                     "session.clock.schedule_day_changed",
@@ -805,8 +803,8 @@ impl super::World {
             None => self.map.time_transition = Some(armed),
         }
 
-        // Command_c5 USA 2DAA10..38 publishes the mode request before
-        // installing its type-9/flags-1 script wait.
+        // Command 0xC5 publishes the mode request before installing its
+        // type-9/flags-1 script wait.
         self.application.flags_174 =
             (self.application.flags_174 & !0x0c) | ((command.transition_mode & 3) << 2);
 
@@ -833,9 +831,8 @@ impl super::World {
         self.run_time_transition_inner(None, None)
     }
 
-    /// Native Step2, debug 3B8A60..3B8B10: observe clock0 at 23:59,
-    /// clamp it and arm the authored 00:01 transition. Clock writes themselves
-    /// do not dispatch this field task.
+    /// Field step 2: observe clock 0 at 23:59, clamp it and arm the authored 00:01
+    /// transition. Clock writes themselves do not dispatch this field task.
     pub(crate) fn run_time_transition_scripts(
         &mut self,
         interpreter: &mut crate::interpreter::Interpreter,
@@ -851,8 +848,8 @@ impl super::World {
                     .world_clock
                     .set_counter(0, (clock - within_day + BOUNDARY) as i32);
                 if !interpreter.flags.get(0) && !interpreter.flags.get(99) {
-                    // CGame::Step2 USA 384A20..50 writes mode 3 into the
-                    // same request bits when arming the midnight change.
+                    // Field step 2 writes mode 3 into the same request bits
+                    // when arming the midnight change.
                     self.application.flags_174 = (self.application.flags_174 & !0x0c) | 0x0c;
                     self.map.time_transition = Some(TimeTransition {
                         mode: 3,
@@ -951,7 +948,7 @@ impl super::World {
     ) -> io::Result<()> {
         match transition.sub_state {
             1 => {
-                // USA383C30 enables DataCenter fast in Step4 state1.
+                // Step 4 state 1 enables the fast model run.
                 self.model_resources.set_fast(true);
                 if let Some(assets) = assets.as_deref_mut() {
                     let mut channel = super::audio::VoiceChannel {
@@ -967,12 +964,12 @@ impl super::World {
                         speaker_pans: &[],
                     };
                     self.talk.runtime.rmf_exit(&mut channel);
-                    // Step4 also issues StopTypeSe(2, 6), independently of
-                    // whether CTalk owns an open window (USA383C30).
+                    // Step 4 also stops the type-2 sounds (2, 6), whether or not
+                    // the talk owns an open window.
                     crate::message::talk::VoiceSink::stop_voice(&mut channel);
                 } else {
                     // Detached clock stepping has no asset provider, but must
-                    // still release both native type-2 voice owners.
+                    // still release both type-2 voice owners.
                     if self.audio.voice.playing() {
                         self.audio.voices_cut = self.audio.voices_cut.saturating_add(1);
                     }
@@ -989,7 +986,7 @@ impl super::World {
                     self.route_message_event(event);
                 }
                 self.talk.snapshot = self.talk.runtime.snapshot(self.tick);
-                // Each native flag loop has a one-iteration BEQ back edge.
+                // Each flag loop has a one-iteration back edge.
                 if let Some(interpreter) = interpreter.as_deref_mut() {
                     interpreter.flags.set(324, false);
                 }
@@ -1009,7 +1006,7 @@ impl super::World {
                             800,
                         )?;
                     } else {
-                        // Detached clock inspection owns no SCR_DATA array.
+                        // Detached clock inspection owns no script slot array.
                         self.script_files.seed(self.event_file);
                         self.script_files.request(800);
                         self.script_files.commit(0, Some(800));
@@ -1057,7 +1054,7 @@ impl super::World {
                 }
             }
             3 => {
-                // BLTZ at 3B7618 holds until the reserved script STARTS.
+                // Holds until the reserved script STARTS.
                 if interpreter.as_deref().is_some_and(clock_script_active) {
                     self.set_transition_sub_state(4);
                 }
@@ -1171,7 +1168,7 @@ impl super::World {
             }
             7 => {
                 if let Some(interpreter) = interpreter.as_deref_mut() {
-                    // Native loops execute once, 3B7A18/3B7A50.
+                    // These loops execute once.
                     interpreter.flags.set(270, true);
                     interpreter.flags.set(921, true);
                 }
@@ -1235,7 +1232,7 @@ impl super::World {
                 if transition.mode == 1 {
                     self.set_transition_sub_state(12);
                 } else {
-                    // 3B7C20: release 800/1's authored polling loop only after
+                    // Release 800/1's authored polling loop only after
                     // the new map and all its actors are ready.
                     if let Some(interpreter) = interpreter.as_deref_mut() {
                         interpreter.flags.set(324, true);
@@ -1263,9 +1260,9 @@ impl super::World {
                     )?;
                     self.fade.replace(0, effect)?;
                 }
-                // Debug3B7DA0..DC0 clears the application request mode.
+                // Clear the application request mode.
                 self.application.flags_174 &= !0x0c;
-                // USA38452C clears fast on successful state12 completion.
+                // Successful state 12 completion clears fast.
                 self.model_resources.set_fast(false);
 
                 self.restore_clock_actor_halts();

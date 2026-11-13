@@ -11,7 +11,7 @@ fn line(start: [f32; 2], end: [f32; 2]) -> LandscapeLine {
 
 #[test]
 fn calc_nearest_point_projects_inward_and_clamps_to_endpoints() {
-    // CalcNearestPoint 3CE180: D = (10, 0, 0), normal D x up = (0, 0, 1).
+    // The nearest point: D = (10, 0, 0), normal D x up = (0, 0, 1).
     let edge = [line([0.0, 0.0], [10.0, 0.0])];
     let inside = nearest_landscape_point(&edge, [5.0, 2.0, 3.0])
         .unwrap()
@@ -48,7 +48,7 @@ fn calc_nearest_point_divides_a_zero_length_edge_instead_of_skipping_it() {
 
 #[test]
 fn calc_nearest_point_endpoint_distance_counts_the_vertex_w_lane() {
-    // 3CE654..3CE6E4: the start candidate keeps the vertex w; the point's w is
+    // The start candidate keeps the vertex w; the point's w is
     // 1, so a w of 0 adds 1 to the four-lane square: sqrt.s(16 + 9 + 1).
     let edge = [LandscapeLine {
         start: [0.0, 0.0],

@@ -21,7 +21,7 @@ fn card_window() -> Option<CampPafWindow> {
     }))
 }
 
-/// A packet as `RmfStartSimple` reads it: glyph count, no speaker words,
+/// A packet as a simple message start reads it: glyph count, no speaker words,
 /// then the glyph words.
 fn packet(words: &[u16]) -> Option<Arc<[u8]>> {
     let mut bytes = Vec::new();
@@ -51,11 +51,11 @@ fn load(world: &mut World, source: CampTextSource, packets: Arc<CampPackets>) {
 }
 
 /// Characters 2 (three name glyphs, skill 5) and 3 (two name glyphs, no
-/// skill) in the party, the Camp started (state_Loading's bitmap).
+/// skill) in the party, the Camp started (its message-id bitmap).
 /// One Camp text step with every file the windows name already asked for,
 /// as `prepare_camp_text_sources` leaves them between Runs: a file a test
-/// did not `load` is one the provider could not give (the console's "not
-/// loaded"), not one the port has not read yet.
+/// did not `load` is one the provider could not give ("not loaded"), not one
+/// that has not been read yet.
 fn run(world: &mut World) {
     let desired = world.camp_text_windows();
     let sources = &mut world.game_mode.menu.text.sources;
@@ -76,10 +76,10 @@ fn run(world: &mut World) {
     world.run_camp_text();
 }
 
-/// The port reads the Camp's message files between Runs. A window whose
-/// file was not asked for yet waits with its Update (the console has the
-/// files loaded before any window runs, CheckAndLoadMsgData), and makes its
-/// text in the first Run that has them.
+/// The Camp's message files are read between Runs. A window whose file was
+/// not asked for yet waits with its update (the game has the files loaded
+/// before any window runs), and makes its text in the first Run that has
+/// them.
 #[test]
 fn a_window_waits_for_files_not_asked_for_yet() -> io::Result<()> {
     let mut world = camp()?;
@@ -153,15 +153,14 @@ fn top_menu() -> io::Result<World> {
     Ok(world)
 }
 
-/// CCampPartyStatus_Base::Init adds the cards in slot order; each card's
-/// Update (40D810) takes GetMsgID(0) for the name and GetMsgID(1) for the
-/// skill name from the Camp bitmap (0x1B ids from 1, state_Loading
-/// 410F80..410FB0), and each message TextOuts into the first free slot with
-/// a cell per glyph (speed 0). Card 0: ids 1, 2; name slot 1 (three cells),
-/// skill slot 2 (one cell). Card 1: ids 3, 4; name slot 3 (two cells);
-/// skill 0 is ClearMsg (3236C8): no slot, but id 4 is still held.
+/// The party status adds the cards in slot order; each card's update takes
+/// message id 0 for the name and id 1 for the skill name from the Camp
+/// bitmap (0x1B ids from 1), and each message lays its text into the first
+/// free slot with a cell per glyph (speed 0). Card 0: ids 1, 2; name slot 1
+/// (three cells), skill slot 2 (one cell). Card 1: ids 3, 4; name slot 3
+/// (two cells); skill 0 is cleared: no slot, but id 4 is still held.
 #[test]
-fn top_menu_party_cards_take_retail_ids_and_slots() -> io::Result<()> {
+fn top_menu_party_cards_take_ids_and_slots_in_order() -> io::Result<()> {
     let mut world = top_menu()?;
     run(&mut world);
     let text = &world.game_mode.menu.text;
@@ -186,9 +185,9 @@ fn top_menu_party_cards_take_retail_ids_and_slots() -> io::Result<()> {
     Ok(())
 }
 
-/// The card windows deleted (`~CCampWindow` -> ClearObjects: ClearMsgCache's
-/// ClearTextCache per id and the ids freed, then each object's ClearMsg):
-/// no slot, no id and, after RefreshCache, no cell is left.
+/// The card windows deleted (each id's text cache cleared and the ids freed,
+/// then each object's message cleared): no slot, no id and, after the cache
+/// refresh, no cell is left.
 #[test]
 fn deleted_party_cards_release_their_slots_ids_and_cells() -> io::Result<()> {
     let mut world = top_menu()?;
@@ -206,9 +205,9 @@ fn deleted_party_cards_release_their_slots_ids_and_cells() -> io::Result<()> {
     Ok(())
 }
 
-/// With every slot taken, TextOut answers -1 (GetSlot 2BA5A8): SetMsg keeps
-/// -1 and attaches no sprites (2EAB08), so the card's name and skill name are
-/// left out; the ids are still taken and the Camp carries on.
+/// With every slot taken, the text output answers -1: the message keeps -1
+/// and attaches no sprites, so the card's name and skill name are left out;
+/// the ids are still taken and the Camp carries on.
 #[test]
 fn a_full_pool_leaves_the_card_text_out_and_carries_on() -> io::Result<()> {
     let mut world = top_menu()?;
@@ -229,8 +228,8 @@ fn a_full_pool_leaves_the_card_text_out_and_carries_on() -> io::Result<()> {
     Ok(())
 }
 
-/// RmfStartSimple answers -1 without TextOut when the message file is not
-/// loaded (2EC004..2EC010): the skill name takes no slot, the name does.
+/// A simple message start answers -1 without text output when the message
+/// file is not loaded: the skill name takes no slot, the name does.
 #[test]
 fn a_skill_name_from_an_unloaded_file_takes_no_slot() -> io::Result<()> {
     let mut world = camp()?;
@@ -250,10 +249,10 @@ fn a_skill_name_from_an_unloaded_file_takes_no_slot() -> io::Result<()> {
     Ok(())
 }
 
-/// CCampPersonalStatus::Update 401F90 for character 2 (no ailment, skill
-/// 5): six Camp labels under GetMsgID(0) (slots 1..6, one id), the name
-/// under GetMsgID(1) (slot 7), SetQueerName(0) is ClearMsg under
-/// GetMsgID(2), the skill name under GetMsgID(3) (slot 8). Ids 1..4.
+/// The personal status for character 2 (no ailment, skill 5): six Camp
+/// labels under message id 0 (slots 1..6, one id), the name under id 1
+/// (slot 7), ailment name 0 is cleared under id 2, the skill name under id 3
+/// (slot 8). Ids 1..4.
 #[test]
 fn personal_status_takes_one_id_per_index_and_a_slot_per_message() -> io::Result<()> {
     let mut world = camp()?;
@@ -278,9 +277,9 @@ fn personal_status_takes_one_id_per_index_and_a_slot_per_message() -> io::Result
         .collect();
     assert_eq!(slots, [1, 2, 3, 4, 5, 6, 7, 8]);
     assert!(!status.message(5).shown());
-    // CreatePersonalWindow 403FA0 then adds the EquipSelect (its 0xF label,
-    // slot 9) and the Tec window (its 0x11 label, slot 10; no technique
-    // data, so no rows).
+    // The personal window then adds the equip select (its 0xF label, slot 9)
+    // and the technique window (its 0x11 label, slot 10; no technique data,
+    // so no rows).
     assert_eq!(world.talk.runtime.text_pool.live_slots(), 10);
     Ok(())
 }
@@ -348,19 +347,18 @@ fn personal(volty: bool) -> io::Result<World> {
     Ok(world)
 }
 
-/// CCampTecWindow::Update 3FDBF0 (current character, slots 0, 1, 15, 15,
-/// 15), then with the edit open CCampTecListWindow::Update 3FC3B0 and its
-/// simple info's Init Update 3FCA40. Status ids 1..4 (slots 1..7: no skill
-/// file), EquipSelect ids 5, 6 (label slot 8, no gear), Tec window id 7 for
-/// its label (slot 9) and id 8 for the two names (slots 10, 11); the empty
-/// slots are ClearMsg. The list: GetMsgID(2) first (id 9, label slot 12),
-/// GetMsgID(0) for the rows (id 10; techniques 0, 1 slots 13, 14), GetMsgID(1)
-/// for ChangeQuestions on the eight unlearned rows (id 11: each ClearMsg
-/// frees its slot and SetSJISMsg takes it again, slots 15..22), the Decide
-/// label under id 9 (slot 23). The info: GetMsgID(0) id 12, technique 0's
+/// The technique window (current character, slots 0, 1, 15, 15, 15), then
+/// with the edit open the technique list and its simple info. Status ids
+/// 1..4 (slots 1..7: no skill file), equip select ids 5, 6 (label slot 8, no
+/// gear), technique window id 7 for its label (slot 9) and id 8 for the two
+/// names (slots 10, 11); the empty slots are cleared. The list: message id 2
+/// first (id 9, label slot 12), id 0 for the rows (id 10; techniques 0, 1
+/// slots 13, 14), id 1 for question marks on the eight unlearned rows (id 11:
+/// each clear frees its slot and the marks take it again, slots 15..22), the
+/// Decide label under id 9 (slot 23). The info: id 12, technique 0's
 /// description (packet 1, slot 24).
 #[test]
-fn tec_window_list_and_info_take_retail_ids_and_slots() -> io::Result<()> {
+fn tec_window_list_and_info_take_ids_and_slots_in_order() -> io::Result<()> {
     let mut world = personal(false)?;
     run(&mut world);
     {
@@ -401,11 +399,11 @@ fn tec_window_list_and_info_take_retail_ids_and_slots() -> io::Result<()> {
     Ok(())
 }
 
-/// CCampVoltyWindow::Update 4011A0: before the Volty opens only its 0x12
-/// label (GetMsgID(2)); opened (SetWorking(1)) the current character's
-/// rows: GetMsgID(0) for techniques 0xB and 0xA (objects 5, 8), GetMsgID(1)
-/// for ChangeQuestions on object 8 (second row not learned). The info
-/// window OnPush adds has `+0xD0` 0xB: technique 0xB's description.
+/// The Volty window: before it opens only its 0x12 label (message id 2);
+/// opened, the current character's rows: id 0 for techniques 0xB and 0xA
+/// (objects 5, 8), id 1 for question marks on object 8 (second row not
+/// learned). The info window the press adds shows technique 0xB's
+/// description.
 #[test]
 fn volty_rows_appear_once_it_works_and_its_info_follows() -> io::Result<()> {
     let mut world = personal(true)?;
@@ -452,10 +450,9 @@ fn volty_rows_appear_once_it_works_and_its_info_follows() -> io::Result<()> {
     Ok(())
 }
 
-/// CCampSkillListWindow::Update 3FADF0: objects 4 and 0x44 under
-/// GetMsgID(0); DrawListItem 3FAB20 for the two listed skills under
-/// GetMsgID(1) (objects 0xE, 0xF); rows past the count are ClearMsg with no
-/// id.
+/// The skill list: objects 4 and 0x44 under message id 0; the two listed
+/// skills under id 1 (objects 0xE, 0xF); rows past the count are cleared
+/// with no id.
 #[test]
 fn skill_list_rows_follow_draw_list_item() -> io::Result<()> {
     let mut world = personal(false)?;
@@ -484,13 +481,12 @@ fn skill_list_rows_follow_draw_list_item() -> io::Result<()> {
     Ok(())
 }
 
-/// CCampItemListWindow::Update 407140 on the normal bank: object 0x31
-/// GetMsgID(0) SetCampMsg 0x2C; two rows' names (SetItemNameAndIcon ->
-/// SetItemMsg2) under the same id, the six empty rows ClearMsg. The simple
-/// info (409510, `+0xD4` clear) describes the selected row's item under
-/// its own GetMsgID(0).
+/// The item list on the normal bank: object 0x31 under message id 0 with
+/// camp message 0x2C; two rows' names (item name and icon) under the same
+/// id, the six empty rows cleared. The simple info describes the selected
+/// row's item under its own message id 0.
 #[test]
-fn item_list_and_simple_info_take_retail_ids_and_slots() -> io::Result<()> {
+fn item_list_and_simple_info_take_ids_and_slots_in_order() -> io::Result<()> {
     use super::ITEM_DESCRIPTIONS;
     use crate::message::window_items::{CampItemRow, CampItemsChild, ItemTab, ItemsPhase};
     let mut world = camp()?;
@@ -530,8 +526,8 @@ fn item_list_and_simple_info_take_retail_ids_and_slots() -> io::Result<()> {
     menu.items_focus = Some(crate::world::game_mode::CampItemsFocus::List);
     run(&mut world);
     let text = &world.game_mode.menu.text;
-    // CCampItemBack::Update 408A20: the current character's record ->
-    // object 1 GetMsgID(0) SetCampMsg 0x14 (id 1, slot 1).
+    // The item-back window: the current character's record -> object 1
+    // under message id 0 with camp message 0x14 (id 1, slot 1).
     let back = &text.window(CampWindowKey::ItemBack).unwrap().window;
     assert_eq!(back.ids, [1, -1, -1, -1]);
     assert_eq!(back.message(1).slot, 1);
@@ -547,9 +543,8 @@ fn item_list_and_simple_info_take_retail_ids_and_slots() -> io::Result<()> {
     Ok(())
 }
 
-/// CCampMsgObject::SetMapPointNameMsg 323390: `divu map, 0x3E8` / `mfhi`
-/// (3233CC..3233D8): map 1005 reads packet 5 of the region's point names
-/// (GetMsgID(1), 416528).
+/// A map point's name: `divu map, 0x3E8` / `mfhi`, so map 1005 reads packet
+/// 5 of the region's point names (message id 1).
 #[test]
 fn map_point_name_reads_packet_map_mod_1000() -> io::Result<()> {
     let mut world = camp()?;
@@ -589,15 +584,14 @@ fn map_point_name_reads_packet_map_mod_1000() -> io::Result<()> {
     Ok(())
 }
 
-/// CCampLinkNaviWindow::Update 3F9BF0 then CCampLinkRankWindow::Update
-/// 3F8810 (the Navi's Init adds the Rank after its own Update, 3F9E08 /
-/// 3F9ECC). Slot 0 holds link 3, slots 1..3 none, no rank view: Navi
-/// GetMsgID(1) for object 3 (id 1), GetMsgID(0) for slot 0's link name (id
-/// 2), the empty slots reuse id 1; Rank GetMsgID(1) with ClearMsg (id 3),
-/// GetMsgID(2) for object 0x19 (id 4). Slots 1..5 for the Navi's five
-/// messages, 6 for the Rank's label.
+/// The link navigation window, then the link rank window (the navigation
+/// adds the rank after its own update). Slot 0 holds link 3, slots 1..3
+/// none, no rank view: navigation message id 1 for object 3 (id 1), id 0 for
+/// slot 0's link name (id 2), the empty slots reuse id 1; rank id 1 cleared
+/// (id 3), id 2 for object 0x19 (id 4). Slots 1..5 for the navigation's
+/// five messages, 6 for the rank's label.
 #[test]
-fn link_navi_and_rank_take_retail_ids_and_slots() -> io::Result<()> {
+fn link_navi_and_rank_take_ids_and_slots_in_order() -> io::Result<()> {
     use super::{CAMP_MESSAGE, LINK_NAMES};
     let mut world = camp()?;
     load(&mut world, CAMP_MESSAGE, file(0x30, 0x0330));
@@ -623,9 +617,8 @@ fn link_navi_and_rank_take_retail_ids_and_slots() -> io::Result<()> {
     Ok(())
 }
 
-/// CRadiCampMapBasic::state_Init 3F6800..3F68B4: the map camp's manager
-/// bitmap holds 5 ids from 1; with no map under the cursor DrawMapName
-/// 4163F0 only clears object 2 (no GetMsgID).
+/// The map camp's start: its manager bitmap holds 5 ids from 1; with no map
+/// under the cursor the map name only clears object 2 (no message id).
 #[test]
 fn map_camp_bitmap_holds_five_ids_and_no_name_takes_none() -> io::Result<()> {
     let mut world = camp()?;

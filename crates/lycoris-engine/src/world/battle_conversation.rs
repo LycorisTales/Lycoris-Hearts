@@ -1,4 +1,4 @@
-//! Native battle conversation operations over the existing script, RMF,
+//! Battle conversation operations over the existing script, RMF,
 //! audio and bust-up owners. No disc reads or invented completion receipts.
 use super::*;
 use crate::combat::{
@@ -29,7 +29,7 @@ impl ConversationBridge<'_> {
             variant: actor.packed as u16,
         })
     }
-    /// Radi+164 +830, the current hero's character number.
+    /// The current hero's character number, from the persistent config.
     fn current_character(&self) -> u32 {
         self.world
             .session_seed
@@ -51,8 +51,8 @@ impl ConversationHost for ConversationBridge<'_> {
                 .plugins
                 .get(&actor)
                 .is_some_and(|plugin| plugin.attached),
-            // Base Action300.GetProhibitConversationMode (USA39F290)
-            // always returns1; only Standard301 reads its private byte2CF.
+            // The base action (0x300) always answers prohibit mode 1; only the
+            // standard action (0x301) reads its own byte.
             prohibit_mode: if self.world.battle.plugins.get(&actor)?.ids[2] == 0x301 {
                 character.action.prohibit_conversation
             } else {
@@ -126,8 +126,9 @@ impl ConversationHost for ConversationBridge<'_> {
                 .actors
                 .get(id)
                 .ok_or_else(|| absent("battle conversation projection actor was deleted"))?;
-            // USA3BCAB0: native object+20, with an actual null object becoming
-            // zero. Actor placement is not substituted for a missing object.
+            // The speaker object's position, with an actual null object
+            // becoming zero. Actor placement is not substituted for a missing
+            // object.
             let position = actor
                 .display_world
                 .map_or([0.0; 3], |world| world.position.as_array());
@@ -213,8 +214,8 @@ impl ConversationHost for ConversationBridge<'_> {
         let identity = self
             .identity(speaker)
             .ok_or_else(|| absent("battle portrait speaker is absent"))?;
-        // CreateClone USA28A564 draws the clone's flares from the shared
-        // stream when the tree is cloned.
+        // Cloning draws the clone's flares from the shared stream when the
+        // tree is cloned.
         let random = self
             .interpreter
             .as_deref_mut()
@@ -255,7 +256,7 @@ impl ConversationHost for ConversationBridge<'_> {
         {
             self.world.messages.bustup.erase_start(index, 0.0, fade);
         }
-        // USA3BD8AC requests FenceOut even if BustupSearch returned null.
+        // The fence-out is requested even if no bust-up was found.
         self.world.battle.presentation.conversation_fence_out(fade);
         Ok(())
     }
@@ -265,9 +266,9 @@ impl ConversationHost for ConversationBridge<'_> {
     }
 }
 
-/// TransPers(false), resident USA0x30B0F0: camera projection followed by
-/// subtraction of GS2048 and logical640x480 scaling by the actual draw buffer.
-/// Native does not cull negative view Z before the rectangle comparison.
+/// The game's screen projection: camera projection followed by subtraction of
+/// GS 2048 and logical 640x480 scaling by the actual draw buffer. Negative
+/// view Z is not culled before the rectangle comparison.
 pub(super) fn project_native_point(
     camera: &crate::camera_runtime::CameraFrame,
     point: [f32; 3],
@@ -276,7 +277,7 @@ pub(super) fn project_native_point(
     project_native_point_with_scale(camera, point, draw, 1.0)
 }
 
-/// TransPers(true) supplies CPrimitiveGroup+118 as horizontal_scale.
+/// The scaled form supplies the primitive group's horizontal scale.
 pub(super) fn project_native_point_with_scale(
     camera: &crate::camera_runtime::CameraFrame,
     point: [f32; 3],
@@ -313,14 +314,14 @@ pub(super) fn project_native_point_with_scale(
             "battle conversation projection has a non-finite view point",
         ));
     }
-    // TransPers30B220 invokes VU0 entry0 (USA327328..60): transform the
-    // homogeneous point, DIV Q=1/w, then MULq. DIV saturates at signed
-    // zero/denormal w. Preserve GS2048 inside the numerator: cancelling it
-    // algebraically before division gives the wrong point when view Z is zero.
+    // VU0 transforms the homogeneous point, DIV Q=1/w, then MULq. DIV
+    // saturates at signed zero/denormal w. Preserve GS 2048 inside the
+    // numerator: cancelling it algebraically before division gives the wrong
+    // point when view Z is zero.
     let reciprocal = native_projection_reciprocal(view[2]);
-    // True-path30B258/28C computes width/(drawWidth*+118) before the
-    // bounded EE multiply30B370. Dividing an already saturated X afterward
-    // both changes rounding and reintroduces infinity in SixteenNine.
+    // The scale factor width/(draw width * horizontal scale) is computed
+    // before the bounded EE multiply. Dividing an already saturated X
+    // afterward both changes rounding and reintroduces infinity in SixteenNine.
     let factors = [
         native_projection_bound(640.0 / native_projection_mul(draw[0], horizontal_scale)),
         native_projection_bound(480.0 / draw[1]),
@@ -345,9 +346,9 @@ pub(super) fn project_native_point_with_scale(
     Ok(projected)
 }
 
-// EE/VU use finite saturation and flush exponent-zero inputs. Keep this
-// local to the native screen projection; it does not alter the PC renderer.
-// USA VU0 DIV327348, MULq327358; PCSX2 VUops.cpp _vuDIV/vuDouble.
+// EE/VU use finite saturation and flush exponent-zero inputs (VU0 DIV and
+// MULq). Keep this local to the game's screen projection; it does not alter
+// the PC renderer.
 pub(super) fn native_projection_bound(value: f32) -> f32 {
     if value.is_infinite() {
         f32::MAX.copysign(value)
@@ -422,8 +423,8 @@ impl World {
         })
     }
 
-    /// Parameter MakeVoice executes AddRequest immediately on the shared RNG.
-    /// This does not start a script; a later Conversation::Run owns that call.
+    /// A parameter voice request is added immediately on the shared RNG.
+    /// This does not start a script; a later conversation Run owns that call.
     pub(crate) fn battle_request_conversation_with_random(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -452,8 +453,8 @@ impl World {
         self.battle.conversation.showing_time
     }
 
-    /// USA396B70..396C24 withdraws the four waiting reply IDs on the issuer's
-    /// same-team list before inserting the actual authored order line.
+    /// Withdraws the four waiting reply IDs on the issuer's same-team list
+    /// before inserting the actual authored order line.
     pub(crate) fn battle_tactics_announcement(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -497,9 +498,9 @@ impl World {
         self.battle_delete_waiting_conversation(assets, interpreter, sender, line)
     }
 
-    /// ExecuteTactics interrupts a showing order line before inserting the
+    /// Executing tactics interrupts a showing order line before inserting the
     /// selected recipient's actual reply. Other showing conversations keep
-    /// their native priority and interruption policy.
+    /// their own priority and interruption policy.
     pub(crate) fn battle_tactics_reply(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -556,7 +557,8 @@ impl World {
             manager.character_deleted(host, speaker)
         })
     }
-    /// USA DoExDieForce chooses one team0, non-effect, non-hero member for D1.
+    /// A forced party-down chooses one team 0, non-effect, non-hero member
+    /// for D1.
     pub(crate) fn battle_party_down_conversation(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -649,7 +651,7 @@ impl World {
                 })?;
             }
             BattleEffect::LoadBattleVoice { character, slot } => {
-                // LoadBattleVoiceFile USA2DE740 stores number+10000; instance
+                // The battle voice load stores number+10000; the instance
                 // selects the speaker, never the character's bank alias.
                 if slot >= 7 {
                     return Err(io::Error::new(

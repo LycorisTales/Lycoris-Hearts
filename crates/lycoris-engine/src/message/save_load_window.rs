@@ -1,4 +1,4 @@
-//! USA Field_McWindow3AF9F0..3B1D24, with explicitly requested 99-slot policy.
+//! The field memory-card save/load window, with an explicit 99-slot policy.
 //! PAF completion and pad repeat belong to the caller. This model never performs
 //! storage or reports successful IO before the host supplies its result.
 use std::io;
@@ -10,7 +10,7 @@ pub const PAD_UP: u16 = 0x10;
 pub const PAD_DOWN: u16 = 0x40;
 pub const PAD_PAGE_PREV: u16 = 0x100;
 pub const PAD_PAGE_NEXT: u16 = 0x200;
-/// Boundary page cursor moves pass 6.0 to the native cursor (31D1FC/31D49C).
+/// Boundary page cursor moves pass 6.0 frames to the cursor.
 pub const PAGE_CURSOR_FRAMES: u32 = 6;
 
 pub const PORTRAIT_REFRESH_TICKS: u32 = 2;
@@ -84,9 +84,9 @@ impl Sound {
 pub struct Input {
     /// Newly pressed buttons, distinct from repeat; only a fresh boundary press wraps.
     pub pressed: u16,
-    /// Caller supplies the native pad owner's directional repeat pulses (12/3).
+    /// Caller supplies the pad owner's directional repeat pulses (12/3).
     pub repeated: u16,
-    /// Both PAF motion and window state transition have settled (3B0BB8..BE4).
+    /// Both PAF motion and window state transition have settled.
     pub animation_settled: bool,
 }
 #[serde_with::serde_as]
@@ -228,7 +228,7 @@ impl SaveLoadWindow {
         Ok(result)
     }
     fn input_owned(&mut self, input: Input) -> io::Result<Option<Request>> {
-        // UpdatePadData31F7D8 masks directions when a fresh non-direction exists.
+        // Directions are masked when a fresh non-direction press exists.
         let navigation = if input.pressed & 0xff0f != 0 {
             (input.pressed | input.repeated) & 0xff0f
         } else {
@@ -288,7 +288,7 @@ impl SaveLoadWindow {
                 }
             }
             State::CompletedLoad { mut choice } => {
-                // USA38C100..C190: confirm before cancel, then source84 closes.
+                // Confirm is tested before cancel; either one closes.
                 if input.pressed & PAD_CONFIRM != 0 {
                     self.state = State::CompletedLoadClosing { choice };
                 } else if input.pressed & PAD_CANCEL != 0 {
@@ -361,7 +361,7 @@ impl SaveLoadWindow {
         }
         Ok(None)
     }
-    // Shared USA 31D0B0/31D3A0. Page movement retains the visible row.
+    // Page movement retains the visible row.
     // At an end page it first moves to the end row; only a fresh press wraps.
     fn page_next(&mut self, fresh: bool) {
         if self.first < 96 {
@@ -400,8 +400,8 @@ impl SaveLoadWindow {
         if self.state != State::Busy {
             return Err(io::Error::other("IO completion outside busy state"));
         }
-        // USA LoadMainData38_73B0/+34 error,38_73E8/+30 success;
-        // SaveMainData38_7580/+34 and38_7638/+30 use the same sound table.
+        // Load and save both play the warning sound on error and the
+        // completion sound on success.
         self.sounds.push(if result.is_ok() {
             Sound::Complete
         } else {

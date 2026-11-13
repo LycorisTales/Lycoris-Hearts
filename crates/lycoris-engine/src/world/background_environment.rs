@@ -1,26 +1,28 @@
-//! Mutable USA background +1460 and ObjectManager +4470/+4474 state.
+//! The background's mutable ambient quad and the object manager's glare and
+//! flare light state.
 //!
 //! Static environments and qualified animated AmbientColor quads are owned
 //! here. Other SAF lanes retain the existing Picture sampler; presence is
-//! never guessed absent and no unqualified quad is admitted to SaveEnv.
+//! never guessed absent and no unqualified quad is admitted to the saved
+//! environment.
 use super::{MapResource, World};
 use crate::commands::DecodedCommand;
 use std::io;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PreparedEnvironment {
-    /// Last CreateTree opcode4 RGB after its lower clamp. No record leaves
+    /// The tree's last opcode-4 RGB after its lower clamp. No record leaves
     /// the manager's preceding value installed; it is not an invented black.
     pub seed_rgb: Option<[u32; 3]>,
     pub ambient_writer: bool,
     pub light_writer: bool,
-    /// Last CreateTree opcode8/9 writes, in source order. No record leaves
+    /// The tree's last opcode-8/9 writes, in source order. No record leaves
     /// the corresponding live controller untouched; it does not reset it.
     pub glare_write: Option<LightState>,
     pub flare_write: Option<LightState>,
 }
 
-/// Seven fields copied by USA PushLightGF/PopLightGF; float bits survive.
+/// Seven fields the light push and pop copy; float bits survive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LightState {
     pub strength_a0: u32,
@@ -52,7 +54,7 @@ pub struct LightSnapshot {
 }
 impl Default for LightSnapshot {
     fn default() -> Self {
-        // ObjectManager1F55DC..1F5618 creates both irrespective of map tracks.
+        // The object manager creates both irrespective of map tracks.
         Self {
             glare: Some(LightState::constructed(0x8080_8080)),
             flare: Some(LightState::constructed(0x00f0_f0f0)),
@@ -103,8 +105,8 @@ impl LightSnapshot {
     }
 }
 
-/// USA PushAmbient 2C2984..2C2990 copies background +0x1460 and +0x14B0
-/// unconditionally; PopAmbient restores both.
+/// Pushing the ambient copies the background's raw ambient quad and clear
+/// colour unconditionally; popping restores both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AmbientSnapshot {
     /// `None` only while this port does not own the live quad at Push. The
@@ -122,8 +124,9 @@ impl AmbientSnapshot {
     }
 }
 
-/// CAutoRateBase contains two keys with times0/duration. USA background calls
-/// GetValue at the retained time0, without the Run call made by camera fog.
+/// An auto-rate controller with two keys at times 0 and duration. The
+/// background reads it at the retained time 0, without the run camera fog
+/// makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AmbientAnimation {
     flags: u32,
@@ -145,14 +148,13 @@ pub struct BackgroundEnvironment {
     manager_owned: bool,
     source: Option<MapResource>,
     animation: Option<AmbientAnimation>,
-    /// This Run's BackGroundProcess rewrote +0x310..+0x318 from +0x1460
-    /// (2726D0..272738: an AmbientColor controller or the +0x1518
-    /// animation), which retail does after the camera SAF stores.
+    /// This Run's background step rewrote the manager ambient RGB from the
+    /// raw quad (an AmbientColor controller or the ambient animation), which
+    /// happens after the camera SAF stores.
     day_written: bool,
-    /// gpLightManager +0x370/+0x380, the hemisphere colours, as SetValue
-    /// types 332-335 stored them (228F10, 228FF0) over what CreateTree's
-    /// hemisphere node installed (23E01C/23E02C); CalcHemisphereCoefficient
-    /// 1E4840 derives +0x390..+0x3A8 from both. `None` leaves the tree's.
+    /// The light manager's hemisphere colours, as SAF value types 332-335
+    /// stored them over what the tree's hemisphere node installed; the
+    /// hemisphere coefficients derive from both. `None` leaves the tree's.
     pub hemisphere_370: Option<[u32; 3]>,
     pub hemisphere_380: Option<[u32; 3]>,
 }
@@ -196,7 +198,7 @@ impl BackgroundEnvironment {
         // have changed the six other saved fields, even on a static new map.
         self.light_qualified &= !source.light_writer;
         if new_tree {
-            // CreateTree23E8F0/23E948 writes all seven fields, including AF.
+            // Tree creation writes all seven fields, including AF.
             // Existing-tree attachment executes neither FSS initializer.
             for (write, live) in [
                 (source.glare_write, &mut self.lights.glare),
@@ -210,10 +212,10 @@ impl BackgroundEnvironment {
                 self.manager_310[..3].copy_from_slice(&seed);
                 self.manager_rgb_qualified = true;
             }
-            // Both CreateTree arms copy +310 at275980/275F88. The already
-            // attached arm275EE0->276070 performs neither operation.
+            // Both tree-creation arms copy the manager ambient. The already
+            // attached arm performs neither operation.
             self.raw_1460 = self.manager_310;
-            // A new tree's CreateTree installs its hemisphere (23E01C).
+            // A new tree installs its hemisphere.
             self.hemisphere_370 = None;
             self.hemisphere_380 = None;
         }
@@ -224,7 +226,7 @@ impl BackgroundEnvironment {
         self.manager_owned = self.ambient_quad_qualified;
     }
     pub fn detach_primary(&mut self) {
-        // DetachData2754B4..2754D8 changes AF only. It does not cancel1518.
+        // Detaching changes AF only. It does not cancel the ambient animation.
         self.lights.detach();
     }
     fn propagate_ambient(&mut self) {
@@ -235,22 +237,21 @@ impl BackgroundEnvironment {
         self.manager_rgb_qualified = true;
         self.manager_owned = true;
     }
-    /// PopAmbient 2C2868..2C28D4: +0x1460, then its clamped +0x310 copy.
+    /// Popping the ambient: the raw quad, then its clamped manager copy.
     pub fn restore_ambient(&mut self, raw_1460: [u32; 4]) {
         self.raw_1460 = raw_1460;
         self.ambient_quad_qualified = true;
         self.propagate_ambient();
-        // PopAmbient copies neither the live controller nor its ownership.
+        // Popping copies neither the live controller nor its ownership.
     }
     pub fn manager_colour(&self) -> Option<[f32; 4]> {
         self.manager_owned
             .then(|| self.manager_310.map(f32::from_bits))
     }
-    /// SetValue types 79-81 on gpLightManager +0x310..+0x31C (2219F8,
-    /// 221A84, 221B04), already clamped. The camera SAF stores precede
-    /// BackGroundProcess's +0x1460 copy (CameraProcess 2C4C60, then
-    /// BackGroundProcess 2C4C6C), so once this Run's copy has written the
-    /// colour lanes only +0x31C, which it leaves, still changes.
+    /// SAF value types 79-81 on the manager ambient, already clamped. The
+    /// camera SAF stores precede the background step's raw-quad copy, so
+    /// once this Run's copy has written the colour lanes only the fourth
+    /// lane, which it leaves, still changes.
     pub fn store_saf_ambient(&mut self, lanes: [Option<f32>; 4]) {
         let mut rgb = 0;
         for (lane, value) in lanes.into_iter().enumerate() {
@@ -270,7 +271,7 @@ impl BackgroundEnvironment {
             self.manager_owned = true;
         }
     }
-    /// SetValue types 332/333 and 334/335 on gpLightManager's hemisphere
+    /// SAF value types 332/333 and 334/335 on the light manager's hemisphere
     /// colours, in store order.
     pub fn store_saf_hemisphere(&mut self, sky: Option<[f32; 3]>, ground: Option<[f32; 3]>) {
         if let Some(sky) = sky {
@@ -280,17 +281,17 @@ impl BackgroundEnvironment {
             self.hemisphere_380 = Some(ground.map(f32::to_bits));
         }
     }
-    /// BackGroundProcess did not reach its +0x1460 copy this Run.
+    /// The background step has not reached its raw-quad copy this Run.
     pub(super) fn begin_run(&mut self) {
         self.day_written = false;
     }
     pub fn run(&mut self, saf_ambient: Option<[u32; 4]>) {
-        // 2726D0: an AmbientColor controller or the +0x1518 animation
-        // rewrites +0x310..+0x318 after this Run's SAF stores.
+        // An AmbientColor controller or the ambient animation rewrites the
+        // manager RGB after this Run's SAF stores.
         self.day_written = self.animation.is_some() || !self.static_ambient;
         if let Some(animation) = self.animation {
             self.raw_1460[..3].copy_from_slice(&animation.from);
-            // AddControlPoint1D3874 overwrites key quad's fourth lane with0.
+            // Adding a control point overwrites the key quad's fourth lane with 0.
             self.raw_1460[3] = 0;
             self.ambient_quad_qualified = true;
             self.propagate_ambient();
@@ -345,8 +346,8 @@ impl BackgroundEnvironment {
         });
         if duration == 0.0 {
             self.raw_1460[..3].copy_from_slice(&to.map(f32::to_bits));
-            // Command59's scratch fourth lane is not initialized. RGB is
-            // exact; do not invent a quad that PushAmbient could then save.
+            // Command 0x59's scratch fourth lane is not initialized. RGB is
+            // exact; do not invent a quad that an ambient push could then save.
             self.ambient_quad_qualified = false;
             self.propagate_ambient();
         }
@@ -409,13 +410,13 @@ impl World {
             let phases = super::background_global::environment_phases(
                 owner,
                 self.map.world_clock.current() as u32,
-                // Native2721EC saves +718 before its Run advances the clock.
+                // The evaluated frame is saved before the run advances the clock.
                 self.map.animation.evaluated_frame(),
                 None,
             )?;
             saf = assets.sample_background_ambient_quad(resource.map, phases.ambient)?;
         }
-        // Native1518 runs after the day writer and owns its final precedence.
+        // The ambient animation runs after the day writer and takes precedence.
         self.map.environment.run(saf);
         Ok(())
     }

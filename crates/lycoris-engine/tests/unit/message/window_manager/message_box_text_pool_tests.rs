@@ -23,16 +23,14 @@ fn a_message_box_with_no_text_slot_answers_its_first_run_and_clears_id_0x16() {
     let mut manager = WindowRuntime::default();
     manager.set_overlay_running(window::Overlay::Field, true);
     open_box(&mut manager, box_kind::CHOICE);
-    // Run stage 1 makes the question and, for +0x7A == 2, the options
-    // (USA2FE694, 2FEB64..2FEC9C).
+    // Stage 1 makes the question and, for option mode 2, the options.
     assert_eq!(manager.message_box_text_due(), Some(true));
     assert!(manager.refuse_message_box_text());
     assert_eq!(manager.message_box_text_due(), None);
     let input = manager.take_input();
     manager.run(1, 1.0, input, None);
-    // 2FE69C..2FE6B0: Run answers 1, and CRadiSceneAfter::Run deletes the
-    // box in the same pass (2C4D18..2C4D44); its destructor's Delete
-    // (300610) clears id 0x16 (2FDA20, 2FDA30).
+    // Stage 2 answers 1, and the after-scene step deletes the box in the same
+    // pass; its destructor's delete clears id 0x16.
     assert!(manager.get(9).is_none());
     assert_eq!(manager.take_text_ops(), DELETE_RELEASES);
 }
@@ -53,10 +51,10 @@ fn a_finished_message_box_clears_id_0x16_at_stage_5_and_again_when_deleted() {
         let input = manager.take_input();
         manager.run(tick, 1.0, input, None);
     }
-    // USA300220: stage 5 calls Delete, then stores 6.
+    // Stage 5 deletes, then stores 6.
     assert_eq!(manager.take_text_ops(), DELETE_RELEASES);
-    // STOP deletes the box; the destructor calls Delete again (300610),
-    // whose `+0x0C` test (2FDA0C) sees 6.
+    // STOP deletes the box; the destructor deletes again, and its stage test
+    // sees 6.
     assert!(manager.send(46, 9, message::STOP, None));
     assert_eq!(manager.take_text_ops(), DELETE_RELEASES);
 }

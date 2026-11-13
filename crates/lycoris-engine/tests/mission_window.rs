@@ -1,4 +1,4 @@
-//! Mission1 native selection, explicit frame-out and current-detail completion.
+//! Mission window selection, explicit frame-out and current-detail completion.
 use lycoris_engine::message::{
     WindowInput,
     mission_window::{
@@ -30,8 +30,7 @@ fn mission_selection_waits_for_explicit_close_then_publishes_minus_one() {
     window.run(MODAL_TRANSITION, Some(WindowInput::Confirm));
     assert_eq!(window.take_mission_change(), Some(7));
     assert_eq!(window.take_mission_change(), None);
-    // CMissionManager::winRun 38F5BC publishes the list's answer in the
-    // next Run.
+    // The mission manager publishes the list's answer in the next frame.
     assert_eq!(window.result, 0);
     assert!(!window.accepting_input());
     window.run(1.0, None);
@@ -68,14 +67,14 @@ fn held_shoulders_repeat_on_a_long_list_and_cross_comes_first() {
         window.take_sounds();
         window
     };
-    // Fifteen rows bind the ICampScroll (USA38EC50): the repeat word pages.
+    // Fifteen rows bind the camp scroll: the repeat word pages.
     let mut long = open(15, 1);
     window_page(&mut long, (R2, R2), (5, 5));
     window_page(&mut long, (0, R2), (5, 14));
     window_page(&mut long, (0, R2), (5, 14));
     window_page(&mut long, (R2, R2), (0, 0));
     assert_eq!(long.take_sounds(), vec![0; 3]);
-    // A fitting list pages only on OnPush's fresh press (38EAF8).
+    // A fitting list pages only on a fresh press.
     let mut short = open(6, 1);
     window_page(&mut short, (0, R2), (0, 0));
     window_page(&mut short, (R2, R2), (0, 5));

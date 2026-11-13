@@ -130,7 +130,7 @@ fn anti_aliasing_round_trips_its_setting_and_sample_count() {
 }
 
 #[test]
-fn speaker_angles_round_trip_and_default_to_the_retail_bits() {
+fn speaker_angles_round_trip_and_default_to_the_game_bits() {
     let defaults = AudioSettings::default();
     assert_eq!(
         defaults.speaker_radians().map(f32::to_bits),

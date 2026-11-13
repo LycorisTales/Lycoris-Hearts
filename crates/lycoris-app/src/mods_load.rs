@@ -6,7 +6,7 @@
 //! session's readers open the disc; an unload removes the layer. The report
 //! stays in [`crate::mods_state`] for the Settings → Mods page.
 //!
-//! Save games are never modified (they must stay usable on a PS2). A
+//! Save games are never modified (the original game must still load them). A
 //! `slot-NN.mods.txt` beside `slot-NN.lycorissave` lists the mods that were
 //! active when the slot was written; loading a slot whose mods are not active
 //! now shows a warning and loads anyway.
@@ -88,7 +88,7 @@ pub fn load_for_game(game_path: &Path, enabled: bool) {
 }
 
 /// The voice language of a disc's base data: what `audio_language` reads for
-/// Voice Language (USA English, Japan Japanese, an UNDUB disc Japanese).
+/// Voice Language: English for a USA disc, Japanese for a Japan or UNDUB disc.
 fn disc_voice_language(source: &dyn AssetSource) -> Option<Language> {
     let identity = build::identify(source).ok()?;
     match crate::audio_language::voice_language(source, identity.build)? {

@@ -1,23 +1,15 @@
 //! A mod package read in place: a folder, or a `.zip` that is never unpacked.
 //!
-//! The manifest is `mod.toml` at the package root, or inside one top-level
-//! folder when that folder is the only top-level entry (Finder and Explorer
-//! often zip a folder rather than its contents). Housekeeping entries
-//! (`__MACOSX`, names starting with `.`, `Thumbs.db`, `desktop.ini`) do not
-//! count as top-level entries. Every name a package serves is relative to the
-//! manifest's folder, uses forward slashes and is case-sensitive, also for
-//! folders on case-insensitive file systems, so a folder and its zip behave
+//! The manifest is `mod.toml` at the package root, or inside the only
+//! top-level folder (housekeeping entries such as `__MACOSX` and dot files do
+//! not count). Names are relative to the manifest's folder, use forward
+//! slashes and are case-sensitive everywhere, so a folder and its zip behave
 //! the same.
 //!
-//! Zip support: the end-of-central-directory record (ZIP64 records too),
-//! methods 0 (stored) and 8 (deflate), CRC-32 and size checks. Encrypted
-//! entries, split archives and other methods are refused. A member may hold
-//! at most [`MAX_MEMBER`] bytes, the central directory [`MAX_CENTRAL`].
-//!
-//! A whole disc file a mod supplies (music, a movie) need not sit in memory:
-//! [`ModPackage::stream`] serves a folder file or a stored zip member in
-//! place, reading only the ranges asked for ([`StreamedFile`]). A deflated
-//! member has to be unpacked whole, so media is best stored uncompressed.
+//! Zips may use stored or deflated members (ZIP64 too, at most [`MAX_MEMBER`]
+//! and [`MAX_CENTRAL`] bytes) with CRC and size checks; anything else is
+//! refused. [`ModPackage::stream`] serves a folder file or a stored member in
+//! place ([`StreamedFile`]); a deflated member is unpacked whole.
 use crate::manifest::{self, MANIFEST_NAME, ModManifest};
 use lycoris_core::digest::Digest;
 use lycoris_formats::spliced::PieceRead;

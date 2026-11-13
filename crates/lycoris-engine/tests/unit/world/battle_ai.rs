@@ -77,8 +77,8 @@ fn tactics_source(
         source.handler(0x28, down);
     }
     let source = source.finish();
-    // Retail header+0x1C is Event0; the notification and Down entries are
-    // Event1/+0x20 and Event3/+0x28 (InitEngine USA 0x3D7CD0).
+    // Header +0x1C is event 0; the notification and Down entries are event 1
+    // (+0x20) and event 3 (+0x28).
     assert!(source.events[0].is_none());
     assert!(source.events[1].is_some());
     assert!(source.events[2].is_none());
@@ -145,7 +145,7 @@ fn tactics_world(
             Ok(())
         },
     )?;
-    // An already-active native permanent Think history. Negative selector
+    // An already-active permanent Think history. Negative selector
     // deletion does not read APT metadata and executes the real World adapter.
     let mut user = crate::combat::tactics::TacticsUser::default();
     user.permanent.push(crate::combat::tactics::TacticsHistory {
@@ -212,7 +212,7 @@ fn local_integer(world: &World, actor: ActorId, register: usize) -> i32 {
 }
 
 #[test]
-fn usa_remove_tactics_inside_earlier_event_delivers_same_scan_with_shared_rng() -> io::Result<()> {
+fn remove_tactics_inside_earlier_event_delivers_same_scan_with_shared_rng() -> io::Result<()> {
     let down = [
         (0x2022, 1, vec![u32::MAX]),
         (0x0006, 0, vec![1000, 1100]),
@@ -240,7 +240,7 @@ fn usa_remove_tactics_inside_earlier_event_delivers_same_scan_with_shared_rng() 
 }
 
 #[test]
-fn tactics_notification_survives_fault_after_native_remove_callback() -> io::Result<()> {
+fn tactics_notification_survives_fault_after_the_remove_callback() -> io::Result<()> {
     let (mut world, actor, mut interpreter) = tactics_world(tactics_source(
         &[(0x2022, 1, vec![u32::MAX]), (0xeeee, 0, vec![])],
         &[],
@@ -276,8 +276,7 @@ fn tactics_notification_survives_fault_after_native_remove_callback() -> io::Res
 }
 
 #[test]
-fn native_script_shot_deletion_retires_battle_shell_before_next_ai_scan_and_replay()
--> io::Result<()> {
+fn script_shot_deletion_retires_battle_shell_before_next_ai_scan_and_replay() -> io::Result<()> {
     use crate::combat::setup::{BattleOrder, OrderFlags};
     use crate::commands::{
         DecodedCommand,
@@ -285,8 +284,8 @@ fn native_script_shot_deletion_retires_battle_shell_before_next_ai_scan_and_repl
     };
 
     let (mut world, thinker, mut interpreter) = tactics_world(tactics_source(&[], &[]))?;
-    // This fixture exercises ControlComThink's release callback with the
-    // native Base parameter view, without unrelated Standard status sources.
+    // This fixture exercises the ComThink control's release callback with the
+    // Base parameter view, without unrelated Standard status sources.
     world.battle.plugins.get_mut(&thinker).unwrap().ids[3] = 0x400;
     let item_parameters: std::sync::Arc<[u8]> =
         std::sync::Arc::from(vec![0; crate::game_state::ITEM_PARAMETER_BYTES]);
@@ -350,7 +349,7 @@ fn native_script_shot_deletion_retires_battle_shell_before_next_ai_scan_and_repl
             checkpoint.restore(&mut world)?;
             interpreter = saved_interpreter.clone();
         }
-        // CharacterRelease's AI callbacks see the still-live field actor;
+        // Character release's AI callbacks see the still-live field actor;
         // afterwards the same source command retires both manager entries.
         world.with_battle_ai(&mut NoAssets, thinker, &mut interpreter, |_, host, _| {
             assert_eq!(host.characters().len(), 2);
@@ -387,11 +386,11 @@ fn native_script_shot_deletion_retires_battle_shell_before_next_ai_scan_and_repl
     Ok(())
 }
 
-/// Process3A1750..3A1784 drops DoGetUp39AE50's answer: a refused get-up
-/// (WouldBlock from the action owner) carries on with the character still
-/// down, while a port-owned invariant failure is still returned.
+/// The process drops the get-up's answer: a refused get-up (WouldBlock from
+/// the action owner) carries on with the character still down, while an
+/// internal invariant failure is still returned.
 #[test]
-fn absent_engine_get_up_refusal_carries_on_like_process_3a1750() {
+fn absent_engine_get_up_refusal_carries_on_but_failures_return() {
     assert_eq!(native_refusal(Ok(())).unwrap(), 0);
     let refused = io::Error::new(io::ErrorKind::WouldBlock, "get up cannot interrupt");
     assert_eq!(native_refusal(Err(refused)).unwrap(), -1);
@@ -400,7 +399,7 @@ fn absent_engine_get_up_refusal_carries_on_like_process_3a1750() {
 
 #[test]
 fn escape_direction_is_folded_degrees_truncated_by_cvt_w_s() {
-    // 3DBD74..3DBDDC: 26.57 degrees truncates to 26; -26.57 folds by 2pi to
+    // 26.57 degrees truncates to 26; -26.57 folds by 2pi to
     // 333.43 and truncates to 333; just under 360 gives 359.
     assert_eq!(escape_direction_degrees([1.0, 0.0, 2.0]), 26);
     assert_eq!(escape_direction_degrees([-1.0, 0.0, 2.0]), 333);

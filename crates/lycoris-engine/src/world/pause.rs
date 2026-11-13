@@ -1,15 +1,15 @@
-//! The USA application pause latch and the scene's independent pause display.
+//! The application pause latch and the scene's independent pause display.
 //!
-//! `CRadiScene::SceneFirstProc` samples Start before `CRadiScene::Run` reads
-//! `CRadiApp::IsPause`. The scene counter is an outer Run counter: gameplay
-//! clocks stop, but the sign still selects a new atlas frame every four Runs.
+//! The scene samples Start before its Run reads the pause state. The scene
+//! counter is an outer Run counter: gameplay clocks stop, but the sign still
+//! selects a new atlas frame every four Runs.
 use super::script_pause::{PauseAdmission, PauseGate};
 
 pub const FULL_MASTER_VOLUME: u16 = 0x3fff;
 pub const PAUSED_MASTER_VOLUME: u16 = 0x17ff;
 
-/// The sprite submitted by the most recently completed outer Run. Native
-/// `PauseProcess` selects this frame before incrementing scene+0x1C.
+/// The sprite submitted by the most recently completed outer Run. The pause
+/// step selects this frame before incrementing the scene counter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PauseSprite {
     pub frame: u8,
@@ -42,15 +42,16 @@ pub struct PauseStep {
 }
 
 impl PauseStep {
-    /// The native scene update skips every gameplay manager for any nonzero
-    /// `IsPause` result. The application watcher and IOP audio remain live.
+    /// The scene update skips every gameplay manager for any nonzero pause
+    /// state. The application watcher and IOP audio remain live.
     #[must_use]
     pub const fn holds_simulation(self) -> bool {
         self.mask != 0
     }
 }
 
-/// CRadiScene+0x18/+0x1C and its last rendered sign, retained in checkpoints.
+/// The scene's pause mask, counter and last rendered sign, retained in
+/// checkpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PauseState {
     pub last_mask: u32,
@@ -106,8 +107,8 @@ impl PauseState {
                 self.master_volume_word = FULL_MASTER_VOLUME;
             }
         } else {
-            // USA 0x2C4770..47AC: only first scene entry, manual cause1,
-            // and no cause8 requests the global 0x17FF master-volume word.
+            // Only the first scene entry, with manual cause 1 and no cause 8,
+            // requests the global 0x17FF master-volume word.
             if transition == PauseTransition::Entered && mask & 1 != 0 && flags_177 & 0x80 == 0 {
                 self.master_volume_word = PAUSED_MASTER_VOLUME;
             }
@@ -125,12 +126,12 @@ impl PauseState {
     }
 }
 
-/// `CRadiApp::Pause(-1)`: unpausing is unconditional after the input gate;
-/// enabling is admitted only by `WhetherCanPause`. Preserve every other bit.
+/// The Start toggle: unpausing is unconditional after the input gate; pausing
+/// is admitted only by the pause gate. Preserve every other bit.
 fn start_toggle(flags_177: u8, gate: PauseGate) -> u8 {
-    // Reset, storage backpressure and debug pause keep SceneFirstProc out
-    // of the Start branch. The storage owner clears bit2 before this call
-    // when its queue can progress (USA 0x2C52F8..5330).
+    // Reset, storage backpressure and debug pause keep the scene out of the
+    // Start branch. The storage owner clears bit 2 before this call when its
+    // queue can progress.
     if flags_177 & 0x86 != 0 {
         return flags_177;
     }
@@ -144,7 +145,7 @@ fn start_toggle(flags_177: u8, gate: PauseGate) -> u8 {
 }
 
 impl super::World {
-    /// Call once at the native scene boundary, after the outer watcher/input
+    /// Call once at the scene boundary, after the outer watcher/input
     /// latch and before gameplay phases. Start is a pressed edge, never held.
     /// Unknown lifecycle admission leaves the request unchanged; it is exposed
     /// in the result so a caller can report an unavailable application owner.

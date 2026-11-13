@@ -178,9 +178,9 @@ pub mod eye {
 
     #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
     pub struct EyeControl {
-        /// `+0x00`/`+0x04`: where the pupil is travelling to, in texels.
+        /// Where the pupil is travelling to, in texels.
         pub goal: [f32; 2],
-        /// `+0x08`/`+0x0C`: where it is now, in texels.
+        /// Where it is now, in texels.
         pub current: [f32; 2],
 
         pub step: [f32; 2],
@@ -190,16 +190,16 @@ pub mod eye {
         pub halt: u8,
 
         pub move_byte: u8,
-        /// `+0x22`: bits 0..1 the eyeball number, bit 2 "recompute the shift".
+        /// Bits 0..1 the eyeball number, bit 2 "recompute the shift".
         pub ball_byte: u8,
-        /// `+0x28`/`+0x2C` — the very words `[option+0x320]`/`[option+0x324]`
-        /// are: the head-look's `raw - target` residual, pitch then yaw.
+        /// The same words as the head-look's `raw - target` residual, pitch
+        /// then yaw.
         pub gaze: [f32; 2],
 
         pub binding_initialized: bool,
-        /// `[option+0x331] == 1`, set when `RCAD+0x0A` bit 0 enables eyes.
+        /// Set when RCAD byte 0x0A bit 0 enables eyes.
         pub enabled: bool,
-        /// The searched `MorphObject` resolved to `[eye+0x24]`.
+        /// The searched `MorphObject` was resolved.
         pub bound: bool,
 
         pub bound_node: Option<usize>,
@@ -298,7 +298,7 @@ pub mod eye {
             }
         }
 
-        /// The active move type, `[+0x21] & 0xF`.
+        /// The active move type, the move byte's low nibble.
         pub fn move_type(&self) -> u8 {
             self.move_byte & 0x0f
         }
@@ -307,7 +307,7 @@ pub mod eye {
             (self.move_byte >> 4) & 0x0f
         }
 
-        /// The eyeball number, `[+0x22] & 3`.
+        /// The eyeball number, the ball byte's bits 0..1.
         pub fn eyeball_number(&self) -> u8 {
             self.ball_byte & 0x03
         }
@@ -558,30 +558,31 @@ fn ang_axis_to_matrix(axis: [f32; 3], angle: f32) -> io::Result<[[f32; 3]; 3]> {
     ])
 }
 
-/// CQuaternion::FromMatrix 1E8720. `m[row][lane]` is the CMatrix word at
-/// `row * 0x10 + lane * 4`; `[+0x3C]` is the 1.0 angAxisToMatrix 29C6BC stores.
+/// Quaternion from a rotation matrix. `m[row][lane]` is the matrix word at
+/// `row * 0x10 + lane * 4`; the matrix's `[3][3]` is the 1.0 the axis-angle
+/// builder stores.
 fn quaternion_from_matrix(m: [[f32; 3]; 3]) -> io::Result<[f32; 4]> {
     let trace = ((m[0][0] + m[1][1]) + m[2][2]) + 1.0f32;
     if trace < 1.0 {
-        // 1E87D0..1E8974, the largest-diagonal branch: a turn past 120
-        // degrees. `c.le.s m00, m11` (1E87D0) picks lane 1 on a tie, and lane
-        // 2 wins only when `c.le.s m22, m[i][i]` (1E8808) is false.
+        // The largest-diagonal branch: a turn past 120 degrees.
+        // `c.le.s m00, m11` picks lane 1 on a tie, and lane 2 wins only when
+        // `c.le.s m22, m[i][i]` is false.
         let mut i = if m[0][0] <= m[1][1] { 1 } else { 0 };
         if !(m[2][2] <= m[i][i]) {
             i = 2;
         }
-        // 1E8818..1E883C: the two lanes after `i`, each wrapped past 2.
+        // The two lanes after `i`, each wrapped past 2.
         let j = (i + 1) % 3;
         let k = (i + 2) % 3;
-        // 1E8880..1E88B0: 2.0 * sqrt(1.0 + ((m[i][i] - m[j][j]) - m[k][k])).
+        // 2.0 * sqrt(1.0 + ((m[i][i] - m[j][j]) - m[k][k])).
         let factor = 2.0f32 * (1.0f32 + ((m[i][i] - m[j][j]) - m[k][k])).sqrt();
         // With `i` the largest diagonal and the trace below one the root's
         // operand is above one: only a non-finite matrix lands here.
         if !(factor > 0.) || !factor.is_finite() {
             return Err(unsupported("head-look FromMatrix factor is degenerate"));
         }
-        // 1E88D8/1E88F4 stores 0.25 * factor in lane `i`; 1E890C is the
-        // 1.0 / factor the other three lanes share (1E893C..1E8974).
+        // Lane `i` stores 0.25 * factor; the other three lanes share
+        // 1.0 / factor.
         let reciprocal = 1.0f32 / factor;
         let mut q = [0.0f32; 4];
         q[i] = 0.25f32 * factor;
@@ -615,8 +616,8 @@ fn euler_quaternion(euler: [f32; 3]) -> io::Result<[f32; 4]> {
     quaternion_normalize(quaternion_multiply(quaternion_multiply(x, y), z))
 }
 
-/// CVector::LookAt 1EAEE0 from `target` to `look_origin` (sub.s, mul.s,
-/// `c.eq.s 0`, sqrt.s, atan2f 121678), the same routine movement ports.
+/// The vector look-at from `target` to `look_origin` (sub.s, mul.s,
+/// `c.eq.s 0`, sqrt.s, atan2f), the same routine movement uses.
 pub fn look_at(target: [f32; 3], look_origin: [f32; 3]) -> (f32, f32) {
     crate::movement::look_at(target, look_origin)
 }
@@ -762,18 +763,16 @@ pub enum LookTarget {
     Character {
         character: u16,
         variant: u16,
-        /// CCharacterCapture+0x90, the target node. `None` is the null
-        /// pointer CCharacterOption::SetTargetCharacter replaces with "LOOK"
-        /// (29D2E0..29D300).
+        /// The capture's target node. `None` is the null pointer the
+        /// character target setter replaces with "LOOK".
         name: Option<[u8; 16]>,
 
         offset: CaptureOffset,
     },
 
     MapObject {
-        /// CCharacterCapture+0x90, the background node. `None` is the null
-        /// pointer CCharacterOption::SetTargetMapObject degrades to
-        /// SetHeadAngle(0, 0, 1) (29D190, 29D248..29D254).
+        /// The capture's background node. `None` is the null pointer the map
+        /// object target setter degrades to a head angle of (0, 0, 1).
         name: Option<[u8; 16]>,
         offset: CaptureOffset,
     },
@@ -821,10 +820,8 @@ pub enum CaptureResolution {
     ResolvedWithoutLookNode,
 
     Failed,
-    /// The session could not supply LOOK matrices this tick. This is the case
-    /// `event-playback-audit.md` finding 3 records as "head capture awaiting
-    /// full-tick LOOK matrices"; it is a **port** state with no engine
-    /// counterpart, reported once and held.
+    /// The session could not supply LOOK matrices this tick. This is a
+    /// **port** state with no engine counterpart, reported once and held.
     MatricesUnavailable,
     /// The option has no armed capture (flag bit 2 clear).
     NoCapture,
@@ -834,7 +831,7 @@ pub enum CaptureResolution {
 pub struct ChainJoint {
     /// Whatever the session uses to name a node; carried through verbatim.
     pub node: u32,
-    /// The node's live local quaternion `[node+0x30]` **after** the animation
+    /// The node's live local quaternion **after** the animation
     /// pose has been applied.
     pub rotation: [f32; 4],
 }
@@ -854,12 +851,12 @@ pub struct StepInput<'a> {
 /// to guess. Never a substitute for a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum HeadLookDiagnostic {
-    /// Finding 3: the full simulation must supply LOOK matrices.
+    /// The full simulation must supply LOOK matrices.
     AwaitingLookMatrices,
 
     TargetRejectedBeyondYawLimit,
     /// The chain ran out before `joints` nodes. The session must write
-    /// `available` back into `CharaAttrData+0x0A` bits 1..3.
+    /// `available` back into the RCAD attribute byte 0x0A, bits 1..3.
     ChainShorterThanJointCount {
         available: u8,
         requested: u8,
@@ -868,7 +865,7 @@ pub enum HeadLookDiagnostic {
 
 const MAX_DIAGNOSTICS: usize = 3;
 
-/// One solved joint override. Rotations only — see the D007 note above.
+/// One solved joint override. Rotations only — see [`NodeOverrides`].
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct JointRotation {
     pub node: u32,
@@ -958,7 +955,7 @@ impl HeadLookOutput {
 }
 
 // ---------------------------------------------------------------------------
-// The per-axis position lanes D007 is about
+// Per-axis position lanes
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -970,7 +967,7 @@ pub struct PositionAxis {
 
 /// The override set the session hands to hierarchy evaluation.
 ///
-/// **D007**: [`Self::apply_head_look`] writes [`Self::rotation`] and cannot
+/// [`Self::apply_head_look`] writes [`Self::rotation`] and cannot
 /// reach [`Self::position_axis`]. Reuse one of these per character and call
 /// [`Self::reset`] each tick — capacity is kept, so no tick allocates.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -1021,7 +1018,7 @@ impl NodeOverrides {
 // The option object
 // ---------------------------------------------------------------------------
 
-/// Flag byte `[option+0x04]`.
+/// The head-look option's flag byte.
 pub mod flags {
 
     pub const IK_ENABLED: u8 = 0x01;
@@ -1033,23 +1030,23 @@ pub mod flags {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeadLook {
-    /// `+0x04`.
+    /// See [`flags`].
     pub flags: u8,
-    /// `+0x10`, `+0x14`: the offset-applied, **unclamped** pair.
+    /// The offset-applied, **unclamped** pair.
     pub raw: [f32; 2],
-    /// `+0x18`, `+0x1C`: the clamped pair the ease aims at.
+    /// The clamped pair the ease aims at.
     pub target: [f32; 2],
-    /// `+0x20`, `+0x24`: what the IK turns the chain by.
+    /// What the IK turns the chain by.
     pub current: [f32; 2],
-    /// `+0x28`, `+0x2C`: the capture-angle offsets, added before the clamps.
+    /// The capture-angle offsets, added before the clamps.
     pub offsets: [f32; 2],
-    /// `+0x30` / `+0x3C`: where the running ease started.
+    /// Where the running ease started.
     pub origin: [f32; 2],
-    /// `+0x34` / `+0x40`: the target the running ease was armed with.
+    /// The target the running ease was armed with.
     pub previous: [f32; 2],
-    /// `+0x38` / `+0x44`: independent per-axis frame counters, 15.0 when idle.
+    /// Independent per-axis frame counters, 15.0 when idle.
     pub counters: [f32; 2],
-    /// `+0x5C`: `duration` as the engine stores it — 1.0 for a continuous
+    /// `duration` as the engine stores it — 1.0 for a continuous
     /// (negative) request, the requested frames otherwise, 0.0 when no capture
     /// is armed.
     pub duration: f32,

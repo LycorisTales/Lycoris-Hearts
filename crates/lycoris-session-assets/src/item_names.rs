@@ -21,7 +21,7 @@ const ENEMY_ID_OFFSET: usize = 0x26;
 const ENEMY_VARIANT_OFFSET: usize = 0x10;
 
 pub const ENEMY_ID_BASE: u32 = 1000;
-/// One past the last enemy id (`sltiu at, s3, 0x499`).
+/// One past the last enemy id.
 pub const ENEMY_ID_END: u32 = 1177;
 /// 1024 items: the item parameter table is 1024 × 28 and this one 1024 × 42.
 pub const ITEM_COUNT: usize = 1024;

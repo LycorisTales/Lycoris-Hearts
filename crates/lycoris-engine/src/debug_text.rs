@@ -17,13 +17,13 @@ pub const LINE_LIMIT: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Layout {
-    /// `lh a1, 0x0(t0)` — signed.
+    /// Low halfword of operand word 0, signed.
     pub x: i16,
-    /// `lh a2, 0x2(t0)` — signed.
+    /// High halfword of operand word 0, signed.
     pub y: i16,
-    /// Operand word 1, into `_MES_DATA+0x00`.
+    /// Operand word 1, the message template's colour.
     pub colour: u32,
-    /// Operand word 2, into `_MES_DATA+0x08`.
+    /// Operand word 2, the message template's priority.
     pub priority: u32,
 }
 
@@ -60,8 +60,8 @@ pub enum Output {
     },
 
     Clear,
-    /// Sub-modes 2-6: the `beq` chain has no arm, so the handler returns 0
-    /// having written only the fixed prologue.
+    /// Sub-modes 2-6 have no arm, so the handler returns 0 having written
+    /// only the fixed prologue.
     NoArm {
         submode: u8,
     },
@@ -161,7 +161,7 @@ pub struct DebugTextLine {
     /// Sub-mode 1's resolved value and column count.
     pub number: Option<(u32, u32, u8)>,
     pub ascii: String,
-    /// Draw indices of the glyphs `PutText` found no cell for (no sprite):
+    /// Draw indices of the glyphs the layout found no cell for (no sprite):
     /// the shared text pool's answer for this print (see
     /// `text_pool::TextPool::text_out_sjis`).
     #[serde(default)]
@@ -179,14 +179,14 @@ pub struct DebugTextStats {
     pub no_arm: u64,
 }
 
-/// The template `_MES_DATA` the two commands write, and the lines they printed.
+/// The message template the two commands write, and the lines they printed.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct DebugTextState {
     pub origin: (i16, i16),
-    /// `_MES_DATA+0x00`.
+    /// The template's colour word.
     pub colour: u32,
-    /// `_MES_DATA+0x08`.
+    /// The template's priority word.
     pub priority: u32,
 
     pub laid_out: bool,
@@ -195,8 +195,7 @@ pub struct DebugTextState {
     lines: Vec<DebugTextLine>,
     pub dropped: u64,
     pub stats: DebugTextStats,
-    /// Prints `TextOut` refused for want of a text slot (USA2B9A08..2B9A14):
-    /// the console made no message for them.
+    /// Prints refused for want of a text slot; no message is made for them.
     pub refused: u64,
 }
 
@@ -220,8 +219,8 @@ impl DebugTextState {
         self.stats.layouts = self.stats.layouts.saturating_add(1);
     }
 
-    /// A print whose `TextOut` found no slot: the template id is still
-    /// written (Command_8f USA2D955C), and no line is made.
+    /// A print that found no text slot: command 0x8F still writes the
+    /// template id, and no line is made.
     pub fn refuse(&mut self) {
         self.id = Some(TEXT_ID);
         self.refused = self.refused.saturating_add(1);
@@ -231,8 +230,8 @@ impl DebugTextState {
         self.output_pooled(tick, output, value, Vec::new());
     }
 
-    /// The bytes sub-modes 0 and 1 hand `TextOutforSJIS` (Command_8f
-    /// USA2D95C8 / 2D960C): the literal, or `NumberToWideText`'s digits.
+    /// The Shift-JIS bytes command 0x8F prints in sub-modes 0 and 1: the
+    /// literal, or [`number_to_wide_text`]'s digits.
     #[must_use]
     pub fn print_bytes(output: &Output, value: Option<u32>) -> Option<Vec<u8>> {
         match output {
@@ -268,8 +267,7 @@ impl DebugTextState {
             Output::Literal { bytes } => (glyph_codes(bytes), bytes.clone(), None, ascii(bytes)),
             Output::Number { value_id, digits } => {
                 let resolved = value.unwrap_or(0);
-                // The bytes are `NumberToWideText`'s own, so this line's glyph
-                // codes are the Shift-JIS pairs the console prints and not the
+                // The glyph codes are the printed Shift-JIS pairs, not the
                 // ASCII the value was formatted as; the readable rendering
                 // stays the decimal string.
                 let bytes = number_to_wide_text(resolved, *digits);

@@ -267,9 +267,9 @@ fn get_tpage_splits_the_clut_selector_by_pixel_format() {
 
         let binding = paf::TexturePage::from_word((0x35 << 20) | (u32::from(psm) << 8)).binding(0);
         assert!(binding.four_bit);
-        assert_eq!(binding.clut_block, (0x35 & 0xF0) >> 2, "0x00330AA4");
+        assert_eq!(binding.clut_block, (0x35 & 0xF0) >> 2, "high nibble");
         assert_eq!(binding.clut_block, 12, "CLUT 3 is four 16-entry blocks in");
-        assert_eq!(binding.csa, 5, "0x00330AAC, TEX0 bit 56");
+        assert_eq!(binding.csa, 5, "the low nibble is CSA, TEX0 bit 56");
         assert_eq!(binding.clut_entries(), paf::CLUT_BLOCK_ENTRIES);
         assert_eq!(binding.first_entry(), (12 + 5) * 16);
     }
@@ -277,7 +277,7 @@ fn get_tpage_splits_the_clut_selector_by_pixel_format() {
     assert!(!paf::is_four_bit_psm(paf::PSMT8H));
     let eight = paf::TexturePage::from_word((7 << 20) | (0x13 << 8)).binding(0);
     assert!(!eight.four_bit);
-    assert_eq!(eight.clut_block, 7, "0x00330B0C takes the whole selector");
+    assert_eq!(eight.clut_block, 7, "an 8-bit page uses the whole selector");
     assert_eq!(eight.csa, 0);
     assert_eq!(eight.clut_entries(), 256);
     assert_eq!(eight.nibble, None);
@@ -299,7 +299,7 @@ fn get_tpage_splits_the_clut_selector_by_pixel_format() {
 }
 
 /// The page the message window samples, built in rather than read from a
-/// savestate: `ucSystemTextureDat` from decompressed disc file 2.
+/// savestate: the system texture data from decompressed disc file 2.
 #[test]
 fn the_system_texture_page_decodes_as_the_cursor_reads_it() -> io::Result<()> {
     let budget = 8 * 1024 * 1024;
@@ -327,7 +327,7 @@ fn the_system_texture_page_decodes_as_the_cursor_reads_it() -> io::Result<()> {
     assert_eq!(
         rgba.alpha,
         lycoris_formats::fis::AlphaScale::GsStored,
-        "0x80 is the console's 1.0 and the overlay pass's >> 7 needs it unexpanded"
+        "0x80 is the GS's 1.0 and the overlay pass's >> 7 needs it unexpanded"
     );
     // The 24x24 tile at the cursor's own uv is an arrow: inked near its apex
     // and wholly transparent at the tile's top-left, which is outside it.

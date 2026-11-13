@@ -96,9 +96,9 @@ fn a_short_command_is_refused() -> std::io::Result<()> {
     Ok(())
 }
 
-/// USA Command_01 loads word 0 through the cursor (0x2CDD98) and never tests
-/// the count `StepProcess` passes in `t0`, which is only added to the cursor
-/// after the handler returns (0x2C5A40..0x2C5A54). A modded 0x01 with count 0
+/// Command 0x01 loads word 0 through the cursor and never tests the count the
+/// interpreter passes in, which is only added to the cursor after the handler
+/// returns. A modded 0x01 with count 0
 /// therefore takes the word after its header as word 0, and the script still
 /// advances by the declared count.
 #[test]
@@ -139,31 +139,30 @@ fn short_count_reads_the_following_stream_words() -> std::io::Result<()> {
     let marker = command(0xf0, 0, &[]);
     assert_eq!(marker.reading_stream(&payload, 4), marker);
     assert_eq!(flow::stream_words(0x0e), 0);
-    // USA Command_10 loads word 0 through the cursor (0x2CD018).
+    // Command 0x10 loads word 0 through the cursor.
     assert_eq!(flow::stream_words(0x10), 1);
-    // USA Command_28 reads count / 3 points after the bit-0 character word.
+    // Command 0x28 reads count / 3 points after the bit-0 character word.
     assert_eq!(
         flow::command_stream_words(&command(0x28, 0x01, &[0; 3]), &payload),
         4
     );
-    // USA Command_62's tail word is its thirteenth (0x2D8754); Command_69
-    // reads only its argument (0x2D79D0).
+    // Command 0x62's tail word is its thirteenth; command 0x69 reads only its
+    // argument.
     assert_eq!(flow::stream_words(0x62), 13);
     assert_eq!(flow::stream_words(0x69), 0);
-    // USA Command_8f sub-mode 0 hands the cursor to TextOutforSJIS
-    // (0x2D95C8), which reads to the NUL: five bytes and the NUL span two
-    // words.
+    // Command 0x8F sub-mode 0 hands the cursor to the Shift-JIS text output,
+    // which reads to the NUL: five bytes and the NUL span two words.
     let mut text = vec![0u8; 0x44];
     text.extend_from_slice(b"ABCDE\0\0\0XYZ\0");
     assert_eq!(flow::command_stream_words(&command(0x8f, 0, &[]), &text), 2);
     Ok(())
 }
 
-/// StepProcess (USA 0x2C59D0) never decodes bytes past a Command_00 that no
-/// jump or marker targets, so the census walk ends there without a failure
-/// (ReMiX map 149/0, 754/102); the same overrun where the slot still runs is
-/// one. An unconditional Command_02 whose target leaves the script (ReMiX
-/// event 807/18) carries no condition and is no read failure.
+/// The interpreter never decodes bytes past a command 0x00 that no jump or
+/// marker targets, so the census walk ends there without a failure (modded
+/// scripts leave such bytes); the same overrun where the slot still runs is
+/// one. An unconditional command 0x02 whose target leaves the script carries
+/// no condition and is no read failure.
 #[test]
 fn census_walk_ends_quietly_in_unreached_bytes() -> std::io::Result<()> {
     use lycoris_engine::condition_census::script_conditions;

@@ -16,8 +16,7 @@ fn empty_slot() -> io::Error {
 }
 
 /// Whether `error` is an empty technique slot rather than a broken source:
-/// retail's `CCampOtherData::SetupTecData` (USA31BC90) carries on with the
-/// slot's data left null in that case.
+/// technique setup carries on with the slot's data left null in that case.
 #[must_use]
 pub fn is_empty_slot(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound
@@ -56,11 +55,9 @@ impl TechniqueArchive {
             .ok_or_else(empty_slot)
     }
 
-    /// `CCampOtherData::SetupTecData` USA31BC90: `CCampTecOtherData::GetData`
-    /// 31B9B0 answers 0 when the character's alias is absent (31B9D8) or the
-    /// file is not loaded (31BA00, 31BA18), and SetupTecData then returns
-    /// with the slot empty (31BD30); a file with no matching record leaves
-    /// the slot empty too (the loop 31BDC8..31BEAC falls out). `None` is that
+    /// Technique setup: the lookup answers 0 when the character's alias is
+    /// absent or the file is not loaded, and setup then leaves the slot empty; a
+    /// file with no matching record leaves the slot empty too. `None` is that
     /// empty slot.
     pub fn select_slot(
         &self,
@@ -74,7 +71,7 @@ impl TechniqueArchive {
             .ok_or_else(|| invalid("missing OtherData directory"))?;
         let directory = Kods::parse(&self.index, at)?;
         let mut selected = None;
-        // GetKodsIndexFromAlias(character,0xFFFF,0): first matching alias.
+        // An alias lookup (character, 0xFFFF, 0): the first matching alias.
         for slot in 0..directory.count {
             if directory.raw(slot, true)? & 0xffff == u32::from(character) {
                 selected = Some(slot);
@@ -108,9 +105,9 @@ impl TechniqueData {
         Self::parse_slot(data, character, style, weapon_class)?.ok_or_else(empty_slot)
     }
 
-    /// SetupTecData's record walk (USA31BDB4..31BEAC): the first record with
-    /// `+0` the character, `+2` zero (a3 is 0 at every caller), `+3` zero or
-    /// the style and `+4` zero or the weapon class; `None` when none matches.
+    /// The record walk: the first record with `+0` the character, `+2` zero
+    /// (every caller passes zero), `+3` zero or the style and `+4` zero or the
+    /// weapon class; `None` when none matches.
     pub fn parse_slot(
         data: &[u8],
         character: u16,

@@ -212,7 +212,7 @@ fn fixture_for(number: u32) -> io::Result<(World, ActorId, ActorId, CleanupSourc
         fail_model: false,
         model_calls: 0,
     };
-    // Seed the state immediately before LoadCheck: the replacement shared read
+    // Seed the state immediately before the load check: the replacement shared read
     // is ready while the actor still owns the old controller/source allocation.
     world.actors.get_mut(id).unwrap().shared_model_load = Some(0);
     assert!(world.load_shared_actor_animation_with_scripts(&mut assets, None, id, 3, 0x1402)?);
@@ -271,7 +271,8 @@ fn assert_replaced(
     assert!(entry.anim.running().is_none());
     assert!(!entry.animation.script.requires_stop_interpreter());
     assert_eq!(entry.shared_model_load, Some(0));
-    // USA2814C8 releases the current selector even on this replacement tail. The incoming Arc was retained before that release.
+    // The current selector is released even on this replacement tail. The incoming
+    // Arc was retained before that release.
     assert!(
         world
             .model_resources
@@ -312,7 +313,7 @@ fn loadcheck_authored_cleanup_preserves_active_pointer_append_order_and_checkpoi
         while let Some(next) = world.actors.next_manager_actor()? {
             order.push(next);
         }
-        // Native initial empty pointer and appended pointer both address the
+        // The initial empty pointer and the appended pointer both address the
         // cleanup-created slot; this must not be collapsed into a sorted set.
         assert_eq!(order, vec![created, later, created]);
         traces.push((
@@ -516,7 +517,7 @@ fn person_refresh_runs_global_then_private_then_include_cleanup() -> io::Result<
         )?);
         assert_eq!(
             interpreter.values.global[80], 111,
-            "USA3837B8 global stop precedes383838 private stop and29C330 include deletion"
+            "the global stop precedes the private stop and the include deletion"
         );
         assert!(
             world.actors.get(owner).is_some(),

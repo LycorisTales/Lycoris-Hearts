@@ -583,17 +583,12 @@ impl FrameSurface {
     /// `LYCORIS_CADENCE_PROBE` rows for acquisitions that skipped the frame or
     /// waited: `surface_acquire,ms,outcome,acquire_ms,skipped_before`.
     ///
-    /// The 2026-11-02 M1 trace froze three times for 1.0–1.7 s. The audio
-    /// device played throughout; the presenter stopped collecting, the full
-    /// mailbox held the simulation, and the held audio clock stood still at a
-    /// tick boundary, as designed. Once the presenter was blocked outright;
-    /// twice it kept polling with due pictures. On macOS wgpu answers
-    /// `Occluded` at once while the window reports itself not visible, and
-    /// otherwise waits in `nextDrawable` with no timeout, which the swap rows
-    /// alone cannot tell apart. A run of skipped attempts is one row where it
-    /// starts and one, with its length, where it ends; a wait is reported
-    /// past 20 ms, more than one 60 Hz refresh, so ordinary vsync
-    /// back-pressure stays out of the file.
+    /// On macOS wgpu answers `Occluded` at once while the window reports
+    /// itself not visible, and otherwise waits in `nextDrawable` with no
+    /// timeout, which the swap rows alone cannot tell apart. A run of skipped
+    /// attempts is one row where it starts and one, with its length, where it
+    /// ends; a wait is reported past 20 ms, more than one 60 Hz refresh, so
+    /// ordinary vsync back-pressure stays out of the file.
     fn probe_acquire(&mut self, frame: &wgpu::CurrentSurfaceTexture, started: Instant) {
         if !crate::metrics::cadence_probe::enabled() {
             return;

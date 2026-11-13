@@ -1,9 +1,8 @@
-//! Bounded source preparation for the native sound driver.
+//! Bounded source preparation for the sound driver.
 //!
-//! The driver profile (libsd/Csm/Csd/Csi witnesses) is a constant of the
-//! native driver this port implements; the IOP modules on disc are not read,
-//! so USA, Japan and modified discs share it. Only the always-resident keep
-//! SE bank is read from the source.
+//! The driver profile is a constant of the driver implemented here;
+//! the IOP modules on disc are not read, so USA, Japan and modified discs
+//! share it. Only the always-resident keep SE bank is read from the source.
 use lycoris_core::DiskIndex;
 use lycoris_formats::source::AssetSource;
 use std::{io, sync::Arc};

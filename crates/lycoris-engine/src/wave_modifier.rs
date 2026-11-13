@@ -1,6 +1,6 @@
-//! `CWaveModifier` (FSS 0x46) and `CNormalWaveModifier` (0x47): grid
-//! simulations a `CModifierManager` (task level 11) steps once per Run while
-//! its object is drawn. Prepare advances the grid; Apply hands it to the
+//! The wave modifier (FSS 0x46) and normal wave modifier (0x47): grid
+//! simulations the modifier manager (task level 11) steps once per run while
+//! its object is drawn. Prepare advances the grid; apply hands it to the
 //! renderer, which writes each vertex from its record's cell list.
 use crate::animation_colour::ColourObjectId;
 use crate::rng::EngineRandom;
@@ -9,9 +9,9 @@ use std::{io, sync::Arc};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WaveKind {
-    /// Scalar heights: Apply replaces vertex y and the normal (26D0C0).
+    /// Scalar heights: apply replaces vertex y and the normal.
     Height,
-    /// A vector field: Apply replaces the normal (1EF540).
+    /// A vector field: apply replaces the normal.
     Normal,
 }
 
@@ -48,7 +48,7 @@ impl WaveOwner {
     fn cells(&self) -> usize {
         self.stride() * self.rows()
     }
-    /// Wave's `c.eq.s` test: -0.0 and +0.0 both mask the cell.
+    /// The mask is a float equality test: -0.0 and +0.0 both mask the cell.
     fn mask_float(&self, cell: usize) -> f32 {
         f32::from_bits(self.mask[cell])
     }
@@ -58,9 +58,9 @@ impl WaveOwner {
 #[serde(default)]
 pub struct WaveLayout {
     pub owners: Vec<WaveOwner>,
-    /// The package's CLensFlare nodes (FSS 0x1E), built with the tree.
+    /// The package's lens flare nodes (FSS 0x1E), built with the tree.
     pub lens_flares: Vec<crate::lens_flare::LensFlareOwner>,
-    /// The package's CCdCircleWind / CCdOmniWind nodes (FSS 0x1B/0x1C).
+    /// The package's circle and omni wind nodes (FSS 0x1B/0x1C).
     pub force_emitters: Vec<crate::world::world_wind::ForceEmitterNode>,
 }
 
@@ -125,7 +125,7 @@ impl WaveLayout {
     }
 }
 
-/// The mesh's records in SPF order, as MODIFIERTRANS hands them to Apply.
+/// The mesh's records in SPF order, as the modifier transform hands them to the apply step.
 fn seed_normals(
     tree: &ssf::Tree<'_>,
     segments: &[chain::Segment<'_>],
@@ -172,13 +172,13 @@ fn seed_normals(
 /// The live grids of one owner.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WaveState {
-    /// +0x40: heights (x lane) or the normal field.
+    /// Heights (x lane) or the normal field.
     pub field: Vec<[f32; 4]>,
-    /// +0x44: velocities.
+    /// Velocities.
     pub velocity: Vec<[f32; 4]>,
-    /// +0x4C: Wave's per-cell normals, interior cells only.
+    /// The height wave's per-cell normals, interior cells only.
     pub normals: Vec<[f32; 4]>,
-    /// NormalWave +0x4C (simulating) and +0x4D (armed by Apply).
+    /// The normal wave is simulating; `armed` is set by apply.
     pub active: bool,
     pub armed: bool,
 }
@@ -200,19 +200,19 @@ impl WaveState {
         }
     }
 
-    /// PrepareModifier then Apply's state change for one Run.
+    /// The modifier's prepare step, then its apply step's state change, for one Run.
     pub fn run(&mut self, owner: &WaveOwner, dt: f32, random: &mut EngineRandom) {
         match owner.kind {
             WaveKind::Height => self.prepare_height(owner, dt, random),
             WaveKind::Normal => {
-                // 1EF7E4..1EF80C: an armed modifier starts simulating.
+                // An armed modifier starts simulating.
                 if self.armed {
                     self.active = true;
                 }
                 if self.active {
                     self.prepare_normal(owner, dt, random);
                 } else if let Some(seed) = &owner.seed {
-                    // 1EF688: Apply copies the mesh normals in and arms.
+                    // Apply copies the mesh normals in and arms.
                     self.field.copy_from_slice(seed);
                     self.armed = true;
                 }
@@ -220,7 +220,7 @@ impl WaveState {
         }
     }
 
-    /// CWaveModifier::PrepareModifier 26D2B0.
+    /// Advances the height wave.
     fn prepare_height(&mut self, owner: &WaveOwner, dt: f32, random: &mut EngineRandom) {
         let stride = owner.stride();
         let rows = owner.rows();
@@ -256,7 +256,7 @@ impl WaveState {
             }
             self.field[k][0] += dt * self.velocity[k][0];
         }
-        // 26D564..26D6A8: normals from central differences, VU0 0x136.
+        // Normals from central differences.
         let lift = -owner.scale;
         for row in 1..rows - 1 {
             for column in 1..stride - 1 {
@@ -270,7 +270,7 @@ impl WaveState {
         }
     }
 
-    /// CNormalWaveModifier::PrepareModifier 1EF7C0, once active.
+    /// Advances the normal wave, once active.
     fn prepare_normal(&mut self, owner: &WaveOwner, dt: f32, random: &mut EngineRandom) {
         let stride = owner.stride();
         let rows = owner.rows();
@@ -349,15 +349,13 @@ pub struct WaveRuntime {
     #[serde_as(as = "crate::snapshot::Shared")]
     pub layout: Arc<WaveLayout>,
     pub states: Vec<WaveState>,
-    /// CreateTree's lens flare elements; MakeFlare drew their streaks when
-    /// the model was attached.
+    /// The tree's lens flare elements; their streaks were drawn when the
+    /// model was attached.
     #[serde_as(as = "crate::snapshot::Shared")]
     pub lens_flares: Arc<[crate::lens_flare::LensFlarePresentation]>,
-    /// The tree's place in the level-11 task list: CModifier::AttachToObject
-    /// 1EBFF0 → SetObject 1EE4E0 adds the object's CModifierManager with
-    /// CTaskManager::Add 13A690 (vtable `+0x24`, 1EE518), which appends; the
-    /// task list is walked oldest first (MakeTaskList 13A258, the `+8`
-    /// chain). Allocated when the tree is created; 0 sorts first.
+    /// The tree's place in the level-11 task list: attaching a modifier
+    /// appends the object's modifier manager, and the list is walked oldest
+    /// first. Allocated when the tree is created; 0 sorts first.
     #[serde(default)]
     pub task_serial: u64,
     /// The tree's circle/omni winds and their Run state.
@@ -408,7 +406,7 @@ impl WaveRuntime {
     pub fn retained_bytes(&self) -> usize {
         self.states.iter().map(WaveState::retained_bytes).sum()
     }
-    /// Put each reported CFlareCoverageInvestigator row on its flare's
+    /// Put each reported flare coverage row on its flare's
     /// presentation (see `crate::lens_flare::FlareCoverage`); a flare with no
     /// row carries none. The rows are stamped with their boundary tick, so a
     /// later picture never seeds from them.
@@ -428,7 +426,7 @@ impl WaveRuntime {
     }
 }
 
-/// What Apply writes this Run, for one owner.
+/// What the apply step writes this Run, for one owner.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WavePresentation {
@@ -444,7 +442,7 @@ pub struct WavePresentation {
 }
 
 impl WavePresentation {
-    /// `None` while a NormalWave has not started: Apply copies the mesh's own
+    /// `None` while a NormalWave has not started: the apply step copies the mesh's own
     /// normals into its grid and leaves the vertices unchanged.
     #[must_use]
     pub fn publish(owner: &WaveOwner, state: &WaveState) -> Option<Self> {

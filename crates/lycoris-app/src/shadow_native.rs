@@ -1,4 +1,4 @@
-//! USA global shadow insertion and grouped-volume paint ownership.
+//! Global shadow insertion and grouped-volume paint ownership.
 use crate::{scene_pass::RetainedShadow, shadow_pass::SceneShadowPlan};
 use lycoris_engine::animation_shadow::ShadowClass;
 use std::{cmp::Reverse, io};
@@ -12,8 +12,8 @@ fn primary_key(object: &RetainedShadow) -> (u32, usize, usize) {
 }
 
 /// The primary returns before preparing children when its own selection has
-/// no rows/rate (22F8DC..8F0). Children independently sort their own LIGHTSTATE,
-/// then their actual projection receives this one primary f20.
+/// no rows/rate. Children independently sort their own LIGHTSTATE, then their
+/// actual projection receives this one primary f20.
 pub(crate) fn child_shared_rate(
     child: &RetainedShadow,
     casters: &[RetainedShadow],
@@ -41,10 +41,10 @@ pub(crate) fn child_shared_rate(
     Ok((!selection.indices.is_empty() && selection.rate != 0.0).then_some(selection.rate))
 }
 
-/// Sort280A60 inserts after a fixed marker, reversing slot/node iteration.
+/// The shadow sort inserts after a fixed marker, reversing slot/node iteration.
 /// New projected objects insert after the background marker. New volume
-/// objects instead insert after StencilClear.prev (281E54..78), so each new
-/// handler follows the already sorted volume handlers.
+/// objects instead insert just before the stencil clear, so each new handler
+/// follows the already sorted volume handlers.
 fn global_key(object: &RetainedShadow) -> (u8, u8, u64, Reverse<usize>, Reverse<usize>) {
     match object.native.class {
         ShadowClass::Projected => (
@@ -72,10 +72,10 @@ fn global_key(object: &RetainedShadow) -> (u8, u8, u64, Reverse<usize>, Reverse<
     }
 }
 
-/// Every child retains constructor+83A=1 and therefore emits its own prime7.
-/// Tree completion23F7B4 clears the primary+83A;23F7B8 marks the first child+839.
-/// Paint children in Add order then the primary (22EB70..22EC40). Thus a third
-/// object resets the earlier child's counter instead of accumulating it.
+/// Every child keeps its constructor's prime flag and therefore emits its own
+/// prime 7. Tree completion clears the primary's flag and marks the first
+/// child. Paint children in Add order then the primary. Thus a third object
+/// resets the earlier child's counter instead of accumulating it.
 pub(crate) fn arrange(casters: &[RetainedShadow], plan: &mut SceneShadowPlan) -> io::Result<()> {
     let mut objects: Vec<_> = (0..casters.len())
         .filter(|&index| casters[index].native.node == casters[index].native.primary)
@@ -151,7 +151,7 @@ pub(crate) fn arrange(casters: &[RetainedShadow], plan: &mut SceneShadowPlan) ->
         }
     }
     // No own row/rate skips the entire primary; a missing secondary slot skips
-    // its children (22EB58). Suppressed colour still leaves child alpha writes.
+    // its children. Suppressed colour still leaves child alpha writes.
     Ok(())
 }
 

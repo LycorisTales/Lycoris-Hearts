@@ -70,8 +70,8 @@ fn kamikaze_explosion_selects_damage_attack_instead_of_contact_probe() -> io::Re
         .unwrap();
     world.battle.plugins.get_mut(&owner).unwrap().ids[3] = 0x401;
     world.battle.parameters.insert(owner, parameters);
-    // Original APT5 distinguishes a zero-damage contact detector (0) from
-    // its damaging explosion (1), selected at USA3C7B5C..6C via Param vt13C.
+    // APT5 distinguishes a zero-damage contact detector (0) from its
+    // damaging explosion (1), selected through the attack's parameters.
     let mut contact = RuntimeAttack::native_dummy();
     contact.damage.damage_type = 0;
     contact.damage.power = 0.0;
@@ -144,7 +144,7 @@ fn kamikaze_explosion_selects_damage_attack_instead_of_contact_probe() -> io::Re
 
 #[test]
 fn wave_direction_is_atan2f_of_previous_minus_own_even_when_stacked() {
-    // 3CA480..3CA484: no equal-position special case; atan2f(+0, +0) is +0.
+    // No equal-position special case; atan2f(+0, +0) is +0.
     assert_eq!(
         wave_direction([5.0, 1.0, 5.0], [5.0, 9.0, 5.0]).to_bits(),
         0
@@ -157,8 +157,7 @@ fn wave_direction_is_atan2f_of_previous_minus_own_even_when_stacked() {
 
 #[test]
 fn wave_distance_to_measures_own_minus_collision_point_with_sqrt_s() {
-    // GetDistanceTo 3D3DCC..3D3DE0: XZ only, sqrt.s of 1 + 4 rounded to
-    // nearest (ee-division-rounding.md case C).
+    // XZ only: sqrt.s of 1 + 4, rounded to nearest.
     assert_eq!(
         wave_distance_to([1.0, 50.0, 2.0], [0.0, -3.0, 0.0]).to_bits(),
         0x400f_1bbd

@@ -28,15 +28,10 @@ impl PreparedMapArchive {
     /// source's metadata revision so a source that changed under the read is
     /// refused.
     ///
-    /// `AssetSource::revision` is `O(files)` on a folder source — it
-    /// re-enumerates the game folder and captures every file's metadata — and
-    /// `AssetSource::validate_revision`'s default implementation takes it a
-    /// second time, so one call here is **two** full enumerations. That is the
-    /// price of a preparation boundary and it must never be paid on a
-    /// simulation or audio path: `lycoris_formats::revision`'s own module
-    /// documentation says these are "preparation-boundary metadata revisions,
-    /// never invoked from simulation/audio", and `FolderSource` repeats it.
-    /// A caller already inside a session takes
+    /// `AssetSource::revision` is `O(files)` on a folder source and the default
+    /// `AssetSource::validate_revision` takes it a second time, so one call
+    /// here is **two** full enumerations. That cost must never be paid on a
+    /// simulation or audio path: a caller already inside a session takes
     /// [`PreparedMapArchive::load_in_session`] instead.
     pub fn load(source: &dyn AssetSource, map: u32, byte_limit: usize) -> io::Result<Option<Self>> {
         let revision = source.revision()?;
@@ -96,7 +91,7 @@ impl PreparedMapArchive {
         for (index, attachment) in attachments.iter_mut().enumerate() {
             let slot = index + 1;
             if slot < archive.count {
-                // GetKodsAddress (USA 0x304DD0) resolves each slot on its own:
+                // Each slot resolves on its own:
                 // one pointing past the archive (a modded one, say) has no
                 // bytes here and stays absent without failing the others.
                 *attachment = archive.internal_address(slot).ok().flatten();
@@ -173,7 +168,7 @@ impl PreparedMapArchive {
     }
 
     /// Slot 4, the background SAF, when it creates controllers
-    /// ([`Self::animation_attaches`]). A SAF CreateControllers refuses fails
+    /// ([`Self::animation_attaches`]). A SAF whose controllers are refused fails
     /// the whole map's attach, so nothing ever reads its animation: it is
     /// `None`, as for a map without one.
     pub fn decode_animation(&self, output_limit: usize) -> io::Result<Option<Vec<u8>>> {
@@ -183,11 +178,9 @@ impl PreparedMapArchive {
         Ok(lycoris_formats::fas::creates_controllers(&bytes, SAF_SEGMENT_LIMIT)?.then_some(bytes))
     }
 
-    /// CBackGround::AttachData_Main 27598C..275A98: a map without slot 4
-    /// attaches; one with it attaches only when CSafController::
-    /// CreateControllers creates its controllers (an `HFAS` segment of
-    /// version 9). Otherwise AttachData_Main returns -1 and SettingMap
-    /// (274494) or ChangeMapProcess (271E3C) deletes the slot.
+    /// A map without slot 4 attaches; one with it attaches only when its
+    /// animation controllers are created (an `HFAS` segment of version 9).
+    /// Otherwise the attach fails and the map load deletes the slot.
     pub fn animation_attaches(&self, output_limit: usize) -> io::Result<bool> {
         match self.decode_attachment(4, output_limit)? {
             Some(bytes) => lycoris_formats::fas::creates_controllers(&bytes, SAF_SEGMENT_LIMIT),

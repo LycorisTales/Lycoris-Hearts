@@ -1,4 +1,4 @@
-//! Contextual host actions. Native button masks are only a transport detail.
+//! Contextual host actions. The game pad's button masks are only a transport detail.
 use crate::game_settings::{ControllerDeviceView, Ps2Button};
 use lycoris_engine::pad::InputContext;
 use serde::{Deserialize, Serialize};
@@ -453,7 +453,7 @@ impl PhysicalBinding {
         }
     }
     /// One label provider is shared by assignments, capture, conflict dialogs,
-    /// defaults and live input testing. Never infer a name from a PS2 target.
+    /// defaults and live input testing. Never infer a name from a pad button target.
     pub fn label_for_device(&self, device: Option<&ControllerDeviceView>) -> String {
         let Some(device) = device else {
             return self.label();
@@ -822,7 +822,7 @@ pub(crate) fn resolve_raw(
                 .bindings
                 .iter()
                 .map(|p| match p {
-                    // Native pressure remains continuous below the digital trigger threshold.
+                    // Pad pressure remains continuous below the digital trigger threshold.
                     PhysicalBinding::Trigger(index) => axes
                         .get(*index)
                         .copied()
@@ -849,7 +849,7 @@ pub(crate) fn resolve_raw(
 }
 
 pub(crate) fn calibrate_sticks(sticks: &mut [f32; 4], deadzone: f32) {
-    // Preserve the existing circular-device to native square-gate calibration.
+    // Preserve the existing circular-device to pad square-gate calibration.
     let deadzone = if deadzone.is_finite() {
         deadzone.clamp(0.0, 0.95)
     } else {

@@ -19,7 +19,7 @@ fn span() -> SourceSpan {
 }
 
 #[test]
-fn native_count_wrap_and_wildcard_release_keep_append_traversal() {
+fn count_wrap_and_wildcard_release_keep_append_traversal() {
     let mut files = CharacterFiles::default();
     let a = CharacterFileKey::action(9, 3);
     let b = CharacterFileKey::action(9, 1);
@@ -39,7 +39,7 @@ fn native_count_wrap_and_wildcard_release_keep_append_traversal() {
 }
 
 #[test]
-fn compressed_file_uses_native_first_block_only() {
+fn compressed_file_uses_the_first_block_only() {
     let key = CharacterFileKey::action(9, 2);
     let decoded = file(b"RMF1");
     let mut encoded = Vec::from(&b"SLZ\0"[..]);

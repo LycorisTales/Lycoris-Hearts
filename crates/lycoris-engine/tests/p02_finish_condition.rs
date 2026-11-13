@@ -1,4 +1,4 @@
-//! Native-qualified field reset branch for condition 0F.
+//! The field reset branch for condition 0F.
 use crate::common::decoded_command;
 use lycoris_core::GameBuild;
 use lycoris_engine::{
@@ -18,13 +18,13 @@ impl EventAssets for ScriptAsset {
 }
 
 #[test]
-fn condition_0f_tracks_the_native_running_battle_and_checkpoint_restore() -> io::Result<()> {
+fn condition_0f_tracks_the_running_battle_and_checkpoint_restore() -> io::Result<()> {
     let mut policy = PlaybackPolicy::default();
     policy.accuracy = AccuracyPolicy::Preview;
     let mut world = World::new(GameBuild::Usa, policy);
     let mut assets = ScriptAsset(Arc::from([0u8; 4].as_slice()));
     let slots = ConditionSlots::new(&[], 0);
-    // Startup's ResetParameter zeroed Radi+0x31C before any script ran.
+    // Startup zeroes the script finish word before any script runs.
     assert_eq!(
         world.battle_transition.script_condition_finish_word(),
         Some(0)

@@ -86,9 +86,9 @@ impl ModifierModelLayout {
         Ok(Self { owners })
     }
 
-    /// Native 23F230..258 matches Morph's ID. Kind-6 traversal at
-    /// 23F360..378 takes the first modifier, so multiple RGBA owners for one
-    /// mesh require their native list order before they can be qualified.
+    /// Matches the Morph's ID. Kind-6 traversal takes the first modifier, so
+    /// multiple RGBA owners for one mesh require their original list order
+    /// before they can be qualified.
     pub fn resolve(
         &self,
         mesh: ColourObjectId,
@@ -238,7 +238,7 @@ pub fn prepare_native_modifier_row(
                 }
                 30..=36 | 65..=67 | 76..=78 => {
                     if let Some(mesh) = mesh {
-                        // A native search miss is a valid null entry+0x0C.
+                        // A search miss is a valid entry with a null target.
                         // Runtime binding resolves the same selected SPF owner
                         // after this row's prepared tracks/targets are installed.
                         texture_layout.resolve_checked(
@@ -395,8 +395,8 @@ impl ModifierRuntimeState {
         }
     }
     /// Live IDOM kind-6 values that differ from the model's initial bytes.
-    /// SetValues2201C8..D4 can skip a later store without restoring those bytes;
-    /// CRgbaModifier::ApplyModifier2196F0 still reads the retained +40 quad.
+    /// Setting values can skip a later store without restoring those bytes,
+    /// and applying the RGBA modifier still reads the retained quad.
     /// Unchanged values need no sidecar because the renderer has the same model.
     pub fn changed_rgba_values(&self) -> impl Iterator<Item = (ModifierOwner, [f32; 4])> + '_ {
         self.owners
@@ -521,7 +521,7 @@ impl ModifierRuntimeState {
     ) -> Result<(), &'static str> {
         let Some(binding) = self.binding_for_entry(write.track, write.channel, sub) else {
             return if self.installed && matches!(write.type_id, 62..=64 | 68..=75) {
-                Ok(()) // native null entry+0x0C target leaves the object untouched
+                Ok(()) // an entry with a null target leaves the object untouched
             } else {
                 Err("sampled modifier channel has no qualified IDOM metadata")
             };

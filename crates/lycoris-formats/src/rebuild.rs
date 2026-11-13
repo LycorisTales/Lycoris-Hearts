@@ -1,37 +1,15 @@
-//! Replace one Kods member deep inside a disc file and rebuild every
-//! container around it, using the same addresses as [`crate::vfs`].
-//!
-//! The unit of replacement is a whole member as a Kods lists it: an entity
-//! entry (`1207#0.1`, listed by disc 5's tables), an internal slot at any
-//! depth (`1207#0.1/1`, the model package), or a whole disc file (`1207`). A
-//! member may be named decompressed (`1207#0.1/1~0`). Nothing inside a member
-//! is edited: a segment chain (`:n`) is replaced only as the whole member that
-//! holds it (user decision, 2026-11-11), so a model's meshes, modifiers and
-//! scene tree always travel together.
-//!
-//! The port never compresses (user decision, 2026-11-11): a piece that starts
-//! with a valid `SLZ`/`SLE` header replaces a member as stored; an
-//! uncompressed piece for an SLZ member, or a `~n` block, is stored (SLZ mode
-//! 0, the member's encryption kept), which every decoder reads.
-//!
-//! When other Kods slots share the replaced slot's payload, only the named
-//! slot changes: it gets its own copy (user decision). Replacing an entity
-//! entry, or a member inside one, also updates every packed copy of that
-//! entry in the packing files (discs `2425 + n`); a copy that already differed
-//! from the entry is overwritten and noted, unless the caller keeps variants.
-//!
-//! [`replace_at`] reads only what it changes (the entry, disc 5, the packs
-//! that hold copies) and answers edits ([`FileChange`]) relative to what its
-//! source served, so the mod layer can compose them without ever holding a
-//! whole rebuilt file.
-//!
-//! Some disc files are indexed from outside: disc 5 holds a Kods table of
-//! their members' spans (the sound discs, the texture banks). A member of
-//! one is named `190@3` and a sound clip by its alias, `sound:3/501012`
-//! ([`Target`]); [`replace_external`] splices the member and moves the later
-//! spans in disc 5. A whole-file or in-file replacement of any file disc 5
-//! indexes (those, and the entity files) is refused, because disc 5 would keep
-//! the old spans.
+//! Replace one Kods member deep inside a disc file and rebuild every container
+//! around it, using the same addresses as [`crate::vfs`]. The unit is a whole
+//! member: an entity entry (`1207#0.1`), a slot at any depth (`1207#0.1/1`) or
+//! a whole disc file (`1207`), optionally decompressed (`1207#0.1/1~0`); a
+//! segment chain is replaced only with its member. Nothing is compressed:
+//! SLZ/SLE data is stored as given, anything else as SLZ mode 0 with the
+//! member's encryption. A shared slot gets its own copy, and an entity entry's
+//! packed copies (discs `2425 + n`) follow it unless the caller keeps variants.
+//! [`replace_at`] answers edits ([`FileChange`]) relative to its source, so the
+//! mod layer composes them without whole rebuilt files. Files disc 5 indexes
+//! from outside are addressed as `190@3` or by alias ([`Target`]) and spliced
+//! by [`replace_external`]; replacing such a whole file is refused.
 use crate::{
     datacenter,
     datacenter_writer::{self, DataCenterWriter},
@@ -100,7 +78,7 @@ pub enum Target {
         steps: Vec<Step>,
     },
     /// One sound clip, `sound:<kind>/<alias>`: the first slot of the kind's
-    /// table with that alias, as `GetKodsIndexFromAlias` finds it.
+    /// table with that alias, as the game's alias lookup finds it.
     Sound { kind: u32, alias: u32 },
 }
 
@@ -215,7 +193,7 @@ fn sound_kind(kind: u32) -> Option<&'static seqw::SoundKind> {
 
 /// Disc 5 root entries that index another disc file from outside, beyond the
 /// sound and texture tables: the event files (186 low ids, 187 high ids),
-/// the message files (204, read by `ReadMessageData` from disc 5 slot 1), the
+/// the message files (204, read through disc 5 slot 1), the
 /// PAF archive (203) and the other-data file (206).
 const OTHER_EXTERNAL_TABLES: [(u32, usize); 5] = [
     (186, 0),
@@ -232,9 +210,8 @@ pub const MESSAGE_DISC_FILE: u32 = 204;
 pub const MESSAGE_INDEX_SLOT: usize = 1;
 
 /// The disc-5 root entry holding the external Kods table that indexes
-/// `disk`'s members: the event files, the message files, the sound discs
-/// (`GetSoundDatas`), the texture banks (`GetTextureFileDatas`), the PAF
-/// archive and the other-data file.
+/// `disk`'s members: the event files, the message files, the sound discs,
+/// the texture banks, the PAF archive and the other-data file.
 pub fn external_table_entry(disk: DiskIndex) -> Option<usize> {
     if let Some(&(_, entry)) = OTHER_EXTERNAL_TABLES
         .iter()
@@ -676,7 +653,7 @@ pub fn add_target(
         // `…/<slot>` takes the member as stored; `…/<slot>~0` takes it
         // decompressed (an event script's inner Kods, as `mod event-import`
         // writes it), stored as a one-block SLZ chain (mode 0, never
-        // compressed by the port) with its siblings' encryption.
+        // compressed here) with its siblings' encryption.
         let (slot, parent_steps, decoded) = match target.steps() {
             [parent @ .., Step::Internal(slot)] => (*slot, parent, false),
             [parent @ .., Step::Internal(slot), Step::Decompress(0)] => (*slot, parent, true),
@@ -775,20 +752,14 @@ pub fn add_internal(
 
 /// Add member `slot` to `disk`, a file disc 5 indexes from outside (events
 /// `186@900`, textures `191@510`, messages `204@61`), or fill a member that
-/// is empty inside the table (`192@88`). The piece is padded to the table's
-/// granule like [`replace_external`]'s.
-///
-/// - **Past the table's end:** the member goes where the terminator points
-///   (the end of the indexed data) and the table grows to it: the numbers
-///   between become empty members (zero-length spans at the old end, the shape
-///   ReMiX's own event table has) and a new terminator closes it.
-/// - **An empty member inside the table:** the bytes go at its position and
-///   every member after it moves; empty members before it stay where they are.
-///
-/// The table is rewritten in disc 5 and disc 5's root Kods moves every member
-/// after it ([`kods::replace_members_splices`]). Refused: a member that holds
-/// bytes (replace it), a sentinel slot, the sound discs (a clip is added by
-/// its alias, [`add_sound`]), and a table with an alias table without `alias`.
+/// is empty inside the table (`192@88`), padded to the table's granule. Past
+/// the table's end the member goes where the terminator points, the numbers
+/// between become empty (zero-length spans at the old end) and a new
+/// terminator closes it; an empty member inside the table takes the bytes at
+/// its position and every later member moves. Disc 5's table and root Kods
+/// are rewritten ([`kods::replace_members_splices`]). Refused: a member that
+/// holds bytes (replace it), a sentinel slot, the sound discs (use
+/// [`add_sound`]), and a table with an alias table without `alias`.
 pub fn add_external(
     source: &dyn AssetSource,
     disk: DiskIndex,
@@ -964,25 +935,17 @@ pub fn add_external(
     })
 }
 
-/// Add model `number` to entity file `disk`, built from model `from`: the new
-/// kind-0 entry is model `from`'s entry with its package (member 1) replaced
-/// by `package` (or `package` itself when it is a whole model entry, a Kods),
-/// so attributes, collision and the embedded animations are `from`'s; the
-/// field animations (kind 1) and the ambient set (kind 6) get copies of
-/// `from`'s entries under the same number, which loading model `number`
-/// needs, unless an entry of that kind is already there under `number`
-/// (added before the model, e.g. another character's field set, as ReMiX's
-/// Jack 45 has Ridley's): that one is kept. `number` must be odd (even
-/// numbers are battle variants), past every slot of kind 0 (empty entries are
-/// never filled) and at most 254; no pack may already name an entry it adds.
-///
-/// With `battle`, model `from`'s battle sets are copied too (characters other
-/// than Jack, whose sets follow his weapon class). A battle looks a model's
-/// sets up in kind 3 by alias (bits 6-11 the model), walking entries 1, 2, …
-/// and stopping at the first empty one, so the copies go into the empty slots
-/// at the end of the list (the one place the "never filled" rule gives way,
-/// as an option), with the alias naming `number`; kind 4 gets the matching
-/// entries at the same numbers. `number` must then be at most 63.
+/// Add model `number` to entity file `disk`, built from model `from`: its
+/// kind-0 entry is `from`'s with the package (member 1) replaced by `package`
+/// (or `package` itself when it is a whole model entry), and the field
+/// animations (kind 1) and ambient set (kind 6) are copied from `from` unless
+/// an entry of that kind already exists under `number`. `number` must be odd
+/// (even numbers are battle variants), past every kind-0 slot and at most
+/// 254; no pack may already name an entry it adds. With `battle` (not for
+/// Jack, whose sets follow his weapon class), `from`'s battle sets (kind 3,
+/// by alias bits 6-11, up to the first empty entry) are copied into the empty
+/// slots at the end of the list with the alias naming `number`, and kind 4
+/// gets the matching entries; `number` must then be at most 63.
 #[allow(clippy::too_many_arguments)]
 pub fn add_entity_model(
     source: &dyn AssetSource,

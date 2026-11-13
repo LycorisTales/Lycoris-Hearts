@@ -1,4 +1,5 @@
-//! Native window0F: an ordinary MODEL1/slot3 actor, not a generated digit sprite.
+//! The battle countdown window (0x0F): an ordinary MODEL1/slot3 actor, not a
+//! generated digit sprite.
 use super::*;
 use crate::{
     combat::countdown::{self, CountdownState, CountdownWindow},
@@ -16,7 +17,7 @@ impl World {
         message: u32,
     ) -> io::Result<i32> {
         // Window 4's Start finishes a showing banter line through the script
-        // owner (analysis winInit 3E1B70 -> DeleteShowing 3BDA20).
+        // owner.
         let result = match number {
             countdown::WINDOW => self.battle_countdown_window_message(assets, interpreter, message),
             4 => self.battle_analysis_window_message_with_scripts(assets, interpreter, message),
@@ -36,7 +37,7 @@ impl World {
         let dispatch = crate::message::WindowDispatch::decode(command, self.slot_defaults)?;
         for send in dispatch.sends() {
             let existed = self.battle.presentation.countdown.is_some();
-            // OnSetParameter ignores its pointer and parameter kind entirely.
+            // The parameter message ignores its pointer and parameter kind entirely.
             self.battle_window_message_with_scripts(
                 assets,
                 Some(interpreter),
@@ -74,8 +75,8 @@ impl World {
         message: u32,
     ) -> io::Result<i32> {
         if message == 1 {
-            // StartWindowProcess3019F0 uses IsOverlayRunning(4,true).
-            // An existing process is returned before that constructor gate.
+            // Starting needs task 4 ready; an existing process is returned before
+            // that gate.
             if self.battle.presentation.countdown.is_some()
                 || self.application.task_readiness(4) != 4
             {
@@ -86,7 +87,7 @@ impl World {
             return Ok(1);
         }
         let Some(mut window) = self.battle.presentation.countdown.take() else {
-            // Common SendMessage301348 writes R18=-1 only for absent non-Start.
+            // Any message but Start to an absent window replies -1.
             self.countdown_reply(-1);
             return Ok(0);
         };
@@ -101,7 +102,7 @@ impl World {
                     if let Some(id) = self.actors.find(countdown::CHARACTER, window.variant)
                         && let Some(actor) = self.actors.get_mut(id)
                     {
-                        // OnShow/OnHide changes character+0A and the current
+                        // Show/hide changes the character's shown flag and the current
                         // model's no-render flag; it does not halt the motion.
                         actor.render.no_render = !shown;
                     }
@@ -112,7 +113,7 @@ impl World {
                 8 => window.stop(true),
                 9 => window.stop(false),
                 11 => window.frame_in(),
-                // Command1B / PushWindowStatus supplies native parameter-kind1.
+                // The push-window-status command reads this reply as parameter kind 1.
                 13 => self.countdown_reply(window.status()),
                 _ => return Ok(0),
             }
@@ -130,8 +131,8 @@ impl World {
         interpreter: Option<&mut Interpreter>,
         window: &mut CountdownWindow,
     ) -> io::Result<()> {
-        // Delete3F1460 returns immediately at state0. In particular, native
-        // AttachData failure clears the state before requesting facade deletion.
+        // Deletion returns immediately at state 0. In particular, an attach
+        // failure clears the state before requesting facade deletion.
         if window.state != CountdownState::Dormant {
             if let Some(id) = self.actors.find(countdown::CHARACTER, window.variant) {
                 self.remove_actor_with_scripts(assets, interpreter, id)?;
@@ -141,8 +142,8 @@ impl World {
         Ok(())
     }
 
-    /// Called exactly once at the ordinary Message stage. Global value30 was
-    /// written by the preceding BattleMain pass; this owner never advances it.
+    /// Called exactly once at the ordinary message stage. Global value 30 was
+    /// written by the preceding battle main pass; this owner never advances it.
     pub(crate) fn run_battle_countdown_window(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -256,7 +257,7 @@ impl World {
                 window.state = CountdownState::Load;
             }
             CountdownState::Load => {
-                // Stop and a missing FrameIn both wait without destruction.
+                // Stop and a missing frame-in both wait without destruction.
                 if window.stopped() || !window.framing() {
                     return Ok(false);
                 }
@@ -276,16 +277,16 @@ impl World {
                     window.state = CountdownState::Dormant;
                     return Ok(true);
                 };
-                // Load3F17EC passes no-render=0 without reading shown bit0.
+                // Loading passes no-render=0 without reading shown bit 0.
                 // A Hide issued before creation changes only facade status;
-                // native attachment does not reapply that earlier Hide.
+                // attachment does not reapply that earlier Hide.
                 if !self.attach_actor_model_handler_with_scripts(
                     assets,
                     Some(interpreter),
                     id,
                     false,
                 )? {
-                    // Native AttachData returns -1 for null/already-attached.
+                    // Attaching returns -1 for null/already-attached.
                     window.state = CountdownState::Dormant;
                     return Ok(true);
                 }
@@ -293,7 +294,7 @@ impl World {
                     .actors
                     .get_mut(id)
                     .ok_or_else(|| io::Error::other("countdown attached actor disappeared"))?;
-                // EzLasting(0,0,0) precedes SwitchMotionDirect even when the
+                // Lasting is cleared before the direct motion switch even when the
                 // selected slot's authored motion is absent.
                 actor.animation.field_lasting = None;
                 let present = match actor.animation.loaded_sources[3].as_ref() {
@@ -320,8 +321,8 @@ impl World {
                 if let Some(actor) = self.actors.get_mut(id)
                     && actor.fall.is_some()
                 {
-                    // Native MovePosition(kind1) passes the two supplied
-                    // vectors directly to AutoRate, not the current root pose.
+                    // Moving the position (kind 1) passes the two supplied
+                    // vectors directly to the auto-rate, not the current root pose.
                     actor
                         .movement
                         .move_position([0.0, 100.0, 0.0], [0.0; 3], 15.0, 1.0);

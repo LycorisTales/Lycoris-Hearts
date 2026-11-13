@@ -23,8 +23,8 @@ pub const SLOT_BYTES: usize = 0xe0;
 
 pub const LOCAL_VALUES: usize = 10;
 
-/// Command0E's descriptor at SCR_DATA+24/+25/+30. The native pointer is
-/// represented as a checked byte offset into the slot's retained EVD payload.
+/// Command 0x0E's descriptor in the script slot. Its pointer is represented
+/// as a checked byte offset into the slot's retained EVD payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptSignalDescriptor {
     pub argument: u8,
@@ -32,35 +32,37 @@ pub struct ScriptSignalDescriptor {
     pub operand_offset: usize,
 }
 
-/// One `SCR_DATA` block.
+/// One script slot.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScriptSlot {
     /// Host-only invocation identity for passive preparation hints. It is not
-    /// a native value or digest input; replacing a slot always replaces it.
+    /// a game value or digest input; replacing a slot always replaces it.
     #[serde_as(as = "crate::snapshot::Shared")]
     pub invocation: Arc<()>,
     pub index: usize,
 
     pub defaults: ScriptDefaults,
-    /// `+0x34` locals and the `+0x01` state byte the 1100-1102 reads use.
+    /// The slot's locals and the state byte the 1100-1102 reads use.
     pub values: ScriptValues,
-    /// `+0x04`.
+    /// The script number.
     pub script_number: u32,
-    /// `+0x08`. Owned here because a Rust session has no single script arena.
+    /// The script's bytes, owned here because a Rust session has no single
+    /// script arena.
     #[serde_as(as = "Option<crate::snapshot::SharedBytes>")]
     pub payload: Option<Arc<[u8]>>,
-    /// `+0x0C`.
+    /// The read cursor.
     pub cursor: Cursor,
 
     pub word_2c: u32,
-    /// Latest Command0E descriptor, written even when callback +2C is null.
+    /// Latest command 0x0E descriptor, written even when the slot's callback
+    /// word is null.
     pub last_signal: Option<ScriptSignalDescriptor>,
 
     pub schedule_percent: f32,
 
     pub pause_mask: u8,
-    /// `+0x80`, eight records.
+    /// The slot's eight wait records.
     pub triggers: [Option<TriggerRecord>; TRIGGER_SLOTS],
 
     pub float_slot: [u32; 4],
@@ -104,7 +106,7 @@ impl ScriptSlot {
         self.defaults.status & 0x0f
     }
 
-    /// Read the last signal's payload without retaining a raw native pointer.
+    /// Read the last signal's payload without retaining a raw pointer.
     pub fn last_signal_bytes(&self) -> Option<&[u8]> {
         let signal = self.last_signal?;
         let end = signal
@@ -164,7 +166,7 @@ impl ScriptValueAccess<'_> {
     pub fn set_flag(&mut self, id: u32, value: bool) {
         self.flags.set(id, value);
     }
-    /// Random(n), debug124B00: zero bound consumes no draw.
+    /// Random(n): a zero bound consumes no draw.
     pub fn random_bounded(&mut self, bound: u32) -> u32 {
         if bound == 0 {
             0
@@ -249,7 +251,7 @@ pub struct StartOutcome {
 
     pub failed: bool,
     /// The payload resolved and its synchronous header prologue ended normally.
-    /// Native returns -1 here too; session bootstrap must not confuse that
+    /// The engine returns -1 here too; session bootstrap must not confuse that
     /// successful completion with an unavailable script address.
     pub completed_during_install: bool,
 
@@ -282,7 +284,7 @@ pub struct TraceEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SlotHold {
     pub slot: usize,
-    /// Record index inside the slot's eight at `SCR_DATA+0x80`.
+    /// Record index inside the slot's eight wait records.
     pub record: usize,
     pub trigger: TriggerRecord,
     pub blocking: bool,
@@ -320,11 +322,11 @@ pub trait ScriptHost {
     fn script_file_pending(&self) -> bool {
         false
     }
-    /// USA Run2C5600 captures the selected row before its slot walk.
+    /// The Run captures the selected row before its slot walk.
     fn script_file_run_bank(&mut self) -> u8 {
         0
     }
-    /// USA Run2C57D8 processes that captured row after the slot walk, even
+    /// The Run processes that captured row after the slot walk, even
     /// when the interpreter is globally suspended.
     fn finish_script_file_run(
         &mut self,
@@ -337,7 +339,7 @@ pub trait ScriptHost {
     /// Everything the interpreter decodes but does not execute.
     fn request(&mut self, request: EngineRequest) -> io::Result<()>;
 
-    /// Native primary-pointer result, including -1 before operand reads.
+    /// The primary-pointer result, including -1 before operand reads.
     fn background_global_command(
         &mut self,
         _command: crate::commands::request::BackgroundCommand,
@@ -380,7 +382,7 @@ pub trait ScriptHost {
         None
     }
 
-    /// Mutable native wait record, including loading-mask writeback.
+    /// Mutable wait record, including loading-mask writeback.
     fn check_trigger_mut(&mut self, record: &mut TriggerRecord) -> Option<bool> {
         self.check_trigger(*record)
     }
@@ -398,8 +400,8 @@ pub trait ScriptHost {
         None
     }
 
-    /// Command67 preset F (USA2D7E28..2D7E4C): gpFade slot0's endpoint +18,
-    /// zero when that fade is absent. `None` means no fade owner.
+    /// Command 0x67 preset F: fade slot 0's endpoint colour, zero when that
+    /// fade is absent. `None` means no fade owner.
     fn fade_end_color(&self) -> Option<u32> {
         None
     }
@@ -429,8 +431,8 @@ pub trait ScriptHost {
         None
     }
 
-    /// Preview recovery: log a command or script this port could not finish
-    /// and kept playing past. A host without a log drops it.
+    /// Preview recovery: log a command or script that could not be finished
+    /// and was played past. A host without a log drops it.
     fn accuracy_limitation(
         &mut self,
         _fault: crate::accuracy::UnsupportedBehavior,
@@ -447,7 +449,7 @@ pub trait ScriptHost {
         crate::accuracy_guards::command_gap(command)
     }
 
-    /// Synchronous Command0E callback. A nonzero native address is an opaque
+    /// Synchronous command 0x0E callback. A nonzero address is an opaque
     /// identity; hosts must supply its proven semantic owner, never execute it.
     /// Descriptor state is already installed before notification.
     fn script_signal(
@@ -475,7 +477,7 @@ pub trait ScriptHost {
         false
     }
     fn schedule_action(&mut self, _person: u16, _mode: u8, _script: u16) {}
-    /// Native world handlers may synchronously stop other SCR_DATA slots.
+    /// World handlers may synchronously stop other script slots.
     /// Run this after releasing the originating slot's value borrow.
     fn flush_script_side_effects(&mut self, _interpreter: &mut Interpreter) -> io::Result<()> {
         Ok(())
@@ -506,34 +508,32 @@ pub trait ScriptHost {
         None
     }
 
-    /// Native item table getters; flag 0xDC is live interpreter state.
+    /// Item table getters; flag 0xDC is live interpreter state.
     fn item_parameter(&mut self, item: u32, code: u32, config_flag_dc: bool) -> Option<u32> {
         let _ = (item, code, config_flag_dc);
         None
     }
 
-    /// CharaParaCode_034 287F00: the config flag CCharaPut::GetLifeFlag
-    /// 381480 names for this character. `Some(None)` is the native zero
-    /// answer (no CharaPut manager, or no record); `None` means this host
+    /// Character parameter 34: the config flag the character placement's
+    /// life-flag record names for this character. `Some(None)` is the zero
+    /// answer (no placement manager, or no record); `None` means this host
     /// does not own the manager.
     fn chara_put_life_flag(&mut self, character: u32, variant: u32) -> Option<Option<u32>> {
         let _ = (character, variant);
         None
     }
 
-    /// CBackGround::GetStandPosition 2735B0 for a Command_14 kind-5 read:
-    /// literal stand `stand`'s position, or with `exit_of` the
-    /// GetAbstractionStandPosNumber 1010 arm (2C75E8..2C76AC) for that
-    /// resolved character's land exit. `None` is the native -1 (the vector
-    /// stays unwritten) or a host that does not own the background.
+    /// The background's stand position for a command 0x14 kind-5 read:
+    /// literal stand `stand`'s position, or with `exit_of` the 1010 arm for
+    /// that resolved character's land exit. `None` is the -1 answer (the
+    /// vector stays unwritten) or a host that does not own the background.
     fn stand_position(&mut self, stand: u32, exit_of: Option<(u16, u16)>) -> Option<[f32; 3]> {
         let _ = (stand, exit_of);
         None
     }
 
-    /// Stand 1012 with config flag 220 set (USA 2C76F0..2C7750): step1_02
-    /// SieveByNumberID 3B6DC0 names the battle character whose formation
-    /// stand is read. `Some(None)` is its -1; `None` is a host with no
+    /// Stand 1012 with config flag 220 set: the battle names the battle
+    /// character whose formation stand is read. `Some(None)` is its -1; `None` is a host with no
     /// resident battle task.
     fn battle_formation_stand(&mut self, character: u16, variant: u16) -> Option<Option<u32>> {
         let _ = (character, variant);
@@ -551,8 +551,8 @@ pub trait ScriptHost {
         None
     }
 
-    /// Allows native per-candidate event reads without moving the value/RNG
-    /// owner out of the interpreter. Call only at the native read sites.
+    /// Allows per-candidate event reads without moving the value/RNG owner
+    /// out of the interpreter. Call only at the engine's own read sites.
     fn condition_base_with_values(
         &mut self,
         base: u8,
@@ -626,7 +626,7 @@ pub struct ConditionSlots<'a> {
 }
 
 impl<'a> ConditionSlots<'a> {
-    /// The SCR_DATA passed to native condition character abstraction.
+    /// The script slot passed to condition character abstraction.
     pub fn caller(&self) -> Option<&ScriptSlot> {
         self.slots.get(self.caller)
     }
@@ -642,7 +642,7 @@ impl<'a> ConditionSlots<'a> {
         }
     }
 
-    /// Configuration flags read by native world conditions in this invocation.
+    /// Configuration flags read by world conditions in this invocation.
     /// These can differ from the session snapshot after an earlier command.
     pub fn with_config_flags(mut self, flags: &'a EventFlags) -> Self {
         self.config_flags = Some(flags);
@@ -653,7 +653,7 @@ impl<'a> ConditionSlots<'a> {
         self.config_flags.map(|flags| flags.get(id))
     }
 
-    /// Native preseed used by condition0B's internal comparator loop.
+    /// The preseed used by condition 0x0B's internal comparator loop.
     pub fn inverted(&self) -> bool {
         self.inverted
     }
@@ -721,7 +721,7 @@ impl Default for EventContext {
     }
 }
 
-/// Bounds this port imposes because the engine has none.
+/// Bounds imposed here because the engine has none.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct InterpreterLimits {
     pub commands_per_step: usize,
@@ -758,9 +758,9 @@ pub struct Interpreter {
     opcode_counts: [u64; 256],
 
     command_14: Command14Counts,
-    /// The slot whose stop-script cleanup block is being stepped. USA
-    /// StopScript 2C5E28..2C5E34 calls `StepProcess(slot, -1)`, so that
-    /// block's handlers see slot index -1 ([`Self::native_index_is_cleanup`]).
+    /// The slot whose stop-script cleanup block is being stepped. That block
+    /// is stepped with slot index -1, so its handlers see -1
+    /// ([`Self::native_index_is_cleanup`]).
     native_cleanup: Option<usize>,
 }
 
@@ -770,7 +770,7 @@ pub struct Command14Counts {
     pub destination: [u64; 16],
 
     pub source: [u64; 16],
-    /// Commands whose store reached state this port owns.
+    /// Commands whose store reached state the interpreter owns.
     pub stored: u64,
     /// Commands that recorded at least one operand gap.
     pub gapped: u64,
@@ -811,9 +811,8 @@ impl Interpreter {
         }
     }
 
-    /// Whether the handler stepping slot `index` receives the native slot
-    /// index -1: true inside that slot's stop-script cleanup block (USA
-    /// StopScript 2C5E34 `StepProcess(slot, -1)`).
+    /// Whether the handler stepping slot `index` receives slot index -1:
+    /// true inside that slot's stop-script cleanup block.
     pub(crate) fn native_index_is_cleanup(&self, index: usize) -> bool {
         self.native_cleanup == Some(index)
     }
@@ -1060,7 +1059,7 @@ impl Interpreter {
 
     /// Install an already prepared entry without replacing its real world
     /// host. Only this entry's address/loading lookup is bypassed; its prologue
-    /// and all nested starts use the supplied host and normal native rules.
+    /// and all nested starts use the supplied host and the normal rules.
     #[allow(clippy::too_many_arguments)]
     pub fn set_prepared_script_number(
         &mut self,
@@ -1263,7 +1262,7 @@ impl Interpreter {
                 None,
             ));
         }
-        // 2E4250/2E42D0: an unmatched/zero-percent walk leaves the cursor
+        // An unmatched/zero-percent walk leaves the cursor
         // advanced by the prologue, rather than resetting it to the EVD start.
         if resolved.walk.matched.is_some() {
             self.slots[index].cursor = resolved.cursor;
@@ -1328,7 +1327,7 @@ impl Interpreter {
         let release = slot.mode() == 1 && slot.defaults.status & 0x40 == 0;
         let script = slot.script_number;
         if release {
-            // Native ancillary talk/vibration cleanup precedes the slot memset.
+            // Ancillary talk/vibration cleanup precedes the slot memset.
             // A strict owner fault is observed by the caller and rolls this
             // whole Run back, including the following clear.
             let _ = host.request(EngineRequest::ReleaseScriptBuffer { origin, script });
@@ -1346,9 +1345,9 @@ impl Interpreter {
             )
     }
 
-    /// Preview keeps playing past a script this port cannot read: its slot
+    /// Preview keeps playing past a script that cannot be read: its slot
     /// stops where it stands, with no cleanup markers (they live in the same
-    /// unreadable bytes). Strict stops the Run, as before.
+    /// unreadable bytes). Strict stops the Run.
     fn abandon_unreadable_script(
         &mut self,
         host: &mut dyn ScriptHost,
@@ -1416,8 +1415,8 @@ impl Interpreter {
         }
         let mut cleanup_executed = 0usize;
         loop {
-            // USA StopScript 2C5E28..2C5E34 steps the block as `StepProcess(
-            // slot, -1)`; a nested stop restores the outer block's index.
+            // Stopping a script steps the block with slot index -1; a nested
+            // stop restores the outer block's index.
             let outer = self.native_cleanup.replace(index);
             let report = self.step_process(host, index);
             self.native_cleanup = outer;
@@ -1456,8 +1455,8 @@ impl Interpreter {
         Ok(())
     }
 
-    /// USA LoadScriptFile2C6B88..2C6BBC cancels old deferred requests on every
-    /// call, including a request for the same file. Running slots stay alive
+    /// Loading a script file cancels old deferred requests on every call,
+    /// including a request for the same file. Running slots stay alive
     /// until Run's resource replacement boundary.
     pub fn load_script_file(&mut self, host: &mut dyn ScriptHost, file: i32) -> io::Result<()> {
         for index in 0..SLOT_COUNT {
@@ -1799,12 +1798,12 @@ impl Interpreter {
         if let Some(count) = self.opcode_counts.get_mut(command.opcode as usize) {
             *count = count.saturating_add(1);
         }
-        // A handler that refuses because this port does not own the state it
-        // reads (`ErrorKind::Unsupported`) is a *sub-mode gap*, not a broken
+        // A handler that refuses because nothing here owns the state it reads
+        // (`ErrorKind::Unsupported`) is a *sub-mode gap*, not a broken
         // script: it is reported with full context and the command advances
         // inertly, so the trace still records the order of everything after it.
         // Malformed operands (`InvalidData`, `UnexpectedEof`) stay fatal —
-        // there the bytes, not the port, are wrong.
+        // there the bytes are wrong.
         // Host diagnostics only, like `LYCORIS_ANIMATION_PROBE`: read once,
         // bounded, never part of a Run's state, a report or a digest. The
         // value is a millisecond threshold; a command slower than it names
@@ -1859,8 +1858,8 @@ impl Interpreter {
                 );
                 0
             }
-            // Preview keeps playing: a command this port cannot finish
-            // (operands it cannot read, an owner it cannot find) advances with
+            // Preview keeps playing: a command that cannot finish (unreadable
+            // operands, an owner that cannot be found) advances with
             // no further world effect instead of stopping the game. Waits and
             // cancellations are control flow, not failures.
             Err(error)
@@ -1952,7 +1951,7 @@ impl Interpreter {
         origin: RequestOrigin,
     ) -> io::Result<i32> {
         // Handlers that read their words straight from the stream see the
-        // words a short count leaves out, as on the console; the advance
+        // words a short count leaves out; the advance
         // still follows the declared count (`flow::stream_words`). Handlers
         // that decode the raw instruction (0x02, 0x10, 0x14, 0x15, 0x1A, 0x40,
         // 0x67) get the same words through `flow::stream_instruction`.
@@ -1987,11 +1986,10 @@ impl Interpreter {
                 {
                     self.report(host, diagnostic, Some(0x02));
                 }
-                // USA Command_02 2CDD10..2CDD20 stores any target in SCR+0C.
-                // One outside this script's bytes (an event script is its own
-                // decompressed allocation, GetScriptAddress 2C6138/2C61DC) has
-                // StepProcess decode memory the script does not own, which the
-                // console leaves undefined (ReMiX event 807/18's -1000 bytes).
+                // Command 0x02 stores any target as the cursor. One outside
+                // this script's bytes (an event script is its own decompressed
+                // allocation) has the interpreter decode memory the script does
+                // not own, which is undefined (a modded script can jump before its start).
                 let outside = match &result {
                     Ok(2) => cursor
                         .0
@@ -2046,11 +2044,10 @@ impl Interpreter {
                 };
                 let slot = &mut self.slots[index];
                 slot.last_signal = Some(signal);
-                // Command_0e 2CD0A8 calls +2C when nonzero, but no USA code
-                // stores one: CRadiScript() 2C7160 and SetScriptNumber's
-                // memsets (2C6490/2C6634/2C66D0) clear it and Command_01
-                // 2CDEF8 only copies a slot's own. The arm is dead on the
-                // console; SC19 stays for a host that seeds +2C itself.
+                // Command 0x0E calls the slot's callback word when nonzero, but
+                // nothing stores one: slot construction and every script start
+                // clear it and command 0x01 only copies a slot's own. The arm
+                // is dead in the game; SC19 stays for a host that seeds it.
                 let callback = slot.word_2c;
                 if callback != 0 {
                     host.script_signal(callback, origin, signal, &command.operands)?;
@@ -2113,11 +2110,11 @@ impl Interpreter {
                 let has_cursor = cursor.0.is_some();
                 let (defaults, locals) = (&mut slot.defaults, &slot.values);
                 if cleanup {
-                    // A cleanup block passes index -1 (USA StopScript
-                    // 2C5E34): SetDefaultCharacter 2C6950 (`sltiu` < 0x30)
-                    // refuses it and SetDefaultObjectName 2C6884 (`slti`)
-                    // addresses SCR_DATA[-1], before the slot array. Neither
-                    // write reaches this slot; the event-value read still runs.
+                    // A cleanup block passes index -1: the default-character
+                    // store (an unsigned < 0x30 test) refuses it and the
+                    // default-object-name store (a signed test) addresses the
+                    // slot before the slot array. Neither write reaches this
+                    // slot; the event-value read still runs.
                     let mut unreached = defaults.clone();
                     return unreached.command_15(instruction, has_cursor, |id| {
                         values.get(id, Some(locals), || Ok(random.next_event_value()))
@@ -2143,7 +2140,7 @@ impl Interpreter {
                 request.variant = variant;
                 request.item = crate::abstraction::item(u32::from(request.item), &locals)? as u16;
                 // Equipment effects can mutate config globals synchronously
-                // (USA SpeedUp writes global52). Use the same live slot view
+                // (a speed-up writes global 52). Use the same live slot view
                 // as party commands before the next instruction executes.
                 self.request_with_script_values(
                     host,
@@ -2237,9 +2234,8 @@ impl Interpreter {
             }
             0x67 => {
                 // Presets 2..14 colour with the handler's int: the slot index,
-                // or -1 for a stop-script cleanup block (StopScript2C5E34)
-                // and an animation sequence's private slot (AnimationSeqProc
-                // 28BE08).
+                // or -1 for a stop-script cleanup block and an animation
+                // sequence's private slot.
                 let register = if index >= SLOT_COUNT || self.native_index_is_cleanup(index) {
                     u32::MAX
                 } else {
@@ -2500,7 +2496,7 @@ impl Interpreter {
                     Severity::Warning,
                     "script.abstraction.unresolved",
                     format!(
-                        "abstract character code {code} needs the session's party/talk state (get abstraction character number, debug); the raw code was kept"
+                        "abstract character code {code} needs the session's party/talk state; the raw code was kept"
                     ),
                     None,
                 ),
@@ -2523,9 +2519,9 @@ impl Interpreter {
             command_14::Operand::CharacterParameter {
                 character, variant, ..
             } => {
-                // USA Command_14 2CC324/2CC650 substitutes SCR_DATA+10/+12 for a
-                // zero number before GetAbstractionCharacterNumber 2C7840, so a
-                // default such as 9953 is itself resolved through the locals.
+                // Command 0x14 substitutes the slot's default character for a
+                // zero number before character abstraction, so a default such
+                // as 9953 is itself resolved through the locals.
                 let (character, variant) = match (character, self.slots.get(index)) {
                     (0, Some(slot)) => (
                         u32::from(slot.defaults.character),
@@ -2551,10 +2547,10 @@ impl Interpreter {
         }
     }
 
-    /// USA Command_14 2CC468..2CC4A8: a kind-5 read takes word `component` of
-    /// the position GetAbstractionStandPosNumber 2C7550 wrote, through
-    /// cvt.w.s. A failed lookup or a component past w reads stack the call
-    /// never wrote, so that operand stays a gap.
+    /// Command 0x14: a kind-5 read takes word `component` of the stand
+    /// position the abstraction wrote, through cvt.w.s. A failed lookup or a
+    /// component past w reads stack the call never wrote, so that operand
+    /// stays a gap.
     fn command_14_stand_read(
         &mut self,
         host: &mut dyn ScriptHost,
@@ -2579,8 +2575,8 @@ impl Interpreter {
         }
     }
 
-    /// The four position words USA GetAbstractionStandPosNumber 2C7550
-    /// writes for `position`; `None` for its -1 or an unowned arm.
+    /// The four position words the stand-position abstraction writes for
+    /// `position`; `None` for its -1 or an unowned arm.
     fn command_14_stand_vector(
         &mut self,
         host: &mut dyn ScriptHost,
@@ -2588,27 +2584,27 @@ impl Interpreter {
         position: u32,
     ) -> Option<[u32; 4]> {
         let slot = self.slots.get(index)?;
-        // CBackGround::GetStandPosition 2735B0 stores w = 1.0 (273660).
+        // The background's stand position stores w = 1.0.
         let one = 1.0f32.to_bits();
         let stand = match position {
-            // 2C7778: a literal stand.
+            // A literal stand.
             0..1000 => position,
-            // 2C75B0: the caller's local +34 names the stand.
+            // The caller's local names the stand.
             1000..=1009 => slot.values.local[(position - 1000) as usize],
-            // 2C76B8/2C7760: the caller's +60 or +70 quadword is the position.
+            // The caller's float or angle quadword is the position.
             1011 => return Some(slot.float_slot),
             1013 => return Some(slot.angle_slot),
             1010 => {
-                // 2C75E8: the caller's default through 2C7840, then its
-                // land exit's stand (+250, else the exit itself).
+                // The caller's default through character abstraction, then
+                // its land exit's stand (if set, else the exit itself).
                 let defaults =
                     u32::from(slot.defaults.character) | (u32::from(slot.defaults.variant) << 16);
                 let character = self.resolve_character(host, index, defaults);
                 let [x, y, z] = host.stand_position(0, Some(character))?;
                 return Some([x.to_bits(), y.to_bits(), z.to_bits(), one]);
             }
-            // 2C76D0: config flag 220 clear is -1. Set, 2C7718 asks step1_02
-            // 3B6DC0 for the caller's battle character and reads its stand.
+            // Config flag 220 clear is -1. Set, the battle is asked for the
+            // caller's battle character and its stand is read.
             1012 if self.flags.get(220) => {
                 host.battle_formation_stand(slot.defaults.character, slot.defaults.variant)??
             }
@@ -2720,8 +2716,8 @@ impl Interpreter {
                 return true;
             }
             match gap.operand {
-                // CharaParaCode_034 287F00: SetLifeFlagState 381A10 stores
-                // `value != 0` into the life flag's config flag.
+                // Character parameter 34 stores `value != 0` into the life
+                // flag's config flag.
                 command_14::Operand::CharacterParameter {
                     character,
                     variant,
@@ -2798,10 +2794,10 @@ impl Interpreter {
                 return Ok(0);
             }
         }
-        // USA Command_04 2CD6C8..2CD6E4: without arg bit4 the SCR_DATA
-        // default (+0x10/+0x12) is read, and either source then passes
-        // through GetAbstractionCharacterNumber 2C7840 before SetScriptNumber,
-        // so a default such as 9953 selects the actor packed in local1000.
+        // Command 0x04: without arg bit 4 the slot's default character is
+        // read, and either source then passes through character abstraction
+        // before the script starts, so a default such as 9953 selects the
+        // actor packed in local 1000.
         let (character, variant) = self.start_character(host, index, decoded.character_word);
         let outcome = self.set_script_number(
             host,
@@ -2823,11 +2819,8 @@ impl Interpreter {
             }
             return Ok(0);
         };
-        // A start that succeeded is the engine's own event chaining: the
-        // `start_script`/`start_script_stacked` edge `docs/event_chain`'s
-        // `extract_events.py` reads out of the shipped payloads is exactly this
-        // command. Reported so a run can be read as a chain without an
-        // event-specific rule anywhere in the port.
+        // A start that succeeded is the engine's own event chaining, reported
+        // so a run can be read as a chain without an event-specific rule.
         self.report(
             host,
             self.diagnostic(
@@ -2835,14 +2828,14 @@ impl Interpreter {
                 "script.start.chained",
                 format!(
                     "slot {index} started mode-{} script {} in slot {new_index} \
-                     (argument bit 7 = wait-for-it: {}); handler debug {}",
+                     (argument bit 7 = wait-for-it: {}); {} handler",
                     decoded.mode,
                     decoded.script,
                     decoded.wait_for_started,
                     if command.opcode == 0x01 {
-                        "0x002EBDD0"
+                        "replace-script"
                     } else {
-                        "0x002EB560"
+                        "start-script"
                     }
                 ),
                 Some(command.opcode),
@@ -2852,9 +2845,9 @@ impl Interpreter {
 
         let source = self.slots.get(index).cloned();
         if let (Some(source), Some(target)) = (source, self.slots.get_mut(new_index)) {
-            // USA Command_04 2CD758 calls SetDefaultCharacter(new, src+10,
-            // src+12): a live target outside script modes 2/4 (2C69A0) takes
-            // the source's raw default, and no character word overrides it.
+            // Command 0x04 gives the new slot the source's default character:
+            // a live target outside script modes 2/4 takes the source's raw
+            // default, and no character word overrides it.
             if decoded.inherit & 0x01 != 0 && target.live() && !matches!(target.mode(), 2 | 4) {
                 target.defaults.character = source.defaults.character;
                 target.defaults.variant = source.defaults.variant;
@@ -2885,7 +2878,7 @@ impl Interpreter {
                     Severity::Info,
                     "script.start.inherit_float_slots",
                     format!(
-                        "start-script inherit bit 3 copied script state+0x60 and +0x70 into slot {new_index} as two quadwords; no command this port executes writes those slots, so both are still zero"
+                        "start-script inherit bit 3 copied the float and angle slots into slot {new_index} as two quadwords; no executed command writes those slots, so both are still zero"
                     ),
                     Some(command.opcode),
                 ),
@@ -2905,8 +2898,8 @@ impl Interpreter {
             self.install_trigger(host, index, record, origin);
         }
 
-        // USA 2CD858 `slt s1, s7`: a cleanup block's caller index is -1
-        // (StopScript 2C5E34), so its starts are never stepped here.
+        // A signed compare: a cleanup block's caller index is -1, so its
+        // starts are never stepped here.
         if index < SLOT_COUNT && new_index < index && !self.native_index_is_cleanup(index) {
             self.step_process(host, new_index)?;
         }
@@ -2934,15 +2927,15 @@ impl Interpreter {
                 return Ok(0);
             }
         }
-        // USA Command_01 2CDDF0..2CDE0C resolves its character as Command_04.
+        // Command 0x01 resolves its character as command 0x04 does.
         let (character, variant) = self.start_character(host, index, decoded.character_word);
 
         let Some(snapshot) = self.slots.get(index).cloned() else {
             return Ok(1);
         };
-        // A cleanup block passes index -1 (USA StopScript 2C5E34), so
-        // SetScriptNumber 2C63D8 takes GetEmptySlot's first free slot; the
-        // restores at 2CDED4.. still write the caller's own SCR_DATA.
+        // A cleanup block passes index -1, so the script start takes the
+        // first free slot; the restores afterwards still write the caller's
+        // own slot.
         let requested = (!self.native_index_is_cleanup(index)).then_some(index);
         self.stop_slot(host, index);
         *cursor = Cursor(None);
@@ -2978,7 +2971,7 @@ impl Interpreter {
                 Severity::Info,
                 "script.start.replaced",
                 format!(
-                    "slot {index} replaced itself with mode-{} script {} in the same script state slot; handler debug",
+                    "slot {index} replaced itself with mode-{} script {} in the same script state slot",
                     decoded.mode, decoded.script
                 ),
                 Some(0x01),
@@ -3213,8 +3206,8 @@ impl Interpreter {
                 return Ok(0);
             }
         }
-        // USA Command_0b 2CD400..2CD44C: the word (arg bit4) or the caller's
-        // +10/+12 default both pass through GetAbstractionCharacterNumber.
+        // Command 0x0B: the word (arg bit 4) or the caller's default
+        // character both pass through character abstraction.
         let (character, variant) = if matches!(decoded.mode, 2 | 4) {
             self.start_character(host, index, decoded.character_word)
         } else {
@@ -3331,7 +3324,7 @@ impl Interpreter {
                 })?;
             }
             7 => {
-                // 0x002FD2xx mode 7 sets a status bit on the slot; the bit is
+                // Mode 7 sets a status bit on the slot; the bit is
                 // the animation-script end sentinel the marker scan uses.
                 if let Some(slot) = self.slots.get_mut(index) {
                     slot.defaults.status |= 0x20;
@@ -3345,8 +3338,8 @@ impl Interpreter {
     }
 }
 
-/// CharaParaCode_034 287F00 reads the config flag CCharaPut::GetLifeFlag
-/// 381480 names (GetLifeFlagState 3819E0); without one it answers 0.
+/// Character parameter 34 reads the config flag the character's life-flag
+/// record names; without one it answers 0.
 fn command_14_life_flag_read(
     host: &mut dyn ScriptHost,
     operand: command_14::Operand,

@@ -1,15 +1,15 @@
-//! Retained USA CCharaMove::FallControl state and ordered calculations.
+//! Character fall control: retained state and ordered calculations.
 //!
-//! Addresses and operation order are transcribed from SLUS_212.62
-//! 002B1BE0..002B30C4. Raw quad lanes preserve the selector alias at +2C.
-//! Every FPU and VU0 operation is the EE's own (see [`ee`]): stored words
-//! never become IEEE infinities or NaNs, and every loop runs its native count.
+//! Operation order is kept exactly, and raw quad lanes preserve the selector
+//! byte aliased into the inertia quad's w lane. Every FPU and VU0 operation is
+//! the EE's own (see [`ee`]): stored words never become IEEE infinities or
+//! NaNs, and every loop runs its full count.
 use crate::animation_driver::MotionSpeedState;
 use std::io;
 
 const ONE: u32 = 0x3f80_0000;
 const DT: f32 = f32::from_bits(0x3991_a2b4);
-/// gfAccelerationOfGravity 370AE0; nothing in USA retail writes it.
+/// Gravity acceleration; nothing changes it at run time.
 const GRAVITY: f32 = f32::from_bits(0x4475_2a8f);
 const DRAG: f32 = f32::from_bits(0x3e42_8f5c);
 const DAMP: f32 = f32::from_bits(0x3f3d_70a4);
@@ -72,7 +72,7 @@ pub struct FallContext {
     pub handler: Option<RigidHandlerFrame>,
     pub character_flags08: u32,
     pub character_flags0c: u32,
-    /// USA character+34 is a CharacterBone parent, not a background attachment.
+    /// The character hangs from a bone parent (not a background attachment).
     pub blocking_owner_present: bool,
     pub collision: Option<CollisionFallView>,
     pub motion_speed: MotionSpeedState,
@@ -88,7 +88,8 @@ impl FallContext {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AutomaticMotion {
     pub kind: u8,
-    /// CMotionAtrb+8 bit0: actual retained active set member14, not HFAS flags.
+    /// The active motion set's attribute bit 0 (not the HFAS flags); `None`
+    /// when the set has no attribute.
     pub clip7: Option<bool>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -111,7 +112,7 @@ impl MotionGroupRequest {
     }
 }
 
-/// Every field that can affect a later FallControl Run is retained.
+/// Every field that can affect a later fall-control run is retained.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FallController {
     pub output: NativeQuad,
@@ -127,8 +128,8 @@ pub struct FallController {
     pub drag_scale_bits: u32,
     pub section: u8,
     pub flags: u8,
-    /// Fresh native storage leaves accumulated/jump fields undefined. Their
-    /// canonical zero storage is distinguished from subsequent native writers.
+    /// Fresh storage leaves the accumulated and jump fields undefined. Their
+    /// canonical zero storage is distinguished from later writes.
     pub definition_mask: u8,
 }
 impl Default for FallController {
@@ -216,8 +217,8 @@ impl FallController {
         word(u32::from(self.flags));
         word(u32::from(self.definition_mask));
     }
-    /// USA2B2CC0 polar overload. Unlike vector inertia, this retains the
-    /// launch parameters, divides by +7C weight and has a zero-weight gate.
+    /// The polar overload. Unlike vector inertia, this retains the launch
+    /// parameters, divides by the weight and has a zero-weight gate.
     pub fn set_polar_inertia(
         &mut self,
         magnitude: f32,
@@ -225,8 +226,8 @@ impl FallController {
         yaw: f32,
         bounce: bool,
     ) -> io::Result<()> {
-        // 2B2CF4: the weight is +7C (Initialize 2B30B0, ActionStandard
-        // 39DC24 coefficient 0); +80 is ProgressOne's drag.
+        // The weight is the gravity scale (an action can set it to 0); the
+        // drag scale is separate.
         let weight = f32::from_bits(self.gravity_scale_bits);
         if ee::eq(0.0, weight) {
             self.flags |= 16;
@@ -234,9 +235,9 @@ impl FallController {
         }
         self.flags &= !16;
         self.parameter = NativeQuad::from_f32([pitch, yaw, 0.0, magnitude]);
-        // Rotate [0,0,magnitude,1] about X by pitch*-1 (2B2D78), then about Y
-        // by yaw, each lane a mula.s/madd.s pair (2B2D9C..2B2DFC). Native
-        // negative Y is upward: a negative launch pitch stays negative.
+        // Rotate [0,0,magnitude,1] about X by -pitch, then about Y by yaw,
+        // each lane a multiply-add pair. Negative Y is upward: a negative
+        // launch pitch stays negative.
         let [pitch_cos, pitch_sin] = crate::particles::math::fast_sincos(ee::mul(pitch, -1.0));
         let y = ee::add(
             ee::mul(0.0, pitch_cos),
@@ -246,15 +247,14 @@ impl FallController {
         let [yaw_cos, yaw_sin] = crate::particles::math::fast_sincos(yaw);
         let x = ee::add(ee::mul(0.0, yaw_cos), ee::mul(z, yaw_sin));
         let z = ee::add(ee::mul(0.0, ee::neg(yaw_sin)), ee::mul(z, yaw_cos));
-        // 2B2E0C..2B2E38: all four lanes, w included, times 1/weight.
+        // All four lanes, w included, times 1/weight.
         let inverse = ee::div(1.0, weight);
         self.inertia = NativeQuad::from_f32([x, y, z, 1.0].map(|lane| ee::mul(lane, inverse)));
         self.flags = (self.flags & !4) | 8 | if bounce { 4 } else { 0 };
         Ok(())
     }
-    /// VectorInertia (USA2B2EA0) writes all lanes before optional handler-yaw
-    /// rotation: fast_sincosf 2B2F18 of the ToEuler yaw (zero without a
-    /// handler), each lane a mula.s/madd.s pair (2B2F34..2B2F50).
+    /// Vector inertia writes all lanes before the optional rotation by the
+    /// handler's yaw (zero without a handler), each lane a multiply-add pair.
     pub fn set_inertia(
         &mut self,
         vector: NativeQuad,
@@ -278,7 +278,7 @@ impl FallController {
         self.flags |= 8;
         Ok(())
     }
-    /// USA Start builds [live main counter, authored words1..4].
+    /// Start builds [live main counter, authored words 1..4].
     pub fn start(
         &mut self,
         params: Option<[f32; 4]>,
@@ -294,8 +294,8 @@ impl FallController {
         }
         let mut times = [0.0; 5];
         if let Some(params) = params {
-            // Native loads/copies these raw words before the arm gate. They
-            // are not compared or subtracted until the nonzero-Y branch.
+            // These raw words are copied before the arm gate, and not compared
+            // or subtracted until the nonzero-Y branch.
             times[0] = context.main_counter;
             times[1..].copy_from_slice(&params);
         }
@@ -305,11 +305,11 @@ impl FallController {
         self.flags &= !8;
         self.flags = (self.flags & !2) | ((self.flags & 4) >> 1);
         self.velocity = self.inertia; // BEFORE the selector low-byte alias is written.
-        // 2B2BB0: c.eq.s 0, velocity Y.
+        // A nonzero velocity Y sets the selector and section durations.
         if !ee::eq(0.0, self.velocity.lane(1)) {
             self.set_selector(context.collision.map_or(0, |c| c.group));
             if params.is_some() {
-                // 2B2BE8..2B2C1C: c.lt.s then sub.s on the copied words.
+                // Each duration is the next time less this one, or -1.
                 for index in 0..4 {
                     if ee::lt(times[index], times[index + 1]) {
                         self.duration_bits[index] =
@@ -322,7 +322,7 @@ impl FallController {
             } else {
                 self.duration_bits = [(-1.0_f32).to_bits(); 4];
             }
-            // 2B2C64: c.le.s velocity Y, 0.
+            // Velocity Y <= 0 (upward or still) starts section 2, else 3.
             let section = if ee::le(self.velocity.lane(1), 0.0) {
                 2
             } else {
@@ -345,7 +345,7 @@ impl FallController {
         queries: &mut dyn FallQueries,
     ) -> io::Result<()> {
         let old = self.section;
-        self.section = section; // Native publishes this before CalculateAnimSpeed.
+        self.section = section; // Published before `calculate_anim_speed`.
         context.motion_speed.fall = self.calculate_anim_speed(section, context, queries)?;
         if section == 0 || ((2..=6).contains(&old) && (10..=12).contains(&section)) {
             self.velocity = NativeQuad::IDENTITY;
@@ -376,7 +376,7 @@ impl FallController {
             } else {
                 f32::from_bits(self.duration_bits[usize::from(section - 2)])
             };
-            // 2B28B0: c.le.s 0, duration.
+            // A negative duration gives no speed.
             if !ee::le(0.0, duration) {
                 return Ok(0.0);
             }
@@ -391,7 +391,7 @@ impl FallController {
             }
             return Ok(0.0);
         }
-        // 2B29B8: c.lt.s 0, jump speed.
+        // Only section 12 with a positive jump speed has a speed.
         if section != 12 || !ee::lt(0.0, self.jump_speed()) {
             return Ok(0.0);
         }
@@ -409,16 +409,16 @@ impl FallController {
             self.definition_mask |= DEFINED_JUMP_TERM;
             Ok(1.5)
         } else {
-            // 2B2A80 stores f1, still the 3.0 divisor loaded at 2B2A2C: an
-            // uncapped jump descends three units per sync.
+            // The uncapped term is the 3.0 divisor: an uncapped jump descends
+            // three units per sync.
             self.jump_term_bits = 3.0f32.to_bits();
             self.definition_mask |= DEFINED_JUMP_TERM;
             Ok(speed)
         }
     }
-    /// USA2B2660. The loop runs every step the console runs (c.lt.s at
-    /// 2B27B4); only a state that provably repeats, so the console never
-    /// returns, is refused.
+    /// Counts the steps until the fall passes its target. The loop runs every
+    /// step; only a state that provably repeats, and so would never return, is
+    /// refused.
     fn progress_to_over(
         &self,
         context: &FallContext,
@@ -431,11 +431,11 @@ impl FallController {
         let mut selector = self.selector();
         let follows = context.follows_landscape();
         let mut target = if follows { threshold } else { 0.0 };
-        // s1 is a 32-bit word (2B27A8).
+        // The step count is a 32-bit word.
         let mut count = 0u32;
         // Everything the exit test depends on. A velocity exit (zero target,
         // never rewritten) depends on the velocity alone; without landscape
-        // follow, X/Z and 1433 feed no query, so only Y carries over.
+        // follow, X/Z and the selector feed no query, so only Y carries over.
         let state = |position: NativeQuad, velocity: NativeQuad, target: f32, selector: u8| {
             let position = match (position_end, follows) {
                 (false, _) => [0; 4],
@@ -450,7 +450,7 @@ impl FallController {
             (position, velocity.0, query)
         };
         // Brent's cycle search: a repeat before the exit test passes means
-        // the console never leaves the loop.
+        // the loop never ends.
         let mut saved = state(position, velocity, target, selector);
         let (mut power, mut length) = (1u64, 0u64);
         while ee::lt(
@@ -475,22 +475,22 @@ impl FallController {
                 if result.accepted {
                     position.0[0] = result.out.0[0];
                     position.0[2] = result.out.0[2];
-                    // f20 is the threshold, not the simulated position Y
-                    // (c.eq.s 0, f20 at 2B2784).
+                    // The target is the threshold, not the simulated position
+                    // Y; a zero target stays zero.
                     if !ee::eq(0.0, target) {
                         target = result.out.lane(1);
                     }
                 }
-                selector = result.selector; // Reload native1433 even after rejection.
+                selector = result.selector; // Reload the selector even after rejection.
             }
-            // The native no-follow path reads undefined local X/Z and1433.
+            // The no-follow path reads undefined local X/Z and selector.
             // Only the returned vertical step count escapes this routine;
             // canonical unused coordinates do not invent a terrain query.
             count = count.wrapping_add(1);
             let current = state(position, velocity, target, selector);
             if current == saved {
                 return Err(unsupported(
-                    "fall prediction repeats its state before reaching the target: the console never leaves ProgressToOver 2B26D8..2B27B8",
+                    "fall prediction repeats its state before reaching the target: the game's prediction loop never ends",
                 ));
             }
             length += 1;
@@ -500,8 +500,8 @@ impl FallController {
                 length = 0;
             }
         }
-        // 2B27C0..2B27F8: zero reads as one; a negative word converts
-        // unsigned, as (s1>>1 | s1&1) doubled.
+        // Zero reads as one; a negative word converts unsigned, as
+        // (n>>1 | n&1) doubled.
         let count = count.max(1);
         Ok(if (count as i32) >= 0 {
             ee::cvt_s_w(count as i32)
@@ -510,8 +510,8 @@ impl FallController {
             ee::add(half, half)
         })
     }
-    /// USA2B2140. Both squared lengths are VU0 (x*x+y*y)+z*z (2B21B8,
-    /// 2B2250); the length is VSQRT (2B2260).
+    /// One velocity step. Both squared lengths are VU0 (x*x+y*y)+z*z; the
+    /// length is VSQRT.
     fn progress_one(&self, velocity: &mut NativeQuad, damping: bool) {
         let mut v = velocity.to_f32();
         if damping {
@@ -520,7 +520,7 @@ impl FallController {
         } else {
             v[1] = ee::add(v[1], ee::mul(2.0, ee::mul(DT, GRAVITY)));
         }
-        // 2B21F4..2B220C: max.s(1 - DT*(DRAG*(+80*norm2)), 0).
+        // max(1 - DT*(DRAG*(drag scale*norm2)), 0).
         let drag_scale = f32::from_bits(self.drag_scale_bits);
         let drag = ee::mul(DT, ee::mul(DRAG, ee::mul(drag_scale, ee::length2(v))));
         let factor = ee::max(ee::sub(1.0, drag), 0.0);
@@ -533,7 +533,8 @@ impl FallController {
         }
         *velocity = NativeQuad::from_f32(v);
     }
-    /// Process remains independent of CharacterMove's ordinary section/state.
+    /// Process remains independent of the character move's ordinary section
+    /// and state.
     pub fn process(
         &mut self,
         sync: f32,
@@ -543,11 +544,11 @@ impl FallController {
         if self.flags & 32 != 0 {
             return Ok(());
         }
-        // USA2B22D0..2B22E0: clock += gfSyncCount; output is zeroed.
+        // The clock advances by the sync count; output is zeroed.
         self.clock_bits = ee::add(self.clock(), sync).to_bits();
         self.output = NativeQuad::ZERO;
         let old = self.accumulated;
-        // 2B22F0 cvt.w.s truncates and saturates; every step runs (2B2308).
+        // The step count truncates and saturates (cvt.w.s); every step runs.
         let steps = ee::cvt_w_s(self.clock());
         for _ in 0..steps.max(0) {
             let (p, v) = (self.accumulated.to_f32(), self.velocity.to_f32());
@@ -571,14 +572,14 @@ impl FallController {
             ee::sub(p[2], previous[2]),
             1.0,
         ]);
-        // 2B241C/2B2450: c.le.s 0, velocity Y.
+        // Once velocity Y is no longer upward, sections 2 and 4 move on.
         if self.section == 2 && ee::le(0.0, self.velocity.lane(1)) {
             self.change_section(3, context, queries)?;
         } else if self.section == 4 && ee::le(0.0, self.velocity.lane(1)) {
             self.change_section(5, context, queries)?;
         }
         if self.section == 12 {
-            // 2B2478..2B248C: output Y += +78 * gfSyncCount.
+            // Output Y += jump term * sync count.
             self.output.set_lane(
                 1,
                 ee::add(self.output.lane(1), ee::mul(self.jump_term(), sync)),
@@ -586,7 +587,7 @@ impl FallController {
         }
         Ok(())
     }
-    /// Option tail, consuming the PREVIOUS completed CollisionRunField state.
+    /// Option tail, consuming the previous completed collision run's state.
     pub fn check_start(
         &mut self,
         context: &mut FallContext,
@@ -612,8 +613,8 @@ impl FallController {
             return Ok(None);
         }
         let y = context.position().lane(1);
-        // USA2B1CB4..2B1D04: c.eq.s against the -10000000 no-surface mark,
-        // sub.s, or neg.s of a negative unfollowed Y.
+        // Height above the surface: none at the -10000000 no-surface mark, or
+        // the negated Y of a negative unfollowed position.
         let height = if context.follows_landscape() {
             if ee::eq(f32::from_bits(0xcb18_9680), collision.last_height) {
                 return Ok(None);
@@ -648,7 +649,7 @@ impl FallController {
                 }
             }
         }
-        // Native reloads Collision after the landing/section reset above.
+        // Collision is reloaded after the landing/section reset above.
         let collision = context.collision.expect("admitted collision retained");
         if !ee::lt(collision.climb_limit, height)
             || self.section != 0
@@ -660,9 +661,9 @@ impl FallController {
         let mut request = None;
         if motion.kind == 3 {
             if self.flags & 8 == 0 {
-                // 2B1F18..2B1FA8: VU0 length of Collision+40; past 15,
-                // Normalize3 1EB6A0 scales XYZ by rsqrt.s of (x*x+y*y)+z*z,
-                // then all four lanes, w included, are multiplied by 15.
+                // The previous collision velocity; past length 15, XYZ is
+                // scaled by rsqrt.s of (x*x+y*y)+z*z, then all four lanes, w
+                // included, are multiplied by 15.
                 let mut v = collision.previous_velocity.to_f32();
                 if ee::lt(15.0, ee::vsqrt(ee::length2(v))) {
                     let inverse = ee::rsqrt(1.0, ee::length2(v));
@@ -674,7 +675,7 @@ impl FallController {
                     }
                 }
                 self.set_inertia(NativeQuad::from_f32(v), false, false, context)?;
-                // 2B1FC4..2B2010 then reads the active set's CMotionAtrb+8.
+                // Then the active motion set's attribute decides.
                 let present = motion.clip7.ok_or_else(|| unattached_motion_attribute(3))?;
                 if present {
                     self.change_section(0, context, queries)?;
@@ -711,10 +712,9 @@ impl FallController {
 fn unsupported(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, reason)
 }
-/// CheckFallStart 2B1FD0/2B206C reads +334[active]+8 bit0. MakeMotionAtrb
-/// 2BB960 makes the attribute only at a kind 1/3 AttachAnimationData 281758;
-/// a slot that never had one holds the constructor's null (2BBE3C), so the
-/// console reads address 8, kernel memory outside any object.
+/// A motion set gets its attribute only when kind 1/3 animation data is
+/// attached; a set that never had one holds a null attribute, and reading it
+/// has no defined result, so it is an error.
 fn unattached_motion_attribute(kind: u8) -> io::Error {
     unsupported(&format!(
         "automatic kind{kind} fall reads address 8: its active set slot never attached a motion attribute"
@@ -727,12 +727,10 @@ fn unattached_motion_attribute(kind: u8) -> io::Error {
 /// arithmetic is `camera_runtime::r5900`'s register forms; compares and
 /// `max.s` are added here.
 ///
-/// Rounding follows the console evidence
-/// (`docs/development/audit/findings/ee-division-rounding.md`): `add.s`,
-/// `sub.s`, `mul.s` truncate; `div.s` and `sqrt.s` round to nearest;
-/// `rsqrt.s` truncates both its root and its divide. The VU0 macro VDIV,
-/// VSQRT and VRSQRT are not covered by the dumps and keep the truncating
-/// model ([`vdiv`], [`vsqrt`], [`vrsqrt`]).
+/// Rounding: `add.s`, `sub.s`, `mul.s` truncate; `div.s` and `sqrt.s` round
+/// to nearest; `rsqrt.s` truncates both its root and its divide. The VU0
+/// macro VDIV, VSQRT and VRSQRT use the truncating model ([`vdiv`],
+/// [`vsqrt`], [`vrsqrt`]).
 pub(crate) mod ee {
     use crate::camera_runtime::r5900;
 
@@ -805,8 +803,8 @@ pub(crate) mod ee {
     pub(crate) fn vrsqrt(a: f32, b: f32) -> f32 {
         crate::vu0::rsqrt(a, b)
     }
-    /// The (x*x + y*y) + z*z both VU0 (vmul/vadda/vmadd) and Normalize3's
-    /// FPU (mul/adda/madd) chains form.
+    /// The (x*x + y*y) + z*z that both the VU0 (vmul/vadda/vmadd) and the FPU
+    /// normalisation (mul/adda/madd) chains form.
     pub(crate) fn length2(v: [f32; 4]) -> f32 {
         add(add(mul(v[0], v[0]), mul(v[1], v[1])), mul(v[2], v[2]))
     }

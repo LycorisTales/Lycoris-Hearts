@@ -121,7 +121,7 @@ fn battle_map_detach_retires_tutorial_launcher_before_scripts_resume() -> io::Re
             crate::flags::EventFlags::from_words([0; 256]),
             crate::rng::EngineRandom::from_seed(17),
         );
-        // As in debug994/195, the launcher's next instruction after yielding
+        // As in the debug room's 994/195, the launcher's next instruction after yielding
         // belongs to another tutorial branch. It must never resume on detach.
         let payload: std::sync::Arc<[u8]> = [
             0x0144_5645u32,
@@ -314,7 +314,7 @@ fn task_artifact(number: u8) -> application::TaskArtifact {
 }
 
 #[test]
-fn native_return_replaces_held_field_source_and_starts_only_after_group_release() -> io::Result<()>
+fn battle_return_replaces_held_field_source_and_starts_only_after_group_release() -> io::Result<()>
 {
     struct NoSources;
     impl EventAssets for NoSources {}
@@ -449,8 +449,8 @@ fn a_field_only_session_finishes_the_field_task_end_for_a_title_reset() -> io::R
         crate::rng::EngineRandom::from_seed(17),
     );
     world.run_battle_task_watcher(&mut NoSources, &mut interpreter)?;
-    // USA2B51A8: TaskEnd (CGame 385550) runs, then the row reaches status8,
-    // which Reset's stage 1 then clears.
+    // The task end runs, then the row reaches status 8, which the reset's
+    // stage 1 then clears.
     assert_eq!(world.application.records[field].status, 8);
     assert!(!world.field_active);
     Ok(())
@@ -459,11 +459,11 @@ fn a_field_only_session_finishes_the_field_task_end_for_a_title_reset() -> io::R
 #[test]
 fn saved_field_stand_saturates_and_uses_libm_atan2f() -> io::Result<()> {
     use crate::fall_control::ee;
-    // 2C3B7C `cvt.w.s` saturates a position past the word range instead of
+    // `cvt.w.s` saturates a position past the word range instead of
     // refusing; the low half of 0x7FFFFFFF is -1.
     let stand = saved_field_stand([1.0e10, -3.7, 12.9], [1.0, 0.0, 1.0])?;
     assert_eq!(&stand[..3], &[-1, -3, 12]);
-    // 2C3B40..2C3B78: atan2f(x, z), `mul.s` 4096, `div.s` 0x40C90FDA.
+    // atan2f(x, z), `mul.s` 4096, `div.s` 0x40C90FDA.
     let yaw = crate::world::fall_ground::atan2f(1.0, 1.0);
     let expected = ee::cvt_w_s(ee::div(ee::mul(4096.0, yaw), f32::from_bits(0x40c9_0fda)));
     assert_eq!(stand[3], expected as i16);

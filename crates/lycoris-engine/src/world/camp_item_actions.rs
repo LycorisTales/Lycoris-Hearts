@@ -1,5 +1,4 @@
-//! Native camp item action permissions and list-parent discard commit.
-//! DEBUG UpdateItemData45DEB0, SetItemData45DC00 in step2_00.
+//! Camp item action permissions and list-parent discard commit.
 use super::World;
 use crate::{flags::EventFlags, inventory::ItemInfo};
 use lycoris_formats::item_parameters::{ItemParameter, ItemParameters};

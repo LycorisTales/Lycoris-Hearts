@@ -15,9 +15,9 @@ fn bytes() -> Arc<[u8]> {
     b.extend_from_slice(b"FAS\0");
     b.into()
 }
-/// A cached sub's stop frees its own row (StopSubAnimation 28DB90). Mode
-/// 2 -> 1 keeps it deleted (DeleteControllers returns on the zeroed +0x40),
-/// and mode 1 -> 2 builds every other row and leaves it deleted.
+/// A cached sub's stop frees its own row. Mode 2 -> 1 keeps it deleted (the
+/// controller deletion returns on the zeroed row), and mode 1 -> 2 builds
+/// every other row and leaves it deleted.
 #[test]
 fn a_row_a_cached_sub_freed_stays_deleted_through_mode_changes() -> io::Result<()> {
     let mut table = PrecreatedSourceTable::new(bytes())?;

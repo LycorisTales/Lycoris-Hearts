@@ -1,11 +1,11 @@
-//! Original Pass1 interpolation instruction sequence, with explicit VU arithmetic.
+//! SAC Pass1 interpolation instruction sequence, with explicit VU arithmetic.
 //!
 //! There is deliberately no default host-float backend: callers must supply the
 //! arithmetic policy being verified. This implements interpolation, scratch
 //! preparation and the following pair transform, not IDCT, overlap or PCM.
 use std::io;
 
-/// Original Pass1 reference contents, before subsequent IDCT uploads overwrite
+/// Pass1 reference table contents, before subsequent IDCT uploads overwrite
 /// part of VU memory. Values retain source bits; no host float conversion occurs.
 #[derive(Debug, Clone)]
 pub struct Tables {
@@ -14,7 +14,7 @@ pub struct Tables {
 }
 
 impl Tables {
-    /// Read the exact 4,400-byte static reference shape verified in debug/USA.
+    /// Read the exact 4,400-byte static reference table.
     /// This decodes its data layout, not execution of a concatenated VIF stream.
     pub fn from_static_reference(bytes: &[u8]) -> io::Result<Self> {
         if bytes.len() != 4400 {
@@ -99,9 +99,9 @@ pub fn prepare_scratch(groups: &[[u32; 32]; 27], vf1: [u32; 4]) -> [[u32; 4]; 25
     memory
 }
 
-/// Translate the stored results of VU 0x133..0x18d, in original pair/lane order.
+/// Translate the stored results of the pair transform, in pair/lane order.
 ///
-/// Input includes the original scratch tail beyond the 216 interpolated vectors;
+/// Input includes the scratch tail beyond the 216 interpolated vectors;
 /// callers must establish those values instead of assuming uninitialized memory
 /// is zero. Returns a copy so arithmetic failure cannot partially modify input.
 /// Dead final-prefetch arithmetic and final flags are not reproduced by this
@@ -159,7 +159,8 @@ pub fn expand_groups(
         if group.coefficients.len() != 32 {
             return Err(super::invalid("nonzero SAC group requires 32 coefficients"));
         }
-        // Original LQ.y at vi3+0x280, followed by MULy vf3, vf3, vf2.y.
+        // The group scale is lookup entry `selector + 0x80`, lane y, times the
+        // initial scale.
         let group_scale = usize::try_from(group.selector)
             .ok()
             .and_then(|i| i.checked_add(0x80))
@@ -173,7 +174,7 @@ pub fn expand_groups(
     Ok(output)
 }
 
-/// Reconstruct one coefficient through SAC's original VU 0x1a3..0x281 sequence.
+/// Reconstruct one coefficient through SAC's VU interpolation sequence.
 ///
 /// `scale` is the already-computed product of the two table.y values; `curve`
 /// contains the current VU memory x lanes beginning at data address 0x200.
@@ -187,7 +188,7 @@ pub fn interpolate(
     arithmetic: &mut impl VuArithmetic,
 ) -> io::Result<u32> {
     let signed = arithmetic.itof0(i32::from(coefficient))?;
-    let absolute = signed & 0x7fff_ffff; // Original ABS instruction.
+    let absolute = signed & 0x7fff_ffff; // ABS clears the sign bit.
     let scaled = arithmetic.mul(absolute, scale)?;
     let index_float = arithmetic.mul(scaled, 0x4400_0000)?; // 512
     let upper_float = arithmetic.add(index_float, 0x3f80_0000)?; // +1 before FTOI0
@@ -213,7 +214,7 @@ pub fn interpolate(
             && curve[index] > 0
             && curve[index] <= 0x4000_0000
         {
-            // Original LQ at 0x23d wraps the upper address 0x400 to scratch0.
+            // The microprogram's LQ wraps the upper address 0x400 to scratch0.
             // In the supported finite reconstruction state, an exact zero Q
             // makes that upper value irrelevant: subtracting a positive <=2
             // endpoint from finite scratch cannot overflow host f32, and its

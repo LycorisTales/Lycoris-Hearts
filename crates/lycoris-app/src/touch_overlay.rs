@@ -1,20 +1,15 @@
 //! The touch controls (iOS, later Android): context-aware, in the style of
-//! Genshin Impact's mobile layout (plan `docs/touch_controls`, 2026-11-04).
+//! Genshin Impact's mobile layout.
 //!
 //! A faint fixed stick ring, a cluster of icon buttons at the bottom right
 //! and bare glyphs along the top, all switching with what the game is doing
 //! (`touch_context`); a camp menu you tap directly (`touch_camp`); and the
-//! ••• toggle, which lays the whole PS2 pad over everything so no button is
-//! ever out of reach.
-//!
-//! Every control becomes ordinary PS2 pad bits and stick values
-//! ([`TouchOutput`]), merged into the host's input beside the keyboard, so
-//! the game never knows it is played by touch and replays stay valid. The
-//! overlay never writes game state.
-//!
+//! ••• toggle, which lays the whole pad over everything. Every control
+//! becomes ordinary pad bits and stick values ([`TouchOutput`]), merged into
+//! the host's input beside the keyboard; the overlay never writes game state.
 //! It shows while "Touch controls" is the selected device; a controller
-//! connecting takes over by the ordinary hot-plug rule. Each finger owns what
-//! it first touched until it lifts. Positions are window pixels.
+//! connecting takes over. Each finger owns what it first touched until it
+//! lifts. Positions are window pixels.
 use crate::touch_camp::{CampTargets, Goal, Hit, Walk};
 use crate::touch_context::{
     BattleStage, BattleTouch, HostFacts, TouchContext, TouchFacts, context,
@@ -135,7 +130,7 @@ enum Action {
 }
 
 impl Action {
-    /// The PS2 bits it sends (§5).
+    /// The pad bits it sends.
     fn bits(self) -> u16 {
         match self {
             Self::Talk | Self::Cancel | Self::Attack | Self::Back | Self::CampBack => CIRCLE,
@@ -253,7 +248,7 @@ enum Place {
     Centre,
 }
 
-/// A button's state (§3 "States").
+/// A button's state.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Look {
     Normal,
@@ -391,7 +386,7 @@ fn camera_press(error: f32, velocity: f32) -> u16 {
     }
 }
 
-/// The PS2 input the overlay sends this frame: bits and sticks
+/// The pad input the overlay sends this frame: bits and sticks
 /// `[lx, ly, rx, ry]`, -1..1 with Y down-positive.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct TouchOutput {
@@ -488,12 +483,11 @@ impl Default for TouchOverlay {
 
 /// Camp's touch-native mode: taps on tabs, cards and rows walk
 /// the cursor there and confirm, and a drag pans the camp map and the Warp
-/// window. Off for now (user, 2026-11-08: "kinda finicky", for every camp
-/// window): they are plain controls, the stick and buttons. The code stays,
-/// so turning this back on restores it.
+/// window. Off: every camp window uses plain controls, the stick and
+/// buttons. Turning this on restores the touch-native mode.
 const TOUCH_NATIVE_CAMP: bool = false;
 
-/// The controls of a context (§4). Every battle button hides while the
+/// The controls of a context. Every battle button hides while the
 /// battle has disabled it and greys while the battle takes no press.
 fn buttons(context: TouchContext, facts: &TouchFacts, revealed: bool) -> Vec<Button> {
     let button = |action, place, look| Button {
@@ -597,7 +591,7 @@ fn buttons(context: TouchContext, facts: &TouchFacts, revealed: bool) -> Vec<But
             normal(Action::CampBack, Place::TopLeft),
             normal(Action::CloseCamp, Place::Top(0)),
         ],
-        // Camp as a plain menu (user, 2026-11-08): the D-pad stick, OK,
+        // Camp as a plain menu: the D-pad stick, OK,
         // Back and Detail, L1/R1 for the member or page, and Close.
         TouchContext::Camp => vec![
             normal(Action::Ok, Place::Slot(Slot::P)),
@@ -709,7 +703,7 @@ fn stick_mode(context: TouchContext, facts: &TouchFacts) -> Option<StickMode> {
     }
 }
 
-/// The deflection from the rest ring, clamped to the unit circle (§8).
+/// The deflection from the rest ring, clamped to the unit circle.
 fn deflection(screen: &Screen, finger: Pos2) -> [f32; 2] {
     let offset = (finger - screen.stick_origin()) / screen.stick_radius();
     let length = offset.length();
@@ -782,7 +776,7 @@ impl TouchOverlay {
         self.layout();
     }
 
-    /// Tall shapes (fit-to-window plan §2.5): lay the controls out in the
+    /// Tall shapes: lay the controls out in the
     /// band below the picture when the window leaves one, the host placing
     /// the picture at [`Self::band_picture`].
     pub(crate) fn set_band(&mut self, band: bool) {
@@ -848,7 +842,7 @@ impl TouchOverlay {
         std::mem::take(&mut self.haptic)
     }
 
-    /// Advance with the newest facts: the context (debounced, §7), the
+    /// Advance with the newest facts: the context (debounced), the
     /// buttons it shows, long presses and the camp walk.
     pub(crate) fn update(
         &mut self,
@@ -1318,7 +1312,7 @@ impl TouchOverlay {
         state
     }
 
-    /// The PS2 input of this frame.
+    /// The pad input of this frame.
     pub(crate) fn output(&self) -> TouchOutput {
         let mut output = TouchOutput {
             held: self.walk_bits | self.camera_bits,
@@ -1373,7 +1367,7 @@ impl TouchOverlay {
     }
 
     /// Draw the controls over everything, `points_per_pixel` converting from
-    /// window pixels. Unclipped, so nothing is ever cut (§1.1).
+    /// window pixels. Unclipped, so nothing is ever cut.
     pub(crate) fn paint(&self, painter: &egui::Painter, points_per_pixel: f32, icons: &TouchIcons) {
         let painter = painter.with_clip_rect(Rect::EVERYTHING);
         let k = points_per_pixel;
@@ -1480,7 +1474,7 @@ impl TouchOverlay {
         ));
     }
 
-    /// Today's whole pad (decision 9), sending PS2 bits directly.
+    /// The whole pad, sending pad bits directly.
     fn paint_full_pad(&self, painter: &egui::Painter, k: f32, output: TouchOutput, alpha: f32) {
         let ink = |pressed: bool| {
             Color32::from_white_alpha(if pressed { 200 } else { 90 }).gamma_multiply(alpha)
@@ -1543,7 +1537,7 @@ impl TouchOverlay {
     }
 }
 
-/// One button (§3): an outline-less navy disc and a white icon, or a bare
+/// One button: an outline-less navy disc and a white icon, or a bare
 /// glyph on the top row; pressed, unavailable, gauge and ready looks.
 #[allow(clippy::too_many_arguments)]
 fn paint_button(
@@ -1645,7 +1639,7 @@ fn paint_button(
 }
 
 /// A glyph in `rect`: a disc icon when read, else a white vector shape with
-/// a faint shadow (the PS2 button it sends for a missing tile).
+/// a faint shadow (the pad button it sends for a missing tile).
 fn paint_glyph(
     painter: &egui::Painter,
     icons: &TouchIcons,
@@ -1747,7 +1741,7 @@ fn vector_glyph(painter: &egui::Painter, glyph: Glyph, bits: u16, rect: Rect, co
     }
 }
 
-/// The PS2 shape or name of `bits` (the full pad, and icons not yet read).
+/// The pad shape or name of `bits` (the full pad, and icons not yet read).
 fn ps2_glyph(painter: &egui::Painter, bits: u16, center: Pos2, size: f32, colour: Color32) {
     let stroke = Stroke::new(2.5, colour);
     if let Some(slot) = [LEFT, UP, RIGHT, DOWN].iter().position(|&bit| bits == bit) {

@@ -10,21 +10,20 @@ use std::{collections::HashMap, io, sync::Arc};
 #[derive(Debug)]
 pub(crate) struct Nodes {
     names: Vec<Vec<u8>>,
-    /// SearchName 239960's first object per NUL-terminated name.
+    /// The first object per NUL-terminated name.
     index: HashMap<Vec<u8>, usize>,
     /// The tree entry's +0x0E category and +0x0F type.
     classes: Vec<(u8, u8)>,
-    /// The authored +0x20/+0x30/+0x40 channels CreateTree's
-    /// SetStandardParameter 2328F8..232948 stores; category 3 keeps the
-    /// identity the animated path starts from.
+    /// The authored translation, rotation and scale channels the tree's
+    /// standard parameter stores; category 3 keeps the identity the animated
+    /// path starts from.
     locals: Vec<ssf::TransformChannels>,
     matrices: Vec<Option<transform::NodeMatrices>>,
     animation: Option<Arc<PreparedAnimation>>,
     root: Option<usize>,
     root_is_runtime: bool,
     under_root: Vec<bool>,
-    /// Each node's tree parent, which SetStandardParameter stores at its
-    /// +0x208 (2328B4..2328D0).
+    /// Each node's tree parent, as the standard parameter stores it.
     parents: Vec<Option<usize>>,
 }
 
@@ -49,15 +48,15 @@ impl Nodes {
         self.position(name).is_some()
     }
 
-    /// SearchName 239960: the first object whose name equals `name` through
-    /// its NUL (16 bytes at most).
+    /// The first object whose name equals `name` through its NUL (16 bytes at
+    /// most).
     fn position(&self, name: &[u8; 16]) -> Option<usize> {
         let end = name.iter().position(|byte| *byte == 0).unwrap_or(16);
         self.index.get(&name[..end]).copied()
     }
 
-    /// The found object's +0x208 as CreateTree left it: its tree parent
-    /// (SetStandardParameter 2328B4..2328D0), by that node's name.
+    /// The found object's parent as the tree left it: its tree parent, by
+    /// that node's name.
     pub(crate) fn tree_parent(&self, name: &[u8; 16]) -> Option<[u8; 16]> {
         let parent = (*self.parents.get(self.position(name)?)?)?;
         let name = self.names.get(parent)?;
@@ -77,10 +76,10 @@ impl Nodes {
         self.classes.get(self.position(name)?).copied()
     }
 
-    /// The found object's local +0x20 translation, +0x30 rotation and +0x40
-    /// scale after the sampling [`Nodes::sample`] does: a SAF writes them
-    /// through `state.locals`; a static map keeps CreateTree's channels, with
-    /// the background Root's moved translation.
+    /// The found object's local translation, rotation and scale after the
+    /// sampling [`Nodes::sample`] does: a SAF writes them through
+    /// `state.locals`; a static map keeps the tree's channels, with the
+    /// background Root's moved translation.
     pub(crate) fn object_locals(
         &self,
         sampler: &mut Option<map_particles::Sampler>,

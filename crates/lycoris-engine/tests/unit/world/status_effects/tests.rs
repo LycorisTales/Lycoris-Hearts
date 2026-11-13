@@ -15,7 +15,7 @@ fn fixture() -> io::Result<(PersistentGameState, SpecialEffectCollection)> {
     ))
 }
 #[test]
-fn status_replacement_latches_and_native_vetoes() -> io::Result<()> {
+fn status_replacement_latches_and_vetoes() -> io::Result<()> {
     let (mut state, mut effects) = fixture()?;
     let byte = |s: &PersistentGameState| s.people.get(1).unwrap().prefix()[0x54];
     let bonus = |s: &PersistentGameState| {

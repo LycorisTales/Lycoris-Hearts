@@ -1,4 +1,4 @@
-//! Hand-computed and engine-evidence fixtures for LIGHTSTATE assembly and the
+//! Hand-computed and real-map fixtures for LIGHTSTATE assembly and the
 //! VU1 per-vertex lit-colour kernel.
 //!
 //! Every case here is synthesised in memory except the last, which reads map 6
@@ -87,8 +87,9 @@ fn a_single_directional_light_lights_by_the_negated_cosine() -> io::Result<()> {
     Ok(())
 }
 
-/// A positional light aims at the receiving object, and only when `+0x288` is
-/// set. The stored row is the negation, i.e. the surface-to-light vector.
+/// A positional light aims at the receiving object, and only when its
+/// per-object direction flag is set. The stored row is the negation, i.e.
+/// the surface-to-light vector.
 #[test]
 fn a_positional_light_aims_at_the_receiving_object() -> io::Result<()> {
     let aiming = ShadingLight {
@@ -106,20 +107,20 @@ fn a_positional_light_aims_at_the_receiving_object() -> io::Result<()> {
     object.position = [0., 0., 10.];
     let state = lighting::assemble(&object)?;
     assert_eq!(state.directions[0], [0., 0., -1.]);
-    // A clear +0x288 keeps the cached direction even for a positional kind.
+    // A clear flag keeps the cached direction even for a positional kind.
     assert_eq!(state.directions[1], [0., -1., 0.]);
     assert_eq!(state.intensities([0., 0., -1.])?[0], 1.);
 
     assert_eq!(aiming.direction([0., 0., 10.])?, [0., 0., 1.]);
     assert_eq!(fixed.direction([0., 0., 10.])?, [0., 1., 0.]);
-    // A coincident object: the EE's rsqrt(0) is MAX and 0 * MAX is 0, so the
-    // console lights it along a zero direction instead of stopping.
+    // A coincident object: the EE's rsqrt(0) is MAX and 0 * MAX is 0, so it
+    // is lit along a zero direction instead of stopping.
     assert_eq!(aiming.direction([0.; 3])?, [0.; 3]);
     Ok(())
 }
 
-/// Event 659/1 put an object exactly on a spot light: the console's 1/0 is
-/// MAX, the cone factor comes out 0, and the picture carries on. Equal cone
+/// Event 659/1 puts an object exactly on a spot light: the EE's 1/0 is MAX,
+/// the cone factor comes out 0, and the picture carries on. Equal cone
 /// angles and a zero attenuation denominator saturate the same way.
 #[test]
 fn spot_and_attenuation_saturate_like_the_ee_instead_of_refusing() -> io::Result<()> {
@@ -276,7 +277,7 @@ fn the_prefix_table_selects_the_clock_and_only_wld_takes_the_day_frame() {
         assert_eq!(
             LightAnimationClock::for_name(name),
             LightAnimationClock::DayFrame,
-            "{name} is registered by the 0x00289E70 handler"
+            "{name} is registered by the day-frame handler"
         );
     }
 

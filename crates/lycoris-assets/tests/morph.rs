@@ -10,9 +10,9 @@ fn delta(vertex: u32, position: [f32; 3], normal: [f32; 3]) -> MorphDelta {
     }
 }
 
-/// The position accumulates unnormalised and the normal is renormalised, which
-/// is the legacy viewer's transcription of `Vu0Morpher` and the property that
-/// makes two targets over one vertex differ from their sum.
+/// The position accumulates unnormalised and the normal is renormalised, the
+/// VU0 morpher's behaviour and the property that makes two targets over one
+/// vertex differ from their sum.
 #[test]
 fn position_accumulates_and_the_normal_is_renormalised() {
     let mut positions = vec![[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]];

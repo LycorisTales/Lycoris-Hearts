@@ -56,8 +56,8 @@ fn hp_damage_cap_invulnerability_and_already_dead_do_not_draw() {
 
 #[test]
 fn forced_damage_is_a_signed_wrapping_add_of_the_negated_amount() {
-    // SetDamage 3AF0BC `negu`, 3AF0E0 `addu`: forced 0xFFFFFFFF adds one,
-    // then 3AF110 stores the maximum when the sum is above it.
+    // The amount is negated and added as 32-bit words: forced 0xFFFFFFFF adds
+    // one, then the maximum is stored when the sum is above it.
     let mut c = character(0, 1);
     c.hp = 50;
     let mut random = EngineRandom::from_seed(7);
@@ -85,7 +85,7 @@ fn no_ko_effect_undoes_forced_damage_and_keeps_one_normally() {
 }
 
 #[test]
-fn survival_draw_is_lethal_only_and_keeps_native_unsigned_percent() {
+fn survival_draw_is_lethal_only_and_keeps_an_unsigned_percent() {
     let mut c = character(0, 1);
     c.investigator_mut();
     c.revisions.stand_hp_one = -1;
@@ -144,13 +144,13 @@ fn deletion_relinks_creator_and_digest_covers_action_collision_and_gauge() {
 }
 
 #[test]
-fn volty_addition_wraps_the_native_word_before_clamp_and_keeps_overflow_carry() {
+fn volty_addition_wraps_the_word_before_clamp_and_keeps_overflow_carry() {
     let mut gauge = VoltyGauge {
         value: 50,
         carry: 0.75,
     };
     // CVT.W.S(2^31)=INT_MAX; ADDU(50,INT_MAX) is negative, and
-    // CVT.S.W(INT_MAX)=2^31-128. Native therefore writes gauge 0/carry 128.
+    // CVT.S.W(INT_MAX)=2^31-128. The game therefore writes gauge 0/carry 128.
     gauge.add(f32::from_bits(0x4f00_0000)).unwrap();
     assert_eq!(
         gauge,

@@ -20,7 +20,7 @@ fn effect_ready_battle(world: &mut World, ready: bool) {
 }
 
 #[test]
-fn escape_effect_retains_live_interpreter_for_party_follower_exit_and_native_random_order() {
+fn escape_effect_retains_live_interpreter_for_party_follower_exit_and_random_order() {
     use crate::{
         combat::{
             ai::ComThinkEngine, finish::FinishCondition, movement::MovementRequest,
@@ -116,7 +116,7 @@ fn escape_effect_retains_live_interpreter_for_party_follower_exit_and_native_ran
         let mut expected = interpreter.random.clone();
         assert_eq!(expected.draw_modulo(100) < 90, succeeds);
         let expected_exit = if succeeds {
-            // Native3D8560 calls CloseProcess twice before clearing flow.
+            // The process is closed twice, one draw each, before flow clears.
             expected.draw_modulo(50_000);
             expected.draw_modulo(50_000)
         } else {
@@ -179,8 +179,8 @@ fn flee_ball_boss_permission_refusal_preserves_control_movement_and_rng() {
         )
         .unwrap();
     let movement = world.battle.plugins[&id(1)].movement.clone();
-    // Actual USA event416/25 (map733/EtherealQueen): code12 only.
-    // Native3BFD78 adds teamFE dead/escaped; +40 for team0 stays zero.
+    // Event 416/25 (map 733, Ethereal Queen): code 12 only. Team 0xFE's
+    // dead/escaped are added; team 0's tally stays zero.
     let mut setup = BattleSetup::default();
     setup.settings.finish = [
         FinishCondition::new(12, 0),
@@ -557,8 +557,8 @@ mod absorb_hp_hit {
         let mut attack = RuntimeAttack::native_dummy();
         attack.damage.damage_type = 4;
         attack.damage.power = damage as f32;
-        // This flag excludes equipped on-hit effects, but the native owner
-        // percentage at39C0E8..39C10C is independent of that later gate.
+        // This flag excludes equipped on-hit effects, but the owner's
+        // percentage is independent of that later gate.
         attack.damage.flags = 0x80;
         let request = HitRequest {
             attacker: rows[usize::from(shot)].actor,
@@ -608,7 +608,7 @@ mod absorb_hp_hit {
 
     #[test]
     fn absorb_hp_keeps_integer_percent_creator_and_pre_cap_hit_damage() -> io::Result<()> {
-        // Original USA OtherData5/member2 row30: [18,2,4,6,8,10].
+        // OtherData5 member 2, row 30: [18,2,4,6,8,10].
         // Person238 has skill row30/level3, hence 6 percent. The fixed-damage
         // fixtures isolate the on-hit ABI, not Valkyrie's authored attack power.
         for (shot, damage, hp, max, victim_hp, healed, shown) in [

@@ -18,13 +18,13 @@ pub struct BlockFilter {
     pub rows: usize,
     pub depth_always: bool,
     pub blend_index: u8,
-    /// Native +0x260/+0x264/+0x268.
+    /// The first wave's three parameters.
     pub first_wave: [f32; 3],
-    /// Native +0x270/+0x274/+0x278.
+    /// The second wave's three parameters.
     pub second_wave: [f32; 3],
     /// Half extents read from LFLB +0x1c/+0x20.
     pub half_extent: [f32; 2],
-    /// Native +0x298, component floats converted to bytes using ×128.
+    /// The colour, component floats converted to bytes using ×128.
     pub colour: [u8; 4],
     pub texture_scale: [f32; 2],
 }

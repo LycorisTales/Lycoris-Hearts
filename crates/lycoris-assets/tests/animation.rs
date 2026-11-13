@@ -559,10 +559,9 @@ fn quaternion_hermite_eases_the_slerp_parameter_not_the_components() -> io::Resu
     Ok(())
 }
 
-/// Nibble 5 on a `Q` channel (CQuaternionLinearController::GetValue 21E820,
-/// CQuaternionHermiteController::GetValue 21CD90): the delta `last *
-/// first^-1` is squared once per cycle, and the in-span value is multiplied
-/// by the result and normalised.
+/// Nibble 5 on a `Q` channel (linear and Hermite quaternion controllers): the
+/// delta `last * first^-1` is squared once per cycle, and the in-span value is
+/// multiplied by the result and normalised.
 #[test]
 fn quaternion_offset_squares_the_delta_once_per_cycle() -> io::Result<()> {
     let mut body = floats(&[0.0, 0.0, 0.0, 0.0]);

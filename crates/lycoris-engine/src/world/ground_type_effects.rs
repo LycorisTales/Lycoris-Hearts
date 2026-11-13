@@ -1,6 +1,6 @@
-//! CChrGroundEffect's surface-table effects: per-step dust, splashes and
-//! footprints, the jump landing's dust and thud, the water-entry splash and
-//! the wading wake (USA ChrGroundEffectRun294500, `m_GroundTypeData` 372380).
+//! The character ground effect's surface-table effects: per-step dust,
+//! splashes and footprints, the jump landing's dust and thud, the water-entry
+//! splash and the wading wake.
 use super::{EventAssets, World, audio};
 use crate::actors::ActorId;
 use crate::placement::Posture;
@@ -26,41 +26,41 @@ const GRAVEL: NodeName = node(b"P_gravel01");
 const SLIME: NodeName = node(b"P_slime01");
 const SPLASH: NodeName = node(b"P_splash01");
 
-/// +0x14 bit0: dust at each landing foot (294A60).
+/// Flag bit 0: dust at each landing foot.
 const STEP_DUST: u16 = 1 << 0;
-/// +0x14 bit1: a footprint at each landing foot (294C28).
+/// Flag bit 1: a footprint at each landing foot.
 const PRINTS: u16 = 1 << 1;
-/// +0x14 bit2: footprints while the wet countdown runs (294C38..294C58).
+/// Flag bit 2: footprints while the wet countdown runs.
 const WET_PRINTS: u16 = 1 << 2;
-/// +0x14 bit3: a water surface. The wet countdown restarts (294880) and
-/// effects stand on the group's water height (2947C0..2947FC).
+/// Flag bit 3: a water surface. The wet countdown restarts and effects stand
+/// on the group's water height.
 const WATER: u16 = 1 << 3;
-/// +0x14 bit5: the wading wake and its countdown (294800, 295884).
+/// Flag bit 5: the wading wake and its countdown.
 const WAKE: u16 = 1 << 5;
-/// +0x14 bit6: a splash at each landing foot (294B38).
+/// Flag bit 6: a splash at each landing foot.
 const STEP_SPLASH: u16 = 1 << 6;
-/// +0x15 bit0: the resident ripple (294DD0, 2950E0).
+/// Second flag byte, bit 0: the resident ripple.
 const RIPPLE: u16 = 1 << 8;
 
-/// `PlayCharacterEffect(0xFAE, -1, 3, 3, 1)` at 294E1C..294E44 and 29512C.
+/// Character effect `(0xFAE, -1, 3, 3, 1)`: the ripple.
 const GROUND_RIPPLE: [u32; 4] = [4014, 3, 3, 1];
-/// `(0xFAE, -1, 2, 2, 2)`: the step splash (294B94) and the wake (295988).
+/// `(0xFAE, -1, 2, 2, 2)`: the step splash and the wake.
 const GROUND_SPLASH: [u32; 4] = [4014, 2, 2, 2];
-/// `(0xFAE, -1, 2, 2, 4)` at 294D9C..294DA4.
+/// `(0xFAE, -1, 2, 2, 4)`: the footprint.
 const GROUND_PRINT: [u32; 4] = [4014, 2, 2, 4];
-/// `(0xFAE, -1, 2, 2, 3)` at 2953E4..2953F8.
+/// `(0xFAE, -1, 2, 2, 3)`: the water entry.
 const GROUND_ENTRY: [u32; 4] = [4014, 2, 2, 3];
 
-/// One 24-byte `m_GroundTypeData` row, indexed by the land surface.
+/// One 24-byte ground-type row, indexed by the land surface.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct GroundType {
-    /// +0x00 and the +0x04/+0x08 count range: the per-step and wake dust.
+    /// The first name and its count range: the per-step and wake dust.
     step: Option<NodeName>,
     counts: [i32; 2],
-    /// +0x0C/+0x10: the jump landing's dust.
+    /// The second name and count: the jump landing's dust.
     landing: Option<NodeName>,
     landing_count: i32,
-    /// +0x14 in the low byte, +0x15 in the high byte.
+    /// The two flag bytes, the first in the low byte.
     flags: u16,
 }
 
@@ -117,9 +117,8 @@ impl GroundType {
     }
 }
 
-/// The constructor's per-foot record (295FB8..2961AC) from the FootBox
-/// node's +40 scale: +10 the dust scale, +20 the print scale, +0C the step
-/// splash's.
+/// The constructor's per-foot record from the FootBox node's scale: the dust
+/// scale, the print scale and the step splash's.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct FootLane {
     dust: [f32; 3],
@@ -141,11 +140,11 @@ impl FootLane {
     }
 }
 
-/// What one ChrGroundEffectRun reads before its foot loop (2946C8..2947FC).
+/// What one ground-effect run reads before its foot loop.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct GroundContext {
     pub row: GroundType,
-    /// The root's world position after MakeMatrix, and its local posture.
+    /// The root's world position after its matrix is made, and its local posture.
     pub root: [f32; 3],
     pub posture: Posture,
     /// The pending differ's Y, and its length over sync capped at 15.
@@ -153,21 +152,21 @@ pub(super) struct GroundContext {
     pub speed: f32,
     /// The group's water height under a water row.
     pub water: Option<f32>,
-    /// Collision+30: the floor triangle's normal.
+    /// The collision's floor triangle normal.
     pub normal: [f32; 3],
-    /// Collision+64: the last floor height.
+    /// The collision's last floor height.
     pub floor_height: f32,
-    /// Ground+D0: the constructor's body scale.
+    /// The constructor's body scale.
     pub body: [f32; 4],
-    /// Collision+0C, the walk volume.
+    /// The collision's walk volume.
     pub walk: Option<crate::movement::WalkVolume>,
-    /// Attribute +0x0B bit6 clear.
+    /// The attribute's no-sound bit (byte 0x0B bit 6) is clear.
     pub sound: bool,
-    /// Character+0C bit1.
+    /// The character's turning bit.
     pub turning: bool,
-    /// FallControl+85 bit0: the previous Option tail's landing pulse.
+    /// The fall control's landing pulse from the previous Option tail.
     pub landed: bool,
-    /// Ground+E8 is positive.
+    /// The wet countdown is positive.
     pub wet: bool,
 }
 
@@ -176,15 +175,15 @@ impl GroundContext {
         [self.posture.pitch, self.posture.yaw, self.posture.roll]
     }
 
-    /// GetMoveCollisionPosition2A1EF0 with the root's local yaw (0x2A4).
+    /// The move-collision position with the root's local yaw.
     fn body_position(&self) -> [f32; 3] {
         self.walk.map_or(self.root, |walk| {
             crate::movement::move_collision_position(self.root, walk, self.posture.yaw)
         })
     }
 
-    /// 294A34..294A5C, 295020..29504C: on water, effects stand one unit
-    /// above its surface while the root is below it.
+    /// On water, effects stand one unit above its surface while the root is
+    /// below it.
     pub(super) fn standing(&self, mut position: [f32; 3]) -> [f32; 3] {
         if let Some(water) = self.water
             && self.root[1] > water
@@ -204,7 +203,7 @@ fn posture(euler: [f32; 3]) -> Posture {
 }
 
 impl World {
-    /// One gdwFastRandomSeed draw. The face controller holds the live word
+    /// One fast random draw. The face controller holds the live word
     /// through the Option stages; particle emission reads it from there.
     fn ground_fast_unit(&mut self) -> f32 {
         let mut fast = self.faces.fast_random_state();
@@ -214,7 +213,7 @@ impl World {
         unit
     }
 
-    /// 2947B8..2947FC: a water row's group water height, through the same
+    /// A water row's group water height, through the same
     /// prepared ground as the persistent water effect.
     #[inline(never)]
     pub(super) fn ground_water_height(
@@ -254,9 +253,8 @@ impl World {
         }))
     }
 
-    /// CChrGroundEffect::Emit294350: SetupGroundEffectCharacter294410, then
-    /// CChrEffectManager::Emit2939B0 sets the named emitter's rotation and
-    /// scale (293A50..293AE4) and emits at the world position.
+    /// Sets up the ground-effect character, then sets the named emitter's
+    /// rotation and scale and emits at the world position.
     #[expect(
         clippy::too_many_arguments,
         reason = "Preserves the native Emit operands."
@@ -312,8 +310,7 @@ impl World {
         Ok(())
     }
 
-    /// 294DE0..294EA4, 2950F0..2951B8: one gdwFastRandomSeed draw turns
-    /// the ripple about Y.
+    /// One fast random draw turns the ripple about Y.
     #[inline(never)]
     pub(super) fn ground_ripple(
         &mut self,
@@ -341,8 +338,8 @@ impl World {
         Ok(())
     }
 
-    /// 294A60..294DCC: dust, splash and print at one landing foot, before
-    /// its ripple and sound.
+    /// Dust, splash and print at one landing foot, before its ripple and
+    /// sound.
     #[inline(never)]
     pub(super) fn ground_step_effects(
         &mut self,
@@ -395,8 +392,8 @@ impl World {
             )?;
         }
         if flags & PRINTS != 0 || (flags & WET_PRINTS != 0 && context.wet) {
-            // 294C60..294D80: the floor normal's LookAtYAxis, turned by the
-            // root's quaternion, normalized and read back as Euler.
+            // The floor normal's Y-axis look-at, turned by the root's
+            // quaternion, normalized and read back as Euler.
             use crate::particles::frame;
             let [x, y, z] = context.normal;
             let floor = frame::euler_quaternion(crate::movement::look_at_y_axis([-x, -y, z]))?;
@@ -415,8 +412,8 @@ impl World {
         Ok(())
     }
 
-    /// 294FD8..295518, after the foot loop: the jump landing's dust, ripple
-    /// and thud, then the water-entry splash.
+    /// After the foot loop: the jump landing's dust, ripple and thud, then the
+    /// water-entry splash.
     #[inline(never)]
     pub(super) fn ground_landing_effects(
         &mut self,
@@ -447,8 +444,8 @@ impl World {
                 )?;
             }
             self.ground_ripple(assets, interpreter.as_deref_mut(), context, position)?;
-            // 2951C0..2952B4: bank 0 sequence 0x48..0x4B by the walk
-            // volume's height in hundreds, never on water.
+            // Bank 0 sequence 0x48..0x4B by the walk volume's height in
+            // hundreds, never on water.
             if let Some(walk) = context.walk
                 && context.sound
                 && !row.water()
@@ -457,7 +454,7 @@ impl World {
                 self.ground_root_sound(assets, id, 0, (0x48 + size) as u32)?;
             }
         }
-        // 2952C0..295394: crossing the water surface at least 2 units per
+        // Crossing the water surface at least 2 units per
         // Run (downward only into water deeper than 30), or a landing pulse
         // in it, fires one splash; the latch rearms on any other Run.
         let fire = context.water.is_some_and(|water| {
@@ -500,8 +497,8 @@ impl World {
         Ok(())
     }
 
-    /// 295878..295B0C, after the persistent water effect: while wading at
-    /// speed 1 or more, every 50 counts a wake effect and its spray.
+    /// After the persistent water effect: while wading at speed 1 or more,
+    /// every 50 counts a wake effect and its spray.
     #[inline(never)]
     pub(super) fn ground_wake(
         &mut self,
@@ -529,7 +526,7 @@ impl World {
         let body = context.body;
         let mut position = context.body_position();
         position[1] = water - 1.0;
-        // 29592C..295964 doubles the speed in double precision, exact in f32.
+        // The speed is doubled in double precision, exact in f32.
         let mut push = context.speed * 2.0;
         if context.turning {
             push += 2.0;
@@ -569,7 +566,8 @@ impl World {
         Ok(())
     }
 
-    /// PlaySe(bank, id, 0x40000000, character+5C root, 0, 0x20, 0x40).
+    /// Plays SE `(bank, id)` with flags 0x40000000 at the character's root,
+    /// arguments 0, 0x20, 0x40.
     #[inline(never)]
     fn ground_root_sound(
         &mut self,

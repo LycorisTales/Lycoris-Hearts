@@ -5,10 +5,9 @@ fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
 
-/// Revision+4E as GuardBackAttack leaves it: the type-0x73 case of
-/// ExecuteSpecialEffect_Main (jump table 0x372D50 entry 0x73, 0x2E33D0, class
-/// vtable 0x156610) is the only writer, and its BtlStart 0x2E6794..2E67A4 adds
-/// the sign-extended low half of each element's value with `sh`.
+/// The guard-back-attack revision: special effect type 0x73 is its only
+/// writer, and its battle start adds the sign-extended low half of each
+/// element's value as a halfword.
 fn guard_back_attack_revision(elements: impl IntoIterator<Item = (u32, u32)>) -> i16 {
     elements
         .into_iter()
@@ -16,8 +15,8 @@ fn guard_back_attack_revision(elements: impl IntoIterator<Item = (u32, u32)>) ->
         .fold(0i16, |sum, (_, value)| sum.wrapping_add(value as i16))
 }
 
-/// USA State_AttachPartyStart 0x3D1FD8..3D1FE4: one Random(100), negating the
-/// ambush when it is unsigned-below the summed revision.
+/// One Random(100) at party attach, negating the ambush when it is
+/// unsigned-below the summed revision.
 fn ambush_negated(random: &mut EngineRandom, rate: i32) -> bool {
     random.draw_modulo(100) < rate as u32
 }
@@ -97,7 +96,7 @@ mod status_reference_tests {
         world
     }
     #[test]
-    fn item_number_parameter_reads_active_action_with_native_task_search_and_store_gates() {
+    fn item_number_parameter_reads_active_action_with_task_search_and_store_gates() {
         use crate::{combat::action::ItemUse, interpreter::ScriptHost};
 
         fn read(
@@ -224,7 +223,7 @@ mod status_reference_tests {
         );
         assert!(!participants[0].native_order); // a configured party member can be unattached
         assert!(participants[1].native_order && participants[1].field_party_member);
-        assert!(!participants[1].used_formation); // Shot's native virtual returns false
+        assert!(!participants[1].used_formation); // the shot plugin answers false
         assert!(!participants[2].field_party_member);
         world
             .battle
@@ -509,7 +508,7 @@ mod status_reference_tests {
         world
     }
     #[test]
-    fn usa_revision_staging_preserves_selected_status_before_task4_without_binding_se_owner() {
+    fn revision_staging_preserves_selected_status_before_task4_without_binding_se_owner() {
         let mut world = cached_revision_world();
         assert_ne!(world.application.task_readiness(4), 4);
         world
@@ -1319,7 +1318,7 @@ mod status_reference_tests {
         assert_eq!(person.prefix()[0x24], 31);
     }
     #[test]
-    fn sudden_death_initializes_ko_and_clears_fake_death_with_one_native_roll() {
+    fn sudden_death_initializes_ko_and_clears_fake_death_with_one_roll() {
         let mut world = world();
         let seed = world.session_seed.as_mut().unwrap();
         seed.state.config.set_current_character(1);
@@ -1660,7 +1659,7 @@ mod status_reference_tests {
         ));
     }
     #[test]
-    fn usa_global_effect_owner_order_survives_transfer_and_recreation_appends_at_tail() {
+    fn global_effect_owner_order_survives_transfer_and_recreation_appends_at_tail() {
         use super::super::special_effects::{
             CharacterEffects, SpecialEffectCollection, SpecialEffectElement,
         };
@@ -1728,7 +1727,7 @@ mod status_reference_tests {
                 .collect::<Vec<_>>(),
             [(1, 7), (2, 0), (3, 0)]
         );
-        // Native cleanup genuinely deletes number2's owner. A subsequent
+        // Cleanup genuinely deletes number 2's owner. A subsequent
         // creation is a new tail link rather than a historical-slot revival.
         world.special_effects.as_mut().unwrap().owners.remove(1);
         assert_eq!(world.battle_effect_owner_order().unwrap(), [(1, 7), (3, 0)]);
@@ -1760,8 +1759,8 @@ mod status_reference_tests {
     }
 
     #[test]
-    fn usa_null_first_variant_callback_clears_personal_ailment_but_skips_ready4_life_and_later_variant()
-     {
+    fn null_first_variant_callback_clears_personal_ailment_but_skips_ready4_life_and_later_variant()
+    {
         use super::super::special_effects::SpecialEffectCollection;
         let mut world = world();
         world.application.records[0] = super::super::application::ProcessTask {
@@ -1789,8 +1788,8 @@ mod status_reference_tests {
             .get_mut(1)
             .unwrap()
             .prefix_mut()[0x54] = 8;
-        // The later instance1 owns independent LifeData. Instance0 shares
-        // raw life+54 but still has an independent cached GetQueerState+74;
+        // The later instance 1 owns independent life data. Instance 0 shares
+        // the raw ailment byte but still has an independent cached ailment;
         // its corresponding source law is covered by the next regression.
         let later = world.battle.character_mut(id(1)).unwrap();
         later.order.instance = 1;
@@ -1858,8 +1857,7 @@ mod status_reference_tests {
     }
 
     #[test]
-    fn usa_null_first_owner_raw_q_alias_preserves_cached_status_control_and_replay()
-    -> io::Result<()> {
+    fn null_first_owner_raw_q_alias_preserves_cached_status_control_and_replay() -> io::Result<()> {
         use super::super::special_effects::SpecialEffectCollection;
         use crate::combat::ailments::AilmentControl;
         let mut world = world();
@@ -1984,7 +1982,7 @@ mod status_reference_tests {
     }
 
     #[test]
-    fn usa_native_same_q_setter_and_null_personal_write_preserve_command_order() -> io::Result<()> {
+    fn same_q_setter_and_null_personal_write_preserve_command_order() -> io::Result<()> {
         use super::super::special_effects::SpecialEffectCollection;
         for native_setter_last in [false, true] {
             let mut world = world();
@@ -2059,8 +2057,7 @@ mod status_reference_tests {
     }
 
     #[test]
-    fn usa_outside_ready_direct_personal_q_and_bonus_flush_only_exact_raw_lanes() -> io::Result<()>
-    {
+    fn outside_ready_direct_personal_q_and_bonus_flush_only_exact_raw_lanes() -> io::Result<()> {
         use super::super::special_effects::SpecialEffectCollection;
         let mut world = world();
         assert_ne!(world.application.task_readiness(4), 4);
@@ -2128,8 +2125,8 @@ mod status_reference_tests {
     }
 
     #[test]
-    fn usa_shared_owner_attach_retire_and_reentry_transfer_one_canonical_field_view()
-    -> io::Result<()> {
+    fn shared_owner_attach_retire_and_reentry_transfer_one_canonical_field_view() -> io::Result<()>
+    {
         use super::super::special_effects::{
             CharacterEffects, SpecialEffectCollection, SpecialEffectElement,
         };
@@ -2230,7 +2227,7 @@ mod status_reference_tests {
     }
     #[cfg(feature = "step2-debug")]
     #[test]
-    fn a_person_record_write_shows_in_battle_as_retail_reads_it_live() {
+    fn a_person_record_write_shows_in_battle_as_it_is_read_live() {
         use crate::combat::{runtime::BattleRuntime, setup::BattleSetup};
         fn person(world: &mut World) -> &mut crate::personal::PersonalData {
             let seed = world.session_seed.as_mut().unwrap();
@@ -2345,25 +2342,25 @@ pub struct BattleTactic {
     pub eternal: bool,
 }
 
-/// Camp Work retains the AskItem request. Exit2 calls BtlItemUse only after
-/// its equipment/action reset and the hero attach-status gate (USA410844).
+/// The camp work retains the item request. Exit stage 2 uses the item only
+/// after its equipment/action reset and the hero attach-status gate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BattleCampItemUse {
     pub actor: ActorId,
     pub item: ItemUse,
 }
 
-/// The native StatusParameter's Volty value and carry survive its creating
-/// actor while another parameter retains +90 (shot +20).
+/// A status parameter's Volty value and carry survive its creating actor
+/// while another parameter plugin still references it.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RetiredBattleVolty {
     pub gauge: VoltyGauge,
     pub persistent_person: Option<u16>,
 }
 
-/// Shot +1C retains the actual refcounted status, including its stat and
-/// revision getters, after the creating actor is released. Shot HP virtuals
-/// remain the Base constants and do not write this retained status.
+/// A shot plugin retains the actual refcounted status, including its stat
+/// and revision getters, after the creating actor is released. Shot HP
+/// getters remain the base constants and do not write this retained status.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RetiredBattleStatus {
     pub parameters: BattleParameters,
@@ -2373,7 +2370,7 @@ pub struct RetiredBattleStatus {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BattleProgression {
-    /// Native global owner slots, including dormant field/nonparticipant keys.
+    /// Global owner slots, including dormant field/nonparticipant keys.
     /// Transfers keep their slot; genuine cleanup removes it before recreation.
     pub effect_owner_order: Vec<(u32, u32)>,
     pub initialized: BTreeSet<ActorId>,
@@ -2385,7 +2382,8 @@ pub struct BattleProgression {
     pub previous_controls: BTreeMap<ActorId, u16>,
     pub tactics: BTreeMap<ActorId, BattleTactic>,
     pub tactics_users: BTreeMap<ActorId, crate::combat::tactics::TacticsUser>,
-    /// ParamStandard+50 defaults false; +4C is queried only after its writer.
+    /// The standard plugin's acceptance defaults false; its word is queried
+    /// only after its writer.
     pub tactics_acceptance: BTreeMap<ActorId, (bool, Option<u32>)>,
     pub pending_tactics_announcements: BTreeMap<ActorId, u16>,
     pub pending_tactics_replies: Vec<(ActorId, u16)>,
@@ -2907,7 +2905,7 @@ fn recalculate(
 ) -> io::Result<()> {
     let character = find_character_mut(characters, actor)?;
     if !character.hp_writable {
-        // Base/Shot RecalculateStatus USA3AC860 is empty.
+        // Base and shot plugins do not recalculate status.
         return Ok(());
     }
     let parameter = parameters
@@ -3103,8 +3101,8 @@ impl BattleHitEffectHost<'_> {
                         | EffectCommand::BuffStarted { .. }
                         | EffectCommand::BuffBlink { .. }
                         | EffectCommand::BuffFinished { .. } => continue,
-                        // MoveSpeedUp Finish2E8600 writes cfg+4E0 after the
-                        // NULL GetBtlChr revision branch.
+                        // The move-speed-up finish writes its config word after
+                        // the null battle-character revision branch.
                         EffectCommand::FieldReference { .. }
                         | EffectCommand::HeroSpeedSetting { .. } => {}
                         _ => return Err(error("NULL SE callback contains a live-only operation")),
@@ -3172,8 +3170,8 @@ impl BattleHitEffectHost<'_> {
                     amount,
                 } => {
                     if !find_character(characters, actor)?.hp_writable {
-                        // GetLifeDataDirect USA3ACA30 returns NULL for Base
-                        // and Shot. Their borrowed stats are read-only here.
+                        // Base and shot plugins have no direct life data.
+                        // Their borrowed stats are read-only here.
                         continue;
                     }
                     let parameter = self
@@ -3231,7 +3229,7 @@ impl BattleHitEffectHost<'_> {
                             revisions,
                         );
                     } else {
-                        // Native Base GetSeRevision resets a shared dummy on
+                        // The base plugin's SE revision resets a shared dummy on
                         // every read. Its transient writes are not own status.
                         find_character_mut(characters, actor)?.revisions =
                             EffectRevisions::default();
@@ -3249,9 +3247,9 @@ impl BattleHitEffectHost<'_> {
                 }
                 EffectCommand::CureHp { actor, amount } => {
                     let character = find_character_mut(characters, actor)?;
-                    // Standard SetCure USA3AEE40 displays the capped request
-                    // after admitting a nonzero-HP target. Base/Shot virtual
-                    // USA3AC7F0 is empty, including its presentation effects.
+                    // The standard plugin's cure displays the capped request
+                    // after admitting a nonzero-HP target. Base and shot do
+                    // nothing, including the presentation effects.
                     let admitted = character.hp_writable && character.live();
                     let amount = (amount as u32).min(9999);
                     character.set_cure(amount, false);
@@ -3263,7 +3261,7 @@ impl BattleHitEffectHost<'_> {
                 EffectCommand::SpoilHp { actor, amount } => {
                     let character = find_character_mut(characters, actor)?;
                     if !character.hp_writable {
-                        // Base/Shot SetDamage USA397630 has no HP, RNG, or
+                        // Base and shot damage has no HP, RNG, or
                         // damage-number side effects.
                         continue;
                     }
@@ -3289,8 +3287,8 @@ impl BattleHitEffectHost<'_> {
                     Some(EffectCommand::SpoilHp { actor, amount })
                 }
                 EffectCommand::AddVolty { actor, amount } => {
-                    // Base Param400 has no StatusParameter and its virtual
-                    // AddVolty is a no-op. Standard/Shot retain one below.
+                    // The base parameter plugin (0x400) has no status
+                    // parameter and adds no Volty. Standard/Shot retain one below.
                     if !self.parameters.contains_key(&actor) {
                         continue;
                     }
@@ -3310,8 +3308,8 @@ impl BattleHitEffectHost<'_> {
                         return Err(error("effect ailment exceeds native table"));
                     }
                     let character = find_character_mut(characters, actor)?;
-                    // Base/Shot SetQueerState USA394ED0 returns -1 without
-                    // altering the captured Standard status or its controls.
+                    // Base and shot ailment setting returns -1 without
+                    // altering the captured standard status or its controls.
                     if !character.hp_writable {
                         continue;
                     }
@@ -3484,7 +3482,7 @@ impl BattleHitEffectHost<'_> {
                     None
                 }
                 EffectCommand::HeroSpeedSetting { delta } => {
-                    // cfg+4E0 is also global52; the SE phase publishes it to
+                    // The hero speed setting is also global 52; the SE phase publishes it to
                     // the live interpreter like flag 914 above.
                     let seed = self
                         .seed
@@ -3541,7 +3539,7 @@ impl HitEffects for BattleHitEffectHost<'_> {
                 (request.result_flags >> 8) as u8,
             ],
         };
-        // Ailment chance and 0x5A (GetExecBtlChr2E2900, no owner climb) use
+        // Ailment chance and 0x5A (the executing character, no owner climb) use
         // the actual attacker. Creator revisions are used by theft, drain,
         // recovery and instant death.
         let probability_owner = if matches!(effect.id & 0xfff, 1..=9 | 0x5a) {
@@ -3561,9 +3559,9 @@ impl World {
     pub(super) fn battle_stage_effect_revisions(&mut self) -> io::Result<EffectRevisionStage> {
         let mut stage = EffectRevisionStage::default();
         for character in &self.battle.characters {
-            // Standard.GetSeRevision USA3ADDB0 returns its +8C and Shot
-            // 3AD030 its retained +1C unconditionally. Task4 readiness gates
-            // the SE owner's GetBtlChr lookup below, not these status objects.
+            // The standard and shot plugins return their retained SE revision
+            // unconditionally. Task 4 readiness gates the SE owner's
+            // battle-character lookup below, not these status objects.
             if !self.battle_volty_enabled(character.actor) {
                 continue;
             }
@@ -3643,10 +3641,10 @@ impl World {
         }
         Ok(())
     }
-    /// GetStatusParameter returns OWN status, including a shot's retained
-    /// creator status; it does not follow that actor's VoltyRef.
+    /// The actor's OWN status, including a shot's retained creator status; it
+    /// does not follow that actor's Volty reference.
     pub(crate) fn battle_own_status_owner(&self, actor: ActorId) -> io::Result<ActorId> {
-        // Shot +1C already captures a canonical StatusParameter pointer at
+        // A shot already captures a canonical status parameter pointer at
         // initialization. Its owner can subsequently switch parameter class;
         // looking through that owner's current virtual would retarget it.
         Ok(self
@@ -3711,7 +3709,7 @@ impl World {
         }
         Ok(gauge)
     }
-    /// Update the actual life+24/carry+70 once, then refresh getter snapshots.
+    /// Update the actual life Volty and carry once, then refresh getter snapshots.
     pub(crate) fn battle_commit_volty(
         &mut self,
         owner: ActorId,
@@ -3722,7 +3720,7 @@ impl World {
         }
         if self.battle.character(owner).is_some() && self.battle_status_parameters(owner).is_none()
         {
-            // Native base Param400 virtual setter is empty.
+            // The base parameter plugin (0x400) ignores this setter.
             return Ok(());
         }
         let persistent = if let Some(character) = self.battle.character_mut(owner) {
@@ -3862,17 +3860,17 @@ impl World {
         }
         Ok(())
     }
-    /// Native camp item Use starts DoUseItem; neither HP nor the possession row
+    /// A camp item use starts the item action; neither HP nor the possession row
     /// changes here. The authored item action performs both later.
     pub(crate) fn battle_flush_camp_item_use(
         &mut self,
         assets: &mut dyn EventAssets,
         interpreter: &mut Interpreter,
     ) -> io::Result<()> {
-        // LastAsk Work records Camp+178/+17C. Dispatching it there would let
-        // Exit2's ResetAction41072C erase the pending item. Stage2 is reached
-        // only after that reset and the attach1..3 gate410774, in the same
-        // SceneAfter Run as native BtlItemUse410844, before actor processing.
+        // The camp's last-ask work records the request. Dispatching it there
+        // would let exit stage 2's action reset erase the pending item. Stage
+        // 2 is reached only after that reset and the attach 1..3 gate, in the
+        // same scene-after Run as the battle item use, before actor processing.
         if self.game_mode.menu.exit_stage != 2 {
             return Ok(());
         }
@@ -3883,7 +3881,7 @@ impl World {
             .first()
             .copied()
         {
-            // Native BtlItemUse ignores the action's 0/-1 refusal result.
+            // The battle item use ignores the action's 0/-1 refusal result.
             self.battle_use_item(assets, request.actor, request.item, &mut interpreter.random)?;
             self.battle.progression.pending_camp_item_uses.remove(0);
         }
@@ -4030,7 +4028,7 @@ impl World {
                         self.battle_revive_effect(assets, target, interpreter)?;
                     }
                     EffectCommand::Analyze { target } => {
-                        // Window 4 Start stops a showing banter script (3BD1C0).
+                        // Window 4 Start stops a showing banter script.
                         self.battle_analyze_effect(assets, runtime.interpreter(), target)?;
                     }
                     EffectCommand::PersonForm { target, form } => {
@@ -4098,9 +4096,9 @@ impl World {
         }
         Ok(succeeded)
     }
-    /// USA3B90B0's SieveByNumberID uses physical pool order, signed-negative
-    /// wildcards and the low byte of each declared instance. Getter callers
-    /// resolve abstraction and apply their own native task/class gates.
+    /// The number sieve uses physical pool order, signed-negative wildcards
+    /// and the low byte of each declared instance. Getter callers resolve
+    /// abstraction and apply their own task/class gates.
     pub(super) fn battle_action_parameter_character(
         &self,
         number: u32,
@@ -4118,9 +4116,9 @@ impl World {
             .map(|character| character.actor)
     }
 
-    /// USA289F10/289C50/289280 select live Param virtuals only while task4
-    /// is exactly ready4. Field fallback addresses PersonalData directly.
-    /// Code12 is raw ailment state; its inert store returns the supplied word.
+    /// Live parameter plugins are selected only while task 4 is exactly
+    /// ready (4). The field fallback addresses the personal data directly.
+    /// Code 12 is raw ailment state; its inert store returns the supplied word.
     pub(super) fn battle_script_status_parameter(
         &mut self,
         number: u32,
@@ -4134,7 +4132,7 @@ impl World {
         if code == 12
             && let Some(value) = store
         {
-            // USA2892B0 keeps t0 in s0; neither branch has an ailment writer.
+            // The supplied word is returned; neither branch has an ailment writer.
             return Ok(value);
         }
         if self.application.task_readiness(4) == 4 {
@@ -4151,8 +4149,8 @@ impl World {
                 .map_or(0x400, |plugin| plugin.ids[3]);
             match selected {
                 0x400 | 0x402 => {
-                    // Base/Shot HP78 and max7C are literal1; SetHp84 is a
-                    // no-op. Shot5C reads its own byte52, not shared status.
+                    // Base/shot HP and max HP are a literal 1; setting HP is a
+                    // no-op. Shot reads its own ailment byte, not shared status.
                     Ok(if store.is_some() {
                         0
                     } else if code != 12 {
@@ -4176,8 +4174,8 @@ impl World {
                         )?;
                         let character = find_character_mut(&mut self.battle.characters, actor)?;
                         let writes = character.hp_writable && character.live() && value != 0;
-                        // USA3ADB00 refuses dead/literal-zero requests and
-                        // clamps signed HP. It never invokes SetDamage/q10.
+                        // Dead/literal-zero requests are refused and signed HP
+                        // is clamped. Damage (and its q10) is never invoked.
                         character.set_hp(value as i32);
                         if writes {
                             self.battle_publish_effect_parameters();
@@ -4201,8 +4199,8 @@ impl World {
                 )),
             }
         } else {
-            // The retail field arms reject supplied numbers >=305 BEFORE
-            // GetAbstractionCharacterNumber. Variant and physical actors do
+            // The field arms reject supplied numbers >= 305 BEFORE the
+            // character-number resolver. Variant and physical actors do
             // not participate in this direct persistent-life lookup.
             if number >= 305 {
                 return Ok(0);
@@ -4213,9 +4211,9 @@ impl World {
                     "script personal HP parameter writer",
                 )?;
             }
-            // The native field getters dereference personal life even when
-            // CCharacterManager+54 is NULL (USA28A110/289EA0/2893C4).
-            // A missing preparation owner cannot supply that memory value.
+            // The field getters dereference personal life even when the
+            // character manager's person table is null. A missing
+            // preparation owner cannot supply that memory value.
             let person = self
                 .session_seed
                 .as_mut()
@@ -4252,7 +4250,7 @@ impl World {
                 let limit = word(bytes, 12);
                 let base = if limit < value { limit } else { value.max(0) };
                 bytes[4..8].copy_from_slice(&base.to_le_bytes());
-                // USA289DCC returns immediately for nonnegative requests;
+                // Nonnegative requests return immediately;
                 // only the negative-reset branch also clamps current HP.
                 if value < 0 {
                     let maximum = hp_max(bytes);
@@ -4267,8 +4265,9 @@ impl World {
         }
     }
 
-    /// Action.vt15C: Standard39EF30 returns +2FC only when item-state+302 is
-    /// nonzero. Base39F510 returns0, including while retained item data exists.
+    /// The standard action plugin returns the using-item number only while
+    /// its item state is nonzero. The base returns 0, including while retained
+    /// item data exists.
     pub(super) fn battle_using_item_number(&self, number: u32, variant: u32) -> u32 {
         let Some(actor) = self.battle_action_parameter_character(number, variant) else {
             return 0;
@@ -4287,7 +4286,7 @@ impl World {
             .map_or(0, |character| character.action.using_item_number())
     }
 
-    /// USA step0_00 character parameters used by authored combat effects.
+    /// Character parameters used by authored combat effects.
     /// Field character lookups and selected battle virtuals remain distinct.
     pub(super) fn battle_effect_script_parameter(
         &mut self,
@@ -4301,8 +4300,8 @@ impl World {
         };
         match code {
             8 => {
-                // USA2896D0: physical CCharacter+30 is walked distance.
-                // Every store clears it, independently of the supplied value.
+                // The physical character's walked distance. Every store
+                // clears it, independently of the supplied value.
                 let Some(id) = self.find_character(number, variant) else {
                     return Ok(0);
                 };
@@ -4323,8 +4322,8 @@ impl World {
                 Ok(value as i32 as u32)
             }
             50 => {
-                // USA287640: only ready task4 selects Param.vt40. Otherwise
-                // GetCharacterClass2(9900,0) supplies the configured field hero.
+                // Only a ready task 4 selects the parameter plugin's target.
+                // Otherwise character 9900 supplies the configured field hero.
                 if store.is_some() {
                     return Ok(0);
                 }
@@ -4347,7 +4346,7 @@ impl World {
                     return Ok(0);
                 };
                 let selected = self.battle.plugins.get(&actor).map(|plugin| plugin.ids[3]);
-                // Standard3AD970(+94), Shot3ACE60(+54), Base387290(NULL).
+                // Standard and shot keep a target; base answers null.
                 if !matches!(selected, Some(0x401 | 0x402)) {
                     return Ok(0);
                 }
@@ -4359,9 +4358,9 @@ impl World {
                     .map_or(0, packed_order))
             }
             51 => {
-                // USA287560: ready task4 selects Action.vt100. Standard
-                // 39ED40 reads +2DC even outside charge/prayer states;
-                // Base39F3F0 returns float0 despite any cached Standard.
+                // A ready task 4 selects the action plugin's charge count.
+                // Standard reads it even outside charge/prayer states; base
+                // returns 0.0 despite any cached standard value.
                 if store.is_some() || self.application.task_readiness(4) != 4 {
                     return Ok(0);
                 }
@@ -4383,9 +4382,8 @@ impl World {
                 Ok(value as i32 as u32)
             }
             52 | 53 => {
-                // USA2874E0/287440: CharacterAnim+2F0 selects the pointer
-                // at +A0 in the parked ring, not the running copy at +C0.
-                // These field character getters have no task4/live gate.
+                // The next parked animation request, not the running copy.
+                // These field character getters have no task 4/live gate.
                 if store.is_some() {
                     return Ok(0);
                 }
@@ -4402,16 +4400,16 @@ impl World {
                 if code == 52 {
                     Ok(request.index & 0x3ff)
                 } else if request.slot < 8 {
-                    // AttachData28E988 stores the packed animation set in
-                    // halfword +18+slot*10; its high6 bits are the kind.
+                    // Attaching stores the packed animation set per slot;
+                    // its high 6 bits are the kind.
                     Ok(u32::from(actor.animation_slot(request.slot).unwrap_or(0) as u16) >> 10)
                 } else {
                     Ok(0)
                 }
             }
             55 => {
-                // USA287230 follows +A8 while the order number is >=2000.
-                // The threshold is literal: an enemy below2000 is a terminal
+                // Follow the owner while the order number is >= 2000.
+                // The threshold is literal: an enemy below 2000 is a terminal
                 // owner regardless of the portable effect classification.
                 if store.is_some() || self.application.task_readiness(4) != 4 {
                     return Ok(0);
@@ -4429,9 +4427,10 @@ impl World {
                 Err(invalid("native effect creator chain contains a cycle"))
             }
             58 => {
-                // USA286FC0 selects CCharacter+50 once, then RCAD+70.
-                // Native masks low4 into halfword+0A bits6..9, overlapping
-                // the low2 bits of the separately retained +0B sound byte.
+                // The character's RCAD record (a clone's source), then its
+                // weight index. The low 4 bits are masked into the RCAD
+                // halfword at 0x0A, bits 6..9, overlapping the low 2 bits of
+                // the separately retained sound byte at 0x0B.
                 let Some(id) = self.find_character(number, variant) else {
                     return Ok(0);
                 };
@@ -4504,9 +4503,9 @@ impl World {
         } else {
             100
         };
-        // USA CheckEscapeSucceed 0x387850: an empty enemy list returns false
-        // before any draw (0x3878F0); otherwise exactly one Random(100) with
-        // success while unsigned-below 90 or 100 (0x387978..3879A4).
+        // The escape check: an empty enemy list returns false before any
+        // draw; otherwise exactly one Random(100) with success while
+        // unsigned-below 90 or 100.
         if runtime.random().draw_modulo(100) >= chance {
             return Ok(false);
         }
@@ -4518,7 +4517,7 @@ impl World {
             .map(|c| c.actor)
             .collect::<Vec<_>>();
         for id in actors {
-            // USA387850 replaces each party control after the chance roll.
+            // Each party control is replaced after the chance roll.
             // ComThink/formation teardown executes against the same live
             // script owner; a full effect dispatch must retain it here.
             self.battle_activate_plugin(
@@ -4642,10 +4641,9 @@ impl World {
                 .status2
                 .queer_resist;
             let target_team = target.team;
-            // USA SuddenDeathCheck 0x397660..39768C rolls every non-null slot
-            // in slot order; CheckSuddenDeathEffective 0x387AC0 is signed
-            // rate / 200 + one Random(100) + Status2Luck - QueerResist,
-            // effective from 101 (`slti 0x65` 0x387B30).
+            // The sudden-death check rolls every non-null slot in slot order;
+            // its effectiveness is signed rate / 200 + one Random(100) + luck
+            // - ailment resistance, effective from 101 (`slti 0x65`).
             let chance =
                 queued.rate / 200 + runtime.random().draw_modulo(100) as i32 + i32::from(luck)
                     - i32::from(resist);
@@ -4660,8 +4658,8 @@ impl World {
             if !result.died {
                 continue;
             }
-            // Param.SetDamage constructs q10 before Action.SetSuddenDeath
-            // shortens its dying sequence (USA397594..397600).
+            // The parameter's damage constructs q10 before the action's
+            // sudden death shortens its dying sequence.
             self.battle_parameter_damage_feedback_runtime(
                 assets,
                 queued.actor,
@@ -4675,7 +4673,7 @@ impl World {
                 character.action.dying_time = 1.0;
             }
             character.action.freeze_flags |= 4;
-            // USA39760C clears byte+2C2: IsFakeDeath39EB34 reads this byte.
+            // Clear the fake-death byte the fake-death test reads.
             character.action.fake_death = false;
             if team != target_team || team == 0xf {
                 match runtime {
@@ -4706,9 +4704,9 @@ impl World {
         self.battle_publish_effect_parameters();
         Ok(())
     }
-    /// `CBattleMain+0x50`: the team-0 character credited with the latest
-    /// enemy KO (`_DoDamage` / `SuddenDeathCheck`). State_BattlePreEnd
-    /// 0x3D0340 and `AddBtlWinMessage` 0x3BDB60 speak through it.
+    /// The battle main's killer: the team-0 character credited with the
+    /// latest enemy KO (by damage or sudden death). The pre-end state and the
+    /// win message speak through it.
     pub(super) fn battle_record_party_killer(&mut self, killer: ActorId) {
         let Some(order) = self.battle.character(killer).map(|c| c.order) else {
             return;
@@ -4748,9 +4746,9 @@ impl World {
             .character(actor)
             .ok_or_else(|| error("emotion update character unavailable"))?;
         let identity = effect_identity(character);
-        // Standard AddEmotion USA3AFCD0 tests team, Character+AE bit0,
-        // retained +AC, and the hero's low instance byte. Base/Shot vt+EC
-        // points to the empty USA383080 virtual.
+        // The standard plugin tests team, the attached bit, the retained
+        // party slot, and the hero's low instance byte. Base and shot
+        // plugins ignore emotion.
         if !self
             .battle
             .plugins
@@ -4773,10 +4771,9 @@ impl World {
             .get_mut(identity.character)
             .ok_or_else(|| error("emotion person record absent"))?;
         let old = i16::from_le_bytes([person.prefix()[0x7a], person.prefix()[0x7b]]);
-        // PMF entry9 (USA2895F0) writes the persistent signed field,
-        // independently of a copied battle StatusParameter's life data:
-        // `lh` +7A plus the delta (`addu` 3AFDD4), ValueInLimit 28A3B0
-        // to -1000..1000, then `sh`.
+        // The persistent signed field at person byte 0x7A is written,
+        // independently of a copied battle status parameter's life data:
+        // the halfword plus the delta, limited to -1000..1000, stored back.
         let value = (i32::from(old) + i32::from(delta)).clamp(-1000, 1000) as i16;
         person.prefix_mut()[0x7a..0x7c].copy_from_slice(&value.to_le_bytes());
         let owners = self
@@ -4809,7 +4806,7 @@ impl World {
         runtime: &mut BattleFormationRuntime<'_>,
     ) -> io::Result<()> {
         if died {
-            // USA3AF370..3AF3B0: q10, emotion loss, waiting-CD withdrawal.
+            // q10, emotion loss, waiting-CD withdrawal.
             self.battle_initialize_ailment_control(assets, actor, 10, false, runtime.random())?;
             self.battle_add_emotion(actor, -25)?;
             self.battle_delete_waiting_conversation(assets, runtime.interpreter(), actor, 0xcd)?;
@@ -4838,8 +4835,8 @@ impl World {
             let next = RewardParticipant {
                 identity,
                 team: character.team,
-                // USA3B8A00 tests Character+AE bit0; USA3B8950 tests the
-                // retained field-party slot, independently of current config.
+                // The attached bit, and the retained field-party slot,
+                // independently of current config.
                 native_order: plugin.is_some_and(|plugin| plugin.attached),
                 field_party_member: character.party_slot.is_some(),
                 live: character.live(),
@@ -4871,7 +4868,7 @@ impl World {
             .session_seed
             .as_ref()
             .ok_or_else(|| error("special-person drop has no persistent person state"))?;
-        // USA381C44..381DB8 walks declared team-zero orders, including
+        // Walk the declared team-zero orders, including
         // people whose physical battle actor has already been removed.
         Ok(setup
             .orders()
@@ -4906,7 +4903,7 @@ impl World {
             .get(&actor)
             .is_some_and(|plugin| plugin.ids[3] == 0x401);
         let drops = if !standard {
-            Vec::new() // Base/Shot AddDropItem virtual USA3833B0 is empty.
+            Vec::new() // Base and shot plugins add no drop items.
         } else if parameter.is_enemy {
             parameter.life[0x54..0x68]
                 .as_chunks::<4>()
@@ -4932,8 +4929,8 @@ impl World {
         let deleted = DeletedRewardCharacter {
             identity: effect_identity(character),
             team: character.team,
-            // Base/Shot IsLive USA383410 returns one regardless of the
-            // retained StatusParameter's HP, so acquisition exits immediately.
+            // Base and shot plugins are always live, regardless of the
+            // retained status parameter's HP, so acquisition exits immediately.
             live: !standard || character.live(),
             attached: self.battle.plugins.get(&actor).is_some_and(|p| p.attached),
             money: if standard {
@@ -5012,8 +5009,8 @@ impl World {
                         .ok_or_else(|| error("weapon skill config absent"))?
                         .state;
                     state.set_weapon_skill_points(weapon_type, value);
-                    // USA381AF4..381B14 uses the same cfg+410 global array
-                    // as scripts. Publish before RunPhase::Publish copies
+                    // This uses the same config global array as scripts.
+                    // Publish before RunPhase::Publish copies
                     // interpreter values back over the persistent config.
                     if (1..=4).contains(&weapon_type)
                         && let Some(interpreter) = interpreter.as_mut()
@@ -5027,8 +5024,8 @@ impl World {
                     delta,
                     no_window,
                 } => {
-                    // Liquidate queues an element even for zero EXP and passes
-                    // noWindow=false. Native duplicate rejection keeps the first.
+                    // Liquidation queues an element even for zero EXP, with a
+                    // window. Duplicate rejection keeps the first.
                     self.experience.request_amount(character, delta, no_window);
                 }
                 RewardUpdate::PersonalSkill {
@@ -5101,9 +5098,9 @@ impl World {
                         let output =
                             self.battle_abort_special_effect_group(actor, 0xc, attached)?;
                         self.battle_apply_effect_output(assets, &output)?;
-                        // This is automatic SetSkillSpecialEffect (USA2DF980),
-                        // whose low-instance-byte gate is separate from the
-                        // explicit ExecuteSkillSpecialEffect used by Links.
+                        // This is the automatic skill special effect, whose
+                        // low-instance-byte gate is separate from the explicit
+                        // skill special effect Links execute.
                         if reinstall {
                             let subject = effect_subject(
                                 &self.battle.characters,
@@ -5153,35 +5150,21 @@ impl World {
     }
     /// Mod feature `global-friend-exp` for this launch: the percent of a won
     /// battle's EXP that every recruited friend outside the party also gets,
-    /// or `None` for retail's award alone.
+    /// or `None` for the game's own award alone.
     pub fn set_global_friend_exp(&mut self, percent: Option<u32>) {
         self.global_friend_exp = percent;
     }
-    /// Mod feature `global-friend-exp`, ReMiX's GlobalFriendExp. ReMiX hooks
-    /// its 0x3B5360, which is USA 3824E0: right after Liquidate's participant
-    /// loop 382440..3824DC has called CChrExpReflection::SetParameter
-    /// (2ADA50) for each recipient, with `this` in a0. The base is this+0x18,
-    /// the adjusted EXP that 382424 stored back.
-    /// - The share is `base * percent / 100` as one MULTU/DIVU pair (ReMiX's
-    ///   is 0x32 and 0x64): the low word of the product, divided unsigned.
-    ///   A zero share awards nobody.
-    /// - Each number i in 1..=0x130 goes through GetAbstractionCharacterNumber
-    ///   (2A88F0; below 9900 it is unchanged) and is skipped at 0x131 and up.
-    ///   Its PersonalData, at 0xC in the 880-byte person record the table at
-    ///   gpCharaManager+0x54 (+0x20) holds, must carry attribute bit 0x10 at
-    ///   +0x10 (recruited), and IsJoinParty(i) (277070, which resolves i the
-    ///   same way) must be false.
-    /// - The award is SetParameter(i, share) on the same reflection manager,
-    ///   queued after the participants, so level-ups and growth are theirs.
-    ///   ReMiX passes noWindow=false. Such an element stays in the manager
-    ///   until GetParameter (382CD8) consumes it, and only Liquidate's stage 2
-    ///   does that, for battle recipients: a friend would get the share once,
-    ///   and its stale record would later reject and replace its own
-    ///   participant award. The port passes noWindow=true, as CharaParaCode068
-    ///   (SetParameter at 2868F0) does; Run (2ADBA0) reflects such an element
-    ///   and deletes it in the same pass.
-    /// - ReMiX skips the award while the manager singleton (0x37F810) is null;
-    ///   the port's manager always exists.
+    /// Mod feature `global-friend-exp`, run right
+    /// after a won battle's participant EXP awards, from their adjusted EXP.
+    /// - The share is `base * percent / 100` as one unsigned multiply/divide
+    ///   on the product's low word; a zero share awards nobody.
+    /// - Each character number 1..=0x130 must be a recruited person (person
+    ///   attribute bit 0x10) who is not in the party.
+    /// - The award is queued on the same EXP reflection manager after the
+    ///   participants, so level-ups and growth are theirs. It is queued with
+    ///   no window, so it is reflected and deleted in the same pass; with a
+    ///   window a stale record would later reject the
+    ///   friend's own participant award.
     fn battle_award_global_friend_experience(&mut self) -> io::Result<()> {
         let Some(percent) = self.global_friend_exp else {
             return Ok(());
@@ -5247,7 +5230,7 @@ impl World {
                 result_word: u32::from(result),
                 hero,
                 party_money: person.money(),
-                // USA3817EC..381808 reads globals22..25. A script may have
+                // Globals 22..25. A script may have
                 // changed these earlier in this frame, before seed sync.
                 weapon_skill_points: std::array::from_fn(|i| interpreter.values.global[22 + i]),
                 party_inventory: &person.inventory,
@@ -5270,7 +5253,7 @@ impl World {
             let mut random = interpreter.random.clone();
             self.battle_apply_reward_updates(assets, Some(interpreter), output, &mut random)?;
             interpreter.random = random;
-            // A won battle has passed the participant award (USA 3824E0).
+            // A won battle has passed the participant award.
             if self.battle.acquisition.stage == AcquisitionStage::AwaitExperience {
                 self.battle_award_global_friend_experience()?;
             }
@@ -5297,8 +5280,8 @@ impl World {
             return Ok(false);
         }
         for identity in pending {
-            // Native GetParameter(copy,true) consumes the completed manager
-            // element while stage3 is still active, before its ten-frame cooldown.
+            // Taking the parameter consumes the completed manager element
+            // while stage 3 is still active, before its ten-frame cooldown.
             if let Some(record) = self.experience.take_parameter(identity.character) {
                 self.battle.acquisition.experience_records.push(record);
             }
@@ -5378,7 +5361,7 @@ pub(super) fn compile_battle_sets(
 impl World {
     /// Capture first-created source order before any field view is moved.
     /// The two stores are exclusive; query-only fixture duplicates are never
-    /// silently converted into independently mutable native owners.
+    /// silently converted into independently mutable owners.
     pub(super) fn battle_sync_effect_owner_order(&mut self) -> io::Result<()> {
         let mut current = self
             .special_effects
@@ -5470,9 +5453,9 @@ impl World {
         )?))
     }
 
-    /// ReleaseParty277338 calls the shared AbortSpecialEffect(ID0), even
+    /// Releasing a party member aborts its special effects (ID 0), even
     /// before battle teardown. Storage location and model attachment do not
-    /// change the native owner; each Finish resolves its retained identity.
+    /// change the owner; each Finish resolves its retained identity.
     pub(super) fn battle_finish_party_effects(&mut self, character: u32) -> io::Result<()> {
         self.battle_sync_effect_owner_order()?;
         self.battle_sync_effect_attached();
@@ -5495,7 +5478,7 @@ impl World {
                 return Ok(());
             };
             let output = EffectManager::abort_field_owner(&field, self.battle_effect_frame(false))?;
-            // Keep native tombstones/list identity until the ordinary SE Run.
+            // Keep tombstones/list identity until the ordinary SE Run.
             for element in &mut self
                 .special_effects
                 .as_mut()
@@ -5591,7 +5574,7 @@ impl World {
         }
         Ok(())
     }
-    /// Snapshot at final physical retirement, after the native finish hooks
+    /// Snapshot at final physical retirement, after the finish hooks
     /// have changed the live status. Captured pointer identities are not
     /// retargeted when their creating actor's pool slot is released.
     pub(crate) fn battle_retire_referenced_status(&mut self, actor: ActorId) -> io::Result<()> {
@@ -5651,7 +5634,7 @@ impl World {
     ) -> io::Result<()> {
         self.battle_refresh_participants()?;
         // Formation managers were told in each leader's slot turn
-        // (DeleteBtlCharacter 390DE8, battle_formation_character_deleted_for).
+        // (battle_formation_character_deleted_for).
         for user in self.battle.progression.tactics_users.values_mut() {
             user.character_deleted(actor);
         }
@@ -5680,8 +5663,8 @@ impl World {
         self.battle.progression.previous_controls.remove(&actor);
         self.battle_flush_effects(assets, random)
     }
-    /// The original person-form SE always writes person45, even when invoked
-    /// by an unrelated effect owner (USA2E4020/2E4200).
+    /// The person-form SE always writes person 45, even when invoked by an
+    /// unrelated effect owner.
     pub(super) fn battle_person_form(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -5864,7 +5847,7 @@ impl World {
         if let Some(person) = self.persons.get_mut(45) {
             person.model = model;
         }
-        // A form re-entered from the item effects wrote +77 last.
+        // A form re-entered from the item effects wrote the form byte last.
         self.publish_person_form(form_written);
         Ok(())
     }
@@ -6037,13 +6020,12 @@ impl World {
                 BattleReply::Done
             }
             E::RollAmbushNegation => {
-                // USA State_AttachPartyStart 0x3D1F74..3D1FE4: the searcher
-                // list is team 0 without the order's not-attach bit
-                // (0x3D1EE0/3D1EF0); each member adds its s16 revision+4E
-                // (`lh` 0x3D1FC0), then one Random(100) is compared
-                // unsigned-below the sum (`sltu` 0x3D1FE0). The caller has
-                // already tested Radi+308 bit0 (0x3D1F5C), so the draw is
-                // taken only for an ambush.
+                // At party attach the searcher list is team 0 without the
+                // order's not-attach bit; each member adds its signed
+                // guard-back-attack revision, then one Random(100) is compared
+                // unsigned-below the sum. The caller has already tested the
+                // battle flags' ambush bit, so the draw is taken only for an
+                // ambush.
                 let mut rate = 0i32;
                 for owner in &self.battle.effects.owners {
                     if self
@@ -6167,9 +6149,9 @@ impl World {
                 .runtime
                 .as_ref()
                 .is_some_and(|r| r.phase() == crate::combat::runtime::BattlePhase::BattleLoop),
-            // QueerState BtlStart (USA 2E9B90..2E9D34) derives MakeQueerControl's
-            // flag from task4's state, whatever path executed the element.
-            // Attach2's SetQueerState (order ailment, ambush Confusion) runs in
+            // The ailment effect's battle start derives its ailment control
+            // flag from task 4's state, whatever path executed the element.
+            // Attach 2's ailment (order ailment, ambush Confusion) runs in
             // AttachPartyStart/AttachEtcStart, so its onset is silent.
             during_setup: during_setup
                 || self
@@ -6249,8 +6231,8 @@ impl World {
                 continue;
             }
             if let Some(parameter) = self.battle.parameters.get_mut(&character.actor) {
-                // ParamForShot+1C retains the creator's status; its portable
-                // snapshot is never an independent writer to PersonalData.
+                // A shot retains the creator's status; its portable snapshot
+                // is never an independent writer to the personal data.
                 // This also covers the interval before its first alias sync.
                 let owns_status = self
                     .battle
@@ -6278,15 +6260,13 @@ impl World {
     }
     /// The other direction of [`Self::battle_publish_effect_parameters`]: a
     /// write to a party member's person record from outside the battle (the
-    /// debug Character Parameter Editor). Retail's ParamStandard for an
-    /// instance-0 person holds that very CLifeData (StatusParameter+0x60) and
-    /// reads it on every call: GetHpMax 3AD9F0, GetStatusAtt..Luk
-    /// 3ADC20..3ADD10, GetVoltyPercent 3ADFE0 (through +0x90), the level. So
-    /// the change shows at once. RecalcuAll's cache (3BB4C0, +0x78..+0x7E:
-    /// the port's `status2`) and SetEquipment's elements keep their values
-    /// until those run again. `before` is the record before the write; only
-    /// changed bytes are taken, so battle-only state (a challenge's PushParams
-    /// HP) is kept.
+    /// debug Character Parameter Editor). The standard parameter plugin of an
+    /// instance-0 person holds that very life data and reads it on every call
+    /// (max HP, the status values, Volty percent, the level), so the change
+    /// shows at once. The recalculated cache (`status2`) and the equipment
+    /// elements keep their values until those run again. `before` is the
+    /// record before the write; only changed bytes are taken, so battle-only
+    /// state (a challenge's pushed HP) is kept.
     #[cfg(feature = "step2-debug")]
     pub(crate) fn battle_reflect_person_life(&mut self, character: u32, before: &[u8; 0x84]) {
         if !self.battle.active() {
@@ -6412,7 +6392,7 @@ impl World {
             }
             owner = character.owner;
         }
-        // Ailments and 0x5A read GetExecBtlChr2E0100 without the +A8 climb.
+        // Ailments and 0x5A read the executing character without the owner climb.
         let source = if matches!(request.id & 0xfff, 1..=9 | 0x5a) {
             request.executor.map(|id| id.actor)
         } else {
@@ -6475,7 +6455,7 @@ impl World {
             )?;
             self.battle_apply_effect_output(assets, &output)?;
         }
-        // A source starting q can precede its native SE installation.
+        // A source starting q can precede its SE installation.
         if self
             .battle
             .character(actor)
@@ -6544,7 +6524,7 @@ impl World {
             }
         }
         // A shared person owner can already exist for a different instance.
-        // Only genuinely absent native owners construct equipment/skill classes.
+        // Only genuinely absent owners construct equipment/skill classes.
         if self.battle.effects.owner(subject.identity).is_none() {
             let parameter = self
                 .battle
@@ -6660,11 +6640,10 @@ impl World {
             .into_iter()
             .filter_map(|(item, eligible)| eligible.then_some(item))
             .collect::<Vec<_>>();
-        // USA SearchNormalItem<CEnemyData> 0x3BC560 / <CPersonalData>
-        // 0x3BC770: rows are walked in storage order, kept when flags bits
-        // 1..2 are set and the item is not must-drop, each with weight 1. No
-        // kept row returns 0 without a draw (0x3BC6E8); otherwise one
-        // Random(count) walks the weights (0x3BC6F0..3BC730), which with
+        // The normal-item search (enemy or personal data): rows are walked in
+        // storage order, kept when flags bits 1..2 are set and the item is
+        // not must-drop, each with weight 1. No kept row returns 0 without a
+        // draw; otherwise one Random(count) walks the weights, which with
         // unit weights is the row at that index.
         let normal_item = if eligible.is_empty() {
             0
@@ -6677,9 +6656,9 @@ impl World {
             .insert(actor, normal_item);
         Ok(())
     }
-    /// ForConeria Run2E5720 has its own flag220 gate, without a task4
+    /// Coneria's person-form run has its own flag 220 gate, without a task 4
     /// readiness exclusion. A still-live combat view uses the same prepared
-    /// equipment owner while the Execute hook observes the current false220.
+    /// equipment owner while the Execute hook observes the current false 220.
     pub(super) fn run_global_person_form_equipment(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -6709,8 +6688,8 @@ impl World {
             self.battle_person_form_with_frame(assets, value, &mut interpreter.random, frame)?;
             self.battle_flush_effects_with_scripts(assets, interpreter)
         } else {
-            // Personal/config is the portable cache of the same native globals.
-            // This Run has already read220 from the live interpreter.
+            // Personal/config is the portable cache of the same globals.
+            // This Run has already read 220 from the live interpreter.
             if let Some(seed) = self.session_seed.as_mut() {
                 seed.state.set_config_event_flag(220, false);
             }
@@ -6718,8 +6697,8 @@ impl World {
         }
     }
 
-    /// Native global level2 task. The portable field/combat stores own disjoint
-    /// views of the one native list; the retained ledger preserves its birth order.
+    /// The global level-2 effect task. The portable field/combat stores own
+    /// disjoint views of the one list; the retained ledger preserves its birth order.
     pub(crate) fn battle_tick_effects(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -6807,7 +6786,7 @@ impl World {
             }
             Ok(())
         })();
-        // Run2E4B48 performs this second pass even when paused or halted.
+        // The run performs this second pass even when paused or halted.
         let combat_cleanup = self.battle.effects.cleanup_finished();
         let field_cleanup = self.cleanup_field_equipment_effects();
         let ledger_cleanup = self.battle_sync_effect_owner_order();
@@ -6851,8 +6830,8 @@ impl World {
                     self.battle.effects.walking_hp_finish_run(key, serial)?;
                 }
             } else if kind == Some(0x2082) {
-                // Coneria2E5768 has an explicit config220 gate. Normal task
-                // teardown retires actors before clearing it (3D30A0).
+                // Coneria's run has an explicit config 220 gate. Normal task
+                // teardown retires actors before clearing it.
                 self.run_global_person_form_equipment(assets, interpreter)?;
             } else {
                 self.battle_sync_parameter_aliases()?;
@@ -6912,7 +6891,7 @@ impl World {
             .flatten()
     }
 
-    /// Flush every callback before the next native list element. Tagged owner
+    /// Flush every callback before the next list element. Tagged owner
     /// hooks resolve their first-created variant in the existing synchronous host.
     pub(super) fn battle_apply_timer_output(
         &mut self,
@@ -6961,9 +6940,10 @@ impl World {
         Ok(())
     }
 
-    /// NULL GetBtlChr suppresses virtual/presentation calls. GetLifeData2E5440
-    /// uses personal data only outside readiness4; in battle it selects Param's
-    /// life virtual, and a missing actor yields NULL even for a personal number.
+    /// A null battle character suppresses virtual/presentation calls. Life
+    /// data comes from the personal data only outside readiness 4; in battle
+    /// it comes from the parameter plugin, and a missing actor yields null
+    /// even for a personal number.
     fn battle_apply_null_timer_output(
         &mut self,
         character: u32,
@@ -7040,7 +7020,7 @@ impl World {
                     *count = count.wrapping_add(delta);
                     seed.state.set_config_event_flag(flag, *count != 0);
                 }
-                // MoveSpeedUp Finish2E8600..2E8654 needs no GetBtlChr.
+                // The move-speed-up finish needs no battle character.
                 EffectCommand::HeroSpeedSetting { delta } => {
                     let seed = self
                         .session_seed
@@ -7052,9 +7032,9 @@ impl World {
                     );
                 }
                 EffectCommand::SetAilment { ailment: 0, .. } => {
-                    // QueerState Finish2E9F78..9FFC has a separate direct
-                    // PersonalData clear even when GetBtlChr returns NULL
-                    // during ready4. Its Myopia inverse still uses GetLifeData.
+                    // The ailment finish has a separate direct personal-data
+                    // clear even when the battle character is null during
+                    // ready 4. Its Myopia inverse still uses the life data.
                     if !self
                         .special_effects
                         .as_ref()
@@ -7090,8 +7070,9 @@ impl World {
         Ok(())
     }
 
-    /// ActionStandard::DoDamageSpoil returns SetDamage's KO byte, then applies
-    /// the genuine reaction. Base Action and an already-dead Param return zero.
+    /// The standard action's damage spoil returns the damage's KO byte, then
+    /// applies the genuine reaction. The base action and an already-dead
+    /// parameter return zero.
     pub(super) fn battle_spoil_hp_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -7128,7 +7109,7 @@ impl World {
     }
 
     /// D5 can construct a reborn actor synchronously, before returning to the
-    /// calling script. This entry runs before its SCR_DATA is borrowed.
+    /// calling script. This entry runs before its script data is borrowed.
     pub(super) fn battle_special_effect_command_with_interpreter(
         &mut self,
         assets: &mut dyn EventAssets,

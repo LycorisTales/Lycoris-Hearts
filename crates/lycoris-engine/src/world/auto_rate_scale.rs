@@ -1,4 +1,4 @@
-//! Command32 Scale writes the selected hierarchy object's local +0x40.
+//! The Scale event command writes the selected hierarchy object's local scale.
 use crate::{
     actors::{Actor, ActorId, ActorStore},
     world::EventAssets,

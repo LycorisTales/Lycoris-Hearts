@@ -36,7 +36,7 @@ impl World {
             0
         };
         let variant = ((packed >> 16) & 255) as u16;
-        // Debug 2E56C4/2E56DC: an unresolved variant returns character zero.
+        // An unresolved variant returns character zero.
         Some((if variant == 0 { 0 } else { packed as u16 }, variant))
     }
 
@@ -248,7 +248,7 @@ impl World {
             }
             let mut calls = Vec::new();
             if p.flags[2] & 32 == 0 {
-                // Native emits an error for zero modelling and then retries selector 1.
+                // Zero modelling is an error, after which selector 1 is retried.
                 let model = if p.model == 0 { 1 } else { p.model };
                 calls.push(Call::LoadModelingData {
                     actor: target,
@@ -437,9 +437,9 @@ impl World {
         let Some(actor) = self.actors.get(id) else {
             return false;
         };
-        // USA CCharaLoadCheckManager::IsLoading280610 masks to the model,
-        // action, and eight animation owners. Action bindings store bit1
-        // separately from the shared model/animation load-check word.
+        // The load check masks to the model, action, and eight animation
+        // owners. Action bindings store bit 1 separately from the shared
+        // model/animation load-check word.
         let pending = |actor: &crate::actors::Actor| {
             actor
                 .shared_model_load
@@ -452,8 +452,8 @@ impl World {
         if pending(actor) {
             return true;
         }
-        // USA CCharacterManager::IsLoading281130 also walks actors whose
-        // native packed identity names this person as their owner.
+        // The character manager's load test also walks actors whose packed
+        // identity names this person as their owner.
         let owner = (actor.number << 8) | (actor.packed & 255);
         actor.number < 305
             && self.actors.iter().any(|related| {
@@ -472,8 +472,8 @@ impl World {
         };
         let phase = p.phase;
         if phase == 1 {
-            // USA ActRun38B3F4/38B450 checks the person's full load-check
-            // owner and both explicit includes before starting its action.
+            // The person's action start checks its full load-check owner and
+            // both explicit includes.
             let actor_pending = self
                 .actors
                 .find(u32::from(number), 0)

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn native_scroll_holds_cursor_but_advances_orbit_and_resumes_same_stop() {
+fn scroll_holds_cursor_but_advances_orbit_and_resumes_same_stop() {
     let mut cursor = CampCursor::default();
     cursor.run(Some((7, [100.0, 144.0])), 1.0);
     cursor.run(Some((7, [100.0, 144.0])), 1.0);

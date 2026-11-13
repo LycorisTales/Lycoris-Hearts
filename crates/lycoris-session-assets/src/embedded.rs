@@ -1,8 +1,8 @@
-//! Game data built into the code rather than read from the disc. Each item
-//! names where the USA release keeps it.
+//! Game data built into the code rather than read from the disc: tables the
+//! executable and its overlays carry.
 
-/// InitMusicList's 134 rows `{kind u8, reserved u8, disk u16}`, boot ELF
-/// address 0x146740. The Japan executable holds the same bytes.
+/// The music list's 134 rows `{kind u8, reserved u8, disk u16}`, from the
+/// boot executable. The Japanese executable holds the same bytes.
 pub(crate) const BGM_CATALOG: [u8; 536] = [
     0x00, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x2b, 0x00, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x2d, 0x00,
     0x00, 0x00, 0x2e, 0x00, 0x00, 0x00, 0x2f, 0x00, 0x00, 0x00, 0x30, 0x00, 0x00, 0x00, 0x31, 0x00,
@@ -41,7 +41,8 @@ pub(crate) const BGM_CATALOG: [u8; 536] = [
 ];
 
 /// The eight 16-byte sound rooms (mode, depth, delay, feedback, distance
-/// curve), boot ELF address 0x146960. The Japan executable holds the same bytes.
+/// curve), from the boot executable. The Japanese executable holds the same
+/// bytes.
 pub(crate) const BGM_ROOM_TABLE: [u8; 128] = [
     0x05, 0x00, 0xff, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x7e, 0x00, 0x88, 0x13, 0xa0, 0x86,
     0x01, 0x00, 0xff, 0x1f, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x7e, 0x00, 0xe8, 0x03, 0x20, 0x4e,
@@ -53,7 +54,7 @@ pub(crate) const BGM_ROOM_TABLE: [u8; 128] = [
     0x06, 0x00, 0xff, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x32, 0x00, 0x7e, 0x00, 0x01, 0x00, 0x10, 0x27,
 ];
 
-/// The hero's combo presets, step0_00 (disc file 2) address 0x372680.
+/// The hero's combo presets, from the main overlay (disc file 2).
 pub(crate) const HERO_COMBO_PRESETS: [[u16; 5]; 4] = [
     [0x0092, 0x0096, 0x009a, 0x009e, 0x00a2],
     [0x00a6, 0x00aa, 0x00ae, 0x00b2, 0x00b6],
@@ -61,8 +62,8 @@ pub(crate) const HERO_COMBO_PRESETS: [[u16; 5]; 4] = [
     [0x00ce, 0x00de, 0x00e2, 0x00e6, 0x00ea],
 ];
 
-/// stOrder's permanent character orders, step0_00 address 0x372630, up to
-/// (not including) its zero-person terminator row.
+/// The permanent character orders, from the main overlay, up to (not
+/// including) its zero-person terminator row.
 pub(crate) const PERMANENT_CHARACTER_ORDERS: [[u16; 4]; 4] = [
     [0x0fae, 0x0001, 0x0000, 0x0000],
     [0x0fae, 0x0002, 0x1402, 0x0000],
@@ -70,8 +71,8 @@ pub(crate) const PERMANENT_CHARACTER_ORDERS: [[u16; 4]; 4] = [
     [0x0fae, 0x0004, 0x0000, 0x0000],
 ];
 
-/// All sixteen native-addressable Fall rows, battle overlay (disc file 29)
-/// address 0x3F3410. The final five alias adjacent data.
+/// All sixteen addressable Fall rows, from the battle overlay (disc
+/// file 29). The final five alias adjacent data.
 pub(crate) const FALL_TABLE: [[u32; 2]; 16] = [
     [0x00000000, 0x00000000],
     [0x3fc00000, 0x3f6b851f],
@@ -91,7 +92,7 @@ pub(crate) const FALL_TABLE: [[u32; 2]; 16] = [
     [0x00000000, 0x00000000],
 ];
 
-/// The seven put-effect descriptors, battle overlay address 0x3F1CB0.
+/// The seven put-effect descriptors, from the battle overlay.
 pub(crate) const PUT_EFFECT_DESCRIPTORS: [[u32; 4]; 7] = [
     [0x00000fa1, 0x00000001, 0x00000001, 0x00000001],
     [0x00000fa1, 0x00000001, 0x00000001, 0x00000002],
@@ -102,16 +103,16 @@ pub(crate) const PUT_EFFECT_DESCRIPTORS: [[u32; 4]; 7] = [
     [0x00000fa1, 0x00000001, 0x00000001, 0x00000009],
 ];
 
-/// The battle windows' native data, battle overlay 0x3F2CC0..0x3F3D68. Its
-/// pointers are USA overlay addresses.
+/// The battle windows' raw data, from the battle overlay. Its pointers are
+/// addresses in the USA build's overlay image.
 pub(crate) static BATTLE_WINDOW_NATIVE: &[u8; 4264] =
     include_bytes!("embedded/battle_window_native.bin");
 
-/// The Japan release's battle-window data, battle overlay 0x3F28C0..0x3F3900,
-/// in the USA layout above. Up to 0x3F37C8 it differs from USA only by
-/// pointers that relocate one to one; the ailment, effect and element names,
-/// "／" and "なし" that Japan packs into 8-byte slots sit here at the USA
-/// addresses, so every reader keeps one layout.
+/// The Japanese build's battle-window data, in the USA layout above. It
+/// differs only by pointers that relocate one to one; the ailment, effect and
+/// element names, "／" and "なし" that the Japanese build packs into 8-byte
+/// slots sit here at the USA build's positions, so every reader keeps one
+/// layout.
 pub(crate) static BATTLE_WINDOW_NATIVE_JAPAN: &[u8; 4264] =
     include_bytes!("embedded/battle_window_native_japan.bin");
 
@@ -124,13 +125,13 @@ pub(crate) fn battle_window_native(build: lycoris_core::GameBuild) -> &'static [
     }
 }
 
-/// The battle window descriptors, 0x3F2E08..0x3F2F20, inside
-/// [`BATTLE_WINDOW_NATIVE`]. Japan's are the same bytes.
+/// The battle window descriptors inside [`BATTLE_WINDOW_NATIVE`]. The
+/// Japanese build's are the same bytes.
 pub(crate) const BATTLE_WINDOW_DESCRIPTORS: std::ops::Range<usize> = 0x148..0x260;
 
 /// The Results window data: the whole data segment of the Results overlay
-/// step2_01 (disc file 31), 0x401480..0x401680. Its pointers are USA overlay
-/// addresses; Japan's segment (0x400F80) is the same once relocated.
+/// (disc file 31). Its pointers are addresses in the USA build's overlay
+/// image; the Japanese build's segment is the same once relocated.
 pub(crate) const RESULTS_WINDOW_NATIVE: [u8; 512] = [
     0x02, 0x02, 0x01, 0x02, 0x04, 0x04, 0x06, 0x04, 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x01, 0x02, 0x02, 0x02, 0x03, 0x04, 0x00, 0x00, 0x01, 0x02, 0x02, 0x04, 0x00, 0x00, 0x00, 0x00,

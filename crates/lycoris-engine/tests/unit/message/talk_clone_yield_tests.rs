@@ -1,12 +1,11 @@
-//! A bust-up Create callback (`_CbBupVisible` 2F2EE0 -> CreateBustup 2EB5A0
-//! -> CTalkBustup::Init, whose CreateCloneCharacter 2F03F0 draws the clone's
-//! flares) runs inside PutText's record walk (`jalr` 2B8EB0 / 2B92F8). The
-//! walk stops right after it so the world makes the clone, from the shared
-//! stream, before the next callback (a balloon draw) takes its turn.
+//! A bust-up create callback (whose clone character draws the clone's flares)
+//! runs inside the text record walk. The walk stops right after it so the
+//! world makes the clone, from the shared stream, before the next callback
+//! (a balloon draw) takes its turn.
 use super::*;
 use crate::message::FixedPitch;
 
-/// Speaker 7, the sentence record, `_CbBupVisible` mode 2 for speaker 1, one
+/// Speaker 7, the sentence record, bust-up visibility mode 2 for speaker 1, one
 /// glyph and the end record.
 fn create_packet() -> Vec<u8> {
     let mut raw = vec![1, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0];
@@ -66,7 +65,7 @@ fn a_bustup_create_stops_put_text_until_the_world_has_routed_it() -> io::Result<
     }
     assert_eq!(talk.window_state(), WindowState::Ended);
 
-    // Without the world holding the stream, PutText never stops.
+    // Without the world holding the stream, put-text never stops.
     let mut plain = TalkRuntime::default();
     assert!(plain.start(&packet));
     for _ in 0..16 {

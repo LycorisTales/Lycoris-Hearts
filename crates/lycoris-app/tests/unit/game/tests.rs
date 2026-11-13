@@ -291,7 +291,7 @@ fn repeated_polls_do_not_fill_transport_and_rejected_edges_survive() -> Result<(
 }
 
 #[test]
-fn native_movie_skip_can_loop_but_cannot_pass_attract_smoke() {
+fn movie_skip_can_loop_but_cannot_pass_attract_smoke() {
     assert_eq!(movie_cycle_failure(false, &Ok(false)), None);
     assert!(movie_cycle_failure(true, &Ok(false)).is_some());
     assert_eq!(movie_cycle_failure(false, &Ok(true)), None);

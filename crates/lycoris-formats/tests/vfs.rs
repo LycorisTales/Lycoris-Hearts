@@ -69,9 +69,8 @@ fn internal_decode_and_segment_selection() -> io::Result<()> {
     assert!(Vfs::new(&source, 1).read(&"1".parse()?).is_err());
     Ok(())
 }
-/// `GetKodsAddress` (USA 0x304DD0..0x304DF4) answers -1 for a buffer without
-/// the `Kods` magic, as for an empty slot: a model entry that holds no table
-/// (ReMiX entity 12's entries 3 and 5) has nothing at any slot.
+/// A Kods lookup answers -1 for a buffer without the `Kods` magic, as for an
+/// empty slot: a model entry that holds no table has nothing at any slot.
 #[test]
 fn internal_slot_of_a_buffer_without_a_table_is_absent() -> io::Result<()> {
     let source = Source(b"\xd4\x50\x08\xc0 not a table".to_vec());

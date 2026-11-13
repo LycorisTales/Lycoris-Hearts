@@ -1,29 +1,14 @@
-//! `PreparedEvent`, `PlaybackSession` and `TickSnapshot`: the authoritative
-//! simulation.
+//! The authoritative simulation. One session owns one [`Interpreter`] and one
+//! [`World`]; display state is never an input ([`SessionOptions`] holds none).
 //!
-//! Plan section 3 fixes the shape of this module:
-//!
-//! * `PreparedEvent` — immutable dependencies, discovered from script
-//!   references without replaying the event, with a cache identity carrying the
-//!   source revision, game build, semantic version and layout version.
-//! * `PlaybackSession` — "the authoritative simulation and boundary-applied
-//!   commands", executing **every** engine Run at the established rate.
-//! * `TickSnapshot`/`TickLease` — immutable, tick-tagged presentation state,
-//!   published once per Run into the bounded history of [`crate::history`].
-//! * `SessionCheckpoint` — complete restorable state ([`crate::checkpoint`]),
-//!   the base of a saved session snapshot. The session keeps no history: a
-//!   host that rewinds records inputs and replays them from a snapshot.
-//! * `SessionGeneration` — the invalidation token every lease and every queued
-//!   piece of work carries.
-//!
-//! # Ownership
-//!
-//! One session owns one [`Interpreter`] and one [`World`]. Display state is
-//! never an input: `runtime-modules-audit.md` finding 14 records that the
-//! legacy Run took window size, shadow toggles and draw options and published
-//! different bytes for them, so resizing a window changed simulation output.
-//! Nothing in [`SessionOptions`] is a display value, and there is no method
-//! that accepts one.
+//! * `PreparedEvent` — immutable dependencies discovered from script
+//!   references, with a cache identity (source revision, build, versions).
+//! * `PlaybackSession` — the simulation and boundary-applied commands,
+//!   executing **every** engine Run at the established rate.
+//! * `TickSnapshot`/`TickLease` — immutable presentation state, published
+//!   once per Run into the bounded history of [`crate::history`].
+//! * `SessionCheckpoint` — complete restorable state ([`crate::checkpoint`]).
+//! * `SessionGeneration` — the token that invalidates leases and queued work.
 #[path = "session_bgm.rs"]
 mod bgm;
 #[path = "session_snapshot.rs"]
@@ -179,7 +164,7 @@ impl PublicationPhaseProbe {
 
 /// A direct trigger-entry reconstruction may need the field map's completed
 /// script-0 visibility, but that setup happened before the event's tick zero.
-/// This is a host-policy bound, not an authored or console duration. A pass
+/// This is a host-policy bound, not an authored game duration. A pass
 /// that does not finish inside it is refused rather than partially inherited.
 const ENTRY_FIELD_SETUP_RUN_LIMIT: u32 = 64;
 
@@ -249,10 +234,11 @@ impl TickRate {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RunPhase {
-    /// Latch `gfSyncCount` for this Run.
+    /// Latch the sync count for this Run.
     Sync,
 
-    /// CRadiScene game-mode transition, at level2 before SceneBefore.
+    /// The scene's game-mode transition, at level 2 before the scene's
+    /// before-step.
     BattleScene,
 
     EquipmentEffects,
@@ -270,27 +256,29 @@ pub enum RunPhase {
     Message,
     /// The fade manager's three ordered slots.
     Fade,
-    /// USA CRadiSound::Run, after Message/Fade and before shared resources.
+    /// The sound object's run, after Message/Fade and before shared resources.
     /// Scene pause skips this EE controller, while credited IOP work continues.
     Sound,
-    /// USA SceneAfter tail: shared model development, including while paused.
+    /// The scene's after-step tail: shared model development, including while
+    /// paused.
     ModelResources,
-    /// CBattleMain, after the shared SceneAfter managers at level3.
+    /// The battle main task, after the scene's after-step managers at level 3.
     BattleMain,
-    /// Native CGame task, inserted directly after SceneAfter at level3.
+    /// The game task, inserted directly after the scene's after-step at
+    /// level 3.
     FieldControl,
-    /// Independent native vibration task, after model resources even on scene hold.
+    /// Independent vibration task, after model resources even on scene hold.
     Vibration,
-    /// Formation's independent CTask uses the default level3 and owns its timer.
+    /// Formation's independent task uses the default level 3 and owns its timer.
     FormationPause,
     /// Independent level4 PRS, confusion and myopia tasks, each with its own pause gate.
     BattleVisuals,
-    /// CTailEffectObjectRadi owns the default level9 task (USA2EA0D0).
+    /// The character tail effects own the default level 9 task.
     CharacterTails,
-    /// CModifierManager's level-11 tasks: wave modifiers' PrepareModifier.
+    /// The modifier manager's level-11 tasks: wave modifiers' preparation.
     Modifiers,
-    /// Clip-out: CObjectManagerKicker's view culling (level 10, after the
-    /// camera) and CCharaDispManager::Run (level 12). Both keep running
+    /// Clip-out: the object manager's view culling (level 10, after the
+    /// camera) and the character display manager (level 12). Both keep running
     /// while the scene is paused, as the picture does.
     ClipOut,
     /// Myopia cure emitter's level12 task continues while the scene is paused.
@@ -300,7 +288,7 @@ pub enum RunPhase {
 }
 
 impl RunPhase {
-    /// Which of plan section 6's three per-Run budget rows this phase is
+    /// Which of the three per-Run budget rows this phase is
     /// charged to.
     ///
     /// The map is total: every phase belongs to exactly one stage, so
@@ -434,16 +422,14 @@ pub struct DiscoveryReport {
     pub commands_walked: usize,
     /// Operands the walk could not resolve because they are dynamic — an
     /// argument bit `0x80` event-value indirection, or a non-literal model
-    /// index. `runtime-tests-audit.md` finding 4 records that anything a
-    /// manifest misses becomes in-play buffering, which fails the
-    /// uninterrupted-playback gate, so each one is named rather than skipped.
+    /// index. Anything a manifest misses becomes in-play buffering, so each
+    /// one is named rather than skipped.
     pub unresolved: Vec<DependencyRef>,
     /// True when a bound stopped the walk before it ran out of references.
     pub truncated: bool,
 }
 
-/// Bounds on discovery. The legacy `manifest_for` used 64 scripts and 4 MiB;
-/// those are carried as configuration, not re-hard-coded.
+/// Bounds on discovery, carried as configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiscoveryLimits {
     pub scripts: usize,
@@ -601,7 +587,7 @@ impl PreparedEvent {
                     break;
                 };
                 report.commands_walked += 1;
-                // StepProcess (USA 0x2C59D0..0x2C5A54) never tests the count:
+                // The script step never tests the count:
                 // stream-reading handlers see the words a short count leaves
                 // out, while the walk still advances by the declared count.
                 let view = command.reading_stream(
@@ -742,7 +728,7 @@ fn collect(
     map_starts: &mut BTreeSet<u32>,
 ) {
     match command.opcode {
-        // Command_40: argument bit 7 reads the map number out of an event
+        // Command 0x40: argument bit 7 reads the map number out of an event
         // value, so the operand is not a literal and cannot be pre-resolved.
         0x40 => {
             let Some(word) = command.operands.first().copied() else {
@@ -761,9 +747,9 @@ fn collect(
                 dependencies.maps.push(entry);
             }
         }
-        // Native Start/SetParameter/FrameIn for CountDown carries no actor
-        // operand, but the factory (USA and Japan alike) always loads character4174
-        // MODEL1; catalog bands are build-independent.
+        // The countdown's start, parameters and frame-in carry no actor
+        // operand, but its factory (in every build) always loads character
+        // 4174 MODEL1; catalog bands are build-independent.
         0x1b => {
             if command.operands.first().is_some_and(|word| {
                 word & 0xffff == u32::from(crate::combat::countdown::WINDOW)
@@ -777,7 +763,7 @@ fn collect(
                 });
             }
         }
-        // Command_20: the character word is present only when argument bit 0 is
+        // Command 0x20: the character word is present only when argument bit 0 is
         // set; otherwise the target is the slot's default, which is runtime
         // state and not discoverable here.
         0x20 => {
@@ -827,7 +813,7 @@ fn collect(
             let Ok(decoded) = crate::commands::flow::command_06(command) else {
                 return;
             };
-            // USA Run 2C57DC queues nothing for a literal zero id.
+            // A literal zero id queues nothing.
             if decoded.id == 0 {
                 *current_file = None;
                 return;
@@ -888,21 +874,21 @@ fn collect(
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SubAnimationPresentation {
-    /// `+0x310`, `(slot << 24) | index`.
+    /// The sub-animation's clip word, `(slot << 24) | index`.
     pub clip_word: u32,
     /// The clip, addressed the way [`ActorPresentation::animation_clip`] is.
     pub clip: Option<ClipAddress>,
 
     pub counter: f32,
-    /// `$f23`: the frame the second controller was actually evaluated at this
+    /// The frame the second controller was actually evaluated at this
     /// Run.
     pub frame: f32,
 
     pub start_frame: f32,
     pub end_frame: f32,
-    /// `+0x324`.
+    /// The play speed.
     pub play_speed: f32,
-    /// `+0x318`; `-1` repeats for ever.
+    /// The repeat count; `-1` repeats for ever.
     pub repeats: i32,
     /// Rows of the main clip's pose the second controller won this Run.
     pub tracks: usize,
@@ -921,7 +907,7 @@ pub struct NodeColourRatePresentation {
     pub value: [f32; 4],
 }
 
-/// One attached SPF palette animation's live +0x5C, identified by its
+/// One attached SPF palette animation's live state, identified by its
 /// owning FSS mesh and FPS record address. Duplicate IDs remain independent.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodePaletteMorphPresentation {
@@ -934,7 +920,7 @@ pub struct NodePaletteMorphPresentation {
     pub value: f32,
 }
 
-/// One attached FPS/IDOM modifier's retained live field, preserving native
+/// One attached FPS/IDOM modifier's retained live field, preserving the game's
 /// attachment order and record identity for duplicate slots and names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NodeTextureModifierPresentation {
@@ -1050,19 +1036,19 @@ pub struct ActorPresentation {
     pub dynamics_applied: usize,
     /// The last request each face sub-system received.
     pub face: FaceState,
-    /// The model's wave modifier grids, as this Run's Apply writes them.
+    /// The model's wave modifier grids, as this Run's apply step writes them.
     pub waves: Vec<crate::wave_modifier::WavePresentation>,
-    /// The model's CLensFlare elements, with their MakeFlare streaks.
+    /// The model's lens-flare elements, with their flare streaks.
     #[serde_as(as = "crate::snapshot::Shared")]
     pub lens_flares: Arc<[crate::lens_flare::LensFlarePresentation]>,
 
     pub palette_morph: lycoris_formats::palette_morph::LiveParameters,
 
     pub colour_rate: [f32; 4],
-    /// Named Command32 rows by concatenated FSS ordinal. Each value is the
+    /// Named command 0x32 rows by concatenated FSS ordinal. Each value is the
     /// complete rate for that object, including inherited unnamed plays.
     pub node_colour_rates: Vec<NodeColourRatePresentation>,
-    /// Final local +0x40 scale of nodes reached by Command32 Scale.
+    /// Final local scale of nodes reached by command 0x32 Scale.
     pub node_scales: Vec<NodeScalePresentation>,
     /// Exact per-mesh SPF palette records after SAF and AutoRate writes.
     pub node_palette_morphs: Vec<NodePaletteMorphPresentation>,
@@ -1078,9 +1064,10 @@ pub struct ActorPresentation {
     pub fog: bool,
 }
 
-/// Ordinary model handler camera ownership. AttachData binds only authored
-/// SSF+8C bit0 objects; a clone inherits the camera pointer, while its renderer
-/// constructor clears +20E low3 instead of copying the source bucket bits.
+/// Ordinary model handler camera ownership. Attaching the data binds only
+/// objects with authored SSF +0x8C bit 0; a clone inherits the camera pointer,
+/// while its renderer constructor clears the low three bucket bits instead of
+/// copying the source's.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -1113,15 +1100,14 @@ impl ActorPresentation {
 pub struct NodeVisibilityPresentation {
     pub node: u32,
     pub value: f32,
-    /// `None` for a gated row (Run 219160 hides it below 0.5). `Some` for an
-    /// ungated object CSsfHandler2::SetVisibility 312B04/312838 wrote: its
-    /// sticky `+0x6C` bit 0x40, while `value` is the `+0x200` its gated
-    /// children still inherit.
+    /// `None` for a gated row (hidden below 0.5). `Some` for an ungated object
+    /// the handler's visibility set wrote: its sticky object-flag bit 0x40,
+    /// while `value` is the visibility its gated children still inherit.
     pub hidden_6c_40: Option<bool>,
 }
 
 /// An actor's visibility rows: the auto-rate visibility channels (gated),
-/// then each ungated object holding a forced `+0x6C` bit 0x40.
+/// then each ungated object holding a forced object-flag bit 0x40.
 fn node_visibility_rows(actor: &crate::actors::Actor) -> Vec<NodeVisibilityPresentation> {
     let fields = |node: u32| actor.animation.applied.object_fields(node as usize);
     let channels = actor.auto_rate.node_visibilities();
@@ -1169,9 +1155,9 @@ pub struct NodeScalePresentation {
 
 /// The particle half of a snapshot.
 ///
-/// One row per Run, not per emitter: `particles.md` rule 6 makes every
-/// emitter's `Emit` precede every engine's integration, so births and deaths
-/// are properties of the tick. The per-element rows are
+/// One row per Run, not per emitter: every emitter's emission precedes every
+/// engine's integration, so births and deaths are properties of the tick. The
+/// per-element rows are
 /// [`TickSnapshot::sprites`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -1193,19 +1179,19 @@ pub struct ParticlePresentation {
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HeadLookPresentation {
-    /// `[option+0x04]`: bit 0 IK, bit 1 ease, bit 2 a capture is armed.
+    /// Bit 0 IK, bit 1 ease, bit 2 a capture is armed.
     pub flags: u8,
-    /// `+0x10`/`+0x14`, the offset-applied unclamped pair.
+    /// The offset-applied unclamped pair.
     pub raw: [f32; 2],
-    /// `+0x18`/`+0x1C`, the clamped pair the ease aims at.
+    /// The clamped pair the ease aims at.
     pub target: [f32; 2],
-    /// `+0x20`/`+0x24`, what the IK turns the chain by.
+    /// What the IK turns the chain by.
     pub current: [f32; 2],
-    /// `+0x38`/`+0x44`, the two independent per-axis frame counters.
+    /// The two independent per-axis frame counters.
     pub counters: [f32; 2],
-    /// `+0x5C`, the stored capture duration.
+    /// The stored capture duration.
     pub duration: f32,
-    /// `[option+0x320]/[+0x324]`.
+    /// The character option's gaze pair.
     pub gaze: [f32; 2],
     /// Joint rotations the solve produced this Run.
     pub joints: usize,
@@ -1262,22 +1248,13 @@ impl PublishedTrack {
 
 /// One actor's published track rows, immutable and shared.
 ///
-/// Plan section 3's "never overwrite leased state" is ownership here, exactly
-/// as it is for [`crate::history::TickLease`]: a page is built once, hashed
-/// once, and from then on only ever *read* through an `Arc`. A Run that finds
-/// an actor's rows unchanged republishes the same page instead of copying and
-/// re-hashing them, so two retained ticks may reference one page — and neither
-/// can be disturbed by a later Run, because nothing can obtain a `&mut` to a
-/// page that has been published.
-///
-/// The cached [`PosePage::digest`] is what makes publication cheap. The rows
-/// dominate a cutscene snapshot, and hashing them per Run was the whole of the
-/// publication stage's cost; hashing them once per *change* leaves a Run that
-/// changed nothing with 32 bytes to fold in. The encoding is a track's sixteen
-/// name bytes, a presence mask over [`crate::animation_driver::TRACK_POSE_LANES`]
-/// and the present lanes' bit patterns — so "absent" and "sampled to exactly
-/// zero" stay different digests, which is the distinction the pose store exists
-/// to keep.
+/// A page is built once, hashed once, and from then on only *read* through an
+/// `Arc`, as for [`crate::history::TickLease`]: a Run that finds an actor's
+/// rows unchanged republishes the same page, so retained ticks may share one
+/// and none can be disturbed later. The cached [`PosePage::digest`] keeps
+/// publication cheap. The encoding is a track's sixteen name bytes, a presence
+/// mask over [`crate::animation_driver::TRACK_POSE_LANES`] and the present
+/// lanes' bit patterns, so "absent" and "sampled to exactly zero" differ.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PosePage {
     tracks: Vec<PublishedTrack>,
@@ -1288,8 +1265,8 @@ pub struct PosePage {
     digest: [u8; 32],
 }
 
-/// Native hierarchy object channels retained between controller stores. USA
-/// SetValues2201C8..D4 skips apply-once entries after controller+6A is set;
+/// Hierarchy object channels retained between controller stores. Setting the
+/// SAF values skips apply-once entries after the controller has applied them;
 /// that is a no-store, not a restoration of the model's authored transform.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedLocalTransform {
@@ -1309,7 +1286,7 @@ pub struct PublishedRgbaModifier {
     pub value: [f32; 4],
 }
 
-/// Native hierarchy object+0x200, retained independently of the current SAF
+/// A hierarchy object's visibility, retained independently of the current SAF
 /// write list and keyed by exact selected-model identity.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedObjectVisibility {
@@ -1384,7 +1361,7 @@ impl PosePage {
             }
         }
         // Keep the historical page digest byte-for-byte stable when no morph
-        // controller is present. When there are writes, fold their native
+        // controller is present. When there are writes, fold their
         // control-list order and every field that selects the destination.
         if !morph_writes.is_empty() {
             scratch.extend_from_slice(&(morph_writes.len() as u32).to_le_bytes());
@@ -1586,10 +1563,10 @@ pub struct ActorPosePresentation {
     /// exactly as it read the owned vector it replaces.
     #[serde_as(as = "crate::snapshot::Shared")]
     pub tracks: Arc<PosePage>,
-    /// Persistent object+0x208 parent candidates, keyed by exact model object.
+    /// Persistent parent-link candidates, keyed by exact model object.
     /// They remain published when a later clip has no type-26 track.
     pub link_parents: Vec<PublishedLinkParent>,
-    /// Retained object+0x214 by exact selected-model FSS identity.
+    /// Retained target rolls by exact selected-model FSS identity.
     pub target_rolls: Vec<PublishedTargetRoll>,
 
     pub billboards: Vec<PublishedBillboardRotation>,
@@ -1632,7 +1609,7 @@ pub(crate) fn publish_link_parents(
         .collect()
 }
 
-/// One native object+0x214 value, including a write retained across clips.
+/// One object's target roll, including a write retained across clips.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PublishedTargetRoll {
     pub object: crate::animation_colour::ColourObjectId,
@@ -1672,7 +1649,8 @@ pub struct PublishedObjectColour {
     pub name: [u8; TRACK_NAME_BYTES],
     pub value: [f32; 4],
     pub value_written: bool,
-    /// Native renderer +59D bits0..1; None retains the constructor state.
+    /// The renderer's persistence flags bits 0..1; None retains the
+    /// constructor state.
     pub persistence_flags_59d: Option<u8>,
 }
 
@@ -1766,9 +1744,10 @@ pub struct MessagePresentation {
 pub struct MapPresentation {
     pub displayed: Option<u32>,
     pub object_registration: u64,
-    /// Base renderer +59D at this map resource's actual CreateTree admission.
-    /// Per-class SetPersistenceAll(false) follows creation, independently of
-    /// animation sampling and later changes to global37F130.
+    /// The base renderer persistence flags when this map resource's tree was
+    /// created. Clearing every persistence flag per class follows creation,
+    /// independently of animation sampling and later changes to the global
+    /// persistence flag.
     pub renderer_constructor_flags_59d: Option<u8>,
     pub transition: Option<MapTransition>,
     /// The four slots as `(map, status)`.
@@ -1779,20 +1758,20 @@ pub struct MapPresentation {
     pub environment_phases: Option<crate::world::background_global::EnvironmentPhases>,
 
     pub animation: crate::world::map_animation::MapAnimationClock,
-    /// Native SC4A absolute Root store made before the background SAF stage.
+    /// Script command 0x4A's absolute Root store made before the background SAF stage.
     pub root_position_before_animation: Option<crate::world::background_vibration::RootPosition>,
     pub object_display: Vec<(usize, f32)>,
     /// Per-object colour RGB, visibility and scale left by the background
-    /// CAutoRateManager's named records; alpha is in `object_display`.
+    /// auto-rate manager's named records; alpha is in `object_display`.
     pub object_rates: Vec<crate::world::map_display::ObjectRate>,
     /// Palette-morph fields the background manager's named records wrote.
     pub palette_morphs: Vec<NodePaletteMorphPresentation>,
-    /// The map tree's wave modifier grids, as this Run's Apply writes them.
+    /// The map tree's wave modifier grids, as this Run's apply step writes them.
     pub waves: Vec<crate::wave_modifier::WavePresentation>,
-    /// The map tree's CLensFlare elements, with their MakeFlare streaks.
+    /// The map tree's lens-flare elements, with their flare streaks.
     #[serde_as(as = "crate::snapshot::Shared")]
     pub lens_flares: Arc<[crate::lens_flare::LensFlarePresentation]>,
-    /// CProjectorManager's projectors and this Run's targets, for the
+    /// The projector manager's projectors and this Run's targets, for the
     /// renderer's projection pass.
     #[serde(default)]
     #[serde_as(as = "crate::snapshot::Shared")]
@@ -1800,19 +1779,19 @@ pub struct MapPresentation {
     pub object_animation: crate::world::map_object_animation::State,
 
     pub environment_colour: Option<u32>,
-    /// Native retained manager RGB for qualified static/script ownership.
+    /// Retained manager RGB for qualified static/script ownership.
     pub ambient: Option<[f32; 4]>,
     /// Whether the event still owns the colour; a released animation leaves
     /// its last word installed only until a map day channel writes again.
     pub environment_colour_animation_active: bool,
-    /// The active camera's FOGCOL and fog rates as SetValue types 82-88
-    /// stored them, around this Run's SetWldFog.
+    /// The active camera's FOGCOL and fog rates as SAF entry types 82-88
+    /// stored them, around this Run's world fog.
     pub camera_fog: crate::camera_runtime::CameraFogStores,
-    /// gpLightManager's sky +0x370 and ground +0x380 as SetValue types
-    /// 332-335 stored them (228F10, 228FF0) since the tree installed its
-    /// hemisphere; `None` leaves the tree's.
+    /// The light manager's sky and ground colours as SAF entry types 332-335
+    /// stored them since the tree installed its hemisphere; `None` leaves the
+    /// tree's.
     pub hemisphere: [Option<[f32; 3]>; 2],
-    /// ObjectManager +0x4470/+0x4474 (CLightGlare/CLightFlare) +0xA0..+0xAF.
+    /// The object manager's light glare and light flare settings.
     pub light_filters: crate::world::background_environment::LightSnapshot,
     pub visibility: crate::background::BackgroundVisibility,
 
@@ -1892,7 +1871,7 @@ pub struct ActorParticlePresentation {
     /// The owning character's handler object draw gate. False suppresses the
     /// engine chains without retiring their emitters or live pools.
     pub drawn: bool,
-    /// The owner's effective programmable renderer rate. ParticleEngine2
+    /// The owner's effective programmable renderer rate. The particle engine
     /// applies the same four lanes before its sprite record modulation.
     pub colour_rate: [f32; 4],
     /// Per-node visibility for particle bindings in this package.
@@ -1929,11 +1908,11 @@ impl ActorParticlePresentation {
 pub struct TickSnapshot {
     pub tick: Tick,
     pub generation: SessionGeneration,
-    /// The `gfSyncCount` this Run executed at.
+    /// The sync count this Run executed at.
     pub sync: f32,
-    /// Retained global visual stores and any explicitly admitted native copy plan.
+    /// Retained global visual stores and any explicitly admitted copy plan.
     pub global_visual: crate::world::global_visual::GlobalVisualState,
-    /// The native background query payload and the source that last wrote it.
+    /// The background query payload and the source that last wrote it.
     pub background_query: crate::world::fall_ground::BackgroundQueryState,
     /// Live actors in character-slot index order.
     pub actors: Vec<ActorPresentation>,
@@ -1963,7 +1942,7 @@ pub struct TickSnapshot {
     pub dissolve: Option<crate::fade::DissolveFrame>,
     pub battle_in: Option<crate::combat::presentation::BattleInFrame>,
     pub myopia: Option<crate::combat::myopia::MyopiaFrame>,
-    /// Character mosaic filters (Command37 family 2) ready to draw.
+    /// Character mosaic filters (command 0x37 family 2) ready to draw.
     pub mosaics: Vec<crate::tail_effects::MosaicDraw>,
     pub battle_windows: Option<crate::combat::window_frame::BattleWindowFrame>,
     pub script_sprites: Vec<crate::script_sprites::PublishedSprite>,
@@ -1974,7 +1953,7 @@ pub struct TickSnapshot {
     /// record's own corners and UVs. `M = R(theta) * diag(Sx, Sy)` is the
     /// renderer's, so the quad is published unapplied.
     pub sprites: Vec<crate::particles::SpriteElement>,
-    /// Fixed world-space Tail37 meshes, with native ring/material ownership.
+    /// Fixed world-space tail-effect meshes, with the game's ring/material ownership.
     pub tails: Vec<crate::tail_effects::TailDraw>,
     /// Immutable FISP/FIS sources and one binding per map engine, separate
     /// from the dynamic sprite rows. Assets stay pinned across map retirement.
@@ -2002,13 +1981,10 @@ impl TickSnapshot {
     /// Retained bytes, for the history budget.
     ///
     /// A [`PosePage`] shared with an earlier retained tick is charged to **both**
-    /// ticks. The figure is therefore an upper bound on what the ring actually
-    /// holds — resident bytes fall as sharing rises — and that is the direction
-    /// the 128 MiB ceiling must err in: the alternative, charging a page only to
-    /// the tick that produced it, under-reports the moment that tick is evicted
-    /// while a later one still references the page. The published figure stays
-    /// comparable, tick for tick, with the owned-vector representation it
-    /// replaces.
+    /// ticks, so the figure is an upper bound on what the ring holds: the
+    /// direction the 128 MiB ceiling must err in, since charging a page only to
+    /// the tick that produced it under-reports once that tick is evicted while
+    /// a later one still references the page.
     pub fn bytes(&self) -> usize {
         #[cfg(feature = "step2-debug")]
         let debug_bytes = self
@@ -2084,11 +2060,10 @@ impl TickSnapshot {
 
     /// A stable digest of everything this snapshot publishes.
     ///
-    /// Floats enter as their **bit patterns**: `runtime-tests-audit.md` records
-    /// bitwise equality assertions including `-0.0` rows, so a digest that
-    /// normalised signed zero could call two different states equal. Field
-    /// order is the declaration order and every sequence is already in an
-    /// explicit engine order, so the digest never depends on iteration order.
+    /// Floats enter as their **bit patterns**, so `-0.0` and `0.0` rows stay
+    /// distinct states. Field order is the declaration order and every sequence
+    /// is already in an explicit engine order, so the digest never depends on
+    /// iteration order.
     pub fn digest(&self) -> String {
         let mut hasher = lycoris_core::digest::Digest::new();
         let mut word = |value: u32| hasher.update(&value.to_le_bytes());
@@ -2364,7 +2339,7 @@ impl TickSnapshot {
             }
             // Initial FPS/IDOM values already belong to immutable package
             // identity. Only changed live records alter this presentation's
-            // digest; duplicates retain their native attachment identity.
+            // digest; duplicates retain their own attachment identity.
             let changed = actor
                 .texture_modifiers
                 .iter()
@@ -2672,7 +2647,7 @@ impl TickSnapshot {
             }
         }
         word(self.map.visibility.display(0).map_or(2, u32::from));
-        // ChangeBgZone's slot-0 zone (273DB8), ordered against that display.
+        // The slot-0 zone change's zone, ordered against that display.
         if let Some((zone, after_display)) = self.map.visibility.zone_state(0) {
             word(0x5a4f_4e45);
             word(u32::from(zone) | (u32::from(after_display) << 8));
@@ -2974,8 +2949,8 @@ pub struct RunOutcome {
     /// The digest of the snapshot this Run published.
     pub digest: String,
     /// Set when the history refused the publication. The Run still executed:
-    /// plan section 3 requires every engine Run to execute, so a full history
-    /// is backpressure on the *reader*, never a dropped simulation step.
+    /// every engine Run executes, so a full history is backpressure on the
+    /// *reader*, never a dropped simulation step.
     pub publication_refused: Option<HistoryError>,
     /// Typed events the application must act on.
     pub events: Vec<SessionEvent>,
@@ -2997,8 +2972,7 @@ pub struct PictureReport {
 }
 
 /// Lifecycle. A closed or failed session refuses further work and releases its
-/// resources exactly once — the requirement kept from the six unretained
-/// legacy thread-affinity guards.
+/// resources exactly once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SessionState {
     Running,
@@ -3008,7 +2982,7 @@ pub enum SessionState {
     Closed,
 }
 
-// Version 80 restores native tutorial counters, controller selection, map
+// Version 80 restores tutorial counters, controller selection, map
 // script retirement and polar hit launch. These change simulation/replay
 // behavior, not ordinary game-save bytes or the BGS2 runtime fingerprint.
 // Older transcripts are rejected by the ordinary exact-version guard.
@@ -3081,7 +3055,7 @@ pub fn validate_map_readiness(records: &[MapReadiness], base: u64, target: u64) 
     Ok(())
 }
 
-/// External Window19 service facts, applied only at a journalled Run boundary.
+/// External save-menu window service facts, applied only at a journalled Run boundary.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SaveLoadHostEvent {
@@ -3138,27 +3112,28 @@ pub struct ReplayBoundary {
     pub battle_capture: Option<u64>,
     pub wide_display: Option<bool>,
     pub dialogue_mode: Option<crate::game_state::DialogueMode>,
-    /// Native config output selection, applied at this recorded Sync.
+    /// Config menu sound output selection, applied at this recorded Sync.
     pub sound_output: Option<u8>,
     pub battle_camera_homing: Option<bool>,
     pub settings_completion: Option<crate::world::game_mode::CampSettingsCompletion>,
     pub window_inputs: Vec<crate::message::WindowInput>,
     pub save_load_events: Vec<SaveLoadHostEvent>,
-    /// Native save-screen admission performed after this Run's script writes.
+    /// Save-screen admission performed after this Run's script writes.
     pub prepare_normal_save: bool,
     pub native_save: Option<crate::normal_save_native::NativeSaveRequest>,
-    /// OpeningTitleInit on the retained MainLoop after a native Reset1.
+    /// The opening title's init on the retained main loop after an in-game
+    /// reset.
     pub title_after_reset: Option<bool>,
-    /// Native retained-title EE manager fields observed before this Sync.
+    /// Retained-title sound manager fields observed before this Sync.
     pub title_sound_observation: Option<crate::world::audio::TitleSoundObservation>,
     /// A live Audio Language change, in effect from this Run on.
     pub primary_voice_source: Option<VoiceSourceSwitch>,
-    /// Speaker Settings: the four config+854 angles' bits from this Run on.
+    /// Speaker Settings: the config's four speaker-angle words from this Run on.
     pub speaker_angles: Option<[u32; 4]>,
 }
 
 /// The primary spoken-audio source a live Audio Language change selects;
-/// `None` returns speech to the game's own source. Voice lengths time native
+/// `None` returns speech to the game's own source. Voice lengths time the game's
 /// page waits, so the switch is a recorded host boundary like Dialogue Mode.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VoiceSourceSwitch {
@@ -3412,7 +3387,7 @@ impl PlaybackSession {
         Self::start_with_seed(prepared, assets, options, Some(ready.clone()), None, false)
     }
 
-    /// Resume the native title's settled map boundary before mode-3 script256.
+    /// Resume the title's settled map boundary before mode-3 script 256.
     /// No field trigger, player profile or hero initializer is substituted.
     pub fn start_map_script(
         prepared: PreparedEvent,
@@ -3451,8 +3426,8 @@ impl PlaybackSession {
         }
         let mut ready = ready.clone();
         if ready.provenance.source == crate::game_state::SeedSource::NormalSave {
-            // Title ReflectLoadData sets normal mode2 (USA385698), whose
-            // Step0 clears the saved menu gate before the map initializer.
+            // Reflecting the title's loaded data sets normal mode 2, whose
+            // step 0 clears the saved menu gate before the map initializer.
             ready.state.enter_normal_field_step0();
         }
         let startup = ready.state.config.startup_script();
@@ -3663,8 +3638,8 @@ impl PlaybackSession {
             }
             if startup_script {
                 world.enter_native_script_field(assets.as_mut())?;
-                // Step0 route1 (New Game and Strong seeds) only:
-                // InitializeDefaultLiveFlags after registration (USA3850A4).
+                // Step 0 route 1 (New Game and Strong seeds) only: the default
+                // live flags are initialized after registration.
                 let source = world
                     .session_seed
                     .as_ref()
@@ -3693,7 +3668,7 @@ impl PlaybackSession {
                 ));
             }
             world.install_native_persistence_main_loop(assets.as_ref())?;
-            // enter_native_field retained native Step3 state4. Its ordinary
+            // enter_native_field left the field step in state 4. Its ordinary
             // actor-phase owner waits for the initializer gate before task4
             // registration; the host then prepares the requested task artifact.
         } else if let Some(map) = title_map {
@@ -3739,10 +3714,10 @@ impl PlaybackSession {
 
         if title_map.is_none() && !field_active {
             let Self { world, assets, .. } = &mut session;
-            // MainLoop2B5A40 builds CPersistence and InitializeDB2B5B00 the
-            // DB dimensions before any task runs a script, so every isolated
+            // The main loop builds the persistence filter and the display
+            // dimensions before any task runs a script, so every isolated
             // route, seeded or not, owns the ordinary source-qualified display
-            // (Command68's CPersistence, Command67's BattleIn, USA2D7FB0)
+            // (command 0x68's persistence filter, command 0x67's battle-in)
             // before its first script command.
             world.install_source_visual_main_loop(assets.as_ref())?;
             world.hero_loading(assets.as_mut())?;
@@ -3751,7 +3726,7 @@ impl PlaybackSession {
             session.enter_trigger_map()?;
         }
 
-        // SettingMap274C80 clears skipped initializer guards before the
+        // Setting the map clears skipped initializer guards before the
         // event is installed. Preload has no interpreter borrow, so publish
         // its queued flag writes now, before an authored prologue can set them.
         for (flag, value) in std::mem::take(&mut session.world.field_transition_flags) {
@@ -3818,8 +3793,8 @@ impl PlaybackSession {
     /// default is the unique/first source candidate.
     ///
     /// The selected map's script 0 also supplies a conservative standalone-BGM
-    /// fallback. Its flag-8000 setup is what the console's script tester uses
-    /// to reconstruct field state that retail gameplay already owns. Only one
+    /// fallback. Its flag-8000 setup is what the game's script tester uses to
+    /// reconstruct field state that ordinary gameplay already owns. Only one
     /// unambiguous Set/Play pair is installed, before the map and the initial
     /// checkpoint; competing controls are diagnosed rather than guessed.
     fn enter_trigger_map(&mut self) -> io::Result<()> {
@@ -3869,19 +3844,14 @@ impl PlaybackSession {
             })
             .flatten();
         // The walked launch gate: what the config block held when the trigger
-        // fired (`docs/event_chain_notes.md` §3). The five global gates are
-        // already stripped by the analysis, so these are story flags only, and
-        // they are written the way `set_config_event_flag` writes flag 8000 —
-        // into the interpreter's live array and the persistent copy.
-        //
-        // **Except for an init trigger.** Its map script has already consumed
-        // these preconditions, launched the selected event and ended at the
-        // direct-session boundary. They are not post-launch state: for example,
-        // map 393 script 0 clears flag 1683 immediately before starting 660/2.
-        // Reapplying them would rewind the launcher. A contact (100-199) or map-local
-        // (RBAD/RLF) trigger is armed by the field or by map data, neither of
-        // which this session has, so nothing re-launches and its gate is
-        // written. The gate is reported either way.
+        // fired. The five global gates are already stripped, so these are
+        // story flags only, written as `set_config_event_flag` writes flag
+        // 8000. **Except for an init trigger**: its map script has already
+        // consumed these preconditions and launched the event (map 393 script
+        // 0 clears flag 1683 right before starting 660/2), so reapplying them
+        // would rewind the launcher. A contact (100-199) or map-local
+        // (RBAD/RLF) trigger is armed by data this session lacks, so nothing
+        // re-launches and its gate is written. The gate is reported either way.
         let init_launched = origin
             .kinds
             .contains(&crate::trigger_entry::TriggerKind::Init);
@@ -4156,10 +4126,10 @@ impl PlaybackSession {
     /// The source map script is run in a disposable world with the launcher's
     /// positive gates cleared. This supplies the same saved inventory and
     /// global event values as the real session, so field branches select their
-    /// native path. The pass must end map script 0 inside the explicit policy
+    /// usual path. The pass must end map script 0 inside the explicit policy
     /// bound; otherwise no state is accepted. Its clocks, flags, actors,
     /// audio, fades, messages and both RNG families are discarded. BGM and
-    /// Step3's held-black fade have their own source-backed entry rules above.
+    /// the field step's held-black fade have their own source-backed entry rules above.
     fn reconstruct_entry_visibility(
         &mut self,
         origin: &crate::trigger_entry::TriggerMapOrigin,
@@ -4293,15 +4263,15 @@ impl PlaybackSession {
     pub fn world(&self) -> &World {
         &self.world
     }
-    /// Available only after native ResetParameter completed its task and
-    /// character teardown and registered the fresh title task1.
+    /// Available only after the in-game parameter reset completed its task and
+    /// character teardown and registered the fresh title task 1.
     pub fn native_title_reset(&self) -> Option<crate::world::application_reset::TitleResetReceipt> {
         self.world.native_title_reset()
     }
     /// Install ordinary game playtime before the first Run; retained in replay.
-    /// The lens flare coverage values the renderer last held (retail keeps
-    /// them in EE state, CFlareCoverageInvestigator +0x42C), handed over just
-    /// before a snapshot so the restored picture starts from them.
+    /// The lens flare coverage values the renderer last held (the game keeps
+    /// them in EE state), handed over just before a snapshot so the restored
+    /// picture starts from them.
     pub fn set_lens_flare_coverage(&mut self, rows: Vec<crate::lens_flare::FlareCoverage>) {
         self.world.set_lens_flare_coverage(rows);
     }
@@ -4367,7 +4337,7 @@ impl PlaybackSession {
     }
 
     /// Record the final host settings choice at the same validated Sync as its
-    /// modal completion. Host device access never mutates the native player.
+    /// modal completion. Host device access never mutates the game's vibration player.
     pub fn complete_camp_settings_with_vibration(
         &mut self,
         request: crate::world::game_mode::CampSettingsRequest,
@@ -4594,7 +4564,7 @@ impl PlaybackSession {
         }
         self.pending_movie_input = input;
     }
-    /// Queue an active-high physical pad sample for the next native Run.
+    /// Queue an active-high physical pad sample for the next Run.
     /// The same boundary history used for movie feedback retains it for seeks.
     pub fn set_dissolve_capture_ready(&mut self, id: u64) {
         self.pending_dissolve_capture = Some(id);
@@ -4659,7 +4629,7 @@ impl PlaybackSession {
         let _ = enabled;
     }
 
-    /// A native configuration choice, applied and retained in the ordinary
+    /// An in-game configuration choice, applied and retained in the ordinary
     /// host-boundary journal so changing preferences cannot alter a replay.
     pub fn set_dialogue_mode(&mut self, mode: crate::game_state::DialogueMode) {
         self.pending_dialogue_mode = Some(mode);
@@ -4704,13 +4674,13 @@ impl PlaybackSession {
             .set_primary_voice_source(self.voice_source.as_deref(), &self.voice_plan)
     }
 
-    /// The native config menu records output changes at Sync. Csm applies
+    /// The config menu records output changes at Sync. The sound driver applies
     /// them on its next credited wake, including already keyed voices.
     pub fn set_sound_output(&mut self, mode: u8) {
         self.pending_sound_output = Some(mode & 3);
     }
 
-    /// Host Settings keeps the same native bit owner as Camp. Its accepted
+    /// Host Settings keeps the same bit owner as Camp. Its accepted
     /// edit is journaled at Sync so pauses and replays agree.
     pub fn set_battle_camera_homing(&mut self, homing: bool) -> io::Result<()> {
         self.resolve_deferred_digest();
@@ -4740,7 +4710,7 @@ impl PlaybackSession {
             ));
         }
         // A seeded session's Sound phase sends its saved choice each Run
-        // (run_native_bgm_sound), so Run 1 issues SetOutput on its own
+        // (run_native_bgm_sound), so Run 1 sets the output on its own
         // boundary. Sending it here would stamp a ledger operation at tick 0,
         // which belongs to no Run, and Run 1's commit refuses it.
         if let Some(seed) = self.world.session_seed.as_mut() {
@@ -4808,7 +4778,7 @@ impl PlaybackSession {
         Ok(())
     }
 
-    /// Queue one native save-screen admission for the next completed Run.
+    /// Queue one save-screen admission for the next completed Run.
     pub fn request_prepare_normal_save(&mut self) -> io::Result<()> {
         if self.pending_normal_save || self.normal_save_result.is_some() {
             return Err(io::Error::new(
@@ -4834,7 +4804,7 @@ impl PlaybackSession {
         self.normal_save_result = None;
     }
 
-    /// Native payload creation is a simulation event: timestamp and encoding
+    /// Save payload creation is a simulation event: timestamp and encoding
     /// are recorded, and the shared fast RNG advances on this completed Run.
     pub fn request_native_save(
         &mut self,
@@ -5128,7 +5098,7 @@ impl PlaybackSession {
         }
     }
 
-    /// One gameplay task's Run. Preview keeps playing past a task this port
+    /// One gameplay task's Run. Preview keeps playing past a task the engine
     /// cannot finish ([`Self::recover_phase`]); the Run loop itself owns Sync,
     /// Script, Sound and Publication.
     fn run_gameplay_phase(
@@ -5140,8 +5110,8 @@ impl PlaybackSession {
         match phase {
             RunPhase::BattleScene => {
                 self.world.run_title_mode()?;
-                // GameModeChangeProc USA2C45C0 dispatches an admitted field
-                // mode 1 to GameModeChangeProc_Field 2C42C0 in the Scene Run.
+                // The game-mode change dispatches an admitted field mode 1 to
+                // its field branch in the Scene Run.
                 self.world
                     .run_field_mode(self.assets.as_mut(), &mut self.interpreter)?;
                 if !self.world.native_reset_active() {
@@ -5153,7 +5123,7 @@ impl PlaybackSession {
                 }
             }
             RunPhase::EquipmentEffects => {
-                // Native global level2 SE task comes after Scene but before
+                // The global level-2 SE task comes after Scene but before
                 // Script/actors. Its own gate still performs cleanup during
                 // pause, so this phase remains in the outer loop.
                 self.world.battle_tick_effects(
@@ -5220,8 +5190,8 @@ impl PlaybackSession {
                         ..
                     } = self;
                     // The person submanager takes part in the actor phase
-                    // from CGame Step0's EnablePersonManager(true) (384FAC)
-                    // until its TaskEnd's EnablePersonManager(false) (385550);
+                    // from the game task's step 0 enabling the person manager
+                    // until its task end disables it;
                     // World::field_active spans exactly that, whichever
                     // route started the session.
                     if world.field_active && !world.battle.active() {
@@ -5235,7 +5205,8 @@ impl PlaybackSession {
                     }
                     world.run_actors_with_scripts(assets.as_mut(), sync, Some(interpreter))?;
                 }
-                // Collision's immediate map starts precede CGame's pad control.
+                // Collision's immediate map starts precede the game task's pad
+                // control.
                 self.drain_pending_script_starts()?;
             }
             RunPhase::Camera => {
@@ -5304,11 +5275,10 @@ impl PlaybackSession {
                     if world.battle.field_boot.is_some() {
                         world.run_battle_field_return(assets.as_mut(), interpreter)?;
                     }
-                    // USA GameTaskWatcher2B5174..5190 inserts CGame after
-                    // SceneAfter. In particular, Collision's map script gets
-                    // the Circle edge before CheckAround can start an NPC.
-                    // A released field row has left the task list (CTask::
-                    // Remove, ReleaseProcessTaskNum USA2B44E4).
+                    // The game task runs after the scene's after-step. In
+                    // particular, Collision's map script gets the Circle edge
+                    // before the look-around check can start an NPC. A
+                    // released field row has left the task list.
                     let field_removed = world.field_task_removed();
                     if (session_field || world.field_active)
                         && !world.battle.active()
@@ -5413,7 +5383,7 @@ impl PlaybackSession {
             )
     }
 
-    /// Preview keeps playing past a gameplay task this port cannot finish:
+    /// Preview keeps playing past a gameplay task the engine cannot finish:
     /// the rest of that task's Run is skipped, the failure is logged (and
     /// shown as a notice), and the Run continues with the next phase. Strict
     /// stops, as before.
@@ -5555,7 +5525,7 @@ impl PlaybackSession {
             && self.world.game_mode.menu.kind == 3
             && self.world.camp_item_sort_keys.is_none()
         {
-            // CCampItemListWindow::Init 407574 binds GetItemSortTable.
+            // The camp item list binds the item sort table at init.
             self.world.camp_item_sort_keys = self.assets.camp_item_sort_keys()?;
         }
         if self.world.messages.windows.needs_card_cursor_layout()
@@ -5657,9 +5627,9 @@ impl PlaybackSession {
                     "battle results task source binding mismatch",
                 ));
             }
-            // Task5 is a code overlay without a task class. Window3's native
-            // IsOverlayRunning(5,false) admits the loaded readiness3 owner,
-            // including while SetProcessTask's hold flag remains set.
+            // Task 5 is a code overlay without a task class. Window 3's
+            // overlay-running test admits the loaded readiness-3 owner,
+            // including while the process task's hold flag remains set.
             if !self.world.application.publish_artifact(artifact)
                 || !self.world.application.publish_preloaded(5)
             {
@@ -5672,8 +5642,8 @@ impl PlaybackSession {
                 .windows
                 .set_overlay_running(crate::message::window::Overlay::BattleEnd, true);
         }
-        // GameModeChangeProc_Field USA2C4378's SetProcessTask(2,3) also asks
-        // for the field source when no field row was live.
+        // The field game-mode change's process task (2, 3) also asks for the
+        // field source when no field row was live.
         if (self.world.battle.runtime.is_some() || self.world.game_mode.pending == 1)
             && self
                 .world
@@ -5742,11 +5712,11 @@ impl PlaybackSession {
         // has succeeded. A transient IO retry cannot lose an admission.
         self.prepare_and_stage_bgm_run()?;
         self.commit_map_readiness(map_admissions)?;
-        // The previous Run's published list was painted (USA208B48).
+        // The previous Run's published list was painted.
         self.world.global_visual.finish_persistence_painting();
         if self.world.global_visual.source_qualified_host_aa() {
             // Host source preparation can fail before a Run. Commit the
-            // early native header only once those admissions succeed, still
+            // early header only once those admissions succeed, still
             // before Sync/task callbacks and the published prepared list.
             self.world
                 .global_visual
@@ -5778,7 +5748,7 @@ impl PlaybackSession {
                 .and_then(|value| value.parse::<f64>().ok())
         });
         for phase in RUN_ORDER {
-            // Native scene pause keeps the outer frame/input/publication loop
+            // Scene pause keeps the outer frame/input/publication loop
             // alive. No gameplay task receives a zero delta: its Run is skipped.
             if simulation_held
                 && !(phase == RunPhase::BattleScene && self.world.in_game_pause.last_mask & 3 == 0)
@@ -5803,12 +5773,12 @@ impl PlaybackSession {
             let mut publication_probe = None;
             match phase {
                 RunPhase::Sync => {
-                    // Elapsed playtime belongs to CPSTask::VSyncHandler,
-                    // outside the scene's pause gate (USA 0x12CBFC..0x12CC38).
+                    // Elapsed playtime belongs to the vsync handler, outside
+                    // the scene's pause gate.
                     if let Some(clock) = self.world.playtime.as_mut() {
                         clock.advance();
                     }
-                    // CRadiScene samples Random before IsPause; that outer
+                    // The scene samples a random number before its pause test; that outer
                     // scene sample still occurs while gameplay is suspended.
                     self.interpreter.refresh_scene_random();
 
@@ -5978,7 +5948,7 @@ impl PlaybackSession {
                                 .config
                                 .set_battle_camera_homing(homing);
                         }
-                        // Reset the native held/repeat state at the recorded
+                        // Reset the pad's held/repeat state at the recorded
                         // Sync, equally for live, seek and portable replay.
                         // Clearing it on host acknowledgment would leave
                         // replay's original confirm held after child return.
@@ -6010,26 +5980,25 @@ impl PlaybackSession {
                             pad.pressed = 0;
                             pad.released = 0;
                         }
-                        // CRadiPad::ReadPad USA2BDEE0..2BDF20 compares this
-                        // sample with the words the previous Run stored
-                        // (Radi+0x52C..+0x538, held here as warp/right axes).
+                        // The pad read compares this sample with the words the
+                        // previous Run stored (held here as warp/right axes).
                         let [lx, ly] = self.world.warp_axis.map(i32::from);
                         let [rx, ry] = self.world.right_stick_axis.map(i32::from);
                         pad.zero_sign_flips([lx, ly, rx, ry]);
                         self.field_pad = pad;
-                        // CRadiPad::ReadPad USA2BE0F8..2BE188 ORs the left
-                        // stick's directions into the held word only while
-                        // pad+0x58 (Radi+0x580) is non-zero; with the byte
-                        // clear (2BE0FC) the stick sets no direction bit, so
-                        // the new-press and repeat words carry none either.
+                        // The pad read ORs the left stick's directions into the
+                        // held word only while the "left stick acts as D-pad"
+                        // byte is non-zero; with it clear the stick sets no
+                        // direction bit, so the new-press and repeat words
+                        // carry none either.
                         let directions = if *self.world.stick_as_dpad_mut() != 0 {
                             pad.native_direction_bits()
                         } else {
                             0
                         };
-                        // ReadPad's edge word (2BE244..2BE260) is held & !the
-                        // previous Run's held, which carried the directions
-                        // that Run folded (2BE180..2BE188), if any.
+                        // The pad's edge word is held & !the previous Run's
+                        // held, which carried the directions that Run folded,
+                        // if any.
                         let previous_directions =
                             std::mem::replace(&mut self.world.pad.stick_directions, directions);
                         let pressed = pad.pressed | (directions & !previous_directions);
@@ -6043,14 +6012,13 @@ impl PlaybackSession {
                             .messages
                             .windows
                             .set_save_load_pad(pressed, window_repeat);
-                        // Camp lists also page from this repeat word (Radi+54C,
-                        // CCampCursor::Run USA31F1A0/31F238), so keep L2/R2.
+                        // Camp lists also page from this repeat word, so keep
+                        // L2/R2.
                         camp_window_directions =
                             window_repeat & (0x00f0 | crate::pad::L2 | crate::pad::R2);
                         camp_window_edges = pressed & 0x00f0;
                         if self.world.run_input.is_none() {
-                            // A newly pressed button drops the directions
-                            // (CCampCursor::Run USA31EF60..31EF78).
+                            // A newly pressed button drops the directions.
                             let shoulder = self.world.messages.windows.shoulder_input(pressed);
                             self.world.run_input = crate::world::pad::window_input_from_words(
                                 pressed,
@@ -6058,9 +6026,8 @@ impl PlaybackSession {
                                 shoulder,
                             );
                         }
-                        // CMovieManager::Run USA2BDC48..2BDC5C stops a
-                        // skippable movie on the repeat word (Radi+0x54C &
-                        // 0x6008), not the held one.
+                        // The movie manager stops a skippable movie on the
+                        // repeat word (& 0x6008), not the held one.
                         input.buttons |= window_repeat;
                     }
                     self.world.warp_axis = self
@@ -6092,8 +6059,8 @@ impl PlaybackSession {
                     let debug_held = false;
                     #[cfg(feature = "step2-debug")]
                     if debug_clears_input_pulses {
-                        // TaskEnd clears both pads' pressed/repeat words after
-                        // ReadPad. Held buttons, analog axes and held history
+                        // The task end clears both pads' pressed/repeat words
+                        // after the pad read. Held buttons, analog axes and held history
                         // survive; a held Start must not synthesize a new edge.
                         self.field_pad.pressed = 0;
                         self.world.pad.edge = 0;
@@ -6119,14 +6086,14 @@ impl PlaybackSession {
                     if let Some(id) = boundary.as_ref().and_then(|record| record.battle_capture) {
                         self.world.battle.presentation.capture_ready(id);
                     }
-                    // The movie/data-center tail is outside IsPause in the
-                    // native scene handler; host completion remains live.
+                    // The movie/data-center tail is outside the pause test in the
+                    // game's scene handler; host completion remains live.
                     let feedback = boundary.as_ref().and_then(|record| record.movie_feedback);
                     self.world.run_movie_boundary(sync, input, feedback);
                     self.world
                         .run_battle_task_watcher(self.assets.as_mut(), &mut self.interpreter)?;
                     if simulation_held {
-                        // ReadPad still samples and repeats during native
+                        // The pad read still samples and repeats during a scene
                         // pause, but the frozen window owners cannot buffer
                         // those pulses for their next Run. The semantic queue
                         // only bridges the viewer and Run clocks; discard its
@@ -6249,7 +6216,8 @@ impl PlaybackSession {
                     }
                     #[cfg(feature = "step2-debug")]
                     {
-                        // Task list: SceneAfter3, CGame3, FreeCamera3, Target12.
+                        // Task list: scene after-step 3, game task 3, free
+                        // camera 3, target 12.
                         // Camera/listener consumed the pre-control copy above.
                         self.world.run_debug_free_camera(self.field_pad, sync);
                         self.world.run_debug_free_camera_target()?;
@@ -6559,8 +6527,8 @@ impl PlaybackSession {
             let scheduled = recorded
                 .iter()
                 .any(|record| record.serial == resource.serial);
-            // Restored native-ready slots require real host data even if no
-            // future journal admission exists for them.
+            // Restored slots the game already marks ready require real host
+            // data even if no future journal admission exists for them.
             let answer = self
                 .assets
                 .poll_map_preparation(resource, already_ready || scheduled)?;
@@ -7252,12 +7220,10 @@ fn camera(
 }
 
 /// The actor whose palettes a draw uses. A clone owns no texture animation:
-/// `CPolygonObject::AddSpfTextureAnimation` (0x0020A680) runs only from
-/// CreateTree, and `CPolygonObject2::Clone` (0x00307230..0x0030769C) points
-/// the clone's replace-CLUT table (+0x840) and hooks at the source's buffers
-/// (entry byte +2 = 1, not owned). The CLUTs the source's
-/// `CPaletMorphing::SetTexture` (0x00269F60) writes are therefore what the
-/// clone, e.g. a battle bust-up, draws, so a cure reaches it at once.
+/// texture animations are added only when a tree is created, and a clone
+/// points its replace-CLUT table and hooks at the source's buffers (not
+/// owned). The CLUTs the source's palette morphing writes are therefore what
+/// the clone, e.g. a battle bust-up, draws, so a cure reaches it at once.
 fn palette_owner<'a>(
     actors: &'a ActorStore,
     actor: &'a crate::actors::Actor,
@@ -7653,18 +7619,11 @@ pub struct PublicationStats {
 
 /// The publication path's per-actor pose pages.
 ///
-/// Plan section 3 requires a warm Run to allocate nothing and forbids
-/// overwriting leased state, and those two pull in opposite directions for a
-/// 240-tick history of *distinct* poses: the rows a Run publishes must outlive
-/// the Run. This cache resolves them the only way that keeps both: a page is
-/// immutable once built, and a Run that finds an actor's rows unchanged
-/// publishes the same page again — no copy, no allocation, and no hash. The
-/// pages a Run does have to build are the ones whose rows actually moved.
-///
-/// The change test is the rows themselves, not a revision counter on the world:
-/// the world stays exactly as the animation stage and the checkpoint left it,
-/// and a restored checkpoint is compared like any other Run rather than needing
-/// its own invalidation path.
+/// A warm Run allocates nothing and leased state is never overwritten, yet the
+/// rows a Run publishes must outlive it: a page is immutable once built, and a
+/// Run that finds an actor's rows unchanged publishes the same page again (no
+/// copy, allocation or hash). The change test is the rows themselves, not a
+/// revision counter, so a restored checkpoint is compared like any other Run.
 #[derive(Debug, Default)]
 pub struct PublicationCache {
     slots: Vec<Option<CachedPage>>,
@@ -8031,8 +7990,8 @@ mod camera_display_publication_tests;
 #[path = "../tests/unit/session/seeded_event_visual_bootstrap_tests.rs"]
 mod seeded_event_visual_bootstrap_tests;
 
-/// Rewinds for the engine's unit tests, the way a host does them now that a
-/// session keeps no history.
+/// Rewinds for the engine's unit tests, the way a host does them: a session
+/// keeps no history.
 #[cfg(test)]
 pub(crate) mod test_replay {
     use super::*;

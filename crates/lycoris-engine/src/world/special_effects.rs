@@ -5,7 +5,7 @@ pub struct SpecialEffectElement {
     pub id: u32,
 
     pub value: u32,
-    /// Class-owned USA fields: applied amount, or the two field Run counters.
+    /// Class-owned fields: applied amount, or the two field Run counters.
     pub runtime: [u32; 2],
 }
 
@@ -24,21 +24,21 @@ pub struct SpecialEffectCollection {
     pub owners: Vec<CharacterEffects>,
     /// False for older query-only fixture owners; they cannot accept mutations.
     pub equipment_owned: bool,
-    /// USA manager+34, initialized to zero at2843AC. Distinct from camp halts.
+    /// The manager's run halt, zero at start. Distinct from camp halts.
     pub run_halt: u8,
-    /// USA overlay-global380BE0, retained by the single owned field manager.
-    /// Zeroed with the overlay BSS, not recomputed from elements or flag914.
+    /// The hunter effect's global count, retained by the single owned field
+    /// manager. Zero at start, not recomputed from elements or flag 914.
     pub hunter_count: i32,
-    /// USA CSEElement_ChangeKickSE::m_iCount 380BE8 and
-    /// CSEElement_AvoidSymbol::m_iCount 380BF0, retained like hunter_count.
+    /// The kick-sound and symbol-avoid effects' global counts, retained like
+    /// `hunter_count`.
     pub kick_count: i32,
     pub avoid_count: i32,
     pub skill_parameters: Vec<[u32; 6]>,
 }
 
 impl SpecialEffectCollection {
-    /// USA ItemConsumeEffect -> P24 recovery. Native aborts the first match
-    /// of 0016,1016,9016,B016 before changing HP. Their Finish owners are not
+    /// Item consumption's recovery. It aborts the first match of
+    /// 0016,1016,9016,B016 before changing HP. Their Finish owners are not
     /// admitted here: any matching live record refuses the entire batch.
     pub(super) fn prepare_camp_recovery_9016(
         &self,
@@ -125,8 +125,8 @@ impl SpecialEffectCollection {
             owner.character == character && (character < 305 || owner.variant == variant)
         })
     }
-    /// Abort2E4970's match: a live record of the owner with this low16, or
-    /// any live record for ID0.
+    /// The abort's match: a live record of the owner with this low16, or
+    /// any live record for ID 0.
     pub(super) fn has_live_record(&self, owner: (u32, u32), id: u32) -> bool {
         self.for_character(owner.0, owner.1).is_some_and(|effects| {
             effects
@@ -193,12 +193,11 @@ impl World {
 #[path = "../../tests/unit/world/special_effects/tests.rs"]
 mod tests;
 
-/// USA ExecuteSpecialEffect_Main 2E0338..2E03C4 and each type row's own
-/// category test, before any element or immediate writer. Category table
-/// 372F60 returns -1 for 3, 4, 6..8 and A, and for 0, 1, B and D unless
-/// config flag 220 (battle) is set. Type table 372D50 sends types >= 0x83
-/// and its 2E43E0 rows to -1. The grow rows 2E16A0 and tactic row 2E27B0
-/// also need 220 clear; 3D (2E1FC8) and 7A..7C (2E36E8..2E39A0) need it set.
+/// Effect admission and each type row's own category test, before any
+/// element or immediate writer. The category table answers -1 for 3, 4, 6..8
+/// and A, and for 0, 1, B and D unless config flag 220 (battle) is set. The
+/// type table sends types >= 0x83 and its empty rows to -1. The grow rows and
+/// the tactic row also need 220 clear; 3D and 7A..7C need it set.
 pub(super) fn execute_admitted(id: u32, battle: bool) -> bool {
     let category = id >> 12;
     if matches!(category, 3 | 4 | 6..=8 | 10) || (matches!(category, 0 | 1 | 11 | 13) && !battle) {
@@ -238,9 +237,9 @@ pub(super) fn execute_admitted(id: u32, battle: bool) -> bool {
     }
 }
 
-/// Config flags the field effect owner writes: TuchinokoHunter 0x392,
-/// ChangeKickSE 0x378/0x379 (2E6100), AvoidSymbol 0x1CB (2E5E70) and the
-/// tactic row's 0x3B6..0x3E7 (2E27F0). The live interpreter owns their view,
+/// Config flags the field effect owner writes: the hunter effect's 0x392, the
+/// kick-sound effect's 0x378/0x379, the symbol-avoid effect's 0x1CB and the
+/// tactic row's 0x3B6..0x3E7. The live interpreter owns their view,
 /// so every caller of the field owner mirrors them like global 52.
 pub(crate) fn field_effect_flags() -> impl Iterator<Item = u32> {
     [914, 0x378, 0x379, 0x1cb]
@@ -249,7 +248,7 @@ pub(crate) fn field_effect_flags() -> impl Iterator<Item = u32> {
 }
 
 impl World {
-    /// USA CommandD5 2DB3B0: optional executor, optional target, then literal value.
+    /// Command 0xD5: optional executor, optional target, then literal value.
     pub(super) fn special_effect_command(
         &mut self,
         assets: &mut dyn super::EventAssets,
@@ -267,8 +266,8 @@ impl World {
         let id = command.word(0)?;
         let abort = command.argument & 0x80 != 0;
         let battle_flag = values.as_ref().is_some_and(|v| v.flags().get(220));
-        // ExecuteSpecialEffect_Main returns -1 before any element exists and
-        // Command_d5 ignores it (USA2DB50C), whatever the characters resolve to.
+        // Execution answers -1 before any element exists and the command
+        // ignores it, whatever the characters resolve to.
         if !abort && !execute_admitted(id, battle_flag) {
             self.executed();
             return Ok(true);
@@ -303,8 +302,8 @@ impl World {
                 &defaults,
                 &locals,
                 |n| self.resolve_inventory_character(n),
-                // USA2C7898..2C7970: 9950..9952 name an equipment holder;
-                // 2C79A8..2C7A6C: 9970/9971 the default person's +350 words.
+                // 9950..9952 name an equipment holder; 9970/9971 the default
+                // person's stored words.
                 |number| {
                     let pair = match number {
                         9950..=9952 => self
@@ -323,13 +322,13 @@ impl World {
         };
         let executor = resolve(1)?;
         let target = resolve(2)?;
-        // USA skips a missing manager after character resolution.
+        // A missing manager is skipped after character resolution.
         if self.special_effects.is_none() {
             self.executed();
             return Ok(true);
         }
-        // Abort2E4970 with no live match runs no Finish and reads no battle
-        // or life state, whatever config 220 or the battle task say.
+        // An abort with no live match runs no Finish and reads no battle or
+        // life state, whatever config 220 or the battle task say.
         if abort
             && !self
                 .special_effects
@@ -341,12 +340,11 @@ impl World {
         }
         if battle_flag {
             // Every admitted row and every Finish under config 220 resolves
-            // its battle character through step1_02 SieveByNumberID 3B6DC0
-            // (GetTgetBtlChr 2E00C8, GetTgetQueer 2DFF80); without a battle
-            // task that overlay is not resident, so the console is undefined.
+            // its battle character through the battle code; without a battle
+            // task that code is not loaded, so the behaviour is undefined.
             return Err(crate::accuracy::UnsupportedBehavior::new(
                 "IN01",
-                "D5 with config flag 220 and no battle task reaches non-resident 3B6DC0",
+                "D5 with config flag 220 and no battle task resolves its battle character through battle code that is not loaded",
                 self.tick(),
             )
             .into_error());
@@ -380,8 +378,8 @@ impl World {
                 let random = values.as_deref_mut().map(|v| v.shared_random());
                 staged.apply_person_form_effect(assets, executor.0, value, random)?;
             } else {
-                // The whole field ExecuteSpecialEffect_Main, keyed on the
-                // target number and instance (2E44C8..2E4530).
+                // The whole field effect execution, keyed on the target
+                // number and instance.
                 let effects = staged
                     .special_effects
                     .as_mut()

@@ -1,6 +1,6 @@
 // Host-side FXAA smoothing option (FXAA 3.11 "quality" luma edge search) for
-// the shown host AA picture. Not console behaviour: it filters only the GUI
-// derivative, never the native blend history or a checkpoint.
+// the shown host AA picture. Host-only: it filters only the GUI derivative,
+// never the game's blend history or a checkpoint.
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var linear_clamp: sampler;
 @group(0) @binding(2) var result: texture_storage_2d<rgba8unorm, write>;

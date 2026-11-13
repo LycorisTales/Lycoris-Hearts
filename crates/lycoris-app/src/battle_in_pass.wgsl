@@ -1,4 +1,4 @@
-// USA CrossFaderBase; all colour words below remain in GS byte space.
+// Battle-entry cross-fade; all colour words below remain in GS byte space.
 struct Uniforms {
     display_center: vec4<f32>,
     blit_clut: vec4<f32>,
@@ -34,7 +34,7 @@ fn sample_gs(coordinate:vec2<f32>,limit:vec2<i32>)->vec4<f32>{
     let c0=gs_byte(textureLoad(image,clamp(p+vec2(0,1),vec2(0),limit),0));let d=gs_byte(textureLoad(image,clamp(p+vec2(1),vec2(0),limit),0));return floor(mix(mix(a,b,f.x),mix(c0,d,f.x),f.y));
 }
 @fragment fn copy_image(vertex:VertexOut)->@location(0) vec4<f32>{return textureSampleLevel(image,image_sampler,vertex.uv,0.0);}
-// Scene attachments and retained blur images both keep native GS bytes/255,
+// Scene attachments and retained blur images both keep GS bytes/255,
 // including alpha's low seven bits when FBA sets its most significant bit.
 @fragment fn capture_scene(vertex:VertexOut)->@location(0) vec4<f32>{
     let colour=textureSampleLevel(image,image_sampler,vertex.uv,0.0);
@@ -46,7 +46,7 @@ fn sample_gs(coordinate:vec2<f32>,limit:vec2<i32>)->vec4<f32>{
 }
 @fragment fn previous_frame(vertex:VertexOut)->@location(0) vec4<f32>{
     let dimensions=vec2<f32>(textureDimensions(image));let pixel=vertex.uv*state.display_center.xy;
-    // PrevFrmBlt's XYZ words subtract 16/16 from X and 11/16 from Y.
+    // The previous-frame blit's XYZ words subtract 16/16 from X and 11/16 from Y.
     let coordinate=(pixel+vec2(1.0,0.6875))*dimensions/state.display_center.xy;
     let texel=sample_gs(coordinate,vec2<i32>(textureDimensions(image))-vec2(1));
     return vec4(min(vec3(255.0),floor(texel.rgb*state.previous.rgb/128.0)),state.previous.a)/255.0;
@@ -56,7 +56,7 @@ fn sample_gs(coordinate:vec2<f32>,limit:vec2<i32>)->vec4<f32>{
     if pixel.x<state.strip.x||pixel.x>=state.strip.y||pixel.y<state.strip.z||pixel.y>=state.strip.w {discard;}
     let dimensions=vec2<f32>(textureDimensions(image));let destination=sample_gs(vertex.uv*dimensions,vec2<i32>(textureDimensions(image))-vec2(1));
     let source=(pixel-state.display_center.zw)/state.blit_clut.x+state.display_center.zw;
-    // CurrFrmBlt authors REGION_CLAMP W-5,H-7, colour 0x40828282,
+    // The current-frame blit uses REGION_CLAMP W-5,H-7, colour 0x40828282,
     // ALPHA=0x44, and ten independent 64-pixel texture strips.
     let limit=vec2<i32>(textureDimensions(image))-vec2(5,7);let texel=sample_gs(source*dimensions/state.display_center.xy,limit);
     let modulated=min(vec3(255.0),floor(texel.rgb*130.0/128.0));return vec4(gs_blend(modulated,destination.rgb,64.0),64.0)/255.0;
@@ -79,7 +79,7 @@ fn mask_texel(point:vec2<i32>)->f32{
     let pixel=vertex.uv*state.display_center.xy;let source=(pixel-state.display_center.zw)/state.blit_clut.y+state.display_center.zw;let uv=source/state.display_center.xy;
     var colour=destination.rgb;
     if all(uv>=vec2(0.0))&&all(uv<vec2(1.0)) {let captured=gs_byte(textureSampleLevel(scene,image_sampler,uv,0.0));colour=gs_blend(captured.rgb,destination.rgb,destination.a);}
-    // AddTag_CaptureImgBlt/ResumePop ALPHA=0x54, then the final
-    // ColoredPlane ALPHA=0x44. Alpha retains the plane's native byte.
+    // The capture blit blends with ALPHA=0x54, then the final coloured plane
+    // with ALPHA=0x44. Alpha keeps the plane's own byte.
     return vec4(gs_blend(state.plane.rgb,colour,state.plane.a),state.plane.a)/255.0;
 }

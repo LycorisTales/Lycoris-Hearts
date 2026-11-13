@@ -3,8 +3,8 @@ use lycoris_formats::apc::ApcGroup;
 use std::io;
 
 impl AiAttackSelect {
-    /// USA CBtlAttackSelectInfo::InitParameter 0x386770 and One::InitParameter
-    /// 0x3862D0. The combo is the resolved runtime chain, including hero flags.
+    /// The attack select info's parameter setup, for a group and for a single
+    /// record. The combo is the resolved runtime chain, including hero flags.
     pub fn from_apc(group: &ApcGroup, combo: [u8; 5], current_hero: bool) -> io::Result<Self> {
         let mut result = Self::default();
         let mut sets: Vec<_> = group.sets().iter().collect();
@@ -39,8 +39,8 @@ impl AiAttackSelect {
                 continue;
             }
             if id != 14 {
-                // Native checks the first parameter only, then skips the next
-                // slot before applying the combo-followup exclusion.
+                // Only the first parameter is checked, then the next slot is
+                // skipped before applying the combo-followup exclusion.
                 if parameter
                     .active_effects()
                     .any(|effect| effect.id & 0xfff == 0x53)
@@ -56,8 +56,8 @@ impl AiAttackSelect {
                     continue;
                 }
             }
-            // One::InitParameter 0x3863F0 returns -1 for unknown classes;
-            // the caller deletes that record and continues its source scan.
+            // Unknown classes return -1; the caller deletes that record and
+            // continues its source scan.
             let category = match set.attack_class {
                 0 => 0,
                 1 => 1,
@@ -128,8 +128,8 @@ impl AiAttackSelect {
         Ok(result)
     }
 
-    /// USA GetAnalyzeSpecialEffectExist 0x3864F0. `pairs` is the prepared
-    /// resident list at 0x3F3260; the weapon word retains its high-nibble class.
+    /// Whether an analyzed special effect exists. `pairs` is the prepared
+    /// resident list; the weapon word keeps its high-nibble class.
     pub fn analyze_special_effect_mask(
         &self,
         pairs: &[[u8; 2]; 14],

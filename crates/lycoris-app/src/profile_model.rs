@@ -2,10 +2,9 @@
 //!
 //! This module holds **no UI**. It is the data a Profile tab binds to: where
 //! profile files live, how they are listed, loaded and saved, and the field
-//! rows a stat editor and a flag editor need. Keeping it separate from
-//! `session_profile` is deliberate: that module is the inspector's view of a
-//! *running* session's seed and stays debug-facing, while a [`GameProfile`] is
-//! an ordinary saved document a user edits and re-uses.
+//! rows a stat editor and a flag editor need. Unlike `session_profile` (the
+//! inspector's view of a *running* session's seed), a [`GameProfile`] is an
+//! ordinary saved document a user edits and re-uses.
 //!
 //! Profiles live in `<config dir>/game-profiles/<name>.profile`, beside the
 //! recent-source list, in the `lycoris-profile 1` text format
@@ -591,7 +590,7 @@ pub fn stat_rows(profile: &GameProfile, character: u32) -> Vec<StatRow> {
 pub fn provenance(field: &PersonalField) -> String {
     if crate::DEBUG_UI {
         format!(
-            " [{} · CPersonalData+{:#04x} · {}]",
+            " [{} · offset {:#04x} · {}]",
             field.key, field.offset, field.evidence
         )
     } else {

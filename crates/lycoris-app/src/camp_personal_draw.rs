@@ -26,7 +26,7 @@ const FIRST_KEY: u64 = 0xC51A_0000_0000_0000;
 /// window's L1/R1 change icons stand.
 const COMMAND_CHANGE_ICONS: usize = 23;
 /// The Commands list's entry, in list ticks: its input gate opens here
-/// (`CampStatusList::accepts_input`), as its animations stop.
+/// (`PersonalList::accepts_input`), as its animations stop.
 const COMMAND_LIST_ENTRY: f32 = 9.0;
 const PERSONAL_LIVE_INDICES: &[usize] = &[
     1, 3, 4, 6, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27, 28, 29, 30, 31,
@@ -234,7 +234,7 @@ impl CampPersonalPage {
             icon_page: read_icon_page(source)?,
             sword_page: read_texture_page(source, 0, 36)?,
             pages: [
-                // The CharaTag PAF50 portrait frames sample slot 1 (disc190/1),
+                // The character tag's PAF 50 portrait frames sample slot 1 (disc 190/1),
                 // as CampMenuPage binds it for the clock.
                 (1, read_texture_page(source, 1, 1)?),
                 (10, read_texture_page(source, 0, 31)?),
@@ -260,8 +260,8 @@ impl CampPersonalPage {
             texture_cache: crate::camp_menu_draw::CampTextureCache::default(),
             command_lift: member(296)?,
             command_page: member(316)?,
-            // CCampOrderListWindow::Init: reset +FC=314, down +F4=300,
-            // up +F8=302 (USA 3FBE64..3FBE94).
+            // The Commands list's scroll animations: reset 314, down 300,
+            // up 302.
             command_scroll: [member(314)?, member(300)?, member(302)?],
             command_detail: [member(524)?, member(6)?, member(8)?],
             command_detail_alias: if kods.has_second_table {
@@ -396,7 +396,7 @@ fn draw_shell_at(
 
 /// Applies one member's Kods 16:9 alias after its quads were composed and
 /// squeezed. Every primitive of PAF512/170/190/290/210 carries bit27, so the
-/// native pre-squeeze X alias lands as `alias * wide scale` in the plane.
+/// pre-squeeze X alias lands as `alias * wide scale` in the plane.
 fn shift_member(items: &mut [OverlayItem], alias: i16, mode: DisplayMode) {
     if mode != DisplayMode::SixteenNine || alias == 0 {
         return;
@@ -517,14 +517,13 @@ fn draw_technique_text(
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
-    // `None`: an empty technique slot (SetupTecData USA31BC90). The console
-    // still calls SetTecMsg with whatever message GetTecMsg (USA4144D0)
-    // holds; which text that shows was not pinned down, so it is left out.
+    // `None`: an empty technique slot. The game still sets the technique
+    // message to whatever message the lookup holds; which text that shows is
+    // unknown, so it is left out.
     let Some(rmf) = rmf else {
         return Ok(());
     };
-    // The engine's text pool gave the message no slot: no sprites (SetMsg
-    // USA2EAB08).
+    // The engine's text pool gave the message no slot: no sprites.
     if pool.is_some_and(|text| !text.shown()) {
         return Ok(());
     }
@@ -561,8 +560,8 @@ fn draw_technique_text(
         }
         masked.extend_from_slice(&[0, 0]);
         let packet = MessagePacket::parse(usize::from(packet_id), &masked, style, MAX_TOKENS)?;
-        // ChangeQuestions' SJIS message (SetSJISMsg USA324DA0) as the pool
-        // left it: its question marks with no cell are left out.
+        // The question-mark SJIS message as the pool left it: its question
+        // marks with no cell are left out.
         laid = match &dropped {
             Some(dropped) => packet.simple_page_dropping([0, 0], style, &metrics, dropped),
             None => packet.simple_page_with_style([0, 0], style, &metrics),
@@ -606,8 +605,8 @@ fn draw_equipment_list(
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
-    // CCampEquipListWindow::Update USA3FF380 / DrawScrlItem 3FF350 as the
-    // engine's text pool left them (object = index + 1).
+    // The equipment list's rows as the engine's text pool left them
+    // (object = index + 1).
     let pool = |object| {
         text.message(
             lycoris_engine::world::game_mode::CampWindowKey::EquipList,
@@ -788,8 +787,8 @@ fn draw_list_hand(
     quad.blend = lycoris_render::blend::BlendMode::Alpha;
     let start = items.len();
     items.push(quad);
-    // USA Setup3211C8..321208 /3216B0 sets bit27 before PAF's masked writes.
-    // PAF364 does not clear it; its raw word alone omits this inherited flag.
+    // Setup sets bit 27 before the PAF's masked writes. PAF 364 does not
+    // clear it; its raw word alone omits this inherited flag.
     if primitive.attribute(paf::ATTRIBUTE_WIDE_SCALE) & paf::ATTRIBUTE_WIDE_SCALE != 0 {
         camp_dynamic_draw::widen_plane_items(&mut items[start..], mode);
     }
@@ -797,10 +796,8 @@ fn draw_list_hand(
     Ok(())
 }
 
-/// The Tec record's cost byte `+0xA + id` as the Camp windows read it
-/// (CCampTecListWindow::Update USA3FC5B4..3FC5D8, CCampTecWindow::Update
-/// 3FDD78..3FDD98 and 3FE434..3FE458): 0xFF for a null record (an empty
-/// slot, SetupTecData 31BC90) or an id from 12 on.
+/// The Tec record's cost byte `+0xA + id` as the Camp technique windows read
+/// it: 0xFF for a null record (an empty slot) or an id from 12 on.
 fn technique_cost(
     technique: Option<&lycoris_formats::camp_technique::TechniqueData>,
     id: u8,
@@ -825,8 +822,8 @@ fn draw_tec_list(
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
     use lycoris_engine::world::game_mode::CampWindowKey;
-    // CCampTecListWindow::Update USA3FC3B0 / CCampTecSimpleInfoWindow::
-    // Update 3FCA40 as the engine's text pool left them.
+    // The technique list and its simple info as the engine's text pool left
+    // them.
     let list_text = |object| text.message(CampWindowKey::TecList, object);
     let rmf = technique.map(|technique| technique.rmf.as_slice());
     let Some(requirements) = facts.technique_requirements else {
@@ -945,8 +942,8 @@ fn draw_tec_list(
         sequence,
         diagnostics,
     )?;
-    // The info's `+0xD0` as the engine keeps it (technique 0 until the
-    // cursor first moves, then SwitchMsg USA3FBFD0's row or -1).
+    // The info's technique as the engine keeps it (technique 0 until the
+    // cursor first moves, then the switched message's row or -1).
     if let Some(technique) = tec.info_technique(|row| {
         lycoris_engine::world::camp_personal::TecEdit::available(
             &requirements,
@@ -1092,8 +1089,8 @@ fn draw_personal_number(
     Ok(())
 }
 
-/// SetQueerName323E60 searches the (state, Camp message packet) shorts at
-/// USA3732D0. State zero clears the message; unlisted states have no label.
+/// The ailment name searches a table of (state, Camp message packet) shorts.
+/// State zero clears the message; unlisted states have no label.
 fn ailment_name_packet(ailment: u8) -> Option<u16> {
     match ailment {
         1 => Some(9),
@@ -1138,9 +1135,9 @@ fn draw_label(
     )
 }
 
-/// [`draw_label`] for a `CCampMsgObject` message the engine ran through the
-/// text pool: no slot, no sprites (SetMsg USA2EAB08); a glyph with no cell
-/// is laid as PutText lays it (no sprite, one glyph box).
+/// [`draw_label`] for a Camp message object the engine ran through the text
+/// pool: no slot, no sprites; a glyph with no cell is laid with no sprite,
+/// advancing one glyph box.
 #[allow(clippy::too_many_arguments)]
 fn draw_label_pooled(
     items: &mut Vec<OverlayItem>,
@@ -1510,7 +1507,7 @@ pub fn draw(
     let skill_preview = child
         .list
         .filter(|list| list.skills && list.exit_bits.is_none() && list.id().is_some());
-    // SetSelectItemIndex3FAAD0 calls the same DispEquipHiLow401790 path as
+    // Selecting an item runs the same higher/lower display path as
     // equipment. Drop the preview on close so a committed bonus is not added
     // to the newly equipped stats a second time during the exit animation.
     let preview = equipment_preview
@@ -1552,8 +1549,8 @@ pub fn draw(
         &mut sequence,
         diagnostics,
     )?;
-    // CCampEquipSelectWindow::RefreshData 3FFDB0..3FFDF0: flag 0x212 or a
-    // member other than the current character.
+    // The equipment selection's refresh: flag 0x212 or a member other than
+    // the current character.
     if facts.equipment_greyed {
         recolour_corners(
             &mut items[start..],
@@ -1561,18 +1558,16 @@ pub fn draw(
         );
     }
 
-    // CCampPersonalStatus::Update USA401F90's messages as the engine's text
-    // pool left them (object n is index n - 1 here).
+    // The personal status's messages as the engine's text pool left them
+    // (object n is index n - 1 here).
     let pooled = |index: usize| {
         menu.text
             .window(lycoris_engine::world::game_mode::CampWindowKey::PersonalStatus)
             .filter(|state| state.subject == u32::from(facts.character))
             .map(|state| state.window.message(index + 1))
     };
-    // The section windows' messages (CCampEquipSelectWindow::Update
-    // USA4006F0, CCampTecWindow::Update 3FDBF0, CCampOrderListWindow::Update
-    // 3FBCB0, CCampVoltyWindow::Update 4011A0) as the pool left them, by
-    // retail object number.
+    // The section windows' messages (equipment, techniques, Commands and
+    // volty) as the pool left them, by the game's object number.
     let section = |key, object: usize| menu.text.message(key, object);
     use lycoris_engine::world::game_mode::CampWindowKey;
     for (index, packet) in [(10, 4), (14, 0), (15, 1), (16, 2), (17, 3), (24, 33)] {
@@ -1591,8 +1586,8 @@ pub fn draw(
             pooled(index).as_ref(),
         )?;
     }
-    // Update40232C..402360 fills object5 with SetQueerName, independently
-    // of the neighbouring object4 icon.
+    // Object 5 takes the ailment name, independently of the neighbouring
+    // object 4 icon.
     if let Some(packet) = ailment_name_packet(facts.ailment) {
         draw_label_pooled(
             items,
@@ -1613,7 +1608,7 @@ pub fn draw(
         return Err(io::Error::other("personal Status slot11 missing"));
     };
     let prims = primitives(&plate);
-    // Native Update object2 uses the selected personal name, rather than a
+    // Object 2 shows the selected personal name, rather than a
     // static disc-18 roster label. The prefix holds exactly these glyphs.
     let start = items.len();
     camp_dynamic_draw::draw_pool_words(
@@ -1670,7 +1665,7 @@ pub fn draw(
         8,
         None,
     )?;
-    // Update object13 (PAF index12) sets current/max bar; object14 carries
+    // Object 13 (PAF index 12) shows the current/max bar; object 14 carries
     // both numeric values. `draw_number` preserves the source slash law.
     let ratio = if stats.max_hp == 0 {
         0.0
@@ -1691,8 +1686,7 @@ pub fn draw(
         diagnostics,
     )?;
     camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &plate, 12);
-    // CCampPersonalStatus::Update 0x40239C..4023AC: object 4 (index 3)
-    // shows CPersonalData+0x54 through SetQueerIcon.
+    // Object 4 (index 3) shows the character's ailment as its icon.
     let start = items.len();
     camp_dynamic_draw::draw_queer_icon(
         items,
@@ -1954,12 +1948,11 @@ pub fn draw(
         section(CampWindowKey::TecWindow, 4).as_ref(),
     )?;
 
-    // An empty technique slot (CCampOtherData::SetupTecData USA31BC90 leaves
-    // the record null) is no fault: the console carries on. CCampTecWindow::
-    // RefreshData 3FCCE0..3FCD00 returns before filling the rows, and Update
-    // reads every row's cost as 0xFF (3FDD78..3FDD98), which for a companion
-    // takes the empty-row path 3FDDB0 (number, name and icon cleared). The
-    // rows and the hero's total are left out.
+    // An empty technique slot (a null record) is no fault: the game carries
+    // on. The technique window's refresh returns before filling the rows, and
+    // every row's cost reads as 0xFF, which for a companion takes the
+    // empty-row path (number, name and icon cleared). The rows and the hero's
+    // total are left out.
     let technique = page.technique_archive.select_slot(
         facts.character,
         facts.attacks.style,
@@ -2035,7 +2028,7 @@ pub fn draw(
         };
         let start = items.len();
         if name_text.as_ref().is_some_and(|text| !text.shown()) {
-            // No slot for the name (SetMsg USA2EAB08): nothing is laid.
+            // No slot for the name: nothing is laid.
         } else {
             camp_dynamic_draw::draw_laid_with_local(
                 items,
@@ -2055,9 +2048,9 @@ pub fn draw(
             )?;
         }
         camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &attacks, index);
-        // USA TecWindow::Update 0x003FDD44..5C clears object 18+i for
-        // companions. Only the current hero sets its source cost at
-        // 0x003FE460..484; a legitimate zero still draws for that owner.
+        // The technique window clears object 18+i for companions. Only the
+        // current hero sets its source cost; a legitimate zero still draws
+        // for that owner.
         if facts.current_hero {
             draw_personal_number(
                 items,
@@ -2119,7 +2112,7 @@ pub fn draw(
         section_entry_clock(&child, PersonalSection::Commands),
     );
     // Objects 0x18/0x19 (23 and 24) are the window's own L1 and R1 plates:
-    // nothing in CCampOrderListWindow hides them, so they draw with it.
+    // nothing in the Commands list hides them, so they draw with it.
     const COMMANDS_PENDING_INDICES: &[usize] = &[
         3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
     ];
@@ -2150,7 +2143,7 @@ pub fn draw(
         &mut sequence,
         diagnostics,
     )?;
-    // OrderList Update binds the generic camp heading packet 41 to object4.
+    // The order list binds the generic camp heading packet 41 to object 4.
     draw_label_pooled(
         items,
         images,
@@ -2213,7 +2206,7 @@ pub fn draw(
         let style = camp_text_style(primitive.scale);
         let packet = MessagePacket::parse(usize::from(id), raw, style, MAX_TOKENS)?;
         // The row's message as the pool left it; the OrderList makes rows
-        // only while it works (Update 3FBD04..3FBD08).
+        // only while it works.
         let row_text = section(CampWindowKey::OrderList, index + 1);
         if row_text.as_ref().is_some_and(|text| !text.shown()) {
             continue;
@@ -2246,12 +2239,10 @@ pub fn draw(
         )?;
         camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &commands, index);
     }
-    // CCampOrderListWindow::ShowDispChangeIcon 3FB170: L1 and R1 are two
-    // CCampDispChangeIcon windows at objects 0x18/0x19 (sides 0 and 1). Work
-    // 3FB46C..3FB478 makes them once the list's animations stop; OnPush
-    // deletes them while the list leaves (3FB660) or a detail window is open
-    // (3FB7C4), and closing the detail makes them again (3FB94C). Their own
-    // Init starts their loop when they are made.
+    // L1 and R1 are two display-change icon windows at objects 0x18/0x19
+    // (sides 0 and 1). The list makes them once its animations stop, deletes
+    // them while it leaves or a detail window is open, and makes them again
+    // when the detail closes. Each starts its loop when it is made.
     if let Some(list) = child.list.filter(|list| {
         !list.skills
             && list.clock() >= COMMAND_LIST_ENTRY
@@ -2353,7 +2344,7 @@ pub fn draw(
             )?;
         }
     }
-    // Volty Update binds the generic camp heading packet 18 to object3.
+    // The Volty window binds the generic camp heading packet 18 to object 3.
     draw_label_pooled(
         items,
         images,
@@ -2535,8 +2526,8 @@ pub fn draw(
                 &mut sequence,
                 diagnostics,
             )?;
-            // CCampSkillSimpleInfoWindow::Update 3FB0B0's message as the
-            // engine's text pool left it.
+            // The skill's simple info message as the engine's text pool left
+            // it.
             let pool = menu
                 .text
                 .window(lycoris_engine::world::game_mode::CampWindowKey::SkillSimpleInfo)
@@ -2566,7 +2557,7 @@ pub fn draw(
     if let Some(list) = child.list.filter(|list| !list.skills)
         && let Some(id) = list.id()
     {
-        // Every detail window in the list (guard USA3FB73C): exiting ones,
+        // Every detail window in the list (see the Square guard): exiting ones,
         // older first, under the open one.
         let states = [
             list.detail_exit_older_bits
@@ -2609,8 +2600,8 @@ pub fn draw(
                 (3, &page.tactics_names, None),
                 (5, &page.tactics_descriptions, Some(32)),
             ] {
-                // CCampOrderDtlCmtWin::Update 3FBF10's messages as the
-                // engine's text pool left them.
+                // The command detail's messages as the engine's text pool
+                // left them.
                 crate::camp_items_draw::draw_packet_pooled(
                     items,
                     images,
@@ -2678,8 +2669,7 @@ fn draw_skill_list(
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
 ) -> io::Result<()> {
-    // CCampSkillListWindow::Update USA3FADF0 / DrawListItem 3FAB20 as the
-    // engine's text pool left them.
+    // The skill list's rows as the engine's text pool left them.
     let pool = |object| {
         text.message(
             lycoris_engine::world::game_mode::CampWindowKey::SkillList,
@@ -2707,8 +2697,8 @@ fn draw_skill_list(
     if let Some(clock) = list.exit_clock() {
         replay_paf_animation(&mut plate, &page.skill_list[2], clock);
     }
-    // USA3FAE88: names are objects14..21, five rank stars per row
-    // start at object23. Objects4/68 bind the camp headings34/35.
+    // Names are objects 14..21, five rank stars per row start at object 23.
+    // Objects 4/68 bind the camp headings 34/35.
     let mut hidden: Vec<_> = (13..67).collect();
     hidden.extend([3, 67]);
     draw_shell(
@@ -2792,7 +2782,7 @@ fn draw_skill_list(
     Ok(())
 }
 
-/// USA402EB0 binds object2 to skill/item/technique descriptions, pitch28.
+/// Object 2 shows skill/item/technique descriptions at pitch 28.
 #[allow(clippy::too_many_arguments)]
 fn draw_personal_info(
     items: &mut Vec<OverlayItem>,
@@ -2844,7 +2834,7 @@ fn draw_personal_info(
             weapon,
             id,
         } => {
-            // An empty technique slot (SetupTecData USA31BC90) has no
+            // An empty technique slot has no
             // record to describe: the description is left out, as for an
             // id past the table.
             let technique = if id < 12 {
@@ -2899,8 +2889,8 @@ fn draw_personal_info(
         }],
         consumed: 24,
     });
-    // CCampChrSInfoWindow::Update 402EB0's message as the engine's text
-    // pool left it.
+    // The character info window's message as the engine's text pool left
+    // it.
     crate::camp_items_draw::draw_packet_pooled(
         items,
         images,

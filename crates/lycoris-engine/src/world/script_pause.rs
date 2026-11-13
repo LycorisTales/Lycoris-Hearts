@@ -1,17 +1,17 @@
-/// Only known native inputs belong here. None means the caller has no
-/// qualified owner for that field in this Run, not that the native bit is clear.
+/// Only known inputs belong here. None means the caller has no
+/// qualified owner for that field in this Run, not that the game's bit is clear.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PauseGate {
     pub app_flags_176: Option<u8>,
     pub app_flags_177: Option<u8>,
-    /// True iff the installed movie manager has a nonzero +0x4C word.
-    /// A null manager and a present zero word both answer false.
+    /// True iff the installed movie manager reports an active movie.
+    /// A missing manager and an inactive one both answer false.
     pub movie_active_4c: Option<bool>,
     pub app_flags_174: Option<u8>,
     pub app_pending_1ac: Option<bool>,
-    /// True iff the installed background has nonzero (+0x14E8 & 0x3F).
-    /// A null background and present zero bits both answer false.
+    /// True iff the installed background's mode has any of its low six bits set.
+    /// A missing background and clear bits both answer false.
     pub background_mode_low6: Option<bool>,
 }
 
@@ -48,7 +48,7 @@ impl PauseGate {
     }
 }
 
-/// The exact IEEE-754 word at Radi+0x178, zero in the native BSS.
+/// The script pause value as exact IEEE-754 bits; zero at start.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ScriptPauseFloat {
@@ -67,7 +67,7 @@ impl ScriptPauseFloat {
     }
 
     /// Returns the gate result so Unknown can become a strict SC21 gap.
-    /// Denied and unknown writes leave the native word untouched.
+    /// Denied and unknown writes leave the pause word untouched.
     pub fn command_1f(&mut self, operand_bits: u32, gate: PauseGate) -> PauseAdmission {
         let admission = gate.admission();
         if admission == PauseAdmission::Allowed {

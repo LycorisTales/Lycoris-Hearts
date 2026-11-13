@@ -90,22 +90,22 @@ impl PreparedVibMember {
         }
     }
 }
-/// USA GetVibrationFileDatas2A9A90 for one Command80 number, answered from
-/// the resident DataIndex (disk 5) without I/O.
+/// The vibration file span for one command 0x80 number, answered from the
+/// resident DataIndex (disk 5) without I/O.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum GlobalVibLookup {
-    /// DataIndex member 8 is the Kods sentinel 0xFFFFFFFF, which
-    /// Rel2AbsKodsAddr3049C0..304A6C keeps (the USA and ReMiX indices).
+    /// DataIndex member 8 is the Kods sentinel 0xFFFFFFFF, which address
+    /// relocation keeps.
     Sentinel,
-    /// GetKodsDataOffset answered -1/-2, so LoadVibrationData returns -1.
+    /// The Kods lookup answered -1/-2, so the vibration load returns -1.
     Miss,
-    /// File 0xB5 at `sector` (2A9AD8..2A9AEC: offset >> 11), `bytes` long.
+    /// File 0xB5 at `sector` (offset >> 11), `bytes` long.
     Span { sector: u32, bytes: u32 },
 }
 
-/// USA GetKodsDataOffset304AA0 on the member-8 table at `base`, then the
-/// sector conversion of GetVibrationFileDatas2A9AD8. Native reads the table
-/// unbounded; a read past `index` is refused, not invented.
+/// The Kods offset lookup on the member-8 table at `base`, then the sector
+/// conversion. The table is read unbounded in the game; a read past `index`
+/// is refused, not invented.
 pub fn global_vibration_offset(
     index: &[u8],
     base: usize,
@@ -129,7 +129,7 @@ pub fn global_vibration_offset(
     };
     let word = |offset: usize| read(offset, 4);
     let half = |offset: usize| read(offset, 2);
-    // 304ABC..304AF4: magic, then the relative-address control bit.
+    // Magic, then the relative-address control bit.
     if word(0)? != 0x7364_6f4b {
         return Ok(GlobalVibLookup::Miss);
     }
@@ -137,7 +137,7 @@ pub fn global_vibration_offset(
     if control & 0x8000_0000 != 0 {
         return Ok(GlobalVibLookup::Miss);
     }
-    // 304B00..304B0C: an unsigned compare against count-1 (wraps for zero).
+    // An unsigned compare against count-1 (wraps for zero).
     let number = u32::from(number);
     if number >= (control & 0xffff).wrapping_sub(1) {
         return Ok(GlobalVibLookup::Miss);
@@ -160,11 +160,11 @@ pub fn global_vibration_offset(
             }
             (start, half(at + 2)?.wrapping_sub(start))
         }
-        // 304B44: other widths leave both outputs zero.
+        // Other widths leave both outputs zero.
         _ => (0, 0),
     };
     let bytes = size.wrapping_shl(shift);
-    // 304BD8: a zero size answers -2.
+    // A zero size answers -2.
     if bytes == 0 {
         return Ok(GlobalVibLookup::Miss);
     }
@@ -177,9 +177,9 @@ pub fn global_vibration_offset(
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct VibrationSources {
-    /// CRadiDataCenter+58 CFileObject::GetLoadStatus (raw ushort+18).
-    /// Its constructor2AD620 initializes zero; only Command80's LoadFile
-    /// (2AA5D8) changes it, and the USA index faults before that call.
+    /// The data center's global file object's raw load status. It starts at
+    /// zero; only command 0x80's file load changes it, and the USA index
+    /// faults before that call.
     pub global_file_status: u16,
     pub character: std::collections::BTreeMap<
         (crate::character_files::CharacterFileKey, u64),
@@ -266,20 +266,20 @@ impl World {
         let mut candidate = self.vibration.clone();
         let result = match command.opcode {
             0x80 => {
-                // USA Command80 2D9C30 reads lhu word0 for LoadVibrationData2AA500.
+                // The vibration number is word 0's low halfword.
                 let number = command.word(0)? as u16;
                 match assets.global_vibration_lookup(number)? {
                     None => Err(io::Error::new(
                         io::ErrorKind::Unsupported,
                         "Command80 DataIndex member-8 lookup has no datacenter owner",
                     )),
-                    // GetKodsDataOffset304AB8 loads a word from 0xFFFFFFFF:
-                    // the console takes an address-error exception here.
+                    // The offset lookup loads a word from 0xFFFFFFFF, an
+                    // address-error exception on the hardware.
                     Some(GlobalVibLookup::Sentinel) => Err(io::Error::new(
                         io::ErrorKind::InvalidData,
                         "native Command80 dereferences the DataIndex member-8 sentinel 0xFFFFFFFF",
                     )),
-                    // 2AA52C..2AA534: a lookup miss returns -1 before any load.
+                    // A lookup miss returns -1 before any load.
                     Some(GlobalVibLookup::Miss) => Ok(()),
                     Some(GlobalVibLookup::Span { .. }) => Err(io::Error::new(
                         io::ErrorKind::Unsupported,
@@ -288,7 +288,7 @@ impl World {
                 }
             }
             0x81 => {
-                let section = command.word(0)? as u16; // Native reads even on unselected-source return.
+                let section = command.word(0)? as u16; // Read even on unselected-source return.
                 let kind = u32::from(command.argument & 7) + 1;
                 if kind > 4 {
                     self.executed();
@@ -298,7 +298,7 @@ impl World {
                     self.resolve_vibration_source(assets, kind, request.origin.script, values)?;
                 candidate.command81(descriptor, section, source).map(|_| ())
             }
-            0x82 => candidate.stop().map(|_| ()), // USA2D9A40 ignores argument/payload.
+            0x82 => candidate.stop().map(|_| ()), // Ignores argument/payload.
             0x83 => {
                 let word = command.word(0)?;
                 candidate.direct_play((word >> 16) as u16, word as u8, (word >> 8) as u8);
@@ -390,9 +390,9 @@ impl World {
                 };
                 descriptor.identity = character as u16;
                 descriptor.variant = variant as u16;
-                // USA Command81 2D9AFC calls _get_act_data283360 in every
-                // scene. Only its person-phase gate requires task2 ready;
-                // battle actions use the same selected archive member3.
+                // Command 0x81 reads the action data in every scene. Only its
+                // person-phase gate requires task 2 ready; battle actions use
+                // the same selected archive member 3.
                 if self.application.task_readiness(2) == 4
                     && variant == 0
                     && self
@@ -442,9 +442,9 @@ impl World {
                 {
                     QualifiedVibSource::Absent
                 } else if let Some(owner) = self.map.data_resource() {
-                    // USA Command81 2D9B10..2D9B38 attaches the primary's decoded
-                    // member7 (AttachData_Main 275C50..275CD0). Primary DetachData
-                    // 2754E0..2754F8 stops a kind-2 sequence before StopScript.
+                    // Command 0x81 attaches the primary's decoded member 7.
+                    // Detaching the primary stops a kind-2 sequence before its
+                    // script stops.
                     match assets.prepared_map_vibration(owner.map)? {
                         Some(member) => member.bind(
                             VibSourceOwner::Background {
@@ -485,9 +485,9 @@ impl World {
                         )
                     })
             }
-            // USA Command81 2D9B78..2D9BA4: GetLoadStatus(DataCenter+58) & 0x54
-            // selects DataCenter+6C; without those bits the source is zero, the
-            // no-call path. Only Command80 loads that file object.
+            // The global file object's load status & 0x54 selects its data;
+            // without those bits the source is zero, the no-call path. Only
+            // command 0x80 loads that file object.
             4 if self.vibration_sources.global_file_status & 0x54 == 0 => {
                 QualifiedVibSource::Absent
             }

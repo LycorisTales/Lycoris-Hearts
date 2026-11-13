@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn descriptor_preserves_native_or_alpha_and_signed_offsets() {
+fn descriptor_preserves_or_alpha_and_signed_offsets() {
     let mut state = PersistenceState::ordinary_main_loop();
     state.layer_count = 2;
     state.layer_rgba[0] = 0x8080_8080;

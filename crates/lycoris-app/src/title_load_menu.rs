@@ -1,4 +1,4 @@
-//! Title Continue host controller. Native menu state/art; ordinary persistent saves.
+//! Title Continue host controller. The game's menu state/art; ordinary persistent saves.
 use crate::{
     save_load_draw::{self, RowMetadata, SaveLoadPage, SaveLoadVisualState},
     save_load_io::{Operation, Output, SaveLoadIo},
@@ -41,7 +41,7 @@ pub struct TitleLoadMenu {
     pad: Ps2PadState,
     /// Stick directions folded into the previous tick's held word.
     stick_directions: u16,
-    /// The stick words the previous ReadPad stored (USA 2BE1F0..2BE220).
+    /// The stick words the previous pad read stored.
     stick_words: [i32; 4],
     repeat: lycoris_engine::world::pad::PadState,
     surface: Option<SaveLoadSurface>,
@@ -182,7 +182,7 @@ impl TitleLoadMenu {
             );
         }
         if let Some(audio) = self.audio.as_ref() {
-            // A retained native owner already owns KEEP0; legacy lanes declare it.
+            // A retained owner already owns KEEP0; legacy lanes declare it.
             audio.publish_title_sound(&publication)?;
             for request in &publication.requests {
                 if let lycoris_engine::world::audio::AudioRequestKind::SePlay { id, .. } =
@@ -290,11 +290,10 @@ impl TitleLoadMenu {
             }
         }
         self.visual.advance(&self.page, &self.model, 1.0)?;
-        // Title_McWindow winInit USA389348 sets CRadiPad+0x58 (Clear 388304
-        // restores it), so ReadPad 2BE10C..2BE188 folds the left stick into the
-        // held directions before its edge test while this window is open.
-        // Its sign-flip zeroing (2BDEE0..2BDF20) reads this Run's copy of the
-        // retained sample against the previous Run's stored words.
+        // While this window is open the pad read folds the left stick into the
+        // held directions before its edge test. Its sign-flip zeroing reads
+        // this Run's copy of the retained sample against the previous Run's
+        // stored words.
         let mut read = self.pad;
         read.zero_sign_flips(self.stick_words);
         self.stick_words = read.native_analog_words();
@@ -348,7 +347,7 @@ impl TitleLoadMenu {
         {
             self.pending_close = Some(Action::Loaded(save, self.model.load_choice()));
         }
-        // USA388BC4 waits for list frame-out before starting the final fade.
+        // Wait for the list to frame out before starting the final fade.
         if self.visual.settled()
             && let Some(action) = self.pending_close.take()
         {
@@ -364,7 +363,7 @@ impl TitleLoadMenu {
         Ok(())
     }
     /// Host presentation barrier: synchronous field preparation may retire
-    /// this menu only after its native completed fade was actually painted.
+    /// this menu only after its completed fade was actually painted.
     pub fn awaiting_close_paint(&self) -> bool {
         self.closing
             .as_ref()
@@ -477,7 +476,7 @@ impl TitleLoadMenu {
     }
 }
 
-/// Publish only native model events, in submission order, on the standalone menu clock.
+/// Publish only the model's own events, in submission order, on the standalone menu clock.
 fn menu_audio_publication(
     tick: u64,
     sounds: Vec<lycoris_engine::message::save_load_window::Sound>,

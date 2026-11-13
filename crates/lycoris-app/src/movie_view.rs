@@ -13,7 +13,7 @@ use crate::{
 use egui::{Color32, Ui};
 
 /// Two bounded files beside game settings keep remote audio evidence available
-/// without a console. Diagnostic I/O never changes playback state.
+/// without a terminal. Diagnostic I/O never changes playback state.
 fn movie_diagnostic(message: String) {
     use std::{fs, io::Write, sync::OnceLock};
     static LOG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
@@ -70,7 +70,7 @@ use std::{
 };
 
 const METADATA_CHUNK_BYTES: u64 = 64 * 1024;
-/// The retail corpus exposes sequence and private-audio headers in the first
+/// The game's movies expose sequence and private-audio headers in the first
 /// 2 MiB. This is a browser policy and is reported in an incomplete result;
 /// it is not described as an engine limit.
 const METADATA_SCAN_BYTES: u64 = 2 * 1024 * 1024;
@@ -317,7 +317,7 @@ impl Default for MovieFrameLaw {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct MovieStrip {
-    /// Normalised rectangle in the console's 576x416 movie target.
+    /// Normalised rectangle in the 576x416 movie target.
     destination: egui::Rect,
     /// Normalised rectangle in the decoded movie texture.
     uv: egui::Rect,
@@ -1108,16 +1108,15 @@ impl MovieWorkspace {
     /// The movie's one status line — the presented frame and the colour
     /// conversion that produced it.
     ///
-    /// It used to be drawn by [`Self::central`], inside the picture area, in
-    /// every build and in fullscreen viewing. It is a diagnostic, so it now
-    /// goes where every other diagnostic goes: the side HUD in a release
-    /// build, the Movies inspector in a debug one, and the run log through
-    /// [`crate::hud::log_line`]. Nothing prints it over the picture.
+    /// It is a diagnostic, so it goes where every other diagnostic goes: the
+    /// side HUD in a release build, the Movies inspector in a debug one, and
+    /// the run log through [`crate::hud::log_line`]. Nothing prints it over
+    /// the picture.
     pub fn status_line(&self) -> Option<String> {
         let frame = self.last_frame?;
         self.texture.as_ref()?;
         Some(format!(
-            "movie frame {frame} · console IPU BT.601 studio-range conversion"
+            "movie frame {frame} · IPU BT.601 studio-range conversion"
         ))
     }
 
@@ -1289,7 +1288,7 @@ impl MovieWorkspace {
                 self.pending_audio = self.service.try_next_audio();
             }
             let block = self.pending_audio.as_mut()?;
-            // The native compressed-input prime gates the start of playback,
+            // The compressed-input prime gates the start of playback,
             // rather than selecting a later PCM sample. The worker can decode
             // before that gate; once the source has reached it, start with the
             // buffered beginning, without filling an unstarted endpoint while
@@ -1402,8 +1401,8 @@ impl MovieWorkspace {
         // clock selection while PCM drains; only pictures beyond the final
         // audio sample need the authored-rate EOF extension.
         // Which pictures the movie clock has already made eligible, decided
-        // once for this pass. The console selects pictures against consumed
-        // audio, never against the host's own frame rate.
+        // once for this pass. Pictures are selected against consumed audio,
+        // never against the host's own frame rate.
         let sequence = status.sequence;
         let fps = sequence
             .map(|sequence| {
@@ -1652,7 +1651,7 @@ impl MovieWorkspace {
                     self.script_output_baseline = None;
                     self.script_presented = 0;
                     movie_diagnostic(format!(
-                        "movie request omitted generation={} serial={} tick={} movie_id={} reason=validated Japanese primary on USA source; optional USA-only title attract montage has no Japanese asset",
+                        "movie request omitted generation={} serial={} tick={} movie_id={} reason=Japanese primary on the USA disc; the optional title attract montage exists only on the USA disc and has no Japanese version",
                         record.generation, record.serial, record.tick, play.id,
                     ));
                     let _ = self.bridge.feedback(lycoris_engine::movie::MovieFeedback {
@@ -1901,7 +1900,7 @@ impl MovieWorkspace {
                 self.restored_frame_index_base = 0;
                 self.last_presented = None;
                 self.notice = Some(
-                    "movie started; console IPU BT.601 studio-range conversion, opaque output and bilinear sampling"
+                    "movie started; IPU BT.601 studio-range conversion, opaque output and bilinear sampling"
                         .to_owned(),
                 );
             }
@@ -2052,7 +2051,7 @@ impl MovieWorkspace {
     /// The movie viewing area.
     ///
     /// The outer canvas follows the host's display mode, as the 3-D presenter
-    /// does. The picture inside it follows [`movie_strips`]: the console's
+    /// does. The picture inside it follows [`movie_strips`]: the movie's
     /// scale, crop, signed placement and forty-column widescreen correction.
     /// This keeps the cut between 3-D and movie on one canvas without turning
     /// the decoded 640x448 raster into a stretched 16:9 quad.
@@ -2827,27 +2826,13 @@ impl MovieClockFilter {
     /// Half a pass, in endpoint samples: the lead that makes a picture appear
     /// on the pass **nearest** its due time instead of the first pass after it.
     ///
-    /// Without it the presenter is a coin toss on a display whose refresh
-    /// divides the picture rate exactly, which is the ordinary case: a 30 fps
-    /// movie is due every second pass of a 60 Hz display, so each due instant
-    /// falls arbitrarily close to a pass, and a few milliseconds of jitter in
-    /// when the pass samples the clock decides whether the picture waits
-    /// another refresh. Measured on 500/1 after everything else was fixed, 37 %
-    /// of pictures were still one refresh early or late for exactly this
-    /// reason. Leading by half a pass moves the decision boundary to the middle
-    /// of the gap between two passes, which is the furthest it can be from
-    /// either. The lead is at most half a refresh of picture — 8 ms here, a
-    /// quarter of one picture — and it is a *display* phase correction, not a
-    /// change of clock: which picture is due is still the endpoint's answer.
-    ///
-    /// The lead alone is not sufficient, because it shifts the decision
-    /// boundary by a constant and cannot know where that constant lands: on an
-    /// idle machine the boundary settled *on* the pass grid instead of between
-    /// two passes and every twentieth picture waited an extra refresh. What
-    /// makes the cadence stable is [`PictureGate::cadence_due`], which measures
-    /// the wait from the previous picture rather than from an absolute
-    /// threshold; the lead then guarantees the clock has already named the next
-    /// picture by the time that wait expires.
+    /// When the display refresh divides the picture rate exactly (30 fps on
+    /// 60 Hz), each due instant falls arbitrarily close to a pass and jitter
+    /// decides whether a picture waits another refresh; leading by half a pass
+    /// moves that boundary to the middle of the gap. It is a display phase
+    /// correction, not a change of clock. [`PictureGate::cadence_due`] keeps
+    /// the cadence stable; the lead guarantees the clock has already named the
+    /// next picture by the time that wait expires.
     fn presentation_lead_samples(&self, rate: f64) -> f64 {
         0.5 * self.pass_period_seconds() * rate
     }
@@ -2890,21 +2875,12 @@ struct PictureGate {
     /// reached the texture — so this pass is the one nearest the next
     /// picture's due time rather than the one before it.
     ///
-    /// This is the phase lock. Deciding purely on "the clock has passed the
-    /// next index" compares two stepped quantities — a device counter that
-    /// advances one callback at a time and a sampler that runs on the
-    /// display's grid — and on a display whose refresh divides the picture
-    /// rate exactly (30 fps on 60 Hz: the ordinary case) the boundary between
-    /// "this pass" and "the next" sits at a fixed offset from the grid that
-    /// nothing chooses. Land near a pass and a few milliseconds of jitter
-    /// decides each picture's refresh: measured, one picture in twenty waited
-    /// an extra refresh on an idle machine and 37 % were early or late on a
-    /// loaded one. Measuring the wait from the previous picture instead makes
-    /// the rhythm self-locking — at 30 fps on 60 Hz the next picture becomes
-    /// due 1.5 refreshes after the last, which is unambiguously the second
-    /// refresh — while the clock still decides *which* picture and whether
-    /// there is one at all. A backlog of more than one picture bypasses it, so
-    /// nothing can stall behind it.
+    /// This is the phase lock. Measuring the wait from the previous picture,
+    /// rather than comparing the stepped audio clock against the display
+    /// grid, makes the rhythm self-locking: at 30 fps on 60 Hz the next
+    /// picture becomes due 1.5 refreshes after the last, unambiguously the
+    /// second refresh. The clock still decides *which* picture and whether
+    /// there is one at all. A backlog of more than one picture bypasses it.
     cadence_due: bool,
 }
 

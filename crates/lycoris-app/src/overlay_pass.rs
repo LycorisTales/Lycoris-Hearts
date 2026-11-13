@@ -121,8 +121,8 @@ impl OverlayTextures {
         let result = self.fill(
             device, queue, layout, samplers, images, used, live, &mut fresh,
         );
-        // The legacy `finally`: whatever is not in `fresh` is released here,
-        // success or failure, and the live byte total follows it.
+        // Whatever is not in `fresh` is released here, success or failure,
+        // and the live byte total follows it.
         self.entries = fresh;
         self.live_bytes = self.entries.values().map(|entry| entry.bytes).sum();
         result
@@ -220,9 +220,8 @@ impl OverlayTextures {
                 .checked_mul(4)
                 .ok_or_else(|| other("overlay image byte size overflows"))?;
             // The texture is claimed BEFORE the write can fail, so the failure
-            // case really does have an old texture to release — the legacy
-            // ordering, and the reason its comment says ownership transfers
-            // only after a successful write.
+            // case really does have an old texture to release; ownership
+            // transfers only after a successful write.
             let entry = match reuse {
                 Some(mut entry) => {
                     entry.key = image.key;
@@ -1202,14 +1201,11 @@ pub struct TextureCase {
     pub statement: &'static str,
 }
 
-/// Exercise the four texture-lifetime cases `test_gl_overlay.py` pinned, on a
-/// real device, and report the counters after each.
+/// Exercise four texture-lifetime cases of [`OverlayTextures`] on a real
+/// device and report the counters after each.
 ///
-/// The legacy tests asserted upload counts and cache size around a moderngl
-/// context; the same four behaviours are asserted here around
-/// [`OverlayTextures`], with the caller checking the returned numbers so a
-/// change of policy shows up as a diff rather than as a quietly different
-/// picture.
+/// The caller checks the returned upload counts and cache size, so a change
+/// of policy shows up as a diff rather than as a quietly different picture.
 pub fn check_overlay_textures(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -1438,7 +1434,7 @@ pub struct OverlayComposition {
 }
 
 impl OverlayComposition {
-    /// The M2 overlay probe: presentation bars, an optional glyph cell and an
+    /// The overlay probe: presentation bars, an optional glyph cell and an
     /// optional full-plane colour fade, in engine submission order.
     pub fn probe(
         placement: Placement,
@@ -1507,9 +1503,9 @@ pub struct OverlayVerification {
     pub max_deviation: u8,
     pub worst: Option<OverlayProbe>,
     /// Pixels off by exactly one LSB. That is the documented float-blend
-    /// rounding `scene-pass.md` measures: the GS truncates `(A-B)*C >> 7`
-    /// before adding `D`, where fixed-function blending keeps full precision
-    /// and rounds once at framebuffer write.
+    /// rounding: the GS truncates `(A-B)*C >> 7` before adding `D`, where
+    /// fixed-function blending keeps full precision and rounds once at
+    /// framebuffer write.
     pub deviating_by_one: usize,
     /// Pixels off by more than one LSB — never expected, and a failure.
     pub deviating_above_one: usize,

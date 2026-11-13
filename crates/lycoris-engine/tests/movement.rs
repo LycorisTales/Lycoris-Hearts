@@ -74,7 +74,7 @@ fn calc_rotate_unwraps_and_picks_its_duration() -> io::Result<()> {
     quarter.set_point_data(0, Some([100.0, 0.0, 0.0]), 32, 0, 1.0, 0)?;
     let mut input = base_input();
     let outcome = quarter.move_start(0, 0.0, &input);
-    require(outcome.result == 0, "MoveStart accepted")?;
+    require(outcome.result == 0, "the move start is accepted")?;
     let rate = quarter.facing().ok_or_else(|| invalid("a facing rate"))?;
     // LookAt yaw for (+100, 0, 0) is atan2(100, 0) = pi/2, already positive.
     require_close(
@@ -166,7 +166,7 @@ fn calc_rotate_unwraps_and_picks_its_duration() -> io::Result<()> {
     require(!rate.run(1.0), "and frame 4 finds the ramp finished")?;
     require(
         hurried.last_root_speed() == 10.0,
-        "[move+0x38] holds the root magnitude",
+        "the move holds the root magnitude",
     )?;
     Ok(())
 }
@@ -212,7 +212,7 @@ fn a_straight_walk_steps_arrives_and_hands_off() -> io::Result<()> {
     let mut moving = point_speed_walk([0.0, 0.0, 100.0], 2000, 32)?;
     let mut input = base_input();
     let start = moving.move_start(0, 0.0, &input);
-    require(start.result == 0, "MoveStart accepted")?;
+    require(start.result == 0, "the move start is accepted")?;
     require(start.motion.is_none(), "motion id 0 asks for no clip")?;
     require(moving.state() == 1, "state 1")?;
 
@@ -223,7 +223,7 @@ fn a_straight_walk_steps_arrives_and_hands_off() -> io::Result<()> {
         .ok_or_else(|| invalid("a world position"))?;
     require_close(world[2], 2.0, 1e-6, "the first step")?;
     require_close(world[0], 0.0, 1e-6, "no lateral drift")?;
-    require_close(outcome.remaining, 100.0, 1e-4, "[move+0x28]")?;
+    require_close(outcome.remaining, 100.0, 1e-4, "the remaining distance")?;
     require(
         outcome.posture.is_some(),
         "the posture yaw is written every frame",
@@ -253,9 +253,9 @@ fn a_straight_walk_steps_arrives_and_hands_off() -> io::Result<()> {
     )?;
     require_close(input.position[2], 68.0, 1e-4, "the arrival position")?;
     require(moving.state() == 2, "the transition re-armed the halfword")?;
-    require(moving.index() == -1, "[move+0x1E] = -1")?;
+    require(moving.index() == -1, "the point index is -1")?;
     // frames = remaining / max(speed, 1.0) = 32 / 2.
-    require_close(moving.transition_frames(), 16.0, 1e-4, "[move+0x2C]")?;
+    require_close(moving.transition_frames(), 16.0, 1e-4, "transition frames")?;
 
     let outcome = moving.run(&input);
     let world = outcome
@@ -353,7 +353,7 @@ fn a_root_motion_walk_steps_by_the_published_differ() -> io::Result<()> {
                 play_speed: 1.2,
                 flags: 0x46,
             }),
-        "PointMove re-issues the point's motion at speed/1000 with mflags|0x40",
+        "the point move re-issues the point's motion at speed/1000 with mflags|0x40",
     )?;
     require(!outcome.motion_data_arrival, "not the finish frame")?;
     Ok(())
@@ -394,9 +394,9 @@ fn only_the_cancel_releases_a_walk_wait() -> io::Result<()> {
 
     let cancelled = moving.move_pause(2, &input);
     require(cancelled.result == -1, "the cancel returns -1")?;
-    require(!moving.running(), "and clears [move+0x14]")?;
+    require(!moving.running(), "and clears the running flag")?;
     require(moving.index() == -1, "and the point index")?;
-    require(cancelled.motion_data_arrival, "with the [msd+0xC4] edit")?;
+    require(cancelled.motion_data_arrival, "with the arrival edit")?;
     Ok(())
 }
 
@@ -499,7 +499,7 @@ fn cross_vector_takes_the_height_blocks_or_slides() -> io::Result<()> {
         !answer.hit,
         "a head-on wall blocks even with the slide armed",
     )?;
-    // The slide is the ported GetCrossVector 272AD8 arm: no diagnostic.
+    // The slide is the cross-vector arm: no diagnostic.
     require(
         answer.diagnostics.is_empty(),
         "the slide arm reports nothing",
@@ -678,7 +678,7 @@ impl GroundQuery for AssetGround<'_, '_> {
 
 /// A ground-following character is re-grounded every frame, and the climb rule
 /// is a **descent** cap: it may rise by any amount and fall by at most
-/// `[col+0x60]` a frame.
+/// the collision data's descent limit a frame.
 #[test]
 fn the_floor_follow_climbs_a_synthetic_ramp() -> io::Result<()> {
     let bytes = synthetic_landscape();
@@ -726,7 +726,7 @@ fn the_floor_follow_climbs_a_synthetic_ramp() -> io::Result<()> {
     require(outcome.hit, "the destination has a floor")?;
     require_close(outcome.differ[1], -4.0, 1e-3, "the climb the ramp asks for")?;
     require_close(outcome.world_position[1], 86.0, 1e-3, "and the new height")?;
-    require_close(follow.last_height, 86.0, 1e-3, "[col+0x64]")?;
+    require_close(follow.last_height, 86.0, 1e-3, "the follow's last height")?;
 
     // A standing character is re-grounded too: the cast runs with from == to.
     let outcome = movement::character_run_field(
@@ -767,7 +767,7 @@ fn the_floor_follow_climbs_a_synthetic_ramp() -> io::Result<()> {
     require_close(outcome.differ[2], 20.0, 1e-3, "but X and Z are the cast's")?;
 
     // The descent cap: a 150-unit fall in one frame is refused by the 100-unit
-    // limit, and one frame of `[col+0x68]` bit 0 lets it through.
+    // limit, and one frame of the collision flags' bit 0 lets it through.
     let mut falling = FloorFollow {
         attribute: 0x0000_0002,
         landscape_follow: true,
@@ -829,7 +829,7 @@ fn the_floor_follow_climbs_a_synthetic_ramp() -> io::Result<()> {
         &mut ground,
     )?;
     require_close(outcome.world_position[1], 90.0, 0.0, "Y is untouched")?;
-    require(off.last_height == movement::FOLLOW_OFF_HEIGHT, "[col+0x64]")?;
+    require(off.last_height == movement::FOLLOW_OFF_HEIGHT, "sentinel")?;
     Ok(())
 }
 
@@ -873,8 +873,8 @@ fn character_rotate_wraparound_keeps_the_short_quaternion_arc() -> io::Result<()
     let mut rotate = movement::CharacterRotate::new(Posture::from_yaw(170.0_f32.to_radians()));
     rotate.set_chara_posture_smooth(Posture::from_yaw(-170.0_f32.to_radians()));
     rotate.rate = 0.5;
-    // FastSlerp (USA1E9EF0) takes its angle from the polynomial fast_acosf,
-    // so the halfway point is retail's approximation, not the ideal pi.
+    // The fast slerp takes its angle from the polynomial fast acos, so the
+    // halfway point is that approximation, not the ideal pi.
     require_close(
         rotate.run(1.0).yaw.abs(),
         std::f32::consts::PI,
@@ -891,7 +891,7 @@ fn character_rotate_wraparound_keeps_the_short_quaternion_arc() -> io::Result<()
 }
 
 #[test]
-fn character_rotate_speed_limit_survives_capture_expiry_and_matches_console() -> io::Result<()> {
+fn character_rotate_speed_limit_survives_capture_expiry_and_matches_reference() -> io::Result<()> {
     let from = Posture::from_yaw(352.0_f32.to_radians());
     let target = Posture::from_yaw(171.08508_f32.to_radians());
     let mut rotate = movement::CharacterRotate::new(from);
@@ -912,7 +912,7 @@ fn character_rotate_speed_limit_survives_capture_expiry_and_matches_console() ->
         rotate.current.yaw.to_degrees(),
         39.998_65,
         0.003,
-        "console quaternion yaw",
+        "the quaternion yaw",
     )?;
     Ok(())
 }
@@ -961,7 +961,7 @@ fn a_walker_stops_or_is_pushed_out_of_another_character() -> io::Result<()> {
     require(stopped.blocked, "the walk is refused")?;
     require(
         stopped.hit == Some(1),
-        "[mgr+0x1D54] names the character hit",
+        "the manager names the character hit",
     )?;
     require_close(stopped.differ[0], 0.0, 0.0, "X is zeroed")?;
     require_close(stopped.differ[2], 0.0, 0.0, "Z is zeroed")?;
@@ -1069,32 +1069,33 @@ fn the_land_event_word_issues_three_scripts_lsb_first_behind_attribute_bit_three
     let word = 0x1D70_C900;
     require(
         movement::check_land_event(10, word) == [None, Some(201), Some(112)],
-        "0x002B9B78-0x002B9BAC: three bytes, LSB first, zero bytes skipped",
+        "three bytes, LSB first, zero bytes skipped",
     )?;
     require(
         movement::LAND_EVENT_SCRIPTS == 3,
-        "0x002B9BA4 bounds the loop at three",
+        "the loop is bounded at three",
     )?;
     require(
         movement::LAND_EVENT_SCRIPT_MODE == 3,
-        "0x002B9B90: addiu a2, zero, 3",
+        "each script starts in mode 3",
     )?;
 
     require(
         movement::check_land_event(2, word) == [None; 3],
-        "0x002B9B60: collision attribute bit 3 gates the whole routine",
+        "collision attribute bit 3 gates the whole check",
     )?;
 
     require(
         movement::check_land_event(10, 0) == [None; 3],
-        "0x002B9B54: a zero land-event word starts nothing",
+        "a zero land-event word starts nothing",
     )?;
     Ok(())
 }
 
-/// Debug2B26E8..2B29C8 chooses authored vertices, not interpolated positions.
+/// The move-start schedule chooses authored vertices, not interpolated
+/// positions.
 #[test]
-fn move_start_schedule_seek_selects_native_vertex_and_motion_source() -> io::Result<()> {
+fn move_start_schedule_seek_selects_authored_vertex_and_motion_source() -> io::Result<()> {
     let mut moving = CharacterMove::new();
     moving.alloc_buffer(4, 0)?;
     for i in 0..4 {

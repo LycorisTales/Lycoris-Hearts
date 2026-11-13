@@ -214,7 +214,7 @@ pub fn sphere_culled_nodes(
         let Some((centre, radius)) = world_sphere(&world, local) else {
             refused.push((
                 node.node_index,
-                "GetWorldSphere 0x0021E7F0 produced a nonfinite world sphere".to_owned(),
+                "the object's world sphere is not finite".to_owned(),
             ));
             continue;
         };
@@ -243,7 +243,7 @@ pub fn culled_nodes(
     (culled, refused)
 }
 
-/// CLodGroup::Run USA 1E6A30..1E6BC8 selection. The group's local `+0x20`
+/// LOD group level selection. The group's local point
 /// ([`crate::map_scene::LodGroup::point`]) is taken through the view matrix
 /// as a world point; its depth `z` gives the ratio `640 / z` (8.0 when
 /// `z <= 1`). The first level whose `min <= ratio < max` shows; level 0
@@ -260,9 +260,9 @@ pub fn lod_level(view: &MatrixRows, point: [f32; 3], levels: &[(f32, f32)]) -> u
 }
 
 /// Members of every unselected LOD level, and members past the 64 slots.
-/// Without a camera Run returns before selecting, so every member keeps
-/// SetLodMember's hidden bit. Run reads the group's own `+0x20`, never its
-/// world matrix, so neither a parent's nor the live pose's transform moves
+/// Without a camera nothing is selected, so every member keeps the hidden bit
+/// it was registered with. Selection reads the group's own local point, never
+/// its world matrix, so neither a parent's nor the live pose's transform moves
 /// the switch.
 #[must_use]
 pub fn lod_hidden_nodes(

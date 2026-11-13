@@ -103,7 +103,7 @@ pub fn change_center_shift(page: &super::layout::LaidPage, align_x: i32, object_
     object_slack(page, align_x, object_width).map_or(0, |slack| slack >> 1)
 }
 
-/// ChangeRight324BB0: ChangeCenter's measurement without the halving.
+/// The right-aligned shift: the centring measurement without the halving.
 #[must_use]
 pub fn change_right_shift(page: &super::layout::LaidPage, align_x: i32, object_width: f32) -> i32 {
     object_slack(page, align_x, object_width).unwrap_or(0)
@@ -738,7 +738,7 @@ const PARTY_INFO_OBJECTS: &[CampObject] = &[
     },
 ];
 
-/// CPartyChrParamWindow's CAMPWINDAT (USA3B54E0, copied by Init 39E3DC).
+/// The party member parameter window's object/kind pairs.
 const PARTY_INFO_PAIRS: &[(u8, u8)] = &[
     (1, 2),
     (3, 0x84),
@@ -795,11 +795,9 @@ const PARTY_CONFIRM_OBJECTS: &[CampObject] = &[
     },
 ];
 
-/// Window 20's `CPartyDropAskWindow`: its `+0xE8` is the manager's
-/// `IsChrInOutWindow` (vtable +0x1B8, stored at creation USA39EAE8 /
-/// 39EBF8 / 39ED1C), which `CEventChrInOutWindowManager` answers 1
-/// (3A2BD0) and `CPartySelectWindowManager` 0 (39ED80); Update 39D8A0 picks
-/// Camp packet 0x1C for a set `+0xE8`, 0x37 otherwise.
+/// Window 20's party drop prompt: it records at creation whether its manager
+/// is the event join/leave manager (yes) or the party select manager (no),
+/// and shows Camp packet 0x1C when it is, 0x37 otherwise.
 const PARTY_CONFIRM_CHR_IN_OUT_OBJECTS: &[CampObject] = &[
     CampObject {
         object: 1,
@@ -1122,11 +1120,10 @@ pub const CAMP_CARDS: &[CampCardArt] = &[
         row: CampRow::Authored,
         se: None,
     },
-    // CEventChrInOutWindowManager::winFrameIn's select arm (USA3A0300..3A052C)
-    // builds two CPartyChrParamWindow: the member under the list cursor
-    // (+0xF8 = 0, Init 39E410: setup 0xFE, entry 0x100; DeleteThis 39DAE8:
-    // exit 0x102) and the joiner (+0xF8 = 1: 0x17E, 0x180, 0x182). Both lay
-    // out from the CAMPWINDAT at 3B54E0 and fill in Update 39DB10.
+    // The join/leave manager's select arm builds two member parameter
+    // windows: the member under the list cursor (setup 0xFE, entry 0x100,
+    // exit 0x102) and the joiner (0x17E, 0x180, 0x182). Both lay out from
+    // the same object/kind pairs.
     CampCardArt {
         window: 20,
         class: "party chr param window",
@@ -1153,9 +1150,8 @@ pub const CAMP_CARDS: &[CampCardArt] = &[
         row: CampRow::Authored,
         se: None,
     },
-    // Its CPartyArrow with +0xD1 = 1 (3A0444..3A0450): Init 39E6B8 sets up
-    // PAF 0x192 from an empty CAMPWINDAT (39E5FC..39E620, every primitive is
-    // the PAF's own) and plays 0x194; DeleteThis 39E590 only stops it and
+    // Its party arrow sets up PAF 0x192 with no object pairs (every
+    // primitive is the PAF's own) and plays 0x194; closing only stops it and
     // hides the window (no exit member for this arrow).
     CampCardArt {
         window: 20,
@@ -1230,33 +1226,31 @@ pub const PARTY_SELECT_FRIENDS_VARIANT: u8 = 8;
 pub const PARTY_SELECT_CURRENT_PARTY_VARIANT: u8 = 9;
 pub const PARTY_SELECT_INFO_VARIANT: u8 = 10;
 pub const PARTY_SELECT_CONFIRM_VARIANT: u8 = 11;
-/// Window 20's select arm: the member's CPartyChrParamWindow (+0xF8 = 0).
+/// Window 20's select arm: the member's parameter window.
 pub const CHR_SELECT_MEMBER_INFO_VARIANT: u8 = PARTY_SELECT_INFO_VARIANT;
-/// Window 20's select arm: the joiner's CPartyChrParamWindow (+0xF8 = 1).
+/// Window 20's select arm: the joiner's parameter window.
 pub const CHR_SELECT_JOINER_INFO_VARIANT: u8 = 12;
-/// Window 20's select arm: its CPartyArrow (+0xD1 = 1).
+/// Window 20's select arm: its party arrow.
 pub const CHR_SELECT_ARROW_VARIANT: u8 = 13;
-/// The select arm's prompt, CEventChrInOutCmt(0, 0) (USA3A0470..3A04BC).
+/// The select arm's join/leave prompt.
 pub const CHR_SELECT_PROMPT_VARIANT: u8 = 0;
-/// `CPartySelectSortTypeWindow`: Init USA39D140 sets up PAF 0x184 from the
-/// CAMPWINDAT at 3B5570 (one pair, object 1 kind 4) and plays 0x186;
-/// DeleteThis 39D040 plays 0x188.
+/// The party sort-type window: setup PAF 0x184 (one pair, object 1 kind 4),
+/// then plays 0x186; closing plays 0x188.
 pub const PARTY_SORT_TYPE_PAFS: [u16; 3] = [0x184, 0x186, 0x188];
-/// The CAMPWINDAT at USA3B5570 (word 0x401, then the terminator).
+/// The sort-type window's object/kind pairs (word 0x401, then the terminator).
 pub const PARTY_SORT_TYPE_PAIRS: &[(u8, u8)] = &[(1, 4)];
-/// `CPartySelectSortTypeWindow::Update` USA39D0B0: object 1 GetMsgID(0)
-/// SetCampMsg(`+0xD8` + 0x2F), then ChangeCenter (vt+0x78).
+/// The sort-type window's object 1 shows Camp packet sort mode + 0x2F,
+/// centred.
 pub const PARTY_SORT_TYPE_FIRST_PACKET: u16 = 0x2F;
-/// Its Run (39CF58..39CFD4) puts `CCampDispChangeIcon` `i` (`+0xD8` = i) at
-/// object `2 + i`'s sprite position; CPartySelectWindowManager::
-/// GetDispChgIconInfo 3A0E10 gives the pairs (setup, loop): (0x18A, 0x18E)
-/// and (0x18C, 0x190) (CCampDispChangeIcon::Init 319790).
+/// Its Run puts display-change icon `i` (showing mode i) at object `2 + i`'s
+/// sprite position, with the (setup, loop) pairs (0x18A, 0x18E) and
+/// (0x18C, 0x190).
 pub const PARTY_SORT_TYPE_ICONS: [(u8, u16, u16); 2] = [(2, 0x18A, 0x18E), (3, 0x18C, 0x190)];
 
 /// The live sort-type window as the overlay draws it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PartySortTypeSnapshot {
-    /// `+0xD8`, the manager's sort mode `+0x1168` (0..7).
+    /// The manager's sort mode (0..7).
     pub sort_mode: u8,
     clock_bits: u32,
     /// Playing its exit 0x188.
@@ -1306,7 +1300,7 @@ pub enum PartyPanel {
     Confirm,
 }
 
-/// The native party selector cursor currently accepting input.
+/// The party selector cursor currently accepting input.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PartyFocus {
     #[default]
@@ -1331,8 +1325,8 @@ pub struct PartyCharacterInfo {
     pub skill_rank: u8,
     /// Any of the skill's three config flags at 1800 + 3 * (skill - 1).
     pub skill_known: bool,
-    /// CPartyChrParamWindow::Update39E01C passes selector 0 to SetFaceIcon,
-    /// which resolves personal+0x77 at 32596C; derived from the seed record.
+    /// The parameter window asks for the face with selector 0, which resolves
+    /// to personal+0x77; derived from the seed record.
     pub face_variant: u8,
 }
 
@@ -1349,10 +1343,10 @@ pub struct PartyRosterEntry {
 
 /// The live personal names [`SET_CHARA_NAME`] copies: sixteen glyph words at
 /// `personal+0x2C` of the person manager's record, for characters 1..0x130
-/// only (USA32391C/323924), never the disc's initial roster. The party,
-/// friend, join/leave and dictionary windows call it from their own
-/// Update/DrawItem, so the world republishes the table before every window
-/// Run; an unchanged table keeps its allocation.
+/// only, never the disc's initial roster. The party, friend, join/leave and
+/// dictionary windows call it while updating and drawing items, so the world
+/// republishes the table before every window Run; an unchanged table keeps
+/// its allocation.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersonalNames(#[serde_as(as = "crate::snapshot::Shared")] std::sync::Arc<[[u16; 16]]>);
@@ -1363,7 +1357,7 @@ impl PersonalNames {
         Self(names.into())
     }
 
-    /// The words up to the first zero (USA323A60's count), or `None` when no
+    /// The words up to the first zero, or `None` when no
     /// live personal record backs this character.
     #[must_use]
     pub fn words(&self, character: u16) -> Option<&[u16]> {
@@ -1378,10 +1372,10 @@ impl PersonalNames {
 
 /// One live camp card, as the overlay consumes it.
 ///
-/// Every field is the console's own — the card's `+0xD0`/`+0xD4`, the
-/// window's `+0x3C`, the manager's `+0x1138`/`+0x115C` party table and
-/// `card+0xD8`'s rolled money. The drawer resolves them against
-/// [`CampCardArt`] and the disc; nothing here is invented.
+/// Every field is the game state's own: the card's item and count, the
+/// window's clock, the manager's party table and the card's rolled money.
+/// The drawer resolves them against [`CampCardArt`] and the disc; nothing
+/// here is invented.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampCardState {
@@ -1395,15 +1389,15 @@ pub struct CampCardState {
     clock_bits: u32,
 
     pub item: u16,
-    /// Its `+0x06`.
+    /// The item's count.
     pub count: u8,
     /// The friend or party character.
     pub character: u16,
 
     pub money: i64,
-    /// `[manager+0x1138 + 8i]`.
+    /// The manager's party table.
     pub party: [u16; PARTY_SLOTS],
-    /// `[manager+0x115C]`.
+    /// The party table's length.
     pub party_len: u8,
     /// The cursor's row on the party list.
     pub cursor_row: u8,
@@ -1425,7 +1419,7 @@ pub struct CampCardState {
     pub friend_cursor: u16,
     /// Absolute index of the first visible friends-list row.
     pub friend_first: u16,
-    /// `manager+0x1168`, cycled modulo eight by L1/R1.
+    /// The manager's sort mode, cycled modulo eight by L1/R1.
     pub sort_mode: u8,
     /// Confirmation point: Yes at zero, No at one.
     pub confirm_cursor: u8,
@@ -1445,10 +1439,8 @@ pub struct CampCardState {
     pub info: Option<PartyCharacterInfo>,
 
     pub breakup_packet: u16,
-    /// The card draws its portrait from the manager's `CCharaFaceIcon`
-    /// sheet (`CCampObject::SetFaceIcon` 325830 from
-    /// `CPartyChrParamWindow::Update` 39E01C), so [`Self::face`] says which
-    /// face it shows.
+    /// The card draws its portrait from the manager's face-icon sheet, so
+    /// [`Self::face`] says which face it shows.
     #[serde(default)]
     pub face_from_sheet: bool,
     /// The `(character, selector)` whose texels and colours the card's face
@@ -1625,13 +1617,13 @@ pub fn centering_row(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NumberTexInfo {
     pub slot: u16,
-    /// `+0x02`, the U base.
+    /// The U base.
     pub u_base: u16,
-    /// `+0x04`, the V of the digit row.
+    /// The V of the digit row.
     pub v: u16,
-    /// `+0x0A`, one digit's width — and the U stride.
+    /// One digit's width — and the U stride.
     pub width: u16,
-    /// `+0x0C`, its height.
+    /// One digit's height.
     pub height: u16,
 
     pub page: u16,
@@ -1793,10 +1785,9 @@ pub fn party_list(words: &[u16]) -> Vec<u16> {
 // §7 the money roll
 // ---------------------------------------------------------------------------
 
-/// The money counter is a discrete native 30 Hz Work operation, rather than
-/// a time-scaled PAF animation. Playback publishes 60 Hz fields. Retain the
-/// half-step so shop and standalone cards share the console counter cadence.
-/// The console reference money_keepse.mp4 advances 71 times over 142 fields.
+/// The money counter is a discrete 30 Hz step, rather than a time-scaled PAF
+/// animation. Playback publishes 60 Hz fields, so the counter steps every
+/// other field, and shop and standalone cards share that cadence.
 pub fn money_roll_due(phase: &mut u8) -> bool {
     *phase ^= 1;
     *phase == 0
@@ -1804,7 +1795,7 @@ pub fn money_roll_due(phase: &mut u8) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MoneyStep {
-    /// The value the card now shows (`card+0xD8`).
+    /// The value the card now shows.
     pub shown: i64,
     /// The sound that step plays, if any.
     pub se: Option<CampSe>,

@@ -14,8 +14,8 @@ pub(crate) struct Group {
     pub flags: Vec<u16>,
 }
 
-/// Native field class2 is registered only after Step0's group-data gate.
-/// Prepared metadata alone does not make GetCharacterSubManager(2) succeed.
+/// Field class 2 is registered only after the first step's group-data gate.
+/// Prepared metadata alone does not make the class-2 sub-manager lookup succeed.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -45,8 +45,8 @@ impl FieldManager {
         self.registered
     }
 
-    /// Resident Command44 2D59A0 selects class2; the field-overlay target
-    /// 381200 is Revival(0x80), not the battle-overlay acquisition function.
+    /// Command 0x44 selects class 2; in the field it revives with 0x80, not
+    /// the battle's acquisition.
     pub(crate) fn revive(
         &self,
         argument: u8,
@@ -118,7 +118,7 @@ impl FieldManager {
 }
 
 fn revival_mode(group: &Group, argument: u8) -> Option<u8> {
-    // USA38125C compares against the full u8 argument, not argument&0x80.
+    // The comparison uses the full u8 argument, not argument&0x80.
     let mode = group.revival & 0x7f;
     (group.revival & 0x80 == argument && matches!(mode, 1 | 2)).then_some(mode)
 }
@@ -135,8 +135,8 @@ fn revive(
             Some(2) => live(group, flags) as i32 + 1,
             _ => continue,
         };
-        // Fill/last-member paths consume no Random; partial mode2 calls use
-        // exactly the existing native Random(n) plus cyclic eligible scan.
+        // Fill/last-member paths consume no Random; partial mode 2 uses
+        // exactly one Random(n) plus a cyclic eligible scan.
         set(group, wanted, flags, &mut random);
     }
 }
@@ -193,7 +193,7 @@ pub(crate) fn live(group: &Group, flags: &EventFlags) -> usize {
 }
 /// Draw one index, then scan cyclically for a flag of the requested state.
 /// This is not uniform selection among eligible flags; preserving this bias
-/// and exactly one Random(n) draw per changed flag is native behavior.
+/// and exactly one Random(n) draw per changed flag is intended.
 pub(crate) fn set(
     group: &Group,
     wanted: i32,
@@ -242,7 +242,7 @@ impl World {
                 format!("session.charaput.refused:{character}:{flag}"),
                 "session.charaput.refused",
                 format!(
-                    "attach life flag refuses character {character} flag {flag}; the guard is id != 0 && id < 0x10CD && flag != 0 (USA381580)"
+                    "the life-flag attach refuses character {character} flag {flag}; the guard is id != 0 && id < 0x10CD && flag != 0"
                 ),
                 Some(0xe0),
             );
@@ -253,7 +253,7 @@ impl World {
             variant: variant as u8,
             flag,
         };
-        // USA3815B0 stops at the first free row, before any later duplicate.
+        // The search stops at the first free row, before any later duplicate.
         // Detach therefore leaves a zero row rather than compacting the table.
         if let Some(row) = self
             .chara_put
@@ -289,7 +289,7 @@ impl World {
             .map_or(-1, |row| row.flag as i16)
     }
 
-    /// Detach3814F0 affects the first native row only and does not clear the
+    /// Detaching affects the first matching row only and does not clear the
     /// persistent flag or a battle's already captured initiating flag.
     pub(crate) fn detach_life_flag_record(&mut self, character: u32, variant: u32) -> bool {
         if !self.chara_put_manager.registered() || character == 0 || character >= 0x10cd {
@@ -307,7 +307,7 @@ impl World {
         false
     }
 
-    /// CharacterRelease385A20 runs after model detach, before physical Delete.
+    /// Character release runs after model detach, before physical Delete.
     pub(super) fn chara_put_character_released(&mut self, actor: crate::actors::ActorId) {
         if let Some(actor) = self.actors.get(actor) {
             let (character, variant) = (actor.number, actor.packed);
@@ -317,11 +317,11 @@ impl World {
 
     pub(crate) fn retire_field_chara_put_manager(&mut self) {
         self.chara_put_manager.retire();
-        // The native inline196-slot allocation is freed with the manager.
+        // The inline 196-slot allocation is freed with the manager.
         self.chara_put = Vec::new();
     }
 
-    /// A fixed native196-row image makes an implicit empty suffix equivalent
+    /// A fixed 196-row image makes an implicit empty suffix equivalent
     /// to explicit zero rows without hashing vector capacity or write history.
     pub(super) fn chara_put_binding_image(&self) -> [u8; crate::actors::ACTOR_SLOTS * 8] {
         let mut image = [0; crate::actors::ACTOR_SLOTS * 8];
@@ -379,9 +379,9 @@ impl World {
         Ok(())
     }
 
-    /// MakeAllCharaSchedule state2 calls Revival(0) on CGame+3C directly
-    /// after ShuffleLiveFlags (USA3838FC..38390C), before SetScriptNumber
-    /// 1000/0. Like the shuffle, it does not go through GetCharacterSubManager.
+    /// Building the day's character schedule revives with 0 directly after
+    /// shuffling the live flags, before script 1000/0 starts. Like the
+    /// shuffle, it does not go through the sub-manager lookup.
     pub(crate) fn revive_chara_put_live_flags(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -401,13 +401,11 @@ impl World {
         Ok(())
     }
 
-    /// Field Step0 route1 (Radi+182 == 1: New Game via AtFirstProc_Run
-    /// 3833AC, or a tag6 Strong load rewritten at 385B6C) calls
-    /// InitializeDefaultLiveFlags3813D0 after registering the manager
-    /// (USA384FE8, 385070..3850A8). Each group with a nonzero default goes
-    /// through SetGroupLiveFlagNumber from its current count; route2 loads
-    /// keep the saved flags. Groups outside script 1000's resets (451,
-    /// Killer Queen's 0x17EB) are only ever raised here.
+    /// The field's first step on route 1 (a New Game, or a tag-6 Strong load
+    /// rewritten to it) sets the default live flags after registering the
+    /// manager. Each group with a nonzero default is set from its current
+    /// count; route 2 loads keep the saved flags. Groups outside script 1000's
+    /// resets (451, Killer Queen's 0x17EB) are only ever raised here.
     pub(crate) fn initialize_default_chara_put_live_flags(
         &mut self,
         assets: &mut dyn EventAssets,

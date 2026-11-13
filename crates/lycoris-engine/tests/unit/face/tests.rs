@@ -88,8 +88,7 @@ impl FaceVoice for Voice {
 }
 
 /// The default blink is 100 units at 20 per frame, out and back: ten
-/// frames of lid, which is what the legacy viewer measured off the
-/// console's own capture.
+/// frames of lid, as a capture of the game shows.
 #[test]
 fn a_default_blink_is_ten_frames() {
     let (mut control, mut random) = control(0x10);
@@ -213,8 +212,8 @@ fn clone_renders_its_source_face_row() {
     );
 }
 
-/// Command34 passes 0.5 * the w1 blink byte (USA2D053C); BlinkControll
-/// substitutes 20.0 only for 0 (USA2AF558).
+/// Script command 0x34 passes 0.5 * the w1 blink byte; the blink control
+/// substitutes 20.0 only for 0.
 #[test]
 fn routed_blink_keeps_the_script_speed() {
     let id = ActorId {
@@ -231,7 +230,7 @@ fn routed_blink_keeps_the_script_speed() {
     assert_eq!(world.controls[0].1.blink_speed, BLINK_SPEED_WHEN_ZERO);
 }
 
-/// BlinkControll (USA2AF2CC..2AF328) reduces the gdwFastRandomSeed word with
+/// The blink control reduces the fast random seed word with
 /// `divu`, an unsigned remainder, and draws even for a zero range. A word
 /// with the sign bit set must not be reduced as a negative number.
 #[test]

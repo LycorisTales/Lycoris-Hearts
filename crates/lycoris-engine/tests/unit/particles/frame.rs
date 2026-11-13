@@ -34,7 +34,7 @@ fn camera_position_changes_local_xz_and_preserves_local_y_and_scale() -> io::Res
 }
 
 #[test]
-fn all_authored_axes_use_camera_pitch_yaw_roll_with_native_signs() -> io::Result<()> {
+fn all_authored_axes_use_camera_pitch_yaw_roll_signs() -> io::Result<()> {
     let camera = [0.2, -0.4, 0.3];
     let actual = camera_rotation([0.1, 0.2, 0.3, 0.4], camera, PITCH | YAW | ROLL)?;
     // The independent ordinary root conversion has the same source Euler
@@ -47,7 +47,7 @@ fn all_authored_axes_use_camera_pitch_yaw_roll_with_native_signs() -> io::Result
 }
 
 #[test]
-fn native_vu_zero_basis_and_zero_quaternion_stay_finite() -> io::Result<()> {
+fn vu_zero_basis_and_zero_quaternion_stay_finite() -> io::Result<()> {
     let world = [
         [0.0, -0.0, 0.0, 7.0],
         [-0.0, 0.0, -0.0, 8.0],

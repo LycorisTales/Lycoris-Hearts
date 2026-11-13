@@ -97,7 +97,8 @@ pub struct WorldGlobals {
     pub chara_manager_pointer: u32,
 
     pub chara_manager_class_id: u32,
-    /// `gpBackGround`; the displayed map id is the `u16` at `+0x04` of slot 0.
+    /// The background pointer; the displayed map id is the `u16` at `+0x04` of
+    /// slot 0.
     pub background_pointer: u32,
     pub background_map_id: u32,
 
@@ -141,8 +142,8 @@ pub const DEBUG_PROFILE: BuildProfile = BuildProfile {
     }),
 };
 
-/// Retail memory is identified by its build signature, but its global layout
-/// is unsupported for reference-memory decoding.
+/// Release-build memory is identified by its build signature, but its global
+/// layout is unsupported for reference-memory decoding.
 pub const RETAIL_PROFILE: BuildProfile = BuildProfile {
     name: "usa",
     probe_address: 0x001B_5330,
@@ -347,7 +348,7 @@ pub struct AnimationBlock {
     pub start_frame: f32,
     pub end_frame: f32,
     pub play_speed: f32,
-    /// `+0x18`, the `anim_float_a` blend length `T`. Zero is a hard cut.
+    /// `+0x18`, the blend length `T`. Zero is a hard cut.
     pub blend_frames: f32,
 }
 

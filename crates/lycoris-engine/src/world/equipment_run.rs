@@ -1,4 +1,4 @@
-//! Live USA equipment Element::Run callbacks (297C30..297F6C).
+//! Live callbacks for the equipment element's per-frame run.
 use super::*;
 use crate::equipment_element::EquipmentRunOwner;
 use crate::placement::{AttachedTransform, Attachment, Placement, Posture, Vector3};
@@ -20,9 +20,8 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
         let actor = self.world.actors.get(*child).ok_or_else(|| {
             io::Error::other("equipment child handle was released without its list callback")
         })?;
-        // IsLoadingData281130 calls LoadCheck::IsLoading280610, whose mask
-        // is always truncated to03FF. Equipment numbers3001..3186 do not
-        // enter the subsequent person-child lookup (number<305).
+        // The load check's mask is always truncated to 0x3FF. Equipment
+        // numbers 3001..3186 never reach the person-child lookup (number < 305).
         if !(3001..3187).contains(&actor.number) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -68,8 +67,8 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
         parent: &ActorId,
         bone: &[u8; 9],
     ) -> io::Result<bool> {
-        // USA28A900 first DetachParents an existing character parent with
-        // mode0. Preserve local position/posture, not the published world.
+        // First detach an existing character parent (mode 0), keeping the
+        // local position/posture, not the published world.
         let actor =
             self.world.actors.get_mut(*child).ok_or_else(|| {
                 io::Error::other("equipment child disappeared before AttachParent")
@@ -79,7 +78,7 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
             actor.attachment = None;
             actor.attachment_serial = 0;
         }
-        // A remaining background root is the native root+208 rejection.
+        // A remaining background-root parent rejects the attach.
         if actor.attachment.is_some() {
             return Ok(false);
         }
@@ -121,7 +120,7 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
                 keep_world: false,
             },
         });
-        // Manager AttachParent2906B8 also synchronizes the rotate controller.
+        // Attaching also synchronizes the rotate controller.
         actor.rotate.set_chara_posture(local.posture);
         self.world
             .actors

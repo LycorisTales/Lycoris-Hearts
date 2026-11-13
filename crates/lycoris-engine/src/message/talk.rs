@@ -69,16 +69,15 @@ pub fn dual_lane_answer(first: u32, second: u32) -> u32 {
 }
 
 mod result {
-    /// The handler positioned `+0x34` itself; do not advance.
+    /// The handler positioned the read pointer itself; do not advance.
     pub const KEEP_POINTER: u32 = 0x200;
-    /// Free the `_MES_DATA` and its primitives.
+    /// Free the message and its primitives.
     pub const FREE_SLOT: u32 = 0x800;
-    /// Low byte 1: yield, `+0x28 -= 256`, stop for this frame.
+    /// Low byte 1: yield, take 256 from the budget, stop for this frame.
     pub const WAIT_FRAME: u32 = 1;
     /// Low byte 2: stop this message.
     pub const TERMINATE: u32 = 2;
-    /// 0xFF: PutText returns at once (USA2B8EF0..2B8EF4), the record
-    /// already passed (2B8EC8..2B8EE8).
+    /// 0xFF: the text run returns at once, the record already passed.
     pub const STOP: u32 = 0xFF;
 }
 
@@ -123,7 +122,7 @@ pub struct TalkConfig {
     pub file_slot: i8,
 
     pub initial_style: PageStyle,
-    /// `mes+0x18`/`+0x1A`, the origin every `04 20` is measured from.
+    /// The message's origin, which every `04 20` is measured from.
     pub origin: [i32; 2],
 
     pub default_character: SpeakerEntry,
@@ -141,12 +140,11 @@ impl Default for TalkConfig {
             build: lycoris_core::GameBuild::Usa,
             sync: 1.0,
             file_slot: 2,
-            // USA CTalk::SetDefaultTextParam 2EB718..2EB7C4 (RmfStart 2EC4E0,
-            // no message, not a balloon): colour 0x80A0A0A0, shadow 0, font
-            // page 1, size 0x1000 x 0x1000 (2EB72C, 2EB784..2EB78C), origin
-            // 0, 0; TextOut gets speed 0x800 (2EB730). Shipped dialogue sets
-            // 0x0B33 x 0x1666 itself with a `03 20` record; the choices get
-            // theirs from the balloon branch (2EB7D4..2EB834), not from here.
+            // The talk's default text parameters (no message, not a
+            // balloon): colour 0x80A0A0A0, shadow 0, font page 1, size
+            // 0x1000 x 0x1000, origin 0, 0, speed 0x800. Shipped dialogue
+            // sets 0x0B33 x 0x1666 itself with a `03 20` record; the choices
+            // get theirs from the balloon branch, not from here.
             initial_style: PageStyle {
                 colour: 0x80A0_A0A0,
                 dimensions: super::layout::Dimensions {
@@ -282,9 +280,8 @@ pub enum MessageEvent {
         channel: u8,
         id: u16,
         speaker: Option<usize>,
-        /// Whether a voice attaches to the speaker's face (USA `_CbPlaySe`
-        /// 2F14F8..2F1504): not when the speaker's `_CbSpeaker` mode
-        /// (`+0x1DA`) carries bit 2.
+        /// Whether a voice attaches to the speaker's face: not when the
+        /// speaker mode carries bit 2.
         lip: bool,
     },
 
@@ -299,8 +296,8 @@ pub enum MessageEvent {
         mouth_mode: u8,
     },
 
-    /// USA `CTalk::Process` 2EB3D0: a character typed for an unvoiced
-    /// speaker raises the speaker's face lip bit (`+0x2C8 |= 0x10`).
+    /// A character typed for an unvoiced speaker raises the speaker's face
+    /// lip bit (0x10).
     SpeakerLip {
         speaker: usize,
     },
@@ -374,9 +371,9 @@ pub enum MessageEvent {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WindowState {
-    /// `+0xB5 == -1`.
+    /// No file slot.
     Closed,
-    /// `+0xB5 != -1`, `+0x28 == 0`.
+    /// A file slot, and the stream has not ended.
     Running,
 
     Ended,
@@ -404,13 +401,12 @@ pub struct TalkRuntime {
     cursor_frames: Option<f32>,
     voice_state: u8,
     skip_lock: u8,
-    /// talk+0x10E bit 14: the Run's new-press Cross as CTalk::Process
-    /// latched it (USA2EB310..2EB314). Refilled every Run; the text skip
-    /// (2EB3C4..2EB3CC) and WaitCommandExit (2F1268..2F1270) clear it.
+    /// The Run's new-press Cross as the talk latched it. Refilled every Run;
+    /// the text skip and the wait command's exit clear it.
     #[serde(skip)]
     trigger_latch: bool,
-    /// Window 0x19's result as message 5 published it for an ended talk
-    /// (CTalk::Process USA2EB470..2EB48C). The world refills it every Run
+    /// Window 0x19's result as message 5 published it for an ended talk.
+    /// The world refills it every Run
     /// the talk has ended and the exit test takes it; without one the talk
     /// leaves as it does for an absent obi (-1).
     #[serde(skip)]
@@ -418,9 +414,9 @@ pub struct TalkRuntime {
     speaker_index: Option<usize>,
     speaker_entry: Option<SpeakerEntry>,
     speaker_mode: u16,
-    /// `+0x1BA`: a character was typed for an unvoiced speaker.
+    /// A character was typed for an unvoiced speaker.
     lip_request: bool,
-    // --- _MES_DATA
+    // --- The running message
     speed: u32,
     cost: u32,
     budget: i32,
@@ -456,17 +452,17 @@ pub struct TalkRuntime {
     proper_active: Option<(usize, usize, Vec<u16>)>,
     jump_defer: bool,
     pending_jump: Option<JumpRequest>,
-    /// The world holds the shared random stream for this PutText and routes
-    /// a bust-up Create (`_CbBupVisible` 2F2EE0, `_CbSpeaker`) as soon as its
-    /// callback has run: CTalkBustup::Init creates the clone inside that
-    /// callback (CreateCloneCharacter 2F03F0, flares drawn then), so a
-    /// balloon draw after it in the same PutText comes after the clone's.
+    /// The world holds the shared random stream for this text run and routes
+    /// a bust-up Create (from the bust-up visibility or speaker callback) as
+    /// soon as its callback has run: the bust-up creates its clone inside
+    /// that callback (flares drawn then), so a balloon draw after it in the
+    /// same text run comes after the clone's.
     #[serde(skip)]
     clone_yield: bool,
     /// Set by a Create callback while [`Self::clone_yield`] holds.
     #[serde(skip)]
     clone_request: bool,
-    /// `Some(held)` while PutText waits for the world to route the Create;
+    /// `Some(held)` while the text run waits for the world to route the Create;
     /// [`Self::continue_put_text`] resumes the record walk with `held`.
     #[serde(skip)]
     clone_yielded: Option<bool>,
@@ -474,14 +470,14 @@ pub struct TalkRuntime {
     pub balloon: super::balloon::BalloonRuntime,
 
     balloon_input: Option<crate::message::WindowInput>,
-    /// The Run's (new-press, repeat) pad words for a live choice, which
-    /// `_CbWaitSelect` and `_CbWaitSelect2` read themselves. Refilled every
-    /// Run and taken by the selection callback.
+    /// The Run's (new-press, repeat) pad words for a live choice, which the
+    /// two choice-wait callbacks read themselves. Refilled every Run and taken
+    /// by the selection callback.
     #[serde(skip)]
     balloon_pad: (u16, u16),
-    /// The values the selection callbacks stored to Radi+0x580 this Run
-    /// (`_CbWaitSelect` USA2F2360 / 2F248C, `_CbWaitSelect2` 2F1E18 /
-    /// 2F1FE4), in order. The world takes them right after the talk step.
+    /// The values the selection callbacks stored to the "left stick acts as
+    /// D-pad" byte this Run, in order. The world takes them right after the
+    /// talk step.
     #[serde(skip)]
     stick_dpad_stores: Vec<u8>,
     /// `PlaybackPolicy::window_auto_confirm`, extended to the balloon.
@@ -499,16 +495,16 @@ pub struct TalkRuntime {
     /// World policy and tick at this callback's semantic boundary.
     strict_accuracy: bool,
     accuracy_tick: u64,
-    /// `gpCTMessage`'s message slots and glyph cells. Only the talk's own
+    /// The message manager's slots and glyph cells. Only the talk's own
     /// messages are counted here so far.
     #[serde(default)]
     pub text_pool: TextPool,
-    /// talk+0x130..+0x13C, the option messages' slots; `Some` while +0x140
-    /// holds `CreateBalloonMessage`'s buffer (2F0DB0 .. 2F0D28).
+    /// The option messages' slots; `Some` while the balloon message's buffer
+    /// is live.
     #[serde(default)]
     balloon_slots: Option<Vec<i32>>,
     /// `(packet, first page, last page)` the running message has read since
-    /// its TextOut: one page, or more when `_CbSentence` found no slot.
+    /// it started: one page, or more when the sentence callback found no slot.
     #[serde(default)]
     page_span: Option<(usize, usize, usize)>,
     /// Draw indices of the running message's glyphs that found no cell.
@@ -533,7 +529,7 @@ impl TalkRuntime {
     }
 
     pub fn set_observed_message_speed(&mut self, speed: u8) {
-        // Native callbacks read the persistent setting on every visit.
+        // The game's callbacks read the persistent setting on every visit.
         self.config.message_speed = speed & 3;
     }
 
@@ -607,7 +603,7 @@ impl TalkRuntime {
     }
 
     /// Replace this Run's live Proper sources. An active scratch expansion
-    /// remains latched as native +0xC8 does until its final glyph is consumed.
+    /// remains latched until its final glyph is consumed.
     pub fn clear_proper_words(&mut self) {
         self.proper_words.clear();
         self.proper_current_speaker.clear();
@@ -688,9 +684,9 @@ impl TalkRuntime {
         self.put_text(packet, metrics, false, voice)
     }
 
-    /// Let PutText stop right after a bust-up Create callback so the world
-    /// can make the clone before the next callback runs. The world enables
-    /// it only around its own PutText calls.
+    /// Let the text run stop right after a bust-up Create callback so the
+    /// world can make the clone before the next callback runs. The world
+    /// enables it only around its own text runs.
     pub fn set_clone_yield(&mut self, enabled: bool) {
         self.clone_yield = enabled;
         if !enabled {
@@ -698,16 +694,16 @@ impl TalkRuntime {
         }
     }
 
-    /// PutText stopped after a bust-up Create and waits for
+    /// The text run stopped after a bust-up Create and waits for
     /// [`Self::continue_put_text`].
     #[must_use]
     pub fn clone_yielded(&self) -> bool {
         self.clone_yielded.is_some()
     }
 
-    /// The rest of the PutText a bust-up Create stopped: the record walk goes
-    /// on from the next record with the same budget, as the console's loop
-    /// does after the callback returns.
+    /// The rest of the text run a bust-up Create stopped: the record walk goes
+    /// on from the next record with the same budget, as the loop does after
+    /// the callback returns.
     pub fn continue_put_text(
         &mut self,
         packet: &MessagePacket<'_>,
@@ -786,11 +782,10 @@ impl TalkRuntime {
         self.end_flag = 0;
         self.cursor_token = 0;
         self.style = self.config.initial_style;
-        // RmfStart USA2EC4D8..2EC514: SetDefaultTextParam(0, false) fills
-        // the template and TextOut takes the first message's slot (+0x24).
-        // With no slot RmfStart answers 0 with +0xB5 already set (2EC4A4):
-        // the talk stays open with nothing to run, no character sub-manager
-        // and no obi raise (2EC518..2EC590 are skipped).
+        // The default text parameters fill the template and the first
+        // message takes its slot. With no slot the start answers 0 with the
+        // file slot already set: the talk stays open with nothing to run, no
+        // character sub-manager and no obi raise.
         self.text_slot = self.text_pool.text_out(TALK_TEXT_ID);
         if self.text_slot < 0 {
             self.stream_live = false;
@@ -915,14 +910,13 @@ impl TalkRuntime {
         self.balloon_input = input;
         self.balloon_auto_confirm = auto_confirm;
     }
-    /// This Run's real (new-press, repeat) words for a live choice:
-    /// `_CbWaitSelect` (USA2F23C4..2F23CC, 2F2420) and `_CbWaitSelect2`
-    /// (2F1E90, 2F1EFC, 2F1F40) move from Radi+0x54C and test Circle and
-    /// Cross on the new-press latch in the same call.
+    /// This Run's real (new-press, repeat) words for a live choice: both
+    /// choice-wait callbacks move from the pad's repeat word and test Circle
+    /// and Cross on the new-press latch in the same call.
     pub fn set_balloon_pad(&mut self, pressed: u16, repeated: u16) {
         self.balloon_pad = (pressed, repeated);
     }
-    /// The Radi+0x580 stores the selection callbacks made since the last
+    /// The stick-as-D-pad stores the selection callbacks made since the last
     /// call: 1 on every Run a choice waits, 0 when it closes.
     pub fn take_stick_dpad_stores(&mut self) -> Vec<u8> {
         std::mem::take(&mut self.stick_dpad_stores)
@@ -967,9 +961,9 @@ impl TalkRuntime {
         self.voice_playing = playing;
     }
 
-    /// CTalk::Process USA2EB470..2EB48C: with +0x28 == 1 window 0x19 gets
-    /// message 5 and the result it published (Radi+0x164 -> +0x458, the obi's
-    /// state byte, or -1 without the process) decides this Run's RmfExit.
+    /// Once the stream has ended, window 0x19 gets message 5 and the result
+    /// it published (the obi's state byte, or -1 without the process) decides
+    /// whether the talk exits this Run.
     pub fn set_exit_obi_result(&mut self, result: i32) {
         self.exit_obi_result = Some(result);
     }
@@ -997,7 +991,7 @@ impl TalkRuntime {
         self.name_window = None;
     }
 
-    /// USA _CbNameWindow 2F2920: Voice Only with no bust-up for the speaker
+    /// The name-window callback: Voice Only with no bust-up for the speaker
     /// returns before any window message, so the earlier plate stays.
     pub fn refuse_flipped_name_window(&mut self) -> Option<NameWindow> {
         self.name_window = self.name_window_before.take();
@@ -1036,7 +1030,7 @@ impl TalkRuntime {
 
             balloon: self.balloon.publish(),
             balloon_options: self.balloon_options.clone(),
-            // `gpTalkBustup` is a separate global; the world overwrites this
+            // The talk's bust-ups are a separate global; the world overwrites this
             // for the same reason it overwrites `obi`.
             bustup: crate::message::bustup::BustupSnapshot::default(),
         }
@@ -1067,19 +1061,17 @@ impl TalkRuntime {
         Ok(())
     }
 
-    /// The `CTalk::Process` half of a frame (USA 2EB2F0..2EB4BC): the pad
-    /// latch, the text skip, the lip request and, for an ended talk, the
-    /// exit. `CRadiSceneAfter::Run` calls it after the window list
-    /// (2C4D80) and before the bust-ups (2C4D98). Answers whether the
-    /// `PutText` half has anything to run this frame.
+    /// The process half of a frame: the pad latch, the text skip, the lip
+    /// request and, for an ended talk, the exit. It runs after the window
+    /// list and before the bust-ups. Answers whether the text half has
+    /// anything to run this frame.
     pub fn process(&mut self, input: PadInput, voice: &mut dyn VoiceSink) -> bool {
         self.frame += 1;
-        // `RefreshCache` is not the talk's: CRadiSceneAfter::Run calls it
-        // last (USA2C4F20), after every window and the talk ran and PutText
-        // ran for slots 1..0xFF (2C4DC8..2C4DF4); the world calls
-        // `TextPool::refresh_cache` at the end of its message phase.
-        // CTalk::Process USA2EB310..2EB314: the new-press word is latched
-        // once per frame and stays for every callback of that frame.
+        // Refreshing the text cache is not the talk's: it runs last, after
+        // every window and the talk ran and the text ran for slots 1..0xFF;
+        // the world calls `TextPool::refresh_cache` at the end of its message
+        // phase. The new-press word is latched once per frame and stays for
+        // every callback of that frame.
         self.trigger_latch = input.confirm();
 
         if self.window_open() {
@@ -1089,12 +1081,12 @@ impl TalkRuntime {
                     if self.trigger_latch && self.skip_lock == 0 {
                         self.mes_flags |= 1;
                         self.skip_lock |= 8;
-                        // USA2EB3C4..2EB3CC: the skip takes Cross.
+                        // The skip takes Cross.
                         self.trigger_latch = false;
                     }
                 }
                 _ => {
-                    // CTalk::Process USA2EB490..2EB4A8: RmfExit runs when the
+                    // The talk exits when the
                     // published result is negative or has bit 1 clear; a
                     // moving obi (2 lowering, 3 raising) keeps the talk.
                     let result = self.exit_obi_result.take();
@@ -1109,10 +1101,9 @@ impl TalkRuntime {
         true
     }
 
-    /// The `PutText` half of a frame: the talk's message slot runs its
-    /// stream and the callbacks (`CRadiSceneAfter::Run` USA2C4DC8..2C4DF4,
-    /// after the bust-ups' Process at 2C4D98). A window or bust-up message a
-    /// callback sends is first acted on by that owner's next frame.
+    /// The text half of a frame: the talk's message slot runs its stream and
+    /// the callbacks (after the bust-ups' process). A window or bust-up
+    /// message a callback sends is first acted on by that owner's next frame.
     pub fn put_text_step(
         &mut self,
         packet: &MessagePacket<'_>,
@@ -1126,8 +1117,8 @@ impl TalkRuntime {
         Ok(())
     }
 
-    /// USA `CTalk::Process` 2EB3D0..2EB460: consume `+0x1BA` for the
-    /// current speaker unless its `_CbSpeaker` mode carries bit 2.
+    /// Consume the lip request for the current speaker unless its speaker
+    /// mode carries bit 2.
     fn speaker_lip(&mut self) {
         if std::mem::take(&mut self.lip_request)
             && let Some(speaker) = self.speaker_index
@@ -1137,10 +1128,10 @@ impl TalkRuntime {
         }
     }
 
-    /// USA `CTalk::TextCallBackCharacter` 2F1350, its lip tail 2F13E0: no
-    /// request while a balloon is live (`+0x140`), for a voiced page
-    /// (`+0x2B`), or for codes below 0x49 on a nonzero font page with no
-    /// high bits (PutText 2B92B0 packs page<<16 | (hi&0xC0)<<8 | code).
+    /// The per-character text callback's lip request: none while a balloon is
+    /// live, for a voiced page, or for codes below 0x49 on a nonzero font page
+    /// with no high bits (the code is packed as page<<16 | (hi&0xC0)<<8 |
+    /// code).
     fn character_lip(&mut self, word: u16) {
         if self.balloon.is_live() || self.speaker_index.is_none() || self.voice_state != 0 {
             return;
@@ -1154,25 +1145,25 @@ impl TalkRuntime {
     }
 
     pub(crate) fn rmf_exit(&mut self, voice: &mut dyn VoiceSink) {
-        // USA2EBE3C: an already closed CTalk (+B5 == -1) owns nothing.
+        // An already closed talk (no file slot) owns nothing.
         // In particular, time-change cleanup must not lower an event's obi.
         if !self.window_open() {
             return;
         }
-        // USA2EBE50: ReleaseBalloonMessage drops a live choice (+0x140 = 0).
+        // Releasing the balloon message drops a live choice.
         self.release_balloon_messages();
         self.balloon.reset();
         self.balloon_options.clear();
         self.pending_selection = None;
-        // USA2EBE60: _CbEnd itself (with no message: WipeMessage), which
-        // acts only when the stream never reached its end (+0x28 == 0).
+        // The end callback itself (with no message: the message is wiped),
+        // which acts only when the stream never reached its end.
         self.end_message_with(false);
         voice.stop_voice();
         self.file_slot = -1;
         self.text_slot = -1;
         self.end_flag = 0;
         self.stream_live = false;
-        // USA2EBE68..2EBEB0: window 0x19 gets 5, 1, 0xC again unless +0x29.
+        // Window 0x19 gets 5, 1, 0xC again unless the obi is suppressed.
         if !self.config.suppress_obi {
             self.events.push(MessageEvent::ObiWindow { message: 0x0C });
         }
@@ -1203,7 +1194,7 @@ impl TalkRuntime {
         self.put_text_loop(packet, metrics, held, voice)
     }
 
-    /// PutText's record walk (`jalr` 2B8EB0 / 2B92F8 per record).
+    /// The text run's record walk, one callback per record.
     fn put_text_loop(
         &mut self,
         packet: &MessagePacket<'_>,
@@ -1222,8 +1213,8 @@ impl TalkRuntime {
                 self.end_message();
                 return Ok(());
             };
-            // The latch outlives this token: only the text skip and
-            // WaitCommandExit clear talk+0x10E.
+            // The latch outlives this token: only the text skip and the wait
+            // command's exit clear it.
             let (result, spent) = self.dispatch(packet, metrics, &token, held, voice)?;
             if result & result::KEEP_POINTER == 0 {
                 self.cursor_token += 1;
@@ -1339,9 +1330,8 @@ impl TalkRuntime {
                 self.balloon_mirror,
             );
             self.lay_balloon_options(packet, metrics);
-            // WaitCommandInit USA2F1288 (called at 2F234C and 2F1DF8) locks
-            // the text skip, so Process leaves Cross in the latch for the
-            // choice.
+            // The wait command's init locks the text skip, so the process
+            // half leaves Cross in the latch for the choice.
             self.skip_lock |= 2;
             self.pending_selection = Some((token.offset, dispatch));
             self.events.push(MessageEvent::SelectionRequested {
@@ -1349,9 +1339,9 @@ impl TalkRuntime {
                 dispatch,
             });
         }
-        // _CbWaitSelect USA2F2358..2F2360 and _CbWaitSelect2 2F1E10..2F1E18
-        // write Radi+0x580 = 1 on every call, the opening one included, so
-        // ReadPad folds the left stick into the repeat word the cursor reads.
+        // Both choice-wait callbacks set the stick-as-D-pad byte to 1 on every
+        // call, the opening one included, so the pad folds the left stick
+        // into the repeat word the cursor reads.
         self.stick_dpad_stores.push(1);
         let input = self.balloon_input.take();
         let pad = std::mem::take(&mut self.balloon_pad);
@@ -1366,15 +1356,14 @@ impl TalkRuntime {
                 skip_halfwords,
                 ..
             }) => {
-                // WaitCommandExit USA2F1250 and 2F1268..2F1270 (called at
-                // 2F247C and 2F1FC4): the lock and the latch are released.
+                // The wait command's exit releases the lock and the latch.
                 self.skip_lock &= !2;
                 self.trigger_latch = false;
-                // 2F248C / 2F1FE4: the exit clears Radi+0x580, with no saved
-                // copy to write back.
+                // The exit clears the stick-as-D-pad byte, with no saved copy
+                // to write back.
                 self.stick_dpad_stores.push(0);
                 self.pending_selection = None;
-                // _CbWaitSelect2 USA2F1FD8: ReleaseBalloonMessage.
+                // The second choice wait releases the balloon message.
                 self.release_balloon_messages();
                 self.balloon_options.clear();
                 let choice = u16::try_from(answer.max(0)).unwrap_or(u16::MAX);
@@ -1394,17 +1383,17 @@ impl TalkRuntime {
                         result::KEEP_POINTER
                     }
                     None => {
-                        // The stream this port holds ends inside the options,
-                        // because `walk_tokens` stopped at the first
-                        // terminator. The console resumes past the last one;
-                        // here there is nothing left to run.
+                        // The held stream ends inside the options, because
+                        // `walk_tokens` stopped at the first terminator. The
+                        // message would resume past the last one; here there
+                        // is nothing left to run.
                         self.diagnostics
                             .push(MessageDiagnostic::RecordUnsimulated {
                                 code: "message.selection.stream_ends_in_the_options",
                                 callback: callback_name(dispatch),
                                 dispatch,
                                 offset: token.offset,
-                                note: "message state+0x34 += 2 * dialogue runtime+0x144 lands past this packet's walked tokens, so the message ends here",
+                                note: "resuming past the options lands beyond this packet's walked tokens, so the message ends here",
                             });
                         self.end_message();
                         result::TERMINATE
@@ -1432,8 +1421,8 @@ impl TalkRuntime {
             .map(|frame| (frame.text.clone(), frame.anchor))
             .collect();
         if creates_messages {
-            // CreateBalloonMessage USA2F0D9C..2F0DB0: ReleaseBalloonMessage,
-            // then the +0x140 buffer.
+            // Creating the balloon message first releases the old one, then
+            // takes the buffer.
             self.release_balloon_messages();
             self.balloon_slots = Some(Vec::new());
         }
@@ -1441,8 +1430,8 @@ impl TalkRuntime {
         let line_height = i32::from(self.style.dimensions.height) / 128;
         for (index, (range, anchor)) in ranges.into_iter().enumerate() {
             if creates_messages {
-                // 2F0F78..2F0F80: TextOut for each option, its slot at
-                // talk+0x130 + 4 * option (-1 when there is none).
+                // Each option starts its own message, its slot kept per option
+                // (-1 when there is none).
                 let slot = self.text_pool.text_out(TALK_TEXT_ID);
                 if let Some(slots) = self.balloon_slots.as_mut() {
                     slots.push(slot);
@@ -1512,10 +1501,10 @@ impl TalkRuntime {
                 self.balloon_options.push(page);
                 continue;
             }
-            // SetDefaultTextParam's balloon branch USA2EB7C8..2EB86C (called
-            // at 2F0F3C with the running message): shadow 0, size 0x0B33 x
-            // 0x1666 whatever the dialogue uses, font page (+0x0C) from the
-            // running message, speed 0; the colour follows at 2F0F44..2F0F70.
+            // The default text parameters' balloon branch (with the running
+            // message): shadow 0, size 0x0B33 x 0x1666 whatever the dialogue
+            // uses, font page from the running message, speed 0; the colour
+            // follows.
             let style = PageStyle {
                 colour,
                 shadow: 0,
@@ -1523,7 +1512,7 @@ impl TalkRuntime {
                 speed: 0,
                 font_page: self.style.font_page,
             };
-            // Speed 0: TextOut runs PutText at once (2B9BC8..2B9BEC), so
+            // Speed 0: the text runs at once when the message starts, so
             // every glyph meets the cells before the option is placed.
             let probe = super::layout::layout_page(&tokens, style, [0, 0], metrics);
             let dropped = self.option_glyph_cells(&probe, creates_messages);
@@ -1546,17 +1535,16 @@ impl TalkRuntime {
         let _ = (count, mirror, TEXT_ANCHOR);
     }
 
-    /// USA `CTalk::_CbEnd` 2F3110. It does nothing but answer its result
-    /// while a choice is live (+0x140, 2F312C) or once it has run (+0x28,
-    /// 2F313C). Otherwise window 0x19 gets 5, 1, 0xC unless +0x29
-    /// (2F3148..2F3190), the text goes, window 6 gets 0xC (2F31E4) and
-    /// +0x28 = 1 (2F31FC).
+    /// The end callback. It does nothing but answer its result while a choice
+    /// is live or once it has run. Otherwise window 0x19 gets 5, 1, 0xC unless
+    /// the obi is suppressed, the text goes, window 6 gets 0xC and the stream
+    /// is marked ended.
     fn end_message(&mut self) {
         self.end_message_with(true);
     }
 
-    /// [`Self::end_message`] with (`true`, from PutText) or without
-    /// (`false`, `RmfExit`'s `_CbEnd(this, 0, 0)`) the running message.
+    /// [`Self::end_message`] with (`true`, from the text run) or without
+    /// (`false`, from the talk's exit) the running message.
     fn end_message_with(&mut self, message: bool) {
         if self.balloon.is_live() || self.end_flag == 1 {
             return;
@@ -1566,11 +1554,11 @@ impl TalkRuntime {
         if !self.config.suppress_obi {
             self.events.push(MessageEvent::ObiWindow { message: 0x0C });
         }
-        // 2F3198..2F31DC: the message, its text cache and its sprites are
-        // released here, so no page is left to draw while the talk waits
-        // for RmfExit. With the message: ClearTextCache(1) (2F31A4), +0x24 =
-        // -1 (2F31B0) and result 0x800, with which PutText frees the slot
-        // it runs (2B98A0..2B9908). Without one: WipeMessage (2F31C8).
+        // The message, its text cache and its sprites are released here, so
+        // no page is left to draw while the talk waits for its exit. With the
+        // message: the text cache is cleared, the slot forgotten and result
+        // 0x800 frees the slot the text run runs. Without one the message is
+        // wiped.
         if message {
             self.text_pool.clear_text_cache(i32::from(TALK_TEXT_ID));
             if self.text_slot > 0 {
@@ -1586,8 +1574,8 @@ impl TalkRuntime {
         self.events.push(MessageEvent::MessageEnded);
     }
 
-    /// `CTalk::WipeMessage` USA2EB130: with +0x24 a slot, Clear(+0x24)
-    /// (2EB150), ClearTextCache(1) (2EB160) and +0x24 = -1 (2EB16C).
+    /// Wipes the message: with a text slot, the slot is cleared, the text
+    /// cache cleared and the slot forgotten (-1).
     fn wipe_message(&mut self) {
         if self.text_slot != -1 {
             self.text_pool.clear(self.text_slot);
@@ -1596,9 +1584,9 @@ impl TalkRuntime {
         }
     }
 
-    /// `CTalk::ReleaseBalloonMessage` USA2F0CA0: with +0x140 set (2F0CB8),
-    /// ClearTextCache(1) (2F0CCC), Clear for each option slot that is not -1
-    /// (2F0CE0..2F0D00), and +0x140 = 0 (2F0D28).
+    /// Releases the balloon message: with a balloon live, the text cache is
+    /// cleared, each option slot that is not -1 cleared, and the balloon
+    /// dropped.
     fn release_balloon_messages(&mut self) {
         if let Some(slots) = self.balloon_slots.take() {
             self.text_pool.clear_text_cache(i32::from(TALK_TEXT_ID));
@@ -1610,11 +1598,11 @@ impl TalkRuntime {
         }
     }
 
-    /// The cell search of PutText (USA2B9340..2B9408) for every glyph of an
-    /// option message in draw order, with the running message's id (the
-    /// balloon branch of SetDefaultTextParam copies +0x0D, 2EB804..2EB81C).
-    /// Answers the draw indices that found no cell. A choice that makes no
-    /// messages (`_CbWaitSelect`, 0x22) touches no cell.
+    /// The text run's cell search for every glyph of an option message in
+    /// draw order, with the running message's id (the balloon branch of the
+    /// default text parameters copies it). Answers the draw indices that
+    /// found no cell. A choice that makes no messages (the choice wait, 0x22)
+    /// touches no cell.
     fn option_glyph_cells(
         &mut self,
         page: &LaidPage,
@@ -1639,10 +1627,10 @@ impl TalkRuntime {
         dropped
     }
 
-    /// PutText's cell search (USA2B9340..2B9408) for the running message's
-    /// glyph at `draw_index`, as it is drawn. With no cell the glyph has no
-    /// sprite and the pen moves one glyph box (2B9850..2B9860), so the
-    /// message is laid again with the glyph dropped.
+    /// The text run's cell search for the running message's glyph at
+    /// `draw_index`, as it is drawn. With no cell the glyph has no sprite and
+    /// the pen moves one glyph box, so the message is laid again with the
+    /// glyph dropped.
     fn glyph_cell(
         &mut self,
         packet: &MessagePacket<'_>,
@@ -1749,8 +1737,8 @@ impl TalkRuntime {
                 }
                 return Ok((0, false));
             }
-            // PutText USA2B8FD0..2B9010 for any subcode (CTalk's command
-            // table entry 3 is the empty 2F32D0): the low bit scales.
+            // Record 03 for any subcode (the talk's own handler for it is
+            // empty): the low bit scales.
             (0x03, _) => {
                 if let (Some(width), Some(height)) = (token.half(2), token.half(4)) {
                     self.style.dimensions = super::packet::scaled_dimensions(
@@ -1948,10 +1936,10 @@ impl TalkRuntime {
                 }
                 self.events
                     .push(MessageEvent::BustupReleaseCount { speaker, count });
-                // _CbBupReleaseCount USA2F2A40 stores the count at `+0x1BC +
-                // 2 * byte`, the byte being GetCharaNo's (2F12E0: selector
-                // low byte - 1, or 0xFF for 0) whatever the character. Past
-                // the ten counts the halfword lands in later CTalk fields.
+                // The bust-up release-count callback stores the count at index
+                // `byte` of its ten counts, the byte being the selector's low
+                // byte - 1 (0xFF for 0) whatever the character. Past the ten
+                // counts the halfword lands in the talk's later fields.
                 Ok((
                     self.release_count_overflow(token.half(2).unwrap_or(0), count),
                     false,
@@ -1962,7 +1950,7 @@ impl TalkRuntime {
                 let window = if mode & 8 != 0 { 5 } else { 6 };
                 let resolved =
                     self.resolve_speaker(packet, token.half(2).unwrap_or(0), token.offset);
-                // _CbNameWindow2F296C passes the speaker's number for source 1;
+                // The name-window callback passes the speaker's number for source 1;
                 // the plate keeps this copy until the next name command.
                 let words = resolved
                     .filter(|_| mode & 3 == 1)
@@ -1974,8 +1962,8 @@ impl TalkRuntime {
                         }
                         name
                     });
-                // USA 2F28E8: Voices 3, or 2 once this page's voice started
-                // (+0x2B), moves the plate to y 0xB8 on the bust-up's other
+                // Voices 3, or 2 once this page's voice started, moves the
+                // plate to y 0xB8 on the bust-up's other
                 // side; without a bust-up nothing is sent.
                 let flipped = mode & 3 != 0
                     && resolved.is_some()
@@ -2111,8 +2099,8 @@ impl TalkRuntime {
                 Ok((result::TERMINATE, false))
             }
             0x28 => {
-                // USA CTalk::_CbPlaySe 2F1440: cfg[0] voices bit0 (mode1)
-                // returns before every RMF PlaySe, including ordinary banks.
+                // The play-SE callback: config voices bit 0 (mode 1) returns
+                // before every RMF SE play, including ordinary banks.
                 // No SE slot is armed, so existing authored text/wait rules
                 // remain authoritative instead of inventing a silent voice.
                 if self.config.message_speed & 1 != 0 {
@@ -2146,17 +2134,17 @@ impl TalkRuntime {
         }
     }
 
-    /// The CTalk fields `_CbBupReleaseCount`'s halfword reaches past its ten
-    /// counts (+0x1BC..+0x1CF), by GetCharaNo's byte `b`, and the callback
-    /// result that follows from them (the dispatcher 2F3230 clears +0x1E0,
-    /// calls the callback and answers +0x1E0, 2F32A4):
-    /// - b 10..=14: the camera-side bytes +0x1D0.. (CalcuCamSide 2EB8B0,
-    ///   read by CreateBustup 2EB5B8), low byte then high byte;
-    /// - b 15: +0x1DA, the speaker mode byte (_CbSpeaker 2F3018), and +0x1DB;
-    /// - b 18 / 19: the low / high halfword of the result word +0x1E0.
+    /// The talk fields the bust-up release-count halfword reaches past its ten
+    /// counts, by the character byte `b`, and the callback result that follows
+    /// from them (the dispatcher clears the result word, calls the callback
+    /// and answers that word):
+    /// - b 10..=14: the camera-side bytes (read when a bust-up is created),
+    ///   low byte then high byte;
+    /// - b 15: the speaker mode byte and the byte after it;
+    /// - b 18 / 19: the low / high halfword of the result word.
     ///
-    /// b 16 and 17 overwrite the pointer at +0x1DC and b >= 20 (0xFF for
-    /// selector 0) fields not identified; those are left out.
+    /// b 16 and 17 overwrite a pointer and b >= 20 (0xFF for selector 0)
+    /// fields not identified; those are left out.
     fn release_count_overflow(&mut self, selector: u16, count: u16) -> u32 {
         let byte = (selector as u8).wrapping_sub(1);
         let [low, high] = count.to_le_bytes();
@@ -2227,11 +2215,11 @@ impl TalkRuntime {
             .pages
             .iter()
             .position(|spec| spec.offset == token.offset);
-        // _CbSentence USA2F1BB4..2F1BF4: SetDefaultTextParam copies the
-        // running message into the template and TextOut takes a slot for the
-        // next page while the old message still holds its own. With none the
-        // callback answers 0xFF (2F1C00..2F1C0C) and nothing else happens:
-        // the old message reads on past this record into the next page.
+        // The sentence callback copies the running message into the template
+        // and starts the next page's message in a new slot while the old
+        // message still holds its own. With none the callback answers 0xFF
+        // and nothing else happens: the old message reads on past this record
+        // into the next page.
         let slot = self.text_pool.text_out(TALK_TEXT_ID);
         if slot < 0 {
             match (page, self.page_span) {
@@ -2245,7 +2233,7 @@ impl TalkRuntime {
                     self.relay_page(packet, metrics);
                 }
                 (Some(next), None) => {
-                    // RmfStart's own message reads the first page: its style
+                    // The talk start's own message reads the first page: its style
                     // is the template's with the records before it, which
                     // is the page's split style.
                     self.page_span = Some((packet.index, next, next));
@@ -2258,9 +2246,8 @@ impl TalkRuntime {
             }
             return result::STOP;
         }
-        // 2F1C68..2F1C94: ClearTextCache(1), StopTypeSe, +0x24 = the new
-        // slot; result 0x802 makes PutText free the old message's slot
-        // (2B98A0..2B9908).
+        // The text cache is cleared, the typing SE stopped and the new slot
+        // kept; result 0x802 makes the text run free the old message's slot.
         self.text_pool.clear_text_cache(i32::from(TALK_TEXT_ID));
         if self.text_slot > 0 {
             self.text_pool.clear(self.text_slot);
@@ -2302,7 +2289,7 @@ impl TalkRuntime {
     }
 
     fn wait_time(&mut self, token: &Token<'_>, _held: bool, voice: &mut dyn VoiceSink) -> u32 {
-        // USA2F2668 and 2F2750 read talk+0x10E, the frame's latch.
+        // The key waits read the frame's latch.
         let trigger = self.trigger_latch;
         let duration = token.half(2).unwrap_or(0);
         let flags = token.half(4).unwrap_or(0);
@@ -2368,7 +2355,7 @@ impl TalkRuntime {
             self.wait_flags = 0;
             self.skip_lock &= !2;
             self.mes_flags &= !4;
-            // WaitCommandExit USA2F1268..2F1270 zeroes the latch.
+            // The wait command's exit zeroes the latch.
             self.trigger_latch = false;
 
             self.cursor_frames = None;

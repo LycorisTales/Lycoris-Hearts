@@ -103,14 +103,14 @@ fn a_category_one_type_four_parent_poses_its_child() -> std::io::Result<()> {
     bytes[2][0x34..0x38].copy_from_slice(&5f32.to_le_bytes());
 
     assert!(composes_hierarchy_matrix(1, 4));
-    // USA 23A854: CreateTree gives CLodGroup (1/7) SetStandardParameter, and
-    // its type-8 members take the mesh path.
+    // A LOD group (1/7) takes the standard parameters, and its type-8
+    // members take the mesh path.
     assert!(composes_hierarchy_matrix(1, 7));
     assert!(composes_hierarchy_matrix(2, 8));
-    // USA 23C648: a deflector sphere (0/12) takes SetStandardParameter.
+    // A deflector sphere (0/12) takes the standard parameters.
     assert!(composes_hierarchy_matrix(0, 12));
-    // USA 23D248 / 23D308: CProjector (0x14) and CProjectBox (0x15) take
-    // SetStandardParameter; both vtables' +0x60 is MakeMatrix 1CEAF0.
+    // A projector (0x14) and a projector box (0x15) take the standard
+    // parameters and the standard matrix build.
     assert!(composes_hierarchy_matrix(0, 0x14));
     assert!(composes_hierarchy_matrix(2, 0x15));
     assert!(!composes_hierarchy_matrix(1, 2));
@@ -145,12 +145,11 @@ fn a_category_one_type_four_parent_poses_its_child() -> std::io::Result<()> {
     assert_eq!(child.base, reference.base);
     assert_eq!(child.world, reference.world);
 
-    // A CLodGroup parent is a standard hierarchical object, and a type-8
-    // member under it lands where the type-1 child does. USA 23B7C8..23B868:
-    // the group absorbs its first member's position (AbsorbPosition 1E6C10)
-    // and every member's own +0x20 becomes p - p = 0 (CLodObject::SetPosition
-    // 23F810), so a second member authored at x = 40 still draws at the first
-    // one's spot (map 940's "dummy plane02" beside "tank02").
+    // A LOD group parent is a standard hierarchical object, and a type-8
+    // member under it lands where the type-1 child does. The group absorbs
+    // its first member's position and every member's own position becomes
+    // p - p = 0, so a second member authored at x = 40 still draws at the
+    // first one's spot (map 940's "dummy plane02" beside "tank02").
     let mut lod = bytes.clone();
     lod[1][15] = 7;
     lod[2][15] = 8;

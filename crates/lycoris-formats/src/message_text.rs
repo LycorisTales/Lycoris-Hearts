@@ -53,7 +53,7 @@ pub const SHIFT_JIS_TABLE: &str = include_str!("../data/shift-jis-cp932.txt");
 pub const MAX_CHOICE_OPTIONS: usize = 4;
 
 /// Tag names of the `0E`/`0F` callback records, by opcode and the low nibble
-/// of the subcode (`ms_pCommandFuncTable`). The high nibble is the number of
+/// of the subcode. The high nibble is the number of
 /// halfword arguments the tag carries.
 pub const CALLBACK_NAMES: [(u8, u8, &str); 20] = [
     (0x0e, 0x0, "speaker"),
@@ -169,7 +169,7 @@ impl GlyphCodec {
         Self::from_entries(name, entries)
     }
 
-    /// The reviewed English table (USA release and ReMiX).
+    /// The reviewed English table (the USA release).
     pub fn english() -> io::Result<Self> {
         Ok(Self::from_glyph_table(
             "english",

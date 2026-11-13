@@ -68,7 +68,7 @@ pub fn hierarchy(package: &[u8]) -> io::Result<Hierarchy> {
     }
     if names.is_empty() {
         return Err(invalid(
-            "CreateTree 0x0024EC50 found no FSS segment in this package".to_owned(),
+            "particle tree found no FSS segment in this package".to_owned(),
         ));
     }
     Ok((names, channels, parents, attributes))

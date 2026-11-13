@@ -130,12 +130,11 @@ fn a_runs_leading_space_is_absorbed_by_reflect_sprite_state() {
     };
     assert_eq!(
         first[0], 8,
-        "PutText lays the first glyph after the leading 01"
+        "text layout puts the first glyph after the leading 01"
     );
-    // The console's own caption sprite x, and the shift that puts the
-    // first glyph on it.
+    // The caption sprite's x, and the shift that puts the first glyph on it.
     let shift = reflect_sprite_shift(&caption, [-94, -20], MSG_ALIGN_OFFSET_X);
-    assert_eq!(shift[0], -102, "usa:0x00325078: (0 + -94) - 8");
+    assert_eq!(shift[0], -102, "(0 + -94) - 8");
     assert_eq!(
         first[0] + shift[0],
         -94,
@@ -146,6 +145,6 @@ fn a_runs_leading_space_is_absorbed_by_reflect_sprite_state() {
     assert_eq!(
         caption.extent[0],
         8 + 17 * 16 + 3 * 8,
-        "text width counts the leading 01 ( over message state+0x1C)"
+        "text width counts the leading 01"
     );
 }

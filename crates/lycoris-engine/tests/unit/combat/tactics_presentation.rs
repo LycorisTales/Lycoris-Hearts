@@ -142,7 +142,7 @@ fn list_layout() -> Arc<Paf> {
 }
 
 #[test]
-fn menu_teardown_releases_pause_now_and_keeps_native_exit_and_old_description_until_finished() {
+fn menu_teardown_releases_pause_now_and_keeps_the_exit_and_old_description_until_finished() {
     let facts = facts();
     let (mut manager, mut host) = start(&facts);
     open_items(&mut manager, &facts, &mut host);
@@ -329,7 +329,7 @@ fn open_items(manager: &mut TacticsWindowManager, facts: &TacticsWindowFacts, ho
 }
 
 #[test]
-fn retail_messages_choose_item_pause_and_formation_request_wins_same_run() {
+fn tactics_messages_choose_item_pause_and_formation_request_wins_same_run() {
     let mut facts = facts();
     facts.learned_formations[1] = true;
     let (mut manager, mut host) = start(&facts);
@@ -596,7 +596,7 @@ fn item_scroll_retains_old_rows_and_spare_row_freezes_cursor_and_replays_checkpo
 }
 
 #[test]
-fn leader_and_unlock_facts_gate_team_row_and_native_tactics_ranges() {
+fn leader_and_unlock_facts_gate_team_row_and_tactics_ranges() {
     let mut facts = facts();
     facts.order_list = true;
     facts.party[0] = Some(TacticsCharacterRow {

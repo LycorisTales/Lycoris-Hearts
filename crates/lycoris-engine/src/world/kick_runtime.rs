@@ -13,9 +13,9 @@ use crate::{
 use std::io;
 
 impl World {
-    /// USA step1_01 CFieldEffectManager::Initilize389010..389050. These
-    /// permanent DataCenter references precede ordinary impact creation;
-    /// private CreateChrEffect adds/releases its own counted references.
+    /// The field effect manager's initialization. These permanent data-center
+    /// references precede ordinary impact creation; each private character
+    /// effect adds/releases its own counted references.
     pub(crate) fn initialize_field_effect_resources(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -23,8 +23,8 @@ impl World {
         if self.field_active || !assets.character_file_source_owned() {
             return Ok(());
         }
-        // This is the field bootstrap's host preparation boundary. Native
-        // DataCenter indexing precedes Initialize; direct common admissions
+        // This is the field bootstrap's host preparation boundary. Data-center
+        // indexing precedes initialization; direct common admissions
         // cannot rely on an earlier hero package read having warmed the index.
         assets.prepare_script_resource_metadata()?;
         use crate::model_resources::{Key, SourceLocator};
@@ -54,8 +54,8 @@ impl World {
         Ok(())
     }
 
-    /// USA step1_01 Exit388FCC..388FF4 clears only this manager's permanent
-    /// model1/animation1401 bits. Counted live actor owners remain admitted.
+    /// The field effect manager's exit clears only its permanent model 1 /
+    /// animation 1401 bits. Counted live actor owners remain admitted.
     /// No map/Camp boundary substitutes for the not-yet-owned field task Exit.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn exit_field_effect_resources(&mut self) {
@@ -76,7 +76,7 @@ impl World {
         );
     }
 
-    /// Runs before field locomotion. True means the native kick-motion branch
+    /// Runs before field locomotion. True means the kick-motion branch
     /// owns the hero this Run; neither heading nor another interaction runs.
     pub(crate) fn run_field_kick(
         &mut self,
@@ -89,9 +89,8 @@ impl World {
         let Some(actor) = self.actors.get(hero) else {
             return Ok(false);
         };
-        // CharacterControlByJoyPad 388184..388194: the kick branch needs
-        // GetCharaLandAtari (a collision class) and motion +0xC0 & 0xFFFFFF
-        // == 8.
+        // The kick branch needs a land collision class and a running motion
+        // whose low 24 bits are 8.
         let kicking = actor.collision_present
             && actor
                 .anim
@@ -134,13 +133,13 @@ impl World {
             .session_seed
             .as_ref()
             .is_some_and(|seed| seed.state.flags.get(892));
-        // 3888D0..3888E4: IsWorkingFade(0) asks slot 0 only, the colour fade
-        // (SetColorFade 2B1684; battle-in is slot 1, dissolves slot 2).
+        // The fade test asks slot 0 only, the colour fade (battle-in is slot
+        // 1, dissolves slot 2).
         let fade = self
             .fade
             .get(0)
             .is_some_and(|fade| crate::fade::FadeEffect::working(fade) != 0);
-        // 388A38..388A48: CGame+0x24 must be 0.
+        // The game's kick wait must be 0.
         if disabled || fade || self.application.field_game.kick_wait != 0.0 {
             return Ok(false);
         }
@@ -183,7 +182,7 @@ impl World {
                     pending_blend: None,
                 },
             );
-            // 388A84..388AC8, then 388B80: the lasting request is the Run's
+            // The lasting request is the Run's
             // own motion/group with play speed 1.0, which the caller
             // (`run_field_control`) installs.
         }
@@ -199,8 +198,8 @@ impl World {
         let Some(actor) = self.actors.get(hero) else {
             return Ok(false);
         };
-        // CheckKickChara 386BB8..386C0C: the kicker's model +0x20 position and
-        // GetCharaRotate2 28A3E0's yaw (ToEuler of the handler's +0x30).
+        // The kicker's model position and its yaw (the Euler yaw of its
+        // handler's rotation).
         let origin = actor.placement.position.as_array();
         let yaw = super::fall_control::chara_rotate2(actor)[1];
         let character = actor.number as u16;
@@ -212,7 +211,7 @@ impl World {
             .is_some_and(|seed| seed.state.flags.get(0) || seed.state.flags.get(99));
         let mut physical_hit = None;
         if !restricted {
-            // Native scans actor slots, not distance order. Three parallel
+            // The scan follows actor slots, not distance order. Three parallel
             // segments have lateral offsets -14,+14,+28 and reach 75 units.
             let candidates: Vec<_> = self
                 .actors
@@ -235,9 +234,9 @@ impl World {
                             target.number as u16,
                             (target.packed & 255) as u16,
                             target.action,
-                            // 386F24 and GetMoveCollisionPosition read the
-                            // handler's +0x90 translation; CheckCollisionAndLine
-                            // 2A30FC turns by GetCharaRotate2.
+                            // The target's position is its handler's
+                            // translation; the collision line test turns by
+                            // the target's yaw.
                             super::fall_control::handler_translation(target),
                             super::fall_control::chara_rotate2(target)[1],
                             walk.volume(),
@@ -291,9 +290,9 @@ impl World {
                 self.play_field_kick_contact(assets, hero, number, interpreter.as_deref_mut())?;
             }
 
-            // CGame::CheckKickEvent 386954..386A18 (step1_01): the model
-            // object's matrix (+0x90 rows) times (0, 0, 55, 1) on VU0 —
-            // `vmul` each row, `vadday`, `vmaddaz` by 1, `vmaddw` by 1.
+            // The kick event probe: the model object's matrix rows times (0, 0,
+            // 55, 1) on VU0 — `vmul` each row, `vadday`, `vmaddaz` by 1,
+            // `vmaddw` by 1.
             let root = self
                 .actors
                 .get(hero)
@@ -349,7 +348,7 @@ impl World {
             return Ok(false);
         };
         let from = actor.placement.position.as_array();
-        // CheckKickWall 385FF8..386070: fast_sincosf 1E8E60 of the yaw, then
+        // The wall probe: fast sine/cosine of the yaw, then
         // the mula.s/madd.s turn of (0, 0, 10) and add.s of the position.
         let to = kick_probe(from, actor.placement.posture.yaw, 10.0);
         let own_group = (actor.floor.land_normal >> 24) as u8;
@@ -369,8 +368,8 @@ impl World {
         if !wall_faces_kick(edge.a, edge.b, from, to) {
             return Ok(false);
         }
-        // 3863D0..3864A8: fast_sincosf of wrap(3pi/2 - edge) turns (0, 0, 55)
-        // onto `to`; 386670..3866EC mirrors it through `to` with two sub.s.
+        // Fast sine/cosine of wrap(3pi/2 - edge) turns (0, 0, 55) onto `to`;
+        // the mirror through `to` takes two sub.s.
         let edge_angle = wall_edge_angle(edge.a, edge.b);
         let first = kick_probe(
             to,
@@ -390,9 +389,8 @@ impl World {
         Ok(true)
     }
 
-    /// CheckKickChara 3870F8..387118 and CheckKickWall 3868C0..3868E0: the
-    /// rumble follows PlayEffectKick unconditionally, including when its
-    /// live-duplicate gate creates nothing.
+    /// Character and wall kicks alike: the rumble follows the kick effect
+    /// unconditionally, including when its live-duplicate gate creates nothing.
     fn play_field_kick_contact(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -479,10 +477,9 @@ impl World {
                 None,
                 interpreter.as_deref_mut(),
             )? {
-                // USA CreateChrEffect293550 sends failed model/animation
-                // admission or AttachData293684 to DeleteCharacter293968.
-                // A queued, unattached effect must not become the duplicate
-                // tested by the next contact at step1_01:388E94.
+                // A failed model/animation admission or attach deletes the
+                // effect character. A queued, unattached effect must not
+                // become the duplicate tested by the next contact.
                 attached = false;
                 break;
             }
@@ -518,11 +515,11 @@ impl World {
                     ..Default::default()
                 },
             );
-            // USA PlayCharacterEffect29372C..293958 installs the native
-            // Life manager after this nonlooping motion. Bit0 selects all:
-            // neither the animation nor the previous particle draw may hold.
-            // Main's normal Stop clears FINISHED, so a later field reaper
-            // cannot substitute for CharacterRun286120/298110.
+            // Playing the effect installs the Life manager after this
+            // nonlooping motion. Bit 0 selects all: neither the animation nor
+            // the previous particle draw may hold. The normal Stop clears
+            // FINISHED, so a later field reaper cannot substitute for the
+            // effect's own run.
             let life = self.equipment_fades.life.ensure(id)?;
             life.flags |= 1;
             life.conditions.try_reserve(2).map_err(io::Error::other)?;
@@ -535,8 +532,8 @@ impl World {
                 }),
             );
         }
-        // The contact caller emits its cue at388F90 after CreateChrEffect
-        // returns, including the native null result. The live-duplicate gate
+        // The contact caller emits its cue after effect creation returns,
+        // including a null result. The live-duplicate gate
         // above still skips both effect creation and this cue.
         let alternate = self
             .session_seed
@@ -563,7 +560,7 @@ impl World {
     }
 }
 
-/// CheckKickEvent's probe point: lane i = ((m[i][0] * 0 + m[i][1] * 0) +
+/// The kick event's probe point: lane i = ((m[i][0] * 0 + m[i][1] * 0) +
 /// 1 * (m[i][2] * 55)) + 1 * (m[i][3] * 1), VU0.
 fn kick_event_probe(root: &crate::dynamics::Matrix) -> [f32; 3] {
     use crate::vu0;
@@ -579,12 +576,11 @@ fn kick_event_probe(root: &crate::dynamics::Matrix) -> [f32; 3] {
     })
 }
 
-/// CGame::CheckKickChara 386BD8..386DDC: the three kick lines. Each starts at
-/// the kicker's position and ends at the tip: (0, 0, 75) turned by
-/// fast_sincosf 1E8E60 of the yaw (`mula.s`/`madd.s`), `add.s` of the
-/// position, y less 5. The lines are offset by -1, +1 and +2 times (0, 0, 14)
-/// turned by fast_sincosf of pi/2 + yaw (`sub.s`/`add.s` lanes). Returns the
-/// lines' x/z and the tip's y.
+/// The three kick lines. Each starts at the kicker's position and ends at the
+/// tip: (0, 0, 75) turned by the fast sine/cosine of the yaw
+/// (`mula.s`/`madd.s`), `add.s` of the position, y less 5. The lines are
+/// offset by -1, +1 and +2 times (0, 0, 14) turned by pi/2 + yaw
+/// (`sub.s`/`add.s` lanes). Returns the lines' x/z and the tip's y.
 fn kick_lines(origin: [f32; 3], yaw: f32) -> ([[chr_collision::Point; 2]; 3], f32) {
     let [cosine, sine] = crate::particles::math::fast_sincos(yaw);
     let reach_x = ee::add(ee::mul(0.0, cosine), ee::mul(75.0, sine));
@@ -616,10 +612,9 @@ fn kick_lines(origin: [f32; 3], yaw: f32) -> ([[chr_collision::Point; 2]; 3], f3
     )
 }
 
-/// CheckKickChara 386F10..386FA0: the tip's y must not be `c.lt.s` above
-/// 30 + the target's y nor below its y less the walk height; then the lines
-/// in order through CheckCollisionAndLine 2A3080 until one crosses.
-/// `position` stands for the target model's +0x9C/+0xAC/+0xBC translation.
+/// The tip's y must not be `c.lt.s` above 30 + the target's y nor below its
+/// y less the walk height; then the lines go in order through the collision
+/// line test until one crosses. `position` is the target model's translation.
 fn kick_hits(
     origin: [f32; 3],
     yaw: f32,
@@ -639,8 +634,7 @@ fn kick_hits(
     })
 }
 
-/// CheckKickWall 385FF8..386070 and 386420..3864A8: fast_sincosf 1E8E60 of
-/// `yaw`, (0, 0, `reach`) turned by mula.s/madd.s (0 * cos + reach * sin,
+/// Fast sine/cosine of `yaw`, (0, 0, `reach`) turned by mula.s/madd.s (0 * cos + reach * sin,
 /// 0 * -sin + reach * cos), then add.s of `origin`.
 fn kick_probe(origin: [f32; 3], yaw: f32, reach: f32) -> [f32; 3] {
     let [cosine, sine] = crate::particles::math::fast_sincos(yaw);
@@ -653,7 +647,7 @@ fn kick_probe(origin: [f32; 3], yaw: f32, reach: f32) -> [f32; 3] {
     ]
 }
 
-/// fmodf 1216A8 (__ieee754_fmodf 11F4F0) by 2pi, add.s 2pi when negative.
+/// `fmodf` by 2pi, add.s 2pi when negative.
 fn wrap_tau(angle: f32) -> f32 {
     const TAU: f32 = f32::from_bits(0x40c9_0fdb);
     let angle = super::fall_ground::fmodf(angle, TAU);
@@ -664,15 +658,13 @@ fn wrap_tau(angle: f32) -> f32 {
     }
 }
 
-/// 38626C..386274: atan2f 121678 (__ieee754_atan2f 11F0B8) of the crossed
-/// edge's sub.s direction, z in f12.
+/// `atan2f(z, x)` of the crossed edge's sub.s direction.
 fn wall_edge_angle(a: [f32; 3], b: [f32; 3]) -> f32 {
     super::fall_ground::atan2f(ee::sub(b[2], a[2]), ee::sub(b[0], a[0]))
 }
 
-/// CheckKickWall 38626C..3863B0 (again at 386524): edge and ray headings by
-/// atan2f, each wrapped into [0, 2pi), the sub.s arc folded past pi, abs.s,
-/// then strictly between 0x3F5F66F3 and 0x4011361E.
+/// Edge and ray headings by atan2f, each wrapped into [0, 2pi), the sub.s arc
+/// folded past pi, abs.s, then strictly between 0x3F5F66F3 and 0x4011361E.
 fn wall_faces_kick(a: [f32; 3], b: [f32; 3], from: [f32; 3], to: [f32; 3]) -> bool {
     const PI: f32 = f32::from_bits(0x4049_0fdb);
     const TAU: f32 = f32::from_bits(0x40c9_0fdb);

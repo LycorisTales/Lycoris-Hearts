@@ -144,10 +144,9 @@ impl HapticRoute {
         self.retry_after = None;
     }
 }
-/// CConfigSetVibrationMode::Decide 0x419760 buzzes when On is chosen, inside
-/// the menu (SetConfigVibration's PlayVibration(0, 10, 192, 0) 0x277580).
-/// Host Settings pauses the game, so the host plays that buzz itself and the
-/// close applies the option without repeating it.
+/// Choosing vibration On buzzes inside the menu (motor 0, 10 frames, strength
+/// 192). Host Settings pauses the game, so the host plays that buzz itself and
+/// the close applies the option without repeating it.
 #[derive(Default)]
 pub(super) struct VibrationPreview {
     last: Option<bool>,
@@ -305,10 +304,9 @@ impl Game {
             eprintln!("controller.motor_write_failed: {error}");
         }
     }
-    /// CConfigTopMenuWindow (r_InitialSetting.cpp) serves both native
-    /// callers: Camp's ConfigLoop and CTitle::InitialSetting. Its vibration
-    /// row (CConfigSetVibrationMode::Decide 0x419760) is never gated by the
-    /// pad, so a missing motor device only affects output, not the option.
+    /// The config menu serves both the camp and the new-game setup. Its
+    /// vibration row is never gated by the pad, so a missing motor device
+    /// only affects output, not the option.
     pub(super) fn native_vibration_available(&self) -> bool {
         self.settings_session
             .as_ref()

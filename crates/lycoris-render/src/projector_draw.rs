@@ -1,23 +1,18 @@
-//! The GS state of the projector pass a receiving mesh draws (see
-//! `lycoris_engine::projector`).
+//! The GS state of the projector pass a receiving mesh draws (see `lycoris_engine::projector`).
 //!
-//! `_$Vu1ProjectionShader` (DEBUG `.vudata` 39C348, vu1_stdpolygonizer)
-//! rewrites the record packet's header before `_$Vu1MultiTextureMain`
-//! re-sends the same primitives: quad `0x0F .x` takes VU `+0x110`, quads
-//! `0x10`/`0x11` the TEX0 words InitProjectorTexture built at `+0x290`/
-//! `+0x2A0`, and quad `0x12 .y` (the re-kick GIFtag's upper word, PRIM at
-//! bits 15..25) takes VU `+0x114`. CPolygonObject::InitProjectorTexture (USA
-//! 209F94..209FE8) fills those two words: `+0x110` is
-//! `CTransparentable::m_ulTransparentAlphaTable[+0x2BE]` (0x329220, 8-byte
-//! entries) and `+0x114` is the first record's GIFtag upper word (SPF header
-//! `+0x40 + 0x64`) with TME (0x80000) and, for a non-zero `+0x2BE`, ABE
-//! (0x200000). The texture is TEX0 with TCC=1 and TFX=MODULATE (209FB0,
-//! `4 << 32`), so the vertex alpha of the pass scales the texture's.
+//! The projection shader rewrites the record packet's header before the multi-texture pass re-sends
+//! the same primitives: quad `0x0F .x` takes the pass's alpha word, quads `0x10`/`0x11` the
+//! projector's TEX0 words, and quad `0x12 .y` (the re-kick GIFtag's upper word, PRIM at bits
+//! 15..25) takes the pass's tag word. The alpha word is the transparent alpha table entry the
+//! projector's blend index picks (8-byte entries); the tag word is the first record's GIFtag upper
+//! word (SPF header `+0x40 + 0x64`) with TME (bit 0x8_0000) and, for a non-zero blend index, ABE
+//! (bit 0x20_0000). The texture is TEX0 with TCC=1 and TFX=MODULATE (`4 << 32`), so the vertex
+//! alpha of the pass scales the texture's.
 
 use crate::blend::{BlendMode, GsAlpha, Prim, TRANSPARENT_ALPHA_TABLE};
 
-/// CLAMP_1 of the receiving object: MakeTag (USA 20C368..20C3F0) writes
-/// WMS=WMT=CLAMP (`..FFF5`) for `+0x796` = 1 and REPEAT (`..FFF0`) for 2.
+/// CLAMP_1 of the receiving object: WMS=WMT=CLAMP (`..FFF5`) for the clamp
+/// address mode 1 and REPEAT (`..FFF0`) for 2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProjectionAddress {
     Clamp,
@@ -34,9 +29,9 @@ pub struct ProjectionPassState {
 }
 
 /// The pass state from the first record's GIFtag upper word, the
-/// projector's `+0x2BE` and the receiver's `+0x796`. `None` when the
-/// index is past the table (retail reads beyond it) or `+0x796` is neither
-/// 1 nor 2; the caller leaves the projection out and reports it.
+/// projector's blend index and the receiver's address mode. `None` when the
+/// index is past the table or the mode is neither 1 nor 2; the caller leaves
+/// the projection out and reports it.
 #[must_use]
 pub fn projection_pass_state(
     header_tag_upper: u32,
@@ -49,7 +44,7 @@ pub fn projection_pass_state(
         2 => ProjectionAddress::Repeat,
         _ => return None,
     };
-    // 209FD4..209FE8
+    // TME, and ABE for a blending projector.
     let word = header_tag_upper | 0x0008_0000 | if blend_2be != 0 { 0x0020_0000 } else { 0 };
     let prim = Prim {
         raw: ((word >> 15) & 0x7ff) as u16,

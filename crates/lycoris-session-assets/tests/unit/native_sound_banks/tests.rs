@@ -42,7 +42,7 @@ fn kods(control: u32, words: &[u32]) -> Vec<u8> {
 }
 
 /// Kind 3 (voice) only. Its byte offsets are [0, 0, 16]: alias 7 sizes to
-/// zero against its successor, as the ReMiX language separators do, and
+/// zero against its successor, as a modded table's separators do, and
 /// alias 9 owns the 16 bytes before the terminator.
 fn source() -> Source {
     // The voice table is outer entry 0x20 - 2; every other entry is empty.
@@ -60,7 +60,7 @@ fn source() -> Source {
 fn zero_sized_and_missing_file_sources_prepare_as_absent_admissions() -> io::Result<()> {
     let source = source();
     let mut index = None;
-    // GetSoundDatas: a zero size (2A9174) answers like a missing alias.
+    // A zero size answers like a missing alias.
     assert!(read_indexed(&source, &mut index, 3, 7)?.is_none());
     assert!(read_indexed(&source, &mut index, 3, 11)?.is_none());
     assert_eq!(

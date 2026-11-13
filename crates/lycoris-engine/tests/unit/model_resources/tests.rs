@@ -240,12 +240,12 @@ fn real_decoder_state_and_buffers_restore_mid_model_development() -> io::Result<
     );
     Ok(())
 }
-/// A member whose stream outruns the packet reads on, on the console, into
-/// memory nothing loaded (ReMiX entity 12's model entry ends 24 bytes into its
-/// member-4 stream). The console still decodes and publishes that buffer, so
-/// the member publishes what its loaded bytes decode to, through either
-/// decoder, and its placeholder stops loading (a stuck one held 650/2's map
-/// change for ever). The model and its other members are untouched.
+/// A member whose stream outruns the packet reads on into memory nothing
+/// loaded (a modded model entry can end part-way into a member's
+/// stream). That buffer is still decoded, so the member publishes what its
+/// loaded bytes decode to, through either decoder, and its placeholder stops
+/// loading (a stuck one would hold 650/2's map change for ever). The model
+/// and its other members are untouched.
 #[test]
 fn a_member_stream_past_the_packet_publishes_its_loaded_prefix() -> io::Result<()> {
     for fast in [true, false] {

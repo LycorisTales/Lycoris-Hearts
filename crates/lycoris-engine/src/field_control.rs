@@ -1,20 +1,19 @@
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FieldIntent {
     pub yaw: f32,
-    /// Whether the native heading branch installs the requested yaw. Neutral
+    /// Whether the heading branch installs the requested yaw. Neutral
     /// input hard-writes the current posture instead of retaining an old turn.
     pub heading_requested: bool,
 
     pub motion: u8,
-    /// Native selector passed as the variant group byte.
+    /// The selector passed as the variant group byte.
     pub group: u8,
     /// Animation playback multiplier, before hero skill adjustment.
     pub rate: f32,
 }
 
-/// CharacterControlByJoyPad 3883D0..388424: look.z in f12 and look.x in f13
-/// to atan2f 121678 (__ieee754_atan2f 11F0B8), `sub.s` from 3pi/2, fmodf
-/// 1216A8 (__ieee754_fmodf 11F4F0) by 2pi, then `add.s` 2pi when negative.
+/// The camera's base yaw: atan2f(look.z, look.x), `sub.s` from 3pi/2, fmodf
+/// by 2pi, then `add.s` 2pi when negative.
 pub fn camera_base_yaw(look_x: f32, look_z: f32) -> f32 {
     use crate::world::fall_ground::{atan2f, fmodf};
     let tau = f32::from_bits(0x40c90fdb);
@@ -40,8 +39,9 @@ pub fn hero_speed_percent(configured: i32, flag0: bool, flag507: bool) -> i32 {
     }
 }
 
-/// Inputs are the native processed analog polar values, camera-relative base
-/// yaw and the two character option fields. Raw PS2 calibration belongs to pad.
+/// Inputs are the game's processed analog polar values, camera-relative base
+/// yaw and the two character option fields. Raw controller calibration
+/// belongs to pad.
 use crate::fall_control::ee;
 
 pub fn select_intent(
@@ -70,8 +70,7 @@ pub fn select_intent(
         if option2 & 3 == 0 {
             lower = upper;
         }
-        // CharacterControlByJoyPad 3884B0..3884D4 (`sub.s`, `add.s`) and
-        // 38850C (`div.s`).
+        // Single-precision `sub.s`, `add.s` and `div.s`.
         result.yaw = ee::add(
             analog_angle,
             ee::sub(camera_yaw, f32::from_bits(0x3fc90fdb)),
@@ -84,7 +83,7 @@ pub fn select_intent(
         }
         return result;
     }
-    // The retail switch explicitly accepts these eight D-pad combinations.
+    // The switch explicitly accepts these eight D-pad combinations.
     let angle = match held & 0xf0 {
         0x10 => 0x40490fdb, // pi
         0x30 => 0x4016cbe4, // 3pi/4
@@ -101,8 +100,7 @@ pub fn select_intent(
             return result;
         }
     };
-    // 3885D0..38867C: `sub.s f22, f20, angle` (0x40 is `mov.s`, the same
-    // value).
+    // `sub.s` of the angle (0x40 subtracts zero, the same value).
     result.yaw = ee::sub(camera_yaw, f32::from_bits(angle));
     result
 }

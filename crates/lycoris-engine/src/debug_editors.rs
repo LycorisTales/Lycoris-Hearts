@@ -1,6 +1,5 @@
-//! Native step2_99/yoko debug editors. Addresses and field ownership are
-//! recorded in inventory/pause-debug-2026-10-01/debug-editors-evidence.md.
-//! Kame event editors: inventory/free-camera-followup-2026-10-01/event-editors-evidence.md.
+//! The debug parameter, flag, friend-list and battle-result editors, and the
+//! event editors.
 
 use crate::flags::EventFlags;
 
@@ -13,12 +12,11 @@ pub enum DebugEditorKind {
     FriendList,
     EventFlags,
     EventValues,
-    /// CBattleResultSelect (debug step2_99 464060), opened by
-    /// FuncNishiBtlQuickExit (46B4B0).
+    /// The battle result picker, opened by the quick-exit debug command.
     BattleResult,
 }
 
-/// CBattleResultSelect's two columns (s_pszName 472C00, s_pszName2 472C20).
+/// The battle result picker's two columns.
 /// Row 0 is the empty string; the cursor never reaches it.
 pub(crate) const BATTLE_RESULT_NAMES: [&str; 5] = ["", "win", "lose", "draw", "game over"];
 pub(crate) const BATTLE_REASON_NAMES: [&str; 5] = [
@@ -46,11 +44,11 @@ pub struct DebugEditorText {
     pub color: u32,
     pub text: String,
     pub name_words: Vec<u16>,
-    /// TextMessage positions are centered signed coordinates, independent of
-    /// CText::Locate. Friend names have the native 0.7 scale and 22-unit pitch.
+    /// Text message positions are centered signed coordinates, independent of
+    /// the text locator. Friend names have a 0.7 scale and a 22-unit pitch.
     pub native_name_position: Option<[i16; 2]>,
     pub name_scale: f32,
-    /// Raw little-endian SJIS pairs for TextOutforSJIS, converted by the font
+    /// Raw little-endian SJIS pairs for SJIS text output, converted by the font
     /// renderer rather than interpreted as the personal-name glyph encoding.
     pub native_sjis_words: Vec<u16>,
     pub native_dimensions: Option<[u16; 2]>,
@@ -61,7 +59,7 @@ pub struct DebugEditorText {
 pub struct DebugEditorRect {
     pub x: i16,
     pub y: i16,
-    /// CreateBoxlF4 accepts a negative width in the event-value selector.
+    /// The box accepts a negative width in the event-value selector.
     pub width: i16,
     pub height: i16,
     pub color: u32,
@@ -158,7 +156,7 @@ impl DebugEditorFrame {
     }
 }
 
-/// CRadiPad::ReadPad repeats the whole held word. A changed combination resets
+/// Pad repeat repeats the whole held word. A changed combination resets
 /// the initial clock; after twenty stable Run intervals it repeats every Run.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -195,7 +193,7 @@ pub(crate) struct Editor {
     pub repeat: EditorRepeat,
     pub event_horizontal_offset: i32,
     pub event_value_editing: bool,
-    /// FuncKameEventFlag draws before toggling/clearing, so this Run's visible
+    /// The event flag editor draws before toggling/clearing, so this Run's visible
     /// values are the pre-edit domain even though the live mutation is instant.
     pub event_flags_display: Option<EventFlags>,
 }
@@ -257,7 +255,8 @@ impl Editor {
 pub struct DebugEditorState {
     pub(crate) source: Option<DebugEditorSource>,
     pub(crate) active: Option<Editor>,
-    /// CYoko saves only gDebugFlag bits8/16; retained through the closing Run.
+    /// The yoko editor saves only debug flag bits 8/16; retained through the
+    /// closing Run.
     pub(crate) yoko_saved_flags: Option<u32>,
 }
 impl DebugEditorState {
@@ -327,7 +326,7 @@ impl DebugEditorState {
             }
         }
     }
-    /// Mirrors MakeTarget's initial index followed by the native sentinel walk.
+    /// Mirrors the target's initial index followed by the sentinel walk.
     pub(crate) fn enemy_offset(&self, character: u32, variant: u32) -> Option<usize> {
         if !(1001..1177).contains(&character) {
             return None;
@@ -372,7 +371,7 @@ pub(crate) fn event_sjis_digits(value: u32, minimum_width: usize) -> Vec<u16> {
         .collect()
 }
 
-/// FuncNum2Sjis0x46F410 uses signed word division and a wrapping word power of
+/// Number-to-SJIS conversion uses signed word division and a wrapping power of
 /// ten. Besides INT_MIN producing minus zero, large magnitudes acquire two
 /// extra leading digits when that power of ten first wraps back to positive.
 pub(crate) fn event_value_sjis(value: u32) -> Vec<u16> {
@@ -570,7 +569,7 @@ fn clamp_hp(bytes: &mut [u8]) {
     put_i32(bytes, 0, if hp > maximum { maximum } else { hp.max(0) });
 }
 
-/// CCharaParamEditorTarget::ChangeValue, including the two toggle arms and
+/// Changes one common parameter row, including the two toggle arms and
 /// Level's intentionally empty store arm. Callers own the personal/enemy tail.
 pub(crate) fn change_common(bytes: &mut [u8], row: usize, delta: i32) {
     match row {
@@ -589,7 +588,7 @@ pub(crate) fn change_common(bytes: &mut [u8], row: usize, delta: i32) {
             if effective_hp(bytes) == 0 {
                 put_i32(bytes, 4, limit.min(1));
                 clamp_hp(bytes);
-                // The native zero-maximum correction assigns current HP even
+                // The zero-maximum correction assigns current HP even
                 // when it was nonzero before this branch.
                 put_i32(bytes, 0, effective_hp(bytes).min(1));
             }
@@ -655,7 +654,7 @@ pub(crate) fn change_personal(bytes: &mut [u8], row: usize, delta: i32) {
     match row {
         16 | 17 => {
             let at = if row == 16 { 0x5c } else { 0x60 };
-            // The native lwu/daddu path then sign-extends the low32 word
+            // The lwu/daddu path then sign-extends the low32 word
             // before its signed money limit comparison.
             let value = (u32_at(bytes, at).wrapping_add(delta as u32) as i32).clamp(0, 99_999_999);
             put_i32(bytes, at, value);

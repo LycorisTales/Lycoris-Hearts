@@ -1,5 +1,5 @@
-//! Retail pad control decisions (USA 0x3A3300) and target selection (0x3A2560).
-//! The action owner applies `process` before calling `finish_input`: native
+//! Battle pad control decisions and target selection.
+//! The action owner applies `process` before calling `finish_input`:
 //! auto-targeting observes the action status resulting from that dispatch.
 use crate::{
     actors::{ACTOR_SLOTS, ActorId},
@@ -39,9 +39,9 @@ pub enum PadAction {
     Guard {
         initial: bool,
     },
-    /// USA DoAttack(-3), the fixed id10 attack.
+    /// Attack -3, the fixed id 10 attack.
     VoltyAttack,
-    /// USA DoAttack(-1), the next combo step.
+    /// Attack -1, the next combo step.
     ComboAttack,
     VoltyBreak,
     ItemTacticsMenu,
@@ -64,7 +64,8 @@ pub struct PadFacts {
     pub volty_skill: bool,
     pub can_use_item: bool,
     pub active_formation: u16,
-    /// CCamera::GetCameraLookAt. With no field camera native keeps [LY,0,LX].
+    /// The camera's look-at direction. With no field camera the stick's
+    /// [LY, 0, LX] is kept.
     pub camera_look: Option<[f32; 3]>,
 }
 impl Default for PadFacts {
@@ -90,14 +91,14 @@ impl Default for PadFacts {
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PadFrame {
-    /// Native CharacterMove/Action.DoMove input; animation owns root motion.
+    /// The character move input; animation owns root motion.
     pub movement: Option<[f32; 3]>,
     pub action: Option<PadAction>,
     pub guard_facing: Option<[f32; 3]>,
     pub unrequest_chain: bool,
     pub get_up: bool,
-    /// Only meaningful for effective ailment2. Resolve against the native
-    /// SieveByCanTarget snapshot before starting the selected attack.
+    /// Only meaningful for effective ailment 2. Resolve against the
+    /// can-target snapshot before starting the selected attack.
     pub change_random_target: bool,
     pub camera_enabled: bool,
     pub refusal_sounds: u8,
@@ -109,7 +110,7 @@ pub struct PadFrame {
 #[serde(default)]
 pub struct PadControl {
     pub disable_mask: u32,
-    /// Native FunctionHalt's two independently replaced masks (+64/+68).
+    /// The function halt's two independently replaced masks.
     function_halt_masks: [u32; 2],
     pub locked: bool,
     previous_lock: bool,
@@ -121,7 +122,7 @@ pub struct PadControl {
     confusion_elapsed: f32,
     struggle: f32,
     previous_stick: [f32; 2],
-    /// CRadiPad's previous left-stick words (+0x14/+0x18).
+    /// The pad's previous left-stick words.
     previous_words: [i32; 2],
     retarget_cooldown: f32,
     body_remaining: f32,
@@ -133,7 +134,7 @@ pub struct PadControl {
 }
 
 impl PadControl {
-    /// USA3A2480 replaces the selected signal mask, then ORs both masks.
+    /// Replaces the selected signal mask, then ORs both masks.
     pub fn function_halt(&mut self, mask: u32, signal: u8) -> io::Result<()> {
         let selected = self
             .function_halt_masks
@@ -144,10 +145,10 @@ impl PadControl {
         Ok(())
     }
 
-    /// Control vt+40 (USA3A24D0). A pulse already in progress is retained.
+    /// The struggle feedback pulse. A pulse already in progress is retained.
     pub fn struggle_feedback(&mut self) {
         if self.body_remaining == 0.0 {
-            // 3A24E8..3A2520: cvt.s.w(6); `mul.s` 0x3C8EFA35 by `div.s` 360 / 6.
+            // cvt.s.w(6); `mul.s` 0x3C8EFA35 by `div.s` 360 / 6.
             use crate::fall_control::ee;
             self.body_remaining = ee::cvt_s_w(6);
             self.body_frequency =
@@ -155,15 +156,15 @@ impl PadControl {
         }
     }
 
-    /// Native BodyProc adds each sine increment to Bip01, then removes the
-    /// entire accumulated offset on expiry (USA3A31C0).
+    /// The body vibration adds each sine increment to Bip01, then removes the
+    /// entire accumulated offset on expiry.
     pub fn body_feedback_tick(&mut self, sync: f32) -> io::Result<f32> {
         valid_sync(sync)?;
         if self.body_remaining == 0.0 {
             return Ok(0.0);
         }
-        // VibrationCharacterBodyProc 3A31E4..3A3250: `sub.s` gfSyncCount while
-        // above 0; at or below 0 the offset is returned negated; otherwise
+        // `sub.s` the sync count while above 0; at or below 0 the offset is
+        // returned negated; otherwise
         // `mul.s` 4 * fast_sinf(`mul.s` frequency * remaining) and `add.s`.
         use crate::fall_control::ee;
         if !ee::le(self.body_remaining, 0.0) {
@@ -184,17 +185,18 @@ impl PadControl {
         }
     }
 
-    /// Control vt+48 only latches a hit. Disabled camera processing retains it.
+    /// The hit feedback only latches a hit. Disabled camera processing
+    /// retains it.
     pub fn hit_feedback(&mut self) {
         self.hit_feedback = true;
     }
 
-    /// Pad+5C: Deactivate3A4460 restores the camera scale only when set.
+    /// Deactivation restores the camera scale only when this is set.
     pub fn hit_camera_active(&self) -> bool {
         self.hit_camera_level != 0
     }
 
-    /// USA3A2B70's source camera scale/capture-offset request.
+    /// The hit camera's scale/capture-offset request.
     pub fn hit_camera_tick(&mut self, chain: u8, sync: f32) -> io::Result<Option<HitCameraEffect>> {
         valid_sync(sync)?;
         let mut changed = false;
@@ -244,9 +246,9 @@ impl PadControl {
         if !facts.volty_percent.is_finite() || facts.camera_look.is_some_and(|v| !finite3(v)) {
             return Err(invalid("non-finite pad control facts"));
         }
-        // This shared FastRandom draw happens every90 ticks even when neither
-        // confused nor accepting input (0x3A334C..0x3A33F4).
-        // 3A334C..3A33F4: `add.s`, `c.lt.s` 90, `mul.s` 2pi * unit.
+        // This shared fast random draw happens every 90 ticks even when
+        // neither confused nor accepting input: `add.s`, `c.lt.s` 90,
+        // `mul.s` 2pi * unit.
         self.confusion_elapsed = crate::fall_control::ee::add(self.confusion_elapsed, sync);
         if !crate::fall_control::ee::lt(self.confusion_elapsed, 90.0) {
             self.confusion_angle = crate::fall_control::ee::mul(TAU, random.next_unit());
@@ -254,10 +256,10 @@ impl PadControl {
         }
         let held = if pad.connected { pad.held } else { 0 };
         let pressed = if pad.connected { pad.pressed } else { 0 };
-        // ControlPad::Process 3A3450..3A35D4 reads CRadiPad's lanes rather
-        // than the raw axes: GetAnalogDistanceDiffer 2BDCF0 (integer word
-        // differences), the clamped radius +0x40 and its previous copy +0x48
-        // (0 for a disconnected pad), and the cvt.w.s words +4/+8.
+        // The pad control reads the pad's processed lanes rather than the raw
+        // axes: the analog distance difference (integer word differences),
+        // the clamped radius and its previous copy (0 for a disconnected pad),
+        // and the cvt.w.s stick words.
         let stick = pad.native_stick_position();
         let words = pad.native_analog_words();
         let analog_difference = if pad.connected {
@@ -291,7 +293,7 @@ impl PadControl {
                 double_cross = true;
                 self.double_cross_window = 0.0;
             }
-            self.cross_press_timer = 4.0; // USA rodata0x3F1EE0 = 0x40800000.
+            self.cross_press_timer = 4.0; // 0x40800000.
         }
         if held & pad::SQUARE != 0 {
             if self.square_window > 0.0 {
@@ -319,7 +321,7 @@ impl PadControl {
         native_countdown(&mut self.double_cross_window, sync);
         native_countdown(&mut self.cross_press_timer, sync);
 
-        // 3A38F8..3A3968: `mul.s` scale * difference, then `add.s` 1 per
+        // `mul.s` scale * difference, then `add.s` 1 per
         // Cross and Circle press.
         self.struggle = if self.disable_mask & disable::STRUGGLE != 0 {
             0.0
@@ -351,8 +353,8 @@ impl PadControl {
                 out.refusal_sounds += 1;
             }
         } else if !facts.scripted_movement {
-            // ControlPad::CharacterMove 3A2D78..3A2E3C: VU0 (x*x + y*y) +
-            // z*z; above 1 (`c.le.s`), w = 0 and the COP1 length
+            // The character move: VU0 (x*x + y*y) + z*z; above 1 (`c.le.s`),
+            // w = 0 and the COP1 length
             // sqrt.s(w*w + (z*z + (x*x + y*y))), `div.s` 1 by it, VU0 `vmulx`.
             use crate::fall_control::ee;
             let mut move_direction = direction;
@@ -373,7 +375,7 @@ impl PadControl {
             }
             out.movement = Some(move_direction);
         }
-        // 3A3988..3A39B0: radius above the previous one by more than 40.
+        // Radius above the previous one by more than 40.
         let flick = !crate::fall_control::ee::le(magnitude, previous_magnitude)
             && !crate::fall_control::ee::le(
                 crate::fall_control::ee::sub(magnitude, previous_magnitude),
@@ -440,8 +442,8 @@ impl PadControl {
                         out.unrequest_chain = pressed & pad::CROSS != 0 && facts.chain_number > 0;
                         if facts.effective_ailment != 2
                             && facts.can_rotate
-                            // 3A3BF4..3A3C24: VU length of the stick
-                            // direction, skipped on `c.eq.s` 0.
+                            // VU length of the stick direction, skipped on
+                            // `c.eq.s` 0.
                             && !crate::fall_control::ee::eq(0.0, vu_length(direction))
                         {
                             out.guard_facing = Some(direction);
@@ -527,8 +529,8 @@ impl PadControl {
                 return Err(invalid("invalid automatic target candidate"));
             }
             if candidate.can_target && candidate.actor != facts.owner {
-                // SortByDistanceNear 3B6F80 -> QuickSort 3BAAF0: VU0 `vsub`
-                // origin - candidate, (x*x + y*y) + z*z, VSQRT.
+                // The nearest-first sort's distance: VU0 `vsub` origin -
+                // candidate, (x*x + y*y) + z*z, VSQRT.
                 let distance = vu_length(ee_delta(facts.position, candidate.position));
                 if !distance.is_finite() {
                     return Err(io::Error::new(
@@ -545,7 +547,7 @@ impl PadControl {
         if sorted.is_empty() {
             return Ok((TargetSearch::Nothing, None));
         }
-        // Retain the native sort's candidate order, including pivot swaps.
+        // Keep the game's quicksort candidate order, including pivot swaps.
         native_distance_sort(&mut sorted);
         let nearest = sorted[0].0.actor;
         let pick = sorted
@@ -553,9 +555,8 @@ impl PadControl {
             .find_map(|(candidate, distance)| {
                 use crate::fall_control::ee;
                 let delta = ee_delta(facts.position, candidate.position);
-                // SieveByDistance(1500, false) 3A2750 -> 3B65F0/3B7170: Y
-                // zeroed, VU (x*x + 0) + z*z against `mul.s` 1500*1500,
-                // kept on `c.lt.s`.
+                // The distance sieve (1500, horizontal): Y zeroed, VU
+                // (x*x + 0) + z*z against `mul.s` 1500*1500, kept on `c.lt.s`.
                 let horizontal = ee::add(
                     ee::add(ee::mul(delta[0], delta[0]), 0.0),
                     ee::mul(delta[2], delta[2]),
@@ -563,7 +564,7 @@ impl PadControl {
                 if !ee::lt(horizontal, ee::mul(1500.0, 1500.0)) {
                     return None;
                 }
-                // SearchTarget 3A2880..3A2A34: pi + atan2f(dx, dz), the
+                // The target search: pi + atan2f(dx, dz), the
                 // fmodf-folded difference to the facing, and the cone
                 // 0x3C0EFA35 + (0x3F84EC9E - sqrt.s(0x3A2EC33E * (0x3F8A09BB * d))).
                 let bearing = ee::add(PI, crate::world::fall_ground::atan2f(delta[0], delta[2]));
@@ -644,20 +645,20 @@ pub struct TargetFacts {
 pub struct TargetCandidate {
     pub actor: ActorId,
     pub position: [f32; 3],
-    /// Prepared CBtlCharacterSearcher::SieveByCanTarget membership.
+    /// Prepared can-target sieve membership.
     pub can_target: bool,
 }
 
-/// CRadiPad::ReadPad 2BE190..2BE1E8, the left radius stored at +0x40:
-/// `mul.s`, `add.s` x*x + y*y of the normalized floats, `sqrt.s`, 90 unless
+/// The pad's left-stick radius: `mul.s`, `add.s` x*x + y*y of the
+/// normalized floats, `sqrt.s`, 90 unless
 /// below it (`c.lt.s`).
 fn stick_radius([x, y]: [f32; 2]) -> f32 {
     use crate::fall_control::ee;
     let root = ee::sqrt(ee::add(ee::mul(x, x), ee::mul(y, y)));
     if ee::lt(root, 90.0) { root } else { 90.0 }
 }
-/// CRadiPad::GetAnalogDistanceDiffer 2BDD28..2BDD60: previous - current word
-/// (`subu`), `cvt.s.w`, squares, `add.s`, `sqrt.s`.
+/// The analog distance difference: previous - current word (`subu`),
+/// `cvt.s.w`, squares, `add.s`, `sqrt.s`.
 fn word_distance(previous: [i32; 2], current: [i32; 2]) -> f32 {
     use crate::fall_control::ee;
     let x = ee::cvt_s_w(previous[0].wrapping_sub(current[0]));
@@ -673,7 +674,7 @@ fn ee_delta(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 fn vu_length(v: [f32; 3]) -> f32 {
     crate::vu0::length(v)
 }
-/// SearchTarget 3A2908..3A2A04: fmodf both angles by 2pi (`add.s` 2pi below
+/// The target search's angle difference: fmodf both angles by 2pi (`add.s` 2pi below
 /// zero), `sub.s` bearing - facing (facing - bearing when negative), 2pi - d
 /// above pi, absolute value.
 pub(crate) fn folded_difference(facing: f32, bearing: f32) -> f32 {
@@ -698,11 +699,11 @@ pub(crate) fn folded_difference(facing: f32, bearing: f32) -> f32 {
     f32::from_bits(difference.to_bits() & 0x7fff_ffff)
 }
 
-// USA searcher QuickSort 3BAAF0 (SortByDistanceNear 3B9370 instance): first
-// element pivot, two/three element networks, and a swap only on a strict
-// `c.lt.s` (equal distances keep their order). The pivot partition can change the order of
-// equal distances in a pool larger than three; Rust's stable sort cannot stand
-// in for the native candidate order.
+// The searcher's quicksort (nearest first): first element pivot, two/three
+// element networks, and a swap only on a strict `c.lt.s` (equal distances
+// keep their order). The pivot partition can change the order of equal
+// distances in a pool larger than three; Rust's stable sort cannot stand in
+// for the game's candidate order.
 fn native_distance_sort(values: &mut [(TargetCandidate, f32)]) {
     let pair = |values: &mut [(TargetCandidate, f32)], a: usize, b: usize| {
         if crate::fall_control::ee::lt(values[b].1, values[a].1) {
@@ -748,9 +749,10 @@ pub struct TargetFrame {
     pub refusal_sounds: u8,
 }
 
-/// `ChangeRandomTarget` is an ailment2-only operation. The caller supplies the
-/// current SieveByCanTarget result in native pool order. Empty lists clear the
-/// target without consuming Random(n); ordinary attacks consume no draw.
+/// Changing to a random target is an ailment-2-only operation. The caller
+/// supplies the current can-target sieve result in the game's pool order. Empty
+/// lists clear the target without consuming a random draw; ordinary attacks
+/// consume no draw.
 pub fn confusion_target(
     ailment: u8,
     candidates: &[ActorId],
@@ -774,15 +776,15 @@ pub fn confusion_target(
 }
 
 fn native_countdown(value: &mut f32, sync: f32) {
-    // Retail retains a negative overshoot until the following Process. The
-    // double-tap detector deliberately tests equality with0, not <=0.
+    // A negative overshoot is retained until the following process step. The
+    // double-tap detector deliberately tests equality with 0, not <= 0.
     if *value > 0.0 {
         *value -= sync;
     } else {
         *value = 0.0;
     }
 }
-/// ControlPad::Process 3A35B8..3A38D8: `mul.s` by the analog scale, then
+/// The stick's camera-relative direction: `mul.s` by the analog scale, then
 /// atan2f(look.z, look.x), fmodf(0x4096CBE4 - angle, 2pi) with `add.s` 2pi
 /// below zero, `sub.s` pi/2, fast_sincosf, and the `mula.s`/`madd.s` pairs
 /// (taken as product then sum, each an EE operation).
@@ -808,12 +810,11 @@ fn camera_relative([x, y]: [f32; 2], look: Option<[f32; 3]>) -> [f32; 3] {
     }
     [x_out, 0.0, z_out]
 }
-/// The battle Y turn: libm sinf 1214D0 and cosf 1212F8 of the angle into an
-/// identity matrix at (0,0) = c, (0,2) = -s (`neg.s`), (2,0) = s, (2,2) = c,
-/// then VU0 `vmulax`, `vmadday`, `vmaddaz`, `vmaddw` of the vector (its w
-/// lane 0). ControlPad::CharacterMove 3A2EA8..3A3068 (confusion, angle
-/// +0x30); MoveStandard State_Run_MoveToDirection 3A89E4..3A8AF8,
-/// MoveToPoint 3A8F0C.., MoveToChara 3A9314..3A9404 (angle +0x50).
+/// The battle Y turn: libm sinf and cosf of the angle into an identity
+/// matrix at (0,0) = c, (0,2) = -s (`neg.s`), (2,0) = s, (2,2) = c, then VU0
+/// `vmulax`, `vmadday`, `vmaddaz`, `vmaddw` of the vector (its w lane 0).
+/// Used by the pad's confused move and the standard move's direction, point
+/// and character targets.
 pub(crate) fn libm_turn_y([x, y, z]: [f32; 3], angle: f32) -> [f32; 3] {
     use crate::vu0;
     let sine = crate::libm_trig::sinf(angle);
@@ -844,7 +845,7 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-/// Escape controller's60-tick departure is independent of animation timing.
+/// The escape controller's 60-tick departure is independent of animation timing.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct EscapeControl {
@@ -881,8 +882,8 @@ impl EscapeControl {
         }
         let mut direction = None;
         if self.phase == 0 {
-            // ControlEscape::Process 3A0E18..3A0E30: atan2f of the `sub.s`
-            // deltas to the nearest landscape point.
+            // The escape heads by atan2f of the `sub.s` deltas to the nearest
+            // landscape point.
             direction = Some(nearest_landscape.map_or(facing, |point| {
                 crate::world::fall_ground::atan2f(
                     crate::fall_control::ee::sub(point[0], position[0]),
@@ -892,7 +893,7 @@ impl EscapeControl {
             self.remaining = 60.0;
             self.phase = 1;
         } else if self.phase == 1 {
-            // 3A0F3C..3A0F40: `sub.s` sync, then `c.le.s` against 0.
+            // `sub.s` sync, then `c.le.s` against 0.
             self.remaining = crate::fall_control::ee::sub(self.remaining, sync);
             if crate::fall_control::ee::le(self.remaining, 0.0) {
                 self.phase = 2;
@@ -910,12 +911,12 @@ impl EscapeControl {
     }
 }
 
-/// Formation and inactive/paused ComThink controllers make this same request.
+/// Formation and inactive/paused AI controllers make this same request.
 pub fn automatic_get_up(public_status: u8) -> bool {
     public_status == 10
 }
 
-/// Action +294/+298/+29C keeps a requested character turn through motions
+/// The action keeps a requested character turn through motions
 /// that temporarily prohibit rotation. The action's finite facing timer is
 /// a separate request and takes precedence when it is nonzero.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -923,7 +924,7 @@ pub fn automatic_get_up(public_status: u8) -> bool {
 pub struct BattleRotationControl {
     pub target: Option<ActorId>,
     pub angle: f32,
-    /// 0 absent, 1 captured, 2 waiting for IsCanRotate.
+    /// 0 absent, 1 captured, 2 waiting until rotation is allowed.
     pub state: u8,
 }
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -981,7 +982,7 @@ impl BattleRotationControl {
     }
 }
 
-/// Battle camera controller (USA 0x388B10). Field camera ownership remains in
+/// Battle camera controller. Field camera ownership remains in
 /// the world; these commands retain its separate stored/request accelerations.
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -1010,15 +1011,16 @@ pub enum CameraEffect {
         stored_acceleration: f32,
         request_acceleration: f32,
     },
-    /// Clears pending yaw and camera byte0x61; AddAcceleration(delta,true).
+    /// Clears the pending yaw and the camera's snap byte, then adds the
+    /// acceleration as a request.
     Orbit {
         delta: f32,
         max_speed: f32,
         stored_acceleration: f32,
     },
 }
-/// CBtlCamera::Run's angle wrap (388BD4..388C04 and its copies): `fmodf`
-/// by 2pi (0x40C90FDB), then `add.s` 2pi when `c.lt.s` 0.
+/// The battle camera's angle wrap: `fmodf` by 2pi (0x40C90FDB), then `add.s`
+/// 2pi when `c.lt.s` 0.
 fn camera_wrap(angle: f32) -> f32 {
     use crate::{fall_control::ee, world::fall_ground::fmodf};
     let value = fmodf(angle, TAU);
@@ -1029,8 +1031,8 @@ fn camera_wrap(angle: f32) -> f32 {
     }
 }
 
-/// CBtlCamera::Run 388C48..388CC4 (and 388EF8.., 3890C8..): with a =
-/// wrap(target) and c = wrap(current), d = `sub.s` c - a, or a - c when that
+/// The battle camera's angle difference: with a = wrap(target) and
+/// c = wrap(current), d = `sub.s` c - a, or a - c when that
 /// is negative; past pi (`c.lt.s`) d = `sub.s` 2pi - d; the sign flips are
 /// dropped by the `abs.s` every caller takes.
 fn camera_difference(target: f32, current: f32) -> f32 {
@@ -1064,8 +1066,7 @@ impl BattleCameraControl {
         {
             return Err(invalid("non-finite battle camera facts"));
         }
-        // CBtlCamera::Run 388B78..388B94: the CRadiPad radius +0x40, 0 for a
-        // disconnected pad.
+        // The pad's stick radius, 0 for a disconnected pad.
         let analog = if pad.connected {
             stick_radius(pad.native_stick_position())
         } else {
@@ -1076,7 +1077,7 @@ impl BattleCameraControl {
         let mut effects = Vec::with_capacity(3);
         if facts.locked {
             if let Some(target) = facts.target_yaw {
-                // 388BC0..388CC8: both angles wrapped, the folded difference
+                // Both angles wrapped, the folded difference
                 // `c.lt.s` 0x3C567750; the snap stores the wrapped target.
                 if ee::lt(
                     camera_difference(target, facts.yaw),
@@ -1090,8 +1091,8 @@ impl BattleCameraControl {
                         yaw: target,
                         max_speed: f32::from_bits(0x3e0e_fa35),
                         stored_acceleration: f32::from_bits(0x3b2b_92a6),
-                        // f13 retains the0.75-degree comparison constant at
-                        // USA388CC0..388D54; +1C stores0.15 separately.
+                        // The request keeps the 0.75-degree comparison
+                        // constant; 0.15 is stored separately.
                         request_acceleration: f32::from_bits(0x3c56_7750),
                     });
                 }
@@ -1121,12 +1122,12 @@ impl BattleCameraControl {
             _ => facts.target_yaw,
         };
         if let Some(yaw) = auto {
-            // 388E54..388F80: the pending yaw (+8, -100 = none) or +4.
+            // The pending yaw (-100 = none) or the current yaw.
             let difference = camera_difference(yaw, facts.pending_yaw.unwrap_or(facts.yaw));
             let mut rotate = false;
             if ee::lt(self.timer, 0.0) {
-                // 389208..389260: `sub.s` previous - analog, `neg.s` when
-                // negative, `c.le.s` 20; `add.s` gfSyncCount.
+                // `sub.s` previous - analog, `neg.s` when negative, `c.le.s`
+                // 20; `add.s` the sync count.
                 let mut moved = ee::sub(self.previous_analog, analog);
                 if ee::lt(moved, 0.0) {
                     moved = ee::neg(moved);
@@ -1144,13 +1145,13 @@ impl BattleCameraControl {
             } else if ee::lt(difference, f32::from_bits(0x3edf_66f3)) {
                 self.timer = 0.0;
             } else {
-                // 389008..38902C: `add.s`, stored, then `c.lt.s` 120.
+                // `add.s`, stored, then `c.lt.s` 120.
                 self.timer = ee::add(self.timer, sync);
                 rotate = !ee::lt(self.timer, 120.0);
             }
             if rotate {
-                // 389040..3891D4: the difference again, against +4 (the
-                // current yaw, not the pending one), then `c.le.s` bands;
+                // The difference again, against the current yaw (not the
+                // pending one), then `c.le.s` bands;
                 // the middle band `sub.s`, `mul.s` 0x3902B8E0, `add.s`.
                 let difference = camera_difference(yaw, facts.yaw);
                 let (max_speed, request_acceleration) =

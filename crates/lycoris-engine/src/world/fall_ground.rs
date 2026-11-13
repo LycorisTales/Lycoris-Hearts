@@ -1,8 +1,8 @@
-//! Prepared native background queries used by a staged Fall operation.
+//! Prepared background queries used by a staged Fall operation.
 //!
 //! The source snapshot owns immutable prepared geometry and private mutable
 //! group/scene state. A failed prediction never publishes either those writes
-//! or the shared Background+1430 query payload.
+//! or the shared background query payload.
 use super::{EventAssets, MapResource, World, field_landscape, map_object_animation};
 use crate::{
     actors::ActorId,
@@ -13,7 +13,8 @@ use std::io;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GroundBinding {
     pub resource: Option<MapResource>,
-    /// Native slot0 status at Background+6; bit6 enables GetHeight/GetCross.
+    /// The background slot 0 status; bit 6 enables the height and cross
+    /// queries.
     pub status: u16,
 }
 
@@ -76,8 +77,8 @@ pub struct BackgroundPayload {
 }
 
 impl BackgroundPayload {
-    /// USA2730F0..273120 clears 48 bytes, installs [0,-1,0,1], then
-    /// sets rejection1. The absent Cross branch2738E0..273910 clears it again.
+    /// Clears the state, installs [0,-1,0,1], then sets rejection 1. The
+    /// absent cross branch clears it again.
     pub fn reset(rejected: bool) -> Self {
         let mut words = [0; 12];
         words[9] = (-1.0f32).to_bits();
@@ -108,7 +109,7 @@ pub struct NativeHeight {
     pub source: Option<GroundSourceIdentity>,
 }
 
-/// None represents undefined native query memory, rather than a zero group.
+/// None represents undefined query memory, rather than a zero group.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BackgroundQueryState {
@@ -168,15 +169,15 @@ pub trait PreparedGroundSource {
         to: NativeQuad,
     ) -> io::Result<Option<crate::movement::CrossSegment>>;
     fn runtime(&self) -> io::Result<Option<field_landscape::Runtime>>;
-    /// USA294284: the attached RLF object's immediate parent Y, provided
+    /// The attached RLF object's immediate parent Y, provided
     /// that parent is itself attached. This is distinct from a DNAL query.
     fn water_surface_height(&mut self, _group: u8) -> io::Result<Option<f32>> {
         Err(gap(
             "prepared source does not own the water surface hierarchy",
         ))
     }
-    /// CLandscapeLineIterator's group/edge order over this exact prepared RLF
-    /// incarnation. Origins/attributes use retained native group state.
+    /// The landscape line iterator's group/edge order over this exact prepared
+    /// RLF incarnation. Origins/attributes use retained group state.
     fn battle_lines(&mut self) -> io::Result<Vec<crate::combat::movement::LandscapeLine>> {
         Err(gap(
             "prepared source does not own battlefield line iteration",
@@ -251,7 +252,7 @@ impl PreparedFallGround {
             .resource
             .and_then(|resource| world.map.landscape_runtimes.get(&resource.serial));
         let source: Box<dyn PreparedGroundSource> = if !binding.enabled() {
-            // This is the retained, source-transcribed native status bit. A
+            // This is the retained, source-transcribed status bit. A
             // missing provider answer is never used to infer this branch.
             Box::new(VacantGroundSource::new(GroundAdmission::Disabled, None)?)
         } else {
@@ -305,9 +306,9 @@ impl PreparedFallGround {
             }
             _ => {}
         }
-        // Native query memory survives resource changes until the next writer.
+        // Query memory survives resource changes until the next writer.
         // Retain its historical source here: Height/Cross replaces the complete
-        // payload before reading1433, using the newly qualified source.
+        // payload before reading it, using the newly qualified source.
         Ok(Self {
             binding,
             base_query: world.background_query.clone(),
@@ -401,7 +402,7 @@ impl PreparedFallGround {
 
     fn get_height(&mut self, point: NativeQuad) -> io::Result<f32> {
         // The prepared search answers in EE words (landscape_height): an
-        // exponent-255 query Y comes back as the console's height word.
+        // exponent-255 query Y comes back as the EE height word.
         let answer = self.source.height(point)?;
         if matches!(self.source.admission(), GroundAdmission::Enabled { .. })
             && matches!(answer.cache_write, BackgroundWrite::Preserve)
@@ -462,7 +463,7 @@ impl PreparedFallGround {
         }
         if let Some(segment) = segment.filter(|_| high & 4 != 0) {
             if let Some(slid) = edge_slide(from, to, &segment)? {
-                // USA272E10..272E5C: GetHeight(slid) owns the 1430 payload.
+                // The height at the slid point owns the shared height state.
                 let slid_y = self.get_height(slid)?;
                 let answer = self
                     .query
@@ -511,9 +512,9 @@ impl FallQueries for PreparedFallGround {
     }
 }
 
-/// CBackGround::GetCrossVector edge slide, USA272AD8..272E0C: rotate the
-/// clipped remainder along the crossed landscape line. `None` is the native
-/// near-perpendicular rejection (branch to the blocked tail at 272E68).
+/// The cross-vector edge slide: rotate the clipped remainder along the
+/// crossed landscape line. `None` is the near-perpendicular rejection (the
+/// blocked tail).
 pub(crate) fn edge_slide(
     from: NativeQuad,
     to: NativeQuad,
@@ -535,7 +536,7 @@ pub(crate) fn edge_slide(
             wrapped
         }
     };
-    // USA272B10..272BE8 (repeated at 272C58..272D38).
+    // The signed angle from `motion` to `line`, folded into -PI..PI.
     let arc = |motion: f32, line: f32| {
         let (motion, line) = (wrap(motion), wrap(line));
         let mut delta = sub(line, motion);
@@ -550,8 +551,7 @@ pub(crate) fn edge_slide(
         }
         if positive { delta } else { neg(delta) }
     };
-    // 2729BC..2729FC: direction operands are FPU sub.s with Y cleared,
-    // handed to atan2f 121678 (__ieee754_atan2f 11F0B8).
+    // Direction operands are FPU sub.s with Y cleared, handed to atan2f.
     let motion = atan2f(sub(to.lane(2), from.lane(2)), sub(to.lane(0), from.lane(0)));
     let mut line = atan2f(
         sub(segment.b[2], segment.a[2]),
@@ -572,25 +572,24 @@ pub(crate) fn edge_slide(
     } else {
         add(line, BIAS)
     };
-    // 272D78..272DC8: VU length of (cross - to) with the cross point's Y,
-    // then VSQRT.
+    // VU length of (cross - to) with the cross point's Y, then VSQRT.
     let distance = vsqrt(length2([
         sub(segment.cross[0], to.lane(0)),
         segment.cross[1],
         sub(segment.cross[2], to.lane(2)),
         0.0,
     ]));
-    // precious_cosf1E8F70 / precious_sinf1E9140.
+    // The precise cosine and sine.
     let [cosine, sine] = crate::head_look::precious_sincos(line)?;
     let mut out = from;
     out.0[0] = add(segment.cross[0], mul(distance, cosine)).to_bits();
     out.0[2] = add(segment.cross[2], mul(distance, sine)).to_bits();
-    // Y is from.y (272DE8); only XYZ of the result escapes the Fall caller.
+    // Y is from.y; only XYZ of the result escapes the fall caller.
     Ok(Some(out))
 }
 
-/// __ieee754_atan2f 11F0B8 as LIBM.A ships it: no NaN/Inf arms, so every EE
-/// word takes the integer tests (a zero or denormal word counts as zero).
+/// An fdlibm-style atan2f without NaN/Inf arms, so every EE word takes the
+/// integer tests (a zero or denormal word counts as zero).
 pub(crate) fn atan2f(y: f32, x: f32) -> f32 {
     use crate::fall_control::ee::{div, sub};
     const PI: f32 = f32::from_bits(0x4049_0fda);
@@ -601,7 +600,7 @@ pub(crate) fn atan2f(y: f32, x: f32) -> f32 {
     if hx == 0x3f80_0000 {
         return atanf(y);
     }
-    // 11F0FC..11F114: 2 * sign(x) + sign(y).
+    // 2 * sign(x) + sign(y).
     let m = ((hy as u32) >> 31) as i32 | ((hx >> 30) & 2);
     if iy <= 0x7f_ffff {
         return match m {
@@ -613,8 +612,8 @@ pub(crate) fn atan2f(y: f32, x: f32) -> f32 {
     if ix <= 0x7f_ffff {
         return f32::from_bits(if hy < 0 { 0xbfc9_0fda } else { 0x3fc9_0fda });
     }
-    // 11F16C..11F1E4: |y/x| past 2^60, a negative x below 2^-60, else
-    // atanf(fabsf(y/x)); fabsf 1213D0 clears the sign bit.
+    // |y/x| past 2^60, a negative x below 2^-60, else atanf(fabsf(y/x));
+    // fabsf clears the sign bit.
     let k = (iy - ix) >> 23;
     let z = if k >= 0x3d {
         HALF_PI
@@ -631,7 +630,7 @@ pub(crate) fn atan2f(y: f32, x: f32) -> f32 {
     }
 }
 
-/// atanf 121068 as LIBM.A ships it (no NaN arm), with its 14DB88 tables.
+/// An fdlibm-style atanf without a NaN arm, with its own tables.
 fn atanf(x: f32) -> f32 {
     use crate::fall_control::ee::{add, div, lt, mul, neg, sub};
     const ATANHI: [u32; 4] = [0x3eed_6338, 0x3f49_0fda, 0x3f7b_985d, 0x3fc9_0fda];
@@ -662,7 +661,7 @@ fn atanf(x: f32) -> f32 {
     }
     let mut x = x;
     let id = if ix < 0x3ee0_0000 {
-        // 1210F4..121110: huge + x > 1 returns a tiny x unchanged.
+        // huge + x > 1 returns a tiny x unchanged.
         if ix < 0x3100_0000 && lt(1.0, add(x, f32::from_bits(0x7149_f2c9))) {
             return x;
         }
@@ -685,7 +684,7 @@ fn atanf(x: f32) -> f32 {
             3
         })
     };
-    // 121204..121290: the odd and even halves in w = z*z.
+    // The odd and even halves in w = z*z.
     let z = mul(x, x);
     let w = mul(z, z);
     let mut odd = mul(w, at(10));
@@ -705,11 +704,11 @@ fn atanf(x: f32) -> f32 {
     if hx < 0 { neg(result) } else { result }
 }
 
-/// __ieee754_fmodf 11F4F0 as LIBM.A ships it: no NaN arms; the remainder is
-/// formed on the integer significands, so any EE word has its exact answer.
+/// An fdlibm-style fmodf without NaN arms; the remainder is formed on the
+/// integer significands, so any EE word has its exact answer.
 pub(crate) fn fmodf(x: f32, y: f32) -> f32 {
     use crate::fall_control::ee::{div, mul};
-    // 14D6A0: Zero[] = {+0, -0}, by the sign of x.
+    // Zero[] = {+0, -0}, by the sign of x.
     let zero = |sign: i32| f32::from_bits(if sign == 0 { 0 } else { 0x8000_0000 });
     let mut hx = x.to_bits() as i32;
     let mut hy = (y.to_bits() & 0x7fff_ffff) as i32;
@@ -738,7 +737,7 @@ pub(crate) fn fmodf(x: f32, y: f32) -> f32 {
     } else {
         (hy & 0x7f_ffff) | 0x80_0000
     };
-    // 11F5C0..11F618: one shift-subtract step per exponent difference.
+    // One shift-subtract step per exponent difference.
     for _ in 0..ix - iy {
         let hz = hx - hy;
         if hz < 0 {
@@ -756,7 +755,7 @@ pub(crate) fn fmodf(x: f32, y: f32) -> f32 {
     if hx == 0 {
         return zero(sign);
     }
-    // 11F640..11F6B4: renormalise, then rebuild the word.
+    // Renormalise, then rebuild the word.
     if hx <= 0x7f_ffff {
         while hx <= 0x7f_ffff {
             hx += hx;
@@ -771,12 +770,11 @@ pub(crate) fn fmodf(x: f32, y: f32) -> f32 {
     })
 }
 
-/// CBackGround::GetHeight 273000 over an enabled prepared landscape, in EE
-/// words: an exponent-255 coordinate is an ordinary value. Background+1430
-/// starts as reset(true) (2730F0..273120); `group` returns each retained
-/// group state after its attached-object refresh, then CRadiLandscape::
-/// GetHeight 2B38C0 reports. The answer is the selected normal height, else
-/// the query Y.
+/// The background height query over an enabled prepared landscape, in EE
+/// words: an exponent-255 coordinate is an ordinary value. The shared height
+/// state starts as reset(true); `group` returns each retained group state
+/// after its attached-object refresh, then the landscape reports. The answer
+/// is the selected normal height, else the query Y.
 pub fn landscape_height(
     landscape: &lycoris_formats::rlf::Landscape<'_>,
     point: NativeQuad,
@@ -793,7 +791,8 @@ pub fn landscape_height(
     }
     let reset = BackgroundPayload::reset(true);
     let (mut words, mut rejected) = (reset.words_1430_145f, reset.rejected_14e0);
-    // 273128..27314C: f24 = Y, f22 = Y - 28, f20 = 28 + f22, f21 = FLT_MAX.
+    // The query drops 28 below Y and the event height adds it back; the
+    // ceiling starts at FLT_MAX.
     let mut height = point.lane(1);
     let query_y = sub(height, QUERY_DROP);
     let event_y = add(QUERY_DROP, query_y);
@@ -809,7 +808,7 @@ pub fn landscape_height(
         let tag = (index as u32) << 24;
         match hit.kind {
             0 => {
-                // 2731BC..273250: past 250 below is ignored; then the first
+                // Past 250 below is ignored; then the first
                 // hit, the nearest above, or nearer below while below.
                 if lt(hit.height, sub(query_y, 250.0)) {
                     continue;
@@ -830,7 +829,7 @@ pub fn landscape_height(
                 }
             }
             1 | 3 => {
-                // 273258..273358 and 2733A8..2733FC: within 50 of 28 + f22.
+                // Within 50 of the event height.
                 let difference = sub(hit.height, event_y);
                 let distance = if lt(difference, 0.0) {
                     neg(difference)
@@ -856,7 +855,7 @@ pub fn landscape_height(
                 }
             }
             _ => {
-                // 273360..2733A0: the lowest ceiling above the query.
+                // The lowest ceiling above the query.
                 if lt(query_y, hit.height) && lt(hit.height, camera) {
                     camera = hit.height;
                     words[2] = (hit.payload & 0x00ff_ffff) | tag;
@@ -881,10 +880,9 @@ struct GroupHeight {
     auxiliary: [u32; 4],
 }
 
-/// CRadiLandscape::GetHeight 2B38C0 for one group: the hidden bit and local
-/// X/Z bounds (2B3978..2B3A04), then the first triangle all three edge tests
-/// admit (2B3A28..2B3AC0). Kinds 4..7 leave +0x39 at 1, which the caller
-/// ignores (2B3AF4).
+/// The landscape height for one group: the hidden bit and local X/Z bounds,
+/// then the first triangle all three edge tests admit. Kinds 4..7 leave a
+/// result flag at 1, which the caller ignores.
 fn group_height(
     group: &lycoris_formats::rlf::Group<'_>,
     vertices: &[u8],
@@ -956,9 +954,8 @@ fn group_height(
     Ok(None)
 }
 
-/// cross_point_y 2B3800, VU0 macro lanes then FPU: the plane through a, b, c
-/// at local x/z. vf0/the cleared vf20 add a zero before each product; a zero
-/// X/Z determinant divides by one (2B3898).
+/// VU0 macro lanes then FPU: the plane through a, b, c at local x/z. A zero
+/// is added before each product; a zero X/Z determinant divides by one.
 fn cross_point_y(x: f32, z: f32, a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> f32 {
     use crate::fall_control::ee::{add, div, eq, mul, sub};
     let lift = |value| add(0.0, value);
@@ -985,7 +982,7 @@ fn cross_point_y(x: f32, z: f32, a: [f32; 4], b: [f32; 4], c: [f32; 4]) -> f32 {
     add(div(sum, divisor), a[1])
 }
 
-/// GetMiddlePoint 2B37A0: the mean of the lowest and highest Y.
+/// The mean of the lowest and highest Y.
 fn middle_point(a: f32, b: f32, c: f32) -> f32 {
     use crate::fall_control::ee::{add, le, lt, mul};
     let (mut low, mut high) = if lt(a, b) { (a, b) } else { (b, a) };
@@ -997,10 +994,10 @@ fn middle_point(a: f32, b: f32, c: f32) -> f32 {
     mul(0.5, add(low, high))
 }
 
-/// CRadiLandscape::SearchCrossLine 2B3430 in the first-crossing form
-/// GetCrossVector uses (nearest false, 2729AC), in EE words: local X/Z
-/// straddle tests per edge, the crossing as start + motion*num/den, and the
-/// outputs moved by the retained origin with cross Y zero (2B36A0..2B373C).
+/// The landscape's cross-line search in the first-crossing form the cross
+/// vector uses (nearest false), in EE words: local X/Z straddle tests per
+/// edge, the crossing as start + motion*num/den, and the outputs moved by the
+/// retained origin with cross Y zero.
 pub fn landscape_cross_line(
     group: &lycoris_formats::rlf::Group<'_>,
     vertices: &[u8],
@@ -1042,7 +1039,7 @@ pub fn landscape_cross_line(
         let reader = Reader::new(edge);
         let first = vertex(reader.u16(0).map_err(io::Error::other)?)?;
         let second = vertex(reader.u16(2).map_err(io::Error::other)?)?;
-        // 2B3558..2B35B8: the edge's ends lie on both sides of the motion.
+        // The edge's ends lie on both sides of the motion.
         let behind = sub(start[1], first[2]);
         let side_a = add(
             mul(motion[0], behind),
@@ -1055,7 +1052,7 @@ pub fn landscape_cross_line(
         if !lt(mul(side_a, side_b), 0.0) {
             continue;
         }
-        // 2B35BC..2B35E8: the motion's ends lie on both sides of the edge.
+        // The motion's ends lie on both sides of the edge.
         let span = [sub(second[0], first[0]), sub(second[2], first[2])];
         let across = mul(span[1], sub(start[0], first[0]));
         let side_from = add(mul(span[0], sub(first[2], start[1])), across);
@@ -1066,7 +1063,7 @@ pub fn landscape_cross_line(
         if !lt(mul(side_from, side_to), 0.0) {
             continue;
         }
-        // 2B35F0..2B3630: the product divides, not a precomputed parameter.
+        // The product divides, not a precomputed parameter.
         let denominator = sub(mul(motion[0], span[1]), mul(motion[1], span[0]));
         if eq(0.0, denominator) {
             continue;

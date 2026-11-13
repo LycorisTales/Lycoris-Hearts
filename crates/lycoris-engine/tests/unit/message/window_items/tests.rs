@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn original_usa_cursor_ring_and_scroll_boundaries() {
+fn items_cursor_ring_and_scroll_boundaries() {
     let mut child = CampItemsChild {
         tab: ItemTab::All,
         selected_row: 0,

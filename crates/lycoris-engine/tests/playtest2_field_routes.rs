@@ -1,4 +1,4 @@
-//! Native services used by the authored map394 sand and ladder scripts.
+//! Engine services used by the authored map394 sand and ladder scripts.
 use lycoris_core::GameBuild;
 use lycoris_engine::{
     actors::{ActorId, CreateOutcome},
@@ -19,7 +19,7 @@ use std::{io, sync::Arc};
 struct Map394;
 impl EventAssets for Map394 {
     fn map_stand_position(&mut self, map: u32, stand: u32) -> io::Result<Option<StandPose>> {
-        // USA map394 600/5~0 RLF2: actual authored ladder stands; +Y is down.
+        // Map 394 600/5~0 RLF2: actual authored ladder stands; +Y is down.
         let scale = f32::from_bits(STAND_ROTATION_SCALE_BITS);
         Ok((map == 394).then(|| match stand {
             30 => StandPose {

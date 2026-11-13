@@ -149,8 +149,8 @@ fn model_only_tail_uses_retained_hierarchy_and_replays_its_visibility_and_group_
     world.run_character_tails(&mut assets)?;
     assert!(!world.actors.get(id).unwrap().collision_present);
     assert_eq!(world.tails.draws.len(), 1);
-    // Init seeds a pair with no valid predecessor. The first Run retains
-    // MakeSpf's [0,0,1] vertices; the second Run fills the first real strip.
+    // Init seeds a pair with no valid predecessor. The first frame retains the
+    // built strip's [0,0,1] vertices; the second fills the first real strip.
     let anchors = world.tails.effects.effects()[0].anchors;
     assert_eq!(
         world.tail_frame(&mut assets, id, anchors)?.points,
@@ -195,8 +195,7 @@ fn model_only_tail_uses_retained_hierarchy_and_replays_its_visibility_and_group_
 }
 
 #[test]
-fn ground_toggle_requires_an_existing_native_record_and_checkpoint_preserves_it() -> io::Result<()>
-{
+fn ground_toggle_requires_an_existing_record_and_checkpoint_preserves_it() -> io::Result<()> {
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
     let CreateOutcome::Created(actor) = world.actors.create(1127, 0, None, 0)? else {
         panic!("fixture actor absent");
@@ -232,8 +231,8 @@ fn ground_toggle_requires_an_existing_native_record_and_checkpoint_preserves_it(
     Ok(())
 }
 
-/// CCharacter+5C exists before AttachData: two NULL names are one object, so
-/// CreateTailObject 2EA6E4 refuses it and Command37 returns 0 (2CF1A0).
+/// The character's root object exists before its data is attached: two NULL
+/// names are one object, so the tail is refused and command 0x37 returns 0.
 #[test]
 fn unattached_root_tail_is_one_object_at_both_ends() -> io::Result<()> {
     let (mut world, id, mut assets) = tail_fixture()?;
@@ -244,9 +243,9 @@ fn unattached_root_tail_is_one_object_at_both_ends() -> io::Result<()> {
     Ok(())
 }
 
-/// CreateObject 312F38 binds +5C only into a category3/type0 node. Without
-/// one a NULL name is the lone +5C, whose point is its own +20 (AddNextPoint
-/// 314D10..314D78) and whose clear +6C gate reads visibility 0 (2EA3F8).
+/// The root object is bound only into a category-3/type-0 node. Without one a
+/// NULL name is the lone root object, whose point is its own position and
+/// whose clear visibility gate reads visibility 0.
 #[test]
 fn unbound_root_tail_end_is_the_lone_character_object() -> io::Result<()> {
     let (mut world, id, mut assets) = tail_fixture()?;
@@ -270,8 +269,8 @@ fn unbound_root_tail_end_is_the_lone_character_object() -> io::Result<()> {
     Ok(())
 }
 
-/// Command37 2CF4D0..2CF508: a NULL name is CCharacter+5C before AttachData
-/// too, so the mosaic is created on that lone object.
+/// Command 0x37: a NULL name is the character's root object before its data
+/// is attached too, so the mosaic is created on that lone object.
 #[test]
 fn unattached_null_name_mosaic_anchors_on_the_lone_character_object() -> io::Result<()> {
     let (mut world, id, mut assets) = tail_fixture()?;
@@ -289,9 +288,9 @@ fn unattached_null_name_mosaic_anchors_on_the_lone_character_object() -> io::Res
     Ok(())
 }
 
-/// Command_36 selector 0 (2CFA58): CCharacter+5C takes SetNoRenderFlag while
-/// bound and keeps its bits after DetachData; a gated object (PlayVisibility
-/// AnimOne 26EB44) is hidden below 0.5 (SetVisibility 1CE8C8).
+/// Command 0x36 selector 0: the root object takes the no-render flag while
+/// bound and keeps its bits after its data is detached; a gated object
+/// (visibility animation) is hidden below 0.5.
 #[test]
 fn draw_flags_follow_no_render_and_gated_visibility() -> io::Result<()> {
     let (mut world, id, mut assets) = tail_fixture()?;
@@ -314,7 +313,7 @@ fn draw_flags_follow_no_render_and_gated_visibility() -> io::Result<()> {
     Ok(())
 }
 
-/// Clip-out's culling skips a listed mesh carrying +0x6C 0x40 (1F409C) and
+/// Clip-out's culling skips a listed mesh carrying object flag 0x40 and
 /// keeps its culled bit: a gated mesh below 0.5 is hidden, an ungated one
 /// is not.
 #[test]

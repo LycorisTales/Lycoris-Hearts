@@ -94,7 +94,7 @@ pub fn terminal_init_launch(
             Err(_) => return Ok(false),
         };
         let command = match DecodedCommand::from_instruction(&instruction) {
-            // StepProcess never tests the count: stream-reading handlers see
+            // Stepping never tests the count: stream-reading handlers see
             // the words a short count leaves out (as the interpreter does).
             Ok(command) => {
                 command.reading_stream(script.payload(), flow::stream_words(command.opcode))
@@ -106,7 +106,7 @@ pub fn terminal_init_launch(
             0x00 | 0x01 | 0x0b | 0x0d => return Ok(false),
             0x02 => {
                 let mut cursor = Cursor(Some(command.offset.saturating_add(4)));
-                // USA Command_02 reads its words through the cursor (2CDCAC).
+                // Command 0x02 reads its words through the cursor.
                 let stream = flow::stream_instruction(
                     &instruction,
                     script.payload(),
@@ -188,7 +188,7 @@ pub fn terminal_init_launch(
                 let Ok(load) = flow::command_06(&command) else {
                     return Ok(false);
                 };
-                // USA Run 2C57DC queues nothing for a literal zero id.
+                // Nothing is queued for a literal zero id.
                 loaded_file = (load.id != 0).then_some(load.id);
             }
             0x10 => {
@@ -310,7 +310,7 @@ fn bgm_and_flags_neutral(payload: &[u8]) -> bool {
                 let Ok(command) = DecodedCommand::from_instruction(&instruction) else {
                     return false;
                 };
-                // USA Command_14 loads its control through the cursor (2CC1D4).
+                // Command 0x14 loads its control through the cursor.
                 let command = command.reading_stream(script.payload(), flow::stream_words(0x14));
                 if command
                     .operands
@@ -498,7 +498,7 @@ pub fn scan_map_script(
             }
             0x02 => {
                 let mut cursor = Cursor(Some(command.offset.saturating_add(4)));
-                // USA Command_02 reads its words through the cursor (2CDCAC).
+                // Command 0x02 reads its words through the cursor.
                 let stream = flow::stream_instruction(
                     &instruction,
                     script.payload(),

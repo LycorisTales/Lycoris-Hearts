@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn half_period_steps_and_terminal_vector_follow_the_native_manager_lifetime() {
+fn half_period_steps_and_terminal_vector_follow_the_manager_lifetime() {
     let vector = VibrationVector::from_script_words(
         0x139,
         1,
@@ -60,8 +60,8 @@ fn manager_order_rotated_pivot_and_clear_match_camera_process() -> io::Result<()
 }
 
 #[test]
-fn select_camera_ends_a_running_zoom_and_roll_like_native_select() -> io::Result<()> {
-    // SelectCamera27A2B8..27A2F8 deletes the +24/+28 rate controllers after
+fn select_camera_ends_a_running_zoom_and_roll() -> io::Result<()> {
+    // Selecting a camera deletes the zoom and roll rate controllers after
     // resetting scale and roll; an event's 300-frame zoom must not resume.
     let mut system = CameraSystem::new();
     system.move_camera_etc2(MoveKind::Scale254, MoveFlags(0), -1.0, 3.0, 300.0);

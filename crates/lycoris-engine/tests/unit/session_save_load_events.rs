@@ -1,5 +1,5 @@
 //! Synthetic service-journal tests: catalog facts are supplied host observations,
-//! never filesystem results fabricated as native behavior.
+//! never filesystem results fabricated as the game's behavior.
 use super::*;
 use crate::message::{
     save_load_window::SlotKind,
@@ -129,8 +129,8 @@ fn catalog_service_fact_is_deferred_journalled_and_replayed() -> io::Result<()> 
     Ok(())
 }
 
-/// The physical native-window masks (USA300058/3000A0) must not change when
-/// a background script's preceding CheckCondition03 offered Circle instead.
+/// The physical game-window masks must not change when a background
+/// script's preceding condition check offered Circle instead.
 #[test]
 fn physical_message_box_buttons_ignore_script_decision_observations() -> io::Result<()> {
     use crate::message::window::{MessageBoxParam, WindowParam, box_kind, box_stage};

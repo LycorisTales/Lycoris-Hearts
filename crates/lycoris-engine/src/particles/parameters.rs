@@ -10,7 +10,7 @@ pub const PAYLOAD_BYTES: usize = 0x250;
 
 pub const VERSION: u8 = 6;
 
-/// Field offsets inside `SSFPARTICLE`.
+/// Field offsets inside an SSF particle record.
 pub mod offsets {
 
     pub const INHERIT_NODE: usize = 0x00;
@@ -46,7 +46,7 @@ pub mod offsets {
     pub const LIFE_MODE: usize = 0x68;
 
     pub const FOLLOW_NODE: usize = 0x6b;
-    /// `+0x6D`: arms the engine's clip-out freeze (`engine+0xAEB`).
+    /// `+0x6D`: arms the engine's clip-out freeze.
     pub const CLIP_OUT_FREEZE: usize = 0x6d;
     /// `+0x6E`: paint bucket for the engine's draw.
     pub const LAYER: usize = 0x6e;
@@ -72,21 +72,21 @@ pub mod offsets {
     pub const ANGLE_RADIUS_ENABLE: usize = 0x76;
 
     pub const LIFE_PARAM: usize = 0x98;
-    /// `+0xA0`: seconds an armed engine runs while culled (`engine+0xABC`).
+    /// `+0xA0`: seconds an armed engine runs while culled.
     pub const CLIP_OUT_GRACE: usize = 0xa0;
 
     pub const RATE: usize = 0xa4;
 
     pub const RATE_PERCENT: usize = 0xa8;
-    /// `+0xAC`..`+0xB4`: emission extent -> `emitter+0x220`.
+    /// `+0xAC`..`+0xB4`: the emitter's emission extent.
     pub const EXTENT: usize = 0xac;
-    /// `+0xB8`: shaping constant -> `emitter+0x3F8`.
+    /// `+0xB8`: the emitter's shaping constant.
     pub const FALLOFF: usize = 0xb8;
 
     pub const MESH_NORMAL_PUSH: usize = 0xe4;
 
     pub const LAUNCH_MODE: usize = 0xe9;
-    /// `+0xEC`/`+0xF8`: launch base and range -> `emitter+0x230`/`+0x240`.
+    /// `+0xEC`/`+0xF8`: the emitter's launch base and range.
     pub const LAUNCH_BASE: usize = 0xec;
     pub const LAUNCH_RANGE: usize = 0xf8;
     /// `+0x104`..`+0x10C`: the scalar launch arguments modes 3/4/5/7 take.
@@ -97,7 +97,7 @@ pub mod offsets {
     pub const ACCEL_RANGE: usize = 0x150;
 
     pub const ACCEL_INCREASE: usize = 0x15c;
-    /// `+0x143`: colour mode -> `emitter+0x483`.
+    /// `+0x143`: the emitter's colour mode.
     pub const COLOUR_MODE: usize = 0x143;
     pub const COLOUR: usize = 0x188;
     pub const COLOUR_RANGE: usize = 0x198;
@@ -132,7 +132,7 @@ pub mod offsets {
     pub const ATTENUATION_INNER_ANGLE: usize = 0x214;
     pub const ATTENUATION_OUTER_ANGLE: usize = 0x218;
 
-    /// Renderer 5 only (CreateParticles USA 235B48..235BC4): the size mode
+    /// Renderer 5 only: the size mode
     /// (0 constant, 1 with range, other bytes install nothing), the size and
     /// its range, the UV scale and the two UV offsets.
     pub const FILTER_SIZE_MODE: usize = 0x1d6;
@@ -309,7 +309,7 @@ impl ColourMode {
 pub enum ColourAcceleration {
     Constant,
     RelativeToInitialSpeed,
-    /// CreateParticles calls no setter for other bytes, retaining zero.
+    /// Other bytes set nothing, retaining zero.
     ConstructorDefault,
 }
 
@@ -360,7 +360,7 @@ pub enum Life {
 }
 
 impl Life {
-    /// `SSFPARTICLE+0x68` to the runtime mode.
+    /// The particle record's `+0x68` byte to the runtime mode.
     pub fn from_authored(value: u8) -> Option<Self> {
         Some(match value {
             0 => Self::Age,
@@ -387,22 +387,22 @@ impl Life {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Renderer {
-    /// 0 — `vu1_dotparticle_renderer` (program 3), `PRIM` POINT.
+    /// 0 — dots (VU1 program 3), `PRIM` POINT.
     Dot,
-    /// 1 — `vu1_lineparticle_renderer` (program 4), `PRIM` LINE + IIP.
+    /// 1 — lines (VU1 program 4), `PRIM` LINE + IIP.
     Line,
-    /// 2 — `vu1_broadlineparticle_renderer` (program 5), TRISTRIP + IIP.
+    /// 2 — broad lines (VU1 program 5), TRISTRIP + IIP.
     BroadLine,
-    /// 3 — `vu1_spriteparticle_renderer` (program 6), TRISTRIP|TME|ABE: the
-    /// camera-facing quad `R(theta)·diag(Sx, Sy)` builds.
+    /// 3 — sprites (VU1 program 6), TRISTRIP|TME|ABE: the camera-facing quad
+    /// `R(theta)·diag(Sx, Sy)` builds.
     Sprite,
-    /// 4 — `vu1_spritelineparticle_renderer` (program 7), TRISTRIP|IIP|TME|ABE:
-    /// a **stretched** quad through the element's own stream vertices, each
-    /// offset perpendicular to the segment.
+    /// 4 — sprite lines (VU1 program 7), TRISTRIP|IIP|TME|ABE: a **stretched**
+    /// quad through the element's own stream vertices, each offset
+    /// perpendicular to the segment.
     SpriteLine,
 
     FilterSprite,
-    /// 6 — `vu1_3dspriteparticle_renderer` (program 9), the same GIF tag as
+    /// 6 — 3D sprites (VU1 program 9), the same GIF tag as
     /// [`Renderer::Sprite`].
     Sprite3D,
 }
@@ -452,9 +452,9 @@ impl Renderer {
 #[serde(default)]
 pub struct Inherit {
     pub node: Option<i32>,
-    /// `SetEmitNumber` / `SetRepeatEmitNumber`, the count handed to `Emit`.
+    /// The count each emission into the bound node hands over.
     pub count: u8,
-    /// `SetInheritFlag` / `SetRepeatInheritFlag`.
+    /// The inherit flags.
     pub flags: u8,
 }
 
@@ -468,20 +468,20 @@ impl Inherit {
     pub const COLOUR: u8 = 8;
 }
 
-/// Birth attenuation installed by USA CreateParticles234AE8..234B70.
+/// Birth attenuation installed when the particles are created.
 /// Source flags are retained even when the channel gate skips both setters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ColourAttenuation {
     /// Authored RGB enable, alpha enable, distance mode and spot enable.
     pub source_flags: [u8; 4],
-    /// Runtime `+0x40C`, used as distance or squared distance by mode 0/1.
+    /// Used as distance or squared distance by mode 0/1.
     pub distance: f32,
-    /// The full authored cone angles (`+0x410`/`+0x414`).
+    /// The full authored cone angles.
     pub angles: [f32; 2],
-    /// `+0x418`: square of native fast cosine of half the outer angle.
+    /// Square of the fast cosine of half the outer angle.
     pub outer_cos_squared: f32,
-    /// `+0x41C`: reciprocal difference of the squared half-angle cosines.
+    /// Reciprocal difference of the squared half-angle cosines.
     pub inverse_cos_squared_span: f32,
 }
 
@@ -497,10 +497,10 @@ impl ColourAttenuation {
     }
 }
 
-/// CreateParticles 2348DC..2348F4: an armed engine (`+0xAEB`) takes its
-/// `+0xABC` clock from `+0xA0`; an unarmed one keeps the constructor's zero.
-/// The facing fields come from the FSS node, not the `SSFPARTICLE`: [`decode`]
-/// leaves them clear and the tree loader fills them.
+/// An armed engine takes its clip-out clock from the authored grace; an
+/// unarmed one keeps zero. The facing fields come from the FSS node, not the
+/// particle record: [`decode`] leaves them clear and the tree loader fills
+/// them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ClipOut {
@@ -508,39 +508,35 @@ pub struct ClipOut {
     pub freeze: bool,
     /// [`offsets::CLIP_OUT_GRACE`], as authored.
     pub grace: f32,
-    /// The engine's `+0x6C` as CreateTree stores it (23C250..23C2C4) from
-    /// the node's `+0x1C` (`ssf::Node::object_flags`): bit 0 → 0x2 (the
-    /// facing gate), 0x800 → 0x800 (its fade), 0x1000 → 0x1000, 0x8000 →
-    /// 0x4000 (test the `+0x208` parent's matrix).
+    /// The engine's object flags as the tree build derives them from the
+    /// node's `+0x1C` (`ssf::Node::object_flags`): bit 0 → 0x2 (the facing
+    /// gate), 0x800 → 0x800 (its fade), 0x1000 → 0x1000, 0x8000 → 0x4000
+    /// (test the parent's matrix).
     pub object_flags: u16,
-    /// `+0x208`'s GetMatrix (`+0x90`, in the engine's column layout) at
-    /// CreateTree: the parent node's object, which 23C324..23C350 links only
-    /// for a following engine (emitter `+0x499` bit 1). Kept only when the
+    /// The parent node's world matrix (in the engine's column layout) at the
+    /// tree build, linked only for a following engine. Kept only when the
     /// facing gate reads it (`object_flags` 0x2 and 0x4000).
     pub parent_world: Option<super::Matrix>,
 }
 
-/// Renderer 5's authored terms, which `CSsfHandler::CreateParticles` installs
-/// only for that renderer (USA 235B48..235BC4).
+/// Renderer 5's authored terms, installed only for that renderer.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct FilterSprite {
-    /// [`offsets::FILTER_SIZE_MODE`]: 0 calls the constant setter (USA 1FE6E0,
-    /// emitter `+0x490 = 1`), 1 the ranged one (1FE6C0, `+0x490 = 2`); any
-    /// other byte calls neither and the constructor's `+0x490 = 0` (1FF8A0)
-    /// stays.
+    /// [`offsets::FILTER_SIZE_MODE`]: 0 sets a constant size (emitter size
+    /// mode 1), 1 a ranged one (mode 2); any other byte sets neither and the
+    /// size mode stays 0.
     pub size_mode: u8,
-    /// [`offsets::FILTER_SIZE`] and [`offsets::FILTER_SIZE_RANGE`]: emitter
-    /// `+0x43C`/`+0x440`, which `Emit` writes to the element's quad lane w
-    /// (USA 1FD990..1FDA60).
+    /// [`offsets::FILTER_SIZE`] and [`offsets::FILTER_SIZE_RANGE`], which each
+    /// emission writes to the element's quad lane w.
     pub size: [f32; 2],
-    /// [`offsets::FILTER_UV_SCALE`]: engine `+0xA70` and `+0xA74`.
+    /// [`offsets::FILTER_UV_SCALE`], the engine's UV scale.
     pub uv_scale: f32,
-    /// [`offsets::FILTER_UV_OFFSET`]: engine `+0xA78`/`+0xA7C`.
+    /// [`offsets::FILTER_UV_OFFSET`], the engine's UV offsets.
     pub uv_offset: [f32; 2],
 }
 
-/// One decoded `SSFPARTICLE`.
+/// One decoded particle record.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EmitterParameters {
     pub partner_node: i32,
@@ -566,12 +562,12 @@ pub struct EmitterParameters {
     /// [`offsets::TAIL_ALPHA_STEP`]: alpha lost per tail vertex.
     pub tail_alpha_step: f32,
     pub kind: u8,
-    /// `SSFPARTICLE+0x2E` != 0: this engine takes a LIGHTSTATE and its elements
+    /// Record `+0x2E` != 0: this engine takes a light state and its elements
     /// are multiplied by the colour rate VU1 derives from it. See
     /// [`offsets::LIGHT_ENABLE`].
     pub light_enable: bool,
-    /// `SSFPARTICLE+0x58`, the scalar `_$Vu1RecalcColorRate` applies to the
-    /// summed light colours. See [`offsets::LIGHT_RATE`].
+    /// Record `+0x58`, the scalar VU1's colour-rate recalculation applies to
+    /// the summed light colours. See [`offsets::LIGHT_RATE`].
     pub light_rate: f32,
     pub together: bool,
     pub texture_id: i16,
@@ -711,7 +707,7 @@ fn inherit_at(
 ///
 /// Mode bytes outside their dispatch tables are pushed into `diagnostics` and
 /// the emitter is refused, because the engine's own bounds check leaves the
-/// pooled emitter's previous mode in place and this port has no such history.
+/// pooled emitter's previous mode in place and that history is not kept here.
 pub fn decode(
     payload: &[u8],
     diagnostics: &mut Vec<Diagnostic>,
@@ -811,7 +807,7 @@ pub fn decode(
         ..ColourAttenuation::default()
     };
     if colour_attenuation.enabled() {
-        // Emit1FB250..1FB300 has only modes 0/1; other bytes leave f20
+        // Emission has only modes 0/1; other bytes leave the attenuation
         // unwritten. Refuse an enabled unknown mode rather than invent it.
         if colour_attenuation.source_flags[2] > 1 {
             diagnostics.push(Diagnostic::UnknownRangeMode {
@@ -821,8 +817,8 @@ pub fn decode(
             return Ok(None);
         }
         if colour_attenuation.spot_enabled() {
-            // EnableSpotAttenuation1F8BB4..1F8BF4 calls native fast_cosf
-            // with each half angle, then scalar mul/sub/div in this order.
+            // The fast cosine of each half angle, then scalar mul/sub/div in
+            // this order.
             use crate::camera_runtime::r5900::{div, mul, sub};
             let inner = super::math::fast_sincos(mul(0.5, colour_attenuation.angles[0]))[0];
             let outer = super::math::fast_sincos(mul(0.5, colour_attenuation.angles[1]))[0];
@@ -835,7 +831,7 @@ pub fn decode(
     }
     let mut orbit = [super::orbit::Parameter::default(); 6];
     if angle_radius_enabled {
-        // CSsfHandler::CreateParticles USA2347A8..234FB8.
+        // The six orbit parameters' mode, base and range offsets.
         for (index, (mode, base, range)) in [
             (0x77, 0xbc, 0xc4),
             (0xe8, 0xcc, 0xd8),

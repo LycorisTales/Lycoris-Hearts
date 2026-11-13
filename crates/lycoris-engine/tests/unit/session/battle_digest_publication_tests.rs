@@ -43,7 +43,7 @@ pub(crate) fn snapshot_for(world: &World, interpreter: &Interpreter) -> io::Resu
 }
 
 #[test]
-fn native_model_selector_is_part_of_the_actual_published_snapshot_digest() -> io::Result<()> {
+fn model_selector_is_part_of_the_actual_published_snapshot_digest() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let crate::actors::CreateOutcome::Created(actor) = world.actors.create(45, 0, None, 0)? else {
         return Err(io::Error::other("snapshot fixture actor was not created"));

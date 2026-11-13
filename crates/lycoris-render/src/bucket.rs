@@ -11,7 +11,7 @@ pub const OPAQUE_DEFAULT: u8 = 2;
 pub const BLENDED_DEFAULT: u8 = 7;
 /// Bucket 8: mesh header `+0x54` bit 0, the clip-to-UV projection.
 pub const SPECIAL_TEXTURE: u8 = 8;
-/// Bucket 10: object `+0x59D` bit 4, a runtime-only flag the file cannot predict.
+/// Bucket 10: the renderer's runtime layer flag, which the file cannot predict.
 pub const RUNTIME_LAYER: u8 = 10;
 /// Bucket 12: a screen-locked node, decided before any transparency test.
 pub const SCREEN_LOCKED: u8 = 12;
@@ -42,9 +42,9 @@ pub struct BucketInputs {
     pub screen_locked: bool,
 
     pub fade_object_active: bool,
-    /// Object `+0x6C` bit 0x1000, from SSF node `+0x1C` bit 0x1000.
+    /// The object's forced-transparent flag, from SSF node `+0x1C` bit 0x1000.
     pub forced_transparent: bool,
-    /// Object `+0x59D` bit 4.
+    /// The renderer's runtime layer flag (bit 4 of its flag byte).
     pub runtime_layer: bool,
 
     pub extend_transparent: bool,
@@ -59,7 +59,7 @@ pub fn assign(inputs: BucketInputs) -> io::Result<u8> {
     if inputs.fade_object_active {
         return Ok(SPECIAL_TEXTURE);
     }
-    // Bit 3 of +0x59D is the recompute flag; the constructor sets it, so the
+    // Bit 3 of the flag byte is the recompute flag; the constructor sets it, so the
     // base rule computes rather than returning a cached byte. Bit 4 is the
     // runtime layer flag the derived rule cannot see.
     let mut renderer = RendererColour::from_constructor(0, 0);

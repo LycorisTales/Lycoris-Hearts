@@ -1,6 +1,6 @@
-//! Original playtest descriptor identities with controlled retained state.
-//! The log does not preserve their positive Command81 predecessors. These tests
-//! qualify the native numeric detach matcher, not a fabricated source attachment.
+//! Vibration descriptor identities from a play log, with controlled retained
+//! state. The log does not keep the command 0x81 attachments before them, so
+//! these tests check the numeric detach matcher, not a made-up attachment.
 use crate::{
     accuracy::AccuracyPolicy,
     actors::{ActorId, CreateOutcome},
@@ -171,7 +171,7 @@ fn original_character_vibration_descriptor_pairs_keep_numeric_lifetime_after_res
             expected
         );
 
-        // Pausing zeros the motors but keeps type8 pending. Matching native
+        // Pausing zeros the motors but keeps type 8 pending. A matching
         // detach still stops that retained player, independently of output.
         saved.restore(&mut restored)?;
         restored.set_tick(1);
@@ -328,9 +328,9 @@ fn battle_action_vibration_uses_loaded_member_and_retires_with_character() -> io
     Ok(())
 }
 
-/// USA DataIndex member 8 is the Kods sentinel: Command80 faults in
-/// GetKodsDataOffset304AB8, so the global file object never loads and
-/// Command81 kind4 takes the no-call path (2D9B90..2D9BA8).
+/// Data-index member 8 on the USA disc is the archive sentinel: command 0x80
+/// faults resolving it, so the global file object never loads and command
+/// 0x81 kind 4 takes the no-call path.
 #[test]
 fn global_vibration_source_follows_the_data_index() -> io::Result<()> {
     use crate::world::vibration::{GlobalVibLookup, global_vibration_offset};

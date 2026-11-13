@@ -10,7 +10,7 @@ fn unvoiced_characters_raise_the_speaker_lip_once_per_process() {
     let mut talk = TalkRuntime::default();
     talk.style.font_page = 1;
     talk.speaker_index = Some(2);
-    // Code 0x10 on a nonzero font page is in the 2F13F8 exclusion.
+    // Code 0x10 on a nonzero font page is in the lip-sync exclusion.
     talk.character_lip(0x0020);
     talk.speaker_lip();
     assert!(talk.events().is_empty());

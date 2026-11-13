@@ -1,4 +1,4 @@
-//! Host-input protocol tests; the app's original-USA fixture owns source PCM.
+//! Host-input protocol tests; the app's USA-disc fixture owns source PCM.
 use super::*;
 use crate::bgm_service::*;
 use std::sync::atomic::{AtomicUsize, Ordering};

@@ -191,7 +191,7 @@ fn saved_message_speed_is_live_and_survives_restore() -> io::Result<()> {
         talk.step(&packet, &FixedPitch, PadInput::none())?;
     }
     assert_eq!(talk.revealed(), 3);
-    // Native reads the saved bits at each glyph; a change during the page
+    // The saved bits are read at each glyph; a change during the page
     // affects the next callback and is retained in a checkpoint clone.
     talk.set_observed_message_speed(3);
     let mut restored = talk.clone();
@@ -265,9 +265,9 @@ fn voice_only_keeps_a_voiced_line_hidden_across_its_spaces() -> io::Result<()> {
 
 #[test]
 fn voice_only_moves_a_voiced_name_plate_or_keeps_the_old_one() -> io::Result<()> {
-    // USA _CbNameWindow 2F28E8: Voices 2 after the page's voice started sends
-    // the plate at y 0xB8 with the side flag inverted, and only beside a
-    // bust-up; the caller refuses it otherwise and the earlier plate stays.
+    // Voices 2 after the page's voice started sends the plate at y 0xB8 with
+    // the side flag inverted, and only beside a bust-up; the name-window
+    // callback refuses it otherwise and the earlier plate stays.
     let mut name = vec![0x0e, 0x4e];
     for half in [1u16, 1, 96, 0] {
         name.extend_from_slice(&half.to_le_bytes());
@@ -475,12 +475,12 @@ fn a_selection_record_runs_its_state_machine() -> io::Result<()> {
     assert_eq!(
         runs,
         remaining as u32 + 1,
-        "every frame of dialogue runtime+0x128 is paid before the edge word is read"
+        "every frame of the choice wait is paid before the edge word is read"
     );
     assert_eq!(
         talk.selection_result(),
         1,
-        "dialogue runtime+0x110 is cursor + 1, which condition 05 reads"
+        "the selection result is cursor + 1, which condition 05 reads"
     );
     assert!(
         talk.events()
@@ -681,7 +681,7 @@ struct DualSlot {
     asked: usize,
     /// Runs the second lane still holds. `None` is no second lane at all,
     /// which is what every ordinary sink answers and what makes the predicate
-    /// the console's single-lane one.
+    /// the single-lane one.
     second: Option<u32>,
 }
 
@@ -811,7 +811,7 @@ fn talk_request(packet: u16) -> lycoris_engine::message::TalkRmfRequest {
     }
 }
 
-/// USA RmfStart2EC1C8 refuses a live+B5 before changing its packet/speakers.
+/// Starting a message refuses a live talk before changing its packet/speakers.
 /// The old portrait's release count must reach its own WindowClosed callback.
 #[test]
 fn overlapping_rmf_start_preserves_the_original_dialogue_until_exit() -> io::Result<()> {
@@ -934,8 +934,9 @@ fn jump_decodes_condition_and_resumes_at_an_rmf_target_in_the_same_run() -> io::
     false_branch.resume_jump(None, 5, &mut NoVoiceSink)?;
     assert_eq!(false_branch.packet_index, 0);
     let mut restored = state.clone();
-    // USA 2F1728 stores any target in MES_DATA+0x34: four bytes into the
-    // sentence record, the reader decodes from its glyph-count halfword.
+    // Any target is stored in the message data's sentence pointer: four bytes
+    // into the sentence record, the reader decodes from its glyph-count
+    // halfword.
     let mut inside = state.clone();
     inside.resume_jump(Some(request.target + 4), 5, &mut NoVoiceSink)?;
     assert_eq!(inside.stream_packet_index, 1);
@@ -1010,10 +1011,9 @@ fn balloon_jitter_advances_the_shared_knuth_stream_and_restores() {
     );
 }
 
-/// CTalk::Process latches Cross once per frame (USA2EB310..2EB314); only the
-/// text skip (2EB3C4) and WaitCommandExit (2F1268..2F1270) clear it. A
-/// key-wait that begins after other tokens of that frame still sees it
-/// (`_CbWaitTime` 2F2750) and ends at once.
+/// The talk latches Cross once per frame; only the text skip and the
+/// command-exit wait clear it. A key-wait that begins after other tokens of
+/// that frame still sees it and ends at once.
 #[test]
 fn the_trigger_stays_latched_across_the_tokens_of_one_run() -> io::Result<()> {
     // ProhibitSkip first, so Process leaves Cross in the latch.

@@ -44,7 +44,7 @@ fn save_window_pause_publication_and_capture_survive_checkpoint_without_duplicat
 }
 
 #[test]
-fn japanese_world_capture_selects_native_layout_and_failed_export_preserves_random_state()
+fn japanese_world_capture_selects_its_layout_and_failed_export_preserves_random_state()
 -> io::Result<()> {
     use crate::{
         actors::CreateOutcome,

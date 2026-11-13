@@ -1,5 +1,5 @@
-//! step2_99's procedural CDebugFreeCameraTarget, adapted to the ordinary model
-//! pipeline. The FSS root is only a transform adapter; the native object has
+//! The debug free camera's procedural target marker, adapted to the ordinary
+//! model pipeline. The FSS root is only a transform adapter; the game's marker has
 //! one direct-SPF packet containing eight independent three-vertex strips.
 use crate::{
     debug_menu::DebugFont,
@@ -18,7 +18,7 @@ use std::sync::OnceLock;
 pub(crate) const MODEL_INDEX: u32 = 0xffff_ff00;
 const HUD_FIRST_SEQUENCE: u32 = 32768;
 
-// TargetInitialize 0x4588C0: vertices at 0x4727A0, face colours at 0x4728C0.
+// The marker's eight triangles (a double pyramid) and their face colours.
 const FACES: [[[i16; 3]; 3]; 8] = [
     [[0, -20, 0], [16, 0, -16], [16, 0, 16]],
     [[0, -20, 0], [16, 0, 16], [-16, 0, 16]],
@@ -64,7 +64,7 @@ fn put_u64(bytes: &mut [u8], offset: usize, value: u64) {
 }
 
 /// A checked-by-decoder structural adapter, generated once without game assets.
-/// The eight FPS records preserve the eight native strips' independent face
+/// The eight FPS records preserve the eight strips' independent face
 /// colours, winding and identical draw state.
 fn build_bytes() -> Vec<u8> {
     let mut bytes = vec![0; TREE_BYTES + FPS_BYTES];
@@ -89,10 +89,10 @@ fn build_bytes() -> Vec<u8> {
     put_u32(&mut bytes, node + 4, 0);
     put_u32(&mut bytes, node + 8, TREE_BYTES as u32);
     bytes[node + 15] = 1;
-    // RendererCtor 0x22D260 sets the direct target's light mask to zero:
-    // the scene's base lighting/rate remains, additional mask lights do not.
-    // This is an adapter for the native direct-SPF PRIM.FGE=0, rather than an
-    // original FSS field (the native target has no FSS tree).
+    // The direct target's light mask is zero: the scene's base lighting/rate
+    // remains, additional mask lights do not.
+    // This is an adapter for the game's direct-SPF PRIM.FGE=0, rather than an
+    // FSS field (the game's marker has no FSS tree).
     put_u32(
         &mut bytes,
         node + 0x1c,
@@ -107,7 +107,7 @@ fn build_bytes() -> Vec<u8> {
     }
     bytes[node + 0x90..node + 0x9b].copy_from_slice(b"DebugTarget");
 
-    // Native PRIM.FGE is clear. An explicit fog-disabled adapter record keeps
+    // The game's PRIM.FGE is clear. An explicit fog-disabled adapter record keeps
     // a scene's ordinary fog from being added to this direct-SPF submission.
     put_u32(&mut bytes, node + NODE_BYTES, 4);
     put_u32(&mut bytes, node + NODE_BYTES + 36, 1);
@@ -137,7 +137,7 @@ fn build_bytes() -> Vec<u8> {
         // Keep the fixed draw words inside an UNPACK payload: GIFtag/ALPHA
         // words are VU data, and must never be scanned as VIF commands.
         put_u32(mesh, record + 0x40, 0x6c0e_0000);
-        // SetStandardAttributes' ALPHA selector 0, light mode 1, cull 0.
+        // The standard attributes: ALPHA selector 0, light mode 1, cull 0.
         // PRIM 0x244: flat, untextured strip, ABE on, CTXT2; ALPHA 0 is Cs.
         put_u32(mesh, record + 0x64, 1);
         put_u64(mesh, record + 0xa0, (1u64 << 46) | (u64::from(PRIM) << 47));
@@ -236,7 +236,7 @@ pub(crate) fn compose_hud(
     (out, images)
 }
 
-/// Native gpLightManager exists even before a map publishes any light rows.
+/// The light manager exists even before a map publishes any light rows.
 /// Preserve that constructor state for this direct target alone; an ordinary
 /// package with no supplied light state retains the scene pipeline's behavior.
 pub(crate) fn lighting(

@@ -78,14 +78,13 @@ pub mod admission_trace {
     }
 }
 
-/// Plan section 3: "Use a 512 MiB unreferenced-evictable asset cache; report
-/// active allocations separately."
+/// The unreferenced-evictable asset cache's size; active allocations are
+/// reported separately.
 pub const PACKAGE_CACHE_BYTES: usize = 512 * 1024 * 1024;
 /// Read limit for one package. A package needing more is a finding.
 const PACKAGE_LIMIT: usize = 16 * 1024 * 1024;
-/// Read limit for one map archive. `map-scene.md`'s corpus row puts the largest
-/// shipped archive far inside this; an archive needing more is a finding, not a
-/// silently truncated scene.
+/// Read limit for one map archive. The largest shipped archive is far inside
+/// this; an archive needing more is a finding, not a silently truncated scene.
 const MAP_LIMIT: usize = 32 * 1024 * 1024;
 /// Retained per-tick preparation rows.
 const MAX_PICTURE_ROWS: usize = 32_768;
@@ -114,8 +113,8 @@ struct ParticleSource<'a> {
     object_colour_rates: &'a [[f32; 4]],
     object_rates_complete: bool,
     node_visibility: &'a [lycoris_engine::session::NodeVisibilityPresentation],
-    /// SetSpecifiedCamera is a character handler's: the map's engines never
-    /// take a specified camera, whatever their nodes author.
+    /// A specified camera belongs to a character handler: the map's engines
+    /// never take one, whatever their nodes author.
     specified_camera: bool,
 }
 
@@ -139,8 +138,8 @@ fn particle_node_visible(
 #[derive(Debug, Clone)]
 pub enum PackageState {
     /// Queued or being read. The pipeline is in explicit buffering while any
-    /// placement is here, and plan section 3 makes that a gate failure rather
-    /// than an invisible wait.
+    /// placement is here, which is a gate failure rather than an invisible
+    /// wait.
     Pending,
     Ready {
         address: String,
@@ -154,10 +153,9 @@ pub enum PackageState {
 
 /// What the loading service knows about one prepared map scene.
 ///
-/// The second job kind, on the **same** bounded service: plan section 3 names
-/// one coordinator, and a map that opened its own would be a second reader over
-/// the same read-only source with its own unbounded queue — the shape
-/// `runtime-modules-audit.md` finding 1 records.
+/// The second job kind, on the **same** bounded service: there is one
+/// coordinator, and a map that opened its own would be a second reader over
+/// the same read-only source with its own unbounded queue.
 #[derive(Debug, Clone)]
 pub enum MapState {
     Pending,
@@ -293,13 +291,12 @@ pub struct LoadingStats {
     /// any such buffering fails uninterrupted-playback acceptance.
     pub maps_undiscovered: u64,
     /// Bytes currently referenced by a cache entry, entity packages and
-    /// prepared maps together: one 512 MiB budget, as the plan states it.
+    /// prepared maps together: one 512 MiB budget.
     pub active_bytes: usize,
     pub peak_bytes: usize,
     /// Jobs still queued, both kinds. The queue is bounded by what preparation
     /// discovered plus the maps the session displays, so this is a number a
-    /// report states rather than a length that could grow
-    /// (`runtime-modules-audit.md` finding 1).
+    /// report states rather than a length that could grow.
     pub queued: usize,
 }
 
@@ -325,11 +322,8 @@ struct LoadingState {
     use_clock: u64,
     closed: bool,
     /// Why the coordinator could not open the game source, when that is what
-    /// closed it. A source that cannot be opened used to close the service and
-    /// leave every caller with "visual loader stopped before startup
-    /// completed", which named neither the source nor the check that refused
-    /// it; the workspace then sat at "preparing" with nothing to read. This is
-    /// the reason, and it is reported ahead of the generic closed message.
+    /// closed it. It names the source and the check that refused it, and is
+    /// reported ahead of the generic closed message.
     source_failure: Option<String>,
 }
 
@@ -377,11 +371,9 @@ impl LoadingState {
     /// Make room in the shared pre-decode budget for a preparation that
     /// needs `need` (pixels, bytes): evict unreferenced Ready entries that
     /// hold pre-decoded materials, least recently used first, until it fits
-    /// or none is left. Without this, maps left long ago kept their decoded
-    /// textures until the 512 MiB package cache filled, the budget stayed
-    /// spent, and every later area decoded on the presentation thread (an
-    /// M1 playtest: 35 hitches of 40-95 ms after the seventh minute).
-    /// Evicted entries are read again if a later picture asks for them.
+    /// or none is left, so maps left long ago do not hold the budget and force
+    /// later areas to decode on the presentation thread. Evicted entries are
+    /// read again if a later picture asks for them.
     fn reclaim_predecode(
         &mut self,
         limits: crate::materials::PredecodeLimits,
@@ -465,8 +457,7 @@ impl LoadingState {
 ///
 /// Requests are keyed by disk file. The queue is bounded by the number of
 /// distinct entity packages an event can name, which preparation already
-/// discovered, so it cannot grow without limit
-/// (`runtime-modules-audit.md` finding 1).
+/// discovered, so it cannot grow without limit.
 pub struct LoadingService {
     pub preparation: Option<Arc<lycoris_session_assets::preparation_service::Service>>,
     state: Mutex<LoadingState>,
@@ -481,7 +472,7 @@ impl LoadingService {
     ///
     /// [`Self::spawn`] is this plus the coordinator thread. Keeping the two
     /// apart is what lets the queueing, keying and eviction rules be exercised
-    /// without a game path — the rules are the part plan section 3 fixes.
+    /// without a game path.
     fn idle() -> Arc<Self> {
         Arc::new(Self {
             preparation: lycoris_session_assets::preparation_service::Config::from_environment()
@@ -614,10 +605,9 @@ impl LoadingService {
     }
 
     /// Record the map ids `PreparedEvent`'s dependency list named, before the
-    /// first Run. A later request for a map outside this set is the
-    /// "unexpected dependency" plan section 3 makes an explicit buffering state
-    /// and a gate failure, so it is counted and named rather than served
-    /// silently.
+    /// first Run. A later request for a map outside this set is an unexpected
+    /// dependency, an explicit buffering state and a gate failure, so it is
+    /// counted and named rather than served silently.
     pub fn discover_maps(&self, maps: &[u32]) {
         let Ok(mut state) = self.state.lock() else {
             return;
@@ -1752,7 +1742,7 @@ pub struct PictureStatus {
     /// The selected world-clock frame used by the last map picture. This is a
     /// live value, independent of the structural preparation revision.
     pub map_day_frame: Option<f32>,
-    /// The last picture's resolved `gpLightManager+0x310`, including the live
+    /// The last picture's resolved light-manager ambient, including the live
     /// schedule band and ambient channel.
     pub map_live_ambient: Option<String>,
     /// The last picture's resolved map-authored fog day channels. The camera
@@ -1766,9 +1756,8 @@ pub struct PictureStatus {
     /// summary of a run: a service that has stopped publishes no position, so
     /// the last picture or two of an audio-on run fall back to the wall clock
     /// and a report quoting only this reads `wall-clock` while `audio.master`
-    /// is true. That disagreement was `gate-runs.md` §3 lead 2; the two counts
-    /// below are what a report should quote, and they cannot disagree with each
-    /// other.
+    /// is true. The two counts below are what a report should quote, and they
+    /// cannot disagree with each other.
     pub selection: Option<SelectionBasis>,
     /// Pictures selected on the audio timeline, and on the wall clock.
     pub selected_by_audio: u64,
@@ -2027,7 +2016,7 @@ struct TreeLightRequest {
     root: lycoris_assets::transform::NodeMatrices,
     drives: Vec<lycoris_render::lighting::TreeLightDrive>,
     pose: Option<usize>,
-    /// The model's CLensFlare elements as the engine built them.
+    /// The model's lens-flare elements as the engine built them.
     lens_flares: std::sync::Arc<[lycoris_engine::lens_flare::LensFlarePresentation]>,
     /// The character slot of that model, which keys its coverage rows.
     actor_slot: u16,
@@ -2282,28 +2271,15 @@ impl Picture {
             let (eligible, basis) = self.selector.eligible(audio, active_nanos);
             self.enter_epoch(epoch);
             self.sync_map_dependencies();
-            // The picture worker prepares the ticks after the eligible one and
-            // hands each over with the instant it falls due
-            // (`PacketSlot::publish`). Ordinary selection is untouched — the
-            // presenter shows nothing the audio clock has not reached. An
-            // explicit current capture hold selects its own tick because the
-            // simulation has stopped there until that exact picture is painted.
-            // Otherwise preparation no longer sits between the tick becoming
-            // eligible and the vsync that wants it. That gap was the residual
-            // defect: the tick boundary and the vsync run at the same nominal
-            // rate, so their phase dwells for seconds at a time, and while it
-            // dwells inside the preparation latency every frame alternates
-            // between a redraw and a doubled tick. Under the wall clock the
-            // newest lease *is* the eligible one, so this reads exactly as it
-            // did before.
-            // Look ahead only after the eligible tick has already been handed
-            // over. If it has not — the boundary passed while the previous
-            // picture was being collected and prepared — then the picture owed
-            // *now* is the eligible one, and reaching past it would skip a tick
-            // and double the swap interval. Once eligible+1 is also published,
-            // a free slot licenses eligible+2: the presenter collected the
-            // predecessor and the second future packet can occupy that freed
-            // third frame set. `preparation_horizon` also refuses a farther
+            // Prepare the ticks after the eligible one and hand each over with
+            // the instant it falls due (`PacketSlot::publish`), so preparation
+            // never sits between a tick becoming eligible and the vsync that
+            // wants it; the presenter still shows nothing the audio clock has
+            // not reached. A capture hold selects its own tick. Look ahead only
+            // once the eligible tick has been handed over (otherwise it is the
+            // picture owed now, and skipping it would double the swap
+            // interval); with eligible+1 also published, a free slot licenses
+            // eligible+2. `preparation_horizon` also refuses a farther
             // published tick after a clock rollback.
             let horizon =
                 held_picture.unwrap_or_else(|| preparation_horizon(eligible, self.published_tick));
@@ -2368,12 +2344,10 @@ impl Picture {
             }
             let Some(lease) = taken else {
                 self.slot.sets().release(packet);
-                // Nothing published yet. Sleeping to the next tick boundary
-                // rather than on a fixed poll is what keeps a picture's
-                // preparation off the critical path when the mailbox is the
-                // thing that is late: `until_next_tick` reads the same clock
-                // `eligible` did and is bounded, so a stopped clock still wakes
-                // this loop.
+                // Nothing published yet. Sleep to the next tick boundary rather
+                // than a fixed poll, keeping preparation off the critical path;
+                // `until_next_tick` reads the same clock `eligible` did and is
+                // bounded, so a stopped clock still wakes this loop.
                 let wait = self
                     .selector
                     .until_next_tick(audio, active_nanos)
@@ -2668,13 +2642,12 @@ impl Picture {
 
     /// Hold a **held** tick's picture back until its own packages are readable.
     ///
-    /// See [`HELD_PICTURE_SETTLE_TIMEOUT`] for why this exists: a held tick's
-    /// picture is prepared once, and a picture prepared with a package still in
-    /// flight is published as buffering, never uploaded, and therefore never
-    /// painted — which is exactly the acknowledgement the hold is waiting for.
-    /// The wait is the loading service's read, not a Run. Explicit holds stop
-    /// simulation; ordered field playback retains this boundary and
-    /// backpressures Run when the bounded mailbox fills.
+    /// A held tick's picture is prepared once, and one prepared with a package
+    /// still in flight is published as buffering and never painted, which is
+    /// the acknowledgement the hold waits for (see
+    /// [`HELD_PICTURE_SETTLE_TIMEOUT`]). The wait is the loading service's
+    /// read, not a Run; ordered field playback backpressures Run when the
+    /// bounded mailbox fills.
     ///
     /// Returns the diagnostic the packet carries when the picture waited or
     /// gave up waiting, and `None` for the ordinary case of a tick that is not
@@ -2865,7 +2838,7 @@ impl Picture {
     }
 
     fn fill_map(&mut self, snapshot: &TickSnapshot, packet: &mut crate::playback::FramePacket) {
-        // CProjectorManager's state after this tick's Run; empty on every
+        // The projector manager's state after this tick's run; empty on every
         // map that has no projector, which leaves the scene untouched.
         self.projectors =
             Some(Arc::clone(&snapshot.map.projectors)).filter(|projectors| !projectors.is_empty());
@@ -3024,7 +2997,7 @@ impl Picture {
                     light_notes.extend(notes);
                     bindings
                 });
-                // CreateTree's MakeFlare layouts live in the engine's map state.
+                // The map's flare layouts live in the engine's map state.
                 if let Some(bindings) = lights.as_mut() {
                     let owner = bindings.source.clone();
                     bindings.attach_lens_flare_streaks(&owner, &snapshot.map.lens_flares);
@@ -3035,10 +3008,9 @@ impl Picture {
                     bindings.ambient_source =
                         lycoris_render::ambient::AmbientSource::RetainedEnvironment;
                 }
-                // SetValue types 332-335 store gpLightManager's hemisphere
-                // colours (228F10, 228FF0); while +0x3D7 is set the shading
-                // takes CalcHemisphereCoefficient's +0x390 for +0x310 and
-                // its +0x3A0 row (1E4840, 1E61D8..1E621C).
+                // SAF entry types 332-335 store the light manager's hemisphere
+                // colours; while hemisphere lighting is on, the shading takes
+                // the hemisphere coefficient's ambient and its directional row.
                 if let Some(bindings) = lights.as_mut() {
                     bindings.store_hemisphere(snapshot.map.hemisphere);
                     if let Some(ambient) = bindings.hemisphere_390(bindings.ambient) {
@@ -3155,7 +3127,8 @@ impl Picture {
                     &snapshot.map.visibility,
                     &snapshot.map.landscape_visibility,
                 );
-                // Per object when a ChangeBgZone after the hide shows objects.
+                // Per object when a background zone change after the hide
+                // shows objects.
                 let display_visible = scene.prepared.display_visible(&snapshot.map.visibility);
 
                 let colour_rate = snapshot.map.colour_rate;
@@ -3168,11 +3141,11 @@ impl Picture {
                         snapshot.map.environment_colour_animation_active,
                     );
                     environment_colour = Some(fog.environment_colour);
-                    // SetValue types 82-88 on the active camera's FOGCOL and
-                    // rates (221B5C..2220CC). A store this Run's SetWldFog
-                    // (27A520) came after stands only where SetWldFog has no
-                    // FogColor controller or colour animation, FogNear or
-                    // FogFar controller to write that field.
+                    // SAF entry types 82-88 on the active camera's FOGCOL and
+                    // rates. A store this frame's world fog came after stands
+                    // only where the world fog has no fog colour controller or
+                    // colour animation, fog near or fog far controller to write
+                    // that field.
                     let stores = snapshot.map.camera_fog.standing(
                         fog.channels.colour.present()
                             || snapshot.map.environment_colour_animation_active,
@@ -3574,11 +3547,9 @@ impl Picture {
         identity.update(snapshot.digest().as_bytes());
         packet.prepared_identity = identity.finish();
         self.fill_particles(snapshot, packet);
-        // The camera. `playback-session.md` open item 5 records that the camera
-        // family is decoded and counted but unowned, so a snapshot that
-        // published nothing is reported as "no script camera" and the view
-        // falls back to the free camera. An all-zero camera is not treated as a
-        // real one.
+        // The camera. A snapshot that published no camera is reported as "no
+        // script camera" and the view falls back to the free camera. An
+        // all-zero camera is not treated as a real one.
         let camera = snapshot.camera;
         packet.camera = CameraPlan {
             position: [camera.position.x, camera.position.y, camera.position.z],
@@ -3627,7 +3598,7 @@ impl Picture {
         // is before them in the paint order.
         self.fill_map(snapshot, packet);
 
-        // Package identity stays in character-slot order; native model
+        // Package identity stays in character-slot order; the game's model
         // admission serials carry the independent paint-order tie-break.
         let mut poses = PoseCursor::new(&snapshot.poses);
         let mut tree_lights: Vec<TreeLightRequest> = Vec::new();
@@ -3978,8 +3949,8 @@ impl Picture {
         if requests.is_empty() {
             return;
         }
-        // `LYCORIS_TREE_LIGHTS=off` measures the picture this port drew before
-        // this rule — the map's own manager rows alone — from the **same**
+        // `LYCORIS_TREE_LIGHTS=off` measures the picture without this rule —
+        // the map's own manager rows alone — from the **same**
         // binary, so a before/after pair needs no revert build. A measurement
         // switch, never a policy.
         if std::env::var_os("LYCORIS_TREE_LIGHTS")
@@ -4079,7 +4050,7 @@ const IDENTITY_ROWS: lycoris_assets::skin::MatrixRows = [
 /// Walks the snapshot's `poses` beside its `actors`.
 ///
 /// Both are published in character-slot index order and an actor the animation
-/// stage sampled nothing for simply has no row (`playback-session.md` §8), so
+/// stage sampled nothing for simply has no row, so
 /// one forward cursor answers every actor in one pass rather than searching the
 /// list per actor.
 struct PoseCursor<'a> {

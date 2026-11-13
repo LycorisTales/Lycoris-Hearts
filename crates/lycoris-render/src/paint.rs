@@ -82,7 +82,7 @@ pub struct DrawItem {
     /// selects a shaded VU kernel rather than colour-rate-only processing.
     pub lit: bool,
     pub second_pass: bool,
-    /// This submission runs `_$Vu1SphereMapReflectionShader`: its texture
+    /// This submission runs the sphere-map reflection shader: its texture
     /// coordinates are generated from the posed world position and normal and
     /// the camera eye at draw time. Only measured second-pass selector 8 sets
     /// this; stored-UV second passes leave it clear.
@@ -128,7 +128,7 @@ impl PaintList {
         self.paint_order_with_registration(eye, depth_policy, &BTreeMap::new())
     }
 
-    /// Live handler admission serials preserve CManager append order even
+    /// Live handler admission serials preserve the manager's append order even
     /// when a retired character slot is reused. Empty input retains the
     /// inspection scene's explicitly supplied model-index ordering.
     pub fn paint_order_with_registration(
@@ -141,9 +141,8 @@ impl PaintList {
     }
 
     /// Ordinary assigned-camera nodes use that camera's eye for their cached
-    /// sort key. USA ViewFrustumCulling1F4170 selects object+80 -> active+94
-    /// before sphere culling1F4518 and the object+84 write1F4580. The later
-    /// QuickSort1F1640 sorts that cached scalar, regardless of its bucket.
+    /// sort key, chosen before sphere culling writes it. The depth sort then
+    /// orders that cached scalar, regardless of its bucket.
     /// A portrait/multipass camera override supplies its own single eye.
     pub fn paint_order_with_camera_eyes(
         &self,

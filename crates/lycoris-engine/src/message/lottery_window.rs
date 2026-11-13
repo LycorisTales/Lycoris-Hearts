@@ -21,9 +21,9 @@ pub enum LotterySound {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct LotteryEffects {
-    /// Apply once to native config +0x57C, saturating at i32::MAX.
+    /// Apply once to the cards-played count, saturating at i32::MAX.
     pub played: bool,
-    /// Apply once to native config +0x580, saturating at i32::MAX.
+    /// Apply once to the cards-won count, saturating at i32::MAX.
     pub won: bool,
     pub sound: Option<LotterySound>,
 }
@@ -159,11 +159,10 @@ impl LotteryWindow {
         self.run_with_cross(sync, input, false, random)
     }
 
-    /// `cross_pressed` is Cross in the Run's new-press pad word:
-    /// CLotteryCard::Work (USA391C00) reads Radi+0x54E & 0x4000 itself
-    /// (391C64..391C6C) once its state is 0 and no animation moves
-    /// (391C1C..391C5C), so a press another window also reads still reaches
-    /// it. `input` stays for the queued and policy press.
+    /// `cross_pressed` is Cross in the Run's new-press pad word, which the
+    /// card reads itself once its state is 0 and no animation moves, so a
+    /// press another window also reads still reaches it. `input` stays for the
+    /// queued and policy press.
     pub fn run_with_cross(
         &mut self,
         sync: f32,
@@ -200,7 +199,7 @@ impl LotteryWindow {
             }
             LotteryPhase::Active => {
                 self.idle_runs = self.idle_runs.saturating_add(1);
-                // Native Work tests only Cross, and only after all movement settles.
+                // The card tests only Cross, and only after all movement settles.
                 if input != Some(WindowInput::Confirm) && !cross_pressed {
                     return effects;
                 }

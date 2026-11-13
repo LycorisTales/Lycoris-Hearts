@@ -12,7 +12,7 @@ fn allowed(flags: u8) -> PauseGate {
 }
 
 #[test]
-fn usa_pause_mask_keeps_independent_causes_and_gated_denials() {
+fn pause_mask_keeps_independent_causes_and_gated_denials() {
     let timer = ScriptPauseFloat::from_bits(3.0f32.to_bits());
     assert_eq!(timer.pause_mask(allowed(0xcc)), Some(0x1b));
 

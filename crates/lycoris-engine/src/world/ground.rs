@@ -57,11 +57,10 @@ impl<'a> AssetGround<'a> {
         binding: GroundBinding,
         state: BackgroundQueryState,
     ) -> Self {
-        // GetHeight 2730AC/2730C4 reads slot0's RLF pointer as it lies; the
-        // console has no admission step that can fail. A provider that
-        // cannot qualify the slot (unprepared metadata, a digest mismatch, an
-        // archive read error) is the port's own path: the query keeps the
-        // provider's plain landscape answer, and the reason is kept for the
+        // Height lookups read slot 0's RLF data as it lies, with no admission
+        // step that can fail. A provider that cannot qualify the slot
+        // (unprepared metadata, a digest mismatch, an archive read error) keeps
+        // the provider's plain landscape answer, and the reason is kept for the
         // caller to state instead of being dropped.
         let mut admission_fault = None;
         let admission = if !binding.enabled() {
@@ -111,8 +110,8 @@ impl<'a> AssetGround<'a> {
         self.background_query.as_ref()
     }
 
-    /// Debug GetCrossVector288124..190 clears the destination rejection
-    /// marker and payload bit7 before accepting its queried height.
+    /// The cross-vector query clears the destination rejection marker and
+    /// payload bit 7 before accepting its queried height.
     #[cfg(feature = "step2-debug")]
     pub(crate) fn set_debug_walk_freely(&mut self, enabled: bool) {
         self.debug_walk_freely = enabled;
@@ -164,7 +163,7 @@ impl GroundQuery for AssetGround<'_> {
         };
         #[cfg(feature = "step2-debug")]
         let hit = if self.debug_walk_freely {
-            // Debug288138..144 writes the shared cache after GetHeight.
+            // The shared cache is written after the height lookup.
             // A partial legacy GroundHit cannot initialize the other words.
             if let Some(payload) = self
                 .background_query
@@ -217,9 +216,9 @@ impl GroundQuery for AssetGround<'_> {
 
 impl BattleGroundQuery for AssetGround<'_> {
     fn battle_height(&mut self, point: [f32; 3]) -> io::Result<BattleHeight> {
-        // USA2730AC/2730C4 return the input Y before clearing Background's
-        // query cache when slot0 is disabled or its RLF pointer is null.
-        // LandscapeInfo2A7E50 still reads the preserved rejection/payload.
+        // The height lookup returns the input Y before clearing the background's
+        // query cache when slot 0 is disabled or its RLF pointer is null. The
+        // landscape info still reads the preserved rejection/payload.
         if self.qualified_absence {
             let payload = self
                 .background_query
@@ -279,8 +278,8 @@ impl BattleGroundQuery for AssetGround<'_> {
             self.height_misses = self.height_misses.saturating_add(1);
             return Ok(BattleHeight::MISS);
         }
-        // Battle2 copies all48 bytes into two persistent recovery snapshots.
-        // A legacy three-word GroundHit cannot qualify the other nine words.
+        // The battle height step copies all 48 bytes into two persistent recovery
+        // snapshots. A legacy three-word GroundHit cannot qualify the other nine words.
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Battle2 terrain requires a prepared native twelve-word height result",

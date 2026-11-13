@@ -1,6 +1,6 @@
-//! CLensFlare's load-time state: the FSS 0x1E definitions and the random
-//! streak layouts `CFlare::MakeFlare` 1D9F30 draws while CreateTree builds
-//! each element (23D6DC). Everything per-frame is the renderer's.
+//! The lens flare's load-time state: the FSS 0x1E definitions and the random
+//! streak layouts drawn while the tree builds each element. Everything
+//! per-frame is the renderer's.
 use crate::{
     animation_colour::ColourObjectId,
     camera_runtime::r5900::{add, mul, sub},
@@ -17,25 +17,25 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_owned())
 }
 
-/// One streak's 17-float record (`CFlare+0x44`).
+/// One streak's 17-float record.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlareStreak {
-    /// Record `+0`: the accepted random angle less half the ray fan.
+    /// The accepted random angle less half the ray fan.
     pub angle: f32,
-    /// Record `+4 + 4k`.
+    /// Per-ray lengths.
     pub lengths: [f32; MAX_FLARE_RAYS as usize],
-    /// Record `+0x24 + 4k`.
+    /// Per-ray widths.
     pub widths: [f32; MAX_FLARE_RAYS as usize],
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlareLayout {
     pub streaks: Vec<FlareStreak>,
-    /// `CFlare+0x40`: the largest length or width, Render's cull radius.
+    /// The largest length or width, the renderer's cull radius.
     pub extent: f32,
 }
 
-/// `CFlare::MakeFlare` 1D9F30. Each streak draws a random angle until it is
+/// Each streak draws a random angle until it is
 /// at least the current gap (pi/2 to start) from every earlier streak's
 /// stored angle; ten rejections in a row halve the gap. Then one draw each
 /// picks the base length and width, and two per ray jitter them.
@@ -54,7 +54,7 @@ pub fn make_flare(shape: &FlareShape, random: &mut EngineRandom) -> FlareLayout 
                 let angle = mul(pi, mul(2.0, random.draw_float()));
                 let clear = layout.streaks.iter().all(|earlier| {
                     let mut difference = sub(earlier.angle, angle);
-                    // 1D9FF4: only the upper wrap is folded.
+                    // Only the upper wrap is folded.
                     if !(difference <= pi) {
                         difference = sub(difference, two_pi);
                     }
@@ -105,7 +105,7 @@ pub struct LensFlareOwner {
 }
 
 /// Every lens flare node of a package, in FSS segment and node order: the
-/// order CreateTree builds them, and so the order their MakeFlare draws run.
+/// order the tree is built in, and so the order their flare draws run.
 pub fn owners_from_package(package: &[u8]) -> io::Result<Vec<LensFlareOwner>> {
     let segments = chain::segments(package, 65_536)?;
     let mut owners = Vec::new();
@@ -118,12 +118,11 @@ pub fn owners_from_package(package: &[u8]) -> io::Result<Vec<LensFlareOwner>> {
             let Some(target) = node.referenced_segment(&segments)? else {
                 continue;
             };
-            // CreateTree (23D318..23D748) reads the element records straight
-            // from the loaded package, so a record that runs past its own
-            // segment continues into the bytes after it; a ReMiX tree has
-            // one. Records past the package's end, or an element type no
-            // layout exists for, name nothing to build: that node gets no
-            // flare and the rest of the tree still loads.
+            // The element records are read straight from the loaded package, so
+            // a record that runs past its own segment continues into the bytes
+            // after it; a modded tree can have one. Records past the package's end,
+            // or an element type no layout exists for, name nothing to build:
+            // that node gets no flare and the rest of the tree still loads.
             let payload = segments
                 .get(target)
                 .and_then(|segment| package.get(segment.offset.checked_add(16)?..))
@@ -143,22 +142,21 @@ pub fn owners_from_package(package: &[u8]) -> io::Result<Vec<LensFlareOwner>> {
     Ok(owners)
 }
 
-/// One CFlareCoverageInvestigator's EE state at a Run boundary, as a saved
-/// state carries it. Run 1D93F0 issues SetDefStoreImage 269620 for the
-/// window at max(0, +0x420/+0x424 - 8), clears the first-run flag +0x1C on
-/// its first call (1D9498..1D94A8) and otherwise stores count / 256 of the
-/// previous request's Z words below +0x428 to +0x42C (1D95B8..1D95D0). The
-/// count reads the GS, so the renderer measures it; the row is what the
-/// renderer reported for the boundary picture. A saved investigator has
-/// always run, so +0x1C is clear.
+/// One coverage investigator's EE state at an update boundary, as a saved state
+/// carries it. Each update requests a Z readback of the window at
+/// max(0, centre − 8), clears the first-run flag on its first call and
+/// otherwise stores count ÷ 256 of the previous request's Z words below the
+/// flare's depth as its coverage. The count reads the GS, so the renderer measures it; the row is
+/// what the renderer reported for the boundary picture. A saved investigator
+/// has always run, so the first-run flag is clear.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlareCoverage {
     pub id: ColourObjectId,
-    /// The window the boundary frame's Run requested.
+    /// The window the boundary frame's update requested.
     pub window: [i32; 2],
-    /// `+0x42C` after that Run.
+    /// The coverage after that update.
     pub coverage: f32,
-    /// The Run boundary the row belongs to; the renderer seeds from it only
+    /// The update boundary the row belongs to; the renderer seeds from it only
     /// for the picture of this tick.
     #[serde(default)]
     pub tick: u64,
@@ -169,8 +167,8 @@ pub struct FlareCoverage {
     pub actor_slot: Option<u16>,
 }
 
-/// A built CLensFlare: its definition and, per element, the streak layout
-/// MakeFlare drew (`None` for the ghosts, which draw nothing at load).
+/// A built lens flare: its definition and, per element, the streak layout drawn
+/// at load (`None` for the ghosts, which draw nothing at load).
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LensFlarePresentation {
@@ -203,7 +201,7 @@ impl LensFlarePresentation {
     }
 }
 
-/// Build every owner's elements in order, drawing each CFlare's layout.
+/// Build every owner's elements in order, drawing each flare's layout.
 pub fn create(
     owners: &[LensFlareOwner],
     random: &mut EngineRandom,

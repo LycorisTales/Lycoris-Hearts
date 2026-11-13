@@ -17,7 +17,7 @@ fn id(index: u16) -> ActorId {
 }
 
 #[test]
-fn shockwave_mutates_first_attack_box_with_native_radius_cap_and_preserves_other_words() {
+fn shockwave_mutates_first_attack_box_with_a_radius_cap_and_preserves_other_words() {
     let first = box_volume([1.0, 2.0, 3.0], [100.0, 40.0, 80.0]);
     let second = box_volume([9.0, 8.0, 7.0], [200.0; 3]);
     let layout = CollisionControllerLayout {
@@ -159,7 +159,7 @@ fn shortest_box_selects_plane_ray_intersection_and_parallel_faces_saturate() -> 
     let mut source = actor(0, 4, [0.0; 3]);
     source.volumes = vec![box_volume([0.0; 3], [1.0; 3])];
     let geometry = BattleHitGeometry::from_actors([source])?;
-    // Clamp-to-box would be [1,1,0]. Native ray-to-centre meets +Y first.
+    // Clamp-to-box would be [1,1,0]. The ray to the centre meets +Y first.
     close(
         geometry.shortest(id(0), [3.0, 4.0, 0.0], 4).point,
         [0.75, 1.0, 0.0],
@@ -416,8 +416,8 @@ fn battle_centre_refreshes_attached_parent_and_preserves_walk_and_display_gates(
 
 #[test]
 fn sphere_and_box_tests_follow_the_vu0_sequences() {
-    // CCollision::Intersect 1B7520: ((dx2 + dy2) - r2) + dz2 `c.le.s` 0, so
-    // touching spheres meet and one ulp further apart do not.
+    // ((dx2 + dy2) - r2) + dz2 `c.le.s` 0, so touching spheres meet and one
+    // ulp further apart do not.
     assert!(sphere_intersects([0.0; 3], 1.0, [2.0, 0.0, 0.0], 1.0));
     assert!(!sphere_intersects(
         [0.0; 3],
@@ -425,7 +425,7 @@ fn sphere_and_box_tests_follow_the_vu0_sequences() {
         [f32::from_bits(2.0f32.to_bits() + 1), 0.0, 0.0],
         1.0
     ));
-    // 1B6FA0: two unit boxes on the same axes overlap until the gap opens.
+    // Two unit boxes on the same axes overlap until the gap opens.
     assert!(boxes_intersect(
         [0.0; 3],
         [1.0; 3],
@@ -446,7 +446,7 @@ fn sphere_and_box_tests_follow_the_vu0_sequences() {
 
 #[test]
 fn inverse_row_scale_sums_the_port_rows() {
-    // 1B6E30..1B6E48 on a row-vector matrix in memory: lane j is port row j.
+    // A row-vector matrix in memory: lane j is row j.
     let matrix = [
         [3.0, 4.0, 0.0, 9.0],
         [0.0, 1.0, 0.0, 9.0],

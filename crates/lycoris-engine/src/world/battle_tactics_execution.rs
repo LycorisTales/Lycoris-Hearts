@@ -1,4 +1,4 @@
-//! Native action startup, Param.ReceiveTactics, histories and effect delivery.
+//! Battle action startup, tactics reception, histories and effect delivery.
 use super::battle_formation::BattleFormationRuntime;
 use super::*;
 use crate::{
@@ -22,11 +22,10 @@ fn tactics_file(world: &World) -> io::Result<BattleSetFile> {
     )
 }
 
-/// CBtlCharacterSearcher::SieveBySameTeam 3B6C60 over SetAll 3B6360, which
-/// walks the battle character array (CBtlCharacterManager+20, one entry per
-/// character slot) in slot order. A neutral (team 15) owner is sieved by
-/// SieveByChrCls 3B6D10 and keeps only itself. Otherwise 3B8E50 keeps every
-/// same-team character; argument -1 (`exclude_owner`) drops the owner.
+/// The same-team sieve over every battle character, walked in slot order (one
+/// entry per character slot). A neutral (team 15) owner is sieved by its
+/// character class and keeps only itself. Otherwise every same-team character
+/// is kept; argument -1 (`exclude_owner`) drops the owner.
 pub(super) fn same_team_sieve(
     characters: &[crate::combat::character::BattleCharacter],
     owner: ActorId,
@@ -80,12 +79,12 @@ mod same_team_sieve_tests {
     }
 
     #[test]
-    fn usa_same_team_sieve_keeps_only_a_neutral_owner() -> io::Result<()> {
+    fn same_team_sieve_keeps_only_a_neutral_owner() -> io::Result<()> {
         let characters = vec![character(1, 0xf)?, character(2, 0xf)?, character(3, 1)?];
         let owner = characters[0].actor;
-        // 3B6CA0: team 15 goes to SieveByChrCls(owner), even for argument -2.
+        // Team 15 sieves by the owner's class, even for argument -2.
         assert_eq!(same_team_sieve(&characters, owner, 0xf, false), vec![owner]);
-        // 3B8E50 with argument -2 keeps the owner; -1 drops it.
+        // Argument -2 keeps the owner; -1 drops it.
         let ally = characters[2].actor;
         assert_eq!(same_team_sieve(&characters, ally, 1, false), vec![ally]);
         assert!(same_team_sieve(&characters, ally, 1, true).is_empty());
@@ -110,7 +109,7 @@ mod receiver_tests {
     use std::sync::Arc;
 
     #[test]
-    fn native_receiver_forbids_set_type_bits_and_inserts_clear_type_histories() -> io::Result<()> {
+    fn receiver_forbids_set_type_bits_and_inserts_clear_type_histories() -> io::Result<()> {
         let sender = ActorId {
             index: 1,
             generation: 1,
@@ -160,9 +159,9 @@ mod receiver_tests {
             .tactics_acceptance
             .insert(recipient, (true, Some(1 << 27)));
 
-        // Original CureHP100% tactic27 has flags0/lifetime0. Its implicit
-        // 0400 excludes type10; ordinary USA people have type0. Also retain
-        // native sllv's five-bit shift selection for the raw type byte.
+        // The CureHP100% tactic 27 has flags 0 and lifetime 0. Its implicit
+        // 0x400 excludes type 10; ordinary people have type 0. The raw type
+        // byte selects its bit with a five-bit shift (`sllv`).
         for (personal_type, flags, expected) in
             [(0, 0, 0), (10, 0, -4), (1, 2, -4), (2, 2, 0), (32, 1, -4)]
         {
@@ -356,9 +355,9 @@ impl TacticsHost for BattleTacticsHost<'_> {
 }
 
 impl World {
-    /// ParamStandard::LeaderChanged3AFE10 and ParamShot3AD230 retain the new
-    /// leader's own StatusParameter returned by vt+1B0, in the separate +90
-    /// leader-status slot. GetAttackSelectInfo(vt+154) remains actor-owned.
+    /// The standard and shot parameter plugins keep the new leader's own
+    /// status parameter in their separate leader-status slot. Attack-select
+    /// info remains actor-owned.
     #[cfg(test)]
     pub(crate) fn battle_parameter_leader_changed(
         &mut self,
@@ -380,7 +379,7 @@ impl World {
             .get(&actor)
             .is_some_and(|plugin| matches!(plugin.ids[3], 0x401 | 0x402))
         {
-            // Base Param400's LeaderChanged virtual is empty.
+            // The base parameter plugin (0x400) ignores a leader change.
             return Ok(());
         }
         if !self.battle.parameters.contains_key(&leader) {
@@ -396,8 +395,8 @@ impl World {
         self.battle_sync_shared_volty()
     }
 
-    /// USA389F60 changes the flag, retires the previous leader's formation,
-    /// then notifies every same-team Param in physical pool order.
+    /// Changes the flag, retires the previous leader's formation, then
+    /// notifies every same-team parameter plugin in physical pool order.
     pub(crate) fn battle_change_leader_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -477,9 +476,9 @@ impl World {
                 .ok_or_else(|| invalid("former leader retired during ChangeLeader"))?
                 .leader = false;
         }
-        // USA38A118..38A1AC: SieveBySameTeam(-2) keeps the subject too; a
-        // neutral subject sieves to itself (SieveByChrCls), so it is still
-        // notified with itself as the new leader.
+        // The same-team sieve (-2) keeps the subject too; a neutral subject
+        // sieves to itself by class, so it is still notified with itself as
+        // the new leader.
         for recipient in same_team_sieve(&self.battle.characters, actor, team, false) {
             self.battle_parameter_leader_changed_value(recipient, leader)?;
         }
@@ -566,7 +565,7 @@ impl World {
             .get(&actor)
             .is_some_and(|plugin| plugin.ids[3] == 0x401)
         {
-            return Ok(()); // Base/Shot DeleteTactics virtual USA389F30 is empty.
+            return Ok(()); // Base and shot plugins ignore a tactics delete.
         }
         self.battle_delete_owned_tactics(actor, selector)
     }
@@ -674,8 +673,8 @@ impl World {
                 .get(&recipient)
                 .is_some_and(|plugin| plugin.ids[3] == 0x401)
         {
-            // Base/Shot ReceiveTactics USA3967C0 returns -1 before even the
-            // sender==recipient shortcut used by Standard401.
+            // Base and shot plugins refuse tactics with -1, before even the
+            // sender == recipient shortcut the standard plugin (0x401) uses.
             return Ok(-1);
         }
         if sender != recipient {
@@ -727,9 +726,9 @@ impl World {
             .get(0x74)
             .copied()
             .ok_or_else(|| invalid("tactics life type byte absent"))?;
-        // USA3AEA6C..3AEA80: these are forbidden recipient types. A set
-        // bit returns -4; a clear bit proceeds to AddTactics. The implicit
-        // 0400 bit therefore excludes type10, rather than admitting only it.
+        // These are forbidden recipient types. A set bit returns -4; a clear
+        // bit proceeds to adding the tactics. The implicit 0x400 bit
+        // therefore excludes type 10, rather than admitting only it.
         if u32::from(metadata.runtime_flags()) & (1u32 << (u32::from(personal_type) & 31)) != 0 {
             return Ok(-4);
         }
@@ -809,8 +808,8 @@ impl World {
                     } else {
                         0
                     };
-                // StartTactics3969A0 clears the team's waiting order lines and
-                // calls AddRequest396C30 at once, under the sender's current
+                // Starting tactics clears the team's waiting order lines and
+                // adds the request at once, under the sender's current
                 // prohibit mode (a script may restore prohibition next).
                 self.battle_tactics_announcement(assets, runtime.interpreter(), actor, line)?;
             }
@@ -875,13 +874,13 @@ impl World {
                 .map(|_| vec![recipient])
                 .unwrap_or_default()
         } else {
-            // USA396088..3960A4: SieveBySameTeam(-2) then SieveByNotEffect.
+            // The same-team sieve (-2), then drop effect characters.
             same_team_sieve(&self.battle.characters, sender, owner.team, false)
                 .into_iter()
                 .filter(|actor| self.battle.character(*actor).is_some_and(|c| !c.effect))
                 .collect::<Vec<_>>()
         };
-        // Shuffle 3B6FD0: ascending Fisher-Yates, Random(i+1) per element
+        // Shuffle: ascending Fisher-Yates, Random(i+1) per element
         // after the first; singleton/empty searches consume no RNG.
         for index in 1..recipients.len() {
             let selected = runtime.random().draw_modulo((index + 1) as u32) as usize;
@@ -1169,8 +1168,8 @@ impl EarthUnrest {
                 self.step = 100;
                 return Ok(());
             }
-            // Move+160 embeds FallControl; Move+1E5 is FallControl+85.
-            // Its bit0 is the previous Option tail's landing pulse, rather
+            // The move plugin embeds the fall control; its landing byte's
+            // bit 0 is the previous Option tail's landing pulse, rather
             // than the independent Collision ground contact flag.
             if field.fall.as_ref().is_some_and(|fall| fall.flags & 1 != 0) {
                 world.battle_make_tactics_effect_with_scripts(

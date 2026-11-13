@@ -184,7 +184,7 @@ fn main_signal_follows_bip01_local_y_at_the_live_source_counter() -> io::Result<
 }
 
 #[test]
-fn native_anchor_stores_survive_an_absent_later_signal_and_checkpoint() -> io::Result<()> {
+fn anchor_stores_survive_an_absent_later_signal_and_checkpoint() -> io::Result<()> {
     let (mut world, _, clone) = fixture(0, true, true)?;
     let mut assets = SignalAssets {
         value: Some(1.0),

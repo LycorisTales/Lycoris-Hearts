@@ -1,19 +1,12 @@
 //! The Cutscenes workspace: browser, transport, inspectors and the runtime
 //! that ties the three playback threads together.
 //!
-//! Plan section 4 fixes the contents: an "Event/script browser with names where
-//! known", "Play, pause, stop, restart, tick stepping" (seeking lives in the
-//! LycorisViewer repo, which rewinds through saved states),
-//! "Script camera/free-camera inspection, 4:3/16:9 controls and subtitles",
-//! "Optional actor, script, audio and timing inspectors" and "Fullscreen
-//! viewing without research panels". No name table exists for events, so the
-//! browser shows event and script numbers and says so rather than inventing
-//! titles.
-//!
-//! Plan section 4 also states "Initially permit only one active real-time
-//! playback session": [`PlaybackRuntime`] is a single `Option` on the workspace
-//! and starting one stops the previous, so no second simulation or audio stream
-//! can be running behind another tab.
+//! The browser lists events and scripts by number (no name table exists for
+//! events). Transport offers play, pause, stop, restart and tick stepping;
+//! seeking lives in the LycorisViewer repo, which rewinds through saved states.
+//! Only one real-time playback session runs at a time: [`PlaybackRuntime`] is a
+//! single `Option` on the workspace and starting one stops the previous, so no
+//! second simulation or audio stream can be running behind another tab.
 /// Ticks of publication the mailbox retains under the audio clock: the
 /// device's played position lags the newest Run by the service's priming lead
 /// plus the endpoint's output buffer. The retained history covers two seconds.
@@ -237,9 +230,9 @@ impl PlaybackRuntime {
         // see [`PLAYBACK_SESSIONS_STARTED`].
         let repeat = PLAYBACK_SESSIONS_STARTED.fetch_add(1, Ordering::Relaxed) > 0;
         let mut startup = metrics::StartupTrace::new(0.0, repeat, "cutscenes");
-        // `PlaybackSession` restarts its own generation at 1
-        // (`playback-pipeline.md` §2), so that is the token the first
-        // publications carry and the token the service must start under.
+        // `PlaybackSession` restarts its own generation at 1, so that is the
+        // token the first publications carry and the token the service must
+        // start under.
         // The probe and the device open are a startup stage of their own, so
         // the trace attributes them rather than folding them into selection.
         let _ = startup.stage("audio_preparation", 0.0);
@@ -277,10 +270,10 @@ impl PlaybackRuntime {
             loading.preparation.clone(),
         );
         let published = Arc::clone(&mailbox);
-        // Plan section 6 gates the picture/audio phase, so a silent fallback
-        // would make that gate unfalsifiable: the audio clock is attached only
-        // when a real endpoint was opened, and every report says which basis
-        // selection used. `audio_lane.rs`'s module comment states the policy.
+        // A silent fallback would hide whether the picture/audio phase gate
+        // held: the audio clock is attached only when a real endpoint was
+        // opened, and every report says which basis selection used.
+        // `audio_lane.rs`'s module comment states the policy.
         let timeline: Box<dyn AudioTimeline> = match audio.timeline() {
             Some(timeline) => Box::new(timeline),
             None => Box::new(SilentTimeline),
@@ -380,7 +373,7 @@ impl PlaybackRuntime {
     }
 
     /// Backpressure affects optional host work only. Never alter an audio
-    /// cursor, native loading flag, input edge or simulation clock here.
+    /// cursor, the game's loading flag, input edge or simulation clock here.
     pub fn preparation_feedback(&mut self, frame: Duration) {
         let service = self.picture.preparation_service();
         let diagnostic = metrics::cadence_probe::enabled();
@@ -484,7 +477,7 @@ impl PlaybackRuntime {
     ) -> Option<lycoris_engine::world::game_mode::CampSettingsRequest> {
         let handle = self.simulation.status_handle();
         let status = handle.lock().unwrap_or_else(|error| error.into_inner());
-        // Camp's native fade can finish in the same Run that admits its
+        // Camp's own fade can finish in the same Run that admits its
         // child. Let the existing presenter handshake paint that black
         // endpoint before an opaque host menu replaces the caller picture.
         // The simulation runs ahead of the screen: also wait until the
@@ -814,16 +807,14 @@ impl PlaybackRuntime {
     fn poll_inner(&mut self, presented: Option<(u64, u64)>) {
         if self.admitted_epoch != Some(self.simulation.epoch()) {
             let status = self.simulation.status();
-            // **The preload is a consequence of preparation *completing*, not
-            // of a frame catching `preparation_pending` while it is still
-            // true.** It used to sit inside the arm below, which made it a
-            // function of how long preparation took: an event whose session
-            // was built in under one frame — 516/1 and 757/2 — could reach a
-            // poll that no longer observed the flag, never request its
+            // The preload follows preparation *completing*, not a frame
+            // catching `preparation_pending` while it is still true: an event
+            // whose session is built in under one frame could otherwise reach a
+            // poll that no longer observes the flag, never request its
             // character packages, and then wait out first-picture admission on
-            // a tick-1 actor whose package nothing had asked for. The
-            // condition is now the fact it always meant: this epoch has a
-            // session, and its packages have not been asked for yet.
+            // a tick-1 actor whose package nothing had asked for. The condition
+            // is: this epoch has a session, and its packages have not been
+            // asked for yet.
             if status.session_state.is_some() && self.preloaded_epoch != Some(status.epoch) {
                 let characters: Vec<(u32, lycoris_core::DiskIndex)> = status
                     .preparation
@@ -843,8 +834,8 @@ impl PlaybackRuntime {
                 self.picture.preload(&characters);
                 // The maps preparation named, recorded as discovered and queued
                 // before the first Run: a map the session displays that is not
-                // in this list is the unexpected dependency plan section 3
-                // turns into explicit buffering.
+                // in this list is an unexpected dependency that turns into
+                // explicit buffering.
                 let mut maps = status.preparation.map_ids.clone();
                 for map in &status.visual_map_ids {
                     if !maps.contains(map) {
@@ -1082,15 +1073,13 @@ impl RunReport {
 
 /// The basis that selected the run's pictures, by count and not by last look.
 ///
-/// `gate-runs.md` §3 lead 2 recorded five of ten audio-on runs reporting
-/// `wall-clock` while `audio.master` and `audio_synchronized` were true in the
-/// same report. The disagreement is a reporting artefact and not a selection
-/// one: `PictureStatus::selection` held whatever the **last** prepared picture
-/// used, and once the service has stopped `AudioClockHandle::position_frames`
-/// answers `None`, so the last pictures of every audio-on run are selected on
-/// the wall clock. Whether the run's final picture landed before or after the
-/// stop is a race, which is exactly why the five did not sort by speed. A count
-/// cannot race: `mixed` is stated when both bases really did select pictures.
+/// A run can report `wall-clock` while `audio.master` and `audio_synchronized`
+/// are true: `PictureStatus::selection` holds whatever the **last** prepared
+/// picture used, and once the service has stopped
+/// `AudioClockHandle::position_frames` answers `None`, so the last pictures of
+/// every audio-on run are selected on the wall clock, and whether the final
+/// picture landed before or after the stop is a race. A count cannot race:
+/// `mixed` is stated when both bases really did select pictures.
 fn selection_basis(picture: &crate::picture_worker::PictureStatus) -> &'static str {
     match (picture.selected_by_audio, picture.selected_by_wall_clock) {
         (0, 0) => "none",
@@ -1146,9 +1135,8 @@ fn playback_policy_json(policy: Option<&PlaybackPolicy>) -> serde_json::Value {
 /// no matching Run is a **rejection** rather than a reduced denominator.
 ///
 /// The audio figures sit **beside** the pipeline's, never inside them: the four
-/// service counters are independent of the picture counters
-/// (`audio-family-audit.md` finding 3), and a report that summed them would be
-/// unreadable in both directions.
+/// service counters are independent of the picture counters, and a report that
+/// summed them would be unreadable in both directions.
 #[allow(clippy::too_many_arguments)]
 pub fn build_report(
     request: &PlayRequest,
@@ -1240,8 +1228,8 @@ pub fn build_report(
         format!(
             "Picture selection basis: {} ({} picture(s) selected on the audio timeline, {} on the \
              wall clock; the last was {}). A run whose service has stopped publishes no position, \
-             so its final pictures fall back to the wall clock — quoting the last basis alone is \
-             what made `gate-runs.md` §3 lead 2 read `wall-clock` beside `audio.master: true`. {}",
+             so its final pictures fall back to the wall clock — quoting the last basis alone \
+             would read `wall-clock` beside `audio.master: true`. {}",
             selection_basis(picture),
             picture.selected_by_audio,
             picture.selected_by_wall_clock,
@@ -1276,8 +1264,7 @@ pub fn build_report(
             simulation.calibration.statement(),
         ),
         "Picture preparation is reported separately and is never a term in the legacy CPU ratio: \
-         legacy-cpu-baseline.md section 4 records that its legacy half is unrecoverable, not \
-         merely unrecorded."
+         its legacy half is unrecoverable, not merely unrecorded."
             .to_owned(),
         format!(
             "Snapshot mailbox: {} leases offered, {} taken by the picture worker, {} superseded before selection, {} still queued, {} poll(s) found nothing eligible at capacity (the selector's tick lagged the newest publication by more than the depth). Every one of those Runs executed; a superseded lease is a picture the presenter never saw, not a dropped Run.",
@@ -1339,11 +1326,11 @@ pub fn build_report(
             },
             match (picture.map_scene.as_deref(), picture.map_animation_frame) {
                 (Some(scene), Some(frame)) => format!(
-                    "{scene} · map animation frame background+0x718 {frame} (set values, debug) · live light rate {}",
+                    "{scene} · map animation frame {frame} · live light rate {}",
                     picture.map_live_lights.as_deref().unwrap_or("not sampled")
                 ),
                 (Some(scene), None) => format!(
-                    "{scene} · map animation frame none, so every non-WLD_ light keeps create tree's authored light+0x22C"
+                    "{scene} · map animation frame none, so every non-WLD_ light keeps its authored intensity"
                 ),
                 (None, _) => "no map was prepared".to_owned(),
             },
@@ -1461,7 +1448,7 @@ pub fn build_report(
             picture.paint_built,
         ),
         format!(
-            "Face and look: {} polygon object+0x7D0 UV-shift lane(s) on {} track(s) (FAS types 249..260 with eye control process's pair over lanes 0/1); {} set morph value weight(s) bound to MorphObject; {} head-look joint(s) turned by inverse kinematics and {} actor(s) whose package carries no LOOK node.",
+            "Face and look: {} UV-shift lane(s) on {} track(s) (FAS types 249..260, with the eye pair over lanes 0/1); {} morph weight(s) bound to MorphObject; {} head-look joint(s) turned by inverse kinematics and {} actor(s) whose package carries no LOOK node.",
             picture.pose_uv_shift_lanes,
             picture.pose_uv_shift_tracks,
             picture.pose_morph_weights,
@@ -1773,7 +1760,7 @@ impl EventIndex {
 // The workspace
 // ---------------------------------------------------------------------------
 
-/// Which inspector section is open. Plan section 4 names four.
+/// Which inspector section is open (one of four).
 ///
 /// The inspector is research tooling and a release build has none of it, so
 /// the selection is retained but unread there.
@@ -1823,7 +1810,7 @@ pub struct CutsceneState {
     pub script: usize,
     pub search: String,
     pub seed: u32,
-    /// Editable `[cfg+0x830]` saved-world input for the next Play.
+    /// Editable saved-world current-character input for the next Play.
     pub current_character: u16,
     /// Editable saved-world input for the next Play. The cutscene event does
     /// not own this word; the ordinary viewer exposes it as day and time.
@@ -1884,10 +1871,8 @@ pub struct CutsceneState {
     pub transport_note: Option<String>,
     /// What the audio lane of the next started runtime is asked to do.
     ///
-    /// It is **on** by default, derived from [`Self::settings`]: the console
-    /// plays sound and so does the legacy viewer, which opens its device
-    /// unconditionally on every Play (`model_viewer.py:7591`) with no enable
-    /// flag at all. `--play-audio` still overwrites this for a measured run.
+    /// It is **on** by default, derived from [`Self::settings`].
+    /// `--play-audio` still overwrites this for a measured run.
     pub audio: AudioOptions,
     /// The persisted settings the audio lane is built from. Loaded by
     /// [`Self::load_settings`]; a workspace that never loads them keeps the
@@ -1994,9 +1979,9 @@ impl Default for CutsceneState {
             selection: None,
             script: 1,
             search: String::new(),
-            // `rng::boot_seed` derives the console's own from an EE timer at
-            // boot; there is no defensible constant, so the viewer states the
-            // one it used and lets it be changed.
+            // The game's own seed comes from an EE timer at boot; there is no
+            // defensible constant, so the viewer states the one it used and lets
+            // it be changed.
             seed: 1,
             current_character: crate::playback::DEFAULT_CURRENT_CHARACTER,
             clock_day: 0,
@@ -2552,7 +2537,7 @@ impl CutsceneState {
                 self.failures.push(format!("Accessory: {error}"));
             }
         });
-        ui.small("Item kind, equippable flag, model entity/selector and source model are checked. An absent item is refused because the console's special/normal bank predicate is still unresolved.");
+        ui.small("Item kind, equippable flag, model entity/selector and source model are checked. An absent item is refused because the rule choosing its bank (special or normal) is still unresolved.");
         if !self.profiles.edit_notes.is_empty() {
             ui.collapsing("Profile edit provenance", |ui| {
                 for note in &self.profiles.edit_notes {
@@ -2686,8 +2671,7 @@ impl CutsceneState {
             debug_block: self.debug_block,
             // This request comes from the viewer's own Play button, so a
             // window it opens is on screen with `poll_window_keys` bound to
-            // it: the message box and the choice balloon wait for the player,
-            // as the console does.
+            // it: the message box and the choice balloon wait for the player.
             player_attached: true,
             // An interactive Play never overrides the wait: the window is on
             // screen with the four keys bound to it.
@@ -3181,11 +3165,11 @@ impl CutsceneState {
             let mut display = self.presenter.display;
             ui.selectable_value(&mut display, DisplayMode::FourThree, "4:3")
                 .on_hover_text(
-                    "set config wide display: the live configuration bit the running session's camera and message plane re-read every tick.",
+                    "Wide display: the live configuration bit the running session's camera and message plane re-read every tick.",
                 );
             ui.selectable_value(&mut display, DisplayMode::SixteenNine, "16:9")
                 .on_hover_text(
-                    "set config wide display: calc system camera zoom widens the shot and the 2-D message plane is squeezed by gpCPrimGrp+0x118; the picture is anamorphic, never letterboxed.",
+                    "Wide display: the camera zoom widens the shot and the 2-D message plane is squeezed horizontally; the picture is anamorphic, never letterboxed.",
                 );
             aspect_request = (display != self.presenter.display).then_some(display);
             ui.separator();
@@ -3343,7 +3327,7 @@ impl CutsceneState {
         );
         let available = ui.available_size();
         // The offscreen target is 16:9 and the presenter letterboxes the
-        // console's picture inside it (`letterbox_viewport`); showing the
+        // game's picture inside it (`letterbox_viewport`); showing the
         // whole texture in a box of the display aspect squeezed that inner
         // picture to 1:1. `picture_placement` samples only the letterboxed
         // rectangle, so the widget's aspect and the picture's agree.
@@ -3463,12 +3447,11 @@ impl CutsceneState {
     /// The dual-language recording rows: a second voice asset source, the
     /// second output endpoint, and the dual wait.
     ///
-    /// The owner records one take with OBS and wants English on track 1 and
-    /// Japanese on track 2. The session runs in English and drives all timing;
-    /// only the kind-3 dialogue voice comes from the second source, so the two
-    /// lanes' BGM and SE are the same rendered blocks. The wait is **off by
-    /// default**: holding a page for the longer of two clips is a deliberate
-    /// departure from console timing.
+    /// One take can carry English on track 1 and Japanese on track 2. The
+    /// session runs in English and drives all timing; only the kind-3 dialogue
+    /// voice comes from the second source, so the two lanes' BGM and SE are the
+    /// same rendered blocks. The wait is **off by default**: holding a page for
+    /// the longer of two clips departs from the game's timing.
     fn dual_language_rows(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
         ui.separator();
@@ -3560,7 +3543,7 @@ impl CutsceneState {
             ui.small(line);
         }
         ui.small(
-            "The same line is looked up on both discs, so nothing is translated. Music and sound effects are rendered once and mixed into both outputs, so the two tracks differ only in the voices. Holding for both clips departs from the console's timing and is off by default.",
+            "The same line is looked up on both discs, so nothing is translated. Music and sound effects are rendered once and mixed into both outputs, so the two tracks differ only in the voices. Holding for both clips changes the game's page timing and is off by default.",
         );
         changed
     }

@@ -14,10 +14,10 @@ fn textured(node: usize, mask: u32) -> Projector {
     projector
 }
 
-/// CMatrix::MakeProjectionMatrix USA 1EBCF0 on the identity: `0.5*256/128`
-/// is 1, so a point on the axis lands on the centre (0.5) after the divide
-/// by `q = z`, and one unit of `x` per unit of `z` moves `s/q` by 1.
-/// MakeParallelProjectionMatrix 1EBBD0 keeps `q` at 1.
+/// The projection matrix on the identity: `0.5*256/128` is 1, so a point on
+/// the axis lands on the centre (0.5) after the divide by `q = z`, and one
+/// unit of `x` per unit of `z` moves `s/q` by 1. The parallel projection
+/// keeps `q` at 1.
 #[test]
 fn a_projector_matrix_maps_its_axis_to_the_texture_centre() {
     let perspective = texture_projection(&IDENTITY, 256.0, 128.0, 128.0, 0.5, 0.5, false);
@@ -34,14 +34,14 @@ fn a_projector_matrix_maps_its_axis_to_the_texture_centre() {
     let vertex = projected_vertex(&receiver, [5.0, 0.0, 10.0], [0.0, 0.0, -1.0]);
     assert_eq!(vertex.stq, [10.0, 5.0, 10.0]);
     assert_eq!(vertex.stq_fixed12, [40960, 20480, 40960]);
-    // ftoi0 of +0x25C.
+    // ftoi0 of the projector's alpha.
     assert_eq!(vertex.alpha, 96);
-    // 39C428: q negative, behind the projector.
+    // q negative, behind the projector.
     assert_eq!(
         projected_vertex(&receiver, [0.0, 0.0, -10.0], [0.0, 0.0, 1.0]).alpha,
         0
     );
-    // 39C438: facing away with the 0x20 mask; a two-sided projector keeps it.
+    // Facing away with the 0x20 mask; a two-sided projector keeps it.
     assert_eq!(
         projected_vertex(&receiver, [0.0, 0.0, 10.0], [0.0, 0.0, 1.0]).alpha,
         0
@@ -66,9 +66,9 @@ fn a_projector_matrix_maps_its_axis_to_the_texture_centre() {
     );
 }
 
-/// CProjectorManager::GetProjector USA 217470: the mask, the texture and
-/// the target box (extent plus radius) choose; the previous projector is
-/// tried first unless Delete's countdown (217790, +0x8C = 2) is running.
+/// Choosing a projector: the mask, the texture and the target box (extent
+/// plus radius) choose; the previous projector is tried first unless the
+/// delete countdown (2) is running.
 #[test]
 fn get_projector_tests_mask_texture_and_target_box_from_the_previous_one() {
     let mut manager = ProjectorManager::default();
@@ -121,10 +121,10 @@ fn get_projector_tests_mask_texture_and_target_box_from_the_previous_one() {
     );
 }
 
-/// CProjectorManager::Run USA 2175F0: the countdown falls, SyncLight
-/// (217890) takes the light's translation and FromMatrix(TowardYAxis),
-/// IncrementFrame (217930) adds gfSyncCount and hands the animation its
-/// `cvt.w.s`, and an active projector makes its projection matrix.
+/// The projector manager's run: the countdown falls, the light sync takes
+/// the light's translation and its Y-axis rotation, the frame step adds the
+/// sync count and hands the animation its `cvt.w.s`, and an active projector
+/// makes its projection matrix.
 #[test]
 fn run_syncs_the_light_advances_the_frame_and_makes_the_projection() {
     let mut manager = ProjectorManager {
@@ -135,7 +135,7 @@ fn run_syncs_the_light_advances_the_frame_and_makes_the_projection() {
     projector.sync_light_2c3 = true;
     projector.light_2b4 = Some(7);
     projector.auto_texture_animation_2bf = true;
-    // A two-frame FISA order (InitializeDirect found one): 2 then 3 frames.
+    // A two-frame FISA order: 2 then 3 frames.
     projector.texture_order = Some(lycoris_formats::ssf::FisaOrder {
         mode: 0,
         total: 5,
@@ -170,7 +170,7 @@ fn run_syncs_the_light_advances_the_frame_and_makes_the_projection() {
     let projector = &manager.projectors[0];
     assert_eq!(manager.delete_countdown_8c, 1);
     assert_eq!(projector.position, [3.0, 4.0, 5.0, 1.0]);
-    // TowardYAxis of the identity: rows (1,0,0), (0,0,1), (0,-1,0).
+    // The identity turned toward the Y axis: rows (1,0,0), (0,0,1), (0,-1,0).
     assert_eq!(toward_y_axis(&IDENTITY)[1], [0.0, -0.0, 1.0, 0.0]);
     assert_eq!(
         projector.posture,
@@ -180,7 +180,7 @@ fn run_syncs_the_light_advances_the_frame_and_makes_the_projection() {
     assert_eq!(projector.texture_animation_frame, 2);
     assert_eq!(projector.world_90[2][3], 5.0);
     assert_ne!(projector.projection_270, UNWRITTEN);
-    // SetTexture 26A3E0: frame 2 is past the first entry's 2, so entry 1.
+    // Frame 2 is past the first entry's 2, so the texture is entry 1.
     assert_eq!(projector.texture_pointer_260, Some(0x200));
     assert_eq!(projector.texture_size_log2, [6, 6]);
 }
@@ -223,10 +223,10 @@ fn chain_segment(magic: &[u8; 4], payload: &[u8], last: bool) -> Vec<u8> {
 }
 
 /// A synthetic tree no disc has: a root, a projector (type 0x14) whose
-/// target is a CProjectBox (type 0x15), with an embedded 128x128 TPFC.
-/// CreateTree 23D120/23D278 parse it, Run 2175F0 projects from the node's
-/// world, GetProjector 217470 picks it for a sphere inside the box, and
-/// `_$Vu1ProjectionShader` gives a lit vertex the projector's alpha.
+/// target is a projection box (type 0x15), with an embedded 128x128 TPFC.
+/// Tree creation parses it, the manager's run projects from the node's
+/// world, the projector choice picks it for a sphere inside the box, and
+/// the projection shader gives a lit vertex the projector's alpha.
 #[test]
 fn a_synthetic_tree_projects_onto_a_receiver_inside_its_box() {
     let fss_payload_len = 4 + 8 + 4 + 3 * 0x90 + 4;
@@ -327,9 +327,8 @@ fn projector_world_of(projector: &Projector, worlds: &[Option<MatrixRows>]) -> O
     projector_world(projector, worlds)
 }
 
-/// CMatrix::InverseMatrixLowError USA 1EB280 on a scaled frame (the branch
-/// Inverse 1CE6B0 takes when an axis is not unit length), and
-/// MakeLookAtMatrix 1E8980 with the receiver on the eye.
+/// The low-error inverse on a scaled frame (the branch taken when an axis is
+/// not unit length), and the look-at matrix with the receiver on the eye.
 #[test]
 fn a_scaled_target_inverts_through_the_low_error_path_and_a_zero_aim_keeps_the_eye() {
     let mut world = IDENTITY;

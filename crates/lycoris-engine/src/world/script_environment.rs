@@ -1,4 +1,5 @@
-//! CRadiScript's retained Command11 SaveEnv, separate from time transitions.
+//! The script's retained environment saves (command 0x11), separate from time
+//! transitions.
 use super::{
     World, camp_camera::CampCameraSnapshot, camp_window_status::CampWindowStatus, clock::Command11,
 };
@@ -18,8 +19,8 @@ pub struct ScriptEnvironment {
     pub(crate) windows: Option<CampWindowStatus>,
     pub(crate) camera_halt: Option<u8>,
     pub(crate) time_flag: Option<u8>,
-    // Bits 4/8 pushed while this port did not own the live +0x1460 quad or
-    // the glare/flare fields; Pop clears them with the rest of its mask.
+    // Bits 4/8 pushed while the live ambient quad or the glare/flare fields
+    // had no qualified owner; a pop clears them with the rest of its mask.
     pub(crate) unresolved_mask: u32,
     pub(crate) ambient: Option<super::background_environment::AmbientSnapshot>,
     pub(crate) lights: Option<super::background_environment::LightSnapshot>,
@@ -77,7 +78,7 @@ impl ScriptEnvironment {
 }
 
 impl World {
-    /// USA2CCCB0. Push order is ascending mask; Pop uses the reverse order.
+    /// Push order is ascending mask; Pop uses the reverse order.
     /// Saves are per subsystem and repeated pushes do not overwrite them.
     pub(super) fn script_environment_command(&mut self, command: Command11) -> io::Result<()> {
         let mask = command.mask;
@@ -122,8 +123,8 @@ impl World {
             if mask & 4 != 0
                 && let Some(saved) = self.script_environment.ambient.take()
             {
-                // PopAmbient 2C2868..2C28DC. An unowned quad keeps the live
-                // value; the clear colour is restored either way.
+                // An unowned quad keeps the live value; the clear colour is
+                // restored either way.
                 if let Some(raw) = saved.raw_1460 {
                     self.map.environment.restore_ambient(raw);
                 }
@@ -170,9 +171,9 @@ impl World {
                 }
             }
             if mask & 4 != 0 && self.script_environment.ambient.is_none() {
-                // PushAmbient 2C2984..2C2990 copies +0x1460 and +0x14B0
-                // whatever writes them. Initialize 276694 zeroes +0x14B0
-                // before any map sets it.
+                // The push copies the ambient quad and the clear colour
+                // whatever writes them. The clear colour is zero before any
+                // map sets it.
                 let qualified = self.map.environment.ambient_quad_qualified;
                 let raw_1460 = qualified.then_some(self.map.environment.raw_1460);
                 if raw_1460.is_none() {

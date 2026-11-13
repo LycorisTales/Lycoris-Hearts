@@ -131,7 +131,7 @@ fn hero_loading_creates_and_models_the_current_character() -> io::Result<()> {
     assert_eq!(
         bits,
         vec![(1, true), (2, true)],
-        "HeroLoading's pass-1 tail sets character+0x0A bits 1 and 2"
+        "hero loading's first pass sets the character's flag bits 1 and 2"
     );
     Ok(())
 }
@@ -163,7 +163,7 @@ fn look_command(argument: u8, offset: [f32; 3]) -> DecodedCommand {
 fn world_resolves_selector_three_against_a_live_characters_node() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let mut assets = Assets {
-        // The console's character 69 stands at `(2639, -587, -3775)` and its
+        // Character 69 stands at `(2639, -587, -3775)` and its
         // `LOOK` node sits at `(2648, -717, -3774)`.
         tree: Some(Arc::new(graph("LOOK", [9.0, -130.0, 1.0]))),
     };

@@ -1,4 +1,4 @@
-//! Source attack-volume filtering and USA `_DoDamage` (0x39B5F0).
+//! Source attack-volume filtering and hit damage resolution.
 //! Collision overlap is supplied by the field geometry owner. No radius or
 //! timing is guessed from an APC reach value (reach belongs to approaching).
 use super::{
@@ -13,8 +13,8 @@ use std::io;
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RuntimeAttack {
     pub damage: DamageAttack,
-    /// APC_ONE+0x0E, retained at native AP+0x21. A0 derives collision
-    /// attributes from this parameter byte, separately from the set class.
+    /// APC_ONE+0x0E. Collision attributes derive from this parameter byte,
+    /// separately from the set class.
     pub collision_attribute: u8,
     pub target_filter: u8,
     pub stop_range: f32,
@@ -27,17 +27,18 @@ pub struct RuntimeAttack {
     pub hit_sound: u16,
     pub hit_effect_character: u16,
     pub hit_effect_number: u8,
-    /// APC_SET_HEAD+0x0A -> native set+0x0C. The preceding +0x08 u16
-    /// belongs to the effect-character field at native set+0x0E.
+    /// APC_SET_HEAD+0x0A. The preceding +0x08 u16 belongs to the
+    /// effect-character field.
     pub script: u16,
-    /// Native set+8; DoAttack(-3) writes1, ordinary Attach initializes0.
-    /// Nonzero suppresses the damage-dealt Volty gain; mode3 counts exactly1.
+    /// The set's runtime flag; an attack with -3 writes 1, ordinary Attach
+    /// initializes 0. Nonzero suppresses the damage-dealt Volty gain; mode 3
+    /// counts exactly 1.
     pub runtime_set_flag: u8,
     pub add_effects: Vec<ApcAddEffect>,
 }
 impl RuntimeAttack {
-    /// USA manager constructors 0x384B00/0x384CE0. This is the actual native
-    /// dummy, used for absent groups, sets, or parameter index -1.
+    /// The attack managers' built-in dummy, used for absent groups, sets, or
+    /// parameter index -1.
     pub fn native_dummy() -> Self {
         let radians = f32::from_bits(0x3c8e_fa35);
         Self {
@@ -114,7 +115,7 @@ impl RuntimeAttack {
             hit_sound: parameter.value_18,
             hit_effect_character: parameter.hit_effect_character,
             hit_effect_number: parameter.hit_effect_number,
-            // Attach385DF0..385E0C copies these fields independently. A zero
+            // Attaching copies these fields independently. A zero
             // script clears the runtime effect character, never the converse:
             // Jack's Break set has effect character0 and event script15.
             script: u16::from(set.value_0a),
@@ -122,8 +123,9 @@ impl RuntimeAttack {
             add_effects,
         })
     }
-    /// GetParam385180 returns the manager's dummy AP, whose owning set is
-    /// the manager's dummy set. A hole cannot inherit an authored set's class.
+    /// A missing parameter resolves to the manager's dummy AP, whose owning
+    /// set is the manager's dummy set. A hole cannot inherit an authored set's
+    /// class.
     pub fn from_set_dummy(_set: &ApcSet) -> Self {
         Self::native_dummy()
     }
@@ -181,7 +183,7 @@ pub enum CollisionKind {
 #[serde(default)]
 pub struct CollisionState {
     pub kind: CollisionKind,
-    /// Native +0x24 ==2 means another character provides the attack parameter.
+    /// Set when another character provides the attack parameter (mode 2).
     pub parameter_owner: Option<ActorId>,
     pub attribute: u32,
     /// Source collision class+4 bit1; this is not inferred from a fall timer.
@@ -229,7 +231,7 @@ pub struct HitCandidate {
 }
 
 /// Source hurt/attack attributes are interpreted by the actual field collision
-/// implementation. Standard attacks use Y; shots use the native no-Y variant.
+/// implementation. Standard attacks use Y; shots use the no-Y variant.
 pub trait HitGeometry {
     fn overlaps(
         &mut self,
@@ -287,7 +289,7 @@ pub fn collect_candidates(
     let mut candidates = Vec::new();
     for index in indices {
         let victim = &characters[index];
-        // SieveBySucker calls IsSucking, i.e. the holder's +0x78 pointer.
+        // A holder sieves out the actor it is sucking (its grab connection).
         // The grabbing actor is excluded while its connection is active.
         if victim.attach_status < 4 || victim.action.grab.is_some() {
             continue;
@@ -396,7 +398,7 @@ pub struct HitRequest {
     pub victim: ActorId,
     pub attack: RuntimeAttack,
     pub point: [f32; 3],
-    /// Some selects DoDamageForVolty and bypasses normal action invincibility.
+    /// Some selects the Volty damage path and bypasses normal action invincibility.
     pub volty_index: Option<u8>,
     pub equipment_effects: Vec<ApcAddEffect>,
 }
@@ -413,7 +415,7 @@ pub struct HitEffectRequest {
 }
 
 /// Apply each on-hit effect immediately, before the hit's HP write. This lets
-/// drain, heals, ailments and fire-jump observe the native same-hit ordering.
+/// drain, heals, ailments and fire-jump observe the game's same-hit ordering.
 /// Implementations stage any external manager mutation alongside the roster.
 pub trait HitEffects {
     fn execute(
@@ -705,12 +707,11 @@ fn resolve_hit_inner(
                     ailment,
                     rate: 3.0,
                 });
-                // USA 39BDDC..39BDF4 calls the owner's SetQueerState(ailment,
-                // 3.0) (param vtable +0x54, 3AF880) and drops its answer: a
-                // state the SE manager does not take (3AFA08..3AFA1C) or no
-                // manager at all (3AFA20, -1) carries on with the hit. Only
-                // the result flags are dropped here; an Err is a port-owned
-                // invariant of the effect host and is returned.
+                // The owner's ailment request (ailment, 3.0) drops its answer:
+                // a state the SE manager does not take, or no manager at all,
+                // carries on with the hit. Only the result flags are dropped
+                // here; an Err is a port-owned invariant of the effect host and
+                // is returned.
                 let _flags = effects.execute(
                     HitEffectRequest {
                         effect: ApcAddEffect {
@@ -747,7 +748,7 @@ fn resolve_hit_inner(
             if attack.damage.damage_type != 0
                 && action::ailment_cure_by_damage(characters[victim].ailment)
             {
-                // USA 39BF94..39BFFC: the flag starts as reaction==Damage, then
+                // The flag starts as reaction==Damage, then
                 // a non-Volty hit on an ailment at least 180 old draws
                 // Random(100) (`sltiu 0x19`) even when the flag is already set.
                 let rolled = !volty
@@ -758,15 +759,10 @@ fn resolve_hit_inner(
                     outcome.events.push(HitEvent::ClearAilment {
                         victim: request.victim,
                     });
-                    // USA 39C010..39C02C: SetQueerState(0, -1.0) on the victim
-                    // (3AF880's state-0 arm runs SE 0x13, then
-                    // DeleteQueerControl 3AF520), answer dropped as above; an
-                    // Err is a port-owned invariant. Its no-manager arm
-                    // (3AFA20) needs gpCharaManager+0x60 null, which only a
-                    // failed allocation in CCharacterManager::Initialize
-                    // (284308..2843B8) leaves; this host's manager is never
-                    // absent, so the clear below always follows, as on the
-                    // console.
+                    // Ailment state 0 (rate -1.0) on the victim runs SE 0x13 and
+                    // deletes the ailment controller, answer dropped as above;
+                    // an Err is a port-owned invariant. This host's manager is
+                    // never absent, so the clear below always follows.
                     let _flags = effects.execute(
                         HitEffectRequest {
                             effect: ApcAddEffect { id: 0x13, value: 0 },
@@ -792,7 +788,7 @@ fn resolve_hit_inner(
                 {
                     queue.push(ApcAddEffect {
                         id: 0x1018,
-                        // USA 39C0E8..39C10C stores the positive LH word directly;
+                        // The positive LH word is stored directly;
                         // the 0x1018 dispatcher multiplies integer damage/percent.
                         value: characters[owner].revisions.steal_hp as u32,
                     });
@@ -902,7 +898,7 @@ fn resolve_hit_inner(
                             id: 0xd4,
                         });
                     }
-                    // USA 39C5B8..39C5D4: unsigned HPMax/20 (`multu`
+                    // Unsigned HPMax/20 (`multu`
                     // 0xCCCCCCCD, `srl 4`) compared with `sltu`.
                     if characters[victim].hp_percent() >= 0.5
                         && (damage as u32) < characters[victim].hp_max / 20
@@ -1009,7 +1005,7 @@ fn resolve_hit_inner(
         && let Some(owner) = owner
         && characters[owner].target == Some(request.victim)
     {
-        // USA39D8A8 writes the resolved creator's action, including guard and
+        // The resolved creator's action is written, including guard and
         // direct Volty hits. The miss jump skips this entire notification.
         characters[owner].action.damage_to_target_time = characters[owner].clock;
         if let Some(tactics_target) = facts.owner_tactics_target
@@ -1019,7 +1015,7 @@ fn resolve_hit_inner(
             *breached = true;
         }
     }
-    // USA39CD58 takes Volty directly to39D810: ordinary marks, sound,
+    // Volty skips straight to the shared tail: ordinary marks, sound,
     // gauge gains, chains, AD records and script hit counts are all skipped.
     if volty {
         if attack.damage.damage_type != 0 && !guarded {
@@ -1045,12 +1041,11 @@ fn resolve_hit_inner(
             value: -1,
         });
         outcome.events.push(HitEvent::HitSound(0x11));
-        // The USA miss jump bypasses every chain/record/hit/script counter.
-        // _DoDamage 0x39D308 ->0x39D810 ->0x39D9D8.
+        // A miss bypasses every chain/record/hit/script counter.
         return Ok(outcome);
     }
-    // The immune jump enters at 0x39CD50 and still reaches these mark/sound
-    // consumers. Only a miss bypasses the mark (0x39CD78 -> 0x39D228).
+    // An immune hit still reaches these mark/sound consumers. Only a miss
+    // bypasses the mark.
     let mark = if outcome.effect_flags & 4 != 0 {
         Some((4064, 1))
     } else if outcome.critical_bonus_applied {
@@ -1364,11 +1359,11 @@ fn hit_volty_gain(damage: i32, divisor: i32, bias: f32) -> io::Result<f32> {
     use super::character::{volty_float, volty_integer};
     use crate::camera_runtime::r5900;
 
-    // Both callers supply a nonnegative integer getter. Native SLL32
-    // precedes CVT.S.W at 39D354/39D400, including signed word wrap.
+    // Both callers supply a nonnegative integer getter. SLL 1 precedes
+    // CVT.S.W, including signed word wrap.
     let twice_damage = damage.wrapping_mul(2);
     let whole = if divisor == 0 {
-        // DIV.S at 39D430 returns signed EE maximum for /0; ADD.S of the
+        // DIV.S returns the signed EE maximum for /0; ADD.S of the
         // small bias keeps its magnitude above the CVT.W.S integer limit.
         // Collapse only that source-qualified chain, avoiding an IEEE Inf
         // intermediate. Defence 0 is authored behavior, not a missing stat.
@@ -1385,7 +1380,7 @@ fn scale_volty(gain: f32, revision: i16) -> f32 {
     if revision == 0 {
         gain
     } else {
-        // USA 39D3B4/39D46C divides the revision ratio first; the following
+        // The revision ratio is divided first; the following
         // MUL.S scales the converted gain.
         let ratio = (100 + i32::from(revision)) as f32 / 100.0;
         crate::camera_runtime::r5900::mul(gain, ratio)
@@ -1406,7 +1401,7 @@ fn native_integer(value: f32) -> io::Result<i32> {
 fn native_pi() -> f32 {
     f32::from_bits(0x4049_0fdb)
 }
-/// USA _DoDamage 39B7F0..39B82C: atan2f(victim.x - attacker.x,
+/// Hit direction: atan2f(victim.x - attacker.x,
 /// victim.z - attacker.z) on `sub.s` operands, or `add.s` pi + yaw for Volty.
 fn hit_direction(victim: &BattleCharacter, attacker: &BattleCharacter, volty: bool) -> f32 {
     use crate::fall_control::ee;

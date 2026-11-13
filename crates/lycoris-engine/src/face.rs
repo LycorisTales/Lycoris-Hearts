@@ -462,7 +462,7 @@ impl FaceControl {
         }
     }
 
-    /// USA `CTalk::Process` 2EB438: the unvoiced-speaker lip bit.
+    /// Sets the unvoiced-speaker lip bit for the talk's speaker.
     pub fn set_lip_active(&mut self) {
         self.flags |= FLAG_LIP_ACTIVE;
     }
@@ -800,12 +800,12 @@ impl FaceControl {
         self.speak_timer = if self.flap_range == 0 {
             f32::from(self.flap_base)
         } else {
-            // 2AF874..2AF900: divu (unsigned) by +0x1EC, addu +0x1EB.
+            // divu (unsigned) by the flap range, addu the flap base.
             let draw = divu_hi(random.next_bits(), u32::from(self.flap_range));
             unsigned_to_float(u32::from(self.flap_base).wrapping_add(draw))
         };
         self.flags &= !FLAG_LIP_ACTIVE;
-        // 2AF934..2AF98C: divu (unsigned) by +0x1EA << 4; the early return
+        // divu (unsigned) by the speak count << 4; the early return
         // above keeps the count nonzero.
         let span = u32::from(self.speak_count) << 4;
         let mut skip = divu_hi(random.next_bits(), span) >> 4;
@@ -833,7 +833,7 @@ impl FaceControl {
         {
             return;
         }
-        // 2AFA58..2AFA98: divu (unsigned), +40, unsigned word to float.
+        // divu (unsigned), +40, unsigned word to float.
         let amplitude = unsigned_to_float(
             (FLAP_AMPLITUDE_BASE as u32)
                 .wrapping_add(divu_hi(random.next_bits(), FLAG_AMPLITUDE_MODULUS as u32)),
@@ -874,10 +874,9 @@ impl FaceControl {
 
 const FLAG_AMPLITUDE_MODULUS: i32 = FLAP_AMPLITUDE_RANGE;
 
-/// The blink interval: one gdwFastRandomSeed draw reduced by `divu` (an
-/// unsigned remainder) by +0x1DE, plus +0x1DC (`addu`), then the unsigned
-/// word converted to float (BlinkControll USA2AF2CC..2AF340, 2AF398,
-/// 2AF4C4; BlinkCount 2AFC44..2AFC9C; Init 2B01B4..2B0208). The draw has no
+/// The blink interval: one fast-random draw reduced by `divu` (an unsigned
+/// remainder) by the range, plus the base (`addu`), then the unsigned word
+/// converted to float. The draw has no
 /// range test, so a zero range still advances the word.
 fn next_interval(base: u16, range: u16, random: &mut FastRandom) -> f32 {
     let remainder = divu_hi(random.next_bits(), u32::from(range));
@@ -961,17 +960,17 @@ pub struct FaceStats {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FacePresentation {
     pub actor: ActorId,
-    /// `+0x1C4`, the expression now applied.
+    /// The expression now applied.
     pub face_number: u8,
-    /// `+0x1C5`, `0xFF` when nothing is pending.
+    /// The pending expression, `0xFF` when nothing is pending.
     pub pending_face: u8,
-    /// `+0x1C8`, whole.
+    /// The whole flag byte.
     pub flags: u8,
-    /// `+0x1CC`.
+    /// The blink channel.
     pub blink_channel: u8,
 
     pub speak_mask: u16,
-    /// `+0x1D0` and `+0x1E0`, the two countdowns.
+    /// The two countdowns.
     pub blink_timer: f32,
     pub speak_timer: f32,
 
@@ -1018,14 +1017,9 @@ pub struct FacePublication {
 
 impl FacePublication {
     /// The face row an actor's morph objects render with. A clone owns no
-    /// morph modifier of its own: `CPolygonObject::Clone` (0x0020A380) hooks
-    /// the clone's polygon object onto the source's `CModifierManager`
-    /// (`NewHook(src+0x5A4, clone)` at 0x0020A53C, `clone+0x818 = src`) after
-    /// `CCharacter::CreateClone` (0x0028A500) put the source handler's
-    /// modifiers in status 2 (`SetModifierStatus` 0x00311E50). The
-    /// `CMorphModifier` values the source's `CFaceMorphChannel::Process`
-    /// (0x002B07F4) writes are therefore what the clone, e.g. a talk
-    /// bust-up, draws.
+    /// morph modifier of its own: its polygon object hooks onto the source's
+    /// modifier manager, so the morph values the source's face channels write
+    /// are what the clone, e.g. a talk bust-up, draws.
     #[must_use]
     pub fn for_actor(
         &self,
@@ -1067,7 +1061,7 @@ pub struct FaceWorld {
 }
 
 impl FaceWorld {
-    /// `fast_seed` is `gdwFastRandomSeed`'s session input and `lip_envelope`
+    /// `fast_seed` is the shared fast-random seed's session input and `lip_envelope`
     /// enables the provider-backed `PlaybackPolicy::face_lip_envelope` path.
     #[must_use]
     pub fn new(fast_seed: u32, lip_envelope: bool) -> Self {
@@ -1122,7 +1116,7 @@ impl FaceWorld {
         self.controls.get(index).map(|(_, control)| control)
     }
 
-    /// CCharacterOption+2C6 is its embedded face controller's suspend byte.
+    /// The character option's suspend byte for its embedded face controller.
     pub fn set_suspend_mask(&mut self, actor: ActorId, value: u8, mask: u8) -> bool {
         let Some(index) = self.index_of(actor) else {
             return false;
@@ -1221,8 +1215,8 @@ impl FaceWorld {
             return false;
         };
 
-        // USA2D053C: Command_34 passes 0.5*((w1>>16)&0xFF) through; BlinkControll
-        // substitutes 20.0 only for 0 (USA2AF558).
+        // Command 0x34 passes 0.5*((w1>>16)&0xFF) through; blink control
+        // substitutes 20.0 only for 0.
         control.blink_control(mode, speed, random);
         control.mirror.blink = Some(mode);
         control.routed_blink = true;
@@ -1379,7 +1373,7 @@ impl FaceWorld {
         self.lip_envelope
     }
 
-    /// The engine-global `gdwFastRandomSeed` word after the last face draw.
+    /// The engine-wide fast-random seed word after the last face draw.
     #[must_use]
     pub fn fast_random_state(&self) -> FastRandom {
         self.random
@@ -1492,7 +1486,7 @@ impl FaceTable {
             return Ok(None);
         }
         let offset = usize::try_from(word(block, CHARA_ATTR_CHRFM_OFFSET)?)
-            .map_err(|_| invalid("CharaAttrData+0x14 does not fit an offset"))?;
+            .map_err(|_| invalid("the attribute block's CHRFM offset does not fit an offset"))?;
         let Some(table) = block.get(offset..) else {
             return Ok(None);
         };

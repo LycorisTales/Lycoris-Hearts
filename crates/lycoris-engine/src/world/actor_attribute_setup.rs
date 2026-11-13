@@ -1,5 +1,5 @@
-//! Command31 (USA2D0E30) writes into the selected model's live RCAD block and
-//! the character's own walk-collision record.
+//! Command 0x31 writes into the selected model's live RCAD block and the
+//! character's own walk-collision record.
 
 use super::{EventAssets, World};
 use crate::{
@@ -8,25 +8,24 @@ use crate::{
 };
 use std::io;
 
-/// One RCAD field a Command31 write lands on, as this session holds it.
+/// One RCAD field a command 0x31 write lands on, as this session holds it.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum RcadField {
-    /// +0A bits1..3, the head-look joint count (2D0EDC..2D0F04).
+    /// +0A bits 1..3, the head-look joint count.
     Joints(u8),
-    /// +64.., the head-look joint weights (2D0F88..2D0F9C).
+    /// +64.., the head-look joint weights.
     Weight(usize, f32),
-    /// +80 / +84 / +88, the clamps CalcLookDirection reads live
-    /// (29CB88..29CBD0).
+    /// +80 / +84 / +88, the clamps the look direction reads live.
     PitchMin(f32),
     PitchMax(f32),
     Yaw(f32),
-    /// +0C, the default rotation speed read live at 29DD28.
+    /// +0C, the default rotation speed, read live.
     RotationSpeed(f32),
-    /// +10, the movement angle limit read live at 29F560.
+    /// +10, the movement angle limit, read live.
     AngleLimit(f32),
-    /// +92..+9A, the interaction halfwords (2D1074..2D10A4).
+    /// +92..+9A, the interaction halfwords.
     Bounds(InteractionBounds),
-    /// +0B bit6, which ChrGroundEffectRun tests before the sound (294ED8).
+    /// +0B bit 6, which the ground effect tests before the sound.
     GroundSoundOff(bool),
 }
 
@@ -56,15 +55,14 @@ fn rcad_fields(request: &AttributeSetup) -> io::Result<Vec<RcadField>> {
             (0x88, AttributeValue::F32(value), false) => RcadField::Yaw(value),
             (0x0C, AttributeValue::F32(value), false) => RcadField::RotationSpeed(value),
             (0x10, AttributeValue::F32(value), false) => RcadField::AngleLimit(value),
-            // 2D0FFC: +8C has no reader in step0_00 or step1_02.
+            // +8C has no reader.
             (0x8C, AttributeValue::F32(_), false) => continue,
-            // 2D1048..2D104C: the halfword at RCAD+[RCAD+14] is the CHRFM
-            // blink base. CFaceMorphTotalControl::Init copies it (2B0198) only
-            // while a model attaches, which also decodes a fresh RCAD, so no
-            // reader observes the write.
+            // The halfword at RCAD+[RCAD+14] is the CHRFM blink base. The face
+            // morph copies it only while a model attaches, which also decodes
+            // a fresh RCAD, so no reader observes the write.
             (0x14, AttributeValue::U16(_), true) => continue,
             (offset @ 0x92..=0x9A, AttributeValue::U16(value), false) if offset % 2 == 0 => {
-                // The native handler stores raw u16 (2D1074..2D10A4), while
+                // Command 0x31 stores raw u16, while
                 // the interaction consumer loads signed halfwords. Every i16
                 // is exact in this already-prepared floating-point view.
                 lanes[usize::from((offset - 0x92) / 2)] = Some(f32::from(value as i16));
@@ -163,9 +161,9 @@ impl World {
         let Some(selected) = self.actors.get(actor) else {
             return Ok(false);
         };
-        // USA2D0EA0..2D0EB8 follows CCharacter+50 once, then reads +70.
-        // The RCAD is shared with native clones, independently of their own
-        // collision or animation controllers.
+        // The selected character's model owner is followed once, then its
+        // RCAD read. The RCAD is shared with model clones, independently of
+        // their own collision or animation controllers.
         let owner = if request.through_clone_when_present {
             selected.clone_of.unwrap_or(actor)
         } else {
@@ -175,8 +173,8 @@ impl World {
             io::Error::new(io::ErrorKind::InvalidData, "Command31 RCAD owner is absent")
         })?;
         if source.attributes.is_none() {
-            // Native NULL RCAD refuses at error line0x693; stale clone facts
-            // cannot stand in for the selected source pointer.
+            // A NULL RCAD is refused; stale clone facts cannot stand in for
+            // the selected source pointer.
             self.note_once_dynamic(
                 format!(
                     "session.actor.rcad_missing:{}:{}",
@@ -198,17 +196,17 @@ impl World {
         }
         // The existing model-facts owner carries the write until model
         // replacement invalidates it; ActorStore checkpoints clone this view.
-        // Repeated identical native writes still have a qualified consumer.
+        // Repeated identical writes still have a qualified consumer.
 
-        // USA2D1108..2D1244: the walk form addresses the selected character's
-        // own CCharacterCollision, not the RCAD owner's.
+        // The walk form addresses the selected character's own collision,
+        // not the RCAD owner's.
         if let Some(walk) = request.walk {
             let Some(entry) = self.actors.get(actor) else {
                 return Ok(true);
             };
             if walk.resetup {
-                // 2D1224: SetupCollisionData (2A2090) rebuilds the record from
-                // the model's MoveAtr volume, or leaves none.
+                // Setting up the collision data rebuilds the record from the
+                // model's movement-attribute volume, or leaves none.
                 let record = match entry.file {
                     Some(file) => assets.camera_walk_for(file.disk, entry.modelling_selector)?,
                     None => None,
@@ -221,7 +219,7 @@ impl World {
                 .get_mut(actor)
                 .and_then(|entry| entry.camera_walk.as_mut())
             {
-                // 2D1238..2D1244: record +10, +14 and +0C.
+                // The half extents and the radius.
                 record.half_x = walk.half_x;
                 record.half_z = walk.half_z;
                 record.radius = walk.radius;

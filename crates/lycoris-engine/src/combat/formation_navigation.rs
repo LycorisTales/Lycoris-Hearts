@@ -1,4 +1,4 @@
-//! USA Formation104 summon and navigator state (3A1CF0, 3CC050).
+//! Formation 104's summon and navigator state.
 //! Requests run synchronously against factual character and terrain owners.
 
 use super::formation_actions::{
@@ -67,8 +67,8 @@ impl FormationHermitePool {
         Ok(())
     }
 
-    /// USA grab394C80 initializes two keys with null tangents and calls
-    /// CalculateTangent(0). The vector helper leaves two-key tangents zero.
+    /// Two keys start with null tangents, and tangent calculation leaves
+    /// two-key tangents zero.
     pub fn configure_two(
         &mut self,
         id: u32,
@@ -349,9 +349,9 @@ pub trait FormationNavigationHost: FormationActionHost {
     /// Source subclass regulation point and direction, before the Hold wrapper.
     fn regulation(&self, navigation: &FormationNavigation) -> io::Result<([f32; 3], f32)>;
     fn can_walk(&mut self, actor: ActorId, point: [f32; 3]) -> io::Result<bool>;
-    /// Native SieveByTeam order, including the owner when it qualifies.
+    /// Team colliders in the game's own order, including the owner when it qualifies.
     fn team_collisions(&self, actor: ActorId) -> io::Result<Vec<NavigatorCollisionFacts>>;
-    /// Native SieveForNormalEnemy order.
+    /// Normal-enemy colliders in the game's own order.
     fn normal_enemies(&self, actor: ActorId) -> io::Result<Vec<NavigatorCollisionFacts>>;
     fn first_formation_attack(&mut self, actor: ActorId) -> io::Result<Option<i16>>;
     fn explosion(&self, effect: ActorId) -> io::Result<NavigatorExplosionFacts>;
@@ -407,7 +407,7 @@ impl FormationNavigation {
         std::mem::size_of::<Self>()
     }
 
-    /// Initialize enters Idle before a generic summon is created (3CC760).
+    /// Enters Idle before a generic summon is created.
     pub fn initialize(
         &mut self,
         host: &mut impl FormationNavigationHost,
@@ -568,9 +568,8 @@ impl FormationNavigation {
         range: f32,
         host: &impl FormationNavigationHost,
     ) -> io::Result<bool> {
-        // IsArrived 3CB960..3CBA10: `sqrt.s` XZ distance `sub.s` range, VU0
-        // length of the move displacement, arrived unless 1.5 * that is
-        // `c.lt.s` below the distance.
+        // Arrived unless 1.5 * the move displacement's length is below the
+        // XZ distance less the range (EE float compare).
         let own = host.navigator_actor(self.actor)?;
         Ok(!ee::lt(
             ee::mul(1.5, length(own.displacement)),
@@ -613,9 +612,8 @@ impl FormationNavigation {
         sync: f32,
     ) -> io::Result<()> {
         let own = host.navigator_actor(self.actor)?;
-        // AdjustAnimationSpeed 3CB8C8..3CB934: VU0 length of own - point,
-        // d * (0.1 / rate) / distance-per-time (`div.s`, `mul.s`, `div.s`,
-        // so a zero divisor gives +/-Fmax), `max.s` 0.5, `min.s` 3.
+        // d * (0.1 / rate) / distance-per-time for d = |own - point|, in EE
+        // arithmetic (a zero divisor gives +/-Fmax), clamped to 0.5..=3.
         let distance = length(std::array::from_fn(|axis| {
             ee::sub(own.position[axis], point[axis])
         }));
@@ -892,9 +890,8 @@ impl FormationNavigation {
             let mut closest = f32::MAX;
             let mut selected = None;
             for candidate in enemies {
-                // Guard::TargetSync 3C9208..3C931C: atan2f of the `sub.s`
-                // deltas, the fmodf-folded difference, `abs.s`, and
-                // `c.lt.s` pi/4 < d drops the candidate.
+                // A candidate whose folded yaw difference exceeds pi/4 is
+                // dropped.
                 let yaw = crate::world::fall_ground::atan2f(
                     ee::sub(candidate.position[0], own.position[0]),
                     ee::sub(candidate.position[2], own.position[2]),
@@ -1144,8 +1141,8 @@ impl FormationNavigation {
         }
         let own = host.navigator_actor(self.actor)?;
         let leader = host.navigator_actor(self.leader)?;
-        // CannotMove::Process 3CB0A0..3CB11C: `sqrt.s` horizontal lengths,
-        // `c.le.s` against the range and against `mul.s` 0.8 * range.
+        // Start circling at the range and stop inside 0.8 * range, by
+        // horizontal distance.
         let distance = horizontal_distance(leader.position, own.position);
         let inner = ee::mul(f32::from_bits(0x3f4c_cccd), self.circle_range);
         if !self.circle_moving && ee::le(self.circle_range, distance) {
@@ -1156,9 +1153,8 @@ impl FormationNavigation {
             self.circle_moving = false;
         }
         if self.circle_moving {
-            // 3CB170..3CB1E0: atan2f(own - leader), fast_sincosf, the
-            // (0, 0, 0.8 * range) offset turned by `mula.s`/`madd.s`, plus
-            // the leader position (`add.s`).
+            // The (0, 0, 0.8 * range) offset turned by the yaw from leader
+            // to self, plus the leader position.
             let yaw = crate::world::fall_ground::atan2f(
                 ee::sub(own.position[0], leader.position[0]),
                 ee::sub(own.position[2], leader.position[2]),
@@ -1347,8 +1343,7 @@ impl FormationNavigation {
                     force: false,
                 },
             )?;
-            // Kamikaze RotateSync 3C7990..3C7A94: the fmodf-folded yaw
-            // difference, `abs.s`, `c.lt.s` 5 degrees.
+            // Turned once the folded yaw difference is below 5 degrees.
             if ee::lt(
                 crate::combat::control::folded_difference(
                     direction,
@@ -1530,7 +1525,7 @@ impl FormationNavigation {
         }
         if self.torpedo == Some(actor) {
             self.torpedo = None;
-            // Kamikaze CharacterDeleted3CCE3C..40 resets both +80 and +A4.
+            // Losing the torpedo also resets the contact count.
             self.contacts = 0;
         }
         for effect in &mut self.explosions {
@@ -1638,14 +1633,12 @@ impl FormationNavigation {
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
-/// VU0 (x*x + y*y) + z*z, VSQRT (IsArrived 3CB9C4, AdjustAnimationSpeed
-/// 3CB8C8).
+/// VU0 (x*x + y*y) + z*z, VSQRT.
 fn length(value: [f32; 3]) -> f32 {
     crate::vu0::length(value)
 }
-/// MoveToSide::Enter 3C6A8C..3C6B30: atan2f(leader - target) (sp+60 is the
-/// manager's member 0, sp+70 the target), the sc_fOffset 3F3878 row for the
-/// slot turned by `mula.s`/`madd.s`, times `add.s` 20 + (own + target radius).
+/// The slot's side offset turned by the yaw from target to leader (the
+/// formation's member 0), times 20 + (own + target radius).
 fn attack_side_offset(
     leader: [f32; 3],
     target: [f32; 3],
@@ -1672,8 +1665,7 @@ fn attack_side_offset(
     ]
 }
 
-/// The navigators' XZ length (CannotMove 3CB0A0..3CB0B0, GetDistanceTo
-/// 3D3DCC..3D3DE0): `sub.s`, `mul.s`, `add.s` x*x + z*z, `sqrt.s`.
+/// The navigators' XZ length, sqrt(x*x + z*z) in EE arithmetic.
 fn horizontal_distance(from: [f32; 3], to: [f32; 3]) -> f32 {
     let dx = ee::sub(to[0], from[0]);
     let dz = ee::sub(to[2], from[2]);

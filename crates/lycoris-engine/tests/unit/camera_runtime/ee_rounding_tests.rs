@@ -1,5 +1,4 @@
-//! The EE float helpers against the console words in
-//! docs/development/audit/findings/ee-division-rounding.md: `div.s` and
+//! The EE float helpers against words read from memory dumps: `div.s` and
 //! `sqrt.s` round to nearest, `rsqrt.s` truncates its root and its divide,
 //! `mul.s` truncates, `add.s`/`sub.s` align the smaller operand with one guard
 //! bit and then truncate. The VU0 forms keep truncating.
@@ -7,9 +6,8 @@
 use super::{CameraLens, r5900};
 use crate::fall_control::ee;
 
-/// Case A, CCamera::MakeCameraMatrix 1B4FD4..1B5024 / CalcProjectorDistance
-/// 1B5220..1B527C: `div.s` 1B501C rounds to nearest. `4 - Map312` (angle
-/// 0x3F30ECA9, zooms 1.0) stores 0x44480001 and `516_01_4-3` (angle
+/// The camera's projector distance: `div.s` rounds to nearest. `4 - Map312`
+/// (angle 0x3F30ECA9, zooms 1.0) stores 0x44480001 and `516_01_4-3` (angle
 /// 0x3F1539D3, zooms 0.8) 0x4419999A; truncation gives 0x44480000 and
 /// 0x44199999. Both have the 576-wide window 1760..2336.
 #[test]
@@ -39,9 +37,8 @@ fn camera_scale_matches_the_dump_words() {
     );
 }
 
-/// Case B, CRadiCameraSystem::PlayFogColorAnim 2792E8/279334/27937C:
-/// `cvt.s.w` of each byte, `div.s` by 255. State 9's key holds the nearest
-/// quotients.
+/// The fog colour animation: `cvt.s.w` of each byte, `div.s` by 255. State
+/// 9's key holds the nearest quotients.
 #[test]
 fn fog_key_matches_the_dump_words() {
     for (byte, word) in [(147, 0x3f13_9394), (188, 0x3f3c_bcbd), (205, 0x3f4d_cdce)] {
@@ -53,11 +50,10 @@ fn fog_key_matches_the_dump_words() {
     }
 }
 
-/// Case C, CRadiPad::ReadPad: `rsqrt.s(1, 8100)` at 2BDF90 truncates its
-/// divide (0x3C360B60, where nearest is 0x3C360B61), so a full axis is
-/// 0x42B3FFFF and its word 89; the radius `sqrt.s` at 2BE1A0 of that axis
-/// squared rounds to nearest, 0x42B3FFFF (+0x40), where truncation gives
-/// 0x42B3FFFE.
+/// The pad read: `rsqrt.s(1, 8100)` truncates its divide (0x3C360B60, where
+/// nearest is 0x3C360B61), so a full axis is 0x42B3FFFF and its word 89; the
+/// radius `sqrt.s` of that axis squared rounds to nearest, 0x42B3FFFF
+/// (+0x40), where truncation gives 0x42B3FFFE.
 #[test]
 fn pad_axis_and_radius_match_the_dump_words() {
     let squared = ee::cvt_s_w(8100);
@@ -127,10 +123,9 @@ fn roots_round_by_instruction() {
     assert_eq!(ee::vrsqrt(1.0, 5.0), ee::rsqrt(1.0, 5.0));
 }
 
-/// `add.s`/`sub.s` keep one guard bit of the smaller operand
-/// (ee-division-rounding.md "Screen matrix check"): 16770000 - 50.000004
-/// (exponent difference 18, so its 17 lowest word bits are cleared) is
-/// 16769950, where the exact difference chops to 16769949.
+/// `add.s`/`sub.s` keep one guard bit of the smaller operand: 16770000 -
+/// 50.000004 (exponent difference 18, so its 17 lowest word bits are
+/// cleared) is 16769950, where the exact difference chops to 16769949.
 #[test]
 fn subtraction_keeps_one_guard_bit() {
     let far = f32::from_bits(0x4b7f_e3d0);
@@ -139,7 +134,7 @@ fn subtraction_keeps_one_guard_bit() {
     assert_eq!(ee::sub(far, near), 16_769_950.0);
     assert_eq!(r5900::sub(far, near), 16_769_950.0);
     assert_eq!(r5900::add_unaligned(far, -near), 16_769_949.0);
-    // 30 + 0.1 (the CAutoRateBase sum at 0x270FF0 in the same dump): 0x41F0CCCC.
+    // 30 + 0.1 (an auto-rate sum in the same dump): 0x41F0CCCC.
     assert_eq!(ee::add(0.1, 30.0).to_bits(), 0x41f0_cccc);
     // Equal exponents and a one-binade difference lose nothing.
     assert_eq!(ee::sub(3.0, 1.5), 1.5);
@@ -151,10 +146,10 @@ fn subtraction_keeps_one_guard_bit() {
     assert_eq!(ee::add(1.0, -f32::from_bits(0x0d80_0000)), 1.0);
 }
 
-/// CMatrix::ScreenMatrix USA1EBE00 on stored camera words: `mul.s` far*near
-/// (1EBE68), `sub.s` (1EBE6C), `mula.s`/`msub.s` (1EBE70/1EBE7C, each product
-/// rounded first), `sub.s` far - near (1EBE78), `div.s` 1EBE80 ([2][2]) and
-/// 1EBE88 ([2][3]). Inputs and words read from the same object in each dump.
+/// The screen matrix on stored camera words: `mul.s` far*near, `sub.s`,
+/// `mula.s`/`msub.s` (each product rounded first), `sub.s` far - near, and
+/// `div.s` for [2][2] and [2][3]. Inputs and words read from the same object
+/// in each dump.
 #[test]
 fn screen_matrix_depth_lanes_match_the_dump_words() {
     let lanes = |depth_3cc: i32, depth_3d0: i32, near: u32, far: u32| {
@@ -168,22 +163,22 @@ fn screen_matrix_depth_lanes_match_the_dump_words() {
             ee::div(offset, span).to_bits(),
         ]
     };
-    // `500_02_finish_walk` (camera 0x8F8C20).
+    // `500_02_finish_walk`.
     assert_eq!(
         lanes(0, 15_728_639, 0x4270_0001, 0x4b7f_e3d0),
         [0xc261_18fd, 0x4e61_0033]
     );
-    // `507_01_jack` (0xADB4A0).
+    // `507_01_jack`.
     assert_eq!(
         lanes(0, 15_728_639, 0x4240_0000, 0x4b7f_e3d0),
         [0xc234_13f5, 0x4e34_0021]
     );
-    // `1944_weapon` (0x6DF360).
+    // `1944_weapon`.
     assert_eq!(
         lanes(15_732_736, 16_515_071, 0x4286_5a94, 0x4b7f_e3d0),
         [0x4b70_0ffd, 0x4c48_7b4b]
     );
-    // `map_1_nuevo_4by3` (0x879820).
+    // `map_1_nuevo_4by3`.
     assert_eq!(
         lanes(0, 15_728_639, 0x422d_d2c9, 0x4b7f_e3d0),
         [0xc223_07aa, 0x4e22_f5b7]
@@ -197,8 +192,8 @@ fn screen_matrix_depth_lanes_match_the_dump_words() {
         lanes(0, 15_728_639, 0x4270_0004, 0x4b7f_e3d0),
         [0xc261_1900, 0x4e61_0036]
     );
-    // gp2DCamera in all 256 dumps where it resolves: +0x3CC/+0x3D0 as
-    // InitBgCamera 27ABE0..27ABF8 stores them, near 100, far 1800.
+    // The 2-D camera in all 256 dumps where it resolves: its depth range
+    // words as the background camera setup stores them, near 100, far 1800.
     assert_eq!(
         lanes(16_515_072, 16_744_447, 0x42c8_0000, 0x44e1_0000),
         [0x4b7b_cb4b, 0x4bb9_4b16]

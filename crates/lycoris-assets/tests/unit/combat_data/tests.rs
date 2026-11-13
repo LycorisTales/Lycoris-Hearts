@@ -358,7 +358,7 @@ fn rejects_source_changes_short_reads_and_output_limits_before_publication() {
 }
 
 #[test]
-fn usa_retail_battle_tables_from_configured_source() -> io::Result<()> {
+fn usa_battle_tables_from_configured_source() -> io::Result<()> {
     let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
         return Ok(());
     };

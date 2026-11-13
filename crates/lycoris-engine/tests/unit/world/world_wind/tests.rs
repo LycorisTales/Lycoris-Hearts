@@ -72,10 +72,10 @@ fn identity() -> [[f32; 4]; 4] {
     std::array::from_fn(|r| std::array::from_fn(|c| if r == c { 1.0 } else { 0.0 }))
 }
 
-/// CCdCircleWind::EmitForce 1BA230: outside the radius (x²+z² against
-/// +0x278²) the force is zero and no gdwFastRandomSeed draw is made; inside,
-/// one draw scales falloff² / (falloff² + |local|²) times
-/// (+0x270 + +0x274 * unit) along the latched direction.
+/// Circle wind: outside the radius (x²+z² against radius²) the force is zero
+/// and no fast random draw is made; inside, one draw scales
+/// falloff² / (falloff² + |local|²) times (magnitude + randomness * unit)
+/// along the latched direction.
 #[test]
 fn circle_wind_draws_only_inside_its_radius() {
     let wind = ForceEmitter::Circle(CircleWind {
@@ -98,7 +98,7 @@ fn circle_wind_draws_only_inside_its_radius() {
     assert_eq!(random.counts().fast, 1);
 }
 
-/// CCdOmniWind::EmitForce 1BA0C0: a negative radius turns (x, z) to (-z, x)
+/// Omni wind: a negative radius turns (x, z) to (-z, x)
 /// before the radial force; one draw either way.
 #[test]
 fn omni_wind_swirls_for_a_negative_radius() {
@@ -115,9 +115,9 @@ fn omni_wind_swirls_for_a_negative_radius() {
     assert_eq!(random.counts().fast, 1);
 }
 
-/// CCdCircleWind::Run 1B9890 calls MakeMatrix first, which clears `+0x20E`
-/// bit 3 whenever it rebuilds the world (1CEB90..1CEBE4), so the inverse
-/// and direction follow a moved node.
+/// A circle wind rebuilds its matrix before each run, clearing the latched
+/// bit whenever the world matrix is rebuilt, so the inverse and direction
+/// follow a moved node.
 #[test]
 fn a_circle_wind_follows_its_moved_node() {
     let mut state = ForceEmitterState::new(ForceEmitterNode {

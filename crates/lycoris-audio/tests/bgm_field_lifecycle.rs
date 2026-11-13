@@ -29,7 +29,7 @@ fn repeated_map_740_day_night_selection_keeps_one_pending_replacement() {
 
     let night = info(67, 2);
     state.set_bgm(night);
-    state.play_bgm(0); // retail guard: bank 0 is already playing
+    state.play_bgm(0); // guard: bank 0 is already playing
     let pending = BgmPending {
         bank: 0,
         music: 67,

@@ -1,4 +1,4 @@
-//! Recovered projection state, independent of camera posture/target ownership.
+//! Camera projection state, independent of camera posture/target ownership.
 use crate::{
     shadow::{CameraProjectionFields, PreparedShadowCamera},
     skin::MatrixRows,
@@ -19,7 +19,7 @@ pub struct CameraFogCullingFields {
 
 impl CameraFogCullingFields {
     pub fn from_constructor() -> Self {
-        //75AC overwrites the earlier55C=1000 store with255.
+        // A later constructor store replaces `field_55c`'s first value, 1000, with 255.
         Self {
             enabled_544: 0,
             rate_554: 0.,
@@ -105,8 +105,8 @@ impl PreparedFogCulling {
             .is_some_and(|value| value.to_bits() == 0xe0ad_78ec)
     }
 
-    /// None means rejected sphere: retain byte67. Accepted disabled fog clears
-    /// the byte; enabled fog compares threshold <= center-Z plus radius.
+    /// None means a rejected sphere: the object keeps its fog byte. Accepted
+    /// disabled fog clears the byte; enabled fog compares threshold <= center-Z plus radius.
     pub fn sphere_update(&self, sphere: &PreparedFrustumSphere) -> io::Result<Option<bool>> {
         if sphere.class == SphereFrustumClass::Outside {
             return Ok(None);
@@ -124,8 +124,8 @@ impl PreparedFogCulling {
     }
 }
 
-/// VU1A facing coefficient. Caller resolves alternate-parent flag4000 before
-/// choosing object_world. Uses inverse camera view without projection scaling.
+/// Facing coefficient. The caller resolves the alternate parent (flag 0x4000)
+/// before choosing `object_world`. Uses inverse camera view without projection scaling.
 pub fn facing_coefficient(inverse_view: &MatrixRows, object_world: &MatrixRows) -> io::Result<f32> {
     let invalid = || io::Error::new(io::ErrorKind::Unsupported, "invalid facing arithmetic");
     if !inverse_view
@@ -166,7 +166,7 @@ pub fn facing_coefficient(inverse_view: &MatrixRows, object_world: &MatrixRows) 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FacingGate {
     Rejected,
-    /// None means no call to the object's virtual54 fade setter.
+    /// None means the object's fade setter is not called.
     Continue {
         fade: Option<f32>,
     },
@@ -212,7 +212,7 @@ pub fn facing_gate(
     Ok(FacingGate::Continue { fade })
 }
 
-/// One evaluated camera snapshot for VU16C/191 sphere preparation.
+/// One evaluated camera snapshot for sphere preparation.
 #[derive(Debug)]
 pub struct PreparedFrustumCamera {
     pub planes: FrustumPlanes,
@@ -221,13 +221,14 @@ pub struct PreparedFrustumCamera {
 }
 
 /// Distinct manager exits: skipped/special objects do not enter the ordinary
-/// sphere path. Rejected objects set bit10 but retain prior sphere outputs.
+/// sphere path. Rejected objects set flag bit 10 but retain prior sphere outputs.
 #[derive(Debug)]
 pub enum ObjectFrustumPreparation {
     Skipped,
     Special,
-    /// Resolved after special object's matrix and virtual4C work. Copy local20
-    /// verbatim to70; byte68 controls whether local Z replaces retained depth.
+    /// Resolved after the special object's matrix work. The local position is
+    /// copied verbatim; `preserve_depth` says whether local Z replaces the
+    /// retained depth.
     SpecialReady {
         local_position: [f32; 4],
         preserve_depth: bool,
@@ -239,10 +240,10 @@ pub enum ObjectFrustumPreparation {
     },
 }
 
-/// Ordinary-object gate ordering from207498..207918. `camera` is the selected
-/// per-object camera (None represents an attached manager without a camera).
-/// Caller handles an absent main camera before traversing the manager list.
-/// Facing callback resolves linked-parent4000 fallback only when flag2 is set;
+/// Ordinary-object gate ordering. `camera` is the selected per-object camera
+/// (None represents an attached manager without a camera). Caller handles an
+/// absent main camera before traversing the manager list. Facing callback
+/// resolves the linked-parent fallback (flag 0x4000) only when flag 2 is set;
 /// sphere callback evaluates bounds only after earlier gates have admitted it.
 pub fn prepare_object_frustum(
     flags: u16,
@@ -280,8 +281,8 @@ pub fn prepare_object_frustum(
     })
 }
 
-/// VU6/8/9 outputs. Projected XY have no viewport-center offset; W retains
-/// the world sphere radius. Only accepted objects publish near_depth to +84.
+/// Sphere-test outputs. Projected XY have no viewport-center offset; W retains
+/// the world sphere radius. Only accepted objects publish `near_depth`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PreparedFrustumSphere {
     pub class: SphereFrustumClass,
@@ -291,7 +292,7 @@ pub struct PreparedFrustumSphere {
 }
 
 impl PreparedFrustumCamera {
-    /// Ordered host-f32 version of VU16C. Zero-depth division and nonfinite
+    /// Ordered host-f32 sphere projection. Zero-depth division and nonfinite
     /// results are diagnosed rather than approximating VU saturation behavior.
     pub fn prepare_sphere(
         &self,
@@ -502,8 +503,8 @@ pub fn bind(
     Ok(cameras)
 }
 
-/// The EE's system aspect: `mul.s` truncating, `div.s` rounding to nearest
-/// (docs/development/audit/findings/ee-division-rounding.md).
+/// The system aspect in EE float arithmetic: `mul.s` truncating, `div.s`
+/// rounding to nearest.
 fn system_aspect_ee(width: i16, height: i16) -> f32 {
     /// The next `f32` toward zero.
     fn toward_zero(value: f32) -> f32 {
@@ -699,7 +700,7 @@ impl CameraFogRenderFields {
 
     /// The shared tail of the three setters above: `span = far - near`,
     /// `z0 = near + nearRate*span`, `z1 = near + farRate*span`, then
-    /// [`non_linear_fog_coefficient`] with `min = +0x564`, `max = +0x560`.
+    /// [`non_linear_fog_coefficient`] with the fog's minimum and maximum.
     fn recompute(&mut self) {
         let span = self.far_558 - self.near_55c;
         let z0 = self.near_55c + self.near_rate_554 * span;

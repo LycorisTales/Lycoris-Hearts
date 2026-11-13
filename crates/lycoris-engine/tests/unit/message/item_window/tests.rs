@@ -12,7 +12,7 @@ fn the_row_is_centred_on_the_plate_and_ordered_icon_caption_name() {
     assert_eq!(layout.icon_x, -123);
     assert_eq!(layout.caption_x, -91);
     assert_eq!(layout.name_x, 4);
-    assert_eq!(layout.icon_dy, -4, "0x003C9724");
+    assert_eq!(layout.icon_dy, -4, "the icon is raised 4 units");
     // The row's own centre is the plate's centre, to the one unit the two
     // `cvt.w.s` truncations can differ by.
     let row_centre = layout.icon_x + layout.row_width / 2;

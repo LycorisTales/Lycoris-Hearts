@@ -76,10 +76,10 @@ fn field_motion_presence_selects_authored_start_cycle_and_stop_branches() {
 }
 
 /// Event 419/4 tick 1035: Jack plays direct clip 3 from slot 3, then the
-/// script asks for a forced stand (Command23 flags 7) with a 20-frame blend.
-/// The forced request reads row zero, so CheckNoMotion leaves StartingProcess's
-/// pending blend alone. A real stop request that finds no stop clip is
-/// rewritten to stand with flags 2 and 10 frames, pending or not.
+/// script asks for a forced stand (command 0x23 flags 7) with a 20-frame
+/// blend. The forced request reads row zero, so the no-motion check leaves the
+/// starting process's pending blend alone. A real stop request that finds no
+/// stop clip is rewritten to stand with flags 2 and 10 frames, pending or not.
 #[test]
 fn a_pending_blend_survives_unless_check_no_motion_rewrites_the_row() {
     use lycoris_engine::complement::field_locomotion_plan_pending as plan;
@@ -143,7 +143,7 @@ fn direct(index: u32, blend: f32) -> lycoris_engine::complement::AnimationReques
 }
 
 // ---------------------------------------------------------------------------
-// SetAnimation: parking
+// set_animation: parking
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -196,7 +196,7 @@ fn set_animation_parks_or_rejects_the_way_the_engine_does() -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// ChangeAnimation_sub: the three-way decision on T
+// The switch: the three-way decision on T
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -335,7 +335,7 @@ fn the_blend_trapezoid_integrates_the_ramp_over_the_blend() -> io::Result<()> {
         },
         1.0,
     )?;
-    // The switch tick itself moves nothing: `$f22 = +0xCC - +0xD8` seeds
+    // The switch tick itself moves nothing: the first blend step seeds
     // `t_prev = T`, which is `t_now`.
     close(anim.blend_root_delta()[0], 0.0, 0.0, "the switch tick");
     let mut total = 0.0f32;
@@ -450,10 +450,10 @@ fn a_one_shot_sub_animation_holds_its_end_frame_then_stops() -> io::Result<()> {
     }
 
     assert_eq!(sampled, vec![0.0, 1.0, 2.0, 3.0, 4.0]);
-    assert_eq!(stopped_at, Some(4), "0x002A46D0: repeat 0 at the end frame");
-    assert!(sub.running().is_none(), "0x002A4C8C cleared +0x304");
-    assert_eq!(sub.counter(), 0.0, "0x002A4CA0 zeroed +0x308");
-    assert!(sub.advance(1.0).is_none(), "0x002A463C: nothing to step");
+    assert_eq!(stopped_at, Some(4), "repeat 0 stops at the end frame");
+    assert!(sub.running().is_none(), "the running block is cleared");
+    assert_eq!(sub.counter(), 0.0, "the counter is zeroed");
+    assert!(sub.advance(1.0).is_none(), "nothing to step");
 
     let mut sub = SubAnimation::new();
     sub.set(
@@ -495,7 +495,7 @@ fn a_one_shot_sub_animation_holds_its_end_frame_then_stops() -> io::Result<()> {
             Some(0),
             None
         ],
-        "0x002A4750 decrements at each boundary and 0x002A46DC stops at zero"
+        "the repeat count decrements at each boundary and stops at zero"
     );
     assert!(sub.running().is_none());
     Ok(())
@@ -522,12 +522,12 @@ fn a_move_end_takes_the_running_blocks_position_differ_and_gives_it_the_rotation
     assert_eq!(
         after.behaviour & behaviour::POSITION_DIFFER,
         0,
-        "0x002B1050/0x002B1058: and with -3, then store"
+        "the position differ bit is cleared"
     );
     assert_eq!(
         after.behaviour & behaviour::ROTATION_DIFFER,
         behaviour::ROTATION_DIFFER,
-        "0x002B1060/0x002B1068: and with -5, or with 4, then store"
+        "the rotation differ bit is set"
     );
     assert_eq!(
         after.behaviour & behaviour::REPLACE,
@@ -560,7 +560,7 @@ fn a_move_end_takes_the_running_blocks_position_differ_and_gives_it_the_rotation
     let mut empty = CharacterAnim::new();
     assert!(
         !empty.move_end_differ_bits(),
-        "[anim+0xC0] & 0x00FFFFFF == 0 skips the edit"
+        "no running clip skips the edit"
     );
     Ok(())
 }

@@ -56,9 +56,9 @@ fn armed(velocity: [f32; 4]) -> FallController {
 }
 
 #[test]
-fn polar_hit_launch_uses_native_weight_and_moves_up_and_away() -> io::Result<()> {
+fn polar_hit_launch_uses_its_weight_and_moves_up_and_away() -> io::Result<()> {
     let mut fall = FallController::fresh();
-    // +7C is the launch weight, +80 the drag.
+    // The gravity scale is the launch weight; the drag scale is the drag.
     fall.gravity_scale_bits = 2.0f32.to_bits();
     fall.drag_scale_bits = 2.0f32.to_bits();
     let pitch = -crate::particles::math::PI / 4.0;
@@ -102,7 +102,8 @@ fn original_damage_a0_preserves_knockdown_phases_and_descent_speed() -> io::Resu
     use crate::combat::script::auxiliary::MotionCommand;
     use crate::commands::DecodedCommand;
 
-    // USA Jack (disk1207) and enemy1008 (disk1519), damage motions 16/66.
+    // Jack (disk 1207) and enemy 1008 (disk 1519) from the USA disc, damage
+    // motions 16/66.
     for (words, durations) in [
         ([-999.0f32, 10.0, 20.0, 30.0, 40.0], [10.0; 4]),
         ([-999.0f32, 7.0, 17.0, 22.0, 27.0], [7.0, 10.0, 5.0, 5.0]),
@@ -130,7 +131,7 @@ fn original_damage_a0_preserves_knockdown_phases_and_descent_speed() -> io::Resu
         assert_eq!(fall.durations(), durations);
         assert_eq!(fall.section, 3);
         assert_eq!(fall.flags & 2, 2, "valid timing must preserve bounce");
-        // This trajectory reaches the floor in eight native simulation steps.
+        // This trajectory reaches the floor in eight simulation steps.
         // Descent spans ten authored frames, not 1009 (Jack) or 1006 (enemy).
         assert_eq!(queries.cross_points.len(), 8);
         assert_eq!(ctx.motion_speed.fall, 10.0 / 8.0);
@@ -168,7 +169,7 @@ fn fractional_process_uses_rtz_old_velocity_and_future_join() -> io::Result<()> 
     one.process(1.0, &mut one_ctx, &mut queries)?;
     assert_eq!(two.accumulated, one.accumulated);
     assert_eq!(two.velocity, one.velocity);
-    // Native keeps each float add/sub store. Equal total sync with different
+    // Each float add/sub store is kept. Equal total sync with different
     // Run partitions does not promise equal rounded fractional clock bits.
     assert_eq!(two.clock_bits, 0x3f19_9998);
     assert_eq!(one.clock_bits, 0x3f19_999a);
@@ -245,7 +246,7 @@ fn automatic_kind1_present_queues_without_start_and_missing_starts_immediately()
 
 #[test]
 fn uncapped_jump_down_descends_by_the_three_unit_divisor() -> io::Result<()> {
-    // USA2B2A80 stores f1, still the 3.0 divisor, when the speed is <= 1.5.
+    // f1 is stored, still the 3.0 divisor, when the speed is <= 1.5.
     let mut fall = FallController::fresh();
     fall.set_jump_speed(2.0);
     let mut ctx = context(-30.0, true);
@@ -261,7 +262,7 @@ fn uncapped_jump_down_descends_by_the_three_unit_divisor() -> io::Result<()> {
 
 #[test]
 fn clamped_collision_velocity_starts_a_fall_instead_of_refusing() -> io::Result<()> {
-    // A sync-0 Collision velocity lane is the EE's 0x7FFFFFFF. Normalize3's
+    // A sync-0 Collision velocity lane is the EE's 0x7FFFFFFF. The normalization's
     // sum saturates, so X stays far past unit length, and x15 keeps it a
     // number: no lane is ever an IEEE infinity or NaN to refuse.
     let mut fall = FallController::fresh();

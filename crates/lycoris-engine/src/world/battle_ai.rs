@@ -1,4 +1,4 @@
-//! Live World adapter for USA ComThink control and its source-backed queries.
+//! Live World adapter for battle AI control and its source-backed queries.
 use super::*;
 use crate::{
     combat::{
@@ -16,28 +16,27 @@ use std::collections::BTreeMap;
 mod navigator;
 use navigator::AiSefaidNavigator;
 
-/// Native control fields and navigator ownership, retained with the actor.
+/// Control fields and navigator ownership, retained with the actor.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattleAiAux {
     pub algorithm: Option<u16>,
     pub stage: u8,
     pub mode: u32,
     pub paused: bool,
-    /// Temporary Rust ownership of the existing control+20 engine pointer.
-    /// Native TacticsReceive still sees that pointer during VM callbacks.
+    /// Temporary Rust ownership of the control's existing engine pointer. The
+    /// tactics-received callback still sees that pointer during VM callbacks.
     engine_lent: bool,
-    /// Native engine+A4 bit0x10, pending only while `engine_lent` is true.
+    /// Engine flag 0x10 (tactics received), pending only while `engine_lent` is
+    /// true.
     tactics_received_pending: bool,
     pub attack_select: Option<AiAttackSelect>,
     pub revenge: [u8; 13],
-    /// Portable initialization of the unauthored ParamStandard+53 byte.
-    /// USA factory 0x3A4A70 allocates without clearing, constructor 0x3B0CC0
-    /// leaves this padding untouched, and revenge initializers 0x3AE5D0 /
-    /// 0x3AE640 only write +54..+61. The upper-only clamp at 0x3AE2D0 makes
-    /// guard chain zero read +53. Rust cannot transport arbitrary recycled
-    /// heap contents, so this single byte starts at zero, remains bounded to
-    /// a native u8, and participates in cloning and the state digest. The
-    /// native index and all thirteen authored rates remain unchanged.
+    /// Portable initialization of an unauthored parameter byte. It is allocated
+    /// without clearing and no initializer writes it, yet the upper-only clamp
+    /// makes guard chain zero read it. Rust cannot transport arbitrary recycled
+    /// heap contents, so this single byte starts at zero, remains bounded to a
+    /// u8, and participates in cloning and the state digest. The index and all
+    /// thirteen authored rates remain unchanged.
     pub revenge_predecessor: u8,
     navigator: Option<AiSefaidNavigator>,
 }
@@ -138,8 +137,8 @@ fn checked_int(value: f32) -> io::Result<i32> {
         Ok(value as i32)
     }
 }
-/// GetStatusParam EscapeDirection 3DBD74..3DBDDC: atan2f(x, z), fmodf by
-/// 2pi with `add.s` 2pi below zero, `mul.s` 180, `div.s` pi, `cvt.w.s`.
+/// Escape direction: atan2f(x, z), fmodf by 2pi with `add.s` 2pi below zero,
+/// `mul.s` 180, `div.s` pi, `cvt.w.s`.
 fn escape_direction_degrees(sum: [f32; 3]) -> i32 {
     let tau = f32::from_bits(0x40c9_0fdb);
     let mut angle = super::fall_ground::fmodf(super::fall_ground::atan2f(sum[0], sum[2]), tau);
@@ -172,8 +171,8 @@ fn revenge_rate(aux: &BattleAiAux, param: AiStatusParam, chains: u32) -> io::Res
 mod tests;
 
 impl World {
-    /// CBtlCharacter::GetMoveCollisionRadius USA 0x3899A0 returns zero for a
-    /// missing field Collision class, otherwise its independent +104 cache.
+    /// Zero for a missing field collision class, otherwise its independent
+    /// cached radius.
     pub(super) fn battle_move_collision_radius(&self, id: ActorId) -> io::Result<f32> {
         let actor = self
             .actors
@@ -207,9 +206,9 @@ impl World {
         }
         Ok(())
     }
-    /// Standard.DeleteTactics 0x3AE858 / 0x3AE880 invokes the *active*
-    /// controller's vt+4C. ComThink 0x3A1420 only calls its existing engine;
-    /// cached inactive controls and native null engines receive nothing.
+    /// Deleting tactics invokes the *active* controller's tactics-received
+    /// hook, which only calls an existing engine; cached inactive controls and
+    /// null engines receive nothing.
     pub(super) fn battle_ai_tactics_received(&mut self, id: ActorId) {
         let Some(plugin) = self
             .battle
@@ -245,7 +244,7 @@ impl World {
         let Some(plugin) = self.battle.plugins.get_mut(&id) else {
             return;
         };
-        // Callbacks after the event scan retain the same native bit for the
+        // Callbacks after the event scan retain the same bit for the
         // next Process, including when the current command faults.
         if std::mem::take(&mut plugin.ai_aux.tactics_received_pending) {
             engine.tactics_received();
@@ -255,8 +254,8 @@ impl World {
             plugin.ai = Some(engine);
         }
     }
-    /// ParamStandard::AttachAttackParam 0x3AEC70 rebuilds its embedded
-    /// selection immediately after the APC callback and group replacement.
+    /// Attaching attack parameters rebuilds the embedded selection immediately
+    /// after the APC callback and group replacement.
     pub(crate) fn battle_prepare_ai_attack_select(&mut self, id: ActorId) -> io::Result<()> {
         let character = self
             .battle
@@ -468,13 +467,11 @@ impl World {
             return Ok(());
         }
         if plugin.ai.is_none() || plugin.ai_aux.paused {
-            // Process3A16E0..3A1784: no engine (+0x20 null) or a paused one
-            // (+0x25 set) with action status 10 calls DoGetUp (action vtable
-            // +0x1A4, USA 39AE50) and drops its answer. DoGetUp's own refusals (not live,
-            // not down, the motion cannot interrupt) are WouldBlock here and
-            // leave the character down exactly as on the console. Any other
-            // error is a port-owned invariant (actor/plugin/catalog absent)
-            // and is returned like every other dispatch in this file.
+            // No engine or a paused one with action status 10 makes the character get up
+            // and drops the answer. Get-up's own refusals (not live, not down, the motion
+            // cannot interrupt) are WouldBlock here and leave the character down. Any
+            // other error is a port-owned invariant (actor/plugin/catalog absent) and is
+            // returned like every other dispatch in this file.
             if character.action.public_status() == 10 {
                 native_refusal(self.dispatch_battle_action(
                     assets,
@@ -547,9 +544,8 @@ impl World {
         })?;
         Ok(taken)
     }
-    /// The control-group part of CharacterDeleted 38A320 on one other slot:
-    /// ComThink 3A1530 -> CComThinkEngine::CharacterDeleted 3D8410 (may draw
-    /// Random), and its Sefaid navigator 3E0130. DeleteBtlCharacter 390DE8
+    /// The control-group part of a character's deletion on one other slot: the
+    /// AI engine's deletion hook (may draw Random) and its navigator. Deletion
     /// never calls this for the deleted slot itself.
     pub(super) fn battle_ai_character_deleted_for(
         &mut self,
@@ -704,11 +700,11 @@ impl<'a> BattleAiHost<'a> {
                 return Err(invalid("AI identity exceeds native character number"));
             }
             let radius = self.world.battle_move_collision_radius(character.actor)?;
-            // CCharacter.Clear USA28BD6C zeros byte+8. A base battle shell
-            // can already report attachment4 before a model is selected;
-            // Modeling's sieve3B8F90..94 reads this byte without that gate.
-            // None is the retained constructor/cleared selector, not missing
-            // source metadata (model admission owns its separate checks).
+            // Clearing a character zeros the modelling byte. A base battle
+            // shell can already report attachment 4 before a model is selected;
+            // the modelling sieve reads this byte without that gate. None is
+            // the retained constructor/cleared selector, not missing source
+            // metadata (model admission owns its separate checks).
             let modeling = actor.modelling_selector.unwrap_or(0);
             self.metadata.insert(character.actor, (radius, modeling));
             if !self.world.battle.plugins.contains_key(&character.actor) {
@@ -888,10 +884,10 @@ impl<'a> BattleAiHost<'a> {
             }
             AiStatusParam::Volty => i32::from(character.volty.value),
             AiStatusParam::CanTactics => {
-                // USA3DB2D0 reads the live Character+10 leader nibble, which
-                // ChangeLeader389F60 updates independently of the spawn order.
-                // IsCanStartTactics3968F0 also excludes any pending issuer,
-                // including another team's leader, before entering the sender.
+                // This reads the live leader nibble, which a leader change
+                // updates independently of the spawn order. The tactics start
+                // check also excludes any pending issuer, including another
+                // team's leader, before entering the sender.
                 i32::from(
                     character.leader
                         && capabilities.can_tactics
@@ -909,8 +905,8 @@ impl<'a> BattleAiHost<'a> {
             ),
             AiStatusParam::CanGuard => i32::from(capabilities.can_guard),
             AiStatusParam::CharacterSpecific => match character.order.character {
-                // Native CCharacter+74 is MAIN_SCRIPT_DATA, whose packed
-                // motion request at +310 is owned by CharacterAnim.
+                // The character's main script data holds a packed motion
+                // request owned by CharacterAnim.
                 0x441 => i32::from(self.world.actors.get(id).is_some_and(|actor| {
                     actor
                         .anim
@@ -947,8 +943,8 @@ impl<'a> BattleAiHost<'a> {
                 _ => 0,
             },
             AiStatusParam::IsMoving => {
-                // USA3DB630 queries the active Move virtual before testing
-                // the current engine's navigator at3DB64C..66C.
+                // The active move is queried before testing the current
+                // engine's navigator.
                 i32::from(plugin.selected_move_is_moving()? || context.navigator_active)
             }
             AiStatusParam::OffHeight => {
@@ -1036,9 +1032,9 @@ impl<'a> BattleAiHost<'a> {
                 for member in members {
                     let slot = self.snapshot(self.character(member)?).formation_position;
                     if let Some(point) = self.world.battle_formation_cannot_move_point(id, slot)? {
-                        // GetStatusParam 3DBCE8..3DBD48: `sub.s` own - point,
-                        // Normalize3 1EB6A0 (rsqrt.s of (x*x + y*y) + z*z; a
-                        // zero vector stays zero), `add.s` into the sum.
+                        // `sub.s` own - point, normalized (rsqrt.s of (x*x +
+                        // y*y) + z*z; a zero vector stays zero), `add.s` into
+                        // the sum.
                         let difference = [
                             ee::sub(character.position[0], point[0]),
                             ee::sub(character.position[1], point[1]),

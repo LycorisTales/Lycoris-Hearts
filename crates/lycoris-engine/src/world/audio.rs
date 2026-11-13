@@ -20,12 +20,11 @@ fn fold_sound_bank_request(word: &mut dyn FnMut(u32), request: SoundBankRequest)
 // Requests
 // ---------------------------------------------------------------------------
 
-/// The four `PlaySe` arguments the engine calls `p5`-`p8`.
+/// The four sound-effect play arguments the engine calls `p5`-`p8`.
 ///
-/// `keep_se_bank.md` §5.1 names where each lands in the `Csm_` track record:
-/// `p6` at `+0x27` (level), `p7` at `+0x2C` (pan around `0x40`), `p8` at
-/// `+0x1A` (pitch offset). `p5` is carried because a report shows it; the
-/// module's track record has no field for it.
+/// In the sequencer track `p6` is the level, `p7` the pan (around `0x40`) and
+/// `p8` the pitch offset. `p5` is carried because a report shows it; the
+/// track has no field for it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SeParams {
@@ -35,14 +34,14 @@ pub struct SeParams {
     pub p8: i16,
 }
 
-/// Native packed stereo channel magnitudes, before the IOP track level.
+/// Packed stereo channel magnitudes, before the IOP track level.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SpatialVolume {
     pub token: u64,
     pub left: i16,
     pub right: i16,
-    /// Native bound-source send, including Csd's bit7 lock.
+    /// The bound source's reverb send, including the sound driver's bit-7 lock.
     pub reverb: u8,
 }
 
@@ -94,7 +93,7 @@ pub enum AudioRequestKind {
     },
 
     SeSpatial(SpatialVolume),
-    /// USA2DDFF0/2DDF70: push/pop already-live SE except class5; native12-frame ramp0.
+    /// Push/pop already-live SE except class 5, with a 12-frame ramp to 0.
     SeStack {
         pushed: bool,
         fade: u32,
@@ -117,9 +116,9 @@ pub enum AudioRequestKind {
         bank: i32,
         music: u32,
         volume: i32,
-        /// `RADIBGM_INF+0x08`, `word1 & 0xFFFF`.
+        /// The BGM info's first field, `word1 & 0xFFFF`.
         field_08: u32,
-        /// `RADIBGM_INF+0x0C`, `word1 >> 16`.
+        /// The BGM info's second field, `word1 >> 16`.
         field_0c: u32,
         /// Bit 0 from `argument & 0x40`, bit 1 from `argument & 0x80`.
         flags: u32,
@@ -155,8 +154,8 @@ pub enum AudioRequestKind {
         key: u32,
         params: SeParams,
         /// Dolby Surround only: the speaker's direction from the camera.
-        /// Retail plays every page voice centred (CTalk::_CbPlaySe USA
-        /// 2F1440 passes no object and pan 0x40); `None` is that.
+        /// Otherwise every page voice plays centred (no object, pan 0x40);
+        /// `None` is that.
         spatial: Option<SpatialVolume>,
     },
 }
@@ -199,7 +198,7 @@ impl AudioRequestKind {
 
 /// One published request with the tick and generation it belongs to.
 ///
-/// `audio-playback-service.md` §1: a batch for tick *T* is also the statement
+/// A batch for tick *T* is also the statement
 /// that no further request for *T* will arrive, and every batch carries the
 /// session generation that produced it, because that is what invalidates
 /// queued work after a seek.
@@ -212,9 +211,9 @@ pub struct AudioRequestRecord {
     pub kind: AudioRequestKind,
 }
 
-/// Native scene pause holds EE sound control, while IOP playback keeps running.
-/// USA `PauseProcess` (0x002C47A8) ducks core-1 master to 0x17FF;
-/// scene Run (0x002C50B0) restores 0x3FFF after the final pause bit clears.
+/// Scene pause holds EE sound control, while IOP playback keeps running.
+/// Pausing ducks the core-1 master volume to 0x17FF; the scene restores
+/// 0x3FFF after the final pause bit clears.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct InGameAudioPause {
     pub scene_held: bool,
@@ -238,13 +237,13 @@ pub struct AudioPublication {
     pub generation: u64,
     pub sync: f32,
     pub requests: Vec<AudioRequestRecord>,
-    /// Provenance of the native Camp TopConfirm cue. The caller renders this
+    /// Where the camp's top-menu confirm cue sits. The caller renders this
     /// request through its fade and Settings audio hold; it is never replayed
     /// by the child. This diagnostic annotation is outside the engine digest.
     pub camp_settings_opening_order: Option<usize>,
     pub pause: InGameAudioPause,
     pub state: AudioState,
-    /// Native mode carries committed logical DMA output. The physical adapter
+    /// `NativeCommitted` carries committed logical DMA output. The physical adapter
     /// must not also dispatch these raw BGM request rows to its legacy decoder.
     pub bgm_dispatch: crate::bgm_service::BgmDispatch,
 }
@@ -411,7 +410,7 @@ fn fold_params(word: &mut dyn FnMut(u32), params: SeParams) {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Decoded {
     Requests(Vec<AudioRequestKind>),
-    /// `0x78`/`0x79`/`0x7A`: decoded, and D005 keeps them unapplied.
+    /// `0x78`/`0x79`/`0x7A`: decoded, and kept unapplied.
     Positional {
         opcode: u8,
     },
@@ -432,8 +431,8 @@ pub struct ScriptIdentity {
     pub mode: u8,
 
     pub script: u32,
-    /// A class-3 0x76 stop's character after GetAbstractionCharacterNumber
-    /// (USA2D8DE8 word1, 2D8E18 SCR_DATA+0x10/+0x12); `None` for modes 0/3,
+    /// A class-3 0x76 stop's character after abstract character resolution
+    /// (from word 1, or the slot's default speaker); `None` for modes 0/3,
     /// which resolve nothing ([`stop_se_character_word`]).
     pub stop_character: Option<(u32, u32)>,
 }
@@ -442,9 +441,9 @@ pub struct ScriptIdentity {
 pub fn play_se_packed(word0: u32, identity: ScriptIdentity) -> u32 {
     let top_byte = word0 >> 24;
     let class = (word0 >> 21) & 7;
-    // USA2D8F7C..2D8FA4 builds the id with bits 8..27 zero. Only type 1 takes
-    // the script identity (2D9268..2D92B4); type 3 takes its character on the
-    // character path alone (2D9168..2D91B8, `bind_character_sound`).
+    // The id is built with bits 8..27 zero. Only type 1 takes the script
+    // identity; type 3 takes its character on the character path alone
+    // (`bind_character_sound`).
     let script = if class == 1 {
         ((u32::from(identity.mode & 0xf) << 16) | (identity.script & 0xffff)) & 0xf_ffff
     } else {
@@ -482,9 +481,9 @@ pub fn map_swap_stop_type_se() -> [AudioRequestKind; 4] {
     ]
 }
 
-/// The (number, variant) a class-3 0x76 stop hands GetAbstractionCharacterNumber
-/// (USA2D8D98..2D8E1C): mode 1 reads word1, mode 2 the caller's
-/// SCR_DATA+0x10/+0x12 (`defaults`); modes 0/3 and other classes resolve none.
+/// The (number, variant) a class-3 0x76 stop resolves as an abstract
+/// character: mode 1 reads word1, mode 2 the caller's slot defaults
+/// (`defaults`); modes 0/3 and other classes resolve none.
 #[must_use]
 pub fn stop_se_character_word(
     argument: u8,
@@ -518,7 +517,7 @@ pub fn stop_se_key(argument: u8, word0: u32, word1: u32, identity: ScriptIdentit
         1 => {
             match mode {
                 1 => {
-                    // USA2D8D40 reloads s2 from word1, so word0's low byte is
+                    // The key is reloaded from word1, so word0's low byte is
                     // dropped: the key is word1's 20 bits alone.
                     mask |= 0x0fff_ff00;
                     key = (word1 & 0xf_ffff) << 8;
@@ -532,9 +531,9 @@ pub fn stop_se_key(argument: u8, word0: u32, word1: u32, identity: ScriptIdentit
             key |= 1 << 28;
         }
         3 => {
-            // USA2D8D98..2D8E58: modes 1/2 always narrow to the resolved
-            // character; modes 0/3 add character (0, 0) and keep the class
-            // mask. The caller resolves through GetAbstractionCharacterNumber.
+            // Modes 1/2 always narrow to the resolved character; modes 0/3
+            // add character (0, 0) and keep the class mask. The caller
+            // resolves the abstract character.
             if let Some((number, variant)) = identity.stop_character {
                 mask |= 0x0fff_ff00;
                 key |= (((variant & 0x7f) << 13) | (number & 0x1fff)) << 8;
@@ -594,20 +593,20 @@ pub fn decode(command: &DecodedCommand, identity: ScriptIdentity) -> Decoded {
         0x74 => {
             let alias = word(0).unwrap_or(0);
             match argument & 0x1f {
-                // USA Command_74 2D9330: selectors1..7 name native resident
-                // banks1..7. Bank7 loads sound-data kind4; banks1..6 kind0.
+                // Selectors 1..7 name resident banks 1..7. Bank 7 loads
+                // sound-data kind 4; banks 1..6 kind 0.
                 mode @ 1..=7 => Decoded::Requests(vec![AudioRequestKind::LoadBank {
                     slot: i32::from(mode),
                     alias,
                 }]),
                 9 => Decoded::Requests(vec![AudioRequestKind::LoadBank { slot: 9, alias }]),
-                // USA2D9354..2D9370: a 32-bit shift/add product, so it wraps.
+                // A 32-bit shift/add product, so it wraps.
                 31 => Decoded::Requests(vec![AudioRequestKind::VoiceBase {
                     word: alias,
                     base: alias.wrapping_mul(VOICE_BASE_MULTIPLIER),
                 }]),
-                // Mode0 returns immediately. Other selectors reach the
-                // native bounds failure; Command_74 ignores its return.
+                // Mode 0 returns immediately. Other selectors fail the bounds
+                // check, and the command ignores the failure.
                 _ => Decoded::Requests(Vec::new()),
             }
         }
@@ -740,8 +739,7 @@ impl VoiceChannelState {
 pub struct VoiceLength {
     /// Decoded samples in the body the zone points at.
     pub samples: u64,
-    /// The rate the zone's tuning plays them at
-    /// (`48000 * pitch / 0x1000`, `se-synthesis.md` §2).
+    /// The rate the zone's tuning plays them at (`48000 * pitch / 0x1000`).
     pub sample_rate: u32,
 }
 
@@ -806,11 +804,11 @@ impl VoiceLength {
 
 /// The logical audio position a checkpoint carries.
 ///
-/// Plan section 3 requires "logical audio decoder/sequence positions" in a
-/// checkpoint and excludes device queues; every field here is a request-side
+/// A checkpoint carries logical audio decoder/sequence positions and excludes
+/// device queues; every field here is a request-side
 /// or channel-side position, and none of them is a sample the device holds.
 /// Checkpoints clone positional emitter bindings along with channel state.
-/// One native SE source request. The serial identifies its exact retained
+/// One SE source request. The serial identifies its exact retained
 /// incarnation; completion of an older load cannot release a later wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SoundBankRequest {
@@ -821,8 +819,8 @@ pub struct SoundBankRequest {
 }
 
 impl SoundBankRequest {
-    /// CRadiSound::LoadBattleVoiceFile selects sound kind4 for its seventh
-    /// bank and kind0 for the others; LoadEventSeFile selects kind5.
+    /// Battle voice loads select sound kind 4 for the seventh bank and kind 0
+    /// for the others; event SE loads select kind 5.
     pub const fn kind(self) -> u8 {
         match self.slot {
             7 => 4,
@@ -840,7 +838,7 @@ pub struct SoundBankSource {
     pub sequence_count: Option<u32>,
 }
 
-/// Native AttachData_Main member9. None at the provider boundary means no
+/// The map's sound bank, member 9 of the map data. None at the provider boundary means no
 /// qualified answer; Absent is a proved missing Kods member, never a decode
 /// failure. Only immutable metadata crosses into World.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -895,15 +893,15 @@ pub struct AudioState {
 
     pub event_bank_alias: Option<u32>,
     pub battle_bank_aliases: [Option<u32>; 7],
-    /// CRadiSound+A0[7], including event SE in its first row. These are source
+    /// The sound owner's seven bank file rows, event SE in the first. These are source
     /// preparation waits, released only by an exact provider completion.
     pub pending_battle_banks: [Option<SoundBankRequest>; 7],
     pub pending_event_bank: Option<SoundBankRequest>,
     pub prepared_battle_banks: [Option<SoundBankSource>; 7],
     pub prepared_event_bank: Option<SoundBankSource>,
-    /// AttachData_Main writes D8=1/DC=body only when no map bank is pending.
+    /// Attaching map data arms a map bank load only when none is pending.
     /// The exact source receipt clears it; an absent later member preserves
-    /// the currently loaded bank8. The counter survives native Reset.
+    /// the currently loaded bank 8. The counter survives a sound reset.
     pub map_bank_serial: u64,
     pub pending_map_bank: Option<SoundBankSource>,
     pub prepared_map_bank: Option<SoundBankSource>,
@@ -930,10 +928,10 @@ pub struct AudioState {
 
     pub bgm_playing_bank: Option<i32>,
     pub bgm: [BgmBankState; 3],
-    /// None is the explicit compatibility path for providers without native
-    /// source qualification. Only this retained owner may answer wait13.
+    /// None is the explicit compatibility path for providers without source
+    /// qualification. Only this retained owner may answer wait13.
     pub native_bgm: Option<crate::bgm_control::BgmController>,
-    /// Read-only native title host input; never receives or executes commands.
+    /// Read-only title host input; never receives or executes commands.
     pub title_sound_observation: Option<TitleSoundObservation>,
     pub native_sound_error: Option<String>,
     pub spatial: super::spatial_audio::State,
@@ -1040,16 +1038,15 @@ impl AudioState {
                 .as_ref()
                 .is_some_and(|owner| owner.has_native_sound())
         {
-            // USA2DE6F4: event data owns the first of the same seven file rows.
+            // Event data owns the first of the same seven file rows.
             self.prepared_battle_banks[0] = source;
             self.battle_bank_aliases[0] = Some(request.alias);
         }
         true
     }
 
-    /// End a request whose source answered nothing: `GetSoundDatas`
-    /// (2A9148/2A9174) returns -1 for an absent or zero-sized source and
-    /// `LoadEventSeFile` (2DE6A4) then returns before loading any bank. The
+    /// End a request whose source answered nothing: an absent or zero-sized
+    /// source answers -1 and the load returns before loading any bank. The
     /// slot holds no prepared bank and nothing waits on this load.
     pub fn abandon_sound_bank(&mut self, request: SoundBankRequest) -> bool {
         let pending = match request.slot {
@@ -1114,7 +1111,7 @@ impl AudioState {
             return Ok(false);
         };
         if self.pending_map_bank.is_some() {
-            return Ok(false); // USA275E30/27603C preserves the prior DC owner.
+            return Ok(false); // A pending map bank keeps the prior owner.
         }
         let serial = self
             .map_bank_serial
@@ -1304,7 +1301,7 @@ impl AudioState {
     pub fn apply(&mut self, request: &AudioRequestKind) -> bool {
         self.requests_published = self.requests_published.saturating_add(1);
         if self.native_bgm.is_some() && request.family() == AudioFamily::Bgm {
-            // World supplies producer tick and caller order to the native
+            // World supplies producer tick and caller order to the game's
             // request owner. Its Sound phase publishes the bank mirrors.
             self.bgm_requests = self.bgm_requests.saturating_add(1);
             return true;
@@ -1329,8 +1326,8 @@ impl AudioState {
                         if self.battle_bank_aliases[index] == Some(alias) {
                             return true;
                         }
-                        // USA2DE7A0 refuses replacement of a pending native
-                        // load; an equal alias returns before this predicate.
+                        // A pending load is never replaced; an equal alias
+                        // returns before this predicate.
                         if self.pending_battle_banks[index].is_some() {
                             return false;
                         }
@@ -1458,7 +1455,7 @@ pub enum AudioNote {
         page_voice: u16,
     },
     /// The provider answered no body length for the alias, so the Run at which
-    /// the console's channel-status callback would end the hold is unknown.
+    /// the channel-status callback would end the hold is unknown.
     VoiceLengthUnavailable {
         alias: u32,
     },
@@ -1495,7 +1492,7 @@ pub struct VoiceChannel<'a> {
     pub voice_timing: bool,
     /// `PlaybackPolicy::dual_voice_wait`: arm the second (Japanese) voice lane
     /// and hold each voiced page until **both** clips have ended. Off by
-    /// default; it deliberately departs from console timing.
+    /// default; it deliberately departs from the game's own timing.
     pub dual_voice_wait: bool,
     /// `PlaybackPolicy::voice_slot_release_runs`: the post-body record tail.
     pub voice_slot_release: u64,
@@ -1514,10 +1511,10 @@ impl VoiceChannel<'_> {
         if let AudioRequestKind::SeStop { key, mask, fade } = kind {
             self.state.spatial.stop(key, mask, fade, self.tick);
         }
-        // Every dialogue request reaches the native sound owner, exactly as
+        // Every dialogue request reaches the game's sound owner, exactly as
         // `World::push_audio_request` routes script requests. In particular
-        // `_CbSentence` / `RmfExit` StopTypeSe(2, 6) must cut the previous
-        // page's voice row (USA 2F1C8C, 2DE1F0); the record alone does not.
+        // the type-2 stop (fade 6) at a new sentence or the message's end
+        // must cut the previous page's voice row; the record alone does not.
         if let Some(owner) = self.state.native_bgm.as_mut() {
             let result = u32::try_from(order)
                 .ok()
@@ -1715,8 +1712,9 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
     }
 
     fn stop_voice(&mut self) {
-        // USA dialogue StopVoice always calls StopTypeSe(2, 6), even after
-        // logical body timing has ended. A physical sequence may still tail.
+        // Stopping the dialogue voice always stops type 2 with fade 6, even
+        // after logical body timing has ended. A physical sequence may still
+        // tail.
         self.publish(stop_type_se(2, 6));
         if self.state.voice.playing() || self.state.voice_secondary.playing() {
             self.state.voices_cut = self.state.voices_cut.saturating_add(1);

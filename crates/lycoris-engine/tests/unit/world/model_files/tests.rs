@@ -239,7 +239,8 @@ fn volty_preload_command(
     use crate::interpreter::ScriptHost;
     let mut host = WorldHost { world, assets };
     // Match Interpreter::request_with_script_values: false means the ordinary
-    // host request still owns this command, as for SC20 mode2 DataCentre calls.
+    // host request still owns this command, as for command 0x20 mode 2 data
+    // centre calls.
     let handled = host.prepare_script_request(&command, interpreter)?;
     if let Some(slot) = interpreter.slot(0) {
         host.slot_defaults(slot.defaults.character, slot.defaults.variant);
@@ -271,8 +272,8 @@ fn volty_preload_holds(world: &mut World, assets: &mut VoltyPreloadSource) -> bo
 #[test]
 fn source_command20_volty_preload_admits_before_spawn_and_releases_counted_owners() -> io::Result<()>
 {
-    // Retail Elwen and Ridley15 both execute mode2/model1/animation1401,
-    // wait for loading, then their private motion creates and attaches these.
+    // Elwen and Ridley 15 both execute mode 2/model 1/animation 1401, wait for
+    // loading, then their private motion creates and attaches these.
     const EFFECTS: [u32; 4] = [4176, 4177, 4188, 4189];
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
     world.model_reads_idle = Some(true);

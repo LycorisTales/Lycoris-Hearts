@@ -53,7 +53,7 @@ fn volume(caster: usize, rank: usize, marker: f32) -> SceneShadowDraw {
 }
 
 #[test]
-fn usa_fixed_marker_sort_precedes_new_volume_append() -> io::Result<()> {
+fn fixed_marker_sort_precedes_new_volume_append() -> io::Result<()> {
     let casters = [
         object(2, 1, 90, true, ShadowClass::Volume),
         object(7, 1, 80, true, ShadowClass::Volume),
@@ -78,7 +78,7 @@ fn usa_fixed_marker_sort_precedes_new_volume_append() -> io::Result<()> {
 }
 
 #[test]
-fn usa_children_use_own_light_projection_and_one_primary_resolve_per_rank() -> io::Result<()> {
+fn children_use_own_light_projection_and_one_primary_resolve_per_rank() -> io::Result<()> {
     let mut casters = [
         object(2, 1, 10, false, ShadowClass::Volume),
         object(2, 3, 10, false, ShadowClass::Volume),

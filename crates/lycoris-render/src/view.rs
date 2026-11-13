@@ -32,10 +32,12 @@ pub const GS_DEPTH_AT_NEAR: f32 = 15_728_639.0;
 /// Common 24-bit GS Z domain for cameras sharing one scene depth buffer.
 pub const GS_DEPTH_MAX: f32 = 16_777_215.0;
 
-/// gp2DCamera +0x3CC as InitBgCamera stores it (USA27ABE4/27ABF0, 0xFC0000).
+/// The 2-D camera's GS depth at the far plane, as the background camera
+/// setup stores it (0xFC0000).
 pub const SUB_CAMERA_DEPTH_AT_FAR: f32 = 16_515_072.0;
 
-/// gp2DCamera +0x3D0 as InitBgCamera stores it (USA27ABDC..27ABF8, 0xFF7FFF).
+/// The 2-D camera's GS depth at the near plane, as the background camera
+/// setup stores it (0xFF7FFF).
 pub const SUB_CAMERA_DEPTH_AT_NEAR: f32 = 16_744_447.0;
 
 fn unsupported(message: &'static str) -> io::Error {
@@ -89,14 +91,14 @@ impl ScreenPlacement {
 }
 
 /// Fit to window's cap on the canvas extension: E ≤ 2 fills every shape from
-/// 8:9 to 32:9; beyond it the rest is letterboxed or pillarboxed (plan §5.1).
+/// 8:9 to 32:9; beyond it the rest is letterboxed or pillarboxed.
 pub const FIT_EXTENSION_MAX: f32 = 2.0;
 
 /// Fit to window: how far the render-only canvas extends the composed frame
-/// (the retail 576x416 window under the 16:9 lens) at the same focal length.
+/// (the native 576x416 window under the 16:9 lens) at the same focal length.
 /// `x > 1` is Hor+ (wider than 16:9), `y > 1` Vert+ (narrower). Only the
 /// visible window grows: scale_x, scale_y, the near plane (scale_x / 16),
-/// the guard band and LOD stay at the retail values, and the engine never
+/// the guard band and LOD keep the game's values, and the engine never
 /// sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CanvasExtent {
@@ -225,14 +227,13 @@ pub fn overlay_wide_plane_rect(mode: DisplayMode, rect: [f64; 4]) -> [f64; 4] {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ViewerPolicy {
-    /// The console's own presentation: the whole 448-line display buffer is
+    /// The game's own presentation: the whole 448-line display buffer is
     /// scanned out and a 16:9 picture is anamorphic.
     #[default]
     Anamorphic,
     /// A viewer-only 16:9 letterbox: `336 = 448 * 3 / 4` centred rows, which
-    /// scans to canvas rows 60..419. Measured from console screenshots before
-    /// the copy packet was located, and **contradicted** by it; selecting this
-    /// is a departure a report must declare.
+    /// scans to canvas rows 60..419. The game's copy packet does not do this;
+    /// selecting it is a departure a report must declare.
     Letterbox,
 }
 
@@ -314,7 +315,7 @@ pub fn resolve_near(state: &CameraProjectionState, scale_x: f32) -> f32 {
 }
 
 /// One camera resolved for a frame: the view matrix, the screen scales, the
-/// near plane the `+0x3DD` rule selected, and every matrix built from them.
+/// near plane the auto-near flag selected, and every matrix built from them.
 #[derive(Debug, Clone, Copy)]
 pub struct GameCamera {
     projection: CameraProjectionState,
@@ -324,7 +325,7 @@ pub struct GameCamera {
     scale_x: f32,
     scale_y: f32,
     /// The render-only canvas window `[x0, y0, x1, y1]` (Fit to window),
-    /// the retail [`Self::window`] unless [`Self::with_canvas`] widened it.
+    /// the game's [`Self::window`] unless [`Self::with_canvas`] widened it.
     canvas: [f32; 4],
     /// The extent [`Self::with_canvas`] widened it by.
     extent: CanvasExtent,
@@ -414,8 +415,8 @@ impl GameCamera {
     }
 
     /// The culling camera over the canvas: the planes span the canvas window
-    /// while `+0x278`, the near and far planes and the guard band stay
-    /// retail. Equal to the state's own when no canvas is set.
+    /// while the horizontal scale, the near and far planes and the guard band
+    /// keep the game's values. Equal to the state's own when no canvas is set.
     pub fn prepare_frustum(&self) -> io::Result<lycoris_assets::camera::PreparedFrustumCamera> {
         let state = self.projection;
         if self.canvas != self.window() {
@@ -445,10 +446,10 @@ impl GameCamera {
         &self.view
     }
 
-    /// The projection state with `+0x298` already resolved. Feed *this* to
-    /// [`CameraProjectionState::prepare_frustum`] or
+    /// The projection state with the near plane already resolved. Feed *this*
+    /// to [`CameraProjectionState::prepare_frustum`] or
     /// [`CameraProjectionState::frustum_planes`]; the stored state still holds
-    /// the authored placeholder when `+0x3DD` is set.
+    /// the authored placeholder when the auto-near flag is set.
     #[must_use]
     pub fn projection_state(&self) -> &CameraProjectionState {
         &self.projection
@@ -475,7 +476,7 @@ impl GameCamera {
         self.projection.viewport_2a0[2]
     }
 
-    /// The visible GS window `[x0, y0, x1, y1]` — `+0x290`/`+0x2A0` xy.
+    /// The visible GS window `[x0, y0, x1, y1]`, from the two viewport corners.
     #[must_use]
     pub fn window(&self) -> [f32; 4] {
         [
@@ -554,8 +555,8 @@ impl GameCamera {
         }
         let (ox, oy) = (self.placement.depth_3cc, self.placement.depth_3d0);
 
-        // Common CMatrix::ScreenMatrix USA1EBE00. MULA1EBE70 retains
-        // the rounded product before MSUB1EBE7C; this is not fused host math.
+        // The common screen matrix. MULA retains the rounded product before
+        // MSUB; this is not fused host math.
         let product = r5900::mul(far, near);
         let delta = r5900::sub(oy, ox);
         let acc = r5900::mul(ox, far);
@@ -627,9 +628,9 @@ impl GameCamera {
         Ok(bands)
     }
 
-    /// The **visible window** as an OpenGL-convention projection: the box
-    /// `+0x290..+0x2A0` maps to NDC `[-1, 1]`, depth to `[-1, 1]`, `w = z_view`,
-    /// GS y still down.
+    /// The **visible window** as an OpenGL-convention projection: the window
+    /// box maps to NDC `[-1, 1]`, depth to `[-1, 1]`, `w = z_view`, GS y still
+    /// down.
     ///
     /// This is the matrix a renderer draws with. It is not an engine matrix —
     /// the engine rasterises in GS pixels and never forms it — but every term
@@ -672,11 +673,11 @@ impl GameCamera {
     pub fn wgpu_projection(&self) -> io::Result<MatrixRows> {
         let window = self.window_projection()?;
         let screen = self.screen_matrix()?;
-        // GS uses larger-is-nearer Z. Preserve each camera's actual 3CC/3D0
+        // GS uses larger-is-nearer Z. Preserve each camera's actual depth
         // range in the shared depth attachment; a per-camera near0/far1
-        // remap loses the ordinary SubCamera's FC0000..FF7FFF overlay range
-        // (above the main camera's 0..EFFFFF and the bust-up cameras'
-        // F01000..FBFFFF, as on the GS).
+        // remap loses the ordinary 2-D camera's 0xFC0000..0xFF7FFF overlay
+        // range (above the main camera's 0..0xEFFFFF and the bust-up
+        // cameras' 0xF01000..0xFBFFFF, as on the GS).
         let matrix = [
             window[0],
             window[1].map(|v| -v),
@@ -726,18 +727,13 @@ impl GameCamera {
     }
 }
 
-/// gp2DCamera startup, owned by gpSubCameraManager (USA1CFE54..1CFFBC).
-/// Its window uses InitializeDB's AA draw rectangle, independently of the
-/// gameplay lens, progressive display rectangle and SC2D portrait cameras.
+/// The 2-D camera at startup, owned by the sub-camera manager. Its window
+/// uses the AA draw rectangle, independently of the gameplay lens,
+/// progressive display rectangle and portrait cameras.
 ///
-/// Its GS depth range is the one CRadiCameraSystem::InitBgCamera stores
-/// (USA27ABE0..27ABF8: +0x3CC = 0xFC0000, +0x3D0 = 0xFF7FFF), which every
-/// dump that resolves gp2DCamera holds (ee-division-rounding.md "Screen
-/// matrix check"). InitTpgcLib's own 0xFFFF9B/0xFFFFFF (1CFF00..1CFF50, the
-/// depth base 0xFFFFFF CRadiApp::Startup passes at 2B603C) is overwritten
-/// before the first frame: Startup constructs CBackGround (2B64C4), whose
-/// Initialize (2765E4) runs InitBgCamera; CRadiApp::ResetParameter and
-/// CRadiSceneSaveEnv::PushCameraSystem rerun it with the same words.
+/// Its GS depth range is the one the background camera setup stores (far
+/// 0xFC0000, near 0xFF7FFF); the library's own defaults are overwritten
+/// before the first frame, and resets rerun the setup with the same words.
 /// It is screen-locked: under Fit to window the renderer draws it through
 /// [`GameCamera::with_canvas`] at the picture's canvas, so this window stays
 /// the composed 16:9 frame rather than stretching over the canvas.
@@ -782,7 +778,7 @@ pub enum Presentation {
     ///
     /// **Viewer departure** (`lycoris_camera.frame_aspect("framebuffer")`).
     /// Correct only for comparing against savestate VRAM or a framebuffer dump;
-    /// it is not what the console shows.
+    /// it is not what the display shows.
     Framebuffer,
 }
 
@@ -854,11 +850,10 @@ pub fn apply_camera_frame(
     state.angle_260 = frame.angle_260;
     state.field_274 = frame.field_274;
     state.flag_3dd = frame.flag_3dd;
-    // MakeCameraMatrix 1B5050..1B5088 / 1B5170..1B51A8: ScreenMatrix and
-    // ClipToScreenMatrix take +0x284/+0x288 less the shake as the screen
-    // centre, and the +0x3CC/+0x3D0 words through `cvt.s.w` as the GS depth
-    // at the far and the near plane. A camera no store reached keeps the
-    // placement the renderer always drew with.
+    // The screen and clip-to-screen matrices take the screen centre less the
+    // shake, and the two depth words through `cvt.s.w` as the GS depth at the
+    // far and the near plane. A camera no store reached keeps the placement
+    // the renderer always drew with.
     use lycoris_engine::camera_runtime::r5900;
     let defaults = ScreenPlacement::default();
     let depth =

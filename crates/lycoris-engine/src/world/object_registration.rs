@@ -1,9 +1,8 @@
-//! CTaskManager::Add 0x13A690 calls CManager::Add 0x12BB90, which
-//! appends each admitted object before the sentinel. Handler object groups
-//! are developed without interleaving another handler's nodes. Their retained
-//! serial plus the authored node ordinal preserves this registration order.
-//! A new background tree also re-appends non-shadow character objects in
-//! physical slot order through SortObjectsForShadowObject 0x280A60.
+//! Object registration appends each admitted object to the task list before
+//! its sentinel. Handler object groups are developed without interleaving
+//! another handler's nodes; their retained serial plus the authored node
+//! ordinal preserves this registration order. A new background tree also
+//! re-appends non-shadow character objects in physical slot order.
 use super::*;
 use std::collections::BTreeMap;
 
@@ -34,7 +33,7 @@ impl Default for ObjectRegistration {
     }
 }
 impl ObjectRegistration {
-    /// The renderer nodes are destroyed by ResetParameter. Registration keys
+    /// The renderer nodes are destroyed by the parameter reset. Registration keys
     /// remain monotonic across the retained MainLoop/presentation timeline.
     pub(super) fn clear_for_native_reset(&mut self) {
         self.actors.fill(None);
@@ -103,11 +102,11 @@ impl ObjectRegistration {
         let serial = self.allocate()?;
         self.maps.insert(resource.serial, serial);
         if new_tree {
-            // USA 0x280A94/0x280C14 traverses contiguous 128-byte CCharacter
-            // records, not the creation list. Normal polygon type0x100 and
-            // character frame-filter classes take Add at 0x280BB0..0x280BC8.
-            // Projected 0x110/0x111 and volume 0x120/0x121 have separate native
-            // insertion rules; this key addresses ordinary/filter submissions.
+            // The re-append walks the contiguous character slots, not the
+            // creation list. Normal polygon type 0x100 and character
+            // frame-filter classes are added here; projected 0x110/0x111 and
+            // volume 0x120/0x121 have separate insertion rules, so this key
+            // addresses ordinary/filter submissions.
             for index in 0..self.actors.len() {
                 if let Some(entry) = self.actors[index] {
                     let serial = self.allocate()?;
@@ -124,8 +123,8 @@ impl ObjectRegistration {
     pub fn map(&self, resource: MapResource) -> u64 {
         self.maps.get(&resource.serial).copied().unwrap_or(0)
     }
-    /// The retained map resource may outlive its object tree. Only native
-    /// CreateTree admits fresh constructor bits; ordinary reuse keeps them.
+    /// The retained map resource may outlive its object tree. Only tree
+    /// creation admits fresh constructor bits; ordinary reuse keeps them.
     pub(super) fn capture_map_renderer_constructor_flags(
         &mut self,
         resource: MapResource,

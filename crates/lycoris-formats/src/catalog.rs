@@ -100,7 +100,7 @@ const BANDS: [Band; 5] = [
         last_id: 304,
         bias: 0,
         base: 1206,
-        evidence: "entity file lookup group 0 (debug 002C2260 bound 305, 002C2270 base 1206; retail 002A9C00/002A9C10): disk = 1206 + id. Character: the group the script character-abstraction gate bounds at id < 305 (set equiped item by index debug 002ADC64), and every one of its packages carries the CharaAttrData face data the engine gates a face on (debug 002C8AA0 / 002C8AE0).",
+        evidence: "entity file lookup group 0 (bound 305, base 1206): disk = 1206 + id. Character: the group the script character-abstraction gate bounds at id < 305, and every one of its packages carries the CharaAttrData face data the engine gates a face on.",
     },
     Band {
         group: 1,
@@ -109,7 +109,7 @@ const BANDS: [Band; 5] = [
         last_id: 1176,
         bias: 1000,
         base: 1511,
-        evidence: "entity file lookup group 1 (debug 002C2278/002C2280 bounds 1001/1177, 002C228C bias -1000, 002C2294 base 1511): disk = 1511 + (id - 1000). Character: the second group whose packages carry CharaAttrData face data (151 of 222 on USA, none in any other group but two group-2 conflicts); no equipment or effect path reaches it.",
+        evidence: "entity file lookup group 1 (bounds 1001/1177, bias -1000, base 1511): disk = 1511 + (id - 1000). Character: the second group whose packages carry CharaAttrData face data (151 of 222 on the USA disc, none in any other group but two group-2 conflicts); no equipment or effect path reaches it.",
     },
     Band {
         group: 2,
@@ -118,7 +118,7 @@ const BANDS: [Band; 5] = [
         last_id: 2250,
         bias: 2000,
         base: 1688,
-        evidence: "entity file lookup group 2 (debug 002C2298/002C22A0 bounds 2001/2251, 002C22AC bias -2000, 002C22B4 base 1688): disk = 1688 + (id - 2000). Object: the only group no dedicated subsystem addresses. Its packages carry no face data (275 of 277 on USA), the equipment gate rejects its ids, and most carry no emitter; they reach the scene through the generic create character path a script supplies an id to (command 20, debug 002F2C20). The two face-bearing exceptions are reported as conflicts.",
+        evidence: "entity file lookup group 2 (bounds 2001/2251, bias -2000, base 1688): disk = 1688 + (id - 2000). Object: the only group no dedicated subsystem addresses. Its packages carry no face data (275 of 277 on the USA disc), the equipment gate rejects its ids, and most carry no emitter; they reach the scene through the generic create character path a script supplies an id to (command 20). The two face-bearing exceptions are reported as conflicts.",
     },
     Band {
         group: 3,
@@ -127,7 +127,7 @@ const BANDS: [Band; 5] = [
         last_id: 3186,
         bias: 3000,
         base: 1939,
-        evidence: "entity file lookup group 3 (debug 002C22B8/002C22C0 bounds 3001/3187, 002C22CC bias -3000, 002C22D4 base 1939): disk = 1939 + (id - 3000). Weapon: set character number (debug 002AEEE0, retail 00297BC0) stores an equipment element's model number and requests its data only when 3001 <= number < 3187 (debug 002AEF04/002AEF10, retail 00297BE4/00297BF0), so exactly this group is the equipment band; the shipped item table (disk 23) populates 173 of its 186 packages.",
+        evidence: "entity file lookup group 3 (bounds 3001/3187, bias -3000, base 1939): disk = 1939 + (id - 3000). Weapon: setting a character number stores an equipment element's model number and requests its data only when 3001 <= number < 3187, so exactly this group is the equipment band; the shipped item table (disk 23) populates 173 of its 186 packages.",
     },
     Band {
         group: 4,
@@ -136,7 +136,7 @@ const BANDS: [Band; 5] = [
         last_id: 4299,
         bias: 4000,
         base: 2126,
-        evidence: "entity file lookup group 4 (debug 002C22D8/002C22E0 bounds 4001/4300, 002C22EC bias -4000, 002C22F4 base 2126): disk = 2126 + (id - 4000). Effect: the group setup ground effect character creates from (debug 002AB61C/002AB650, retail 0029441C/00294450, hard-coded entity 4014), carrying 241 of the corpus's emitter packages and 645 of its LCTP emitters, and no face data at all.",
+        evidence: "entity file lookup group 4 (bounds 4001/4300, bias -4000, base 2126): disk = 2126 + (id - 4000). Effect: the group the ground effect setup creates from (hard-coded entity 4014), carrying 241 of the corpus's emitter packages and 645 of its LCTP emitters, and no face data at all.",
     },
 ];
 
@@ -166,7 +166,7 @@ pub fn classify(disk: DiskIndex, build: GameBuild) -> Classification {
         return Classification {
             category: Category::Map,
             id_in_category: Some(disk - MAP_BASE),
-            evidence: "get map file number (debug 002C1340, retail 002A9000): map ids below 1000 only (002C1344), disk = map + 206 (002C1368).",
+            evidence: "get map file number: map ids below 1000 only, disk = map + 206.",
         };
     }
     for band in bands(build) {
@@ -182,14 +182,14 @@ pub fn classify(disk: DiskIndex, build: GameBuild) -> Classification {
         return Classification {
             category: Category::Other,
             id_in_category: None,
-            evidence: "load data index (debug 002C28D0) reads disk 5 as the datacenter index; it addresses packages, it is not one.",
+            evidence: "load data index reads disk 5 as the datacenter index; it addresses packages, it is not one.",
         };
     }
     if (PARAMETER_BASE..PARAMETER_BASE + PARAMETER_KINDS).contains(&disk) {
         return Classification {
             category: Category::Other,
             id_in_category: Some(disk - PARAMETER_BASE),
-            evidence: "load chara parameter data (debug 002C2B20, retail 002AA490): parameter kind = disk - 18, kinds 0..7 only. Kind 5 is the item table.",
+            evidence: "load chara parameter data: parameter kind = disk - 18, kinds 0..7 only. Kind 5 is the item table.",
         };
     }
     if bands(build).iter().any(|band| band.base == disk) {
@@ -203,7 +203,7 @@ pub fn classify(disk: DiskIndex, build: GameBuild) -> Classification {
         return Classification {
             category: Category::Other,
             id_in_category: Some(disk - PACKING_BASE),
-            evidence: "load packing file (debug 002C26C0): packing number = disk - 2425. A packing file holds many members and is not a model package; its members are not addressed by a file number.",
+            evidence: "load packing file: packing number = disk - 2425. A packing file holds many members and is not a model package; its members are not addressed by a file number.",
         };
     }
     Classification {
@@ -303,7 +303,7 @@ pub const EQUIPMENT_MODEL_FIRST: u32 = 3001;
 pub const EQUIPMENT_MODEL_LIMIT: u32 = 3187;
 
 /// The entity ids the shipped item-parameter table names as equipment models,
-/// after `SetModelingNumber`'s own range gate.
+/// after the engine's own model-number range gate.
 ///
 /// Both element slots of every record are read, as the engine does; zero means
 /// "no model" in its own test, and anything outside
@@ -367,22 +367,22 @@ impl StructuralProof {
     pub fn strength(self) -> Strength {
         match self {
             Self::FaceData => Strength::Exclusive,
-            // Group 3 is already settled by SetModelingNumber's own range gate,
-            // and a character or a weapon may carry an emitter of its own, so
-            // neither of these settles a category on its own.
+            // Group 3 is already settled by the model-number range gate, and a
+            // character or a weapon may carry an emitter of its own, so neither
+            // of these settles a category on its own.
             Self::EquipmentModel | Self::ParticleEmitter => Strength::Corroborating,
         }
     }
     pub fn evidence(self) -> &'static str {
         match self {
             Self::FaceData => {
-                "Kods slot 0 of the modelling entry decompresses to a RCAD CharaAttrData block (develop chara modeling data debug 002C4980, set chara attr data ptr debug 002981FC) whose +0x09 bit 7 CHRFM table (debug 002C8AA0) or +0x0A bit 0 eye control (debug 002C8AE0) is present. Every entity package carries the block; only a character carries the face data inside it."
+                "Kods slot 0 of the modelling entry decompresses to a RCAD CharaAttrData block whose +0x09 bit 7 CHRFM table or +0x0A bit 0 eye control is present. Every entity package carries the block; only a character carries the face data inside it."
             }
             Self::EquipmentModel => {
-                "The shipped item-parameter table (disk 23) names this entity at record +0x00 or +0x02 and set modeling number (debug 002AEEE0) accepts it."
+                "The shipped item-parameter table (disk 23) names this entity at record +0x00 or +0x02, and the equipment model-number gate accepts it."
             }
             Self::ParticleEmitter => {
-                "The model chain carries LCTP particle emitters, the only input to create particles (debug 00248490)."
+                "The model chain carries LCTP particle emitters, the only input to particle creation."
             }
         }
     }

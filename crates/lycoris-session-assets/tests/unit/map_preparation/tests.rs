@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn original_usa_passive_terrain_never_contains_a_live_owners_mutations() -> io::Result<()> {
+fn passive_terrain_never_contains_a_live_owners_mutations() -> io::Result<()> {
     let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
         return Ok(());
     };

@@ -1,5 +1,5 @@
-//! USA ordinary field Camp item Use. Recovery and removal have different Work
-//! owners (409BE0 -> 4076C0 -> 406510); no draw or host timer commits either.
+//! Ordinary field Camp item Use. Recovery and removal have different owners
+//! (the effect, the action window, the list); no draw or host timer commits either.
 use super::{
     World,
     camp_cursor_layout::{CampCursorLayout, CursorObject, cursor_paf_heap_bytes},
@@ -35,15 +35,15 @@ fn source_digest(bytes: &[u8]) -> [u8; 32] {
 /// Bounds the effect clock; both effect PAFs end well before it.
 const FX_CLOCK_LIMIT: f32 = 1.0e6;
 
-/// PartyStatus+158 (GetEffectCheck413F90) bits read by PlayUseEffect40CFE0:
-/// 0x10/0x20 SetEffect(object22), byte1 0x04 SetEffect(object6).
+/// Feedback bits the use effect reads from a card: 0x10/0x20 play the effect
+/// on object 22, byte 1's 0x04 on object 6.
 pub const FEEDBACK_HP: u16 = 0x10;
 pub const FEEDBACK_MAX_HP: u16 = 0x20;
 pub const FEEDBACK_CURE: u16 = 0x400;
 
-/// Item words whose field ExecuteSpecialEffect_Main2E02F0 writer is owned.
-/// Word0 is skipped by ItemConsumeEffect409A3C; low0 dispatches to 2E43E0,
-/// which returns before any write or Abort tail.
+/// Item words whose field special-effect writer is owned here. Word 0 is
+/// skipped by item consumption; low 0 dispatches to a handler that returns
+/// before any write or abort tail.
 fn field_effect_owned(word: u16) -> bool {
     word == 0
         || (word >> 12 == 9
@@ -57,8 +57,8 @@ fn stat16(prefix: &[u8; 0x84], offset: usize) -> i32 {
     i32::from(i16::from_le_bytes([prefix[offset], prefix[offset + 1]]))
 }
 
-/// IsItemUsed's 41A8C0 rows after 40B028..40B048 patch in the signed
-/// +14/+18/+1C/+20 halfwords and the cap/base words.
+/// The stat-growth rows, after the signed +14/+18/+1C/+20 halfwords and the
+/// cap/base words are patched in.
 fn grow_rows(prefix: &[u8; 0x84]) -> [(u16, i32, i32); 5] {
     let life = CampUseLife::from_prefix(prefix);
     [
@@ -70,8 +70,8 @@ fn grow_rows(prefix: &[u8; 0x84]) -> [(u16, i32, i32); 5] {
     ]
 }
 
-/// USA IsItemUsed40ABD0, field branch (flag220 clear). `current` is the
-/// config+830 character's life (40AE30); either record absent refuses.
+/// The item-used check, field branch (flag 220 clear). `current` is the
+/// current character's life; either record absent refuses.
 pub fn field_item_used(
     target: Option<&[u8; 0x84]>,
     current: Option<&[u8; 0x84]>,
@@ -92,11 +92,11 @@ pub fn field_item_used(
     if !full && matches!(effect, 0x16 | 0x17) {
         return true;
     }
-    // 40AF28: the current character's life+24 is the Volty gauge.
+    // The current character's life byte 0x24 is the Volty gauge.
     if effect == 0x5c && !(full && current[0x24] == 100) {
         return true;
     }
-    // 41A860 pairs ailment1..9 with cure0A..12; 0x13 cures any ailment.
+    // Ailments 1..9 pair with cures 0x0A..0x12; 0x13 cures any ailment.
     if (1..=9).contains(&life.state) && u16::from(life.state) + 9 == effect {
         return true;
     }
@@ -113,7 +113,7 @@ pub fn field_item_used(
             .any(|&(id, limit, value)| id != 0x31 && limit != value)
 }
 
-/// Work409DC0: GetEffectType1 plays CampSound vt+1C (grow), else vt+18.
+/// Effect type 1 (grow) plays the grow sound, anything else the recovery sound.
 fn use_sound(selection: &CampUseSelection) -> CampSound {
     if selection.grow() {
         CampSound::GrowItem
@@ -122,7 +122,7 @@ fn use_sound(selection: &CampUseSelection) -> CampSound {
     }
 }
 
-/// 2E1860..2E19B8: signed halfword add, >=1000 stores 999, <0 stores 0.
+/// Signed halfword add: >= 1000 stores 999, < 0 stores 0.
 fn raise_stat(prefix: &mut [u8; 0x84], offset: usize, amount: i32) {
     let value = stat16(prefix, offset).wrapping_add(amount);
     let value = if value >= 1000 { 999 } else { value.max(0) };
@@ -130,9 +130,9 @@ fn raise_stat(prefix: &mut [u8; 0x84], offset: usize, amount: i32) {
 }
 
 impl SpecialEffectCollection {
-    /// ExecuteSpecialEffect_Main2E02F0 for one ItemConsumeEffect409A50
-    /// parameter (group9, instance0, flag220 clear). Callers stage state and
-    /// manager; 0x16 takes the P24 recovery path. Returns the +158 bits.
+    /// Runs the field special effect for one consumed item parameter (group 9,
+    /// instance 0, flag 220 clear). Callers stage state and manager; 0x16 takes
+    /// the P24 recovery path. Returns the feedback bits.
     fn execute_field_item(
         &mut self,
         state: &mut PersistentGameState,
@@ -158,8 +158,8 @@ impl SpecialEffectCollection {
         let mut low = word & 0xfff;
         match low {
             0x0a..=0x13 => {
-                // 2E06D0/2E07D0: Abort ailment(s) in 0/9/B/E, set byte1 0x04,
-                // and byte0 0x01 when GetTgetQueer(+54) changed.
+                // Abort the ailment(s) in categories 0/9/B/E, set byte 1's 0x04,
+                // and byte 0's 0x01 when the target's ailment changed.
                 let queer = |state: &PersistentGameState| {
                     state.people.get(target).map(|p| p.prefix()[0x54])
                 };
@@ -176,7 +176,7 @@ impl SpecialEffectCollection {
                 }
             }
             0x17 => {
-                // 2E0FA0..2E11FC: percent of the clamped ceiling, signed /100.
+                // Percent of the clamped ceiling, signed / 100.
                 feedback |= FEEDBACK_HP;
                 if let Some(person) = state.people.get_mut(target) {
                     let life = CampUseLife::from_prefix(person.prefix());
@@ -185,8 +185,8 @@ impl SpecialEffectCollection {
                 }
             }
             0x5c => {
-                // 2E2A70: nested group|0x17, then Volty(+24) of hero1 when the
-                // target joins the party (IsJoinParty277070), else the target.
+                // Nested group|0x17, then the Volty gauge of hero 1 when the
+                // target joins the party, else of the target.
                 feedback |=
                     self.execute_field_item(state, target, (word & 0xf000) | 0x17, amount, random)?;
                 let owner = if state
@@ -206,8 +206,8 @@ impl SpecialEffectCollection {
                 }
             }
             0x2c..=0x34 => {
-                // 2E16A0: grow family. 0x34 draws Random(open stats), or
-                // Random(5)+0x2C when none is below 999; 0x2D/0x32 write nothing.
+                // The grow family. 0x34 draws Random(open stats), or Random(5) + 0x2C
+                // when none is below 999; 0x2D/0x32 write nothing.
                 if let Some(person) = state.people.get_mut(target) {
                     let prefix = person.prefix_mut();
                     if low == 0x34 {
@@ -241,8 +241,8 @@ impl SpecialEffectCollection {
                             feedback |= 0x200;
                         }
                         0x31 => {
-                            // 2E19E0..2E1AB4: base+amount capped by +C, then HP
-                            // lowered to the new ceiling or raised from negative.
+                            // base+amount capped by the cap word, then HP lowered to the
+                            // new ceiling or raised from negative.
                             let mut life = CampUseLife::from_prefix(prefix);
                             let base = life.base.wrapping_add(amount);
                             life.base = if life.cap < base {
@@ -271,14 +271,13 @@ impl SpecialEffectCollection {
                 }
             }
             0x38 => {
-                // 2E1D30 tests only group9: AutoCureHP2 is created with
-                // Init2E5170's flag220-clear FLT_MAX (2E51A4), gets no BtlStart
-                // (2E45C8..2E45D8), and Run2E86F0 returns 1 outside battle,
-                // so its base Finish2E4770 leaves no field writer behind.
+                // Only group 9 is tested: the HP auto-cure is created with an
+                // FLT_MAX duration outside battle, never starts and finishes at
+                // once, so it leaves no field writer behind.
             }
             _ => return Err(fail("writer is unowned here")),
         }
-        // 2E43E8..2E4474: group9 aborts the dispatched low in 0/1/9/B.
+        // Group 9 aborts the dispatched low in categories 0/1/9/B.
         self.replace_field_categories(state, target, 0x9000 | u32::from(low))?;
         Ok(feedback)
     }
@@ -290,7 +289,7 @@ pub enum InventoryBank {
     Normal,
 }
 
-/// A compact index alone cannot bind a native four-byte possession row.
+/// A compact index alone cannot bind a four-byte possession row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseInventoryRow {
     pub index: u8,
@@ -352,21 +351,20 @@ impl CampUseSelection {
     pub fn kind(&self) -> u8 {
         self.parameter[0x14] >> 4
     }
-    /// PartyStatus Init40B4C4 retains this mode as +118 (GetEffectType):
-    /// mode1 is the grow family (Work409DC0 sound, GetEffectID40CF90 FX).
+    /// The party status keeps this mode as its effect type: mode 1 is the grow
+    /// family (grow sound and effect).
     pub fn grow(&self) -> bool {
         self.mode() == 1
     }
-    /// Kind6 tactics book: IsCharaValid40B130/SetGetTacticsBook40D120 read
-    /// its tactic from parameter+0x18.
+    /// Kind 6 tactics book: its tactic is read from parameter byte 0x18.
     pub fn book_tactic(&self) -> Option<u8> {
         (self.parameter[0x14] >> 4 == 6).then_some(self.parameter[0x18])
     }
     pub fn admitted(&self) -> bool {
         let usage = (self.parameter[0x15] >> 1) & 3;
         if !self.battle && self.book_tactic().is_some() {
-            // ActWindow Use407BF0 opens Target for any field-usable non-kind4
-            // row. Only SE0x56 (learn tactic) has an owned field writer here.
+            // The action window opens Target for any field-usable non-kind-4
+            // row. Only SE 0x56 (learn tactic) has an owned field writer here.
             return self.inventory_owner > 0
                 && self.inventory_owner < 305
                 && self.row.raw.item() != 0
@@ -386,9 +384,9 @@ impl CampUseSelection {
                 && matches!(usage, 2 | 3)
                 && (self.restriction == 0 || self.restriction == u32::from(self.row.raw.item()));
         }
-        // ActWindow OnPush407D40: any field-usable row except kind4 (read,
-        // 407E60 fade) opens PartyStatus. Its Init/Work are effect-generic;
-        // only effects whose field SE writer is owned here are admitted.
+        // Any field-usable row except kind 4 (read, with a fade) opens the
+        // party status. Its init and work are effect-generic; only effects
+        // whose field SE writer is owned here are admitted.
         self.inventory_owner > 0
             && self.inventory_owner < 305
             && !self.battle
@@ -418,8 +416,8 @@ impl CampUseSelection {
     }
 }
 
-/// CRadiCampBasic Init411424..14B0 retains a first-positive prefix of four
-/// config party words. Its vtable164020+20/+28 returns count and indexed IDs.
+/// The camp keeps a first-positive prefix of four config party words, read
+/// back as a count and indexed ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CampUseProvider {
@@ -438,8 +436,7 @@ impl CampUseProvider {
                     "Camp Use external personal provider is unowned",
                 ));
             }
-            // USA411470..411490 stores every positive word; it has no
-            // duplicate test (the port's was for its removed HP lease).
+            // Every positive word is stored; there is no duplicate test.
             let slot = usize::from(result.count);
             result.characters[slot] = entry as u32;
             result.count += 1;
@@ -483,7 +480,7 @@ impl CampUseLife {
     pub fn eligible(self) -> bool {
         self.state != 10 && self.hp != self.ceiling()
     }
-    /// USA2E4240..42C0: signed wrapping adds, upper branch before lower branch.
+    /// Signed wrapping adds, upper branch before lower branch.
     pub fn recover(self, amount: i32) -> i32 {
         let value = self.hp.wrapping_add(amount);
         let ceiling = self.ceiling();
@@ -564,11 +561,10 @@ impl CampUseGeometry {
                     .into_iter()
                     .flatten(),
             )
-            // GetEffectID40CF90: GetEffectType1 plays PAF0x1C8, not 0x1CA.
-            // Init40BA40 adds CCampChrAbilityWindow: Setup0x1C2, entry0x1C4,
-            // exit0x1C6 (DeleteThis40C610).
+            // Effect type 1 plays PAF 0x1C8, not 0x1CA. Grow mode adds the
+            // ability window: setup 0x1C2, entry 0x1C4, exit 0x1C6.
             .chain(grow.then_some([456, 450, 452, 454]).into_iter().flatten())
-            // CCampOrderGetWindow: Setup0x1CC, entry0x1CE, exit0x1D0.
+            // The order-get window: setup 0x1CC, entry 0x1CE, exit 0x1D0.
             .chain(book.then_some([460, 462, 464]).into_iter().flatten())
             .chain(warning.then_some([758, 760]).into_iter().flatten())
         {
@@ -582,10 +578,9 @@ impl CampUseGeometry {
             }
             tracks.push((id, source));
         }
-        // CCampItemCharaStatusWindow::MoveRight/MoveLeft (40CE40 0x10C,
-        // 40CE10 0x10E): the party cards' slide when the cursor reaches or
-        // leaves the enemy. Loaded when present; a missing member leaves the
-        // slide out instead of refusing the Use.
+        // The party cards' slide (0x10C right, 0x10E left) when the cursor
+        // reaches or leaves the enemy. Loaded when present; a missing member
+        // leaves the slide out instead of refusing the Use.
         if battle {
             for id in [268, 270] {
                 if let Some(source) = layout.use_member(id)
@@ -602,7 +597,7 @@ impl CampUseGeometry {
             anchor_alias: layout.use_alias(250, true),
             card_alias: layout.use_alias(252, true),
             ask_alias: layout.use_alias(136, true),
-            // The alias of the GetEffectID member this child plays.
+            // The alias of the effect member this child plays.
             fx_alias: layout.use_alias(if grow { 456 } else { 458 }, true),
             enemy_alias: layout.use_alias(490, true),
         })
@@ -663,26 +658,26 @@ pub struct CampUseTargetCard {
     pub before_life: Option<CampUseLife>,
     pub after_life: Option<CampUseLife>,
     pub presentation: Option<CampPartyCard>,
-    /// PartyStatus+158 bits for a card PlayUseEffect40CFE0 ran on (all
-    /// cards in mode4, else the selected one), distinct from life+0x54.
+    /// Feedback bits for a card the use effect ran on (all cards in mode 4,
+    /// else the selected one), distinct from the life's ailment byte.
     pub feedback: u16,
     pub window: CampPafWindow,
-    /// SetBeforeStatus40D1B0: card +140 HP and +144 ceiling. Enemy cards
-    /// (a different class) have none.
+    /// The card's HP and ceiling before the use. Enemy cards (a different
+    /// class) have none.
     pub before_status: Option<[i32; 2]>,
-    /// Object13 as the last Update40D380 left it in grow mode; None keeps
-    /// the base Update's live SetNumber2(hp, ceiling, 4, -1).
+    /// Object 13 as the last update left it in grow mode; None keeps the base
+    /// update's live HP number (hp, ceiling, 4 digits).
     pub hp_number: Option<CampUseHpNumber>,
 }
 
-/// Update40D380 (GetEffectType+118 == 1): 0x80050F69 when the live ceiling
-/// exceeds +144 (which it then raises), else 0x80000000.
+/// In grow mode the HP number draws 0x80050F69 when the live ceiling exceeds
+/// the stored one (which it then raises), else 0x80000000.
 pub const HP_RAISED_COLOUR: u32 = 0x8005_0F69;
 pub const HP_GROW_COLOUR: u32 = 0x8000_0000;
 
-/// Grow-mode object13 (HP "cur/max", 4 digits): SetNumber2(+140, +144, 4,
-/// colour) after the base Update. CCampNumberObject::ReflectSpriteState
-/// 322330 keeps the template alpha and takes RGB from `colour`.
+/// Grow-mode object 13 (HP "cur/max", 4 digits), set after the base update
+/// from the stored HP and ceiling. The number keeps the template alpha and
+/// takes RGB from `colour`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseHpNumber {
     pub hp: i32,
@@ -691,12 +686,12 @@ pub struct CampUseHpNumber {
 }
 
 impl CampUseTargetCard {
-    /// SetBeforeStatus40D1B0: +140 = life+0, +144 = clamped ceiling.
+    /// Stores the life's HP and clamped ceiling.
     fn set_before_status(&mut self, life: CampUseLife) {
         self.before_status = Some([life.hp, life.ceiling()]);
     }
-    /// Update40D3BC..40D4BC. A missing life returns before SetNumber2, so
-    /// the previous colour stays (it persists until the next Update).
+    /// A missing life returns before the number is set, so the previous colour
+    /// stays (it persists until the next update).
     fn update_hp_number(&mut self, life: Option<CampUseLife>, grow: bool) {
         let (true, Some(life), Some([hp, ceiling])) = (grow, life, self.before_status.as_mut())
         else {
@@ -715,20 +710,19 @@ impl CampUseTargetCard {
     }
 }
 
-/// CCampChrAbilityWindow::DispStatusHiLow 40C650: an unchanged row keeps the
-/// template (SetNumber colour -1), a rise draws 0x80050F69, a fall 0x80500A00.
+/// An unchanged ability row keeps the template (colour -1), a rise draws
+/// 0x80050F69, a fall 0x80500A00.
 pub const STAT_LOWERED_COLOUR: u32 = 0x8050_0A00;
 
-/// One of objects 6..9 (3 digits) as SetNumber left it.
+/// One of objects 6..9 (3 digits) as it was last set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseStatNumber {
     pub value: i32,
     pub colour: u32,
 }
 
-/// The four rows: GetStrAttack 31AB00 and GetDefense 31A9F0 (status
-/// halfwords +14/+16 and +18/+1A plus GetItemParam 31A320's first equipped
-/// weapon/armour value), then Update40C7FC..40C864's +1C/+1E and +20/+22
+/// The four rows: strength and defense (status halfwords +14/+16 and +18/+1A
+/// plus the first equipped weapon/armour value), then the +1C/+1E and +20/+22
 /// sums, each clamped to 0..999.
 pub fn ability_stats(
     person: &crate::personal::PersonalData,
@@ -745,23 +739,23 @@ pub fn ability_stats(
     .map(|value| value.clamp(0, 999)))
 }
 
-/// CCampChrAbilityWindow (PartyStatus+150): grow mode's strength, defense,
-/// evasion and luck rows for the selected card's character. Init40C9F0 runs
-/// SetBeforeStatus, Setup 0x1C2, entry 0x1C4 and Update; a card move or the
-/// PartyStatus DeleteThis deletes it (DeleteThis40C610: exit 0x1C6).
+/// Grow mode's strength, defense, evasion and luck rows for the selected
+/// card's character. Init stores the before stats, sets up (0x1C2), enters
+/// (0x1C4) and updates; a card move or the party status's deletion deletes it
+/// (exit 0x1C6).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampUseAbility {
     pub character: u32,
-    /// The card whose PartyStatus object (slot + 5) placed the window.
+    /// The card whose party status object (slot + 5) placed the window.
     pub slot: u8,
-    /// SetBeforeStatus40C390: +144, +14C, +150, +154. Only Init writes it,
-    /// so repeated uses keep comparing against the opening stats.
+    /// The stats before the use. Only init writes it, so repeated uses keep
+    /// comparing against the opening stats.
     pub before: Option<[i32; 4]>,
-    /// Objects 2..9 as the last Update40C720 left them; it returns before
-    /// any SetCampMsg/SetNumber without a life.
+    /// Objects 2..9 as the last update left them; it returns before writing any
+    /// without a life.
     pub numbers: Option<[CampUseStatNumber; 4]>,
-    /// PlayUseEffect40C520: PartyStatus+158 bits 0x40/0x80/0x100/0x200 play
-    /// GetEffectID 0x1C8 at objects 10..13. DeleteThis' DeleteEffect clears it.
+    /// Feedback bits 0x40/0x80/0x100/0x200 play effect 0x1C8 at objects 10..13.
+    /// Deleting the window's effects clears it.
     pub effects: u16,
     pub window: CampPafWindow,
     /// Which window this is among the live ability windows (the open one
@@ -771,7 +765,7 @@ pub struct CampUseAbility {
 }
 
 impl CampUseAbility {
-    /// Update40C720..40C9C4 through DispStatusHiLow40C650.
+    /// The update, each row through the high/low colour rule.
     fn update(&mut self, now: Option<[i32; 4]>) {
         let (Some(now), Some(before)) = (now, self.before) else {
             return;
@@ -785,7 +779,7 @@ impl CampUseAbility {
             },
         }));
     }
-    /// The primitives (objects 10..13) whose SetEffect PlayUseEffect enabled.
+    /// The primitives (objects 10..13) whose effect the use enabled.
     pub fn effect_objects(&self) -> Vec<usize> {
         [0x40u16, 0x80, 0x100, 0x200]
             .into_iter()
@@ -811,8 +805,8 @@ impl CampUseAbility {
     }
 }
 
-/// Native battle target rows are retained independently of persistent cards.
-/// Enemy uses numberFFFFFFFF; its actual number supplies the dynamic label.
+/// Battle target rows are kept independently of persistent cards. The enemy
+/// uses number 0xFFFFFFFF; its actual number supplies the dynamic label.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BattleCampTarget {
     pub actor: Option<ActorId>,
@@ -842,53 +836,46 @@ pub struct CampItemUse {
     pub phase: CampUsePhase,
     pub ask: Option<CampUseLastAsk>,
     pub effect_timer_bits: u32,
-    /// The clock of PlayUseEffect's CCampPlayPafAnim children (SetEffect
-    /// 40D520). They play their own PAF (456/458, 37/43 frames) from creation,
-    /// independent of +148's 16-frame expiry, until IsEffectPlaying40CED0
-    /// deletes them at its end or the use's windows go.
+    /// The clock of the use effect's PAF animation children. They play their own
+    /// PAF (456/458, 37/43 frames) from creation, independent of the 16-frame
+    /// effect expiry, until they are deleted at their end or the use's windows go.
     pub fx_clock_bits: u32,
     pub return_timer_bits: u32,
     pub result: u8,
     pub input_release: bool,
-    /// Kind6 PlayUseEffect40CFE0's CCampOrderGetWindow (tactic acquired).
+    /// Kind 6's order-get window (tactic acquired).
     pub order_get: Option<CampPafWindow>,
-    /// DeleteEffect cleared the card's pointer; the window only exits now.
+    /// The card's effects were deleted; the window only exits now.
     pub order_get_deleted: bool,
-    /// CreateWarningWindow409770's CCampItemWarningWindow and its camp
-    /// message; None once DeleteWarningWindow409730 starts its exit.
+    /// The item warning window and its camp message; None once its exit starts.
     pub warning: Option<(u16, CampPafWindow)>,
     pub warning_exit: Option<CampPafWindow>,
-    /// Grow mode's CCampChrAbilityWindow for the selected card, and deleted
+    /// Grow mode's ability window for the selected card, and deleted
     /// ones still playing their exit with their last numbers.
     pub ability: Option<CampUseAbility>,
     pub ability_exits: Vec<CampUseAbility>,
-    /// CCampItemPartyStatus +0x124: the id (index + 1) of the party point
-    /// the cursor last left (OnCursorMoveStart 40A5DC..40A61C); 0 from the
-    /// constructor (407E14). Right on the enemy point returns to it.
+    /// The id (index + 1) of the party point the cursor last left; 0 from the
+    /// constructor. Right on the enemy point returns to it.
     #[serde(default)]
     pub return_point: u8,
-    /// A second Cursor sound owed by this Run's input: OnPush 40A530 played
-    /// one and the cursor link (31F3CC) another (Right on the enemy with no
-    /// +0x124 point). The caller plays it and clears it.
+    /// A second Cursor sound owed by this frame's input: the push played one and
+    /// the cursor link another (Right on the enemy with no point to return to).
+    /// The caller plays it and clears it.
     #[serde(default)]
     pub extra_cursor: bool,
     geometry: CampUseGeometry,
 }
-/// The Use target cursor of `CCampItemPartyStatus` (step2_00), as an index
-/// into the cards. Returns the next index and how many Cursor sounds play
-/// (OnPush's and the link's are separate requests).
+/// The Use target cursor of the party status, as an index into the cards.
+/// Returns the next index and how many Cursor sounds play (the push's and the
+/// link's are separate requests).
 ///
-/// `OnPush` USA40A480..40A530: a new Right on the enemy point (id == +0x108,
-/// with +0x111 set) moves to the point whose id is +0x124 and plays Cursor
-/// (40A530) whether or not such a point exists. When that moved the cursor,
-/// `CCampCursor::Run` skips the links (31F360..31F364); otherwise it follows
-/// the links on the repeat word, Up, Down, Left, Right in that order
-/// (31F368..31F4E8). `SetCursorPoints` 40A990: one target at a time rings
-/// every point on Up/Down (40AA78..40AAA4) and, with an enemy, links Left
-/// from every other point to the enemy and Right from the enemy to point 0
-/// (40AAA8..40AAEC). The all-target modes (+0x118 4/5, 40AB10) have card 0
-/// and, with an enemy, the enemy point: Down and Right lead to the enemy, Up
-/// and Left back (40AB58..40AB84).
+/// A new Right on the enemy point moves to the point last left and plays Cursor
+/// whether or not such a point exists; when that moved the cursor the links are
+/// skipped, otherwise they are followed on the repeat word, Up, Down, Left,
+/// Right in that order. One target at a time rings every point on Up/Down and,
+/// with an enemy, links Left from every other point to the enemy and Right from
+/// the enemy to point 0. The all-target modes (4/5) have card 0 and, with an
+/// enemy, the enemy point: Down and Right lead to the enemy, Up and Left back.
 fn target_cursor_step(
     all: bool,
     count: usize,
@@ -929,8 +916,8 @@ fn target_cursor_step(
             _ => None,
         }
     };
-    // A followed link plays Cursor after SetMove (31F3CC) even when it leads
-    // back to the same point (a one-card ring).
+    // A followed link plays Cursor after the move even when it leads back
+    // to the same point (a one-card ring).
     let pushed = u8::from(pushed);
     match [UP, DOWN, LEFT, RIGHT].into_iter().find_map(link) {
         Some(next) => (next, pushed + 1),
@@ -938,7 +925,7 @@ fn target_cursor_step(
     }
 }
 
-/// CreateWarningWindow409770's camp message for an invalid target.
+/// The warning window's camp message for an invalid target.
 fn warning_message(selection: &CampUseSelection) -> Option<u16> {
     if selection.battle {
         None
@@ -970,7 +957,7 @@ impl CampItemUse {
             targets.clear();
         }
         if !direct_ask && targets.is_empty() {
-            return Err(unsupported("battle Camp Use has no native target rows"));
+            return Err(unsupported("battle Camp Use has no target rows"));
         }
         let mut cards = Vec::new();
         let mut battle_targets = Vec::new();
@@ -1005,7 +992,7 @@ impl CampItemUse {
                 hp_number: None,
             });
             if !target.enemy {
-                // Init40D4E0: SetBeforeStatus, then the base Init's Update.
+                // Init: store the before status, then the base init's update.
                 let card = cards.last_mut().unwrap();
                 card.set_before_status(life);
                 card.update_hp_number(Some(life), selection.grow());
@@ -1091,8 +1078,8 @@ impl CampItemUse {
             selection.grow() && !book,
             warning_message(&selection).is_some(),
         )?;
-        // Init40BB60: kind6 builds one card for the current character at
-        // object1 (anchor slot0), valid per IsCharaValid's tactic flag.
+        // Kind 6 builds one card for the current character at object 1
+        // (anchor slot 0), valid per the tactic check.
         let targets = if book {
             vec![selection.inventory_owner]
         } else {
@@ -1113,7 +1100,7 @@ impl CampItemUse {
             );
             let mut window = CampPafWindow::with_setup(252, geometry.member(252), sync)
                 .ok_or_else(|| unsupported("Camp Use card Setup lifecycle is absent"))?;
-            // Init40B824: the card's +114 byte is IsCharaValid40B130.
+            // The card's validity byte.
             let eligible = valid[slot];
             let entry = if eligible { 254 } else { 256 };
             if !window.play(entry, geometry.member(entry), true, sync) {
@@ -1132,7 +1119,7 @@ impl CampItemUse {
                 [0, 0],
             )
             .ok_or_else(|| unsupported("Camp Use card point geometry is absent"))?;
-            // The FX anchor is native object22, independently qualified.
+            // The FX anchor is object 22, independently qualified.
             if settled
                 .primitives
                 .get(21)
@@ -1153,7 +1140,7 @@ impl CampItemUse {
                 before_status: None,
                 hp_number: None,
             });
-            // Init40D4E0: SetBeforeStatus, then the base Init's Update.
+            // Init: store the before status, then the base init's update.
             let card = cards.last_mut().unwrap();
             card.set_before_status(life);
             card.update_hp_number(Some(life), selection.grow());
@@ -1190,8 +1177,8 @@ impl CampItemUse {
             geometry,
         })
     }
-    /// The enemy card's index: +0x111 is set only with an enemy target, and
-    /// its card is the last point (SetCursorPoints 40AAB8..40AAEC).
+    /// The enemy card's index: the enemy flag is set only with an enemy target,
+    /// and its card is the last point.
     fn enemy_point(&self) -> Option<usize> {
         self.battle_targets
             .last()
@@ -1199,17 +1186,15 @@ impl CampItemUse {
             .map(|_| self.battle_targets.len() - 1)
             .filter(|&index| index < self.cards.len())
     }
-    /// `CCampItemPartyStatus::OnCursorMoveStart` USA40A560. One target at a
-    /// time: leaving a party point plays 0x106 on it and keeps its id as
-    /// +0x124 (40A600..40A61C); leaving the enemy runs MoveLeft on every card
-    /// (40A630, the enemy card's 0x1F2); a party point then plays 0x104
-    /// (40A688), the enemy runs MoveRight on every card (40A6B8, the enemy
-    /// card's 0x1F0). The all-target modes only run MoveLeft (to card 0) or
-    /// MoveRight on every card (40A850..40A890). The party cards' own
-    /// MoveLeft/MoveRight (0x10E/0x10C, 40CE10/40CE40) are not played here.
+    /// Cursor move start. One target at a time: leaving a party point plays 0x106
+    /// on it and remembers its id; leaving the enemy slides every card left (the
+    /// enemy card's 0x1F2); a party point then plays 0x104, the enemy slides
+    /// every card right (the enemy card's 0x1F0). The all-target modes only slide
+    /// left (to card 0) or right on every card. The party cards' own slides
+    /// (0x10E/0x10C) are not played here.
     fn move_target_cursor(&mut self, old: usize, next: usize, sync: f32) {
         let enemy = self.enemy_point();
-        // MoveRight (to the enemy) or MoveLeft (from it) on every card:
+        // Slide right (to the enemy) or left (from it) on every card:
         // the enemy card's 0x1F0/0x1F2, a party card's 0x10C/0x10E.
         let slide = |plays: &mut Vec<(usize, u16)>, right: bool| {
             for card in 0..self.cards.len() {
@@ -1256,9 +1241,9 @@ impl CampItemUse {
     pub fn return_timer(&self) -> f32 {
         f32::from_bits(self.return_timer_bits)
     }
-    /// Work409CE4 has applied the field effect and the list has not yet run
-    /// SetItemData405C90. Retail keeps no undo record for this span (no
-    /// lease); the old name stays for the Camp exit/cancel and save gates.
+    /// The field effect is applied and the list has not yet removed the item.
+    /// No undo record exists for this span; the old name stays for the Camp
+    /// exit/cancel and save gates.
     pub fn has_hp_lease(&self) -> bool {
         !self.selection.battle
             && matches!(
@@ -1285,16 +1270,16 @@ impl CampItemUse {
                 .iter()
                 .all(|ability| ability.window.idle())
     }
-    /// DeleteWarningWindow409730: the window's DeleteThis409390 replays0x2F8
-    /// as its exit; the owner forgets it immediately.
+    /// The warning window replays 0x2F8 as its exit; the owner forgets it
+    /// immediately.
     fn delete_warning(&mut self, sync: f32) {
         if let Some((_, mut window)) = self.warning.take() {
             window.play_exit(760, self.geometry.member(760), sync);
             self.warning_exit = Some(window);
         }
     }
-    /// OrderGet DeleteThis40DF90: PlayExitAnim(0x1D0). Card DeleteEffect
-    /// 40CE70 issues it once and forgets the child.
+    /// The order-get window plays exit 0x1D0. The card's effect deletion issues
+    /// it once and forgets the child.
     fn delete_order_get(&mut self, sync: f32) {
         if !self.order_get_deleted
             && let Some(window) = self.order_get.as_mut()
@@ -1309,7 +1294,7 @@ impl CampItemUse {
             .get(slot)
             .is_some_and(|target| target.enemy)
         {
-            // Native enemy class constructor stores its translation as0,0.
+            // The enemy class stores its translation as 0,0.
             return Some([0, 0]);
         }
         self.geometry.anchor(slot, wide)
@@ -1317,15 +1302,15 @@ impl CampItemUse {
     pub fn enemy_alias(&self, wide: bool) -> i16 {
         if wide { self.geometry.enemy_alias } else { 0 }
     }
-    /// Init40BA40 (PartyStatus+118 == 1 outside kind6): the window exists only
-    /// in grow mode. Battle Use never builds it.
+    /// The window exists only in grow mode (effect type 1 outside kind 6).
+    /// Battle Use never builds it.
     pub fn ability_owned(&self) -> bool {
         !self.selection.battle && self.selection.grow() && self.selection.book_tactic().is_none()
     }
-    /// Init40BA40 / OnCursorMoveStart40A6FC..40A824: delete the previous
-    /// window (DeleteThis40C610 plays exit 0x1C6 after DeleteEffect), then
-    /// build one for the selected card. `stats` is the character's rows now,
-    /// None without a life (SetBeforeStatus and Update both return early).
+    /// Delete the previous window (its exit 0x1C6 plays after its effects are
+    /// deleted), then build one for the selected card. `stats` is the
+    /// character's rows now, None without a life (the before status and the
+    /// update both return early).
     fn open_ability(&mut self, stats: Option<[i32; 4]>, sync: f32) -> io::Result<()> {
         self.delete_ability(sync);
         let slot = self.selected;
@@ -1368,11 +1353,11 @@ impl CampItemUse {
             self.ability_exits.push(ability);
         }
     }
-    /// PartyStatus object (slot + 5): member 250 primitive slot + 4.
+    /// The party status object (slot + 5): member 250 primitive slot + 4.
     pub fn ability_anchor(&self, slot: u8, wide: bool) -> Option<[i16; 2]> {
         self.geometry.anchor(usize::from(slot) + 4, wide)
     }
-    /// SetEffect40D520 plays at the object's sprite, as `fx_anchor_at` does.
+    /// The effect plays at the object's sprite, as `fx_anchor_at` does.
     pub fn ability_fx_anchor(&self, object: usize, wide: bool) -> Option<[i16; 2]> {
         let ability = self.ability.as_ref()?;
         let anchor = self.ability_anchor(ability.slot, wide)?;
@@ -1393,7 +1378,7 @@ impl CampItemUse {
         ])
     }
     fn exit_cards(&mut self, sync: f32) {
-        // PartyStatus DeleteThis409870 deletes the ability window first.
+        // The party status deletes the ability window first.
         self.delete_ability(sync);
         for (slot, card) in self.cards.iter_mut().enumerate() {
             let id = if self
@@ -1414,12 +1399,12 @@ impl CampItemUse {
     pub fn ask_alias(&self, wide: bool) -> i16 {
         if wide { self.geometry.ask_alias } else { 0 }
     }
-    /// GetEffectID40CF90: GetEffectType(+118)==1 plays PAF0x1C8, else 0x1CA.
+    /// Effect type 1 plays PAF 0x1C8, else 0x1CA.
     pub fn fx_member(&self) -> u16 {
         if self.selection.grow() { 456 } else { 458 }
     }
     pub fn fx_pose(&self) -> Option<Paf> {
-        // Kind6 PlayUseEffect creates OrderGet instead of the recovery FX.
+        // Kind 6 creates the order-get window instead of the recovery FX.
         if !matches!(
             self.phase,
             CampUsePhase::EffectVisible | CampUsePhase::ReturnVisible
@@ -1428,7 +1413,7 @@ impl CampItemUse {
             return None;
         }
         // The effect window plays its whole flipbook on its own clock, not
-        // just the 16 frames +148 runs before Work's expiry Update.
+        // just the 16 frames the effect timer runs before the expiry update.
         Some(
             self.geometry
                 .member_opt(self.fx_member())?
@@ -1436,8 +1421,8 @@ impl CampItemUse {
                 .snapshot(),
         )
     }
-    /// PlayUseEffect40D024..40D07C: SetEffect(object22) for +158 bits 0x10
-    /// and 0x20, SetEffect(object6) for byte1 0x04. Returns primitive slots.
+    /// The use effect plays at object 22 for feedback bits 0x10 and 0x20, and at
+    /// object 6 for byte 1's 0x04. Returns primitive slots.
     pub fn fx_objects(&self, slot: usize) -> Vec<usize> {
         let Some(card) = self.cards.get(slot) else {
             return Vec::new();
@@ -1448,8 +1433,8 @@ impl CampItemUse {
             .map(|(_, object)| object)
             .collect()
     }
-    /// Work409D28: all-target rows run PlayUseEffect on every card, other
-    /// rows only on the selected one; all read the shared +158 word.
+    /// All-target rows run the use effect on every card, other rows only on the
+    /// selected one; all read the shared feedback word.
     fn set_feedback(&mut self, feedback: u16) {
         let selected = usize::from(self.selected);
         for (slot, card) in self.cards.iter_mut().enumerate() {
@@ -1457,14 +1442,14 @@ impl CampItemUse {
                 card.feedback = feedback;
             }
         }
-        // Work409DA4: then the ability window's PlayUseEffect40C520.
+        // Then the ability window's use effect.
         if let Some(ability) = self.ability.as_mut() {
             ability.effects = feedback & 0x3c0;
         }
     }
-    /// Work409C44..409CDC, before ItemConsumeEffect: SetBeforeStatus on
-    /// every card when +110 (all) is set, else on the selected card; kind6
-    /// calls SetGetTacticsBook there instead.
+    /// Before the item is consumed: store the before status on every card when
+    /// the all flag is set, else on the selected card; kind 6 marks the tactics
+    /// book there instead.
     fn set_before_status(&mut self, people: &PersonalStore) {
         let selected = usize::from(self.selected);
         let book = self.selection.book_tactic().is_some();
@@ -1476,15 +1461,15 @@ impl CampItemUse {
             }
         }
     }
-    /// Cards whose Update40D380 Work calls: every card when +110 is set,
-    /// else the selected one (409EF0/409F6C skip, 40A028/40A058 timer).
+    /// Cards the work updates: every card when the all flag is set, else the
+    /// selected one.
     fn updated_slots(&self) -> Vec<usize> {
         (0..self.cards.len())
             .filter(|&slot| self.all || slot == usize::from(self.selected))
             .collect()
     }
-    /// ItemConsumeEffect409AB8/409B30: mode4/5 visit every provider id,
-    /// other rows the selected card's character.
+    /// Item consumption: modes 4/5 visit every provider id, other rows the
+    /// selected card's character.
     fn consume_targets(&self) -> Vec<u32> {
         if self.all {
             self.provider.entries().to_vec()
@@ -1633,17 +1618,16 @@ impl CampItemUse {
         }
         match self.phase {
             CampUsePhase::Selecting => {
-                // Card OnPush40D620: a shown warning takes Cross/Circle and is
-                // dismissed without a sound.
+                // A shown warning takes Cross/Circle and is dismissed without a
+                // sound.
                 if self.warning.is_some() {
                     if pressed & (crate::pad::CROSS | crate::pad::CIRCLE) != 0 {
                         self.delete_warning(sync);
                     }
                     return None;
                 }
-                // Card OnPush40D620 tests Cross (40D670) before Circle
-                // (40D6E8): with both pressed, Cross acts and Circle is not
-                // read.
+                // The card's push tests Cross before Circle: with both pressed,
+                // Cross acts and Circle is not read.
                 let busy = self.cards.iter().any(|card| !card.window.idle())
                     || self.ask.as_ref().is_some_and(|ask| !ask.window.idle());
                 if pressed & crate::pad::CROSS == 0 && pressed & crate::pad::CIRCLE != 0 {
@@ -1662,8 +1646,8 @@ impl CampItemUse {
                         self.cards[usize::from(self.selected)].eligible
                     };
                     if !valid {
-                        // CreateWarningWindow409770: kind6 shows0x36 (already
-                        // learned), mode1 shows0x37; other rows only warn.
+                        // Kind 6 shows 0x36 (already learned), mode 1 shows 0x37;
+                        // other rows only warn.
                         if let Some(message) = warning_message(&self.selection) {
                             let mut window =
                                 CampPafWindow::with_setup(758, self.geometry.member(758), sync)?;
@@ -1677,8 +1661,8 @@ impl CampItemUse {
                     if !window.play(92, self.geometry.member(92), true, sync) {
                         return None;
                     }
-                    // TargetOnPush40A42C writes child+E8=0; Init4086F4
-                    // selects userdata1 (Yes). Count's separate default differs.
+                    // The target's push leaves the ask's answer at 0; its init
+                    // selects Yes. Count's separate default differs.
                     self.ask = Some(CampUseLastAsk {
                         yes: true,
                         result: 0,
@@ -1714,17 +1698,16 @@ impl CampItemUse {
                     return None;
                 }
                 if pressed & crate::pad::CIRCLE != 0 || pressed & crate::pad::CROSS != 0 {
-                    // LastAsk OnPush408390 tests Cross (4083E4) before Circle
-                    // (408488): Cross decides on the cursor's answer.
+                    // The last-ask push tests Cross before Circle: Cross decides on
+                    // the cursor's answer.
                     let cross = pressed & crate::pad::CROSS != 0;
                     let yes = cross && ask.yes;
                     ask.result = if yes { 2 } else { 1 };
                     self.phase = CampUsePhase::AskResult;
                     self.input_release = true;
-                    // LastAsk OnPush408390: Cross on Yes calls the camp
-                    // listener's vt1C, CRadiCampBasic::SetNoExitShortCat
-                    // (true), not a sound; Cross on No plays OK and Circle
-                    // Cancel. The use effect owns the field recovery sound.
+                    // Cross on Yes blocks the camp's exit shortcut (true), not a
+                    // sound; Cross on No plays OK and Circle Cancel. The use effect
+                    // owns the field recovery sound.
                     return if yes {
                         None
                     } else if cross {
@@ -1744,14 +1727,14 @@ impl CampItemUse {
             }
             CampUsePhase::EffectVisible | CampUsePhase::ReturnVisible => {
                 if pressed & crate::pad::CROSS != 0 && self.selection.book_tactic().is_some() {
-                    // Work409EAC/409F88: kind6 calls DeleteEffect, then ends.
+                    // Kind 6 deletes its effect, then ends.
                     self.delete_order_get(sync);
                     self.phase = CampUsePhase::TargetDone;
                     self.result = 2;
                 } else if pressed & crate::pad::CROSS != 0 {
-                    // Work409EAC: with +144 stopped, the skip Updates the
-                    // cards (World::run_camp_use_input) and starts +144; +148
-                    // keeps running. It never calls ItemConsumeEffect again.
+                    // With the return timer stopped, the skip updates the cards
+                    // (World::run_camp_use_input) and starts it; the effect timer keeps
+                    // running. Item consumption never runs again.
                     if self.phase == CampUsePhase::EffectVisible {
                         self.end_effect();
                     } else {
@@ -1770,17 +1753,18 @@ impl CampItemUse {
             self.return_timer_bits = 0;
         }
     }
-    /// Work409FC8..40A0A4: +148 runs from PlayUseEffect until it passes 16,
-    /// also after a skip (409EAC only starts +144). Expiry Updates the cards
-    /// (the return value), stops +148 (7F7FFFFF) and restarts +144 at 0.
+    /// The effect timer runs from the use effect until it passes 16, also after a
+    /// skip (which only starts the return timer). Expiry updates the cards (the
+    /// return value), stops the effect timer (0x7F7FFFFF) and restarts the return
+    /// timer at 0.
     fn advance_effect(&mut self, sync: f32) -> bool {
         let mut update = false;
         if matches!(
             self.phase,
             CampUsePhase::EffectVisible | CampUsePhase::ReturnVisible
         ) {
-            // CCampPlayPafAnim::Run 3198B0 keeps running its window's PAF;
-            // past the end it holds the last (hidden) key.
+            // The PAF animation keeps running its window's PAF; past the end it
+            // holds the last (hidden) key.
             self.fx_clock_bits = (self.fx_clock() + sync.max(0.0))
                 .min(FX_CLOCK_LIMIT)
                 .to_bits();
@@ -1799,8 +1783,8 @@ impl CampItemUse {
             }
         }
         if self.phase == CampUsePhase::ReturnVisible && self.selection.book_tactic().is_some() {
-            // Work40A128: kind6 holds OrderGet until600, DeleteEffect, then
-            // finishes after610.
+            // Kind 6 holds the order-get window until 600, deletes the effect,
+            // then finishes after 610.
             self.return_timer_bits = (self.return_timer() + sync.max(0.0)).to_bits();
             if self.return_timer() > 610.0 {
                 self.phase = CampUsePhase::TargetDone;
@@ -2003,8 +1987,8 @@ impl World {
             let Some(seed) = self.session_seed.as_ref() else {
                 return Ok(());
             };
-            // Native411448 uses lhu, not lw: upper-word leader metadata is
-            // deliberately excluded before the signed-positive test411470.
+            // Party words are read as halfwords, not words: upper-word leader
+            // metadata is deliberately excluded before the signed-positive test.
             let party = seed.state.config.party();
             self.game_mode.menu.items_use_provider = Some(CampUseProvider::from_native_entries(
                 &party[..4]
@@ -2062,12 +2046,12 @@ impl World {
             .ok_or_else(|| unsupported("Camp Use sequence exhausted"))?;
         let people = &self.session_seed.as_ref().unwrap().state.people;
         let valid = if let Some(id) = selection.book_tactic() {
-            // IsCharaValid40B130: a tactic below0x32 that is not yet learned.
+            // A tactic below 0x32 that is not yet learned.
             vec![id < 0x32 && !flags.get(0x3b6 + u32::from(id))]
         } else {
-            // IsCharaValid40B210..40B3F0 field rows: mode1/2 ask IsItemUsed
-            // for the card; mode4 accepts every card when any provider id
-            // passes; other modes are valid. Current = config+830 owner.
+            // Field rows: modes 1/2 ask the item-used check for the card; mode 4
+            // accepts every card when any provider id passes; other modes are
+            // valid. Current is the config's current character.
             let current = people.get(selection.inventory_owner).map(|p| p.prefix());
             let used = |character: u32| {
                 field_item_used(
@@ -2114,8 +2098,8 @@ impl World {
             .map(|character| character.actor)
     }
 
-    /// USA40ABD0 selects the first same-team instance. HP ceiling and ailment
-    /// checks belong only to field IsItemUsed; battle asks native IsLive.
+    /// The first same-team instance is selected. HP ceiling and ailment checks
+    /// belong only to the field item-used check; battle asks whether it is live.
     fn battle_camp_item_eligible(&self, number: u32, effect: u16) -> bool {
         let character = self.battle.characters.iter().find(|character| {
             !character.effect && character.team == 0 && character.order.character == number
@@ -2138,17 +2122,17 @@ impl World {
             .game_mode
             .menu
             .items_use_provider
-            .ok_or_else(|| unsupported("battle Camp Use native party provider is absent"))?;
+            .ok_or_else(|| unsupported("battle Camp Use party provider is absent"))?;
         let orders = self
             .battle
             .runtime
             .as_ref()
-            .ok_or_else(|| unsupported("battle Camp Use native order owner is absent"))?
+            .ok_or_else(|| unsupported("battle Camp Use order owner is absent"))?
             .setup()
             .orders();
         let mut targets = Vec::new();
-        // Native40B6C8 indexes its provider by the number of admitted order
-        // rows, and repeats the source provider count as its outer loop bound.
+        // The provider is indexed by the number of admitted order rows, and
+        // the source provider count is repeated as the outer loop bound.
         for _ in 0..provider.count {
             let Some(&number) = provider.entries().get(targets.len()) else {
                 break;
@@ -2198,7 +2182,7 @@ impl World {
                 .and_then(|hero| self.battle.character(hero)?.target)
                 .and_then(|target| self.battle.character(target))
         {
-            // Native enemy window has no party card life/face owner.
+            // The enemy window has no party card life/face owner.
             targets.push((
                 BattleCampTarget {
                     actor: Some(target.actor),
@@ -2245,11 +2229,10 @@ impl World {
                 "battle Camp Use source changed before accepted Ask Work",
             ));
         }
-        // ItemConsumeEffect 409A10..409A1C stores the use through
-        // SetUseItemData (Camp+0x17C/+0x178, 4147C0): one slot, so a later
-        // accepted Use in the same Camp (possible after a kept row, whose
-        // SetItemData does not end Camp) replaces the earlier one, and Exit2
-        // runs only the last (410834..410844).
+        // Item consumption stores the use in one slot, so a later accepted
+        // Use in the same Camp (possible after a kept row, whose item data
+        // does not end Camp) replaces the earlier one, and exit 2 runs only
+        // the last.
         self.battle.progression.pending_camp_item_uses.clear();
         let Some(hero) = self.battle_camp_hero() else {
             return Ok(());
@@ -2257,7 +2240,7 @@ impl World {
         let selected = child
             .cards
             .get(usize::from(child.selected))
-            // ItemConsumeEffect409A08 uses number0 when no target window.
+            // Number 0 when there is no target window.
             .map_or(0, |card| card.character);
         let mut item = ItemUse {
             number: u32::from(child.selection.row.raw.item()),
@@ -2281,7 +2264,7 @@ impl World {
                 self.battle
                     .runtime
                     .as_ref()
-                    .ok_or_else(|| unsupported("battle Camp Use native order owner is absent"))?
+                    .ok_or_else(|| unsupported("battle Camp Use order owner is absent"))?
                     .setup()
                     .orders()
                     .iter()
@@ -2314,10 +2297,9 @@ impl World {
             .push(super::battle_effects::BattleCampItemUse { actor: hero, item });
         Ok(())
     }
-    /// Work409C44..409CE4 then 409DC0 for SE0x16: SetBeforeStatus on the
-    /// cards, ItemConsumeEffect4098E0's P24 HP writes, then the use sound.
-    /// Retail writes at once and never backs out; the item leaves the list
-    /// later (SetItemData405C90).
+    /// For SE 0x16: the before status on the cards, the P24 HP writes, then the
+    /// use sound. The writes happen at once and are never backed out; the item
+    /// leaves the list later.
     fn apply_camp_use_recovery(&mut self, child: &mut CampItemUse) -> io::Result<()> {
         self.require_field_effect_context()?;
         let targets = child.consume_targets();
@@ -2334,7 +2316,7 @@ impl World {
             &targets,
             child.selection.amount(),
         )?;
-        // Only HP is written: status+54 and every other prefix byte stay.
+        // Only HP is written: the ailment byte and every other prefix byte stay.
         let people = &mut self.session_seed.as_mut().unwrap().state.people;
         child.set_before_status(people);
         for patch in &patches {
@@ -2355,15 +2337,15 @@ impl World {
             }
         }
         child.phase = CampUsePhase::EffectVisible;
-        // The card facts stay until Work's Update (update_camp_use_cards).
+        // The card facts stay until the work's update (update_camp_use_cards).
         child.effect_timer_bits = 0;
         child.fx_clock_bits = 0;
         child.return_timer_bits = 0;
         self.play_camp_sound(use_sound(&child.selection));
         Ok(())
     }
-    /// SetBeforeStatus40C390 / Update40C720 rows for `character`; None when
-    /// the character has no life record (both return before writing).
+    /// The ability rows for `character`; None when the character has no life
+    /// record (both the before status and the update return before writing).
     fn camp_use_ability_stats(&self, character: u32) -> io::Result<Option<[i32; 4]>> {
         let Some(seed) = self.session_seed.as_ref() else {
             return Ok(None);
@@ -2375,9 +2357,9 @@ impl World {
         let items = ItemParameters::parse(bytes, bytes.len() / 28)?;
         ability_stats(person, &items).map(Some)
     }
-    /// Update40D380 on the cards Work selects: the base Update40D810 redraws
-    /// the live facts (it returns early without a life), then grow mode
-    /// overrides object13. Enemy cards are a different class.
+    /// Updates the cards the work selects: the base update redraws the live facts
+    /// (it returns early without a life), then grow mode overrides object 13.
+    /// Enemy cards are a different class.
     fn update_camp_use_cards(&self, child: &mut CampItemUse) {
         let grow = child.selection.grow();
         for slot in child.updated_slots() {
@@ -2396,10 +2378,9 @@ impl World {
             card.update_hp_number(life, grow);
         }
     }
-    /// Work409C44..409CE4 then 409DC0 for every field writer except 0x16:
-    /// SetBeforeStatus, ItemConsumeEffect4098E0 (ExecuteSpecialEffect_Main
-    /// per target), PlayUseEffect, then the use sound. Retail writes at once
-    /// and never backs out. The staged copy only keeps a port refusal of an
+    /// For every field writer except 0x16: the before status, the item's special
+    /// effect per target, the use effect, then the use sound. The writes happen at
+    /// once and are never backed out. The staged copy only keeps a refusal of an
     /// unowned writer from leaving half a batch; all of it publishes here.
     fn apply_camp_use_field_effect(
         &mut self,
@@ -2427,7 +2408,7 @@ impl World {
                 &mut staged_random,
             )?;
         }
-        // 409C44..409CDC: SetBeforeStatus reads the lives before the writes.
+        // The before status reads the lives before the writes.
         child.set_before_status(&seed.state.people);
         for card in &mut child.cards {
             let before = seed.state.people.get(card.character);
@@ -2444,17 +2425,17 @@ impl World {
         *random = staged_random;
         child.set_feedback(feedback);
         child.phase = CampUsePhase::EffectVisible;
-        // The card facts stay until Work's Update (update_camp_use_cards).
+        // The card facts stay until the work's update (update_camp_use_cards).
         child.effect_timer_bits = 0;
         child.fx_clock_bits = 0;
         child.return_timer_bits = 0;
         self.play_camp_sound(use_sound(&child.selection));
         Ok(())
     }
-    /// Work409CD0..409CE4 kind6: SetGetTacticsBook, then ItemConsumeEffect,
-    /// whose ExecuteSpecialEffect_Main SE0x56 (group9, field only, value(+8)
-    /// below 0x32) sets config flag 0x3B6+value there and then, before
-    /// PlayUseEffect40D090 opens CCampOrderGetWindow (Setup0x1CC, entry0x1CE).
+    /// Kind 6: mark the tactics book, then consume the item, whose SE 0x56
+    /// (group 9, field only, value below 0x32) sets config flag 0x3B6+value there
+    /// and then, before the use effect opens the order-get window (setup 0x1CC,
+    /// entry 0x1CE).
     fn apply_camp_use_book(
         &mut self,
         child: &mut CampItemUse,
@@ -2481,17 +2462,15 @@ impl World {
         child.effect_timer_bits = 0;
         child.fx_clock_bits = 0;
         child.return_timer_bits = 0;
-        // Books are mode1: Work409DC0 plays the grow sound for them too.
+        // Books are mode 1: they play the grow sound too.
         self.play_camp_sound(use_sound(&child.selection));
         Ok(())
     }
-    /// List Work406510..40657C -> SetItemData405C90 with the Act window's
-    /// result 4 and count 1. No owner (405D4C) or a row without +15 bit 0x40
-    /// (405DA4..405DB0) returns at once. In the field a +16 bit 0x10 row goes
-    /// through DeletePossessionItem (405E80), any other through
-    /// SetPossessionItem(item, -count) (405E98) with its result ignored, then
-    /// config flag 0x1B5 is cleared (405EE0..405F14). Retail never refuses or
-    /// undoes anything here.
+    /// The list removes the item with the action window's result 4 and count 1.
+    /// No owner, or a row without parameter byte 0x15 bit 0x40, returns at once.
+    /// In the field a byte 0x16 bit 0x10 row is deleted outright and any other
+    /// loses `count` with the result ignored; then config flag 0x1B5 is cleared.
+    /// Nothing here refuses or undoes anything.
     fn consume_camp_use(&mut self, child: &CampItemUse, flags: &mut EventFlags) -> io::Result<()> {
         if !child.selection.consumes() {
             return Ok(());
@@ -2520,9 +2499,9 @@ impl World {
             .update_script_domains(flags, seed.state.global_values);
         Ok(())
     }
-    /// Retail has no Camp Use lease: HP and owner writers write directly while
-    /// a Use is on screen and nothing is undone. Kept only for its callers
-    /// outside Camp until they drop the call (fix-camp-use-a.md wiring).
+    /// There is no Camp Use lease: HP and owner writers write directly while a
+    /// Use is on screen and nothing is undone. Kept only for its callers outside
+    /// Camp.
     pub(crate) fn require_camp_use_write_access(
         &mut self,
         _character: Option<u32>,
@@ -2530,9 +2509,9 @@ impl World {
     ) -> io::Result<()> {
         Ok(())
     }
-    /// The Camp owner is going away (TaskEnd, accepted exit, save): the Use
-    /// windows go with it and nothing is undone. An applied effect stays, and
-    /// an item SetItemData405C90 has not removed yet stays in the list.
+    /// The Camp owner is going away (task end, accepted exit, save): the Use
+    /// windows go with it and nothing is undone. An applied effect stays, and an
+    /// item the list has not removed yet stays in the list.
     pub fn cancel_camp_item_use_for_owner_change(&mut self, _domain: &str) -> io::Result<()> {
         self.game_mode.menu.items_use = None;
         if self.game_mode.menu.items_focus == Some(CampItemsFocus::Use) {
@@ -2551,19 +2530,19 @@ impl World {
         };
         let before = child.phase;
         let sound = child.input(pad.held, pad.pressed, directions, sync);
-        // LastAsk OnPush 0x408438: Yes calls SetNoExitShortCat(true).
+        // LastAsk Yes blocks the camp's exit shortcut.
         if before == CampUsePhase::Asking
             && child.phase == CampUsePhase::AskResult
             && child.ask.as_ref().is_some_and(|ask| ask.result == 2)
         {
             self.game_mode.menu.no_exit_shortcut = true;
         }
-        // Work409EAC..409F80: the skip Updates the cards in the same Work
-        // (not the ability window, which only the +148 expiry updates).
+        // The skip updates the cards in the same work (not the ability window,
+        // which only the effect expiry updates).
         if before == CampUsePhase::EffectVisible && child.phase == CampUsePhase::ReturnVisible {
             self.update_camp_use_cards(&mut child);
         }
-        // OnCursorMoveStart40A6FC: a card move rebuilds the ability window.
+        // A card move rebuilds the ability window.
         if child
             .ability
             .as_ref()
@@ -2586,8 +2565,8 @@ impl World {
             self.play_camp_sound(CampSound::Cursor);
         }
     }
-    /// At most one old child result crosses a Work boundary in one Run.
-    /// `random` is the native Random(unsigned) table (SE0x34's draw).
+    /// At most one old child result crosses a work boundary in one frame.
+    /// `random` is the Random(unsigned) table (SE 0x34's draw).
     pub(crate) fn advance_camp_item_use(
         &mut self,
         flags: &mut EventFlags,
@@ -2604,8 +2583,8 @@ impl World {
                     if child.ask.as_ref().unwrap().result == 2 {
                         if child.selection.battle {
                             self.queue_battle_camp_item_use(&child, flags)?;
-                            // Battle Work DeleteThis(false) bypasses recovery
-                            // display timers. Consumption stays with Action.
+                            // Battle deletion bypasses the recovery display timers.
+                            // Consumption stays with the action.
                             child.phase = CampUsePhase::TargetDone;
                             child.result = 2;
                             child.exit_cards(sync);
@@ -2624,8 +2603,8 @@ impl World {
                             child.phase = CampUsePhase::Selecting;
                         }
                     }
-                    // Target Work consumes completed LastAsk before DeleteThis
-                    // starts94. Recovery does not wait for its retirement.
+                    // Target work consumes the completed LastAsk before its deletion
+                    // starts. Recovery does not wait for its retirement.
                     child.ask.as_mut().unwrap().window.play_exit(
                         94,
                         child.geometry.member(94),
@@ -2636,7 +2615,7 @@ impl World {
                 CampUsePhase::EffectVisible | CampUsePhase::ReturnVisible => {
                     if child.advance_effect(sync) {
                         self.update_camp_use_cards(&mut child);
-                        // Work40A078: +150's Update follows the cards'.
+                        // The ability window's update follows the cards'.
                         if let Some(character) = child.ability.as_ref().map(|a| a.character) {
                             let stats = self.camp_use_ability_stats(character)?;
                             child.ability.as_mut().unwrap().update(stats);
@@ -2645,8 +2624,8 @@ impl World {
                     Ok(false)
                 }
                 CampUsePhase::TargetDone | CampUsePhase::ActionResultPending => {
-                    // ActionWork4077B0..40786C: Use maps Target result2 to
-                    // result4/count1, marks Action done and deletes Target.
+                    // The action work maps Use's target result 2 to result 4/count 1,
+                    // marks the action done and deletes Target.
                     if let Some(action) = self.game_mode.menu.items_action.as_mut() {
                         action.result = 4;
                         action.count = 1;
@@ -2657,12 +2636,10 @@ impl World {
                 }
                 CampUsePhase::ConsumePending => {
                     if child.selection.battle {
-                        // SetItemData405C90 mode 4 returns at once for a row
-                        // without +15 bit 0x40 (405DA4..405DB0). A consumed
-                        // row with flag 220 set calls SetDirectEnd(true)
-                        // (405EA8..405ECC, the Exit request), plays OK
-                        // (+0xD0 vt8, 405ED0..405ED8) and clears flag 0x1B5
-                        // (405EE0..405F14); it does not remove the row.
+                        // Item data mode 4 returns at once for a row without parameter
+                        // byte 0x15 bit 0x40. A consumed row with flag 220 set requests
+                        // the direct exit, plays OK and clears flag 0x1B5; it does not
+                        // remove the row.
                         if child.selection.consumes() {
                             self.play_camp_sound(super::game_mode::CampSound::Ok);
                             flags.set(437, false);
@@ -2671,12 +2648,10 @@ impl World {
                             }
                             self.game_mode.menu.request = Some(super::game_mode::CampRequest::Exit);
                         }
-                        // List Work406584..4065EC runs either way: delete the
-                        // Act window, rebuild the list (UpdateItemData,
-                        // InitListCursor), arm the icons (+2D6) and
-                        // SetNoExitShortCat(false). A kept row leaves Camp
-                        // open on the list; the use SetUseItemData stored
-                        // (409A18) waits for Exit2's BtlItemUse (410844).
+                        // The list work runs either way: delete the action window,
+                        // rebuild the list and its cursor, arm the icons and unblock the
+                        // exit shortcut. A kept row leaves Camp open on the list; the
+                        // stored use waits for exit 2's battle item use.
                         child.phase = CampUsePhase::Consumed;
                         self.game_mode.menu.items_action = None;
                         self.game_mode.menu.no_exit_shortcut = false;
@@ -2685,9 +2660,8 @@ impl World {
                         self.refresh_camp_presentations(Some(flags))?;
                         return Ok(true);
                     }
-                    // List Work406510..4065EC: SetItemData, delete the Act
-                    // window, rebuild the list, arm the icons (+2D6) and
-                    // SetNoExitShortCat(false). No check, no warning.
+                    // The list work: item data, delete the action window, rebuild the
+                    // list, arm the icons and unblock the exit shortcut. No check, no warning.
                     self.consume_camp_use(&child, flags)?;
                     child.phase = CampUsePhase::Consumed;
                     self.game_mode.menu.items_action = None;
@@ -2746,12 +2720,11 @@ impl World {
     }
 }
 
-/// USA `CRadiCampBasic::BtlItemUse` 40ED80..40EE98, the mode it hands the
-/// hero's `DoUseItem` (vtable+0x1CC a2). ITEM_PARAMETER byte +0x15 bits 3..5
-/// equal to 4 or 5 is the party form: 2 for target -1, else 1 (40ED98..40EDB4).
-/// Otherwise 3, a character pointer, except that a chosen target (not -1)
-/// with effect low bits 0x7C sends its packed number and instance as 4
-/// (40EE90..40EECC); the target -1 arm 40EDC0..40EE08 jumps past that test.
+/// The mode the camp hands the hero's item use. Parameter byte 0x15 bits 3..5
+/// equal to 4 or 5 is the party form: 2 for target -1, else 1. Otherwise 3, a
+/// character pointer, except that a chosen target (not -1) with effect low
+/// bits 0x7C sends its packed number and instance as 4; the target -1 arm
+/// skips that test.
 fn battle_item_use_target_type(mode: u8, effect: u16, target: u32) -> u8 {
     if matches!(mode, 4 | 5) {
         if target == u32::MAX { 2 } else { 1 }

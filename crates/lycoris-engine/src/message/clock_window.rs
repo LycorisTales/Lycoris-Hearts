@@ -17,7 +17,7 @@ pub const EXIT_PAF: u16 = 14;
 pub const TO_DAY_PAF: u16 = 16;
 pub const TO_NIGHT_PAF: u16 = 18;
 
-/// Durations decoded from the retail PAF records.
+/// Durations decoded from the PAF records.
 pub const ENTRY_FRAMES: f32 = 9.0;
 pub const EXIT_FRAMES: f32 = 9.0;
 pub const FACE_TRANSITION_FRAMES: f32 = 17.0;
@@ -59,7 +59,7 @@ pub struct ClockTransitionState {
 // equality is the same snapshot convention used by the other window clocks.
 impl Eq for ClockTransitionState {}
 
-/// Renderer-facing state. Entry and exit remain explicit because the native
+/// Renderer-facing state. Entry and exit remain explicit because the
 /// nine-frame translations are visible even though the clock accepts no input.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClockWindowSnapshot {
@@ -76,7 +76,7 @@ pub struct ClockWindowSnapshot {
 
 impl Eq for ClockWindowSnapshot {}
 
-/// The native card and its base-window presentation state.
+/// The clock card and its base-window presentation state.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClockWindow {
     shown: bool,
@@ -228,9 +228,9 @@ impl ClockWindow {
     }
 }
 
-/// The retail face test uses an unsigned day remainder and deliberately keeps
+/// The face test uses an unsigned day remainder and deliberately keeps
 /// exactly 06:00:00 and 18:00:00 on the previous face; the +1 thresholds are
-/// visible in both `Init` and `Run`.
+/// visible both when the clock opens and while it runs.
 #[must_use]
 pub const fn face_at(world_ticks: i32) -> ClockFace {
     let tick = (world_ticks as u32) % DAY_TICKS;

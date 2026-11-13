@@ -231,12 +231,8 @@ fn synthetic_rig() -> io::Result<DynamicsRig> {
 
 /// A point-volume emitter at a fixed rate with no launch, no acceleration and a
 /// timed life: the smallest emitter that spawns every tick and dies on a clock,
-/// so births and deaths are both exercised.
-///
-/// `particles.md` §3's per-spawn budget for a point volume is 0 fast draws and
-/// 0 Knuth draws, and launch mode 0 draws none either, so this emitter's whole
-/// draw cost is the colour block — which makes the published counts a
-/// statement about the two generators rather than about the volume.
+/// so births and deaths are both exercised. A point volume and launch mode 0
+/// draw no random words, so the published counts reflect only the colour block.
 fn synthetic_emitter() -> EmitterParameters {
     EmitterParameters {
         orbit: Default::default(),
@@ -252,14 +248,14 @@ fn synthetic_emitter() -> EmitterParameters {
         pool_size: 16,
         connection: 0,
         renderer: 0,
-        // `SSFPARTICLE+0x20`/`+0x24`/`+0x34`: renderer 0 is the dot renderer,
+        // Particle record `+0x20`/`+0x24`/`+0x34`: renderer 0 is the dot renderer,
         // so the line width, the stream-vertex spacing and the tail fade are
         // all inert here, as they are on every fixture map.
         width: 0.0,
         extend_line: 0.0,
         tail_alpha_step: 0.0,
         kind: 0,
-        // `SSFPARTICLE+0x2E`/`+0x58`: unlit, so no colour rate is ever formed
+        // Particle record `+0x2E`/`+0x58`: unlit, so no colour rate is ever formed
         // for this synthetic emitter and its published counts are the two
         // generators' alone.
         light_enable: false,
@@ -330,8 +326,8 @@ struct TestAssets {
     actor_pack_asks: usize,
     /// Every `dynamics_rig` ask, so a case can pin "one ask per actor".
     rig_asks: usize,
-    /// The value an id-91/92 channel writes into `emitter+0x3EC` on the track
-    /// named `EFFECT00`, and the id-93/94 counterpart for `+0x3F0`. `None` is
+    /// The value an id-91/92 channel writes into the emitter's rate on the
+    /// track named `EFFECT00`, and its id-93/94 counterpart. `None` is
     /// "the running clip carries no such channel", which is the state every
     /// other case runs in.
     emit_rate: Option<f32>,
@@ -721,7 +717,7 @@ fn session_with(
     let mut options = common::session_options();
     // Existing simulation fixtures explicitly exercise preview continuation.
     options.policy.accuracy = lycoris_engine::accuracy::AccuracyPolicy::Preview;
-    // D009: independent fast LCG and shared session Knuth are explicit inputs.
+    // The independent fast LCG and the shared session Knuth are explicit inputs.
     options.policy.particle_fast_seed = seeds.0;
     options.random = lycoris_engine::rng::EngineRandom::from_seed(seeds.1);
 
@@ -852,9 +848,9 @@ fn the_floor_follow_regrounds_an_actor_on_the_displayed_maps_landscape() -> io::
         .ok_or_else(|| io::Error::other("no actor was created"))?;
     assert!(
         actor.floor.landscape_follow,
-        "the RCAD block set [character+0x0A] bit 3, so the follow is armed"
+        "the RCAD block set the character's landscape-follow bit, so the follow is armed"
     );
-    assert!(actor.floor_hit, "GetCrossVector answered a surface");
+    assert!(actor.floor_hit, "the ground query answered a surface");
     assert!(
         actor.floor_regrounded,
         "the follow is armed, the map owns a landscape and the cast answered, so this actor's Y \
@@ -893,8 +889,8 @@ fn the_floor_follow_regrounds_an_actor_on_the_displayed_maps_landscape() -> io::
 // ---------------------------------------------------------------------------
 
 /// **Engine evidence + host machinery.** One rig integrates inside the Run at
-/// the Dynamics stage of `ENGINE_STAGES`, gravity pulls the free joint to `+Y`
-/// (`dynamics.md`, "Gravity pulls to **+Y**"), and a checkpoint round trip
+/// the Dynamics stage of `ENGINE_STAGES`, gravity pulls the free joint to `+Y`,
+/// and a checkpoint round trip
 /// restores the swing rather than snapping the joint to rest.
 #[test]
 fn a_dynamics_rig_integrates_inside_a_run_and_survives_a_replay() -> io::Result<()> {
@@ -926,8 +922,8 @@ fn a_dynamics_rig_integrates_inside_a_run_and_survives_a_replay() -> io::Result<
     assert!(stats.dynamics_ticks >= 10, "one advance a Run: {stats:?}");
     assert!(stats.dynamics_joints >= 20, "two joints a Run: {stats:?}");
 
-    // The free joint has fallen: `external_force` adds `gvDt.y * dt * dt` on
-    // the Y lane only, and `gvDt.y` is +980.
+    // The free joint has fallen: `external_force` adds gravity's Y (+980)
+    // times `dt * dt` on the Y lane only.
     let free = rig
         .rig
         .joint_position(0, 1)
@@ -1192,7 +1188,7 @@ fn keep_running(mut words: Vec<u32>) -> Vec<u32> {
     words
 }
 fn read_random_value(destination: u32) -> Vec<u32> {
-    // Command14: assign, destination event value, source event value 0.
+    // Command 0x14: assign, destination event value, source event value 0.
     command(0x14, 0, &[0x110, destination, 0])
 }
 fn shared_rng_session(
@@ -1292,9 +1288,9 @@ fn shared_knuth_command38_interleaves_script_reads_refusals_and_replay() -> io::
             "the actor phase must not rewind Command38 fast draws"
         );
         let position = session.world().particles.engines[0].pool.position[0];
-        // USA2CEE94 always passes the resolved point, here the source
-        // character's root at the origin, so Emit never takes its NULL-vector
-        // arm through the emitter node's own +10 X frame.
+        // The command always passes the resolved point, here the source
+        // character's root at the origin, so the emit never falls back to
+        // the emitter node's own frame.
         for axis in 0..3 {
             assert!(
                 (position[axis] - expected[axis]).abs() < 0.00001,
@@ -1332,9 +1328,9 @@ fn shared_knuth_strict_failure_rolls_back_scene_script_and_particle_draws() -> i
     words.extend(command(0x22, 1, &[selector(1, 0)]));
     words.extend(keep_running(read_random_value(40)));
     words.extend(keep_running(particle_control(1, 0, b"EFFECT00", 1)));
-    // Both native Command68 parameters are authored. The combined AA /
-    // CPersistence form reaches its unqualified CPersistence owner after
-    // the same script and particle draws; missing RBAD is a native return.
+    // Both command 0x68 parameters are authored. The combined AA /
+    // persistence form reaches its unqualified persistence owner after the
+    // same script and particle draws; a missing RBAD simply returns.
     words.extend(command(0x68, 3, &[0.5f32.to_bits(), 0]));
     let mut session = shared_rng_session(words, parameters)?;
     session.advance(1)?;
@@ -1343,7 +1339,7 @@ fn shared_knuth_strict_failure_rolls_back_scene_script_and_particle_draws() -> i
     let digest = session.last_digest().to_owned();
     let error = session
         .advance(1)
-        .expect_err("CPersistence interrupts after the burst");
+        .expect_err("persistence interrupts after the burst");
     assert_eq!(error.kind(), io::ErrorKind::Unsupported);
     assert_eq!(session.accuracy_stop().unwrap().finding, "CB10d");
     assert_eq!(session.interpreter().random.state(), before);

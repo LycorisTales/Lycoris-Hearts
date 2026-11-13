@@ -1,5 +1,5 @@
-//! Source-prepared USA battle tables. Live persons still come from PersonalStore;
-//! this snapshot preserves native defaults and immutable enemy/item/reward data.
+//! Source-prepared battle tables. Live persons still come from PersonalStore;
+//! this snapshot preserves the game's defaults and immutable enemy/item/reward data.
 use lycoris_core::{DiskIndex, GameBuild};
 use lycoris_formats::{
     apc::ApcLimits,
@@ -156,7 +156,7 @@ pub struct PreparedCombatData {
     table_bytes: usize,
 }
 
-/// One native enemy record in the common (sixteen-word name) layout.
+/// One enemy record in the common (sixteen-word name) layout.
 const ENEMY_STRIDE: usize = 0x6C;
 /// Japanese person and enemy records hold eight name words at +0x2C, not
 /// sixteen; every later field sits this many bytes earlier.
@@ -183,7 +183,7 @@ fn widen_japanese_names(bytes: &[u8], native_stride: usize) -> io::Result<Vec<u8
 }
 
 impl PreparedCombatData {
-    /// `build` selects the native person/enemy record layout; Japanese records
+    /// `build` selects the disc's person/enemy record layout; Japanese records
     /// are widened to the common layout the engine reads.
     pub fn load(
         source: &dyn AssetSource,

@@ -39,8 +39,8 @@ pub(crate) struct Frame<'a> {
     pub target: [u32; 2],
 }
 
-/// Initialize0x0028BE34 defaults1. Character loads restore the map's cached
-/// mode (AttachData0x00298324), so absent actor carriers never overwrite it.
+/// The capture mode defaults to 1. Character loads restore the map's cached
+/// mode, so absent actor carriers never overwrite it.
 pub(crate) fn capture_mode(modes: impl IntoIterator<Item = Option<u8>>) -> io::Result<u8> {
     let mut selected = None;
     for mode in modes.into_iter().flatten() {
@@ -148,7 +148,7 @@ fn next_serial() -> u64 {
     SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Fit to window: how far `camera`'s canvas window extends its retail
+/// Fit to window: how far `camera`'s canvas window extends its base
 /// window on each axis, exactly `[1, 1]` when no canvas is set.
 pub(crate) fn canvas_scale(camera: &lycoris_render::view::GameCamera) -> [f32; 2] {
     let (window, canvas) = (camera.window(), camera.canvas());
@@ -159,7 +159,7 @@ pub(crate) fn canvas_scale(camera: &lycoris_render::view::GameCamera) -> [f32; 2
     })
 }
 
-/// The AA extent both bucket-8 filters work in: the retail 576x416 GS
+/// The AA extent both bucket-8 filters work in: the base 576x416 GS
 /// pixels about 2048, grown with the Fit to window canvas so the UVs and
 /// capture mode 0's right/bottom rejection span the whole canvas. Mosaic
 /// blocks and wave amplitudes stay in GS pixels, following the 3-D camera.
@@ -170,7 +170,7 @@ pub(crate) fn canvas_aa_size(camera: &lycoris_render::view::GameCamera) -> [f32;
 }
 
 /// The shared texture's size: the capture profile grown with the canvas,
-/// so a texel keeps its retail size in GS pixels (a mosaic block stays the
+/// so a texel keeps its base size in GS pixels (a mosaic block stays the
 /// same size on screen as in 16:9). The profile itself when no canvas is set.
 /// Where the composed 16:9 frame starts in the shared texture, in texels:
 /// half the texels the canvas added on each axis. Mosaic blocks are counted
@@ -194,7 +194,7 @@ fn snapshot_dimensions(profile: [u32; 2], scale: [f32; 2]) -> io::Result<[u32; 2
             continue;
         }
         // The canvas is capped at FIT_EXTENSION_MAX, far inside the shared
-        // texture's 4096; a degenerate camera window keeps the retail size
+        // texture's 4096; a degenerate camera window keeps the base size
         // rather than stopping the picture.
         let size = *dimension as f32 * scale;
         if size.is_finite() {
@@ -256,7 +256,7 @@ fn profile(mode: u8) -> io::Result<[u32; 2]> {
     }
 }
 
-/// FilterPrepare's copy of the shared framebuffer into CFilterTexture,
+/// The copy of the shared framebuffer into the filter texture,
 /// `capture_fragment`, and the source binding it reads through.
 struct CaptureProgram {
     layout: wgpu::BindGroupLayout,
@@ -383,10 +383,9 @@ fn capture_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     })
 }
 
-/// USA SearchTexture 0x269E40 hands records naming FilterTexture
-/// CFilterTexture's own texture: the frame painted before bucket 8, through
-/// FilterPrepare's PSMCT16/TEXA conversion. `_$Vu1ScreenUVShader` reads it back
-/// at each vertex's own projected position, so the host copy keeps the
+/// Records naming FilterTexture sample the filter texture: the frame painted
+/// before bucket 8, through a PSMCT16/TEXA conversion. The screen-UV shader
+/// reads it back at each vertex's own projected position, so the host copy keeps the
 /// target's resolution and that mapping stays one pixel per pixel.
 pub(crate) struct FilterTextureCapture {
     view: wgpu::TextureView,
@@ -404,7 +403,7 @@ impl FilterTextureCapture {
         let bind = program.bind(device, source, &uniform);
         let view = device
             .create_texture(&wgpu::TextureDescriptor {
-                label: Some("CFilterTexture"),
+                label: Some("filter texture"),
                 size: wgpu::Extent3d {
                     width: target[0],
                     height: target[1],
@@ -461,7 +460,7 @@ impl FilterTextureCapture {
             self.mode.set(Some(mode));
         }
         let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("CFilterTexture before bucket8"),
+            label: Some("filter texture before bucket 8"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &self.view,
                 depth_slice: None,
@@ -517,8 +516,8 @@ impl WaveFilterPass {
                 },
             ],
         });
-        // FilterPrepare0x001D5B28..50: mode0 TEX1=1 (nearest); the reduced
-        // captures use TEX1=0x61 (linear). No host-dependent sampling choice.
+        // Mode 0 samples with TEX1=1 (nearest); the reduced captures use
+        // TEX1=0x61 (linear). No host-dependent sampling choice.
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
@@ -762,8 +761,8 @@ impl WaveFilterPass {
                 projected.push(result);
             }
             for (ordinal, triangle) in mesh.triangles.iter().enumerate() {
-                // AddFilter0x001D6A20..38: the latest three bad bits suppress
-                // this kick. Mesh records fan/strip kick history separately.
+                // The latest three bad bits suppress this kick. Mesh records fan/strip
+                // kick history separately.
                 if !lycoris_render::wave_filter::triangle_visible(mesh, ordinal, &projected)? {
                     continue;
                 }

@@ -12,8 +12,8 @@ fn walk(half_x: f32, half_z: f32, box_shape: bool) -> WalkVolume {
     }
 }
 
-/// GetMoveCollisionPosition 2A1F78..2A1FF8: fast_sincosf of the yaw, the
-/// mula.s/madd.s turn of (+0x0, +0x8), add.s onto the root.
+/// The move collision position: fast sin/cos of the yaw, the mula.s/madd.s
+/// turn of the (x, z) offset, add.s onto the root.
 #[test]
 fn move_collision_position_turns_the_offset_with_fast_sincosf() {
     let world = [100.0, -7.0, 50.0];
@@ -32,7 +32,7 @@ fn move_collision_position_turns_the_offset_with_fast_sincosf() {
     assert_eq!(get_move_collision_position(world, zero, yaw), world);
 }
 
-/// IsCrossLines 2A5660: strict straddling on both segments, a non-zero cross
+/// Line crossing: strict straddling on both segments, a non-zero cross
 /// product, and the VU0 crossing point.
 #[test]
 fn is_cross_lines_needs_a_strict_straddle() {
@@ -51,9 +51,9 @@ fn is_cross_lines_needs_a_strict_straddle() {
     );
 }
 
-/// IsCrossLineAndCircle 2A54D0: the nearer root from the outside start, then
-/// the IsCrossLines check through H +/- (dz, dx). A 45-degree line makes that
-/// check degenerate (dx*dx - dz*dz = 0), so retail reports no crossing even
+/// Line and circle crossing: the nearer root from the outside start, then the
+/// line crossing check through H +/- (dz, dx). A 45-degree line makes that
+/// check degenerate (dx*dx - dz*dz = 0), so it reports no crossing even
 /// through the centre.
 #[test]
 fn is_cross_line_and_circle_takes_the_nearer_root_and_misses_diagonals() {
@@ -81,7 +81,7 @@ fn is_cross_line_and_circle_takes_the_nearer_root_and_misses_diagonals() {
     );
 }
 
-/// CreateCollisionSquare 2A1A00 and IsPointInSquare 2A53E0.
+/// Collision square construction and the point-in-square test.
 #[test]
 fn collision_square_corners_follow_create_collision_square() {
     let volume = walk(10.0, 5.0, true);
@@ -108,7 +108,7 @@ fn collision_square_corners_follow_create_collision_square() {
     assert!(!is_point_in_square(&square, [20.0, 2.0]));
 }
 
-/// CollisionCheckOfChara2 2A4058..2A40F4: with no push length the differ
+/// Character collision: with no push length the differ
 /// moves by the unit heading; SQUARE_RADIANT[15] is -1, so a box fully
 /// containing a circle centre pushes along the centre line.
 #[test]

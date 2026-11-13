@@ -1,19 +1,14 @@
-// PS2 framebuffer colour arithmetic, kept in integer GS byte space.
+// GS framebuffer colour arithmetic, kept in integer GS byte space: 0..255
+// bytes, where 128 is 1.0 for a MODULATE multiply and the ALPHA register's C
+// term. Nothing performs an sRGB transfer; every attachment is Rgba8Unorm.
 //
-// Everything below works on 0..255 GS bytes, where 128 is 1.0 for a MODULATE
-// multiply and for the ALPHA register's C term. Nothing performs an sRGB
-// transfer; every attachment is Rgba8Unorm (render-scene-audit.md finding 3).
-//
-// Exactness: Ct and Cf are whole bytes in 0..255, so Ct*Cf <= 65025 is exact in
-// f32 and the divide by 128 is a power of two, which makes floor(Ct*Cf/128) the
-// GS's (Ct*Cf)>>7 bit for bit. Cf itself is interpolated, and the interpolation
-// is where a float shader stops matching the GS's fixed-point Gouraud walk.
-// The GS walks RGBA in screen space; the inspection camera's equal W used to
-// hide that a game camera's unequal W made default perspective interpolation
-// wrong. Add and Subtract quantize their source contributions before hardware
-// blending. Alpha reads the preceding destination through fs_feedback and
-// performs its signed GS shift before adding D. All four framebuffer channels
-// store native bytes/255; As/128 remains only the RGB blending multiplier.
+// Ct and Cf are whole bytes, so Ct*Cf <= 65025 is exact in f32 and
+// floor(Ct*Cf/128) is the GS's (Ct*Cf)>>7 bit for bit; only the interpolated
+// Cf departs from the GS's fixed-point screen-space walk. Add and Subtract
+// quantize their source contributions before hardware blending. Alpha reads
+// the preceding destination through fs_feedback and performs its signed GS
+// shift before adding D. All four channels store native bytes/255; As/128
+// remains only the RGB blending multiplier.
 
 struct Camera {
     clip_rows: array<vec4<f32>, 4>,
@@ -21,7 +16,7 @@ struct Camera {
     // x, y: fog A and B; z: fog on; w: Settings' Cut-out Edges (1 = Smooth).
     fog: vec4<f32>,
     fog_colour: vec4<f32>,
-    // xyz eye; w native camera far plane (0 for inspection).
+    // xyz eye; w the game camera's far plane (0 for inspection).
     eye_world: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
@@ -42,38 +37,37 @@ const FLAG_PREMULTIPLY: u32 = 2u;
 const FLAG_ALPHA_TEST: u32 = 4u;
 
 const FLAG_FOGGED: u32 = 8u;
-// `_$Vu1SphereMapReflectionShader`, second-pass selector 8.
+// The sphere-map reflection shader, second-pass selector 8.
 const FLAG_SPHERE_MAP: u32 = 16u;
-// Native Add truncates its source contribution before ONE+ONE blending.
+// Add truncates its source contribution before ONE+ONE blending.
 const FLAG_GS_ADD_TRUNCATE: u32 = 32u;
 // floor(-Cs*As/128) is -ceil(Cs*As/128), including non-integral products.
 const FLAG_GS_SUBTRACT_CEIL: u32 = 64u;
 // Program 3 emits GS POINT. Host triangles cover its one native raster pixel.
 const FLAG_PARTICLE_POINT: u32 = 128u;
-// USA20E878..884 extracts node+59D bit1 into renderer FBA_1. This affects
-// the written alpha byte after pixel tests and RGB blending, never their As.
+// The node's framebuffer-alpha flag sets FBA_1. This affects the written
+// alpha byte after pixel tests and RGB blending, never their As.
 const FLAG_FRAMEBUFFER_ALPHA: u32 = 256u;
-// `_$Vu1ScreenUVShader` over CFilterTexture: ST is the vertex's own projected
-// position in the frame captured before bucket 8. The bound image is that
+// The screen-UV shader over the filter texture: ST is the vertex's own
+// projected position in the frame captured before bucket 8. The bound image is that
 // capture at target resolution, so the texel is its pixel under the fragment.
 const FLAG_SCREEN_CAPTURE: u32 = 512u;
-// TEST_1 DATE=1, DATM=1 (CPolygonObject::ChangeParameter USA 20E89C..20E8F4
-// from object +0x59C == 2, node flag 0x400): a pixel is drawn only where the
+// TEST_1 DATE=1, DATM=1 (destination-alpha mode 2, node flag 0x400): a
+// pixel is drawn only where the
 // destination alpha byte's bit 7 is set. The host reads that byte from the
 // destination snapshot captured before this record's layer.
 const FLAG_DESTINATION_ALPHA_TEST: u32 = 1024u;
-// Program 4 (`vu1_lineparticle_renderer`) emits a GS LINESTRIP. Each host
+// Program 4 (line particles) emits a GS LINESTRIP. Each host
 // segment is a quad whose vertices carry the other end in `normal_world` and
 // their side in `uv.x`; it is widened to one native raster pixel here.
 const FLAG_PARTICLE_LINE: u32 = 2048u;
-// Program 8 (`vu1_filterspriteparticle_renderer`): ST/Q is the FilterTexture
+// Program 8 (filter-sprite particles): ST/Q is the filter-texture
 // capture's position for clip.xy scaled by `uv_scale * (Sx, Sy)` (VU 0x26),
 // carried per vertex in `normal_world.xy` and walked in `sphere_stq.xy`.
 const FLAG_PARTICLE_FILTER: u32 = 4096u;
-// The projector pass (`_$Vu1ProjectionShader`): `normal_world` carries the
-// shader's (s, t, q); the standard polygonizer multiplies it by Q = 1/w
-// (DEBUG 39AB48) and the GS walks it in screen space before dividing S and T
-// by Q.
+// The projector pass (the projection shader): `normal_world` carries the
+// shader's (s, t, q); the standard polygonizer multiplies it by Q = 1/w and
+// the GS walks it in screen space before dividing S and T by Q.
 const FLAG_PROJECTOR: u32 = 8192u;
 // The island lanes are live: a filtered tap stays inside the UV island.
 const FLAG_UV_ISLAND: u32 = 16384u;
@@ -84,8 +78,8 @@ const GS_ONE: f32 = 128.0;
 // edge is where the filtered alpha falls to this fraction of the most opaque of
 // the four texels it filters. A region of any even, nonzero alpha (a faint
 // glass fill, a crystal drawn opaque from low alpha) stays whole, as under the
-// console's `alpha > 0`; only a falling edge moves. A quarter keeps shapes close
-// to the console's, which reach a whole texel past the last opaque one.
+// hard `alpha > 0` test; only a falling edge moves. A quarter keeps shapes
+// close to the hard test's, which reach a whole texel past the last opaque one.
 const SMOOTH_CUTOUT_FRACTION: f32 = 0.25;
 // The native draw grid, the one the particle POINT snap below also uses.
 const NATIVE_DRAW: vec2<f32> = vec2(576.0, 416.0);
@@ -155,8 +149,8 @@ fn vs_main(
         output.clip.y = (1.0 - corner.y) * output.clip.w;
     }
     if (flags & FLAG_PARTICLE_LINE) != 0u {
-        // `_$prnf_loop` (DEBUG 392730..3927C8) stores a vertex with ADC when
-        // either end of its segment fails CLIPw, so a segment with an end
+        // The line program stores a vertex with ADC when either end of its
+        // segment fails CLIPw, so a segment with an end
         // behind the eye draws nothing: both ends stay unwidened and the quad
         // has no area. Otherwise widen by half a native pixel on each side,
         // perpendicular to the projected segment on the 576x416 grid.
@@ -188,13 +182,11 @@ fn vs_main(
         output.sphere_stq = vec3<f32>(normal_world.xy, 1.0);
     }
     if (flags & FLAG_SPHERE_MAP) != 0u {
-        // VU1 0x39B150..0x39B208. The posed normal has already passed through
-        // its record's own bone weights and world matrix. Native uses that
-        // matrix itself, never an inverse transpose, then normalises here.
-        // The 1e-12 guards are inherited from the read-only legacy viewer's
-        // sphere_map_uvs. They only define malformed zero-length inputs and the
-        // exact projection pole; no retained Queen sample reaches a guard and
-        // the value is not a fit to console ST.
+        // The sphere-map VU1 program. The posed normal has already passed
+        // through its record's own bone weights and world matrix, used as is
+        // (never an inverse transpose), then normalised here. The 1e-12
+        // guards only define malformed zero-length inputs and the exact
+        // projection pole.
         let n = normal_world / max(length(normal_world), 1e-12);
         let to_eye = camera.eye_world.xyz - point;
         let w = to_eye / max(length(to_eye), 1e-12);
@@ -208,7 +200,7 @@ fn vs_main(
         output.sphere_stq = normal_world / output.clip.w;
     }
     output.flags = flags;
-    // VU1 program 0 slots 19D/19E/1A3/1A4/1A8/1AD:
+    // VU1 program 0's fog:
     //   MULAz.w ACC, vf0, vf13     ; A
     //   MADDq.w vf18, vf13, Q      ; A + B * (1/w)
     //   MINIi.w vf18, vf18, 255.0
@@ -286,12 +278,12 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
             var pixel = input.clip.xy;
             if (input.flags & FLAG_PARTICLE_FILTER) != 0u
                 && native_step.x != 0.0 && native_step.y != 0.0 {
-                // ST/Q = ClipToUv(scale * clip.xy / clip.w): the capture pixel
+                // ST/Q = the capture UV of scale * clip.xy / clip.w: the pixel
                 // under the scaled position. Scaling about the view axis moves
                 // the sample by ndc * (scale - 1), turned into host pixels by
                 // this fragment's own native-grid step, so any viewport,
                 // picture size or aspect maps the same way. CLAMP_1 is 0x5
-                // (WMS = WMT = CLAMP, MakeTag USA 200C90..200CB0). `uv` holds
+                // (WMS = WMT = CLAMP). `uv` holds
                 // the engine's VU 0x27 offset already in native GS pixels.
                 let moved = input.ndc * (input.sphere_stq.xy - vec2(1.0));
                 pixel += (vec2(moved.x * 288.0, -moved.y * 208.0) + input.uv) / native_step;
@@ -319,19 +311,19 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
     // Every term is a whole byte, so C*F <= 65025 and the sum <= 130050 are
     // exact in f32 and the divide by 256 is a power of two: floor() is the >>8
     // bit for bit. The interpolated F is floored first, which is the one place
-    // this differs from the hardware's fixed-point walk (fog.md, deviations).
+    // this differs from the hardware's fixed-point walk.
     if (input.flags & FLAG_FOGGED) != 0u && camera.fog.z != 0.0 {
         let f = floor(clamp(input.fog, 0.0, GS_MAX));
         rgb = min(vec3(GS_MAX),
                   floor((rgb * f + camera.fog_colour.rgb * (GS_MAX - f)) / 256.0));
     }
-    // Camera Setup's TEX1_1 0x61 filters bilinearly, and ATST GREATER 0 tests
+    // The camera setup's TEX1_1 0x61 filters bilinearly, and ATST GREATER 0 tests
     // that filtered alpha once per native pixel, at the pixel's integer
     // coordinate. Magnified on the host, the extra fragments between an opaque
     // and a transparent texel would pass and widen a cut-out by a texel (the
     // Jack's House clock hand), so test the filtered alpha at the native
     // pixel's own sample instead. That is not the nearest texel: a texture
-    // magnified on the console too keeps every native pixel whose sample has
+    // magnified natively too keeps every native pixel whose sample has
     // alpha, as on the mirrored seam of the Limit Break logo's EyeFlashRing1
     // (2271), whose last texel column is clear. Colour stays filtered at the
     // host pixel and minified draws keep the filtered test.

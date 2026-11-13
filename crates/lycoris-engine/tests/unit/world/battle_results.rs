@@ -160,7 +160,7 @@ fn framed(world: &mut World) -> io::Result<()> {
 }
 
 #[test]
-fn native_result_query_writes_r18_and_absent_poll_is_minus_one() -> io::Result<()> {
+fn result_query_writes_r18_and_absent_poll_is_minus_one() -> io::Result<()> {
     let mut world = world();
     preload(&mut world);
     world.battle_results_window_message(1)?;
@@ -235,8 +235,8 @@ fn delivered_pad_checkpoint_replays_results_and_explicit_window_end_restores_pau
     assert_eq!(outcomes[0], outcomes[1]);
     assert!(world.application.publish_releasing(5));
     world.run_battle_task_watcher(&mut NoSources, &mut interpreter)?;
-    // ReleaseNum retains the held raw8 overlay; GameTaskWatcher does not
-    // destroy this row or run Window3's End message (USA2B5228).
+    // Releasing the number retains the held raw8 overlay; the task watcher does not
+    // destroy this row or run window 3's End message.
     assert_eq!(world.application.task_readiness(5), 6);
     assert!(world.battle.presentation.results.is_some());
     assert_eq!(world.application.stick_as_dpad, 1);
@@ -367,7 +367,7 @@ fn results_frame_out_releases_item_source_but_keeps_cached_child_pages_until_end
     }
     assert_eq!(outcomes[0], outcomes[1]);
     saved.restore(&mut world)?;
-    // Native TaskEnd may already have removed the shared archive. End must
+    // The task's end may already have removed the shared archive. End must
     // destroy the children without trying to play another unavailable exit.
     world.script_sprites.release_resource(0x61, 0x18)?;
     world.battle_results_window_message(2)?;
@@ -387,7 +387,7 @@ fn results_frame_out_releases_item_source_but_keeps_cached_child_pages_until_end
 }
 
 /// Weapon 1 has names; weapon 2's slot is empty (a technique file whose
-/// record walk finds nothing, SetupTecData USA31BDC8..31BEAC).
+/// record walk finds nothing).
 struct TechniqueSlots;
 impl EventAssets for TechniqueSlots {
     fn prepared_camp_technique_names(
@@ -408,7 +408,7 @@ impl EventAssets for TechniqueSlots {
 
 #[test]
 fn results_leave_an_empty_technique_slot_without_a_name() -> io::Result<()> {
-    // GetTecMsg USA3F0440 attaches no message for the empty slot and the
+    // The technique message lookup attaches no message for the empty slot and the
     // results page carries on.
     let mut text = BTreeMap::new();
     results_technique_text(&mut TechniqueSlots, 1, 0, &[1, 2], &mut text)?;

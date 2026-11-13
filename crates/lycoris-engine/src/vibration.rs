@@ -1,4 +1,4 @@
-//! USA CVibPlayer retained logic; host output is a separate selected-device owner.
+//! The vibration player's retained logic; host output is a separate selected-device owner.
 //! Qualified finite f32 inputs, decoded immutable attachments, pad port zero.
 use lycoris_core::digest::Digest;
 use std::{io, sync::Arc};
@@ -219,7 +219,7 @@ impl VibrationRuntime {
         writes
     }
 
-    /// Confirmation occurs only when a previously disabled native option enables.
+    /// Confirmation occurs only when a previously disabled in-game option enables.
     pub fn set_config_option(&mut self, enabled: bool, confirmation: bool) -> Vec<MotorWrite> {
         let was_enabled = self.pad0.enabled;
         let writes = self.set_option(enabled);
@@ -229,9 +229,9 @@ impl VibrationRuntime {
         writes
     }
 
-    /// USA315900: retain rate, selected section, attachment and raw descriptor.
+    /// Direct play: retain rate, selected section, attachment and raw descriptor.
     pub fn direct_play(&mut self, duration: u16, large: u8, small_flag: u8) {
-        // 315900..31590C: an uninitialized player (+0x34) ignores the request.
+        // An uninitialized player ignores the request.
         if !self.player.initialized {
             return;
         }
@@ -252,7 +252,7 @@ impl VibrationRuntime {
         self.player.last_word = 0;
     }
 
-    /// USA315700: stopped descriptor/cache/rate/clock remain owned.
+    /// Stop: the stopped descriptor, cache, rate and clock remain owned.
     pub fn stop(&mut self) -> io::Result<Vec<MotorWrite>> {
         self.player.section = None;
         self.player.cursor = None;
@@ -336,7 +336,7 @@ impl VibrationRuntime {
         })
     }
 
-    /// Native selection is visible while walking; low-level refusal can change section.
+    /// The game's selection is visible while walking; low-level refusal can change section.
     pub fn play_sequence(&mut self, section: u16) -> io::Result<bool> {
         if !self.player.initialized || self.player.attachment.is_none() {
             return Ok(false);
@@ -370,7 +370,7 @@ impl VibrationRuntime {
         Ok(true)
     }
 
-    /// Source resolution already occurred through actual retained native owners.
+    /// Source resolution already occurred through actual retained owners.
     pub fn command81(
         &mut self,
         descriptor: VibDescriptor,
@@ -387,7 +387,7 @@ impl VibrationRuntime {
         };
         let writes = self.attach_qualified(attachment)?;
         self.player.descriptor = descriptor;
-        // USA2D9BD4: descriptor publishes before the unchecked PlaySequence call.
+        // The descriptor publishes before the unchecked sequence play.
         let _ = self.play_sequence(section_word.saturating_sub(1))?;
         Ok(writes)
     }
@@ -512,7 +512,7 @@ impl VibrationRuntime {
             })
     }
 
-    /// Only retained native/portable fields; host identity/errors/requests are excluded.
+    /// Only retained game-state fields; host identity/errors/requests are excluded.
     pub fn fold_digest(&self, word: &mut dyn FnMut(u32)) {
         word(0x5649_4231);
         let p = &self.player;
@@ -607,7 +607,7 @@ impl VibrationRuntime {
 }
 
 fn qualified_unsigned_clock(value: f32) -> io::Result<u32> {
-    // The native unsigned conversion has an additional large-value path.
+    // The game's unsigned conversion has an additional large-value path.
     // Until separately qualified, admit only finite nonnegative signed-range clocks.
     if value.is_finite() && (0.0..2_147_483_648.0).contains(&value) {
         Ok(value as u32)
@@ -636,7 +636,7 @@ mod tests {
     use super::*;
 
     fn attached(records: &[u32]) -> VibAttachment {
-        // Constructed ownership setup, not an actual positive Command81 caller.
+        // Constructed ownership setup, not an actual positive command 0x81 caller.
         let mut bytes = Vec::new();
         for word in [VIB_MAGIC, 0, 0, 0]
             .into_iter()

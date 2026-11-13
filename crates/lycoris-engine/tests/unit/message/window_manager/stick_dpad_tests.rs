@@ -1,6 +1,5 @@
-//! The stores the windows make to Radi+0x580 (CRadiPad pad 0 +0x58, "left
-//! stick acts as D-pad"), queued by the manager and applied to the world's
-//! byte in order.
+//! The stores the windows make to pad 0's "left stick acts as D-pad" byte,
+//! queued by the manager and applied to the world's byte in order.
 use super::*;
 use crate::message::window::{MessageBoxParam, box_kind};
 
@@ -42,7 +41,7 @@ fn mission_list_saves_at_frame_in_and_writes_back_at_frame_out() {
     assert_eq!(
         settled(&mut manager, &mut byte),
         1,
-        "CMissionManager::winFrameIn USA38F438..38F44C"
+        "the mission list's frame-in stores 1"
     );
     for tick in 1..=12 {
         manager.run(tick, 1.0, None, None);
@@ -54,7 +53,7 @@ fn mission_list_saves_at_frame_in_and_writes_back_at_frame_out() {
     assert_eq!(
         settled(&mut manager, &mut byte),
         0,
-        "CMissionManager::winFrameOut USA38F380..38F388"
+        "the mission list's frame-out writes the saved 0 back"
     );
     assert!(manager.stick_dpad_holders.is_empty());
     assert!(manager.stick_dpad_saved.is_empty());
@@ -65,13 +64,13 @@ fn mission_detail_saves_without_writing_one() {
     let mut manager = field_manager();
     let mut byte = 0;
     assert!(manager.send(0, MISSION, message::START, None));
-    // config+0x45C names the current mission: winFrameIn takes 38F43C to the
-    // detail window and never reaches the store of 1 at 38F44C.
+    // The config names the current mission: the frame-in goes to the detail
+    // window and never reaches the store of 1.
     manager.set_mission_session(&mission_rows(), 2);
     assert!(manager.send(0, MISSION, message::OPEN, None));
     assert_eq!(settled(&mut manager, &mut byte), 0);
-    // Whatever another owner wrote meanwhile, winFrameOut writes the saved
-    // value back (38F380..38F388).
+    // Whatever another owner wrote meanwhile, the frame-out writes the saved
+    // value back.
     byte = 1;
     assert!(manager.send(1, MISSION, message::CLOSE, None));
     assert_eq!(settled(&mut manager, &mut byte), 0);
@@ -93,21 +92,21 @@ fn each_manager_writes_back_its_own_saved_copy() {
     assert_eq!(
         settled(&mut manager, &mut byte),
         1,
-        "CShopWindowBase::winFrameIn USA2FB7CC..2FB7D8"
+        "the shop's frame-in stores 1"
     );
     assert!(manager.send(1, TRAINING, message::START, None));
     assert!(manager.send(1, TRAINING, message::OPEN, None));
     assert_eq!(
         settled(&mut manager, &mut byte),
         1,
-        "CTrainingWindowManager::winFrameIn USA3A3AE8..3A3AFC"
+        "the training window's frame-in stores 1"
     );
     // The shop saved 0 and training saved 1; each store is its own copy, so
-    // the order of the frame-outs decides the byte, as on the console.
+    // the order of the frame-outs decides the byte.
     assert!(manager.send(2, SHOP, message::CLOSE, None));
-    assert_eq!(settled(&mut manager, &mut byte), 0, "USA2FB794..2FB79C");
+    assert_eq!(settled(&mut manager, &mut byte), 0, "shop frame-out");
     assert!(manager.send(3, TRAINING, message::CLOSE, None));
-    assert_eq!(settled(&mut manager, &mut byte), 1, "USA3A3A60..3A3A68");
+    assert_eq!(settled(&mut manager, &mut byte), 1, "training frame-out");
 }
 
 #[test]
@@ -121,7 +120,7 @@ fn stop_without_frame_out_writes_nothing_and_the_memory_card_clear_restores() {
     assert_eq!(
         settled(&mut manager, &mut byte),
         1,
-        "the window destructor calls winEnd, never winFrameOut"
+        "the window destructor ends the window without a frame-out"
     );
     assert!(manager.stick_dpad_holders.is_empty());
     assert!(manager.stick_dpad_saved.is_empty());
@@ -133,13 +132,13 @@ fn stop_without_frame_out_writes_nothing_and_the_memory_card_clear_restores() {
     assert_eq!(
         settled(&mut manager, &mut byte),
         1,
-        "winInit USA3AE918..3AE938"
+        "the memory card's init stores 1"
     );
     assert!(manager.send(4, MEMORY_CARD, message::STOP, None));
     assert_eq!(
         settled(&mut manager, &mut byte),
         0,
-        "Clear USA3AD934..3AD944 through the destructor (3AED1C)"
+        "the destructor's clear restores 0"
     );
 }
 
@@ -171,10 +170,10 @@ fn choice_box_writes_one_while_it_reads_the_pad_and_zero_when_it_leaves() {
     assert_eq!(
         settled(&mut manager, &mut byte),
         1,
-        "CMessageBoxWindow::Run USA2FFF7C..2FFF88"
+        "the choice box stores 1 while it reads the pad"
     );
     manager.run(24, 1.0, Some(WindowInput::Confirm), None);
-    assert_eq!(settled(&mut manager, &mut byte), 0, "USA3001D8..3001E8");
+    assert_eq!(settled(&mut manager, &mut byte), 0, "choice decided");
     assert!(manager.send(25, BOX, message::STOP, None));
 
     // The single-button box stores nothing while it waits, and the decided
@@ -193,9 +192,9 @@ fn talk_selection_stores_queue_behind_the_windows() {
     let mut byte = 0;
     assert!(manager.send(0, TRAINING, message::START, None));
     assert!(manager.send(0, TRAINING, message::OPEN, None));
-    // CTalk::_CbWaitSelect USA2F2360 writes 1 each Run and 2F248C writes 0
-    // when the choice closes, with no saved copy: the window's own restore
-    // later writes back what it saved before either.
+    // The talk's choice wait writes 1 each frame and 0 when the choice closes,
+    // with no saved copy: the window's own restore later writes back what it
+    // saved before either.
     manager.push_stick_dpad_stores(vec![1, 0]);
     assert_eq!(settled(&mut manager, &mut byte), 0);
     byte = 1;

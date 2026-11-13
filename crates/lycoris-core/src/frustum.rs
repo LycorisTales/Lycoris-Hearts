@@ -1,8 +1,7 @@
-//! The camera frustum as MakeViewFrustumPlane builds it and the sphere test
-//! the VU0 micro programs at slots 16C/191 apply (USA ViewFrustumCulling
-//! 1F3DA0). Shared by the renderer's object culling (`lycoris-assets`) and
-//! the engine's character clip-out (`lycoris-engine`), which must not depend
-//! on the renderer.
+//! The camera frustum and the sphere test the VU0 micro programs apply. Shared
+//! by the renderer's object culling (`lycoris-assets`) and the engine's
+//! character clip-out (`lycoris-engine`), which must not depend on the
+//! renderer.
 use std::io;
 
 /// Row-major 4x4, the engine's and the renderer's common matrix layout.
@@ -31,7 +30,7 @@ impl FrustumPlanes {
         })
     }
 
-    /// Debug1C6100..1C6554. Explicit current projection fields; ordered host
+    /// Explicit current projection fields; ordered host
     /// f32 normalization is not a claim of bit-exact VU reciprocal square root.
     pub fn from_camera_fields(
         world: &MatrixRows,
@@ -124,8 +123,8 @@ pub enum SphereFrustumClass {
     Inside,
 }
 
-/// Signed inward plane distances in the engine's uploaded order. Slots16C/191
-/// use sign flags, including negative zero, rather than scalar less-than tests.
+/// Signed inward plane distances in the engine's uploaded order. The plane
+/// tests use sign flags, including negative zero, rather than scalar less-than.
 /// Caller computes distances from the current world plane points/normals; this
 /// does not build camera planes or perform projected-center/depth updates.
 pub fn classify_sphere_distances(
@@ -172,8 +171,8 @@ pub fn classify_sphere_distances(
     })
 }
 
-/// The largest column length of a node's world matrix: the factor
-/// CPolygonObject applies to its authored bounding radius.
+/// The largest column length of a node's world matrix: the factor a polygon
+/// object applies to its authored bounding radius.
 pub fn bounding_radius_scale(world: &MatrixRows) -> io::Result<f32> {
     let mut squared = [0.; 3];
     for (column, output) in squared.iter_mut().enumerate() {

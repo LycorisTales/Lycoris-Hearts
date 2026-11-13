@@ -1,4 +1,4 @@
-//! Pure USA CRadiSound/CSoundManager BGM control. Source work is receipt-owned;
+//! Pure BGM control of the sound and sound-manager owners. Source work is receipt-owned;
 //! neither an endpoint nor elapsed EE Runs can manufacture played readiness.
 
 use crate::bgm_source::{BgmBoundary, BgmBoundaryKind, BgmToken};
@@ -8,13 +8,13 @@ use std::{fmt, io, mem};
 pub const MUSIC_COUNT: u32 = 134;
 pub const MUSIC_DISK_BASE: u32 = 41;
 pub const MUSIC_MASTER_VOLUME: i32 = 0x4000;
-/// PlayMusic(u8*) 130FA0 stores 30000 as the manager music word (+40) and
-/// queue entry. PushMusic retains it, and PopMusic's task7 would index the
-/// music list with it, so a Pop of retained on-memory music stays refused.
+/// Playing an in-memory buffer stores 30000 as the manager music word and
+/// queue entry. A push retains it, and a pop's task 7 would index the music
+/// list with it, so a pop of retained on-memory music stays refused.
 pub const ON_MEMORY_MUSIC_WORD: u32 = 30000;
 pub const PLAYBACK_RAMP_TARGET: i32 = 127;
 pub const PLAYBACK_RAMP_DIVISOR: i32 = 128;
-// One native FadeoutAllSE can publish sixty independent handle operations.
+// One fade-out of all SE can publish sixty independent handle operations.
 // Music and the query/room tail retain the same ordered producer queue.
 pub const MAX_BGM_COMMANDS: usize = 128;
 pub const MAX_BGM_EFFECTS: usize = 32;
@@ -26,18 +26,14 @@ pub fn music_disk_index(music: u32) -> Option<u32> {
         .then_some(MUSIC_DISK_BASE + music)
 }
 
-/// Last music number whose on-memory file id is read from static data the
-/// port cites (USA 0x146A7E, inside CHddThread::m_szInfo). Music 209 on reads
-/// 0x146A82.., where writable runtime globals begin (std handlers 0x146AA8..).
+/// Last music number whose on-memory file id is read from the executable's
+/// static data. From music 209 on the read reaches writable runtime globals.
 pub const ON_MEMORY_PINNED_LAST: u32 = 208;
-/// CRadiSound::Run 2DD8F8..2DD90C loads an on-memory file id with
-/// `lhu 0x14673E + music*4` and no range test. RadiMusicList (0x146740, 134
-/// rows of 4 bytes) gives 41+music; music 135..=208 read the halfword at
-/// 0x14695A + (music-135)*4 from the USA image: the two zero words
-/// 0x146958/0x14695C, CSoundManager::m_sReverbParameter 0x146960 (read only by
-/// SetReverbArea 12F5D0), its zero tail, the float pools @7881 0x146A00 and
-/// @8147 0x146A20, and the CHddThread strings 0x146A30.. (read only through
-/// DecodeText 1328B0). The ReMiX image holds the same bytes.
+/// An on-memory music's file id is the halfword at its music-list row, read
+/// with no range test. The music list (134 rows of 4 bytes) gives 41+music;
+/// music 135..=208 read past it, into static data (zero words, the reverb
+/// parameter table, float pools and strings), as the USA executable holds
+/// them.
 pub const ON_MEMORY_OVERRUN_FILES: [u16; 74] = [
     0, 0, 8191, 0, 126, 34464, 8191, 0, // 135..=142
     126, 20000, 8191, 0, 126, 20000, 12287, 0, // 143..=150
@@ -51,8 +47,8 @@ pub const ON_MEMORY_OVERRUN_FILES: [u16; 74] = [
     35456, 0, // 207..=208
 ];
 
-/// The file id CRadiSound::Run 2DD8F8 passes to CFileObject::LoadFile for an
-/// on-memory music, or None where the halfword it reads is not static data.
+/// The file id loaded for an on-memory music, or None where the halfword
+/// read is not static data.
 pub fn on_memory_music_file(music: u32) -> Option<u16> {
     match music {
         1..=MUSIC_COUNT => Some((MUSIC_DISK_BASE + music) as u16),
@@ -61,35 +57,33 @@ pub fn on_memory_music_file(music: u32) -> Option<u16> {
     }
 }
 
-/// What retail's EE does with an on-memory music's file (2DD8F8..2DD9DC).
-/// LoadFile 304850 takes the length from CStorage::GetLength 137290: the low
-/// 24 bits of gpStorage+0x497C+id*4, shifted left 11. MakeFileSystem 137930
-/// copies the disc TOC there as three 0x1200-word arrays (+0x17C LBA,
-/// +0x497C sectors, +0x917C logical id), so ids 0x1200..0x23FF read the
-/// logical-id array and ids from 0x2400 read CStorage memory past the TOC.
+/// What the game's EE does with an on-memory music's file. The load takes
+/// the length from the storage TOC copy: the low 24 bits of the file's
+/// sector word, shifted left 11. The TOC is held as three 0x1200-word arrays
+/// (LBA, sectors, logical id), so ids 0x1200..0x23FF read the logical-id
+/// array and ids from 0x2400 read storage memory past the TOC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OnMemoryFile {
     /// Files 42..=175 are the music streams: the file of music `music` is
     /// loaded and played from memory as that music.
     Stream { file: u16, music: u32 },
     /// File 0x1FFF: logical-id word 0xDFF gives 0x7A0CB800 bytes on both
-    /// discs. operator new[] 124F50 / MallocHigh 12C050 find no block that
-    /// large and return 0, LoadFile returns -1, and Run 2DD9C8 clears the
-    /// pending music and takes the music-0 path in the same Run.
+    /// discs. No allocation that large succeeds, the load returns -1, and the
+    /// run clears the pending music and takes the music-0 path in the same Run.
     LoadFails { file: u16 },
-    /// File 0: MakeFileSystem 137CF4 points it at the TOC sector 0x78D83 and
-    /// the TOC gives 27 sectors (both discs), so the 0xD800-byte TOC loads and
-    /// Run phase 6 plays it through PlayMusic(u8*). Those bytes are not a music
-    /// stream; what the IOP Csd driver does with them is outside the EE code.
+    /// File 0: the file system points it at the TOC sector 0x78D83 and the
+    /// TOC gives 27 sectors (both discs), so the 0xD800-byte TOC loads and
+    /// phase 6 plays it from memory. Those bytes are not a music stream; what
+    /// the IOP sound driver does with them is outside the EE code.
     NotMusic { file: u16 },
     /// The file id or its length is runtime memory (music above 208, or an id
-    /// from 0x2400): not pinned by the disassembly or the disc.
+    /// from 0x2400): not fixed by the executable or the disc.
     Unpinned { file: Option<u16> },
 }
 
 impl OnMemoryFile {
     /// The `--playtest` note for an on-memory music whose file the port cannot
-    /// play as a stream; None for a stream or for a load that fails as retail.
+    /// play as a stream; None for a stream or for a load that fails in the game.
     pub fn playtest_note(&self, music: u32) -> Option<String> {
         match self {
             Self::Stream { .. } | Self::LoadFails { .. } => None,
@@ -143,10 +137,10 @@ pub fn music_volume_register(volume: i32, master: i32) -> i32 {
     value.clamp(0, 0x7fff) as i32
 }
 
-/// USA 2DD390 reads the selected WorldClock counter as an unsigned word.
-/// The -1 result outside both strict windows is a native sentinel: idle
-/// leaves the register alone, while an accepted phase6 Play uses full volume.
-/// No sampled clock/factor is retained by CRadiSound; WorldClock owns it.
+/// The selected world clock counter is read as an unsigned word. The -1
+/// result outside both strict windows is a sentinel: idle leaves the register
+/// alone, while an accepted phase-6 play uses full volume. The sound owner
+/// retains no sampled clock/factor; the world clock owns it.
 pub fn music_world_clock_factor(selected_clock_word: u32) -> f32 {
     let minute = (selected_clock_word % crate::world::clock::DAY_TICKS as u32)
         / crate::world::clock::MINUTE_TICKS as u32;
@@ -157,8 +151,8 @@ pub fn music_world_clock_factor(selected_clock_word: u32) -> f32 {
     } else {
         return -1.0;
     };
-    // The soft-double comparisons/subtraction are exact for these integers.
-    // 2DD490/2DD4A4 and 2DD538/2DD53C then use separate EE mul.s/sub.s.
+    // The soft-double comparisons/subtraction are exact for these integers;
+    // separate EE mul.s/sub.s follow.
     r5900::sub(1.0, r5900::mul(f32::from_bits(0x3d08_8889), delta as f32)).max(0.0)
 }
 
@@ -181,7 +175,7 @@ pub struct BgmInfo {
     pub music: u32,
     pub volume: i32,
     pub field_08: u32,
-    /// Native PlayMusic fade-in duration, forwarded as request+8 (Csd lhu).
+    /// The play's fade-in duration, forwarded in the IOP play request.
     pub field_0c: u32,
     pub flags: u32,
 }
@@ -342,7 +336,7 @@ pub struct QualifiedBgmInit {
     pub prepared_capacity: u8,
 }
 impl QualifiedBgmInit {
-    /// Shape of the qualified USA InitSoundManager payload; source/catalog
+    /// Shape of the USA build's qualified sound-manager init payload; source/catalog
     /// qualification is a separate provider admission, not implied here.
     pub fn usa_small_ring(manager_disabled: bool) -> Self {
         Self {
@@ -373,10 +367,10 @@ pub enum BgmSourceCommand {
     Play {
         token: BgmToken,
         music: u32,
-        /// Legacy name for native request+8 fade-in duration, not a byte seek.
+        /// Legacy name for the play request's fade-in duration, not a byte seek.
         start_offset: u32,
         resume: bool,
-        /// Native fade duration to target127: zero reaches full level on the
+        /// Fade duration to target 127: zero reaches full level on the
         /// first IOP wake; producer Pop uses sixty wakes from level0. This is
         /// a duration, never the requested/current volume register or gain.
         ramp: u16,
@@ -492,9 +486,9 @@ pub struct BgmManagerSlot {
     pub liveness: Option<bool>,
     pub liveness_command: Option<u64>,
     pub source_retired: bool,
-    /// CSoundManager +0x24[slot], the word StopMusic 12F1F0 matches its
-    /// selector against: the music PlayMusic(int) stores at 131280, 30000
-    /// for PlayMusic(u8*) at 130FD4 and +0x33C for PopMusic at 12E0EC.
+    /// The manager's per-slot music word, which a stop matches its selector
+    /// against: the music a play stores, 30000 for an in-memory play, and the
+    /// pushed word for a pop.
     #[serde(default)]
     pub word: u32,
 }
@@ -510,12 +504,12 @@ pub struct BgmPlayedQuery {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BgmRetainedSelection {
-    /// CSoundManager +0x33C, the +0x40 word PushMusic 12E158 copies.
+    /// The manager's pushed music word, copied from its music word by a push.
     pub music: u32,
     pub token: BgmToken,
     /// The pushed slot's source music (the file its producer streams). It
-    /// differs from `music` only for an on-memory play (word 30000). PopMusic
-    /// 12E0B8 replays the pushed word; the source resumes this producer.
+    /// differs from `music` only for an on-memory play (word 30000). A pop
+    /// replays the pushed word; the source resumes this producer.
     #[serde(default)]
     pub source: u32,
 }
@@ -561,8 +555,8 @@ pub struct BgmControlSnapshot {
     pub master: i32,
     pub reset_id: u64,
     pub manager: BgmEeManagerSnapshot,
-    /// The same CSoundManager task/busy bytes arbitrate music and room work.
-    /// None keeps providers without the USA IOP witnesses explicitly separate.
+    /// The same sound-manager task/busy bytes arbitrate music and room work.
+    /// None keeps providers without the IOP witnesses explicitly separate.
     pub sound: Option<crate::native_sound::NativeSoundControl>,
     pub bank_tokens: [Option<BgmToken>; 3],
     pub pending_token: Option<BgmToken>,
@@ -606,7 +600,7 @@ impl BgmController {
     pub fn new(profile: QualifiedBgmInit) -> Result<Self, BgmUnsupported> {
         if profile.version != 1 || profile.ring_bytes != 0x18000 || profile.prepared_capacity != 3 {
             return Err(unsupported(
-                "BGM init profile is not the qualified USA small-ring profile",
+                "BGM init profile is not the qualified small-ring profile",
             ));
         }
         Ok(Self {
@@ -710,8 +704,8 @@ impl BgmController {
             snapshot: self.snapshot(),
         }
     }
-    /// The represented Camp Stack route saves/restores SE only. PauseBgm owns
-    /// the distinct native PushMusic call; duplicating it here rewinds music.
+    /// The represented Camp Stack route saves/restores SE only. Pausing the
+    /// BGM owns the distinct music push; duplicating it here rewinds music.
     pub fn stack(
         &mut self,
         pushed: bool,
@@ -741,8 +735,8 @@ impl BgmController {
     pub fn has_native_sound(&self) -> bool {
         self.state.sound.is_some()
     }
-    /// CheckLoading2F353C/2F3568 reads RadiSound+E0 and68, not the
-    /// separate SoundManager+110 task. No native sound owner is unknown.
+    /// The loading check reads the sound owner's pending room and phase, not
+    /// the separate sound-manager task. No native sound owner is unknown.
     pub fn sound_loading(&self) -> Option<bool> {
         self.state
             .sound
@@ -1015,17 +1009,16 @@ impl BgmController {
                         self.stop_bank(other as i32, fade, origin)?;
                     }
                 }
-                // CSoundManager::PushMusic 12E128..12E13C returns before PushSac
-                // when no stream is queued (+0x30 == 0) or none is selected
-                // (+0x38 == -1), leaving +0x33C alone. PauseBgm 2DEC64..2DEC98
+                // The music push returns early when no stream is queued or
+                // none is selected, leaving the pushed word alone. Pausing
                 // still marks the bank paused and stops it.
                 if !self.state.manager.disabled
                     && let Some(slot) = self.selected_slot().cloned()
                 {
-                    // PushMusic 12E144..12E15C: CSound::PushSac(sound, 0, 0, 0)
-                    // carries no handle and is sent whether or not the Play
-                    // reply has arrived; +0x33C = +0x40 follows unconditionally.
-                    // The source snapshots the slot's live owner by token.
+                    // The push request carries no handle and is sent whether
+                    // or not the Play reply has arrived; the pushed word takes
+                    // the music word unconditionally. The source snapshots the
+                    // slot's live owner by token.
                     let handle = slot.handle.unwrap_or(0);
                     self.command(
                         origin,
@@ -1055,7 +1048,7 @@ impl BgmController {
         pending: BgmPending,
         origin: BgmOrigin,
     ) -> Result<(), BgmUnsupported> {
-        // Native repeatedly writes the one pending record before phase6 can
+        // The game repeatedly writes the one pending record before phase 6 can
         // accept it. Volume/fade/flag2 updates do not replace its source bytes.
         // Recreating this token on each equivalent Play loses the actual
         // preparation callback before Sound can use it and starves admission.
@@ -1286,8 +1279,8 @@ impl BgmController {
                     .state
                     .pending
                     .ok_or_else(|| unsupported("BGM phase4 lacks pending payload"))?;
-                // USA 2DD9C0..2DD9D0: a LoadFile below zero stores 0 to the
-                // pending music and falls into the music-0 path this Run.
+                // A file load below zero stores 0 to the pending music and
+                // falls into the music-0 path this Run.
                 let load_fails = pending.flags & 1 != 0
                     && matches!(
                         on_memory_file(pending.music),
@@ -1305,11 +1298,10 @@ impl BgmController {
                     self.state.active_bank = -1;
                     self.state.phase = BgmPhase::Idle;
                 } else if pending.flags & 1 != 0 {
-                    // USA 2DD8F8..2DD9DC: an on-memory pending replaces the
-                    // bank's CFileObject and LoadFile(0x40)s the file id at
-                    // 0x14673E + music*4 (41+music within RadiMusicList; past
-                    // it, on_memory_file). For a stream the source's prepared
-                    // receipt is that load's completion.
+                    // An on-memory pending replaces the bank's file object
+                    // and loads the music's file id (41+music within the music
+                    // list; past it, on_memory_file). For a stream the
+                    // source's prepared receipt is that load's completion.
                     self.ensure_pending()?;
                     self.state.phase = BgmPhase::AwaitFile;
                 } else {
@@ -1318,15 +1310,15 @@ impl BgmController {
                 }
             }
             BgmPhase::AwaitFile => {
-                // USA 2DDA28: GetLoadStatus() bit 4 admits phase6 next Run.
+                // Load status bit 4 admits phase 6 next Run.
                 let pending = self
                     .state
                     .pending
                     .ok_or_else(|| unsupported("BGM phase5 lacks pending payload"))?;
                 let token = self.ensure_pending()?;
                 // A file that is not a stream has no source preparation: its
-                // CD load completes on its own (GetLoadStatus 304500 bit 4
-                // comes from the storage queue, not the IOP sound driver).
+                // CD load completes on its own (load status bit 4 comes from
+                // the storage queue, not the IOP sound driver).
                 if self.state.manager.disabled
                     || pending_source(&pending)
                         .is_none_or(|source| self.state.prepared.contains(&(token, source)))
@@ -1346,8 +1338,8 @@ impl BgmController {
                 {
                     return Ok(());
                 }
-                // USA 2DDA60: a paused bank Pops first; otherwise flag1 plays
-                // the loaded buffer (PlayMusic(u8*)) instead of the stream.
+                // A paused bank pops first; otherwise flag 1 plays the loaded
+                // buffer instead of the stream.
                 let resume = self.bank(pending.bank).is_some_and(|bank| bank.paused);
                 if self.manager_play(pending, token, resume, pending.flags & 1 != 0, source)? {
                     let volume = if pending.flags & 2 != 0 {
@@ -1475,9 +1467,9 @@ impl BgmController {
             .ok()
             .and_then(|index| self.state.manager.slots.get(index))
     }
-    /// `on_memory` is PlayMusic(u8*, bool, int) 130E90: it has no busy, music
-    /// range or queued-admission guard, queues task 8 (PlayOnmemorySac) under
-    /// music word 30000, and leaves +3BC/+356 (played/query) untouched.
+    /// `on_memory` is the in-memory buffer play: it has no busy, music range
+    /// or queued-admission guard, queues task 8 (the in-memory play) under
+    /// music word 30000, and leaves the played/query words untouched.
     fn manager_play(
         &mut self,
         pending: BgmPending,
@@ -1489,7 +1481,7 @@ impl BgmController {
         if self.state.manager.disabled {
             return Ok(true);
         }
-        // CSoundManager::PopMusic 12DFA8: +0x33C == 0 returns 0.
+        // A pop with no pushed word returns 0.
         let saved = if resume {
             let Some(saved) = self.state.manager.retained else {
                 return Ok(false);
@@ -1500,9 +1492,9 @@ impl BgmController {
         };
         let buffer = on_memory && !resume;
         if resume {
-            // PopMusic 12DFC0..12DFF4: busy (+0x350) returns 0, unmatched
-            // counts run Main(0) and return 0. No music range test: Pop
-            // replays the pushed word, not the bank's music.
+            // A busy pop returns 0; unmatched counts run Main(0) and return
+            // 0. No music range test: a pop replays the pushed word, not the
+            // bank's music.
             if self.state.manager.busy {
                 return Ok(false);
             }
@@ -1519,7 +1511,7 @@ impl BgmController {
                 return Ok(false);
             }
         }
-        // Both outer PlayMusic(replace=1) and PopMusic synchronously clear all
+        // Both an outer replacing play and a pop synchronously clear all
         // matched EE slots before the task-busy/capacity checks. A refusal here
         // can therefore have a committed stop/compaction side effect.
         if !self.state.manager.slots.is_empty() {
@@ -1528,17 +1520,17 @@ impl BgmController {
         if self.state.manager.task != 0 || self.state.manager.slots.len() == 3 {
             return Ok(false);
         }
-        // PopMusic 12E0B8..12E0F4 plays +0x33C whatever music the paused
-        // bank was given since the Push (CRadiSound::Run 2DDAF8 calls it for
-        // a paused bank without looking at +0x40): +0x40 and the slot word
-        // become the pushed word, task 7, +0x3C = 60, +0x33C = 0. The
-        // source resumes the pushed slot's producer.
+        // A pop plays the pushed word whatever music the paused bank was
+        // given since the push (the sound run pops a paused bank without
+        // looking at its music): the music and slot words become the pushed
+        // word, task 7, fade 60, and the pushed word clears. The source
+        // resumes the pushed slot's producer.
         let Some(source_music) = saved.map(|saved| saved.source).or(source) else {
             // An on-memory buffer that is not a music stream (on_memory_file).
-            // PlayMusic(u8*) 130FA0 stores word 30000; what the IOP does with
+            // The in-memory play stores word 30000; what the IOP does with
             // the bytes is outside the EE code, so no producer is queued: the
-            // EE sees no stream and the music does not sound (CRadiSound phase
-            // 7 finds nothing playing and goes idle).
+            // EE sees no stream and the music does not sound (the sound run's
+            // phase 7 finds nothing playing and goes idle).
             self.state.manager.music = ON_MEMORY_MUSIC_WORD;
             return Ok(true);
         };
@@ -1549,9 +1541,9 @@ impl BgmController {
         } else {
             pending.music
         };
-        // USA pending+48 -> PlayMusic a3 -> manager+3C -> CSac Play t1
-        // -> CSound Play request+8 is Csd's lhu fade-in duration (4AD4).
-        // Preserve the legacy field name/word in checkpoints and journals.
+        // The pending record's word reaches the IOP play request as the
+        // sound driver's fade-in duration. Preserve the legacy field
+        // name/word in checkpoints and journals.
         self.state.manager.start_offset = if resume { 60 } else { pending.field_0c };
         self.state.manager.task = if resume {
             7
@@ -1572,7 +1564,7 @@ impl BgmController {
             liveness: None,
             liveness_command: None,
             source_retired: false,
-            // 131280 / 130FD4 / 12E0EC store the same word as +0x40.
+            // Every play stores the same word as the manager music word.
             word: self.state.manager.music,
         });
         self.state.manager.pending_count += 1;
@@ -1592,11 +1584,11 @@ impl BgmController {
             return Ok(false);
         }
         self.main()?;
-        Ok(true) // Native samples initial count; no recheck after Main.
+        Ok(true) // The initial count is sampled; no recheck after Main.
     }
     fn main(&mut self) -> Result<(), BgmUnsupported> {
-        // Task 3 is CSac::Play, 7 its Pop resume and 8 PlayOnmemorySac
-        // (12F528); each clears when its Play is accepted.
+        // Task 3 is a stream play, 7 its pop resume and 8 the in-memory play;
+        // each clears when its Play is accepted.
         if matches!(self.state.manager.task, 3 | 7 | 8) {
             let slot = self
                 .selected_slot()
@@ -1623,7 +1615,7 @@ impl BgmController {
                 let index = self.state.manager.selected_slot as usize;
                 self.state.manager.slots[index].play_command = Some(serial);
             }
-            return Ok(()); // Native task dispatch exits before the query tail.
+            return Ok(()); // Task dispatch exits before the query tail.
         } else if matches!(self.state.manager.task, 4 | 9) && self.state.sound.is_some() {
             return Ok(());
         } else if self.state.manager.task != 0 {
@@ -1633,7 +1625,7 @@ impl BgmController {
             return Ok(());
         };
         // Matched counts gate selected-stream housekeeping, not Main's global
-        // played-time query tail (USA130000). A queued play can query counter0.
+        // played-time query tail. A queued play can query counter 0.
         if self.state.manager.pending_count == self.state.manager.admitted_count {
             match slot.liveness {
                 Some(false) => {
@@ -1699,11 +1691,10 @@ impl BgmController {
             return Ok(false);
         }
         if selector != -1 {
-            // CSoundManager::StopMusic 12F1E0..12F220: the first slot whose
-            // +0x24 word equals a2 is stopped alone through InternalStop
-            // 12F0A0 and the call returns 1; no match returns 0. No shipped
-            // caller reaches it: CRadiSound::Run 2DD830 and ResetSoundSystem
-            // 2DF1A4 both pass -1.
+            // The first slot whose music word equals the selector is stopped
+            // alone and the call returns 1; no match returns 0. No shipped
+            // caller reaches it: the sound run and the sound reset both pass
+            // -1.
             let Some(index) = self
                 .state
                 .manager
@@ -1824,11 +1815,10 @@ impl BgmController {
         let mut candidate = self.clone();
         candidate.state.last_boundary = candidate.state.last_boundary.with_ee_tick(origin.tick);
         candidate.state.last_boundary.kind = BgmBoundaryKind::Command;
-        // CRadiSound::ResetSoundSystem 2DF1A4 ignores StopMusic(0, -1). With
-        // a queued play not yet admitted (+0x30 != +0x34) StopMusic
-        // 12F180..12F198 only runs Main(0) and returns 0: the slot survives
-        // and the reset goes on. The next PlayMusic(replace) or PopMusic
-        // stops it (12DFF8 / manager_play).
+        // The sound reset ignores the stop's result. With a queued play not
+        // yet admitted (unmatched counts) the stop only runs Main(0) and
+        // returns 0: the slot survives and the reset goes on. The next
+        // replacing play or pop stops it (manager_play).
         candidate.manager_stop(-1, 0, origin)?;
         let previous_reset = candidate.state.reset_id;
         candidate.state.reset_id = previous_reset
@@ -2092,7 +2082,7 @@ impl BgmController {
                     } else {
                         self.state.manager.query = None;
                     }
-                } // Stop/Push attempts cannot undo accepted EE ClearBuffer.
+                } // Stop/Push attempts cannot undo an accepted EE buffer clear.
             }
             BgmReceiptKind::PlayReply { handle } => {
                 let Some(index) = slot_index else {
@@ -2111,7 +2101,7 @@ impl BgmController {
                 slot.handle = Some(*handle);
                 self.state.manager.last_handle = *handle;
                 self.state.manager.admitted_count += 1;
-                // Native increments its admitted count even for a nonpositive
+                // The admitted count increments even for a nonpositive
                 // reply. Liveness still needs the actual source disposition.
             }
             BgmReceiptKind::Liveness { playing } => {
@@ -2179,8 +2169,9 @@ impl BgmController {
                     ));
                 }
                 if let Some(index) = slot_index {
-                    // AC0 proves IsPlay false, but EE ClearBuffer still belongs
-                    // to a subsequent Main. Remember retirement across that cut.
+                    // The IOP reports the stream stopped, but the EE buffer clear
+                    // still belongs to a subsequent Main. Remember retirement
+                    // across that cut.
                     self.state.manager.slots[index].liveness = Some(false);
                     self.state.manager.slots[index].source_retired = true;
                 }

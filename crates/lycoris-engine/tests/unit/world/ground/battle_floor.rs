@@ -57,8 +57,8 @@ fn disabled_and_null_rlf_preserve_old_query_instead_of_reading_cached_geometry()
     Ok(())
 }
 
-/// A provider that holds slot0's landscape but cannot qualify it (an
-/// unprepared or mismatched archive). GetHeight 2730AC has no such step, so
+/// A provider that holds slot 0's landscape but cannot qualify it (an
+/// unprepared or mismatched archive). The height query has no such step, so
 /// the query keeps the provider's landscape and the reason is kept for the
 /// caller instead of turning into "no terrain" silently.
 struct UnqualifiedGround;

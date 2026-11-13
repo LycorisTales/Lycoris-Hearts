@@ -1,4 +1,4 @@
-//! Native action selector and load-check bindings, separate from shared file nodes.
+//! Action selector and load-check bindings, separate from shared file nodes.
 use super::*;
 use crate::character_files::{CharacterFileKey, LoadResult};
 use std::sync::Arc;
@@ -10,8 +10,8 @@ pub struct ActionBinding {
 }
 
 impl World {
-    /// USA281394 then290D40: global character scripts precede movement/main
-    /// retirement, independently of the animation-slot detach mask.
+    /// Global character scripts stop before movement/main retirement,
+    /// independently of the animation-slot detach mask.
     pub(super) fn stop_character_for_detach_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -51,8 +51,8 @@ impl World {
                     index,
                 )?;
             }
-            // Native searches the mutated array AFTER this slot, never a
-            // snapshot; newly authored later slots can be visited this call.
+            // The search continues in the mutated array AFTER this slot, never
+            // a snapshot; newly authored later slots can be visited this call.
             previous = index as i32;
         }
         if self.actors.get(id).is_none() {
@@ -61,7 +61,7 @@ impl World {
                 "current character deleted or replaced during global script detach cleanup",
             ));
         }
-        // StopScript cleanup may replace the player; native matching follows it.
+        // Stopping scripts may replace the player; matching follows it.
         self.vibration
             .stop_character_descriptor(character, variant)?;
 
@@ -100,7 +100,7 @@ impl World {
         key: CharacterFileKey,
         count: u32,
     ) -> io::Result<LoadResult> {
-        // Existing nodes are joined before native metadata lookup.
+        // Existing nodes are joined before the metadata lookup.
         let (span, packed) = if self.character_files.contains(key) {
             (None, None)
         } else {
@@ -169,8 +169,8 @@ impl World {
 
     pub(super) fn detach_actor_action(&mut self, id: ActorId) {
         if let Some(binding) = self.action_bindings.remove(&id) {
-            // Native DettachData releases by current character/list selector,
-            // even if an earlier forced release replaced that node.
+            // Detaching releases by the current character/list selector, even
+            // if an earlier forced release replaced that node.
             if let Some(incarnation) = self.character_files.incarnation(binding.key) {
                 self.character_files.release(binding.key, incarnation);
             }
@@ -180,8 +180,8 @@ impl World {
         }
     }
 
-    /// Character::DetachData2A2360; actor slots and animation links are not
-    /// destroyed by this model-only routine. Manager callbacks are separate.
+    /// The model data detach; actor slots and animation links are not
+    /// destroyed by this model-only step. Manager callbacks are separate.
     #[cfg(test)]
     pub(super) fn detach_actor_model(&mut self, id: ActorId) -> io::Result<bool> {
         self.detach_actor_model_with_scripts(&mut NoAssets, None, id)
@@ -196,7 +196,7 @@ impl World {
         if self.actors.get(id).is_none() {
             return Ok(false);
         }
-        // Validate the whole model/clone detach before native callbacks or
+        // Validate the whole model/clone detach before callbacks or
         // attachment writes. A corrupt child's portable particle owner must
         // leave the master, Tail registry and retryable clone chain intact.
         for target in self.actors.clone_deletion_order(id) {
@@ -275,10 +275,10 @@ impl World {
         let actor = self.actors.get(id).unwrap();
         if !actor.data_attached {
             return Ok(false);
-        } // native handler-null return
+        } // handler-null return
         let clone_source = actor.clone_of;
         if clone_source.is_none() {
-            // Native repeatedly re-reads the head; successful child detach pops it.
+            // The head is re-read each pass; a successful child detach pops it.
             for _ in 0..crate::actors::ACTOR_SLOTS {
                 let Some(clone) = self.actors.get(id).and_then(|actor| actor.clone_next) else {
                     break;
@@ -306,10 +306,10 @@ impl World {
         }
         let actor = self.actors.get_mut(id).unwrap();
         actor.detach_move_collision_option_classes()?;
-        // CCharacter+5C survives the handler with its +6C bits.
+        // The character's root object survives the handler with its draw flags.
         actor.retain_root_draw_flags();
         actor.data_attached = false;
-        // CharacterDettachData 291B60 frees the clip-out record.
+        // Detaching the character's data frees the clip-out record.
         actor.clip_out_list = None;
         actor.invalidate_model_facts();
         self.object_registration.retire_actor(id);
@@ -321,8 +321,8 @@ impl World {
         self.remove_actor_with_scripts(&mut NoAssets, None, id)
     }
 
-    /// CBtlCharacterManager::CharacterRelease USA390B90 forwards its event
-    /// listeners before deleting the battle shell, retaining the field slot.
+    /// The battle character manager's release forwards its event listeners
+    /// before deleting the battle shell, keeping the field slot.
     pub(super) fn battle_character_released_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -335,9 +335,10 @@ impl World {
         self.battle_delete_character(assets, interpreter, id, true)
     }
 
-    /// DeleteCharacter2828A0 tests bit0 and repeatedly deletes the current
-    /// GetChildrenClass(0) before DeleteOneCharacter. SC21's argument bit7
-    /// owns this recursion; unflagged model detach only releases the links.
+    /// Deleting a character tests bit 0 and repeatedly deletes the current
+    /// first child class before deleting the character itself. Command 0x21's
+    /// argument bit 7 owns this recursion; an unflagged model detach only
+    /// releases the links.
     pub(crate) fn delete_actor_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -381,14 +382,14 @@ impl World {
             )?;
             self.detach_shared_actor_model_resource(target);
             self.detach_actor_model_with_scripts(assets, interpreter.as_deref_mut(), target)?;
-            // Dedicated loadcheck detach callback2808F0 precedes the other
+            // The dedicated load-check detach callback precedes the other
             // submanager callbacks and has no character-clone guard.
             self.detach_actor_action(target);
 
-            // USA282788 sends CharacterRelease while the physical slot is
-            // still alive, after DetachData_Main and before Character::Delete.
-            // Battle390B90 retires its shell with keep_field=true. Its priority
-            // 390B80 masks to0x800, before equipment296390's0x2800 callback.
+            // The release is sent while the physical slot is still alive,
+            // after the data detach and before the delete. The battle manager
+            // retires its shell with keep_field=true. Its priority masks to
+            // 0x800, before the equipment callback's 0x2800.
             self.battle_character_released_with_scripts(
                 assets,
                 interpreter.as_deref_mut(),
@@ -399,12 +400,12 @@ impl World {
                 interpreter.as_deref_mut(),
                 target,
             )?;
-            // Person class 0x11 (priority 285400, 80000000) follows equipment.
-            // AddCharacterSubManager 2830B0 inserts after equal priorities, and
-            // Step0 adds it (384FAC) a step before class2 (384FE8).
+            // Person class 0x11 (priority 0x80000000) follows equipment. Sub
+            // managers are inserted after equal priorities, and the person
+            // manager is added a step before class 2.
             self.person_character_released(assets, interpreter.as_deref_mut(), target)?;
-            // Field class2's unsigned priority80000000 follows equipment.
-            // USA385A20 must read the identity before physical Delete2827B8.
+            // Field class 2's unsigned priority 0x80000000 follows equipment.
+            // It must read the identity before the physical delete.
             self.chara_put_character_released(target);
             self.faces.detach_model(target);
             self.actors.remove(target);
@@ -412,7 +413,7 @@ impl World {
         Ok(true)
     }
 
-    /// USA280770..2807CC, called between model and animation pending checks.
+    /// The action load check, between the model and animation pending checks.
     pub(super) fn action_load_check_actor(&mut self, id: ActorId) -> io::Result<()> {
         let Some(binding) = self.action_bindings.get_mut(&id) else {
             return Ok(());

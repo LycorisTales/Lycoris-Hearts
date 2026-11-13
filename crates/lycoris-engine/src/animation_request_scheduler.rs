@@ -1,5 +1,5 @@
-/// A priority-bearing native request row (`+354` or `+364`). The lasting row
-/// has no priority byte that `GetNext` reads.
+/// A priority-bearing request row (the next or the lasting one). The lasting
+/// row has no priority byte that the next-row selection reads.
 pub type PriorityRequest<T> = (u8, T);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -12,7 +12,7 @@ pub enum RequestSource {
 pub struct Selected<T> {
     pub source: RequestSource,
     pub request: T,
-    /// `GetNext` clears `+36C` before processor selection for force flag 1.
+    /// The next-row selection clears the direct count before processor selection for force flag 1.
     pub clear_direct_count: bool,
 }
 
@@ -139,7 +139,7 @@ pub fn battle_motion_plan(
     finished: bool,
 ) -> Option<BattleMotionPlan> {
     let current = usize::from(now);
-    // MakeNext2BD0B0..2BD0D0 selects row0 for force flag1 before it
+    // Building the next request selects row 0 for force flag 1 before it
     // consults the outgoing motion. Direct attacks and command motions
     // are outside the locomotion table, but their finished callback forces
     // the queued idle through this same path.
@@ -193,8 +193,8 @@ pub fn battle_motion_plan(
 }
 
 /// The shared processor checks after the table and explicit blend override.
-/// USA2BC890/2BC960 read the active set's current/next group attributes. The
-/// battle processor's byte0 is one, so missing stops retain the chosen group.
+/// They read the active set's current/next group attributes. The battle
+/// processor's byte 0 is one, so missing stops keep the chosen group.
 pub fn battle_check_no_motion(
     mut plan: BattleMotionPlan,
     current_group: u8,

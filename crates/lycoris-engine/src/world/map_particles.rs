@@ -23,8 +23,8 @@ pub struct PreparedNode {
     pub composes: bool,
 }
 
-/// Native object fields for static camera-facing emitters. This is source
-/// hierarchy metadata, independent of whether the map owns a SAF controller.
+/// Object fields for static camera-facing emitters. This is source hierarchy
+/// metadata, independent of whether the map owns a SAF controller.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct PreparedCameraHierarchy {
     pub nodes: Vec<PreparedNode>,
@@ -59,8 +59,8 @@ pub struct ParticleFrame {
     pub engine: Option<Matrix>,
     /// This Run's world matrix of the slot's volume-11 polygon object.
     pub mesh: Option<Matrix>,
-    /// This Run's world matrix of the engine's +0x208 parent, for an engine
-    /// whose facing gate reads it (`parameters::ClipOut::parent_world`).
+    /// This Run's world matrix of the engine's tree parent, for an engine whose
+    /// facing gate reads it (`parameters::ClipOut::parent_world`).
     #[serde(default)]
     pub parent: Option<Matrix>,
     pub writes: Vec<ParticleWrite>,
@@ -85,8 +85,8 @@ impl ParticleWrite {
                     p.launch_range[0] = value;
                     p.launch_scalars[1] = value;
                 }
-                265 => p.record[0] = (value + 0.5) as i32 as u8, // +0x494
-                267 => p.record[1] = (value + 0.5) as i32 as u8, // +0x495
+                265 => p.record[0] = (value + 0.5) as i32 as u8,
+                267 => p.record[1] = (value + 0.5) as i32 as u8,
                 91 | 92 => p.rate = value,
                 93 | 94 => p.rate_percent = value,
                 155 | 156 => p.colour[3] = value,
@@ -128,7 +128,7 @@ impl ParticleWrite {
                     p.launch_range[1] = value[1];
                 } else {
                     p.launch_range[..3].copy_from_slice(&value);
-                    p.launch_scalars[1] = value[0]; // SetInitialAllDirection0x00211FB0
+                    p.launch_scalars[1] = value[0]; // the initial all-direction value
                 }
             }
             Self::Vector { id: 136, value } => {
@@ -170,9 +170,9 @@ impl ParticleWrite {
         true
     }
 
-    /// SetValue90 follows emitter+0x3E4 to the attached engine, then +0xA80
-    /// to its pool. A missing target makes the native handler a no-op. Together
-    /// emitters share their partner's engine, so the store targets that pool.
+    /// Value type 90 follows the emitter to the attached engine, then to its
+    /// pool. A missing target makes the store a no-op. Together emitters share
+    /// their partner's engine, so the store targets that pool.
     pub fn apply_to(self, particles: &mut crate::particles::ParticleWorld, emitter: usize) -> bool {
         if let Self::Scalar { id: 90, value } = self {
             let Some(engine) = particles
@@ -227,7 +227,7 @@ impl World {
         for frame in frames {
             let Some(emitter) = owner.emitters.get(frame.slot).copied() else {
                 return Err(io::Error::other(
-                    "SetValues 0x002879E8 map particle slot outside tree",
+                    "map particle values name a slot outside the tree",
                 ));
             };
 
@@ -272,12 +272,12 @@ impl World {
 }
 
 impl World {
-    /// Staged trees run with their CreateTree attachment matrices: the map
-    /// SAF clock, object frames and Root placement this session carries
-    /// belong to the displayed slot. SetNoRenderFlag hides every engine.
-    /// BackGroundProcess (2721E8..2721F8) runs SetValues only on the displayed
-    /// slot's controller, so a staged tree has no SAF clock at all, not even
-    /// the WLD_ day walk; only the engines' own camera posture Run applies.
+    /// Staged trees run with their tree attachment matrices: the map SAF clock,
+    /// object frames and Root placement this session carries belong to the
+    /// displayed slot. The no-render flag hides every engine. The background
+    /// process runs values only on the displayed slot's controller, so a staged
+    /// tree has no SAF clock at all, not even the WLD_ day walk; only the
+    /// engines' own camera posture Run applies.
     fn staged_particle_frames(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         let camera = self
             .camera_system
@@ -309,7 +309,7 @@ impl World {
             for frame in frames {
                 let Some(emitter) = owner.emitters.get(frame.slot).copied() else {
                     return Err(io::Error::other(
-                        "SetValues 0x002879E8 staged particle slot outside tree",
+                        "staged particle values name a slot outside the tree",
                     ));
                 };
                 self.particles

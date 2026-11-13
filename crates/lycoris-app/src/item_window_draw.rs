@@ -45,9 +45,8 @@ pub const CAMP_TEXTURE_INDEX: u32 = 0;
 pub const FALLBACK_TEXTURE_SLOT: u32 = 1;
 
 /// Packet ids tried in the camp message file (data 4): every one it holds is
-/// loaded, so a window ported later always finds its line. A hand-kept list
-/// once left out the gift and shop warnings (42, 43) and the event item
-/// caution (69), which then drew with no text (user, 2026-11-12).
+/// loaded, so every window finds its line, including the gift and shop
+/// warnings (42, 43) and the event item caution (69).
 const CAMP_PACKET_IDS: std::ops::Range<u16> = 0..256;
 
 /// Everything every camp card needs from the disc, read once per session.
@@ -126,12 +125,11 @@ impl CampCardPage {
             413, 414, 415, 462, 463, 464, 465, 466, 467, 456, 457, 458, 459, 460, 461, 474, 475,
             476, 477, 478, 479, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442,
             443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455,
-            // CPresentWarningWindow (USA399E30/399E54/399D6C) and
-            // CEvItemGetCaution (394750/394740/394730), with their wide
+            // The gift warning and the event item caution, with their wide
             // members.
             350, 351, 352, 353, 354, 355, 468, 469, 470, 471, 472, 473,
-            // CShopSInfoSwitchWindow (USA2F6BE0 setup 0xA0, 2F6990 exit
-            // 0xA4) and its change icon (2FBC70 pair 0x18C/0x190).
+            // The shop info switch window (setup 0xA0, exit 0xA4) and its
+            // change icon (pair 0x18C/0x190).
             160, 161, 164, 165, 397, 401,
         ] {
             if !members.iter().any(|(held, _)| *held == id)
@@ -382,7 +380,7 @@ pub(crate) fn primitives(member: &paf::Paf) -> Vec<CardPrimitive> {
 pub struct CardRun {
     pub local_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
     pub object: u8,
-    /// Native primitive depth translated to the overlay priority convention.
+    /// The PAF primitive's depth translated to the overlay priority convention.
     pub priority: u16,
     pub page: LaidPage,
 
@@ -421,8 +419,8 @@ pub const fn camp_text_bank() -> usize {
     law::clut_bank(law::CAMP_STYLE_CLUT_NUM)
 }
 
-/// Apply the native optional wide PAF revision before laying the card.
-/// `names` is the Run's live personal-name table the card's SetCharaName reads.
+/// Apply the optional wide PAF revision before laying the card.
+/// `names` is the Run's live personal-name table the card's name reads.
 pub fn lay_camp_card_for_display(
     page: &CampCardPage,
     font: &Font,
@@ -434,9 +432,8 @@ pub fn lay_camp_card_for_display(
 }
 
 /// [`lay_camp_card_for_display`] with the field windows' text-pool answers:
-/// an object whose message got no slot is left out (`SetMsg` attaches no
-/// sprites, USA2EAB08), and a glyph with no cell has no sprite while the pen
-/// moves one glyph box (`PutText` 2B9408 -> 2B9850).
+/// an object whose message got no slot is left out (it gets no sprites), and
+/// a glyph with no cell has no sprite while the pen moves one glyph box.
 pub fn lay_camp_card_for_display_pooled(
     page: &CampCardPage,
     font: &Font,
@@ -681,8 +678,8 @@ fn place(runs: &mut [CardRun], object: u8, x: i32, prims: &[CardPrimitive]) {
     lycoris_engine::message::window::translate_page(&mut run.page, shift);
 }
 
-/// [`lay_words`] with the glyphs at `dropped` draw indices laid as `PutText`
-/// lays a glyph that found no cell.
+/// [`lay_words`] with the glyphs at `dropped` draw indices laid as a glyph
+/// that found no cell: the pen moves, nothing is drawn.
 pub(crate) fn lay_words_dropping(
     words: &[u16],
     style: PageStyle,
@@ -730,7 +727,7 @@ enum RunSource {
     SkillPacket(u8),
 }
 
-/// SetCharaName323A58's words: the live personal name, or the disc roster
+/// The card's name words: the live personal name, or the disc roster
 /// when the session publishes no personal record for the character.
 fn chara_name(page: &CampCardPage, names: &law::PersonalNames, character: u16) -> Vec<u16> {
     names
@@ -797,7 +794,7 @@ fn run_source(
     }
 }
 
-/// The native animation sequences edit the existing setup primitive pool.
+/// The PAF animation sequences edit the existing setup primitive pool.
 /// Replay reached command blocks over that pool, including each object's
 /// authored colour/alpha changes. Exit starts from the completed entry pose.
 pub(crate) fn animated_setup(
@@ -892,9 +889,9 @@ pub fn draw_camp_card(
         translate: layout.slide,
     };
     let mut resolved_slots = Vec::new();
-    // A card whose CAMPWINDAT holds only the terminator (CPartyArrow::Init
-    // USA39E5FC..39E648 for window 20's arrow) has no objects: every
-    // primitive of its setup is the PAF's own and draws as a plate.
+    // A card whose window data holds only the terminator (window 20's
+    // arrow) has no objects: every primitive of its setup is the PAF's own
+    // and draws as a plate.
     let plate_objects: Vec<u8> = if art.objects.is_empty() {
         (1..=prims.len())
             .filter_map(|object| u8::try_from(object).ok())
@@ -1025,7 +1022,7 @@ pub fn draw_camp_card(
                 );
                 let mut quad = overlay::plane_quad(
                     placed.rect,
-                    // SetItemIcon replaces UV/page/size on the existing
+                    // The item icon replaces UV/page/size on the existing
                     // sprite; its PAF-authored colour continues to animate.
                     [primitive.colour; 4],
                     Some(TextureRef { key, uv }),
@@ -1052,12 +1049,10 @@ pub fn draw_camp_card(
     if card.party_panel == Some(law::PartyPanel::Info)
         && let Some(info) = card.info
     {
-        // A card drawing from the manager's CCharaFaceIcon sheet (windows 13
-        // and 20) shows the face its sprite's cell holds this Run, which may
-        // be none yet (DrawFaceIcon 3168B0 only starts the load on its first
-        // call; UpdateIcon 316320 copies the colours) or an earlier
-        // character's (SetFaceIcon 325984 keeps the sprite when the sheet has
-        // no entry).
+        // A card drawing from the manager's face-icon sheet (windows 13 and
+        // 20) shows the face its sprite's cell holds this Run, which may be
+        // none yet (the first draw only starts the load) or an earlier
+        // character's (the sprite is kept when the sheet has no entry).
         let shown = if card.face_from_sheet {
             card.face
         } else {
@@ -1468,11 +1463,9 @@ fn map_name_text_style(build: GameBuild) -> (PageStyle, i32) {
     )
 }
 
-/// What a window-5 plate's text is laid from. `CNameWindowPrimitive::Disp`
-/// (USA 2F6554..2F65A0) calls `SetTextSimple` 2F5C60 for a packet of a
-/// message-data slot and `SetTextCharaName` 2F5DB0 for a speaker's name,
-/// which is how a talk's name command routed to window 5 (`CTalk::
-/// _CbNameWindow` 2F2814) reaches the same plate.
+/// What a window-5 plate's text is laid from: a packet of a message-data slot
+/// or a speaker's name, which is how a talk's name command routed to window 5
+/// reaches the same plate.
 #[derive(Debug, Clone, Copy)]
 pub enum MapNameRun<'a> {
     /// The raw RMF packet the snapshot's `packet` names.
@@ -1481,7 +1474,7 @@ pub enum MapNameRun<'a> {
     Words(&'a [u16]),
 }
 
-/// The words of a personal name as `SetTextCharaName` reads them: up to the
+/// The words of a personal name as the name plate reads them: up to the
 /// first zero.
 #[must_use]
 pub fn map_name_words(name: &[u16; 16]) -> &[u16] {
@@ -1508,8 +1501,8 @@ fn lay_map_name_run(
     }
 }
 
-/// `_SetText` (USA 2F5A68..2F5AE0): three Shift-JIS 81 48 marks. `None` when
-/// the font has no entry for them.
+/// The anonymous name: three Shift-JIS 81 48 marks. `None` when the font has
+/// no entry for them.
 fn lay_map_name_marks(font: &Font, style: PageStyle) -> io::Result<Option<LaidPage>> {
     let Some(word) = font.glyph_for_shift_jis(0x4881) else {
         return Ok(None);
@@ -1553,9 +1546,8 @@ pub fn draw_map_name_run(
     use lycoris_engine::message::window_camp::name_plate as plate;
     let (style, y_offset) = map_name_text_style(font.build());
     let named = lay_map_name_run(font, style, snapshot.packet, run)?;
-    // `_SetText` measures the name itself (`+0x194`, USA 2F5940..2F5970)
-    // before the anonymous marks replace its sprites (2F5A30); a name with
-    // no sprite returns before either (2F5918).
+    // The name itself is measured before the anonymous marks replace its
+    // sprites; a name with no sprite returns before either.
     let (_, name_width) = map_name_glyph_span(&named);
     let page = if snapshot.text.anonymous {
         let any = named
@@ -1597,8 +1589,8 @@ pub fn draw_map_name_run(
         &mut missing,
     )?;
     let alpha = snapshot.text_alpha().clamp(0.0, 128.0) as u32;
-    // USA Process 2F4EF8..2F4F74: the shadow sprites take 0.4 of the glyph
-    // alpha, truncated on the EE; the primitive publishes the byte it wrote.
+    // The shadow sprites take 0.4 of the glyph alpha, truncated on the EE;
+    // the primitive publishes the byte it wrote.
     let shadow_alpha = u32::from(snapshot.shadow_alpha);
     for (index, glyph) in glyphs.iter().enumerate() {
         let mut rect = glyph.rect;
@@ -1625,7 +1617,7 @@ pub fn draw_map_name_run(
     Ok(glyphs.len())
 }
 
-/// Native primitive span: spaces advance the pen but do not create sprites.
+/// Primitive span: spaces advance the pen but do not create sprites.
 fn map_name_glyph_span(page: &lycoris_engine::message::layout::LaidPage) -> ([i32; 2], i32) {
     use lycoris_engine::message::layout::DrawKind;
     let mut rects = page
@@ -1643,10 +1635,9 @@ pub fn map_name_full_width(font: &Font, raw: &[u8], packet: u16) -> io::Result<i
     map_name_run_full_width(font, MapNameRun::Packet(raw), packet)
 }
 
-/// `_SetText` (USA 2F5978..2F5A2C, taken because `Show` 390770 sets
-/// `param+0x20`): a name whose width plus 60 passes 256 stretches the plate
-/// to that. The name itself is measured, also when the anonymous marks
-/// replace it.
+/// The map-name plate's width: a name whose width plus 60 passes 256
+/// stretches the plate to that. The name itself is measured, also when the
+/// anonymous marks replace it.
 pub fn map_name_run_full_width(font: &Font, run: MapNameRun<'_>, packet: u16) -> io::Result<i32> {
     let (style, _) = map_name_text_style(font.build());
     let page = lay_map_name_run(font, style, packet, run)?;
@@ -1893,8 +1884,8 @@ pub fn draw_item_select_pooled(
         let object = 12 + row;
         let name_pool = pool(FieldWindowKey::ItemList, object);
         if item.item == 0 {
-            // CPresentItemList::Update 39AFE8..39B03C: the label is the
-            // screen row's +0x438 word (0x19 for type 6's stop entry).
+            // The label is the screen row's label word (0x19 for type 6's
+            // stop entry).
             select_asset_run_pooled(
                 &mut runs,
                 font,
@@ -1946,9 +1937,8 @@ pub fn draw_item_select_pooled(
                 draw_select_icon(items, images, page, primitive, icon, shift, &mut seq)?;
             }
             if let Some(primitive) = prims.get(29 + row) {
-                // CPresentItemList::Update 39B068..39B100: the count's
-                // SetNumber takes 0x80000000, or 0x80282828 for a row
-                // IsCanReceive (vt+0x15C) refuses.
+                // The count's colour is 0x80000000, or 0x80282828 for a row
+                // that cannot be received.
                 let mut primitive = *primitive;
                 if !shop {
                     primitive.colour = number_colour(
@@ -2008,13 +1998,13 @@ pub fn draw_item_select_pooled(
     if let Some(line) = cursor_owner.and_then(|owner| owner.held_list_line)
         && let Some(target) = prims.get(20 + line.visible_row)
     {
-        // The held parent underline is a separate native window; drawing it
+        // The held parent underline is a separate window; drawing it
         // must not duplicate the feather/orbit now owned by the child.
         draw_select_line(items, images, page, target, shift, &mut seq, line.clock())?;
     }
     let info_id = if shop { 82 } else { 30 };
-    // CShopWindowBase::SwitchParamWindow 2FA360: after an R1 the live panel
-    // replays its own entry, and the replaced one plays its exit.
+    // After an R1 the live panel replays its own entry, and the replaced one
+    // plays its exit.
     let panel_paf = |setup: u16,
                      entry: u16,
                      exit: u16,
@@ -2149,7 +2139,7 @@ pub fn draw_item_select_pooled(
         }
     }
     let modal_clock = state.focus_clock();
-    // OnPush copies the selected price object's anchor once. The count card
+    // Opening copies the selected price object's anchor once. The count card
     // does not inherit later movement of the list during a window exit.
     let quantity_targets = if shop {
         page.member(revise(setup_id)).map(|base| {
@@ -2217,7 +2207,7 @@ pub fn draw_item_select_pooled(
                 quantity_clock,
                 departing,
             );
-            // PlayPafAnim moves the live objects: the Left PAF's offset
+            // The PAF animations move the live objects: the Left PAF's offset
             // stays while the cursor is on the tens point, Right undoes it,
             // and the Up/Down nudges net to zero on top of either.
             let playing = count.map(|(paf, _)| paf);
@@ -2346,8 +2336,8 @@ pub fn draw_item_select_pooled(
                 draw_select_primitive(items, images, page, &confirm, object, offset, &mut seq)?;
             }
             let labels = if leave {
-                // USA3994F8..399500: Continue/Cancel question, not the
-                // gift confirmation's packets0/1/2.
+                // A Continue/Cancel question, not the gift confirmation's
+                // packets 0/1/2.
                 [(3, 14), (5, 15), (6, 16)]
             } else if shop {
                 [(4, 3), (5, 4), (6, 5)]
@@ -2423,10 +2413,9 @@ pub fn draw_item_select_pooled(
             }
         }
     }
-    // CPresentWarningWindow (CPresentItemList +0x114, CShopItemList +0x11C):
-    // PAF 350/352/354 from the CAMPWINDAT at 3B5320 ((1,2), (2,2), (3,4));
-    // Update 399D80 sets its +0xD0 packet (42, or the shop's 43) on object
-    // 3 and centres it (ChangeCenter). Its exit draws until the member ends.
+    // The gift/shop warning window: PAF 350/352/354 with window objects
+    // ((1,2), (2,2), (3,4)); its packet (42, or the shop's 43) goes on object
+    // 3, centred. Its exit draws until the member ends.
     if let Some((packet, clock, exiting)) = state.warning() {
         use lycoris_engine::message::item_select_window::PRESENT_WARNING_PAFS;
         let [setup_id, entry_id, exit_id] = PRESENT_WARNING_PAFS;
@@ -2469,11 +2458,10 @@ pub fn draw_item_select_pooled(
             }
         }
     }
-    // CShopSInfoSwitchWindow (CShopWindowBase +0x308): Setup(null, 0xA0)
-    // with no entry (Init 2F6BE0); every object is a plate. DeleteThis
-    // 2F6990 plays exit 0xA4. From its first Run (2F6A40..2F6AB4) a
-    // CCampDispChangeIcon sits at object 1's sprite, built from 0x18C and
-    // looping 0x190 (Init 319790); it leaves at once with its window.
+    // The shop info switch window: setup 0xA0 with no entry; every object is
+    // a plate, and closing plays exit 0xA4. From its first Run a change icon
+    // sits at object 1's sprite, built from 0x18C and looping 0x190; it
+    // leaves at once with its window.
     if let Some((switch_clock, switch_exiting)) = state.sinfo_switch() {
         let exit_id = revise(item_select::SHOP_SINFO_SWITCH_EXIT_PAF);
         let exit_done = switch_exiting
@@ -2522,7 +2510,7 @@ pub fn draw_item_select_pooled(
     Ok(())
 }
 
-/// Authored event reward overflow lists (debug 3CAA10/3CB890).
+/// Authored event reward overflow lists.
 pub fn draw_event_item_replacement(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -2644,8 +2632,8 @@ pub fn draw_event_item_replacement_pooled(
         } else {
             8
         } {
-            // USA3967C8 draws the eight retained rows;3966A0 draws the
-            // entering row with text20/icon11/count38 during PAF438/440.
+            // The eight retained rows draw as usual; the entering row draws
+            // with text 20, icon 11 and count 38 during PAF 438/440.
             let index = if scrolling {
                 let old = usize::from(state.scroll_from.unwrap());
                 if row == 8 {
@@ -2800,9 +2788,8 @@ pub fn draw_event_item_replacement_pooled(
         (456, &[(3usize, 68u16)][..]),
         (474, &[(3, 70), (5, 29), (6, 30)][..]),
     ] {
-        // USA CEvLastAskWindow::DeleteThis 3943D0: an answered ask window
-        // plays its exit 478 while the list already has the cursor back
-        // (CEvItemGet_NewItemList::Work 394FB0).
+        // An answered ask window plays its exit 478 while the list already
+        // has the cursor back.
         if id == 474 && state.phase != Phase::ConfirmLeave && !state.confirm_closing {
             continue;
         }
@@ -2852,10 +2839,9 @@ pub fn draw_event_item_replacement_pooled(
             }
         }
     }
-    // CEvItemGetCaution (NewItemList +0xF0): PAF 468/470/472 from the
-    // CAMPWINDAT at 3515F0 ((1,2), (2,2), (3,0x84)); Update 394760 puts
-    // packet 0x45 on object 3 at pitch 0x1C. Its exit draws until the
-    // member ends.
+    // The event item caution: PAF 468/470/472 with window objects ((1,2),
+    // (2,2), (3,0x84)); packet 0x45 goes on object 3 at pitch 0x1C. Its exit
+    // draws until the member ends.
     if let Some((clock, exiting)) = state.caution() {
         use lycoris_engine::message::event_item_replace::{CAUTION_PACKET, CAUTION_PAFS};
         let [setup_id, entry_id, exit_id] = CAUTION_PAFS;
@@ -2905,13 +2891,11 @@ pub fn draw_event_item_replacement_pooled(
     Ok(())
 }
 
-/// Window 13's `CPartySelectSortTypeWindow` (USA39CE80..39D1B0): PAF 0x184
-/// (entry 0x186, exit 0x188) from the CAMPWINDAT at 3B5570 (object 1 is the
-/// message, every other primitive the PAF's own); Update 39D0B0 puts Camp
-/// packet 0x2F + sort mode on object 1 and centres it (ChangeCenter). Once
-/// its entry has ended, its Run puts two `CCampDispChangeIcon`s at objects
-/// 2 and 3 (setup 0x18A / 0x18C, looping 0x18E / 0x190); they go at once
-/// with the window or while the drop ask is live.
+/// Window 13's sort-type window: PAF 0x184 (entry 0x186, exit 0x188), with
+/// object 1 the message and every other primitive the PAF's own. Camp packet
+/// 0x2F + sort mode goes on object 1, centred. Once its entry has ended, two
+/// change icons sit at objects 2 and 3 (setup 0x18A / 0x18C, looping 0x18E /
+/// 0x190); they go at once with the window or while the drop ask is live.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_party_sort_type(
     items: &mut Vec<OverlayItem>,
@@ -2952,10 +2936,9 @@ pub fn draw_party_sort_type(
     let prims = primitives(&setup);
     let offset = page.setup_offset(revise(setup_id), widescreen);
     let mut seq = CARD_FIRST_SEQUENCE + 0x38000;
-    // Objects 2 and 3 only mark where the L1 and R1 change icons go (Run
-    // 39CF64..39CF90 reads their sprite position): the PAF leaves them
-    // hidden, as a camp object is until a frame shows it. Drawing them put a
-    // still copy under each moving icon.
+    // Objects 2 and 3 only mark where the L1 and R1 change icons go: the PAF
+    // leaves them hidden, as a camp object is until a frame shows it, and
+    // drawing them would put a still copy under each moving icon.
     let authored = setup.evaluate(0.0, [0, 0]);
     for object in 2..=prims.len() {
         if authored
@@ -3305,14 +3288,14 @@ fn place_select_run(
     });
 }
 
-/// PAF Z values use the same native priority convention as party camp cards.
+/// PAF Z values use the same priority convention as party camp cards.
 pub(crate) fn select_priority(primitive: &CardPrimitive) -> u16 {
     primitive.depth.saturating_sub(950).min(u32::from(u16::MAX)) as u16
 }
 
-/// CShopChrParamWindow::Update 2F6EE0 on its PAF 0x8C pool: objects 1..3
-/// are artwork, 4 SetGauge(HP), 5..8 SetCampMsg 0x11..0x14, 9 SetNumber2(HP,
-/// 4 digits), 10/11 attack/defense and 12/14 the raw sums (3 digits).
+/// The shop character parameter window on its PAF 0x8C pool: objects 1..3
+/// are artwork, 4 the HP gauge, 5..8 camp messages 0x11..0x14, 9 HP over its
+/// maximum (4 digits), 10/11 attack/defense and 12/14 the raw sums (3 digits).
 #[allow(clippy::too_many_arguments)]
 fn draw_shop_param(
     items: &mut Vec<OverlayItem>,
@@ -3608,10 +3591,9 @@ pub(crate) fn draw_select_number(
     )
 }
 
-/// The digit colour CCampNumberObject::ReflectSpriteState gives each digit
-/// (USA3223F8..32241C): the template sprite's colour (GetColor(0)), with
-/// its RGB replaced by the low 24 bits of the colour SetNumber stored at
-/// `+0x24` (322C80, 323078) unless that word is 0 or -1. Alpha is kept.
+/// The digit colour a number object gives each digit: the template sprite's
+/// colour, with its RGB replaced by the low 24 bits of the number's stored
+/// colour unless that word is 0 or -1. Alpha is kept.
 #[must_use]
 pub(crate) fn number_colour(template: u32, colour: u32) -> u32 {
     if colour == 0 || colour == u32::MAX {
@@ -3621,7 +3603,7 @@ pub(crate) fn number_colour(template: u32, colour: u32) -> u32 {
     }
 }
 
-/// SetNumber, or SetNumber2 with `fraction_max` (`value/maximum`).
+/// A number, or a `value/maximum` pair with `fraction_max`.
 #[allow(clippy::too_many_arguments)]
 fn draw_select_number_with(
     items: &mut Vec<OverlayItem>,
@@ -3757,7 +3739,7 @@ pub(crate) fn draw_select_cursor(
         ];
         draw_select_primitive(items, images, page, hand, 1, hand_shift, seq)?;
         // The caller applies the family's widescreen conversion once to all
-        // composed quads. USA3196A0 puts the orbit one depth behind the hand.
+        // composed quads. The orbit sits one depth behind the hand.
         crate::cursor_orbit_draw::draw(
             items,
             &cursor.orbit.orbit,

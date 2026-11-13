@@ -45,8 +45,7 @@ fn setup(commands: &[u32]) -> io::Result<(Interpreter, Host)> {
     Ok((interpreter, host))
 }
 #[test]
-fn notification_uses_native_slot_count_argument_payload_order_and_latest_descriptor()
--> io::Result<()> {
+fn notification_uses_slot_count_argument_payload_order_and_latest_descriptor() -> io::Result<()> {
     let mut words = command(0x0e, 7, &[11, 22]);
     words.extend(command(0x0e, 9, &[]));
     let (mut interpreter, mut host) = setup(&words)?;

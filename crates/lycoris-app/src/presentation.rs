@@ -1,32 +1,15 @@
 //! Main-thread upload and submission, with tick-tagged presentation counters.
 //!
-//! Plan section 3 puts window events, GUI and **GPU submission** on the main
-//! thread and nothing else. This module is that thread's whole share of
-//! playback: it collects the newest prepared [`FramePacket`], uploads what
-//! changed, submits through the existing scene pass, and records what it
-//! presented.
+//! The main thread's whole share of playback: it collects the newest prepared
+//! [`FramePacket`], uploads what changed, submits through the scene pass, and
+//! records what it presented. Every swap is counted exactly once, as
+//! [`crate::metrics::PictureCounters::swapped`] (a new tick) or
+//! [`crate::metrics::PictureCounters::redraw`] (not).
 //!
-//! # Counters
-//!
-//! `validation-tools-audit.md` finding 2: the legacy tools "discard any swap
-//! whose presentation stamp is unchanged", so duplicates were never counted and
-//! redraw-only swaps were folded into the same figures as tick-tagged ones.
-//! Here **every** swap is recorded exactly once —
-//! [`crate::metrics::PictureCounters::swapped`] for a swap that presented a new
-//! tick and [`crate::metrics::PictureCounters::redraw`] for one that did not —
-//! so duplicate, skipped, regressed and redraw-only are four independent
-//! numbers from one measurement.
-//!
-//! # Retirement
-//!
-//! A layout generation replaces prepared scene content transactionally, retiring
-//! removed materials and caster volumes while keeping the target and pipelines.
-//! A session epoch change frees the native texture and drops [`GeometryView`]
-//! at one named point. Native Reset(1) retires the scene while preserving the
-//! running host AA and persistence histories for the title continuation.
-//! `runtime-tests-audit.md` legacy compromise 5 records a
-//! generation that retired only after `gc.collect()`; these are explicit
-//! ownership points, with no per-event GPU asset history.
+//! A layout generation replaces prepared scene content transactionally. A
+//! session epoch change frees the native texture and drops [`GeometryView`]; a
+//! game reset to the title retires the scene but keeps the running AA and
+//! persistence histories.
 use crate::{
     geometry_view::{Camera, CaptureTarget, GeometryView},
     metrics::{PictureCounters, Stage, StageTimings},
@@ -37,7 +20,7 @@ use egui_wgpu::{RenderState, wgpu};
 use lycoris_render::view::{DisplayMode, GameCamera};
 use std::time::Instant;
 
-/// Choose the native CPU packet that MainLoop selected BEFORE its rebuild.
+/// Choose the CPU packet the main loop selected BEFORE its rebuild.
 /// Only the initial pre-Run picture uses the constructor's initial packet.
 fn host_aa_plan(
     packet: &FramePacket,
@@ -81,9 +64,8 @@ pub enum PresentationState {
     /// No session, or a session that has produced no picture yet.
     Idle,
     /// A picture arrived but at least one placement is still loading, or the
-    /// scene could not be uploaded yet. Plan section 3 requires this to be a
-    /// visible state, and plan section 6 makes any in-play occurrence a gate
-    /// failure — so it is counted, not smoothed over.
+    /// scene could not be uploaded yet. This is a visible state, and any
+    /// in-play occurrence is a failure — so it is counted, not smoothed over.
     Buffering {
         reason: String,
     },
@@ -98,7 +80,7 @@ pub enum PresentationState {
     },
 }
 
-/// The one GPU image a native dissolve keeps after its outgoing scene is
+/// The one GPU image the game's dissolve keeps after its outgoing scene is
 /// gone. This is a bounded lycostate leaf: 640x224 RGBA8 plus the engine frame
 /// identity whose capture produced it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -132,9 +114,9 @@ impl DissolveMediaState {
     }
 }
 
-/// Bounded captured-image and previous-output ownership for a native battle
+/// Bounded captured-image and previous-output ownership for the game's battle
 /// entry. A restore reinstalls both images and the last completed sequence.
-/// All four image channels retain native GS bytes, including alpha 128=one.
+/// All four image channels retain GS bytes, including alpha 128=one.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BattleInMediaState {
     pub schema: u32,
@@ -193,25 +175,15 @@ impl PresentationState {
 /// When the uploaded scene is replaced.
 ///
 /// A layout generation is **topology**: the ordered `(model index, disk, tree
-/// segment)` of the placements that resolved. Everything a per-tick actor does
-/// — moving, turning, being posed by the animation stage — happens *inside* one
-/// generation, so plan section 3's "reuse compatible layouts" rule and per-tick
-/// placement upload are two different questions and this enum keeps them apart.
+/// segment)` of the placements that resolved; moving, turning and posing
+/// happen inside one generation.
 ///
 /// `PerTick` is the **default**, because a picture must be a pure function of
-/// its tick: under `PerLayout` a picture whose actors only moved or were
-/// re-posed is drawn with the geometry of whichever tick last changed the
-/// layout, so the same tick can be drawn differently in two runs.
-///
-/// [`crate::scene_pass::ScenePass::rewrite_content`] updates changed placements'
-/// posed vertex data is written back into the buffers they already occupy, a
-/// placement whose published pose page and composed root are unchanged writes
-/// nothing, and only a topology change still rebuilds.
-///
-/// `PerLayout` stays selectable so the two can be compared, and it names its
-/// own reduction: it draws each actor at the composed placement and published
-/// pose of the tick its generation was built at rather than at every tick's,
-/// and counts the pictures that leaves behind.
+/// its tick. [`crate::scene_pass::ScenePass::rewrite_content`] writes changed
+/// placements' posed vertices back into the buffers they occupy, and only a
+/// topology change rebuilds. `PerLayout` stays selectable for comparison: it
+/// draws each actor as posed when its generation was built, and counts the
+/// pictures that leaves behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PoseUploadPolicy {
     /// Upload when the layout generation changes. Inside a generation the
@@ -286,8 +258,7 @@ pub struct Presenter {
     /// Whether the map's scene shadow pass is prepared and submitted.
     ///
     /// On by default: a map whose `RLF2` groups bound to its scene is a shadow
-    /// receiver, and an event's characters are the casters the Maps workspace
-    /// never had — `map-view.md`'s "nothing casts in a map". Off measures the
+    /// receiver, and an event's characters are the casters. Off measures the
     /// same picture without it, so the pass's cost against the 2.0 ms
     /// upload/submit budget is attributed rather than assumed.
     pub map_shadows_enabled: bool,
@@ -356,7 +327,7 @@ pub struct Presenter {
     battle_capture_ready: Option<u64>,
     staged_battle_in_media: Option<std::sync::Arc<BattleInMediaState>>,
     staged_persistence_media: Option<crate::picture_media::PersistenceMediaState>,
-    /// A host sampler change rebuilds geometry but preserves native CPP history.
+    /// A host sampler change rebuilds geometry but preserves the CPP history.
     staged_persistence_pass: Option<crate::persistence_pass::PersistencePass>,
     persistence_draw: Option<crate::picture_media::PreparedStamp>,
     staged_persistence_draw: Option<crate::picture_media::PersistenceDrawMediaState>,
@@ -368,8 +339,9 @@ pub struct Presenter {
     /// original set remains owned here; successors cannot overtake it.
     native_waiting: Option<crate::playback::RetainedPicture>,
     sampler_reset_pending: bool,
-    /// CGame::Reset(1) retires scene/process owners, while CDB and CPP live
-    /// across the freshly created title task and its next MainLoop boundary.
+    /// A game reset to the title retires scene/process owners, while the AA
+    /// and persistence histories live across the freshly created title task
+    /// and its next main-loop boundary.
     native_reset_pending: bool,
     view: Option<GeometryView>,
     texture: Option<egui::TextureId>,
@@ -1041,8 +1013,8 @@ impl Presenter {
     }
 
     /// A port display derivative: the complete current host scene/overlay is
-    /// blended with the previous ACCEPTED host output, using MainLoop's old
-    /// compiled coefficient. This is not native Swap/Copy/FIELD scheduling.
+    /// blended with the previous ACCEPTED host output, using the main loop's old
+    /// compiled coefficient. This is not the game's Swap/Copy/FIELD scheduling.
     /// A duplicate paint or canceled speculative submit performs no operation.
     fn accept_host_aa_picture(
         &mut self,
@@ -1073,8 +1045,8 @@ impl Presenter {
         {
             // Fit to window resizes the picture with the window, inside one
             // display owner. The AA history belongs to the old size, so the
-            // pass starts fresh at the new one, as on a first frame.
-            // Refusing here left the presenter failed on the old picture.
+            // pass starts fresh at the new one, as on a first frame, rather
+            // than leaving the presenter failed on the old picture.
             if let Some(pass) = self.host_aa.take() {
                 pass.retire(render);
             }
@@ -1453,7 +1425,7 @@ impl Presenter {
         else {
             return true;
         };
-        // A talk's plate (CTalk::_CbNameWindow USA2F2814) draws the speaker's
+        // A talk's name plate draws the speaker's
         // name or the talk's own packet, never the map's packet.
         if plate.text.source == lycoris_engine::message::window_camp::MapNameSource::Talk {
             return true;
@@ -1654,8 +1626,7 @@ impl Presenter {
     }
 
     /// A redraw that presented no new picture. Counted separately from every
-    /// tick-tagged figure; this is the counter finding 2 says the legacy never
-    /// had.
+    /// tick-tagged figure.
     pub fn redraw(&mut self) {
         self.counters.redraw();
     }
@@ -1919,9 +1890,9 @@ impl Presenter {
         Ok(())
     }
 
-    /// Native fatal-battle Reset(1), not a new source or a user restart. The
-    /// next title Run retains the actual previous host AA and CPP owners. Its
-    /// launch must carry the next CPU MainLoop serial, and must not publish a
+    /// The game's fatal-battle reset (mode 1), not a new source or a user
+    /// restart. The next title Run retains the actual previous host AA and CPP
+    /// owners. Its launch must carry the next CPU main-loop serial, and must not publish a
     /// second tick-zero picture for the already consumed reset boundary.
     pub(crate) fn retire_for_native_reset(
         &mut self,
@@ -2550,8 +2521,7 @@ impl Presenter {
         self.enter_epoch(epoch, None);
         // A poll that finds nothing is **not** a redraw: no frame was painted.
         // Counting one here would inflate the redraw figure with the driver
-        // loop's own polling rate, which is exactly the kind of measurement
-        // artefact `validation-tools-audit.md` finding 2 warns about.
+        // loop's own polling rate, a measurement artefact.
         let packet = slot.take()?;
         if packet.epoch != self.epoch {
             self.stale_packets = self.stale_packets.saturating_add(1);
@@ -3001,9 +2971,9 @@ impl Presenter {
                         a: 1.0,
                     },
                 };
-                // USA273FEC..27401C supplies map alpha0x80 independently of
-                // authored RGB; MainLoop2B5CE8 initializes no-map alpha0x81.
-                // CPersistence reads that byte in its destination-alpha test.
+                // A map supplies clear alpha 0x80 independently of its
+                // authored RGB; with no map the main loop starts at 0x81.
+                // Persistence reads that byte in its destination-alpha test.
                 if packet.global_visual.source_qualified_persistence() {
                     colour.a = if packet.map.is_some() { 128.0 } else { 129.0 } / 255.0;
                 }
@@ -3094,7 +3064,7 @@ impl Presenter {
             (Some(_), Some(shadows)) if !shadows.plan.draws.is_empty() => Some(&shadows.plan),
             _ => None,
         };
-        // The console draws the bust-ups over its obi model: while the obi
+        // The bust-ups draw over the obi model: while the obi
         // is down they wait for the overlay to lay the band first.
         if self.overlay_enabled
             && packet.overlay.message.as_ref().is_some_and(|message| {
@@ -3131,7 +3101,7 @@ impl Presenter {
         if request.focus.is_some_and(|state| state.active()) {
             let focus = packet.camera.focus;
             self.note(format!(
-                "playback.depth-of-field: camera+0x3E0 {} / +0x3E1 {}, focus +0x244 {:.4}, F +0x250 {:.4}, +0x278 {:.4} over a {:.0}-wide window -> hdr frame filter+0x4C8 {} / +0x4CC {} (camera manager run)",
+                "playback.depth-of-field: behind {} / front {}, focus {:.4}, F {:.4}, x scale {:.4} over a {:.0}-wide window -> {} behind / {} front filter layer(s)",
                 u8::from(focus.behind),
                 u8::from(focus.front),
                 focus.focus_distance,
@@ -3142,7 +3112,7 @@ impl Presenter {
                 focus.layers_front(),
             ));
         }
-        // A restored image is uploaded only when its own native dissolve
+        // A restored image is uploaded only when its own dissolve
         // packet returns. This survives cold-runtime epoch retirement and
         // prevents any preceding target picture from clearing or recapturing
         // the saved outgoing frame.
@@ -3158,7 +3128,7 @@ impl Presenter {
             self.staged_dissolve_media = None;
         }
         // The pending capture packet still owns the outgoing scene. Include
-        // its native colour overlays before freezing it: early title skip has
+        // the game's colour overlays before freezing it: early title skip has
         // completed held black, while later skip has no black overlay.
         self.prepare_battle_in(render, packet)?;
         let capture_new = packet.dissolve.is_some_and(|frame| {
@@ -3188,7 +3158,7 @@ impl Presenter {
 
                     dissolve.capture(&render.device, &render.queue, view.resolved_view());
                     dissolve.frozen = Some(frame.id);
-                    // A different native capture supersedes a staged lycostate
+                    // A different game capture supersedes a staged lycostate
                     // image; later runtime epochs must not resurrect it.
                     self.staged_dissolve_media = None;
                 }
@@ -3591,8 +3561,8 @@ impl Presenter {
                 );
             }
         }
-        // Act Work 0x4079B4..0x4079C4 hides every camp window (vt+0x28(0))
-        // while the book view exists; only the book draws.
+        // The book view hides every camp window while it exists; only the
+        // book draws.
         let book = packet
             .overlay
             .camp_menu
@@ -3604,8 +3574,7 @@ impl Presenter {
                 (assets.camp_items.as_ref(), assets.camp_menu.as_ref())
             {
                 let mark = overlay_mark(&composed);
-                // The text pool's slots and cells for the book's text
-                // (CCampBookViewWindow through CCampMsgObject).
+                // The text pool's slots and cells for the book's text.
                 let pooled = packet.overlay.camp_menu.as_ref().map(|menu| &menu.text);
                 if let Err(error) = crate::camp_items_draw::draw_book_pooled(
                     &mut composed.items,
@@ -3923,7 +3892,7 @@ impl Presenter {
                         Ok(Some((name_packet, tiles))) => {
                             let mark = overlay_mark(&composed);
                             // The text pool's slot and cells for the map
-                            // name (DrawMapName USA4163F0).
+                            // name.
                             let pooled = packet.overlay.camp_menu.as_ref().map(|menu| &menu.text);
                             if let Err(error) = crate::warp_window_draw::draw_map_camp_name_pooled(
                                 &mut composed.items,
@@ -4027,7 +3996,7 @@ impl Presenter {
             }
         }
         for sprite in &packet.overlay.script_sprites {
-            // SetSprite reads the live configuration byte, as the rest of
+            // A script sprite reads the live configuration byte, as the rest of
             // this plane does; the camera frame's own copy lags it.
             match lycoris_render::script_sprites::compose(
                 sprite,
@@ -4543,8 +4512,8 @@ fn empty_picture_is_pending(packet: &FramePacket) -> bool {
 }
 
 /// Retain an uploaded field only when this picture needs no scene-owned
-/// passes. Disabled CPP is not admitted by USA MakePaintingListSub1F1C10;
-/// its retained history and accepted-picture stamp need no scene draw.
+/// passes. Disabled persistence is not painted; its retained history and
+/// accepted-picture stamp need no scene draw.
 fn clear_only_picture(packet: &FramePacket, no_visible_actors: bool, focus_filter: bool) -> bool {
     no_visible_actors
         && packet.map.as_ref().is_none_or(|map| !map.display_visible)
@@ -4586,7 +4555,7 @@ pub(crate) fn map_hidden_nodes(packet: &FramePacket) -> &[(usize, u32)] {
 }
 
 /// Map culling for one canvas: the facing gate and frustum culling over the
-/// canvas (Fit to window widens it at the retail `+0x278`), and LOD.
+/// canvas (Fit to window widens it at the native projector distance), and LOD.
 fn compute_map_hidden_nodes(
     packet: &FramePacket,
     canvas: lycoris_render::view::CanvasExtent,
@@ -4787,7 +4756,7 @@ pub(crate) fn compose_scene<'a>(
             // The placement is the whole composed object matrix, so no
             // translation is left for the package's own root position —
             // the same split `live_actors::packages` makes for a savestate's
-            // recorded `+0x90`.
+            // recorded object matrix.
             position: [0.0; 3],
             model_index: placement.model_index,
             receiver: false,

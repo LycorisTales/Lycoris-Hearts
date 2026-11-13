@@ -23,28 +23,27 @@ struct Source {
     map: u32,
     actor: Option<crate::actors::ActorId>,
     name: [u8; 16],
-    /// A null selector means Character+5C, unlike SearchName("").
+    /// A null selector means the character's root, unlike a search for "".
     root: bool,
     key: u32,
     volume: SpatialVolume,
     expires: u64,
-    /// A Surround page voice (port enhancement): aimed from the camera by
+    /// A Surround page voice (an enhancement): aimed from the camera by
     /// `World::voice_pan`, not by the SE listener's distance curve.
     voice: bool,
 }
 
-/// CRadiSound+70's CCharacterCapture behind listener modes 1..3, and mode 4
-/// with argument 0x40 (USA SetListenerPointByCharaObject 2DE950,
-/// ByMapObject 2DE880, ByCamera 2DEA40).
+/// The sound listener's character capture behind listener modes 1..3, and
+/// mode 4 with argument 0x40 (character object, map object and camera
+/// listeners).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ListenerCapture {
     target: CaptureTarget,
-    /// +90, strncpy'd to 15 bytes; all zero selects the character root.
+    /// The node name, copied to 15 bytes; all zero selects the character root.
     name: [u8; 16],
-    /// +0C as f32 bits: Capture2918D0 stops refreshing once it is spent.
+    /// Remaining life as f32 bits: the capture stops refreshing once it is spent.
     life: u32,
-    /// +05 bit7, set when argument 0x40 is clear: the life never counts down
-    /// (2DE9C4..2DE9F8, Capture2919E8).
+    /// Set when argument 0x40 is clear: the life never counts down.
     indefinite: bool,
 }
 
@@ -61,15 +60,15 @@ pub struct State {
     sources: Vec<Option<Source>>,
     capture: Option<ListenerCapture>,
     /// The captured listener position xyz and posture quaternion xyzw (f32
-    /// bits) that CRadiSound::Run 2DDEF8..2DDF34 hands the sound manager.
+    /// bits) that the sound run hands the sound manager.
     pose: [u32; 7],
 }
 impl Default for State {
     fn default() -> Self {
         Self {
-            // CRadiSound::ResetSoundSystem calls SetListenerPointByCamera(-1)
-            // before any event script runs (USA 2DF254). Combat's direct
-            // PlaySe calls therefore already have the camera listener.
+            // The sound system reset selects the camera listener (-1) before
+            // any event script runs, so combat's direct sound-effect calls
+            // already have the camera listener.
             listener: 4,
             direct: [0; 3],
 
@@ -170,20 +169,19 @@ pub fn stereo_volume(
 ) -> io::Result<SpatialVolume> {
     use crate::fall_control::ee;
     const TAU: f32 = f32::from_bits(0x40c9_0fdb);
-    // Calc3DVolume 12E5E0..12E5F0: sub.s of the manager's +0x1394 offset.
+    // The 3D volume: sub.s of the manager's offset.
     relative[2] = ee::sub(relative[2], offset);
-    // 12E5F4..12E620: the VU0 (x*x + y*y) + z*z, max.s 1.0.
+    // The VU0 (x*x + y*y) + z*z, max.s 1.0.
     let distance_squared = ee::max(
         ee::length2([relative[0], relative[1], relative[2], 0.0]),
         1.0,
     );
-    // 12E6B0..12E6EC: 127 * [+0x1398] div.s by it, min.s 127, then mul.s by
-    // 129 * [+0x34C].
+    // 127 * radius^2 div.s by it, min.s 127, then mul.s by 129.
     let width = ee::div(ee::mul(127.0, ee::mul(radius, radius)), distance_squared);
     let width = if ee::lt(127.0, width) { 127.0 } else { width };
     let width = ee::mul(width, 129.0);
-    // 12E6E8..12E704: Normalize3 1EB6A0, Y cleared, Normalize3 twice more,
-    // then atan2f 121678 (z in f12, x in f13), add.s 2pi when negative.
+    // Normalize, clear Y, normalize twice more, then atan2f (z, x),
+    // add.s 2pi when negative.
     let normalize3 = |v: [f32; 3]| {
         let inverse = ee::rsqrt(1.0, ee::length2([v[0], v[1], v[2], 0.0]));
         v.map(|lane| ee::mul(lane, inverse))
@@ -195,8 +193,8 @@ pub fn stereo_volume(
     if ee::lt(angle, 0.0) {
         angle = ee::add(angle, TAU);
     }
-    // 12E748..12E808: the sound manager's four speaker angles (+139C), which
-    // SetConfigSpeakerAngle keeps equal to config+854.
+    // The sound manager's four speaker angles, kept equal to the
+    // config's speaker angles.
     let sectors = speakers;
     let outputs = [
         [0x3fc90fdb, 0],
@@ -210,14 +208,11 @@ pub fn stereo_volume(
         let end = sectors[(i + 1) % 4];
         // (span, along) as each arm forms them.
         let found = if ee::le(start, end) {
-            // 12E7D0..12E7F0.
             (!ee::lt(angle, start) && ee::lt(angle, end))
                 .then(|| (ee::sub(end, start), ee::sub(angle, start)))
         } else if !ee::lt(angle, start) {
-            // 12E780..12E79C.
             Some((ee::add(ee::sub(TAU, start), end), ee::sub(angle, start)))
         } else if ee::lt(angle, end) {
-            // 12E7A0..12E7C8.
             Some((
                 ee::add(ee::sub(TAU, start), end),
                 ee::sub(ee::add(TAU, angle), start),
@@ -226,7 +221,7 @@ pub fn stereo_volume(
             None
         };
         if let Some((span, along)) = found {
-            // 12E838..12E850: out0 + (along * (out1 - out0)) / span.
+            // out0 + (along * (out1 - out0)) / span.
             let pair = outputs[i].map(f32::from_bits);
             theta = ee::add(
                 pair[0],
@@ -235,13 +230,13 @@ pub fn stereo_volume(
             break;
         }
     }
-    // 12E854: precious_sincosf 1E8D30.
+    // The precise sincos.
     let [mut left, mut right] = crate::head_look::precious_sincos(theta)?;
     if left < 0.0 && right < f32::from_bits(0x3f34fdf4) {
         left = -left;
         right = -right;
     }
-    // 12E8A8..12E954: mul.s by the width, min.s 16383, max.s -16383, cvt.w.s.
+    // mul.s by the width, min.s 16383, max.s -16383, cvt.w.s.
     let pan = |lane: f32| {
         let value = ee::mul(lane, width);
         let value = if ee::lt(16383.0, value) {
@@ -263,7 +258,7 @@ pub fn stereo_volume(
         reverb: 0,
     })
 }
-/// USA12E90C..944: signed room-table curve and retained manager+451 byte.
+/// The reverb send byte from the signed room-table curve over distance.
 pub fn native_reverb_send(mut relative: [f32; 3], offset: f32, curve: [i16; 4]) -> io::Result<u8> {
     use crate::fall_control::ee;
     relative[2] = ee::sub(relative[2], offset);
@@ -273,19 +268,19 @@ pub fn native_reverb_send(mut relative: [f32; 3], offset: f32, curve: [i16; 4]) 
             "nonfinite bound sound position",
         ));
     }
-    // Calc3DVolume 12E5F4..12E620: VU0 (x*x + y*y) + z*z, max.s 1.0, sqrt.s.
+    // VU0 (x*x + y*y) + z*z, max.s 1.0, sqrt.s.
     let distance = ee::sqrt(ee::max(
         ee::length2([relative[0], relative[1], relative[2], 0.0]),
         1.0,
     ));
-    // +0x13AC low, +0x13B0 high, +0x13B4 near, +0x13B8 far.
+    // The curve's low, high, near and far values.
     let [low, high, near, far] = curve.map(f32::from);
     let send = if ee::lt(distance, near) {
         low
     } else if !ee::le(distance, far) {
         high
     } else {
-        // 12E674..12E6A4: low + (high - low) * ((d - near) / (far - near)),
+        // low + (high - low) * ((d - near) / (far - near)),
         // div.s first (Fmax for a zero span), then min.s 126 and max.s 1;
         // only this arm is clamped.
         let along = ee::div(ee::sub(distance, near), ee::sub(far, near));
@@ -293,8 +288,8 @@ pub fn native_reverb_send(mut relative: [f32; 3], offset: f32, curve: [i16; 4]) 
         let send = if ee::lt(126.0, send) { 126.0 } else { send };
         if ee::lt(send, 1.0) { 1.0 } else { send }
     };
-    // 12E900..12E948: cvt.w.s, through `sub.s 2^31` and the sign bit at or
-    // past 2^31, then the low byte with bit 7 set.
+    // cvt.w.s, through `sub.s 2^31` and the sign bit at or past 2^31, then
+    // the low byte with bit 7 set.
     let word = if ee::le(2_147_483_648.0, send) {
         ee::cvt_w_s(ee::sub(send, 2_147_483_648.0)) as u32 | 0x8000_0000
     } else {
@@ -317,7 +312,7 @@ impl World {
                 transform_point(&inverse_rotate(&frame.world), source)
             }
             5 => std::array::from_fn(|i| source[i] - f32::from_bits(state.direct[i])),
-            // The last pose CRadiSound::Run captured (2DDEF8..2DDF34).
+            // The last pose the sound run captured.
             1..=4 => {
                 let pose = state.pose.map(f32::from_bits);
                 let listener = crate::dynamics::quaternion_rows(
@@ -360,7 +355,7 @@ impl World {
         if let Some(name) = name {
             return self.actor_node_index(assets, actor, name);
         }
-        // The shared attach graph poses under the handler's +0x90 (slope too).
+        // The shared attach graph poses under the handler's matrix (slope too).
         let Some(root) = self.actors.get(actor).map(|owner| owner.world_matrix()) else {
             return Ok(None);
         };
@@ -396,7 +391,7 @@ impl World {
         let Some(owner) = self.actors.get(actor) else {
             return Ok(None);
         };
-        // PlaySE(CHierarchicalObject*) tests hidden hierarchy flags (USA130A5C).
+        // Sound effects on a hierarchy object test its hidden hierarchy flags.
         let mut hidden = !owner.render.drawn(owner.data_attached);
         let mut ancestor = Some(node as u32);
         while let Some(node) = ancestor {
@@ -427,7 +422,7 @@ impl World {
     }
 
     /// Ground-class SE bound to a foot node, or with `None` to the
-    /// character's +5C root (landing 2952B4, water entry 295504).
+    /// character's root (landing, water entry).
     pub(super) fn bind_footstep_sound(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -473,8 +468,8 @@ impl World {
         Ok(Some(volume))
     }
 
-    /// USA Command79 2D8A40..2D8C50. Every operand is read before any state
-    /// changes; a short command returns `false` for the caller's diagnosis.
+    /// Event command 0x79. Every operand is read before any state changes; a
+    /// short command returns `false` for the caller's diagnosis.
     pub(super) fn spatial_listener_command(
         &mut self,
         command: &DecodedCommand,
@@ -487,8 +482,8 @@ impl World {
         let mode = argument & 7;
         let defaults = values.map(|values| values.character_context().0);
         let mut at = 0usize;
-        // 2D8A80..2D8AE4: mode 1 resolves SCR_DATA+0x10/+0x12, mode 2 word0,
-        // both through GetAbstractionCharacterNumber.
+        // Mode 1 resolves the script slot's character number and variant,
+        // mode 2 word 0, both through the abstract character number lookup.
         let character = match mode {
             1 => {
                 let (number, variant) =
@@ -512,8 +507,8 @@ impl World {
             }
             _ => None,
         };
-        // 2D8AE8..2D8B34: an inline name, or the default object name when
-        // SCR_DATA status bit7 is set; otherwise none.
+        // An inline name, or the default object name when the script slot's
+        // status bit 7 is set; otherwise none.
         let name = match (argument >> 3) & 3 {
             1 => {
                 let Some(words) = command.operands.get(at..at + 4) else {
@@ -548,8 +543,8 @@ impl World {
         } else {
             None
         };
-        // 2D8B38..2D8B58: argument 0x40 passes +1.0 (a one-Run capture),
-        // otherwise -1.0 (+0C = 1.0 with the no-countdown bit).
+        // Argument 0x40 passes +1.0 (a one-frame capture), otherwise -1.0
+        // (life 1.0 with the no-countdown bit).
         let indefinite = argument & 0x40 == 0;
         let target = match (mode, character) {
             (1 | 2, Some((number, variant))) => Some(CaptureTarget::Character {
@@ -581,8 +576,8 @@ impl World {
             self.audio.spatial.direct = direct;
             self.audio.spatial.listener = 5;
         }
-        // Modes 0, 6 and 7 make no listener call (2D8B8C) but still reach
-        // the offset/radius store (2D8C28..2D8C48).
+        // Modes 0, 6 and 7 make no listener call but still reach the
+        // offset/radius store.
         if let Some((offset, radius)) = offset {
             self.audio.spatial.offset = offset;
             self.audio.spatial.radius = radius;
@@ -608,13 +603,13 @@ impl World {
         }
     }
 
-    /// CRadiSound::Run 2DDEF0..2DDF34: the listener capture runs every Run
-    /// and hands its position and posture to the sound manager.
+    /// The listener capture runs every frame and hands its position and posture
+    /// to the sound manager.
     fn capture_sound_listener(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         let Some(mut capture) = self.audio.spatial.capture else {
             return Ok(());
         };
-        // Capture2918F0..291910: a spent capture keeps the last pose.
+        // A spent capture keeps the last pose.
         if f32::from_bits(capture.life) <= 0.0 {
             return Ok(());
         }
@@ -627,9 +622,9 @@ impl World {
                 .movement_connect_target(assets, Some(target), &capture.name)?
                 .map(|sample| sample.matrix),
         };
-        // 2919C0..2919DC: a failed Capture_sub captures the unit matrix.
+        // A failed capture captures the unit matrix.
         self.audio.spatial.pose = matrix_pose(&matrix.unwrap_or(crate::dynamics::IDENTITY));
-        // 2919E8..291A08: only a one-Run capture counts down.
+        // Only a one-frame capture counts down.
         if !capture.indefinite {
             let sync = self.game_speed * self.policy.frame_scale;
             capture.life = (f32::from_bits(capture.life) - sync).to_bits();
@@ -840,12 +835,11 @@ impl World {
 mod tests;
 
 impl World {
-    /// Dolby Surround only, a port enhancement: each speaker row's
-    /// direction from the camera, for its page voices. The camera itself is
-    /// the listener (not the SE listener 500 units ahead), so a speaker in
-    /// frame is always in front; distance never lowers the voice, only the
-    /// direction pans it between the configured speakers. Other modes keep
-    /// retail's centred voices.
+    /// Dolby Surround only, an enhancement: each speaker row's direction from
+    /// the camera, for its page voices. The camera itself is the listener (not
+    /// the SE listener 500 units ahead), so a speaker in frame is always in
+    /// front; distance never lowers the voice, only the direction pans it
+    /// between the configured speakers. Other modes keep the centred voices.
     pub(super) fn voice_speaker_pans(&self) -> Vec<Option<SpatialVolume>> {
         let Some(listener) = self.voice_listener() else {
             return Vec::new();
@@ -863,7 +857,7 @@ impl World {
     }
 
     /// The camera and speaker angles a Surround page voice is aimed with;
-    /// `None` outside Surround, where every voice stays centred as retail.
+    /// `None` outside Surround, where every voice stays centred.
     fn voice_listener(&self) -> Option<(crate::dynamics::Matrix, [f32; 4])> {
         let seed = self.session_seed.as_ref()?;
         if seed.state.config.sound_output() != 2 {
@@ -889,9 +883,9 @@ impl World {
         stereo_volume(token, relative, 0.0, VOICE_PAN_RADIUS, *speakers).ok()
     }
 
-    /// Surround page voices follow their speaker: each one this Run started
+    /// Surround page voices follow their speaker: each one this frame started
     /// is held as a spatial source that `update_spatial_audio` re-aims every
-    /// Run while the line plays (the native row keeps its token), through
+    /// frame while the line plays (the voice row keeps its token), through
     /// camera cuts and the speaker's own movement. The voice's token names
     /// its speaker row (`audio::voice_pan_token`).
     pub(super) fn bind_voice_pans(&mut self) {
@@ -955,8 +949,8 @@ impl World {
 const VOICE_PAN_RADIUS: f32 = 1.0e6;
 
 impl World {
-    /// USA2D8FE0..92DC: character sources use the actual selected hierarchy,
-    /// including the null Character+5C path, before resolving a resident bank.
+    /// Character sources use the actual selected hierarchy, including the null
+    /// root path, before resolving a resident bank.
     pub(super) fn bind_character_sound(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1025,7 +1019,7 @@ impl World {
                 ))
             },
         )?;
-        // GetCharacterClass2 (USA 280EF0) resolves a surviving 99xx again.
+        // The character-class lookup resolves a surviving 99xx again.
         let Some(actor) = self.find_character(number, variant).filter(|id| {
             self.actors
                 .get(*id)
@@ -1111,8 +1105,8 @@ impl World {
         Ok(true)
     }
 
-    /// Command75 character-bank branch2F8070..2F80E4. File sounds encode
-    /// the resolved character in their alias and deliberately lose 3D position.
+    /// Command 0x75's character-bank branch. File sounds encode the resolved
+    /// character in their alias and deliberately lose 3D position.
     pub(super) fn bind_character_file_sound(
         &mut self,
         command: &DecodedCommand,
@@ -1212,8 +1206,8 @@ fn background_root_name() -> [u8; 16] {
     name
 }
 
-/// Capture's Calculate 291600 with no offsets: the matrix translation and
-/// its FromMatrix 1E8720 posture, normalised (2918B8).
+/// The capture's pose with no offsets: the matrix translation and its
+/// posture quaternion, normalised.
 fn matrix_pose(matrix: &crate::dynamics::Matrix) -> [u32; 7] {
     let posture = crate::dynamics::normalize(crate::dynamics::quaternion_from_matrix(matrix));
     [

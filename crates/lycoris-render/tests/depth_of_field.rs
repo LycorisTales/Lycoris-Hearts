@@ -18,7 +18,7 @@ fn fade_in_optics() -> FocusOptics {
 
 fn fade_in_plan() -> DofPlan {
     let optics = fade_in_optics();
-    // `filter+0x4B0` live, and the ladder's shift for it against `+0x5FC = 3`.
+    // The live focus, and the ladder's shift for it against a CLUT shift of 3.
     let focus_scaled = 18.983_06;
     DofPlan::new(
         &optics,
@@ -33,21 +33,21 @@ fn fade_in_plan() -> DofPlan {
 fn close(value: f32, expected: f32, tolerance: f32, what: &str) {
     assert!(
         (value - expected).abs() <= tolerance,
-        "{what}: {value} against the console's {expected}"
+        "{what}: {value} against the savestate's {expected}"
     );
 }
 
-/// The two front layers, which is where the console's blur actually lives:
-/// the outer one runs at **half resolution** with a `5.39926`-pixel radius
-/// (`+0x18 = 64`, `+0x24 = 2.69963`), six times the behind layer's.
+/// The two front layers, which is where the blur actually lives: the outer
+/// one runs at **half resolution** with a `5.39926`-pixel radius (size 64,
+/// radius 2.69963), six times the behind layer's.
 #[test]
 fn the_front_layers_are_the_savestate_s_0x5b0_and_0x578() {
     let plan = fade_in_plan();
     let Some(inner) = plan.front_inner else {
-        panic!("filter+0x4CC = 2 with a split casts an inner front layer");
+        panic!("two front layers with a split cast an inner front layer");
     };
     let Some(outer) = plan.front_outer else {
-        panic!("filter+0x4CC = 2 casts an outer front layer");
+        panic!("two front layers cast an outer front layer");
     };
     close(plan.near_radius, 5.399_26, 5e-3, "f25");
     close(plan.far_knot, NEAR_REFERENCE_INDEX, 0.0, "f26");
@@ -77,7 +77,7 @@ fn the_front_layers_are_the_savestate_s_0x5b0_and_0x578() {
 fn the_far_band_is_the_savestate_s_descending_knots() {
     let plan = fade_in_plan();
     let Some(behind) = plan.behind else {
-        panic!("filter+0x4C8 = 2 casts a behind layer");
+        panic!("two behind layers cast a behind layer");
     };
     assert_eq!(behind.builder, ClutBuilder::Behind, "layer 0x540 +0x21 = 0");
     close(behind.knots[0], 151.8382, 5e-3, "layer 0x540 +0x04");
@@ -86,12 +86,12 @@ fn the_far_band_is_the_savestate_s_descending_knots() {
         behind.knots[2],
         0.0,
         0.0,
-        "layer 0x540 +0x0C = filter+0x4C0",
+        "layer 0x540 +0x0C = the behind reference index",
     );
     close(behind.knots[3], 0.0, 0.0, "layer 0x540 +0x10");
     close(behind.knots[4], 0.0, 0.0, "layer 0x540 +0x14");
-    // `unscreen(0)` is the far plane, and the radius there is above
-    // `filter+0x4B4` — the reference radius is not a ceiling.
+    // `unscreen(0)` is the far plane, and the radius there is above the
+    // filter's reference radius, which is not a ceiling.
     close(
         behind.knot_radius,
         fade_in_optics().blur_radius(unscreen(0.0)),
@@ -142,7 +142,7 @@ fn packed_kernel_records_use_integer_offsets_and_omit_zero_tail_pairs() {
 fn the_palette_reads_one_point_sample_of_the_frame_s_own_z() {
     assert_eq!(Z_TEXTURE_PSM, 0x31, "PSMZ24");
     assert_eq!(Z_TEXTURE_FILTER, 1, "MMAG = MMIN = NEAREST");
-    assert_eq!(Z_STAGE_HEIGHT_SCALE, 2, "2 * filter+0x6C0 at 0x001DB774");
+    assert_eq!(Z_STAGE_HEIGHT_SCALE, 2, "the Z stage height is doubled");
 
     for index in 0..u32::from(MASK_SOURCE_SCALE) {
         let expected = if index == 99 {
@@ -162,7 +162,7 @@ fn the_palette_reads_one_point_sample_of_the_frame_s_own_z() {
     // An integral four-to-one scale has no truncated strip widths.
     assert_eq!(z_probe_pixel(99, 128, 512), 398);
     assert_eq!(z_probe_pixel(99, 64, 576), 571, "out-of-grid index clamps");
-    // Every probe is inside the console's own draw target, and the mapping is
+    // Every probe is inside the 576-pixel draw target, and the mapping is
     // strictly increasing — no texel reads a pixel behind its neighbour's.
     let probes: Vec<u32> = (0..128).map(|i| z_probe_pixel(i, 128, 576)).collect();
     assert!(probes.iter().all(|pixel| *pixel < 576));
@@ -193,7 +193,7 @@ fn the_shift_ladder_rung_reparameterises_the_far_band_without_moving_it() {
     for focus in [below, above] {
         let plan = DofPlan::new(&optics, unscreen, 2, 2, clut_shift(focus, 3), focus);
         let Some(behind) = plan.behind else {
-            panic!("filter+0x4C8 = 2 casts a behind layer");
+            panic!("two behind layers cast a behind layer");
         };
         coverage.push((
             plan.behind_step,
@@ -214,5 +214,5 @@ fn the_shift_ladder_rung_reparameterises_the_far_band_without_moving_it() {
     let (Some(low), Some(high)) = (coverage[0].2, coverage[1].2) else {
         panic!("the behind layer composites through a z test");
     };
-    close(low, high, 2.0 * 32768.0, "layer+0x34 in z");
+    close(low, high, 2.0 * 32768.0, "the behind layer's z test in z");
 }

@@ -1,18 +1,15 @@
 //! Disc provenance for snapshot byte buffers.
 //!
-//! Most of a session's large byte buffers are disc data: packing files, music
-//! bodies, developed character files and their members, animation sources. A
-//! snapshot need not store them, because a restore always reopens the same
-//! source (the state names it). The crate that reads or derives a buffer
-//! records how with [`note`]; [`super::SharedBytes`] then writes that
-//! [`DiscKey`] (with the buffer's length and content hash) instead of the
-//! bytes, and a restore reads it back through the [`DiscBytes`] the loading
-//! session installs with [`with_resolver`].
+//! Most of a session's large byte buffers are disc data, and a restore always
+//! reopens the same source, so a snapshot need not store them. The crate that
+//! reads or derives a buffer records how with [`note`]; [`super::SharedBytes`]
+//! then writes that [`DiscKey`] (with the buffer's length and content hash)
+//! instead of the bytes, and a restore reads it back through the [`DiscBytes`]
+//! the loading session installs with [`with_resolver`].
 //!
-//! The registry holds a weak reference per buffer, so it never keeps disc data
-//! alive: an entry whose buffer has gone is swept on the next [`note`]. Only
-//! buffers of [`MIN_BYTES`] or more are recorded; smaller ones are cheaper to
-//! store than to name.
+//! The registry holds weak references, so it never keeps disc data alive; dead
+//! entries are swept on the next [`note`]. Only buffers of [`MIN_BYTES`] or
+//! more are recorded.
 use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,

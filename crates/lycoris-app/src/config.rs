@@ -156,9 +156,8 @@ impl RecentSources {
 
 /// What the audio lane of an ordinary GUI Play is asked to do.
 ///
-/// `enabled` defaults to **true**: the console plays sound, so an ordinary Play
-/// that starts silent is a viewer difference and not an engine one. The
-/// `--play-audio` flag still overrides it for a measured run.
+/// `enabled` defaults to **true**: the game plays sound, so an ordinary Play
+/// does too. The `--play-audio` flag still overrides it for a measured run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AudioSettings {
     pub enabled: bool,
@@ -187,8 +186,8 @@ pub struct AudioSettings {
     /// [`Self::device`]; a refusal is named, and lane 2 is still rendered.
     pub device_2: Option<String>,
     /// Hold every voiced page until **both** lanes' clips have ended
-    /// (`PlaybackPolicy::dual_voice_wait`). Off by default: it deliberately
-    /// departs from console timing, so with it off every digest is unchanged.
+    /// (`PlaybackPolicy::dual_voice_wait`). Off by default: it departs from
+    /// the game's page timing, so with it off every digest is unchanged.
     pub dual_voice_wait: bool,
     /// Primary listening language. `None` follows the active game's language.
     /// This never enables the simultaneous recording lane.
@@ -202,9 +201,9 @@ pub struct AudioSettings {
     /// User-supplied other-language source, revalidated when it is opened.
     pub alternate_voice_source: Option<PathBuf>,
     pub output_mode: crate::audio_lane::AudioOutputMode,
-    /// Speaker Settings, the game's cut Dolby setup: degrees as
-    /// Calc3DVolume measures them (atan2(z, x)) for front right, front left,
-    /// rear left and rear right. The defaults are SetDefaultSpeakerAngle's.
+    /// Speaker Settings, the game's cut Dolby setup: degrees as the 3-D
+    /// volume measures them (atan2(z, x)) for front right, front left, rear
+    /// left and rear right. The defaults are [`DEFAULT_SPEAKER_DEGREES`].
     pub speaker_angles: [u16; 4],
 }
 
@@ -231,11 +230,11 @@ impl Default for AudioSettings {
     }
 }
 
-/// CSoundManager::SetDefaultSpeakerAngle USA12DE10: 45, 135, 220, 320.
+/// The game's default speaker angles in degrees: 45, 135, 220, 320.
 pub const DEFAULT_SPEAKER_DEGREES: [u16; 4] = [45, 135, 220, 320];
 
 impl AudioSettings {
-    /// The config+854 angles. Whole degrees convert to the retail defaults'
+    /// The speaker angles in radians. Whole degrees convert to the defaults'
     /// exact bits (0x3F490FDB, ...).
     pub fn speaker_radians(&self) -> [f32; 4] {
         self.speaker_angles
@@ -456,7 +455,7 @@ impl Resolution {
 /// Settings persisted beside the recent-source list.
 ///
 /// [`Default`] is written out rather than derived because two rows default to
-/// the console's own behaviour rather than to `false`.
+/// the game's own behaviour rather than to `false`.
 #[derive(Debug, Clone)]
 pub struct AppSettings {
     pub audio: AudioSettings,
@@ -477,16 +476,14 @@ pub struct AppSettings {
     pub resolution: Resolution,
     /// Start an event that a map's own trigger launches **on that map**.
     ///
-    /// 124 shipped events load no map: a map script launches them, and on the
-    /// console the map was attached, settled and standing under the player
-    /// before the event's first command
-    /// (`lycoris_engine::trigger_entry`). On by default, because that is what
-    /// the console does; off starts the event cold with no map, which is what
-    /// the viewer did before.
+    /// 124 shipped events load no map: a map script launches them, so the map
+    /// is attached, settled and standing under the player before the event's
+    /// first command (`lycoris_engine::trigger_entry`). On by default; off
+    /// starts the event cold with no map.
     pub preload_trigger_map: bool,
     /// Which raster the RMF message text is drawn from, which cut of the
     /// family, and optionally the file to read it from. `GameGlyphs` — disc
-    /// file 26's own tiles — is the default and the console's picture.
+    /// file 26's own tiles — is the default.
     pub message_font: crate::live_message::MessageFontRequest,
     file: Option<PathBuf>,
     /// Canonical values at load/save time, used to merge only this editor's

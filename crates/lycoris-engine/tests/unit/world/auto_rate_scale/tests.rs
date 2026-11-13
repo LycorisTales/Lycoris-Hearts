@@ -66,8 +66,9 @@ fn scale_fixture() -> io::Result<(World, ActorId, ActorRef, ScaleSource)> {
 #[test]
 fn authored_scale_dispatch_executes_once_without_an_unimplemented_marker() -> io::Result<()> {
     use crate::commands::{DecodedCommand, actor_semantics::Call, request::RequestOrigin};
-    // USA1207#3.1/51 +0x114, with the local character reference resolved to
-    // this fixture's real actor. Both world adapters consume the ordered call.
+    // The USA disc's 1207#3.1/51 at +0x114, with the local character reference
+    // resolved to this fixture's real actor. Both world adapters consume the
+    // ordered call.
     let command = DecodedCommand {
         offset: 0x114,
         header: 0x8003_0a32,
@@ -134,8 +135,9 @@ fn authored_scale_dispatch_executes_once_without_an_unimplemented_marker() -> io
 }
 
 fn indirect_scale_command() -> crate::commands::DecodedCommand {
-    // USA e33#3.1/27 +0x160 uses argument0x13 and duration local1008.
-    // The fixture substitutes its prepared Root node and the caller's subject.
+    // The USA disc's e33#3.1/27 at +0x160 uses argument 0x13 and duration
+    // local 1008. The fixture substitutes its prepared Root node and the
+    // caller's subject.
     crate::commands::DecodedCommand {
         offset: 0x160,
         header: 0x8013_0a32,

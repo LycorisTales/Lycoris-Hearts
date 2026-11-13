@@ -75,11 +75,11 @@ fn map163_door_flam_and_kabe03_share_one_rejection_through_the_parent() -> io::R
 }
 
 /// Earth Valley map 20 Group01: the PRGL record holds levels `[0.5, 1.0)`
-/// and `[0.0, 0.5)`. Run measures the group's `+0x20`, which CreateTree moved
-/// by its first member LOD01's authored position (88.95, -1022.63, 541.25):
-/// (455.78, 1237.34, -11441.96), not the authored (366.83, 2259.97,
+/// and `[0.0, 0.5)`. The LOD run measures the group's position, which the
+/// tree moved by its first member LOD01's authored position (88.95, -1022.63,
+/// 541.25): (455.78, 1237.34, -11441.96), not the authored (366.83, 2259.97,
 /// -11983.21). The saved camera puts that point at view depth 628 (ratio
-/// 1.02, no range matches), so level 0, the near cliff the console draws.
+/// 1.02, no range matches), so level 0, the near cliff the game draws.
 #[test]
 fn lod_selection_measures_the_absorbed_group_position() {
     let view: MatrixRows = [

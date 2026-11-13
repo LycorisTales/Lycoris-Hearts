@@ -211,7 +211,7 @@ fn capture_ack_is_generation_qualified_and_does_not_advance_time_or_rng() {
 }
 
 #[test]
-fn native_states_reach_indefinite_hold_then_release_to_live_scene_and_stop() {
+fn fade_states_reach_indefinite_hold_then_release_to_live_scene_and_stop() {
     let mut fade = BattleInFade::new(1, [640, 224]).unwrap();
     let mut random = EngineRandom::from_seed(1);
     fade.capture_ready(1);
@@ -299,11 +299,11 @@ fn battle_in_fan_follows_calc_fan_ee_order_and_rounds_every_vertex() {
         restore_scene: false,
     };
     let vertices = frame.fan_vertices();
-    // MakeTag 27E630..27E648: the centre is cvt.w.s(0.5 + (cvt(0x800 - 320)
-    // + 10.25)) too: 1738 - 1728 = 10, and 1820 - 1824 = -4.
+    // The centre is cvt.w.s(0.5 + (cvt(0x800 - 320) + 10.25)) too: 1738 -
+    // 1728 = 10, and 1820 - 1824 = -4.
     assert_eq!(vertices[0].position, [10.0, -4.0]);
-    // Vertex 1, angle 0: adda.s/madd.s with precious_cosf(0), sqrt.s of the
-    // integer 640*640 + 448*448 times 1.5.
+    // Vertex 1, angle 0: adda.s/madd.s with the precise cos of 0, sqrt.s of
+    // the integer 640*640 + 448*448 times 1.5.
     let radius = ee::mul(ee::sqrt(ee::cvt_s_w(640 * 640 + 448 * 448)), 1.5);
     let [cosine, sine] = crate::head_look::precious_sincos(0.0).unwrap();
     let x = ee::cvt_w_s(ee::add(

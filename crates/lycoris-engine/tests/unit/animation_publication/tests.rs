@@ -22,7 +22,7 @@ fn track(channels: Vec<ControllerChannel>) -> ColourControllerTrack {
     }
 }
 #[test]
-fn root_only_selects_exact_target_in_native_entry_order_and_first_apply() -> io::Result<()> {
+fn root_only_selects_exact_target_in_entry_order_and_first_apply() -> io::Result<()> {
     let layout = Arc::new(ColourModelLayout { nodes: Vec::new() });
     let mut model = ModelColourState::new(layout)?;
     model.main_tracks = Some(vec![

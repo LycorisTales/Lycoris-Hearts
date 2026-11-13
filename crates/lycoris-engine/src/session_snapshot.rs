@@ -2,18 +2,13 @@
 //!
 //! A snapshot is a [`SessionCheckpoint`] captured at the current tick, after
 //! a Save barrier has joined the music service, plus the few session and
-//! world fields outside it that a later Run reads: the timeline generation,
-//! lifecycle and accuracy stop, the held pad and spoken-audio source, the last
-//! ordinary music credit, and the world's field ownership, audio generation
-//! and runtime-written policy bits. Installing it on a freshly started session
-//! replaces that session's state with no input replay. Providers are re-synced
-//! so the next Run's boundary prepares the restored maps on a cold provider;
-//! the music service restarts at the saved cut under a new attachment.
+//! world fields outside it that a later Run reads. Installing it on a freshly
+//! started session replaces that session's state with no input replay;
+//! providers are re-synced and the music service restarts at the saved cut.
 //!
 //! The session keeps no history. A host that rewinds records inputs
 //! ([`PlaybackSession::record_inputs`]) and pairs each
-//! [`PlaybackSession::take_recorded_inputs`] with a snapshot; a transcript
-//! installs on a session restored from the snapshot its inputs follow.
+//! [`PlaybackSession::take_recorded_inputs`] with a snapshot.
 use super::*;
 use crate::bgm_service::{BgmBarrierKind, BgmClockState, BgmCreditJournal, BgmCreditSpan};
 use crate::native_sound::NativeSoundWork;

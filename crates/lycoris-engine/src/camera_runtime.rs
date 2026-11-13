@@ -33,7 +33,7 @@ pub const VIBRATION_NOISE_MULTIPLIER: u32 = 1_664_525;
 
 pub const VIBRATION_NOISE_INCREMENT: u32 = 0x3c6e_f35f;
 
-/// USA gdwFastRandomSeed, shared with particles and facial animation.
+/// The fast random seed's start, shared with particles and facial animation.
 pub const VIBRATION_NOISE_STATE: u32 = 0x0037_ede0;
 
 /// A row-major 4x4, `row · (x, y, z, 1)` — the same shape as
@@ -53,7 +53,7 @@ pub enum CameraDiagnostic {
 
     AnimationPoseUnavailable,
 
-    /// No longer raised: mode 5 runs CameraProcess_CharaPos. Kept so a
+    /// No longer raised: mode 5 follows the character capture. Kept so a
     /// recorded diagnostic list still decodes.
     CharacterPositionModeUnported,
 
@@ -92,7 +92,7 @@ pub enum CameraDiagnostic {
 // Vector helpers, in the engine's own operand order
 // ---------------------------------------------------------------------------
 
-/// Three sub.s lanes (CalcTangent 2A83FC.. forms its differences this way).
+/// Three `sub.s` lanes, as tangent differences are formed.
 fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     use crate::fall_control::ee;
     [
@@ -102,8 +102,7 @@ fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
     ]
 }
 
-/// The VU0 length (vmul.xyz, vadday.x, vmaddz.x, VSQRT) CCamera::Run
-/// 1B4620..1B4640 forms.
+/// The VU0 length (vmul.xyz, vadday.x, vmaddz.x, VSQRT) the camera uses.
 fn length3(v: [f32; 3]) -> f32 {
     use crate::fall_control::ee;
     ee::vsqrt(ee::length2([v[0], v[1], v[2], 0.0]))
@@ -117,20 +116,19 @@ fn unsupported(message: impl Into<String>) -> io::Error {
 // The look-at basis
 // ---------------------------------------------------------------------------
 
-/// `CTargetObject::MakeMatrix` USA 269910 hands its `+0x214` roll unchanged to
-/// `CMatrix::MakeLookAtMatrix` USA 1E8980, which post-multiplies the unrolled
-/// basis by `[[c, s], [-s, c]]` from `precious_sincosf` (1E8AF0..1E8B24):
+/// The look-at basis with the target object's roll: the unrolled basis is
+/// post-multiplied by `[[c, s], [-s, c]]` from [`crate::head_look::precious_sincos`]:
 /// `right' = c*right - s*down`, `down' = s*right + c*down`.
 pub fn look_at_world(eye: [f32; 3], target: [f32; 3], roll: f32) -> io::Result<MatrixRows> {
-    // CTargetObject::MakeMatrix 2699CC..2699D4: sub.s target - eye per lane.
+    // `sub.s` target - eye per lane.
     let direction: [f32; 3] =
         std::array::from_fn(|lane| crate::fall_control::ee::sub(target[lane], eye[lane]));
-    // A coincident eye and target is not refused: Normalize3's rsqrt.s of 0
-    // is +Fmax and each zero lane times it stays zero, so retail goes on with
-    // a zero forward, right and down (only column 3, the eye, survives).
-    // MakeLookAtMatrix 1E89CC..1E8AD8 on COP1: Normalize3 1EB6A0 (mul.s,
-    // adda.s/madd.s, rsqrt.s, mul.s), `abs.s`/`c.le.s` against the up-hint
-    // limit, and each cross product lane as mula.s/msub.s.
+    // A coincident eye and target is not refused: the `rsqrt.s` of 0 is +Fmax
+    // and each zero lane times it stays zero, so the basis is a zero forward,
+    // right and down (only column 3, the eye, survives). All of it is COP1
+    // arithmetic: the normalise (mul.s, adda.s/madd.s, rsqrt.s, mul.s),
+    // `abs.s`/`c.le.s` against the up-hint limit, and each cross product lane
+    // as mula.s/msub.s.
     use crate::fall_control::ee;
     let ee_normalize3 = |v: [f32; 3]| {
         let inverse = ee::rsqrt(1.0, ee::length2([v[0], v[1], v[2], 0.0]));
@@ -157,9 +155,8 @@ pub fn look_at_world(eye: [f32; 3], target: [f32; 3], roll: f32) -> io::Result<M
     let (right, down) = if roll == 0.0 {
         (right, down)
     } else {
-        // 1E8AF0..1E8BCC: precious_sincosf 1E8D30, then the VU0 row times
-        // the roll matrix (vmulax/vmadday): right*c + down*(-s) and
-        // right*s + down*c.
+        // The VU0 row times the roll matrix (vmulax/vmadday): right*c +
+        // down*(-s) and right*s + down*c.
         let [cosine, sine] = crate::head_look::precious_sincos(roll)?;
         (
             std::array::from_fn(|i| {
@@ -298,7 +295,7 @@ pub fn calc_tangent_scalar(points: &mut [ControlPoint], ease_in: bool, ease_out:
     let count = points.len();
     let mut first = 0;
     let mut limit = count;
-    // 2A7F94..2A7FA0 / 2A7FD8..2A7FE4: sub.s, mul.s by 3.0, add.s.
+    // The virtual end points: sub.s, mul.s by 3.0, add.s.
     let virtual_first = if ease_in {
         ee::add(
             ee::mul(ee::sub(points[0].value[0], points[1].value[0]), 3.0),
@@ -341,8 +338,8 @@ pub fn calc_tangent_scalar(points: &mut [ControlPoint], ease_in: bool, ease_out:
                 ee::sub(points[index + 1].value[0], points[index].value[0]),
             )
         };
-        // CalcTangent(CFloatHermiteController*) 2A8080..2A80B4: `c.eq.s 0`
-        // on both, then mula.s/madd.s squares div.s by the add.s sum.
+        // Scalar Hermite tangent: `c.eq.s 0` on both, then the mula.s/madd.s
+        // squares div.s by the add.s sum.
         let tangent = if ee::eq(0.0, before) || ee::eq(0.0, after) {
             0.0
         } else {
@@ -366,7 +363,7 @@ pub fn calc_tangent_vector(points: &mut [ControlPoint], ease_in: bool, ease_out:
     let mut limit = count;
     let mut virtual_first = [0.0f32; 3];
     let mut virtual_last = [0.0f32; 3];
-    // 2A81A4..2A822C / 2A82DC..2A8364: sub.s, mul.s by 3.0, add.s.
+    // The virtual end points: sub.s, mul.s by 3.0, add.s.
     if ease_in {
         for (lane, slot) in virtual_first.iter_mut().enumerate() {
             *slot = ee::add(
@@ -411,8 +408,8 @@ pub fn calc_tangent_vector(points: &mut [ControlPoint], ease_in: bool, ease_out:
                 subtract(points[index + 1].value, points[index].value),
             )
         };
-        // CalcTangent(CVectorHermiteController*) 2A8658..2A87CC: VU0 squared
-        // lengths, `c.eq.s 0` on each, sqrt.s, each vector mul.s by the other's
+        // Vector Hermite tangent: VU0 squared lengths, `c.eq.s 0` on each,
+        // sqrt.s, each vector mul.s by the other's
         // length, one div.s 1.0 / (sum), the add.s lanes mul.s by it.
         let before_squared = ee::length2([before[0], before[1], before[2], 0.0]);
         let after_squared = ee::length2([after[0], after[1], after[2], 0.0]);
@@ -534,7 +531,7 @@ impl FogColourAnim {
                 "a fog colour animation needs a finite duration",
             ));
         }
-        // `byte[+0x01] & 3` — flags bits 8 and 9 — chooses the Hermite pool;
+        // Flags bits 8 and 9 (the second byte's low bits) choose the Hermite pool;
         // zero takes the linear one. Two keys with no tangents make the two
         // pools agree anyway, so the bit is carried, not assumed away.
         let linear = (flags >> 8) & 3 == 0;
@@ -700,21 +697,21 @@ pub struct CharacterCapture {
     pub flags_04: u8,
 
     pub flags_05: u8,
-    /// `+0x06` bit 0: the y lane is taken from the background height query.
+    /// Bit 0: the y lane is taken from the background height query.
     pub flags_06: u8,
-    /// `+0x0C`, the remaining life in frames.
+    /// The remaining life in frames.
     pub life_0c: f32,
 
     pub position_10: [f32; 4],
 
     pub offset_20: [f32; 4],
-    /// `+0x30`, the captured posture quaternion.
+    /// The captured posture quaternion.
     pub posture_30: [f32; 4],
-    /// Native +40: authored quaternion applied to the captured posture.
+    /// The authored quaternion applied to the captured posture.
     pub posture_offset_40: [f32; 4],
-    /// `+0x50`, the source's world matrix as Capture_sub 291590..2915B0 last
-    /// copied it; Initialize 291A84 and SetTargetCharacter 2911BC make it the
-    /// unit matrix. CameraProcess_CharaPos reads it as system+0x90.
+    /// The source's world matrix as the capture last copied it; resetting or
+    /// retargeting the capture makes it the unit matrix. Camera mode 5
+    /// reads it.
     #[serde(default = "unit_matrix")]
     pub matrix_50: MatrixRows,
 }
@@ -740,8 +737,8 @@ impl Default for CharacterCapture {
 }
 
 impl CharacterCapture {
-    /// CCharacterCapture::Initialize 291A40..291A98. It does not write +0x10,
-    /// which CameraProcess_CharaPos 27896C reads whether or not a capture ran.
+    /// Resets the capture but keeps its position, which camera mode 5 reads
+    /// whether or not a capture ran.
     pub fn reset(&mut self) {
         *self = Self {
             position_10: self.position_10,
@@ -779,12 +776,12 @@ impl CharacterCapture {
         }
         let captured = source.is_some();
         let source = match source {
-            // Capture_sub 291588..2915B0: MakeMatrixEx's +0x90 becomes +0x50.
+            // The source's world matrix becomes the capture matrix.
             Some(source) => source,
-            // Capture 2919C0..2919DC: Capture_sub returned -1 (no character,
-            // no model): +0x50 becomes the unit matrix, +0x10 and +0x30 are
-            // zeroed with +0x3C = 1.0, and Calculate and the life count still
-            // run (2919E0..291A08). +0x05 bit 4 stays clear, so it returns 0.
+            // No source (no character or no model): the matrix becomes the
+            // unit matrix, the position and posture are reset, and the posture
+            // step and the life count still run. The captured bit stays
+            // clear, so it returns false.
             None => {
                 self.position_10 = [0.0; 4];
                 self.posture_30 = [0.0, 0.0, 0.0, 1.0];
@@ -836,8 +833,8 @@ impl CharacterCapture {
         }
 
         if self.flags_04 & 0x80 != 0 {
-            // Calculate291790..2918BC: full source world rotation, followed
-            // by the native offset*source quaternion product and Normalize.
+            // Full source world rotation, followed by the offset*source
+            // quaternion product and a normalise.
             let posture = crate::dynamics::quaternion_from_matrix(&source.world);
             self.posture_30 = crate::dynamics::normalize(crate::dynamics::quaternion_multiply(
                 self.posture_offset_40,
@@ -858,7 +855,7 @@ impl CharacterCapture {
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VibrationVector {
-    /// `+0x04`: bit 0/1/2 write x/y/z; bit 3 wraps at pi instead of 2 pi;
+    /// Bit 0/1/2 write x/y/z; bit 3 wraps at pi instead of 2 pi;
     /// bit 4 steps the frequency once per wrap instead of per frame; bit 5 does
     /// the same for the amplitude; bit 6 ends the shake when the amplitude
     /// changes sign; bit 7 uses `cos` instead of `sin`.
@@ -866,27 +863,27 @@ pub struct VibrationVector {
 
     pub mode: u8,
 
-    /// The retained third POSVIB_ATTR byte (`+0x06`).
+    /// The attribute word's retained third byte.
     pub reserved_06: u8,
 
     pub control: u8,
-    /// `+0x08`: frame life for mode0; raw signed integer bits otherwise.
+    /// Frame life for mode 0; raw signed integer bits otherwise.
     pub life: f32,
-    /// `+0x0C`.
+    /// The current phase.
     pub phase: f32,
-    /// `+0x10`.
+    /// The phase step.
     pub frequency: f32,
-    /// `+0x14`.
+    /// The change applied to the frequency at each step.
     pub frequency_delta: f32,
-    /// `+0x18`.
+    /// The current amplitude.
     pub amplitude: f32,
-    /// `+0x1C`.
+    /// The change applied to the amplitude at each step.
     pub amplitude_delta: f32,
-    /// `+0x20`.
+    /// The random noise's amplitude.
     pub noise_amplitude: f32,
-    /// `+0x24`.
+    /// The random noise's threshold.
     pub noise_threshold: f32,
-    /// `+0x40`, the quad the manager sums.
+    /// The output quad the manager sums.
     pub output: [f32; 4],
 }
 
@@ -924,9 +921,10 @@ impl VibrationNoise {
 }
 
 impl VibrationVector {
-    /// USA Command57/4A select the matching SetParam overload from attr byte1.
-    /// Mode1 preserves the integer operand; modes2/3 install a positive latch.
-    /// The unused byte and control byte remain part of the native four-byte word.
+    /// Commands 0x57/0x4A select the parameter form from the attribute's
+    /// second byte. Mode 1 preserves the integer operand; modes 2/3 install a
+    /// positive latch. The unused byte and control byte remain part of the
+    /// four-byte word.
     pub fn from_script_words(attribute: u32, life_raw: u32, parameters: [f32; 6]) -> Self {
         let [attribute, mode, reserved_06, control] = attribute.to_le_bytes();
         let [
@@ -1038,8 +1036,7 @@ impl VibrationVector {
         let value = if self.life.to_bits() & 0x7fff_ffff == 0 {
             0.0
         } else {
-            // The existing polynomial transcribes USA fast_sinf1E9220 and
-            // fast_cosf1E9060, which Run calls at2BE84C/2BE860.
+            // The engine's fast sine and cosine polynomials.
             let [cosine, sine] = crate::particles::math::fast_sincos(self.phase);
             let wave = if self.attribute & 0x80 != 0 {
                 cosine
@@ -1048,7 +1045,7 @@ impl VibrationVector {
             };
             let mut wave = wave;
             if self.noise_amplitude != 0.0 {
-                // The World lends the same gdwFastRandomSeed as particles,
+                // The World lends the fast random seed shared with particles,
                 // face animation and background vibration, in task order.
                 if noise.draw() < self.noise_threshold {
                     let kick = self.noise_amplitude * noise.draw();
@@ -1105,14 +1102,14 @@ fn run_vibration_list(
 pub struct SceneObject {
     pub position: [f32; 3],
     pub pivot: [f32; 4],
-    /// Native +D0 rotation/scale, without this object's pivot. A position-only
+    /// Rotation/scale basis, without this object's pivot. A position-only
     /// provider does not qualify this basis for use as a hierarchy parent.
     pub basis: Option<[[f32; 3]; 3]>,
-    /// Native +40 scale retained when SetPosture replaces only +30.
+    /// Scale, retained when a posture store replaces only the quaternion.
     pub scale: [f32; 3],
-    /// Native +30 quaternion that +D0 was built from; `None` where the
-    /// provider qualified no basis. SetScale alone (1AD9F0) keeps it, so
-    /// MakeMatrix 1CEB70 rebuilds +D0 from it and the new +40.
+    /// The quaternion the basis was built from; `None` where the provider
+    /// qualified no basis. A scale store alone keeps it, so the basis is
+    /// rebuilt from it and the new scale.
     pub posture: Option<[f32; 4]>,
 }
 
@@ -1141,8 +1138,8 @@ impl SceneObject {
         }
     }
 
-    /// USA CHierarchicalObject::MakeMatrix1CEAF0 passes parent+D0, never
-    /// parent+90: the parent's pivot does not move a child's origin.
+    /// A child goes through the parent's basis and position, never its
+    /// pivoted world: the parent's pivot does not move a child's origin.
     pub fn transform_child(&self, position: [f32; 3]) -> io::Result<[f32; 3]> {
         let basis = self.basis.ok_or_else(|| {
             unsupported("camera hierarchy parent has no qualified rotation/scale basis")
@@ -1161,8 +1158,8 @@ impl SceneObject {
         }
     }
 
-    /// MakeMatrix 1CEB70..1CEB8C: +D0 is the +30 quaternion's rows with
-    /// each column times +40, as `compose_node` builds a parentless base.
+    /// The basis is the quaternion's rows with each column times the scale,
+    /// as `compose_node` builds a parentless base.
     fn rebuild_basis(&mut self) {
         self.basis = self.posture.map(|posture| {
             let rows = crate::dynamics::quaternion_rows(posture, [0.0; 3]);
@@ -1194,37 +1191,36 @@ impl SceneObject {
     }
 }
 
-/// Command51 retains an object pointer. Retargeting +14 changes the look-at
-/// object, while +208 keeps the former object until an explicit parent write.
+/// Command 0x51 retains an object. Retargeting changes the look-at object,
+/// while the parent keeps the former object until an explicit parent write.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 enum CameraParent {
     CurrentTarget,
     RetainedTarget(SceneObject),
 }
 
-/// The active camera's CTargetObject +0x210.
+/// What the active camera looks at.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum CameraLook {
-    /// The object at +0x14.
+    /// The camera system's target object.
     Target,
     /// Another object, as it is now.
     Object(SceneObject),
-    /// 0, the constructor's (CCamera::CCamera 1B5364): MakeMatrix 26992C
-    /// falls to CHierarchicalObject::MakeMatrix, so the view is the camera's
-    /// own world matrix.
+    /// Nothing, as a camera is constructed: the view is the camera's own
+    /// world matrix.
     Posture,
 }
 
-/// What CameraProcess's MakeMatrix leaves for CCamera::Run.
+/// What the camera process's matrices leave for the camera's own update.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct CameraView {
     eye: [f32; 3],
-    /// The +0x210 object's world, or for a posture view the point one +z
+    /// The looked-at object's world, or for a posture view the point one +z
     /// basis column ahead of the eye, where the view looks.
     target: [f32; 3],
     world: MatrixRows,
     roll: f32,
-    /// +0x210 is nonzero, which CCamera::Run's +0x244 needs (1B4588).
+    /// A look-at object is set, which the focus distance needs.
     looks_at: bool,
 }
 
@@ -1233,21 +1229,21 @@ pub struct CameraLens {
     pub roll_214: f32,
 
     pub distance_244: f32,
-    /// `+0x250`, clamped to `[0.5, 44.0]`.
+    /// The zoom field, clamped to `[0.5, 44.0]`.
     pub field_250: f32,
-    /// `+0x254`.
+    /// The zoom scale applied with `scale_258`.
     pub scale_254: f32,
 
     pub scale_258: f32,
-    /// `+0x260`, the field of view in radians.
+    /// The field of view in radians.
     pub angle_260: f32,
-    /// `+0x274`, the clip-vector scale an RMAC authored.
+    /// The clip-vector scale an RMAC authored.
     pub field_274: f32,
 
     pub ratio_27c: f32,
-    /// `+0x290`, the GS window minimum with the near plane in its z lane.
+    /// The GS window minimum with the near plane in its z lane.
     pub viewport_290: [f32; 4],
-    /// `+0x2A0`, the maximum with the far plane.
+    /// The GS window maximum with the far plane.
     pub viewport_2a0: [f32; 4],
 
     pub flag_3dd: u8,
@@ -1256,30 +1252,29 @@ pub struct CameraLens {
 
     pub manager_3e0: bool,
     pub manager_3e1: bool,
-    /// `+0x3F0`, the horizontal screen offset MakeCameraMatrix 1B4E20 and
-    /// MakeOffsetedMatrix 1B4C00 read; the constructor zeroes it (1B554C)
-    /// and SetValue types 93/94 (223580/2235D8) store it.
+    /// The horizontal screen offset the camera matrices read; zero at
+    /// construction, and SAF entry types 93/94 store it.
     pub shake_3f0: f32,
-    /// This CCamera's own FOGCOL +0x540 and fog rates +0x550/+0x554 as
-    /// SetValue types 82-88 left them: per-object fields, so a camera kept
-    /// while another is active keeps them, and a new one has none.
+    /// This camera's own fog colour and fog rates as SAF entry types 82-88
+    /// left them: per-object fields, so a camera kept while another is active
+    /// keeps them, and a new one has none.
     pub fog: CameraFogStores,
-    /// +0x284/+0x288 and the +0x3CC/+0x3D0 words MakeCameraMatrix reads, as
-    /// a SetValue stored them; `None` leaves the renderer's own placement.
+    /// The screen centre and the depth words the camera matrix reads, as an
+    /// SAF entry stored them; `None` leaves the renderer's own placement.
     pub centre_284: Option<f32>,
     pub centre_288: Option<f32>,
     pub depth_3cc: Option<u32>,
     pub depth_3d0: Option<u32>,
-    /// +0x3C8, the +0x3D4 word and the bytes +0x3D8..+0x3DF CCameraManager::
-    /// Run (1B5B48) and PrepareCameraForRendering (+0x3DC, 1B4BD4) read, as
-    /// a SetValue stored them; `None` leaves the constructor's (1B53CC..
-    /// 1B53F4). +0x3DD and +0x3DE also land in `flag_3dd` and `track_3de`.
+    /// The focus input, a further word and eight flag bytes the camera
+    /// manager and the rendering setup read, as an SAF entry stored them;
+    /// `None` leaves the constructed value. Bytes 5 and 6 also land in
+    /// `flag_3dd` and `track_3de`.
     pub dof_3c8: Option<f32>,
     pub word_3d4: Option<u32>,
     pub stored_3d8: [Option<u8>; 8],
-    /// +0x244 as CCameraManager::Run's depth of field block read it (1B5E4C)
-    /// when CAutoFocus::Run (task level 0x0E, after the manager's 8) wrote
-    /// +0x244 later in the same frame (1B3838); `None` when it did not.
+    /// The focus distance as the depth-of-field step read it, when the
+    /// auto-focus (which runs after the camera manager) wrote it later in the
+    /// same frame; `None` when it did not.
     #[serde(default)]
     pub dof_focus_244: Option<f32>,
 }
@@ -1341,41 +1336,37 @@ impl CameraLens {
         self.angle_260 = authored.angle_260;
     }
 
-    /// CCamera::CalcProjectorDistance USA1B5220..1B528C:
-    /// `(+0x258 * +0x254 * (+0x2A0.x - +0x290.x) / 2) / tanf(+0x260 / 2)`,
+    /// `(scale_258 * scale_254 * viewport width / 2) / tanf(angle_260 / 2)`,
     /// the distance at which the camera's screen width fills its view.
     #[must_use]
     pub fn calc_projector_distance(&self) -> f32 {
         use r5900::{add_register, div_register, mul_register};
-        // 1B5248..1B5254: mul.s, sub.s, mul.s, div.s by 2.0.
+        // mul.s, sub.s, mul.s, div.s by 2.0.
         let scale = mul_register(self.scale_258, self.scale_254);
         let width = add_register(self.viewport_2a0[0], -self.viewport_290[0]);
         let half = div_register(mul_register(scale, width), 2.0);
-        // 1B5260..1B527C: tanf(+0x260 / 2.0), then div.s.
+        // tanf(angle / 2.0), then div.s.
         let tangent = libm::tanf(div_register(self.angle_260, 2.0));
         div_register(half, tangent)
     }
 }
 
-/// What CProjector::SyncCamera USA2177D0 stores into a projector that
-/// follows a camera (projector +0x2C4 set, camera at +0x2B8), from the
-/// camera's world matrix (+0x90, made first through vcall +0x60 when +0x61
-/// is clear) and lens. CProjectorManager::Run 2175F0 calls it for every
-/// projector with +0x2C4 before IncrementFrame and MakeProjectionMatrix.
+/// What a projector that follows a camera takes from the camera's world
+/// matrix and lens. Every following projector is synced before its frame
+/// advances and its projection matrix is made.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProjectorCameraSync {
-    /// 217800..217838: vcall +0x20 SetPosition of the matrix translation
-    /// (+0x9C, +0xAC, +0xBC) with w = 1.0.
+    /// The matrix translation with w = 1.0.
     pub position: [f32; 4],
-    /// 217828..217854: vcall +0x34 SetPosture of FromMatrix(+0x90).
+    /// The posture of the matrix's rotation.
     pub posture: [f32; 4],
-    /// 217858..21787C: unless +0x2C5 is set, +0x218 = 2.0 *
-    /// CalcProjectorDistance(camera); `None` leaves +0x218 alone.
+    /// Unless the distance is kept, twice the camera's
+    /// [`CameraLens::calc_projector_distance`]; `None` leaves it alone.
     pub distance_218: Option<f32>,
 }
 
-/// CProjector::SyncCamera USA2177D0..21788C. `keep_distance` is the
-/// projector's +0x2C5 byte.
+/// Syncs a projector to the camera it follows. `keep_distance` is the
+/// projector's keep-distance flag.
 #[must_use]
 pub fn projector_sync_camera(
     camera_world: &MatrixRows,
@@ -1401,13 +1392,13 @@ pub fn projector_sync_camera(
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AuthoredLens {
     pub angle_260: f32,
-    /// `+0x274`, the clip-vector scale.
+    /// The clip-vector scale.
     pub field_274: f32,
-    /// Nonzero installs the authored near/far and clears `+0x3DD`.
+    /// Nonzero installs the authored near/far and clears the near-plane flag.
     pub use_offsets: u32,
-    /// `+0x298` when `use_offsets` is set.
+    /// The near plane when `use_offsets` is set.
     pub offset_298: f32,
-    /// `+0x2A8` when `use_offsets` is set.
+    /// The far plane when `use_offsets` is set.
     pub offset_2a8: f32,
 }
 
@@ -1417,15 +1408,13 @@ impl Default for CameraLens {
     }
 }
 
-/// The EE COP1 float model. Rounding follows the console evidence in
-/// `docs/development/audit/findings/ee-division-rounding.md` (every dump in
-/// the repo): `add.s`/`sub.s`/`mul.s` (and the `madd.s` family) and
-/// `cvt.s.w` truncate toward zero, the adder keeping one guard bit of the
+/// The EE COP1 float model: `add.s`/`sub.s`/`mul.s` (and the `madd.s` family)
+/// and `cvt.s.w` truncate toward zero, the adder keeping one guard bit of the
 /// smaller operand ([`r5900::add`]); `div.s` and `sqrt.s` round to nearest
 /// (ties to even); `rsqrt.s` truncates both its root and its divide, whatever
-/// the division mode. The VU0 macro VDIV/VSQRT/VRSQRT are not covered by that
-/// evidence and keep the truncating `*_truncated` forms. There is no Inf or
-/// NaN: a zero divisor gives +/-Fmax and an overflow clamps to +/-Fmax.
+/// the division mode. The VU0 macro VDIV/VSQRT/VRSQRT keep the truncating
+/// `*_truncated` forms. There is no Inf or NaN: a zero divisor gives +/-Fmax
+/// and an overflow clamps to +/-Fmax.
 pub mod r5900 {
     /// The next `f32` toward zero — one ulp of magnitude removed, sign kept.
     fn toward_zero(value: f32) -> f32 {
@@ -1452,17 +1441,15 @@ pub mod r5900 {
         }
     }
 
-    /// `div.s`: the exact quotient rounded to nearest, ties to even, which is
-    /// the dumps' division mode (ee-division-rounding.md cases A and B: the
-    /// camera scale 0x44480001 and the fog key 0x3F139394 are nearest
-    /// quotients). The host's `f32` division is exactly that rounding.
+    /// `div.s`: the exact quotient rounded to nearest, ties to even. The
+    /// host's `f32` division is exactly that rounding.
     #[must_use]
     pub fn div(a: f32, b: f32) -> f32 {
         a / b
     }
 
-    /// The exact quotient truncated toward zero: VU0 VDIV as the port models
-    /// it (the dumps do not cover VU0), and the divide inside `rsqrt.s`.
+    /// The exact quotient truncated toward zero: VU0 VDIV as modelled here,
+    /// and the divide inside `rsqrt.s`.
     ///
     /// The `f64` quotient is itself rounded, so the narrowing is corrected
     /// against the residual `a - q * b`, which is exact in `f64` (the product
@@ -1484,9 +1471,7 @@ pub mod r5900 {
         }
     }
 
-    /// The adder's operand alignment, PCSX2's `FPU_ADD_SUB`, which the dumps
-    /// follow (ee-division-rounding.md "Screen matrix check": ScreenMatrix
-    /// 1EBE78 `sub.s far - near` decides 18 + 20 dump words only this way).
+    /// The adder's operand alignment.
     /// The operand with the smaller exponent is shifted right by the exponent
     /// difference `d` keeping one guard bit: its `d - 1` lowest word bits are
     /// cleared; at `d >= 25` even the hidden bit falls below the guard and the
@@ -1514,9 +1499,8 @@ pub mod r5900 {
         chop(f64::from(f32::from_bits(a)) + f64::from(f32::from_bits(b)))
     }
 
-    /// The exact sum truncated toward zero, with no operand alignment: the
-    /// port's model before the guard-bit evidence, kept for a VU0 lane model
-    /// that wants it (the dumps test COP1 only). Knuth's 2Sum holds the exact
+    /// The exact sum truncated toward zero, with no operand alignment, for a
+    /// VU0 lane model that wants it. Knuth's 2Sum holds the exact
     /// sum as `hi + lo`; `lo` matters only when `hi` lands on an `f32`.
     #[must_use]
     pub fn add_unaligned(a: f32, b: f32) -> f32 {
@@ -1615,8 +1599,8 @@ pub mod r5900 {
         register_pattern(register_value(f32::from_bits(a)) + register_value(f32::from_bits(b)))
     }
 
-    /// [`add_register`] without the operand alignment (exact sum, chopped):
-    /// the earlier model, kept for VU0 lanes (see [`add_unaligned`]).
+    /// [`add_register`] without the operand alignment (exact sum, chopped),
+    /// for VU0 lanes (see [`add_unaligned`]).
     #[must_use]
     pub fn add_register_unaligned(a: f32, b: f32) -> f32 {
         let (a, b) = (register_value(a), register_value(b));
@@ -1638,9 +1622,9 @@ pub mod r5900 {
     }
 
     /// `div.s` on register patterns: the exact quotient rounded to nearest,
-    /// ties to even (ee-division-rounding.md cases A/B). A zero divisor gives
-    /// +/-Fmax by the sign product (D flag); a quotient past Fmax clamps to
-    /// +/-Fmax and one below 2^-126 flushes to signed zero, as before.
+    /// ties to even. A zero divisor gives +/-Fmax by the sign product (D
+    /// flag); a quotient past Fmax clamps to +/-Fmax and one below 2^-126
+    /// flushes to signed zero.
     ///
     /// The truncated quotient `t` is exact (see [`div_register_truncated`]);
     /// the nearest one is `t` or the next pattern up, decided by the exact
@@ -1681,9 +1665,8 @@ pub mod r5900 {
     }
 
     /// `sqrt.s`: the root of |x| (the EE takes the magnitude of a negative
-    /// operand) rounded to nearest, ties to even. ee-division-rounding.md
-    /// case C: ReadPad's radius `sqrt.s` at 2BE1A0 stored 0x42B3FFFF, the
-    /// nearest root of 8099.998, where the truncated root is 0x42B3FFFE.
+    /// operand) rounded to nearest, ties to even: 8099.998 roots to
+    /// 0x42B3FFFF, where the truncated root is 0x42B3FFFE.
     /// A register root lies between 2^-63 and 2^65, so it is a normal word.
     #[must_use]
     pub fn sqrt_register(value: f32) -> f32 {
@@ -1693,8 +1676,8 @@ pub mod r5900 {
         round_up_past_midpoint(truncated, |midpoint| square - midpoint * midpoint)
     }
 
-    /// The root of |x| truncated toward zero: VU0 VSQRT as the port models it
-    /// (the dumps do not cover VU0), and the root inside `rsqrt.s`.
+    /// The root of |x| truncated toward zero: VU0 VSQRT as modelled here, and
+    /// the root inside `rsqrt.s`.
     #[must_use]
     pub fn sqrt_register_truncated(value: f32) -> f32 {
         let root = register_value(value).abs().sqrt();
@@ -1709,12 +1692,8 @@ pub mod r5900 {
     }
 
     /// `rsqrt.s fd, fs, ft`: `fs / sqrt(ft)` with both steps truncated. Its
-    /// divide does not follow the `div.s` mode: ee-division-rounding.md case
-    /// C (CRadiPad::ReadPad 2BDF90, `rsqrt.s(1, 8100)`) stored the truncated
-    /// quotient 0x3C360B60 while `div.s` rounds to nearest in the same dumps.
-    /// The root step is not discriminated by any dump (8100 is a square); it
-    /// is truncated as PCSX2's chopped SQRTSS gives. A zero root gives
-    /// +/-Fmax.
+    /// divide does not follow the `div.s` mode: `rsqrt.s(1, 8100)` gives the
+    /// truncated quotient 0x3C360B60. A zero root gives +/-Fmax.
     #[must_use]
     pub fn rsqrt_register(a: f32, b: f32) -> f32 {
         div_register_truncated(a, sqrt_register_truncated(b))
@@ -1765,10 +1744,10 @@ pub mod libm {
         f32::from_bits(value.to_bits() & 0xffff_f000)
     }
 
-    /// __ieee754_sqrtf 120250 as LIBM.A ships it: a zero or denormal word is
-    /// returned as it is, a negative one is (x-x)/(x-x) (+Fmax on the EE), and
-    /// any other word, exponent 255 included, takes the integer bit-by-bit
-    /// root (120298..120314) rounded half-up on a non-zero remainder.
+    /// fdlibm's `__ieee754_sqrtf`: a zero or denormal word is returned as it
+    /// is, a negative one is (x-x)/(x-x) (+Fmax on the EE), and any other
+    /// word, exponent 255 included, takes the integer bit-by-bit root rounded
+    /// half-up on a non-zero remainder.
     #[must_use]
     pub fn sqrtf(x: f32) -> f32 {
         let hx = x.to_bits() as i32;
@@ -1800,9 +1779,8 @@ pub mod libm {
         f32::from_bits(((q >> 1) + 0x3f00_0000 + (m << 23)) as u32)
     }
 
-    /// The R(z) = p(z)/q(z) pair __ieee754_acosf 11E8F0 forms on all three
-    /// arms (11E990..11EA80): p by mul.s/add.s from pS5 down, times z; q from
-    /// qS4 down, plus 1.0.
+    /// The R(z) = p(z)/q(z) pair `__ieee754_acosf` forms on all three arms:
+    /// p by mul.s/add.s from pS5 down, times z; q from qS4 down, plus 1.0.
     fn acos_ratio(z: f32) -> f32 {
         const P: [u32; 6] = [
             0x3811_ef08,
@@ -1824,7 +1802,7 @@ pub mod libm {
         ee::div(p, ee::add(q, 1.0))
     }
 
-    /// __ieee754_acosf 11E8F0 as LIBM.A ships it (no NaN arm): |x| == 1 gives
+    /// fdlibm's `__ieee754_acosf` without its NaN arm: |x| == 1 gives
     /// 0 or pi, |x| > 1 gives (x-x)/(x-x), |x| <= 2^-57 gives pi/2.
     #[must_use]
     pub fn acosf(x: f32) -> f32 {
@@ -1844,19 +1822,19 @@ pub mod libm {
             if ix <= 0x2300_0000 {
                 return PIO2_HI;
             }
-            // 11E990..11EA94.
+            // |x| < 0.5.
             let r = acos_ratio(ee::mul(x, x));
             return ee::sub(PIO2_HI, ee::sub(x, ee::sub(PIO2_LO, ee::mul(x, r))));
         }
         if hx < 0 {
-            // 11EAA0..11EBC0.
+            // x <= -0.5.
             let z = ee::mul(ee::add(x, 1.0), 0.5);
             let s = sqrtf(z);
             let r = acos_ratio(z);
             let w = ee::add(s, ee::sub(ee::mul(r, s), PIO2_LO));
             return ee::sub(PI, ee::add(w, w));
         }
-        // 11EBC8..11ECF8.
+        // x >= 0.5.
         let z = ee::mul(ee::sub(1.0, x), 0.5);
         let s = sqrtf(z);
         let df = high(s);
@@ -1866,12 +1844,12 @@ pub mod libm {
         ee::add(w, w)
     }
 
-    /// copysignf 108730: `magnitude` with the sign bit of `sign`.
+    /// `copysignf`: `magnitude` with the sign bit of `sign`.
     fn copysignf(magnitude: f32, sign: f32) -> f32 {
         f32::from_bits((magnitude.to_bits() & 0x7fff_ffff) | (sign.to_bits() & 0x8000_0000))
     }
 
-    /// scalbnf 108770 as libg.a ships it: a zero or denormal word is returned,
+    /// fdlibm's `scalbnf`: a zero or denormal word is returned,
     /// an exponent past 254 is copysign(huge, x) * huge, a non-positive one is
     /// the same overflow when n > 50000 and copysign(tiny, x) * tiny otherwise.
     fn scalbnf(x: f32, n: i32) -> f32 {
@@ -1896,10 +1874,10 @@ pub mod libm {
         }
     }
 
-    /// __ieee754_powf 11F6C0 as LIBM.A ships it, transcribed from the USA
-    /// disassembly: no NaN/Inf arms (a zero or denormal y gives 1, a zero or
-    /// denormal |x| takes the |x| == 1 arm), the |y| > 2^27 arm uses x - 1
-    /// (not |x| - 1) at 11F910, and its saturations load 0x7F7FFFFF.
+    /// fdlibm's `__ieee754_powf` in the variant this engine uses: no NaN/Inf
+    /// arms (a zero or denormal y gives 1, a zero or denormal |x| takes the
+    /// |x| == 1 arm), the |y| > 2^27 arm uses x - 1 (not |x| - 1), and its
+    /// saturations load 0x7F7FFFFF.
     #[must_use]
     pub fn powf(x: f32, y: f32) -> f32 {
         const BP: [f32; 2] = [1.0, 1.5];
@@ -1914,7 +1892,7 @@ pub mod libm {
         if iy <= 0x7f_ffff {
             return 1.0;
         }
-        // 11F71C..11F774: 0 not an integer, 1 odd, 2 even (negative x only).
+        // 0 not an integer, 1 odd, 2 even (negative x only).
         let mut yisint = 0;
         if hx < 0 {
             if iy > 0x4b7f_ffff {
@@ -1927,7 +1905,7 @@ pub mod libm {
                 }
             }
         }
-        // 11F77C..11F7EC: y = +-1, 2, and 0.5 for x >= 0.
+        // y = +-1, 2, and 0.5 for x >= 0.
         if iy == 0x3f80_0000 {
             return if hy >= 0 { x } else { ee::div(1.0, x) };
         }
@@ -1937,10 +1915,10 @@ pub mod libm {
         if hy == 0x3f00_0000 && hx >= 0 {
             return sqrtf(x);
         }
-        // fabsf 1213D0.
+        // |x|.
         let ax = f32::from_bits(ix as u32);
         if ix <= 0x7f_ffff || ix == 0x3f80_0000 {
-            // 11F818..11F874.
+            // A zero, denormal or unit |x|.
             let mut z = ax;
             if hy < 0 {
                 z = ee::div(1.0, z);
@@ -1962,14 +1940,14 @@ pub mod libm {
         }
         let (t1, t2);
         if iy > 0x4d00_0000 {
-            // 11F8AC..11F8F8: |y| past 2^27.
+            // |y| past 2^27.
             if ix <= 0x3f7f_fff7 {
                 return if hy < 0 { SATURATED } else { 0.0 };
             }
             if ix > 0x3f80_0007 {
                 return if hy > 0 { SATURATED } else { 0.0 };
             }
-            // 11F900..11F994.
+            // |x| near 1: log2 from the series in x - 1.
             let t = ee::sub(x, 1.0);
             let w = ee::mul(
                 ee::mul(t, t),
@@ -1980,7 +1958,7 @@ pub mod libm {
             t1 = high(ee::add(u, v));
             t2 = ee::sub(v, ee::sub(t1, u));
         } else {
-            // 11F998..11F9D8: normalise |x| into [1, 2) or [0.75, 1.5).
+            // Normalise |x| into [1, 2) or [0.75, 1.5).
             let j = ix & 0x7f_ffff;
             let mut n = (ix >> 23) - 0x7f;
             let mut ix = j | 0x3f80_0000;
@@ -1993,7 +1971,7 @@ pub mod libm {
                     k = 1;
                 }
             }
-            // 11F9DC..11FB28: s = (ax - bp) / (ax + bp) and log2 of it.
+            // s = (ax - bp) / (ax + bp) and log2 of it.
             let ax = f32::from_bits(ix as u32);
             let u = ee::sub(ax, BP[k]);
             let v = ee::div(1.0, ee::add(ax, BP[k]));
@@ -2018,7 +1996,7 @@ pub mod libm {
             let v = ee::add(ee::mul(s_l, t_h), ee::mul(t_l, s));
             let p_h = high(ee::add(u, v));
             let p_l = ee::sub(v, ee::sub(p_h, u));
-            // 11FB40..11FBC8: 2/(3 ln 2) * (s + ...), plus dp_h, dp_l and n.
+            // 2/(3 ln 2) * (s + ...), plus dp_h, dp_l and n.
             let z_h = ee::mul(p_h, c(0x3f76_3800));
             let z_l = ee::add(
                 ee::add(ee::mul(p_h, c(0x369d_c39f)), ee::mul(p_l, c(0x3f76_384e))),
@@ -2028,7 +2006,7 @@ pub mod libm {
             t1 = high(ee::add(ee::add(ee::add(z_h, z_l), c(DP_H[k])), t));
             t2 = ee::sub(z_l, ee::sub(ee::sub(ee::sub(t1, t), c(DP_H[k])), z_h));
         }
-        // 11FBCC..11FC1C: (-1)**odd for a negative x, y split as y1 + (y - y1).
+        // (-1)**odd for a negative x, y split as y1 + (y - y1).
         let s = if (sign - 1) | (yisint - 1) == 0 {
             -1.0
         } else {
@@ -2049,7 +2027,7 @@ pub mod libm {
         } else if i > 0x42fc_0000 || (i == 0x42fc_0000 && ee::le(p_l, ee::sub(z, p_h))) {
             return ee::mul(ee::mul(s, TINY), TINY);
         }
-        // 11FCE4..11FD4C: n = [z + 0.5] off the exponent bits.
+        // n = [z + 0.5] off the exponent bits.
         let mut n = 0;
         let mut z_bits = z.to_bits();
         if i > 0x3f00_0000 {
@@ -2063,7 +2041,7 @@ pub mod libm {
             p_h = ee::sub(p_h, t);
             z_bits = ee::add(p_l, p_h).to_bits();
         }
-        // 11FD50..11FE44: exp of the remainder.
+        // exp of the remainder.
         let t = f32::from_bits(z_bits & 0xffff_f000);
         let u = ee::mul(t, c(0x3f31_7200));
         let v = ee::add(
@@ -2083,8 +2061,8 @@ pub mod libm {
             ee::add(w, ee::mul(z, w)),
         );
         let z = ee::sub(1.0, ee::sub(r, z));
-        // 11FE48..11FE74: add n to the exponent, through scalbnf 108770 when
-        // that leaves it non-positive.
+        // Add n to the exponent, through `scalbnf` when that leaves it
+        // non-positive.
         let j = (z.to_bits() as i32).wrapping_add(n << 23);
         let z = if j >> 23 > 0 {
             f32::from_bits(j as u32)
@@ -2280,44 +2258,40 @@ pub struct TickInput {
     pub rail: Option<PosePair>,
     /// Mode 2. `None` while the background SAF owner cannot answer.
     pub animation: Option<AnimationObjects>,
-    /// BackGroundProcess's SetValues (2721F8) on the scene nodes at +0x14
-    /// and +0x10, at the map frame of a Run whose map clock ran (bg+6 bit
-    /// 0x1000, bg+9 clear, 272140..272154): every entry of a track without
-    /// the script-only flag (SetValues 2201BC), once-only ones skipped.
+    /// The background animation's stores on the camera system's target and
+    /// camera, at the map frame of a Run whose map clock ran: every entry of
+    /// a track without the script-only flag, once-only ones skipped.
     /// `None` when it did not run or the objects are the system's own.
     pub background: Option<AnimationObjects>,
 }
 
-/// CameraProcess_Animation's SetOneValue per slot (0 the target object
-/// +0x14, 1 the camera +0x10): what the background SAF entries bound to the
-/// object store at that slot's frame. The default stores nothing and returns
-/// 0, as for an object no entry is bound to.
+/// Per slot (0 the target object, 1 the camera): what the background SAF
+/// entries bound to the object store at that slot's frame. The default
+/// stores nothing and returns 0, as for an object no entry is bound to.
 pub type AnimationObjects = [AnimationValues; 2];
 
-/// The background SAF controller's own fields SetValue 2203F0 stores into.
-/// It is gpBackGround+0x10, a CSafController2 that AttachData_Main takes
-/// from operator new (275A0C; MallocHigh 12C050 clears nothing) and whose
-/// constructor 22BF90 leaves +0x20..+0x2C and +0x4C alone, so `None` is heap
-/// no store has written yet. Every entry of the controller shares them.
+/// The background SAF controller's own fields that its entries store into.
+/// The controller is allocated without clearing them, so `None` is memory no
+/// store has written yet. Every entry of the controller shares them.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SafControllerFields {
-    /// +0x20..+0x28: the Euler lanes types 12/13 store (220900/220990),
-    /// which MaxEuler 1EA670 reads whole once lane 2 is stored.
+    /// The Euler lanes types 12/13 store, converted whole once lane 2 is
+    /// stored.
     pub euler_20: [Option<f32>; 3],
-    /// +0x4C: types 19-21 (220BB8, 220C14, 220C6C) and Euler lane 11; type
-    /// 27 hands it to CLookAtController::GetValue as the roll (220ED4).
+    /// Stored by types 19-21 and Euler lane 11; type 27 hands it to the
+    /// look-at controller as the roll.
     pub roll_4c: Option<f32>,
 }
 
 impl SafControllerFields {
-    /// MaxEuler's input when lane 2 is stored (22092C/2209BC): the three
-    /// lanes as they stand. `Err` when one is heap no store has written.
+    /// The Euler conversion's input when lane 2 is stored: the three lanes as
+    /// they stand. `Err` when one is memory no store has written.
     pub fn euler_input(&self) -> Result<[f32; 3], &'static str> {
         match self.euler_20 {
             [Some(x), Some(y), Some(z)] => Ok([x, y, z]),
             _ => Err(
-                "converts the controller's +0x20 Euler scratch while one of its lanes is still the uninitialised heap operator new 275A0C left (no type 12/13 store has written it)",
+                "converts the controller's Euler lanes while one of them is still uninitialised memory that no type 12/13 store has written",
             ),
         }
     }
@@ -2330,15 +2304,14 @@ impl SafControllerFields {
     }
 }
 
-/// What SetValue types 82-88 store into gpCameraManager+0x94's fog
-/// (221B58..2220CC; nothing while +0x94 is 0): FOGCOL +0x540 bytes, and the
-/// far +0x550 / near +0x554 rates SetFogFarRate 1B46E0 / SetFogNearRate
-/// 1B4690 store before rebuilding +0x548/+0x54C from all the fog fields.
+/// What SAF entry types 82-88 store into the active camera's fog (nothing
+/// while no camera is active): FOGCOL bytes, and the far / near rates, after
+/// which the fog's derived values are rebuilt from all the fog fields.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct FogFieldStores {
-    /// R, G, B of FOGCOL. Every store also clears the top byte (221C50,
-    /// 221D40, 221D68, 221D90), which the port's words never carry.
+    /// R, G, B of FOGCOL. Every store also clears the top byte, which these
+    /// words never carry.
     pub colour_540: [Option<u8>; 3],
     pub far_rate_550: Option<f32>,
     pub near_rate_554: Option<f32>,
@@ -2388,33 +2361,31 @@ impl FogFieldStores {
     }
 }
 
-/// The active camera's fog stores, split by where they fall against
-/// SetWldFog 27A520, which CameraProcess runs (279128) after
-/// CameraProcess_Animation's SetOneValue and before CRadiSceneAfter's
-/// BackGroundProcess (2C4C6C), and SelectCamera runs (27A360) after its own
-/// SetOneValue. SetWldFog rewrites FOGCOL when the map has a FogColor
-/// controller (gpBackGround+0x14D4) or a fog colour animation (+0x2C0) and
-/// each rate when the map has that controller (+0x14D8 near, +0x14DC far),
-/// so a store it has since followed stands only for a field it does not
-/// write.
+/// The active camera's fog stores, split by where they fall against the
+/// world fog step, which runs after the camera animation's stores and before
+/// the background animation's, and again after a camera selection's own
+/// stores. The world fog rewrites FOGCOL when the map has a fog colour
+/// controller or a fog colour animation, and each rate when the map has that
+/// controller, so a store it has since followed stands only for a field it
+/// does not write.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CameraFogStores {
-    /// Stores this Run's SetWldFog came after: SetOneValue ones, and every
-    /// store of an earlier Run.
+    /// Stores this Run's world fog came after: the camera animation's, and
+    /// every store of an earlier Run.
     pub before_wld_fog: FogFieldStores,
-    /// BackGroundProcess's SetValues stores of this Run.
+    /// The background animation's stores of this Run.
     pub after_wld_fog: FogFieldStores,
 }
 
 impl CameraFogStores {
-    /// A new Run: last Run's late stores now precede this Run's SetWldFog.
+    /// A new Run: last Run's late stores now precede this Run's world fog.
     pub fn begin_run(&mut self) {
         let after = std::mem::take(&mut self.after_wld_fog);
         self.before_wld_fog.merge(after);
     }
 
-    /// What stands over the fields SetWldFog last wrote, given which of
+    /// What stands over the fields the world fog last wrote, given which of
     /// FOGCOL, the near rate and the far rate it has a writer for.
     #[must_use]
     pub fn standing(&self, colour: bool, near: bool, far: bool) -> FogFieldStores {
@@ -2438,9 +2409,9 @@ impl CameraFogStores {
     }
 }
 
-/// SetValue types 82-84's byte: below 0 is 0, anything not at most 1.0 is
-/// 1.0 (221B70..221C14, 221CD8..221D04), then `mul.s` by 255.0 and
-/// `cvt.w.s`, both toward zero, which the exact product's truncation is.
+/// SAF entry types 82-84's byte: below 0 is 0, anything not at most 1.0 is
+/// 1.0, then `mul.s` by 255.0 and `cvt.w.s`, both toward zero, which the
+/// exact product's truncation is.
 fn fog_colour_byte(value: f32) -> u8 {
     let value = if value < 0.0 {
         0.0
@@ -2452,104 +2423,99 @@ fn fog_colour_byte(value: f32) -> u8 {
     (f64::from(value) * 255.0) as u8
 }
 
-/// CSafController::SetOneValue (USA 220290) on one object. Each field is
-/// `None` unless an applied entry's SetValue (2203F0) case stored it. The
-/// provider folds the entries in list order with [`AnimationValues::store`],
-/// so a later store replaces an earlier one lane by lane.
+/// The SAF stores on one object for one frame. Each field is `None` unless
+/// an applied entry's case stored it. The provider folds the entries in list
+/// order with [`AnimationValues::store`], so a later store replaces an earlier
+/// one lane by lane.
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AnimationValues {
-    /// Types 0-2: SetPosition (1AD890), object +0x20.
+    /// Types 0-2: the object's position.
     pub position: Option<[f32; 3]>,
-    /// Lanes stored while no whole position was: types 10/11 (220810/
-    /// 220888) put one lane into a copy of +0x20 and SetPosition it, 279/280
-    /// (227DA0/227DF8) store +0x20 itself.
+    /// Lanes stored while no whole position was: types 10/11 put one lane
+    /// into a copy of the position and set it, 279/280 store the position
+    /// itself.
     pub position_lanes: [Option<f32>; 3],
-    /// Types 3-6, 309, 336: SetPosture (1AD8F0/1AD910), the raw +0x30
-    /// quaternion; CreateTree's camera remap (23BD74) happens at load only.
+    /// Types 3-6, 309, 336: the raw posture quaternion; the tree's camera
+    /// remap happens at load only.
     pub posture: Option<[f32; 4]>,
-    /// Types 7-9: SetScale (1AD9F0) after a w of 1.0; 307/308 (2287D0/
-    /// 228830) store the quad at +0x40 without it.
+    /// Types 7-9: the scale, after a w of 1.0; 307/308 store the quad
+    /// without it.
     pub scale: Option<[f32; 3]>,
-    /// Types 14/15 (220A20/220A98): one lane of a copy of +0x40, SetScale.
+    /// Types 14/15: one lane of a copy of the scale, then set whole.
     pub scale_lanes: [Option<f32>; 3],
-    /// CCamera +0x214: types 16-18 (220AD0..220B9C), 193/194, 285/286,
-    /// 289/290, 314-317, 322/323.
+    /// The camera roll: types 16-18, 193/194, 285/286, 289/290, 314-317,
+    /// 322/323.
     pub roll_214: Option<f32>,
-    /// CCamera +0x244: types 320/321 (228CA0/228CF8).
+    /// The focus distance: types 320/321.
     pub distance_244: Option<f32>,
-    /// CCamera +0x250 and +0x254: types 139/140 (224660/2246C0), which also
-    /// store +0x258 that CalcSystemCameraZoom 27A3F0 rewrites before use.
+    /// The zoom field and scale: types 139/140, which also store a third
+    /// zoom word the system zoom rewrites before use.
     pub field_250: Option<f32>,
     pub scale_254: Option<f32>,
-    /// CCamera +0x260: types 45-47 (2220D8..2221A4).
+    /// The field of view: types 45-47.
     pub angle_260: Option<f32>,
-    /// CCamera +0x274: types 293/294 (2282A0/2282F8).
+    /// The clip-vector scale: types 293/294.
     pub field_274: Option<f32>,
-    /// CCamera +0x290..+0x29C: types 177/178 store x, y, z with the current
-    /// w (225420/225488), 179/180 the w (2254F0/225548).
+    /// The GS window minimum: types 177/178 store x, y, z with the current
+    /// w, 179/180 the w.
     pub viewport_290: [Option<f32>; 4],
-    /// CCamera +0x2A0..+0x2AC: types 181/182 x, y, z (2255A0/225608),
-    /// 215/216 x (226250/2262A8), 183/184 w (225670/2256C8).
+    /// The GS window maximum: types 181/182 x, y, z, 215/216 x, 183/184 w.
     pub viewport_2a0: [Option<f32>; 4],
-    /// CCamera +0x3F0: types 93/94 (223580/2235D8).
+    /// The horizontal screen offset: types 93/94.
     pub shake_3f0: Option<f32>,
     /// The background SAF controller's own fields once this call is done.
     /// The provider starts the fold from their state before it.
     pub controller: SafControllerFields,
-    /// gpLightManager +0x310..+0x31C, another live object: type 79's three
-    /// lanes (2219A0..221A04) and types 80/81's one (221A58/221AD8), each
-    /// clamped below at 0.
+    /// The light manager's ambient quad, another live object: type 79's
+    /// three lanes and types 80/81's one, each clamped below at 0.
     pub ambient_310: [Option<f32>; 4],
-    /// gpCameraManager+0x94's fog fields, types 82-88.
+    /// The active camera's fog fields, types 82-88.
     pub fog: FogFieldStores,
-    /// Type 25's or 26's +0x208 parent: the background node of that name.
+    /// Type 25's or 26's hierarchy parent: the background node of that name.
     pub parent_208: Option<[u8; 16]>,
-    /// gpLightManager +0x370/+0x380, the hemisphere colours types 332/333
-    /// and 334/335 store (228F10, 228FF0) before CalcHemisphereCoefficient
-    /// 1E4840 rebuilds +0x390..+0x3A8 from their x, y and z.
+    /// The light manager's hemisphere colours types 332/333 and 334/335
+    /// store, before the hemisphere coefficients are rebuilt from their x, y
+    /// and z.
     pub hemisphere_370: Option<[f32; 3]>,
     pub hemisphere_380: Option<[f32; 3]>,
-    /// CCamera +0x284/+0x288, the screen centre MakeCameraMatrix's
-    /// ScreenMatrix and ClipToScreenMatrix take less +0x3F0/+0x3F4 (1B5084,
-    /// 1B51A4): types 157/158 y/z (224D40), 221/222 (2264C0), 223/224
-    /// (2265C0), 237/238 (226DB8).
+    /// The screen centre the screen and clip-to-screen matrices take, less
+    /// the screen offsets: types 157/158 y/z, 221/222, 223/224, 237/238.
     pub centre_284: Option<f32>,
     pub centre_288: Option<f32>,
-    /// CCamera +0x3CC/+0x3D0, words MakeCameraMatrix converts with
-    /// `cvt.s.w` (1B506C, 1B5080): types 167/168 and 271/272 store a float's
-    /// bits there.
+    /// The depth words the camera matrix converts with `cvt.s.w`: types
+    /// 167/168 and 271/272 store a float's bits there.
     pub depth_3cc: Option<u32>,
     pub depth_3d0: Option<u32>,
-    /// Packed-colour stores over +0x290 (types 229-232, 226964/226AA4) and
-    /// +0x298 (241-244, 227094/2271D4) while no whole value was stored:
-    /// `[keep, bits]`, the field's bits ANDed with `keep`, ORed with `bits`.
+    /// Packed-colour stores over the window minimum's x (types 229-232) and
+    /// z (241-244) while no whole value was stored: `[keep, bits]`, the
+    /// field's bits ANDed with `keep`, ORed with `bits`.
     pub viewport_290_packed: [Option<[u32; 2]>; 4],
-    /// CCameraManager::Run's inputs on the active camera: +0x3C8 (types
-    /// 165/166), the +0x3D4 word (273/274).
+    /// The camera manager's inputs on the active camera: the focus input
+    /// (types 165/166) and a further word (273/274).
     pub dof_3c8: Option<f32>,
     pub word_3d4: Option<u32>,
-    /// Bytes +0x3D8..+0x3DF as a float store at +0x3D8 (275/276) or +0x3DC
-    /// (277/278) lays them down: +0x3DD is the near-plane flag and +0x3DE
+    /// The eight flag bytes as a float store at byte 0 (275/276) or byte 4
+    /// (277/278) lays them down: byte 5 is the near-plane flag and byte 6
     /// the distance tracking the lens carries.
     pub bytes_3d8: [Option<u8>; 8],
-    /// The return: the largest GetLoopCount of the entries whose case keeps
-    /// it (2204C0..2204D4 and siblings), from 0.
+    /// The return: the largest loop count of the entries whose case keeps
+    /// it, from 0.
     pub loop_count: i32,
 }
 
-/// One SetValue (USA 2203F0) case on a camera-system object, by what it
-/// stores. Every case jumps through table 370C70 on the entry's type.
+/// One SAF entry case on a camera-system object, by what it stores. The
+/// entry's type selects the case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SetValueStore {
-    /// Types 28/29 jump straight to the exit 2290C8; types 30-36 and 65-78
-    /// store through the entry's +0x0C object, which CreateControllers
-    /// zeroes (22B194) for every entry whose +0x0D is not 2.
+    /// Types 28/29 exit at once; types 30-36 and 65-78 store through the
+    /// entry's own object, which is zero for every entry whose object kind
+    /// is not 2.
     Nothing,
-    /// [`SetValueStore::Nothing`] after a vector GetValue (types 69/70).
+    /// [`SetValueStore::Nothing`] after a vector sample (types 69/70).
     NothingVector,
-    /// [`SetValueStore::Nothing`] before any GetValue (types 36, 68, 72, 73
-    /// test +0x0C first), so it takes no sample and keeps no loop count.
+    /// [`SetValueStore::Nothing`] before any sample (types 36, 68, 72, 73
+    /// test the entry's object first), so it keeps no loop count.
     NothingUnsampled,
     Position,
     PositionLane,
@@ -2567,107 +2533,99 @@ pub enum SetValueStore {
     Viewport2a0Xyz,
     Viewport2a0X,
     Viewport2a0W,
-    /// Types 155/156 (224C30/224C88) store CCamera +0x27C, which
-    /// CalcSystemCameraZoom 27A3F0 rewrites in the same CameraProcess
-    /// (279058) before any reader.
+    /// Types 155/156 store the aspect ratio, which the system zoom rewrites
+    /// in the same camera process before any reader.
     Ratio27c,
     Shake3f0,
-    /// Types 59-61 (222578..222640) and 295/296 (228350/2283A8) store CCamera
-    /// +0x278, and 59-61 then run CLight::CalcSpotCoefficient 1DCF00 (no
-    /// CCamera override; it only writes +0x26C/+0x270, which CCamera's code
-    /// never reads). MakeCameraMatrix rewrites +0x278 (1B5024) in CCamera::Run
-    /// before PrepareCameraForRendering and the frustum readers use it.
+    /// Types 59-61 and 295/296 store the projector distance, and 59-61 then
+    /// recompute the light's spot coefficients, which no camera code reads.
+    /// The camera matrix rewrites the distance before the rendering setup
+    /// and the frustum readers use it.
     Projector278,
-    /// Types 12/13 (220900..22094C): one lane of the controller's +0x20
-    /// scratch; storing lane 2 then sets the object's posture from MaxEuler
-    /// 1EA670 of all three (vtable +0x34, SetPosture 1AD910), which the
-    /// provider stores as [`SetValueStore::Posture`].
+    /// Types 12/13: one lane of the controller's Euler scratch; storing lane
+    /// 2 then sets the object's posture from the Euler conversion of all
+    /// three, which the provider stores as [`SetValueStore::Posture`].
     EulerLane,
-    /// Types 19-21: the controller's own +0x4C.
+    /// Types 19-21: the controller's own roll field.
     ControllerRoll4c,
-    /// Types 22-24: CHierarchicalObject::SetVisibility 1CE870, which neither
-    /// CCamera nor a null node overrides. It writes +0x200 and the +0x6C 0x40
-    /// gate bit; CCamera::Run 1B4550, MakeCameraMatrix 1B4E20 and a null
-    /// node's MakeMatrix read neither, and the node's children inherit it
+    /// Types 22-24: the hierarchy visibility value and gate bit. The camera
+    /// and a null node read neither, and the node's children inherit it
     /// through the map tree the background renderer poses.
     Visibility,
-    /// Type 79: gpLightManager +0x310..+0x318.
+    /// Type 79: the light manager's ambient x, y, z.
     Ambient310,
-    /// Types 80/81: one lane of gpLightManager's +0x310 quad.
+    /// Types 80/81: one lane of the light manager's ambient quad.
     Ambient310Lane,
-    /// Type 82: the active camera's FOGCOL (221B58..221C64).
+    /// Type 82: the active camera's FOGCOL.
     FogColour540,
-    /// Types 83/84: one FOGCOL byte (221CB8..221DAC); a lane past blue
-    /// stores nothing (221D30).
+    /// Types 83/84: one FOGCOL byte; a lane past blue stores nothing.
     FogColour540Lane,
-    /// Types 85/86: SetFogFarRate 1B46E0 on the active camera.
+    /// Types 85/86: the active camera's far fog rate.
     FogFarRate550,
-    /// Types 87/88: SetFogNearRate 1B4690 on the active camera.
+    /// Types 87/88: the active camera's near fog rate.
     FogNearRate554,
-    /// Type 25 (220D68..220D88): a nonzero name-controller object becomes
-    /// the object's +0x208 hierarchy parent, which MakeMatrix multiplies by
-    /// its +0xD0 (1CEAF0).
+    /// Type 25: a nonzero name-controller object becomes the object's
+    /// hierarchy parent, whose basis then multiplies the object's.
     Parent208,
-    /// Type 26 (220D90..220E1C): [`SetValueStore::Parent208`] from this
-    /// frame's object, after setting the controller's +0x60 to this object
-    /// when its +0x208 is not the object one frame later (220E00..220E0C).
-    /// SetValues then samples this object's later entries of the pass at
-    /// the truncated frame (2201D8..2201F4); [`SetValuesMark`] keeps that.
+    /// Type 26: [`SetValueStore::Parent208`] from this frame's object, after
+    /// marking this object in the controller when its parent is not the
+    /// object one frame later. The pass then samples this object's later
+    /// entries at the truncated frame; [`SetValuesMark`] keeps that.
     Parent208Marked,
-    /// Types 332/333 and 334/335: gpLightManager's +0x370 / +0x380
-    /// hemisphere colour quad.
+    /// Types 332/333 and 334/335: the light manager's two hemisphere colour
+    /// quads.
     Hemisphere370,
     Hemisphere380,
-    /// CCamera fields CCamera::Run rewrites before any reader: the
-    /// InverseRotateMatrix rows +0x2C0..+0x2FF (1B4F98..1B4FB0), ScreenMatrix
-    /// +0x300..+0x33F (1B5050), ClipMatrix +0x340..+0x37F (1B50FC), +0x3C4
-    /// (1B516C) and the transposed +0x380..+0x3BF (1B51C4..1B51D8), all in
-    /// MakeCameraMatrix. A scalar case, then a quad one.
+    /// Camera fields the camera's own update rewrites before any reader: the
+    /// inverse rotation rows, the screen and clip matrices, the transposed
+    /// matrix and the word between them. A scalar case, then a quad one.
     MatrixRewritten,
     MatrixRewrittenVector,
-    /// A field of another class (CParticleEmitter, CLight, CProjector) that
-    /// no CCamera, CCameraManager or CRadiCameraSystem code reads on a
-    /// camera: +0x240, +0x248, +0x28C, +0x2B0..+0x2BC, +0x3EC, +0x3F8,
-    /// +0x3FC, +0x43C, +0x440, +0x494..+0x496. A scalar case, then a quad.
+    /// A field that belongs to another object class (particle emitter,
+    /// light, projector) and that no camera code reads on a camera. A scalar
+    /// case, then a quad.
     NotCameraField,
     NotCameraFieldVector,
-    /// Types 135/136 (224538): the +0x250 quad, of which the lens carries
-    /// x (+0x250) and y (+0x254); CalcSystemCameraZoom rewrites +0x258.
+    /// Types 135/136: the zoom quad, of which the lens carries x
+    /// (`field_250`) and y (`scale_254`); the system zoom rewrites z.
     Lens250Quad,
-    /// Types 137/138 (2245F8), 213/214 (2261E8) and 233/234 (226B98): the
-    /// +0x260 quad or three floats, of which only x, the field of view, has
-    /// a CCamera reader.
+    /// Types 137/138, 213/214 and 233/234: the field-of-view quad or three
+    /// floats, of which only x, the field of view, has a camera reader.
     Angle260Quad,
-    /// Types 153/154 (224BC0) and 235/236 (226CB0): +0x270..+0x27C, of which
-    /// the lens carries y (+0x274); +0x278 is rewritten and +0x27C kept.
+    /// Types 153/154 and 235/236: the clip quad, of which the lens carries y
+    /// (`field_274`); z is rewritten and w (the aspect) kept.
     Field274Quad,
-    /// Types 209/210 (226068): the +0x240 quad, of which only y (+0x244)
-    /// has a CCamera reader.
+    /// Types 209/210: the quad of which only y, the focus distance, has a
+    /// camera reader.
     Distance244Quad,
-    /// Types 157/158 (224D40): +0x280..+0x28C, of which y and z are the
-    /// screen centre; PrepareCameraForRendering rewrites +0x280 (1B4BC0).
+    /// Types 157/158: the screen-centre quad, of which y and z are the
+    /// screen centre; the rendering setup rewrites x.
     Centre280Quad,
-    /// Types 221/222: +0x284.
+    /// Types 221/222: the screen centre's x.
     Centre284,
-    /// Types 223/224: +0x288 (and +0x248, which no camera code reads).
+    /// Types 223/224: the screen centre's y (and a field no camera code
+    /// reads).
     Centre288,
-    /// Types 237/238 (226DB8/226DBC): +0x288 = -v and +0x290 = 2v.
+    /// Types 237/238: centre y = -v and window minimum x = 2v.
     SpotWidth290,
-    /// Types 239/240 (226F00): +0x294 = 2v (and -v at +0x28C).
+    /// Types 239/240: window minimum y = 2v (and -v in the centre quad's w).
     SpotHeight294,
     /// Types 229/230 and 241/242: R, G, B times 128 packed under the top
-    /// byte of +0x290 / +0x298; 231/232 and 243/244 the alpha into it.
+    /// byte of the window minimum's x / z; 231/232 and 243/244 the alpha
+    /// into it.
     PackedColour290,
     PackedAlpha290,
     PackedColour298,
     PackedAlpha298,
-    /// Types 167/168 / 271/272: a float's bits in the +0x3CC / +0x3D0 word.
+    /// Types 167/168 / 271/272: a float's bits in the first / second depth
+    /// word.
     Depth3cc,
     Depth3d0,
-    /// Types 165/166: +0x3C8; 273/274: a float's bits in the +0x3D4 word.
+    /// Types 165/166: the focus input; 273/274: a float's bits in the
+    /// further word.
     Dof3c8,
     Word3d4,
-    /// Types 275/276 / 277/278: a float's four bytes at +0x3D8 / +0x3DC.
+    /// Types 275/276 / 277/278: a float's four bytes at flag byte 0 / 4.
     Bytes3d8,
     Bytes3dc,
 }
@@ -2679,40 +2637,39 @@ pub enum SetValueSample {
     Scalar(f32),
     Vector([f32; 3]),
     Quaternion([f32; 4]),
-    /// A name controller's GetValue: the object CreateControllers bound by
-    /// that name (SearchName), `None` when the tree has none.
+    /// A name controller's sample: the object bound by that name when the
+    /// controllers were made, `None` when the tree has none.
     Node(Option<[u8; 16]>),
-    /// Type 26's two name-controller GetValues: at the frame (220D9C) and
-    /// one frame later (`add.s` 1.0, 220DBC).
+    /// Type 26's two name-controller samples: at the frame and one frame
+    /// later (`add.s` 1.0).
     NodeFrames {
         now: Option<[u8; 16]>,
         next: Option<[u8; 16]>,
     },
 }
 
-/// An object's +0x208 as SetValue type 26 compares it with the name
-/// controller's object one frame later (220E00..220E04).
+/// An object's hierarchy parent as SAF type 26 compares it with the name
+/// controller's object one frame later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ObjectParent {
-    /// 0: SelectCamera / SetCameraTarget cleared it (27A1E8, 27A0EC), or a
-    /// tree root SetStandardParameter left none (2328B8).
+    /// None: a camera selection or retarget cleared it, or a tree root was
+    /// set up without one.
     #[default]
     None,
-    /// The first background node of this name (SearchName 239960).
+    /// The first background node of this name.
     Node([u8; 16]),
-    /// A scene node the camera system selected, by the name SearchCamera /
-    /// GetCameraTargetObject builds for it (27A7B8..27A824).
+    /// A scene node the camera system selected, by the name it builds for
+    /// the camera or target.
     Scene(crate::world::camera::SceneCameraName),
     /// Another object, which no name controller of the tree answers.
     Object,
 }
 
-/// One SetValues pass's controller +0x60 (2201D8..2201F4): 0 at the pass's
-/// start (220148), an object once a type 26 entry marks it (220E0C). An
-/// entry whose object is the mark (an objectless 0xE0..0xEF entry while it
-/// is 0, too) is sampled at the pass's frame through `cvt.w.s` and back
-/// (220174, 2201F4); any other entry clears it (220210) and takes the frame.
-/// SetOneValue (220290) never reads it.
+/// One store pass's mark: none at the pass's start, an object once a type
+/// 26 entry marks it. An entry whose object is the mark (an objectless
+/// 0xE0..0xEF entry while it is none, too) is sampled at the pass's frame
+/// through `cvt.w.s` and back; any other entry clears it and takes the frame.
+/// A single-object store never reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SetValuesMark(Option<[u8; 16]>);
 
@@ -2727,8 +2684,8 @@ impl SetValuesMark {
         }
     }
 
-    /// Type 26 on `object` (220E00..220E0C): marked when its +0x208 is not
-    /// the name controller's object one frame later.
+    /// Type 26 on `object`: marked when its parent is not the name
+    /// controller's object one frame later.
     pub fn store_type_26(
         &mut self,
         object: [u8; 16],
@@ -2741,10 +2698,9 @@ impl SetValuesMark {
     }
 }
 
-/// How SetValue 2203F0 treats `type_id` on CameraProcess_Animation's
-/// target (+0x14) or camera (+0x10) object, and whether the case keeps
-/// GetLoopCount (the first case of each family does not). `Err` names the
-/// native reason the store has no port.
+/// How an SAF entry of `type_id` stores on the camera animation's target or
+/// camera object, and whether the case keeps the loop count (the first case
+/// of each family does not). `Err` names the reason the store has no port.
 pub fn set_value_store(
     type_id: i16,
     target: bool,
@@ -2776,7 +2732,7 @@ pub fn set_value_store(
             | 76
     );
     let store = match type_id {
-        // 2203F0..220454: types past 0x150 skip the switch.
+        // Types past 0x150 store nothing.
         ..=-1 | 0x151.. => S::Nothing,
         0..=2 => S::Position,
         3..=6 | 309 | 336 => S::Posture,
@@ -2784,17 +2740,16 @@ pub fn set_value_store(
         10 | 11 => S::PositionLane,
         14 | 15 => S::ScaleLane,
         28 | 29 => S::Nothing,
-        // Types 30-36 and 65-78 store through the entry's +0x0C object, which
-        // CreateControllers zeroes (22B194) for an entry whose +0x0D is not
-        // 2: 36, 68, 72 and 73 test it before GetValue (221340, 222A30,
-        // 222E68, 222F90), 69/70 after a vector GetValue (222B14, 222C2C),
-        // the rest after a scalar one.
+        // Types 30-36 and 65-78 store through the entry's own object, which
+        // is zero for an entry whose object kind is not 2: 36, 68, 72 and 73
+        // test it before sampling, 69/70 after a vector sample, the rest
+        // after a scalar one.
         36 | 68 | 72 | 73 if parameter_kind != 2 => S::NothingUnsampled,
         69 | 70 if parameter_kind != 2 => S::NothingVector,
         30..=35 | 65..=67 | 71 | 74..=78 if parameter_kind != 2 => S::Nothing,
-        // The camera's own Run sets the +0x50 rebuild flag every frame
-        // (CCamera::Run 1B456C); a target's MakeMatrix skips without it
-        // (1CEB58), and the port keeps no rebuild flag for it.
+        // The camera's own update sets the matrix rebuild flag every frame;
+        // a target skips the rebuild without it, and no rebuild flag is kept
+        // for it.
         279 | 280 if !target => S::PositionX,
         307 | 308 if !target => S::Scale,
         // The controller's own fields and the stores into other live
@@ -2808,42 +2763,42 @@ pub fn set_value_store(
         83 | 84 => S::FogColour540Lane,
         85 | 86 => S::FogFarRate550,
         87 | 88 => S::FogNearRate554,
-        // SetMorphValue 1EEC38 loads +0x30, the posture quaternion's x, as
-        // its CMorphTarget pointer and reads +0x18/+0x1C through it.
+        // The morph store reads the posture quaternion's x as a pointer and
+        // reads through it.
         62..=64 => {
             return Err(
-                "runs CMorphModifier::SetMorphValue (no override on a CCamera or a null node), which loads the object's +0x30 posture x as a pointer and reads through it (1EEC38..1EEC48): memory outside any object",
+                "runs the morph store, which loads the object's posture x as a pointer and reads through it: memory outside any object",
             );
         }
-        // 220D68..220D88: a nonzero name-controller object becomes +0x208,
-        // the camera's or the target's (the session keeps both parents).
+        // A nonzero name-controller object becomes the parent, the camera's
+        // or the target's (the session keeps both parents).
         25 => S::Parent208,
-        // 220D90..220E1C: the same store from this frame's object, after
-        // marking the controller's +0x60 when +0x208 is not next frame's.
+        // The same store from this frame's object, after marking the pass
+        // when the parent is not next frame's.
         26 => S::Parent208Marked,
         27 => {
             return Err(
-                "poses the object by CLookAtController::GetValue 1DE030 against its +0x208's +0xD0 (220E20..220F40): ApplyVector, Normalize3, an EE acosf and three RotateUnit products over the look-at node's world, which no port owner evaluates",
+                "poses the object through the look-at controller against its parent's look-at point, a rotation chain over that node's world that nothing here evaluates",
             );
         }
         30..=36 | 65..=78 => {
             return Err(
-                "binds the entry's +0x0C through CreateControllers' material search (22B308..22B3A0), a vtable +0xB0 call past CCamera's vtable (the zero word at 14EA50 heads CCameraTransfer's): a jump to address 0",
+                "binds the entry's object through the material search, a virtual call past the end of the camera's vtable: a jump to address 0",
             );
         }
         279 | 280 | 307 | 308 => {
             return Err(
-                "stores the target's +0x20/+0x40 without the +0x50 rebuild flag MakeMatrix needs (1CEB58)",
+                "stores the target's position or scale without the matrix rebuild flag the target's matrix update needs",
             );
         }
         324..=331 => {
-            return Err("stores a float over the object's vtable pointer at +0x00 (228E54)");
+            return Err("stores a float over the object's vtable pointer");
         }
         332 | 333 => S::Hemisphere370,
         334 | 335 => S::Hemisphere380,
         _ if target => {
             return Err(
-                "stores a target field past the transform: outside a null node's 0x210-byte CHierarchicalObject (CreateObject 237F40, 23A770), else a field of the node's own class that the camera never reads and the background renderer owns",
+                "stores a target field past the transform: outside a null node's object, else a field of the node's own class that the camera never reads and the background renderer owns",
             );
         }
         16..=18 | 193 | 194 | 285 | 286 | 289 | 290 | 314..=317 | 322 | 323 => S::Roll214,
@@ -2858,14 +2813,12 @@ pub fn set_value_store(
         183 | 184 => S::Viewport2a0W,
         155 | 156 => S::Ratio27c,
         93 | 94 => S::Shake3f0,
-        // CLight::CalcSpotCoefficient 1DCF00 has no CCamera override: 56-58
-        // store +0x260, the field of view (222468/2224E4/22254C), and it then
-        // writes only +0x26C/+0x270, which no CCamera code reads.
+        // 56-58 store the field of view, then recompute the light's spot
+        // coefficients, which no camera code reads.
         56..=58 => S::Angle260,
         59..=61 | 295 | 296 => S::Projector278,
-        // Types 89/90 run +0x3E4's +0xA80 renderer (223420..22343C); a
-        // CCamera's +0x3E4 is the constructor's 0 (1B556C), which only
-        // CopyBasisCameraParameter 1B4870 copies, so the case exits.
+        // Types 89/90 run a linked object's renderer; a camera's link is
+        // always zero, so the case exits.
         89 | 90 => S::Nothing,
         99..=106 | 121..=128 | 141..=148 | 163 | 164 | 169..=176 => S::MatrixRewritten,
         107..=110 | 129..=132 | 149..=152 => S::MatrixRewrittenVector,
@@ -2909,27 +2862,27 @@ pub fn set_value_store(
         277 | 278 => S::Bytes3dc,
         113 | 114 => {
             return Err(
-                "branches on +0x481 (223D30), which no CCamera code writes: operator new 237ED4 leaves it uninitialised heap",
+                "branches on a camera flag byte that no camera code writes, which the camera's allocation leaves as uninitialised memory",
             );
         }
         161 | 162 => {
             return Err(
-                "stores a float over +0x3C0, the GS TEST word template the constructor builds (1B5548) and CPolygonObject::ChangeParameter (20E89C) and CParticleEngine::PrepareForRendering (201E7C) copy into their GS packets",
+                "stores a float over the camera's GS TEST word template, which polygon objects and particle engines copy into their GS packets",
             );
         }
         217 | 218 => {
             return Err(
-                "calls vtable +0xA0, CCamera::Clone 1B4820, with a stack vector as the source camera (226360): CopyBasisCameraParameter reads +0x244..+0x55C of SetValue's frame, stack this call never wrote",
+                "calls the camera's clone with a stack vector as the source camera: the copy reads stack memory this call never wrote",
             );
         }
         219 | 220 => {
             return Err(
-                "calls vtable +0xA4 (226438), the zero word past CCamera's vtable (14EA44): a jump to address 0",
+                "calls a virtual slot past the end of the camera's vtable, the zero word that follows it: a jump to address 0",
             );
         }
         37..=44 => {
             return Err(
-                "is a model-renderer case: a CCamera's +0x6E is 4 (1B539C), not 0x500, so it stores +0x570 and calls vtable +0x8C (2213C4..2213D0), the zero word heading CCamera's CDmaCallback vtable (14EA2C): a jump to address 0",
+                "is a model-renderer case: a camera's object type is 4, not 0x500, so it stores a field and calls the zero word heading the camera's DMA callback vtable: a jump to address 0",
             );
         }
         48..=55
@@ -2945,23 +2898,23 @@ pub fn set_value_store(
         | 288
         | 297..=306 => {
             return Err(
-                "stores into the CDmaCallback subobject at CCamera +0x220 (its vtable pointer from 1B5384 and fields), which TransCameraMatrix 1B4A70 hands to CDmaManager::Add 141160: the DMA manager calls and links through float bits",
+                "stores into the camera's DMA callback subobject (its vtable pointer and fields), which the camera matrix upload hands to the DMA manager: the DMA manager calls and links through float bits",
             );
         }
         111 | 112 | 115..=120 | 189..=192 | 199..=204 | 211 | 212 => {
             return Err(
-                "stores into the DMA tag CCamera keeps at +0x230 (1B5524): the DMA controller then reads its count and address from float bits",
+                "stores into the camera's DMA tag: the DMA controller then reads its count and address from float bits",
             );
         }
-        249..=260 => return Err("stores into the GS packet CCamera keeps at +0x7D0 (1B5538)"),
+        249..=260 => return Err("stores into the camera's GS packet"),
         195 | 196 => {
             return Err(
-                "stores a float into the CTargetObject +0x210 target pointer, which MakeMatrix then dereferences",
+                "stores a float into the target object's target pointer, which the matrix update then dereferences",
             );
         }
         310..=313 => {
             return Err(
-                "runs COccluder::CalcPlane 1F5B60 (no CCamera override), which writes floats over the CDmaCallback vtable pointer at +0x220 and the DMA tag at +0x230",
+                "runs the occluder's plane calculation, which writes floats over the camera's DMA callback vtable pointer and DMA tag",
             );
         }
     };
@@ -2972,54 +2925,51 @@ pub fn set_value_store(
     Ok((store, counted))
 }
 
-/// SetValue 2203F0's refusal for an entry's +3 lane nibble (220820) where the
-/// case indexes an object by it. Types 12/13 store lane n at the
-/// controller's +0x20 + 4n (220900..220914): lanes 0-2 are the Euler
-/// scratch, lane 3 is +0x2C (no CSafController code reads it) and lane 11 is
-/// +0x4C; the others overwrite the controller's bookkeeping. Types 80/81
-/// store gpLightManager +0x310 + 4n (221A78/221AF8).
+/// The refusal for an entry's lane nibble (byte 3's low nibble) where the
+/// case indexes an object by it. Types 12/13 store lane n into the
+/// controller: lanes 0-2 are the Euler scratch, lane 3 is a word nothing
+/// reads and lane 11 is the roll field; the others overwrite the
+/// controller's bookkeeping. Types 80/81 store lane n of the light manager's
+/// ambient quad.
 pub fn set_value_lane(type_id: i16, lane: u8) -> Result<(), &'static str> {
     let lane = lane & 0xf;
     match type_id {
         12 | 13 if !matches!(lane, 0..=3 | 11) => Err(
-            "stores an Euler lane over the background SAF controller's own bookkeeping (+0x30 data block ~CSafController frees at 22BEB0, +0x38/+0x40 entry count and list every SetOneValue/SetValues loop rereads at 220328, +0x44 frame pointer Run reads at 229554, +0x48/+0x50..+0x5C controller and pool pointers): the next pass reads entries or frees memory at a float's address",
+            "stores an Euler lane over the background SAF controller's own bookkeeping (its data block, entry count and list, frame pointer, and controller and pool pointers): the next pass reads entries or frees memory at a float's address",
         ),
         80 | 81 if lane > 3 => Err(
-            "stores gpLightManager +0x320.. past the ambient quad, fields the constructor 1E6740 clears that no port owner keeps",
+            "stores past the light manager's ambient quad, over fields its constructor clears that nothing here keeps",
         ),
         _ => Ok(()),
     }
 }
 
-/// SetValue 2203F0's refusal for a sampled value whose store leads to
-/// undefined memory: types 275/276 lay a float's bytes over +0x3D8..+0x3DB,
-/// and a +0x3DA of 1 sends MakeCameraMatrix to SetPosition from +0x3E4's
-/// +0x20 (1B4E38..1B4E6C), where +0x3E4 is the constructor's 0 (1B556C).
+/// The refusal for a sampled value whose store leads to undefined memory:
+/// types 275/276 lay a float's bytes over flag bytes 0-3, and a byte 2 of 1
+/// makes the camera matrix read a position through a link that is always
+/// null on a camera.
 pub fn set_value_sample_refusal(type_id: i16, sample: SetValueSample) -> Result<(), &'static str> {
     match (type_id, sample) {
         (275 | 276, SetValueSample::Scalar(value)) if value.to_le_bytes()[2] == 1 => Err(
-            "lays a +0x3DA of 1, so every MakeCameraMatrix reads a position at address 0x20 through the null +0x3E4",
+            "lays a flag byte 2 of 1, so every camera matrix update reads a position at address 0x20 through the camera's null link",
         ),
-        // 277/278 lay the float's low byte over +0x3DC. Nonzero skips
-        // SetRenderingContext in PrepareCameraForRendering (1B4BD4..1B4BE0),
-        // the camera's FOGCOL and context-register packet (1B5600..1B568C,
-        // FOGCOL from +0x540 at 1B47A0), so OnPaint (1F4E3C) leaves the GS
-        // with whatever context last went out: CheckVu1Painting's sub-camera
-        // switches (1F4C38) or its unconditional switch back (1F4C68).
+        // 277/278 lay the float's low byte over flag byte 4. Nonzero skips
+        // the camera's rendering context (its FOGCOL and context-register
+        // packet), so the scene draws with whatever context last went out.
         (277 | 278, SetValueSample::Scalar(value)) if value.to_le_bytes()[0] != 0 => Err(
-            "lays a nonzero +0x3DC, so PrepareCameraForRendering skips SetRenderingContext (1B4BD4) and the scene draws with the FOGCOL whichever camera last uploaded its context in CheckVu1Painting's paint order (1F4C38/1F4C68); the port keeps no GS register file or cross-camera paint order",
+            "lays a nonzero flag byte 4, so the camera skips its rendering context and the scene draws with the FOGCOL of whichever camera last uploaded its context; the port keeps no GS register file or cross-camera paint order",
         ),
         _ => Ok(()),
     }
 }
 
 impl AnimationValues {
-    /// Folds one applied entry's SetValue store into these values, in list
-    /// order. `lane` is the entry's +3 low nibble (220820): lanes past z
-    /// land in the case's other stack temporaries, not the object. False
-    /// when the sample is not the shape the case's GetValue call reads (a
-    /// scalar case takes f0, a vector or quaternion case a stack quad), so
-    /// the case would read stack or a register GetValue never wrote.
+    /// Folds one applied entry's store into these values, in list order.
+    /// `lane` is the entry's lane nibble: lanes past z land in the case's
+    /// other temporaries, not the object. False when the sample is not the
+    /// shape the case reads (a scalar case takes a float register, a vector
+    /// or quaternion case a quad), so the case would read a value the sample
+    /// never wrote.
     #[must_use]
     pub fn store(&mut self, store: SetValueStore, sample: SetValueSample, lane: u8) -> bool {
         use SetValueSample as V;
@@ -3033,8 +2983,8 @@ impl AnimationValues {
             )
             | (S::NothingVector, V::Vector(_))
             | (S::NothingUnsampled, _) => {}
-            // 220900..220914: lane 3 lands on +0x2C, which no CSafController
-            // code reads; [`set_value_lane`] refuses the bookkeeping lanes.
+            // Lane 3 lands on a word nothing reads; [`set_value_lane`]
+            // refuses the bookkeeping lanes.
             (S::EulerLane, V::Scalar(value)) => match lane {
                 0..=2 => self.controller.euler_20[lane] = Some(value),
                 3 => {}
@@ -3084,7 +3034,7 @@ impl AnimationValues {
             }
             (S::Centre284, V::Scalar(value)) => self.centre_284 = Some(value),
             (S::Centre288, V::Scalar(value)) => self.centre_288 = Some(value),
-            // 226DA8..226DBC: neg.s into +0x288, mul.s by 2.0 into +0x290.
+            // neg.s into the centre's y, mul.s by 2.0 into the window's x.
             (S::SpotWidth290, V::Scalar(value)) => {
                 self.centre_288 = Some(-value);
                 self.set_viewport_290(0, r5900::mul_register(2.0, value));
@@ -3092,15 +3042,15 @@ impl AnimationValues {
             (S::SpotHeight294, V::Scalar(value)) => {
                 self.set_viewport_290(1, r5900::mul_register(2.0, value));
             }
-            // 226680..2266DC: each lane times 128.0, cvt.w.s, shifted into
-            // place and ORed under the field's own top byte.
+            // Each lane times 128.0, cvt.w.s, shifted into place and ORed
+            // under the field's own top byte.
             (S::PackedColour290 | S::PackedColour298, V::Vector(value)) => {
                 let lane = if store == S::PackedColour290 { 0 } else { 2 };
                 let word = |value: f32| r5900::cvt_w_s(r5900::mul_register(128.0, value)) as u32;
                 let bits = word(value[0]) | (word(value[1]) << 8) | (word(value[2]) << 16);
                 self.pack_viewport_290(lane, 0xff00_0000, bits);
             }
-            // 226A70..226AA4: the alpha times 128.0 into the top byte.
+            // The alpha times 128.0 into the top byte.
             (S::PackedAlpha290 | S::PackedAlpha298, V::Scalar(value)) => {
                 let lane = if store == S::PackedAlpha290 { 0 } else { 2 };
                 let alpha = r5900::cvt_w_s(r5900::mul_register(128.0, value)) as u32;
@@ -3172,13 +3122,13 @@ impl AnimationValues {
         true
     }
 
-    /// A whole +0x290 lane: an earlier packed store no longer matters.
+    /// A whole window-minimum lane: an earlier packed store no longer matters.
     fn set_viewport_290(&mut self, lane: usize, value: f32) {
         self.viewport_290[lane] = Some(value);
         self.viewport_290_packed[lane] = None;
     }
 
-    /// A packed store over one +0x290 lane: `(field & keep) | bits`.
+    /// A packed store over one window-minimum lane: `(field & keep) | bits`.
     fn pack_viewport_290(&mut self, lane: usize, keep: u32, bits: u32) {
         match (
             self.viewport_290[lane].as_mut(),
@@ -3193,7 +3143,7 @@ impl AnimationValues {
         }
     }
 
-    /// SetOneValue's stores on one object (`lens` for the camera only).
+    /// Applies the stores to one object (`lens` for the camera only).
     pub fn apply(&self, object: &mut SceneObject, lens: Option<&mut CameraLens>) {
         if let Some(position) = self.position {
             object.position = position;
@@ -3274,8 +3224,8 @@ impl AnimationValues {
         for (index, byte) in self.bytes_3d8.into_iter().enumerate() {
             let Some(byte) = byte else { continue };
             lens.stored_3d8[index] = Some(byte);
-            // +0x3DD and +0x3DE are the near-plane flag and the distance
-            // tracking MakeCameraMatrix (1B5028) and CCamera::Run (1B4594) test.
+            // Bytes 5 and 6 are the near-plane flag and the distance tracking
+            // the camera matrix and the camera's own update test.
             match index {
                 5 => lens.flag_3dd = byte,
                 6 => lens.track_3de = byte != 0,
@@ -3327,17 +3277,16 @@ pub struct CameraFrame {
     pub scale_x: f32,
     pub scale_y: f32,
     pub near_z: f32,
-    /// The active camera's stored screen centre and ScreenMatrix depth words
-    /// (MakeCameraMatrix 1B505C..1B5080); `None` keeps the renderer's own.
+    /// The active camera's stored screen centre and screen-matrix depth
+    /// words; `None` keeps the renderer's own.
     pub centre_284: Option<f32>,
     pub centre_288: Option<f32>,
     pub depth_3cc: Option<u32>,
     pub depth_3d0: Option<u32>,
-    /// A stored +0x3DC byte: nonzero skips SetRenderingContext in
-    /// PrepareCameraForRendering (1B4BD4..1B4BE0). It selects no GS context:
-    /// the packet it gates carries FOGCOL and fixed context-1 registers, and
-    /// [`set_value_sample_refusal`] refuses the nonzero store, so a frame
-    /// only ever carries the constructor's 0 (1B5430).
+    /// A stored flag byte 4: nonzero skips the camera's rendering context. It
+    /// selects no GS context: the packet it gates carries FOGCOL and fixed
+    /// context-1 registers, and [`set_value_sample_refusal`] refuses the
+    /// nonzero store, so a frame only ever carries the constructed 0.
     pub context_3dc: Option<u8>,
 }
 
@@ -3380,37 +3329,37 @@ impl CameraMode {
 pub struct CameraSystem {
     mode: CameraMode,
     pub orbit: orbit::OrbitCamera,
-    /// `+0x01`.
+    /// The suspend byte.
     suspend: u8,
-    /// USA rail byte+5 bit4, also camera-system+0x10D: pending selection.
+    /// The rail's pending-selection bit.
     rail_busy: bool,
 
     moving: u16,
-    /// `+0x04`, the zoom base.
+    /// The zoom base.
     zoom_base: f32,
 
     field_08: f32,
 
     field_0c: f32,
-    /// `+0x18` + `4 * kind`.
+    /// One rate slot per kind.
     slots: [Option<CameraRate>; 8],
     camera: SceneObject,
     target: SceneObject,
     camera_parent: Option<CameraParent>,
-    /// The target's +0x208 when SetValue type 25 or 26 made it a background
-    /// node (220D88, 220E1C), as that node is this Run.
+    /// The target's parent when SAF type 25 or 26 made it a background node,
+    /// as that node is this Run.
     target_parent: Option<SceneObject>,
-    /// The camera's CTargetObject +0x210: SelectCamera (27A180) leaves the
-    /// incoming camera's own, and only SetCameraTarget (27A0F8) points it at
-    /// +0x14 again.
+    /// What the camera looks at: a camera selection keeps the incoming
+    /// camera's own, and only retargeting points it at the system's target
+    /// again.
     look: CameraLook,
     lens: CameraLens,
     capture: CharacterCapture,
-    /// `+0xF0`. `0` snaps the target onto the captured position, `1` leaves it.
+    /// `0` snaps the target onto the captured position, `1` leaves it.
     target_coefficient: f32,
 
     coefficient_rate: Option<CameraRate>,
-    /// CCharacterCapture+0xA0's native vector interpolation owner.
+    /// The capture offset's vector interpolation.
     capture_offset_rate: Option<CameraRate>,
 
     y_clamp: [f32; 2],
@@ -3426,7 +3375,7 @@ pub struct CameraSystem {
 
     environment_colour: Option<u32>,
     diagnostics: Vec<CameraDiagnostic>,
-    /// gpCameraManager+0x90's CAutoFocus (USA 1B3270).
+    /// The camera manager's auto-focus.
     #[serde(default)]
     pub auto_focus: crate::world::auto_focus::AutoFocus,
 }
@@ -3445,16 +3394,16 @@ impl Default for CameraSystem {
             field_0c: 10_000.0,
             slots: [const { None }; 8],
             camera: SceneObject::default(),
-            // InitBgCamera27AAB0..27AACC constructs its fallback target at
-            // (0, 0, 1000), with constructor identity rotation and scale.
+            // The background camera's fallback target sits at (0, 0, 1000),
+            // with identity rotation and scale.
             target: SceneObject {
                 position: [0.0, 0.0, 1000.0],
                 ..SceneObject::default()
             },
             camera_parent: None,
             target_parent: None,
-            // A system whose camera has been through SetCameraTarget; the
-            // session's InitBgCamera state is `CameraLook::Posture`.
+            // A system whose camera has been retargeted; the session's
+            // freshly initialised background camera is `CameraLook::Posture`.
             look: CameraLook::Target,
             lens: CameraLens::default(),
             capture: CharacterCapture::default(),
@@ -3517,8 +3466,8 @@ impl CameraSystem {
         self.suspend != 0
     }
 
-    /// USA type5/flag1: Animation, any of eight scalar/vector slots, or
-    /// Rail with the retained pending-selection bit. Mode alone never holds.
+    /// The type 5 / flag 1 wait: Animation, any of eight scalar/vector slots,
+    /// or Rail with the retained pending-selection bit. Mode alone never holds.
     #[must_use]
     pub fn is_movement_waiting(&self) -> bool {
         self.mode == CameraMode::Animation
@@ -3628,9 +3577,9 @@ impl CameraSystem {
         }
     }
 
-    /// The target as its MakeMatrix (1CEAF0) leaves it: with a +0x208
-    /// parent, its +0xD0 is the parent's +0xD0 times its own (1CEBF0..
-    /// 1CEC04), and its pivot then goes through that product.
+    /// The target as its matrix build leaves it: with a hierarchy parent, its
+    /// basis is the parent's basis times its own, and its pivot then goes
+    /// through that product.
     fn target_world_object(&self) -> io::Result<SceneObject> {
         let Some(parent) = self.target_parent else {
             return Ok(self.target);
@@ -3659,15 +3608,14 @@ impl CameraSystem {
         })
     }
 
-    /// SetValue type 25/26's +0x208 on the target (220D88, 220E1C): a
-    /// background node, kept as it is this Run (the session refreshes it
-    /// every Run by name).
+    /// The target's parent from SAF type 25/26: a background node, kept as it
+    /// is this Run (the session refreshes it every Run by name).
     pub(crate) fn set_target_node_parent(&mut self, parent: Option<SceneObject>) {
         self.target_parent = parent;
     }
 
-    /// USA Command51 modes14/15 at 2D76C8/2D76E8. This does not rewrite local
-    /// positions, release animation controllers, or alter the camera mode.
+    /// Command 0x51 modes 14/15. This does not rewrite local positions,
+    /// release animation controllers, or alter the camera mode.
     pub fn bind_camera_target(&mut self, bind: bool) -> io::Result<()> {
         if bind {
             self.target_world_object()?
@@ -3686,8 +3634,8 @@ impl CameraSystem {
         }
     }
 
-    /// SetValue type 25's +0x208: a background node, kept as the object it
-    /// is this Run (the session refreshes it every Run by name).
+    /// The camera's parent from SAF type 25: a background node, kept as the
+    /// object it is this Run (the session refreshes it every Run by name).
     pub(crate) fn set_node_parent(&mut self, parent: SceneObject) {
         self.camera_parent = Some(CameraParent::RetainedTarget(parent));
     }
@@ -3731,13 +3679,13 @@ impl CameraSystem {
         }
     }
 
-    /// The camera's +0x210.
+    /// What the camera looks at.
     #[must_use]
     pub fn camera_look(&self) -> CameraLook {
         self.look
     }
 
-    /// SelectCamera 27A180 installs a camera with its own +0x210.
+    /// A camera selection installs a camera with its own look.
     pub(crate) fn set_camera_look(&mut self, look: CameraLook) {
         self.look = look;
     }
@@ -3781,7 +3729,7 @@ impl CameraSystem {
     pub fn halt_byte(&self) -> u8 {
         self.suspend
     }
-    /// USA PushCameraHalt2C1F98..1FAC updates the selected bits only.
+    /// A camera halt push updates the selected bits only.
     pub fn set_halt(&mut self, bits: u8, mask: u8) {
         self.suspend = (self.suspend & !mask) | (bits & mask);
     }
@@ -3789,8 +3737,8 @@ impl CameraSystem {
     // -- script entry points -------------------------------------------------
 
     pub fn select_camera(&mut self, lens: Option<CameraLens>, position: Option<[f32; 3]>) {
-        // USA SelectCamera27A1E8/27A200 clears both outgoing and incoming
-        // camera parents, including selection of the already active camera.
+        // Selecting a camera clears both outgoing and incoming camera
+        // parents, including selection of the already active camera.
         self.camera_parent = None;
         self.camera.pivot = [0.0, 0.0, 0.0, 1.0];
         if let Some(lens) = lens {
@@ -3806,15 +3754,16 @@ impl CameraSystem {
         self.lens.track_3de = self.flag_2c6;
         self.lens.manager_3e0 = self.flag_2c4;
         self.lens.manager_3e1 = self.flag_2c5;
-        // 27A21C..27A2A8 also store +0x3DE, +0x3DF (0), +0x3D4 (1), +0x3D8
-        // (3) and +0x3D9 (1), the values a lens without stores stands for.
+        // Selection also resets flag bytes 6 and 7 (0), the further word
+        // (1), and flag bytes 0 (3) and 1 (1), the values a lens without
+        // stores stands for.
         self.lens.word_3d4 = None;
         for byte in [0usize, 1, 6, 7] {
             self.lens.stored_3d8[byte] = None;
         }
-        // 27A2B8..27A2F8 also deletes the scale and roll rate controllers it
-        // just reset (+24/+28), so a zoom an event left running cannot carry
-        // into the newly selected camera.
+        // Selection also deletes the scale and roll rate controllers it just
+        // reset, so a zoom an event left running cannot carry into the newly
+        // selected camera.
         self.slots[MoveKind::Scale254 as usize] = None;
         self.slots[MoveKind::Roll as usize] = None;
     }
@@ -3833,8 +3782,8 @@ impl CameraSystem {
         position: Option<[f32; 3]>,
         same_object: bool,
     ) {
-        // SetCameraTarget27A0B4..27A0C8 clears the outgoing target's pivot.
-        // Its base matrix remains usable through the camera's retained parent.
+        // Retargeting clears the outgoing target's pivot. Its base matrix
+        // remains usable through the camera's retained parent.
         self.target.pivot = [0.0, 0.0, 0.0, 1.0];
         if !same_object && self.camera_parent_follows_target() {
             self.camera_parent = Some(CameraParent::RetainedTarget(self.target));
@@ -3845,9 +3794,9 @@ impl CameraSystem {
         if let Some(position) = position {
             self.target.position = position;
         }
-        // 27A0EC: the incoming +0x14's +0x208 is 0 before its SetOneValue.
+        // The incoming target has no parent before its first stores.
         self.target_parent = None;
-        // 27A0F0..27A0F8: the active camera's +0x210 is +0x14 again.
+        // The active camera looks at the system's target again.
         self.look = CameraLook::Target;
     }
 
@@ -3865,13 +3814,13 @@ impl CameraSystem {
         self.slots[1] = None;
     }
 
-    /// MoveCameraRail 279D10. USA StartRailCam returns 1 on its only exit
-    /// (2C02C4), so the rail always starts.
+    /// Starts the camera rail. Starting always succeeds, so the rail always
+    /// starts.
     pub fn move_camera_rail(&mut self, duration: f32) -> io::Result<()> {
         if !duration.is_finite() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "native rail start has an unqualified nonfinite duration",
+                "camera rail start has a nonfinite duration",
             ));
         }
         self.release_rail_interpolator();
@@ -3988,8 +3937,8 @@ impl CameraSystem {
         self.lens.track_3de = bit2;
     }
 
-    /// Battle TaskEnd USA3D3360..3374 clears the two camera-manager
-    /// filtering bytes and their active-lens copies, retaining the track bit.
+    /// Ending a battle clears the two camera-manager filtering bytes and their
+    /// active-lens copies, retaining the track bit.
     pub fn clear_battle_filter_flags(&mut self) {
         self.flag_2c4 = false;
         self.flag_2c5 = false;
@@ -3997,8 +3946,8 @@ impl CameraSystem {
         self.lens.manager_3e1 = false;
     }
 
-    /// GameModeChangeProc_Field USA2C4440..4444 resets the mode and
-    /// movement word before deleting its owned scene camera/target objects.
+    /// Leaving field mode resets the mode and movement word before deleting
+    /// its owned scene camera/target objects.
     /// The independent capture/rate controllers are retained here.
     pub fn clear_scene_process_state(&mut self) {
         self.mode = CameraMode::None;
@@ -4027,15 +3976,16 @@ impl CameraSystem {
         self.capture.flags_04 |= u8::from(rotate) << 6;
     }
 
-    /// Command55 USA2D6718..6768 stores Euler's quaternion at capture+40.
+    /// Command 0x55 stores the Euler angles' quaternion as the capture's
+    /// posture offset.
     pub fn set_capture_posture(&mut self, euler: [f32; 3], alternate_product: bool) {
         self.capture.enable_posture(true, true, true);
         self.capture.posture_offset_40 = crate::dynamics::root_quaternion(euler);
         self.capture.flags_05 = (self.capture.flags_05 & !8) | (u8::from(alternate_product) << 3);
     }
 
-    /// USA290D90 uses two Hermite keys with zero tangent inputs and a +.1
-    /// end margin. An immediate write retains an already allocated owner.
+    /// Two Hermite keys with zero tangent inputs and a +.1 end margin. An
+    /// immediate write retains an already allocated owner.
     pub fn set_capture_offset_over_time(
         &mut self,
         offset: [f32; 3],
@@ -4067,7 +4017,7 @@ impl CameraSystem {
 
     pub(crate) fn fold_capture_offset_digest(&self, fold: &mut dyn FnMut(u32)) {
         if self.mode == CameraMode::CharacterPosition {
-            // What CameraProcess_CharaPos reads: capture +0x10 and +0x50.
+            // What camera mode 5 reads: the capture's position and matrix.
             fold(0xca90_0050);
             for value in self
                 .capture
@@ -4135,8 +4085,8 @@ impl CameraSystem {
         self.y_clamp = [low, high];
     }
 
-    /// Command03 type5 flags 2/4 (USA CVariousTrigger::Checking 2F38F0..2F3964):
-    /// the camera (+0x280) or target (+0x2A0) vibration list is non-empty.
+    /// Command 0x03 type 5 flags 2/4: the camera or target vibration list is
+    /// non-empty.
     #[must_use]
     pub fn vibration_waiting(&self, camera: bool, target: bool) -> bool {
         (camera && !self.camera_vibration.is_empty())
@@ -4227,41 +4177,36 @@ impl CameraSystem {
         self.run_scalar_slots(input.sync_count);
         self.calc_system_camera_zoom(input);
         self.run_vibration(input.sync_count);
-        // CameraProcess makes the camera and target matrices (27910C,
-        // 279120) before CRadiSceneAfter::Run calls BackGroundProcess
-        // (2C4C60, 2C4C6C), whose SetValues then store into the same nodes.
-        // CCamera::Run's MakeCameraMatrix projects later (CCameraManager is
-        // task level 8, CRadiSceneAfter 3) with those stores, while the
-        // look-at matrix keeps CameraProcess's (+0x61 is already set).
+        // The camera and target matrices are made before the background
+        // animation stores into the same nodes. The projection is made later
+        // with those stores, while the look-at matrix keeps the earlier one.
         let view = self.view()?;
         self.run_background(input);
         self.project(view, input)
     }
 
-    /// CameraProcess_CharaPos 278960, mode 5 (Command_51 mode 5, 2D7668..
-    /// 2D76B0, stores only the mode byte, a zero +0x02 and frees slots 0/1).
-    /// The camera object stands where the capture is: SetPosition (vcall
-    /// +0x24, 2789A0) takes system+0x50, the capture's +0x10 position, and
-    /// SetPosture (vcall +0x38, 2789B4) CQuaternion::FromMatrix (27897C) of
-    /// system+0x90, the capture's +0x50 source matrix. Its +0x210 and +0x208
-    /// are zeroed first (278988, 278990), so MakeMatrix builds the view from
-    /// that posture alone. Both are read as the capture left them, with no
-    /// rate between: a capture that did not run this Run holds the pose.
-    /// FromMatrix divides only by a root that is at least 1 for a finite
-    /// affine matrix (1E8744, 1E88A0), so no EE divide rule applies.
+    /// Camera mode 5 (command 0x51 mode 5 stores only the mode byte, a zero
+    /// moving word, and frees slots 0/1). The camera object stands where the
+    /// capture is: its position is the capture's position and its posture
+    /// the quaternion of the capture's source matrix. Its look and parent are
+    /// cleared first, so the view is built from that posture alone. Both are
+    /// read as the capture left them, with no rate between: a capture that
+    /// did not run this Run holds the pose. The matrix-to-quaternion step
+    /// divides only by a root that is at least 1 for a finite affine matrix,
+    /// so no EE divide rule applies.
     fn camera_process_character_position(&mut self) {
         let posture = crate::dynamics::quaternion_from_matrix(&self.capture.matrix_50);
         self.look = CameraLook::Posture;
         self.camera_parent = None;
         let [x, y, z, _] = self.capture.position_10;
         self.camera.position = [x, y, z];
-        // SetPosture 1AD8F0 stores the quaternion as given.
+        // The posture store keeps the quaternion as given.
         self.camera.posture = Some(posture);
         self.camera.rebuild_basis();
     }
 
-    /// BackGroundProcess 2721F8 on the objects at +0x14 and +0x10; what it
-    /// stores carries into the next CameraProcess.
+    /// The background animation's stores on the target and camera; what it
+    /// stores carries into the next camera process.
     fn run_background(&mut self, input: &TickInput) {
         if let Some([target, camera]) = input.background {
             target.apply(&mut self.target, None);
@@ -4269,15 +4214,14 @@ impl CameraSystem {
         }
     }
 
-    /// CameraProcess_Animation 278B00: each slot's object takes what the SAF
-    /// entries bound to it store at the slot's frame (SetOneValue), then the
-    /// frame advances (CAutoRateBase::Run). A nonzero SetOneValue return
-    /// (278B8C) or a finished Run restarts the slot at frame 0 under bit
-    /// 0x20, else releases it with its bit; mode 0 follows once bits 0xC0 are
+    /// Camera mode 2: each slot's object takes what the SAF entries bound to
+    /// it store at the slot's frame, then the frame advances. A nonzero loop
+    /// count or a finished rate restarts the slot at frame 0 under bit 0x20,
+    /// else releases it with its bit; mode 0 follows once bits 0xC0 are
     /// clear. An object no entry is bound to returns 0 and only counts frames.
     fn camera_process_animation(&mut self, input: &TickInput) {
         let Some(objects) = input.animation else {
-            // 278B40: no background SAF, nothing runs.
+            // No background SAF, nothing runs.
             self.diagnostics
                 .push(CameraDiagnostic::AnimationPoseUnavailable);
             return;
@@ -4286,10 +4230,9 @@ impl CameraSystem {
             let Some(rate) = self.slots[index].as_mut() else {
                 continue;
             };
-            // Slot +0x18 drives the target (+0x14), +0x1C the camera. The
-            // camera object is the active CCamera (SelectCamera 27A2B4
-            // installs it as gpCameraManager+0x94), so its lens fields are
-            // this lens. The provider refuses lens entries on a target.
+            // Slot 0 drives the target, slot 1 the camera. The camera object
+            // is the active camera, so its lens fields are this lens. The
+            // provider refuses lens entries on a target.
             if index == 0 {
                 values.apply(&mut self.target, None);
             } else {
@@ -4311,11 +4254,11 @@ impl CameraSystem {
         }
     }
 
-    /// PlayCameraAnimation 279DA0. Bit 0x40 plays slot +0x18 on the target
-    /// object (+0x14), bit 0x80 slot +0x1C on the camera (+0x10); bit 0x20
-    /// loops. A zero `end` takes `spans[slot]`, the largest GetAllFrameNumber
-    /// of that object's bound controllers (-1 with none). A slot whose end
-    /// does not pass `start` drops its bit (279FF8).
+    /// Plays the camera animation. Bit 0x40 plays slot 0 on the target
+    /// object, bit 0x80 slot 1 on the camera; bit 0x20 loops. A zero `end`
+    /// takes `spans[slot]`, the largest frame count of that object's bound
+    /// controllers (-1 with none). A slot whose end does not pass `start`
+    /// drops its bit.
     pub fn play_camera_animation(
         &mut self,
         mode: u32,
@@ -4335,8 +4278,8 @@ impl CameraSystem {
                 mode &= !bit;
                 continue;
             }
-            // 279F84..279FF0: the slot's CAutoRateBase is released (its
-            // controller deleted) and reused as a bare frame counter.
+            // The slot's rate loses its controller and is reused as a bare
+            // frame counter.
             self.slots[index] = Some(CameraRate {
                 controller: Controller {
                     linear: true,
@@ -4416,8 +4359,8 @@ impl CameraSystem {
     }
 
     fn camera_target_capture(&mut self, input: &TickInput) {
-        // Native Capture291918 advances the offset only while capture life
-        // is positive, before resolving its source object.
+        // The capture advances the offset only while its life is positive,
+        // before resolving its source object.
         if self.capture.life_0c > 0.0
             && let Some(rate) = self.capture_offset_rate.as_mut()
         {
@@ -4441,8 +4384,8 @@ impl CameraSystem {
             &mut self.diagnostics,
         );
         if captured && self.capture.flags_04 & 0x80 != 0 {
-            // CameraTargetCapture278D68..278D98 -> SetPosture1AD8F0 writes
-            // the target quaternion, retaining its independent scale/pivot.
+            // The capture writes the target quaternion, retaining its
+            // independent scale/pivot.
             self.target.posture = Some(self.capture.posture_30);
             self.target.rebuild_basis();
         }
@@ -4549,10 +4492,9 @@ impl CameraSystem {
         self.project(view, input)
     }
 
-    /// CameraProcess's MakeMatrix (27910C/279120): the eye, the world of the
-    /// camera's +0x210 object, and the look-at matrix CTargetObject::
-    /// MakeMatrix 269910 builds with +0x214; with +0x210 at 0 (26992C), the
-    /// camera's own CHierarchicalObject::MakeMatrix world (1CEB70..).
+    /// The camera process's view: the eye, the world of the looked-at object,
+    /// and the look-at matrix built with the roll; with no look-at object,
+    /// the camera's own hierarchy world.
     fn view(&self) -> io::Result<CameraView> {
         let eye = self.camera_world_position()?;
         let roll = self.lens.roll_214;
@@ -4561,14 +4503,14 @@ impl CameraSystem {
             CameraLook::Object(object) => object,
             CameraLook::Posture => {
                 let own = self.camera.basis.ok_or_else(|| {
-                    unsupported("a camera whose +0x210 is 0 has no qualified posture basis")
+                    unsupported("a camera with no look-at target has no posture basis")
                 })?;
                 let parent = match self.camera_parent {
                     None => None,
                     Some(CameraParent::CurrentTarget) => Some(self.target_world_object()?),
                     Some(CameraParent::RetainedTarget(parent)) => Some(parent),
                 };
-                // A parent's +D0 times the camera's own (1CEBF0..1CEC04).
+                // A parent's basis times the camera's own.
                 let basis: [[f32; 3]; 3] = match parent {
                     None => own,
                     Some(parent) => {
@@ -4609,8 +4551,8 @@ impl CameraSystem {
         })
     }
 
-    /// CCamera::Run 1B4550: +0x244 from the two worlds (1B4594..1B4648) and
-    /// MakeCameraMatrix's projection from the lens as it is by then.
+    /// The camera's own update: the focus distance from the two worlds and
+    /// the projection from the lens as it is by then.
     fn project(&mut self, view: CameraView, input: &TickInput) -> io::Result<CameraFrame> {
         let CameraView {
             eye,
@@ -4620,7 +4562,7 @@ impl CameraSystem {
             looks_at,
         } = view;
         if self.lens.track_3de && looks_at {
-            // 1B45D0..1B4610: sub.s camera +0x9C.. minus the target's.
+            // sub.s: the camera's world position minus the target's.
             self.lens.distance_244 = length3(std::array::from_fn(|lane| {
                 crate::fall_control::ee::sub(eye[lane], target[lane])
             }));
@@ -4629,9 +4571,9 @@ impl CameraSystem {
         if tangent == 0.0 {
             return Err(unsupported("camera half-angle has a zero tangent"));
         }
-        // MakeCameraMatrix 1B4FD4..1B5024 is CalcProjectorDistance's sequence
-        // (mul.s, sub.s, mul.s, div.s 2, tanf, div.s 1B501C rounding to
-        // nearest), then +0x298 = +0x278 / 16 by div.s 1B5044.
+        // The projection repeats the projector distance's sequence (mul.s,
+        // sub.s, mul.s, div.s 2, tanf, div.s rounding to nearest), then the
+        // automatic near plane is that distance / 16 by div.s.
         let scale_x = self.lens.calc_projector_distance();
         let scale_y = self.lens.ratio_27c * scale_x;
         let near_z = if self.lens.flag_3dd != 0 {
@@ -4689,21 +4631,21 @@ pub enum MoveSourceNodeName {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MoveSourceNode {
-    /// `Some` only for flags bit 0; `None` is `SCR_DATA+0x10`/`+0x12`, which
-    /// the session substitutes from its own slot defaults before it resolves
-    /// the abstraction.
+    /// `Some` only for flags bit 0; `None` is the slot's default speaker,
+    /// which the session substitutes from its own slot defaults before it
+    /// resolves the abstraction.
     pub character: Option<(u32, u32)>,
     pub name: MoveSourceNodeName,
 }
 
-/// Command_54's object sources (jump table 372C80).
+/// Command 0x54's object sources.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MoveSourceObject {
-    /// Sources 0/1 (2D6948): GetCameraObject / GetCameraTargetObject.
+    /// Sources 0/1: the scene camera or camera target object.
     Scene { selector: u8, cut: u32 },
-    /// Source 4 (2D6BF0): a background object; `CharacterRoot` is "Root".
+    /// Source 4: a background object; `CharacterRoot` is "Root".
     MapObject(MoveSourceNodeName),
-    /// Source 5 (2D6D48): a GetAbstractionStandPosNumber code.
+    /// Source 5: an abstract stand-position code.
     Stand(u32),
 }
 
@@ -4924,8 +4866,8 @@ pub fn decode_camera_command(
                 14 => requests.push(CameraRequest::BindCameraTarget(true)),
                 15 => requests.push(CameraRequest::BindCameraTarget(false)),
                 2 | 4 => {
-                    // 2D76C0: modes 2 and 4 return -1 before SetInstantMode
-                    // and the 0x1502 instant bit.
+                    // Modes 2 and 4 return -1 before the instant mode and
+                    // the 0x1502 instant bit are set.
                     diagnostics.push(CameraDiagnostic::SetModeRefused(mode));
                     return Ok(requests);
                 }
@@ -5010,7 +4952,7 @@ pub fn decode_camera_command(
             });
         }
         0x54 => {
-            // 2D68A0..2D68E4: the compiler's float-to-unsigned (cvt.w.s, or
+            // The compiler's float-to-unsigned (cvt.w.s, or
             // cvt.w.s of value - 2^31 with bit 31 set), stored as a halfword.
             let frames = float_to_unsigned(float(command, 0)?) as u16;
             let offset_mode = ((argument >> 2) & 3) as u8;
@@ -5035,9 +4977,8 @@ pub fn decode_camera_command(
             let mut node = None;
             let mut object = None;
             let destination = if source.0 <= 1 {
-                // 2D6948: one word; GetCameraObject (0) or
-                // GetCameraTargetObject (1) with selector (word >> 16) & 3 and
-                // cut lo16.
+                // One word: the scene camera (0) or camera target (1) with
+                // selector (word >> 16) & 3 and cut lo16.
                 let word = command.word(cursor)?;
                 object = Some(MoveSourceObject::Scene {
                     selector: ((word >> 16) & 3) as u8,
@@ -5052,7 +4993,7 @@ pub fn decode_camera_command(
                 ];
                 Some(values)
             } else if source.0 == 4 {
-                // 2D6BF0: word & 3 names a background object (1 inline, 2 the
+                // Word & 3 names a background object (1 inline, 2 the
                 // script's default name); null searches "Root".
                 let word = command.word(cursor)?;
                 let name = match word & 3 {
@@ -5063,7 +5004,7 @@ pub fn decode_camera_command(
                 object = Some(MoveSourceObject::MapObject(name));
                 None
             } else if source.0 == 5 {
-                // 2D6D48: GetAbstractionStandPosNumber's code.
+                // An abstract stand-position code.
                 object = Some(MoveSourceObject::Stand(command.word(cursor)?));
                 None
             } else if source.0 == 3 {
@@ -5097,8 +5038,8 @@ pub fn decode_camera_command(
                 node = Some(MoveSourceNode { character, name });
                 None
             } else {
-                // 2D6920: sources 6 and 7 skip the six-row table 372C80 and
-                // move to an uninitialised stack vector; no move is ported.
+                // Sources 6 and 7 fall outside the six-row source table and
+                // move to an uninitialised vector; no move is ported.
                 diagnostics.push(CameraDiagnostic::MoveSourceUnresolved(source.0));
                 return Ok(requests);
             };
@@ -5127,8 +5068,8 @@ pub fn decode_camera_command(
                 } else {
                     (0, 0)
                 };
-                // 2D6498..2D64E4: name mode 1 is inline, mode 2 the script's
-                // default object name; SetTargetCharacter keeps either.
+                // Name mode 1 is inline, mode 2 the script's default object
+                // name; the target character keeps either.
                 let node = match (argument >> 1) & 3 {
                     1 if coefficient != 0.0 => {
                         let name = inline_name(command, cursor)?;

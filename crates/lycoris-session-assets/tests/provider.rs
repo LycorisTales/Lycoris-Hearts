@@ -2,15 +2,10 @@
 //! implementation here, and none of them panics or invents an answer when the
 //! source holds nothing.
 //!
-//! This is the regression guard for the drift this crate exists to end. The
-//! application's own provider left ten hooks at their trait defaults —
-//! `look_facts`, `has_landscape`, `ground_height`, `ground_cross_line`,
-//! `dynamics_rig`, `particle_pack`, `ez_motion` and the index-only
-//! `clip_facts` among them — so the same event published a different digest in
-//! each binary. A hook that silently falls back to the trait default is
-//! indistinguishable, from the session's side, from a hook that answers
-//! nothing; the counters below are what tells the two apart, so they are
-//! asserted rather than assumed.
+//! A hook that silently falls back to the trait default looks, from the
+//! session's side, like a hook that answers nothing, and the same event would
+//! publish a different digest per binary. The counters below tell the two
+//! apart, so they are asserted rather than assumed.
 use lycoris_core::{DiskIndex, GameBuild};
 use lycoris_engine::{
     actors::ActorId,
@@ -427,9 +422,9 @@ fn provider() -> SourceAssets {
     }
 }
 
-/// SwitchMotionEzLasting (USA 2BB748..2BB770): with no set of the Ez row's
-/// kind the active slot becomes 0, and SetProcessor (2BB1B0) runs the motion
-/// on slot 0's own set if that is a field or battle set.
+/// A lasting Ez motion switch: with no set of the Ez row's kind the active
+/// slot becomes 0, and the motion runs on slot 0's own set if that is a
+/// field or battle set.
 #[test]
 fn an_ez_request_with_no_set_of_its_kind_falls_back_to_slot_zero() {
     use lycoris_engine::animation_driver::EzProcessor;

@@ -1,5 +1,6 @@
-//! Personal-data ownership. Person::Initialize2B37B0 clears exactly23C bytes
-//! at person+C; subsequent save/config population is a separate operation.
+//! Personal-data ownership. Initializing a person clears exactly 0x23C bytes of
+//! its personal block; subsequent save/config population is a separate
+//! operation.
 use crate::inventory::{ItemInfo, PersonalInventory};
 use lycoris_core::GameBuild;
 use lycoris_formats::save::{PERSONAL_OFFSET, SaveLayout};
@@ -141,7 +142,7 @@ fn native_layout(build: GameBuild) -> io::Result<SaveLayout> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Invalid game source"))
 }
 
-/// All305 personal blocks cleared by PersonManager::Initialize2B3580.
+/// All 305 personal blocks, cleared when the person manager initializes.
 /// Other person fields, schedule release and save population are not modeled here.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PersonalStore {
@@ -163,8 +164,8 @@ impl PartialEq for PersonalStore {
 impl Eq for PersonalStore {}
 
 impl PersonalStore {
-    /// First personal copy pass in title overlay3B8B08..3B8DA4. Input is the
-    /// already-decoded MEMORYCARD_FORMAT memory image, not a raw card file.
+    /// First personal copy pass on the title screen. Input is the
+    /// already-decoded memory-card save image, not a raw card file.
     /// Format/version validation and surrounding restoration are caller duties.
     /// Record0 is untouched; complete span validation precedes mutation.
     pub fn restore_title_personal_copy(&mut self, image: &[u8]) -> io::Result<()> {
@@ -197,8 +198,8 @@ impl PersonalStore {
         Ok(())
     }
 
-    /// Later title pass3B9224..3B9310. Restore only bits3..4 of personal11
-    /// from the saved record; intervening work may have changed other bits.
+    /// Later title pass. Restore only bits 3..4 of personal field 11 from the
+    /// saved record; intervening work may have changed other bits.
     pub fn restore_title_personal_mode_bits(&mut self, image: &[u8]) -> io::Result<()> {
         self.restore_title_personal_mode_bits_for_build(image, GameBuild::Usa)
     }

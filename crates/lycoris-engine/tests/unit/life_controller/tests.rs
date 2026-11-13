@@ -6,7 +6,7 @@ fn id() -> ActorId {
     }
 }
 #[test]
-fn native_any_all_short_circuit_empty_and_delete_flags() -> io::Result<()> {
+fn any_all_short_circuit_empty_and_delete_flags() -> io::Result<()> {
     let mut s = LifeState::new(id());
     assert_eq!(
         s.poll_equipment(|_, _| panic!("empty"))?,

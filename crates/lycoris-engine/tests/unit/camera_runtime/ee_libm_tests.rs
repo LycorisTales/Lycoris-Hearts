@@ -1,8 +1,7 @@
-//! The LIBM.A routines ported bit for bit and the field sites that now call
-//! them. Expected words come from stepping the USA instructions on exact
-//! values with the dumps' COP1 rounding (ee-division-rounding.md: add/sub/mul
-//! truncate, div.s and sqrt.s round to nearest, rsqrt.s truncates); where the
-//! host's libm gives a different word, the comment names it.
+//! The fdlibm routines, bit for bit, and the field sites that call them.
+//! Expected words follow the COP1 rounding (add/sub/mul truncate, div.s and
+//! sqrt.s round to nearest, rsqrt.s truncates); where the host's libm gives a
+//! different word, the comment names it.
 
 use super::libm::{acosf, powf, sqrtf};
 use crate::fall_control::ee;
@@ -12,7 +11,7 @@ fn word(value: f32) -> u32 {
     value.to_bits()
 }
 
-/// __ieee754_sqrtf 120250: the integer root, a negative word as
+/// `__ieee754_sqrtf`: the integer root, a negative word as
 /// (x-x)/(x-x) = +Fmax, a denormal word returned as it is.
 #[test]
 fn libm_sqrtf_is_the_integer_root() {
@@ -23,10 +22,10 @@ fn libm_sqrtf_is_the_integer_root() {
     assert_eq!(word(sqrtf(f32::from_bits(0x0000_0123))), 0x0000_0123);
 }
 
-/// __ieee754_acosf 11E8F0 on all three arms. The host rounds acos(0.8) to
+/// `__ieee754_acosf` on all three arms. The host rounds acos(0.8) to
 /// 0x3F24BC7D and acos(0.9999) to 0x3C67B9D5.
 #[test]
-fn libm_acosf_matches_retail_words() {
+fn libm_acosf_matches_reference_words() {
     assert_eq!(word(acosf(0.8)), 0x3f24_bc7c);
     assert_eq!(word(acosf(0.9999)), 0x3c67_b9d4);
     assert_eq!(word(acosf(0.3)), 0x3fa2_0faf);
@@ -36,10 +35,10 @@ fn libm_acosf_matches_retail_words() {
     assert_eq!(word(acosf(1.0e-20)), 0x3fc9_0fda);
 }
 
-/// __ieee754_powf 11F6C0, the general arm and the y = 1 / 2 / 0 shortcuts.
+/// `__ieee754_powf`, the general arm and the y = 1 / 2 / 0 shortcuts.
 /// The host gives 0x3F3A9FBD for 0.9^3 and 0x3E9D9624 for 0.5^1.7.
 #[test]
-fn libm_powf_matches_retail_words() {
+fn libm_powf_matches_reference_words() {
     assert_eq!(word(powf(0.9, 3.0)), 0x3f3a_9fbe);
     assert_eq!(word(powf(0.5, 1.7)), 0x3e9d_9623);
     assert_eq!(word(powf(0.75, 1.5)), 0x3f26_46e1);
@@ -49,10 +48,10 @@ fn libm_powf_matches_retail_words() {
     assert_eq!(word(powf(0.37, 0.0)), word(1.0));
 }
 
-/// CVector::LookAt 1EAEE0: both angles through atan2f, the root by sqrt.s.
-/// sqrt.s(58) rounds to nearest, 0x40F3B46A; atan2f(3, 7) (its div.s y/x
-/// at 11F1D0 and atanf's at 121174.. now nearest) is 0x3ECF4DFA. The host's
-/// atan2 gives 0x3EF79D8F for the pitch, where atan2f gives 0x3EF79D8D.
+/// The vector look-at: both angles through atan2f, the root by sqrt.s.
+/// sqrt.s(58) rounds to nearest, 0x40F3B46A; atan2f(3, 7) (its div.s y/x and
+/// atanf's, both nearest) is 0x3ECF4DFA. The host's atan2 gives 0x3EF79D8F
+/// for the pitch, where atan2f gives 0x3EF79D8D.
 #[test]
 fn movement_look_at_uses_atan2f() {
     let (pitch, yaw) = crate::movement::look_at([0.0; 3], [3.0, -4.0, 7.0]);
@@ -61,7 +60,7 @@ fn movement_look_at_uses_atan2f() {
     assert_eq!(word(yaw), word(atan2f(3.0, 7.0)));
 }
 
-/// CThrowVector::SetParam 2BEDC0: VU0 length, atan2f heading, the height-0
+/// The throw vector's parameters: VU0 length, atan2f heading, the height-0
 /// arm's div.s.
 #[test]
 fn throw_set_param_uses_ee_words() {
@@ -74,9 +73,9 @@ fn throw_set_param_uses_ee_words() {
     assert_eq!(word(params.field_0c), word(ee::div(horizontal, field_20)));
 }
 
-/// CharacterControlByJoyPad 3883D0..388424: fmodf(3pi/2 - atan2f(z, x)).
+/// The field pad control's camera yaw: fmodf(3pi/2 - atan2f(z, x)).
 /// atan2f(3, 7) is 0x3ECF4DFA (nearest div.s); the truncating `sub.s` from
-/// 3pi/2 gives the same 0x4089D704 as with the old truncating divide.
+/// 3pi/2 gives 0x4089D704.
 #[test]
 fn field_camera_yaw_uses_atan2f_and_fmodf() {
     assert_eq!(
@@ -85,12 +84,12 @@ fn field_camera_yaw_uses_atan2f_and_fmodf() {
     );
 }
 
-/// CRadiPad::ReadPad 2BDF24..2BE000 rescales every stick read by
+/// The pad read rescales every stick read by
 /// rsqrt.s(x*x + y*y) * min(sqrt.s, 90): a full diagonal lands on
 /// 63.639603, and (40, -36) on 39.999996 / -35.999996, which the stored
 /// cvt.w.s words read as 39 and -35.
 #[test]
-fn pad_stick_rescales_like_read_pad() {
+fn pad_stick_rescales_like_the_pad_reader() {
     let pad = |sticks: [u8; 2]| crate::pad::Ps2PadState {
         connected: true,
         sticks: [sticks[0], sticks[1], 128, 128],
@@ -103,7 +102,7 @@ fn pad_stick_rescales_like_read_pad() {
     assert_eq!(&pad([200, 60]).native_analog_words()[..2], &[39, -35]);
 }
 
-/// head_look's look-at is CVector::LookAt 1EAEE0, the movement port.
+/// head_look's look-at is the same vector look-at as movement's.
 #[test]
 fn head_look_look_at_is_the_lookat_port() {
     let (target, origin) = ([1.0, 2.0, 3.0], [4.0, -2.0, 10.0]);
@@ -115,7 +114,7 @@ fn head_look_look_at_is_the_lookat_port() {
     );
 }
 
-/// MakeLookAtMatrix 1E8980 with eye == target: rsqrt.s of 0 is +Fmax, every
+/// The look-at matrix with eye == target: rsqrt.s of 0 is +Fmax, every
 /// zero lane times it stays zero, so the basis is zero and only the eye
 /// column survives; nothing is refused.
 #[test]
@@ -128,9 +127,9 @@ fn look_at_world_keeps_a_coincident_eye_and_target() -> std::io::Result<()> {
     Ok(())
 }
 
-/// CRLHCamera::Run 2C14A8..2C14EC: the collision length includes the cross
-/// point's Y. (0, 300, 400) is 500 long, half the 1000 radius, so the 1000
-/// height scales by 1 - 0.5 = 0.5; the XZ length alone (400) gave 600.
+/// The orbit camera's collision length includes the cross point's Y.
+/// (0, 300, 400) is 500 long, half the 1000 radius, so the 1000 height scales
+/// by 1 - 0.5 = 0.5; the XZ length alone (400) would give 600.
 #[test]
 fn orbit_pose_collision_length_counts_the_cross_y() -> std::io::Result<()> {
     let mut orbit = super::orbit::OrbitCamera::default();
@@ -140,14 +139,14 @@ fn orbit_pose_collision_length_counts_the_cross_y() -> std::io::Result<()> {
     Ok(())
 }
 
-/// The CVector length CCharacterMove uses (29B7C0): VSQRT truncates, so
+/// The vector length character movement uses: VSQRT truncates, so
 /// sqrt(58) is 0x40F3B469 where the host rounds to 0x40F3B46A.
 #[test]
 fn movement_length_is_the_vu0_truncated_root() {
     assert_eq!(word(crate::movement::length3([3.0, 0.0, 7.0])), 0x40f3_b469);
 }
 
-/// CQuaternion::GetLookAtVector 1E9720 and FromMatrix 1E8720 on exact words.
+/// The quaternion look-at vector and matrix-to-quaternion on exact words.
 #[test]
 fn quaternion_look_vector_and_from_matrix_follow_cop1() {
     assert_eq!(
@@ -168,7 +167,7 @@ fn quaternion_look_vector_and_from_matrix_follow_cop1() {
     );
 }
 
-/// CCharacterRotate::Run 29F314 has no rate shortcut: a rate of 1 takes
+/// The character rotate has no rate shortcut: a rate of 1 takes
 /// powf(0, sync), which is 0 for sync 1 and 1 for sync 0 (y = 0 arm), so a
 /// zero-sync Run turns by 1 - 1 = 0.
 #[test]

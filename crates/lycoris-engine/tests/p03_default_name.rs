@@ -141,7 +141,7 @@ fn command_15_default_and_inline_wait_resolve_the_same_child() -> io::Result<()>
 }
 
 #[test]
-fn cleared_and_unset_default_take_native_root_arm() -> io::Result<()> {
+fn cleared_and_unset_default_take_the_root_arm() -> io::Result<()> {
     for clear_after_set in [false, true] {
         let payload = script(|words| {
             if clear_after_set {

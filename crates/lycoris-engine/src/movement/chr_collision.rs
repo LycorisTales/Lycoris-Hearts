@@ -1,24 +1,20 @@
-//! USA step0_00 `CChrCollisionManager` field geometry (r_collision.cpp), in
-//! retail instruction order: the walk centre (GetMoveCollisionPosition
-//! 2A1EF0), the walk square (CHRCOL_WALK::CreateCollisionSquare 2A1A00), the
-//! 2D tests (IsCrossLines 2A5660 on VU0, IsCrossLineAndCircle 2A54D0,
-//! IsPointInSquare 2A53E0), the box push-out (CollisionCheckOfChara2 2A35D0)
-//! and the kick line test (CheckCollisionAndLine 2A3080).
+//! Character collision field geometry, in the game's operation order: the walk centre, the walk
+//! square, the 2D tests (line crossing on VU0, line against circle, point in square), the box
+//! push-out and the kick line test.
 //!
-//! COP1 steps use `fall_control::ee` (`add.s`/`sub.s`/`mul.s` truncating with
-//! the guard bit, `div.s`/`sqrt.s` nearest); VU0 macro steps use `crate::vu0`.
-//! `mula.s`/`madd.s`/`msub.s` are the chopped product followed by the add.
+//! COP1 steps use `fall_control::ee` (`add.s`/`sub.s`/`mul.s` truncating with the guard bit,
+//! `div.s`/`sqrt.s` nearest); VU0 macro steps use `crate::vu0`. `mula.s`/`madd.s`/`msub.s` are
+//! the chopped product followed by the add.
 
 use super::{CollisionCandidate, WalkVolume};
 use crate::fall_control::ee;
 
-/// A `C2DVector` (x, z).
+/// A 2D vector (x, z).
 pub type Point = [f32; 2];
 
 const TAU: f32 = f32::from_bits(0x40c9_0fdb);
 
-/// `SQUARE_RADIANT` 372580: the edge-mask push heading (-1 = use the line
-/// between the centres).
+/// The edge-mask push heading (-1 = use the line between the centres).
 pub const SQUARE_RADIANT: [u32; 16] = [
     0xbf80_0000,
     0x3fc9_0fdb,
@@ -38,10 +34,10 @@ pub const SQUARE_RADIANT: [u32; 16] = [
     0xbf80_0000,
 ];
 
-/// The push-out clearance CollisionCheckOfChara2 adds (2A4078, 0x3D23D70A).
+/// The push-out clearance the box check adds.
 const BOX_CLEARANCE: f32 = f32::from_bits(0x3d23_d70a);
 
-/// fmodf 1216A8 by 2pi, then `add.s` 2pi when `c.lt.s` 0 (2A3670..2A369C).
+/// `fmodf` by 2pi, then 2pi added when below 0.
 pub(crate) fn wrap_angle(angle: f32) -> f32 {
     let angle = crate::world::fall_ground::fmodf(angle, TAU);
     if ee::lt(angle, 0.0) {
@@ -51,16 +47,16 @@ pub(crate) fn wrap_angle(angle: f32) -> f32 {
     }
 }
 
-/// precious_sincosf 1E8D30 as `[cos, sin]` (out +8, +0xC). Every caller here
-/// passes an fmodf-wrapped angle in [0, 2pi], inside the model's range, so
-/// its range refusal is never reached.
+/// The precise sin/cos as `[cos, sin]`. Every caller here passes an
+/// fmodf-wrapped angle in [0, 2pi], inside the model's range, so its range
+/// refusal is never reached.
 fn precious(angle: f32) -> [f32; 2] {
     crate::head_look::precious_sincos(angle).unwrap_or([0.0; 2])
 }
 
-/// CCharacterCollision::GetMoveCollisionPosition 2A1EF0..2A1FF8: the root
-/// translation plus the walk offset turned by fast_sincosf 1E8E60 of `yaw`.
-/// A zero offset (`c.eq.s` 0 on x, then on z) returns the root unchanged.
+/// The walk centre: the root translation plus the walk offset turned by the
+/// fast sin/cos of `yaw`. A zero offset (x, then z, equal to 0) returns the
+/// root unchanged.
 #[must_use]
 pub fn get_move_collision_position(world: [f32; 3], volume: WalkVolume, yaw: f32) -> [f32; 3] {
     if ee::eq(0.0, volume.centre_x) && ee::eq(0.0, volume.centre_z) {
@@ -82,8 +78,8 @@ pub fn get_move_collision_position(world: [f32; 3], volume: WalkVolume, yaw: f32
     ]
 }
 
-/// CHRCOL_WALK::CreateCollisionSquare 2A1A00 (box walks only, shape byte 0):
-/// precious_sincosf of `angle`, half extents +0x10/+0x14.
+/// The walk square (box walks only, shape byte 0): the precise sin/cos of
+/// `angle` and the walk's half extents.
 #[must_use]
 pub fn create_collision_square(volume: WalkVolume, centre: Point, angle: f32) -> [Point; 4] {
     let [cosine, sine] = precious(angle);
@@ -112,9 +108,9 @@ pub fn create_collision_square(volume: WalkVolume, centre: Point, angle: f32) ->
     ]
 }
 
-/// IsCrossLines 2A5660 (VU0 macro): segment AB against segment CD. Both side
-/// products must be strictly negative and the cross product non-zero; the
-/// crossing point is A + (cross(C - A, v) * u) / cross(u, v) per lane (VDIV).
+/// Segment AB against segment CD (VU0 macro). Both side products must be
+/// strictly negative and the cross product non-zero; the crossing point is
+/// A + (cross(C - A, v) * u) / cross(u, v) per lane (VDIV).
 #[must_use]
 pub fn is_cross_lines(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     use crate::vu0::{add, div, mul, sub};
@@ -122,7 +118,7 @@ pub fn is_cross_lines(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     let vf1 = [a[0], a[1], c[0], c[1]];
     let vf2 = [b[0], b[1], d[0], d[1]];
     let vf3: [f32; 4] = std::array::from_fn(|lane| sub(vf2[lane], vf1[lane]));
-    // 2A56BC..2A5700: (Cy, Ax, Dy, Ax) and (Ay, Cx, Ay, Dx) against u.
+    // (Cy, Ax, Dy, Ax) and (Ay, Cx, Ay, Dx) against u.
     let vf4 = [
         add(zero, vf1[3]),
         add(zero, vf1[0]),
@@ -149,7 +145,7 @@ pub fn is_cross_lines(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     if !ee::lt(vf8[0], 0.0) {
         return None;
     }
-    // 2A571C..2A576C: (Ay, Cx, By, Cx) and (Cy, Ax, Cy, Bx) against v.
+    // (Ay, Cx, By, Cx) and (Cy, Ax, Cy, Bx) against v.
     let mut vf4 = [
         add(zero, vf1[1]),
         add(zero, vf1[2]),
@@ -179,7 +175,7 @@ pub fn is_cross_lines(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     if !ee::lt(vf8[0], 0.0) || ee::eq(0.0, vf8[3]) {
         return None;
     }
-    // 2A579C..2A57E8: the crossing point.
+    // The crossing point.
     let divisor = [add(zero, vf8[3]), add(zero, vf8[3])];
     let mut numerator = [mul(vf7[0], vf3[2]), mul(vf9[1], vf3[3])];
     numerator[0] = sub(numerator[0], numerator[1]);
@@ -191,10 +187,10 @@ pub fn is_cross_lines(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     ])
 }
 
-/// IsCrossLineAndCircle 2A54D0: both ends inside (`c.lt.s` r*r) is no
-/// crossing; an inside start swaps to the end with the direction negated.
-/// The nearer root t = (-b - sqrt.s(b*b - 4a*c)) / 2a (`div.s`) gives H, and
-/// IsCrossLines(start, end, H + (dz, dx), H - (dz, dx)) decides.
+/// A segment against a circle: both ends inside (`c.lt.s` r*r) is no crossing;
+/// an inside start swaps to the end with the direction negated. The nearer
+/// root t = (-b - sqrt.s(b*b - 4a*c)) / 2a (`div.s`) gives H, and
+/// `is_cross_lines(start, end, H + (dz, dx), H - (dz, dx))` decides.
 #[must_use]
 pub fn is_cross_line_and_circle(
     start: Point,
@@ -243,8 +239,8 @@ pub fn is_cross_line_and_circle(
     Some(hit)
 }
 
-/// IsPointInSquare 2A53E0: every edge's `mula.s`/`msub.s` side value
-/// (e.x * (p.z - s.z) - e.z * (p.x - s.x)) must not be `c.lt.s` 0.
+/// Point in square: every edge's `mula.s`/`msub.s` side value
+/// (e.x * (p.z - s.z) - e.z * (p.x - s.x)) must not be below 0.
 #[must_use]
 pub fn is_point_in_square(square: &[Point; 4], point: Point) -> bool {
     (0..4).all(|edge| {
@@ -267,9 +263,9 @@ fn squared(d: Point) -> f32 {
     ee::add(ee::mul(d[0], d[0]), ee::mul(d[1], d[1]))
 }
 
-/// CChrCollisionManager::CollisionCheckOfChara2 2A35D0 (at least one walk is
-/// a box). `position + differ` is the walker's centre; on a resolved hit
-/// `differ` x/z gain the push-out. Returns whether the walks touch.
+/// The box push-out (at least one walk is a box). `position + differ` is the
+/// walker's centre; on a resolved hit `differ` x/z gain the push-out. Returns
+/// whether the walks touch.
 pub fn collision_check_of_chara2(
     walk: WalkVolume,
     yaw: f32,
@@ -282,20 +278,19 @@ pub fn collision_check_of_chara2(
     let other_circle = !other.volume.box_shape;
     let own_radius = walk.radius;
     let other_radius = other.volume.radius;
-    // 2A3638..2A36B0.
+    // The walker's centre and its square's angle.
     let own = [
         ee::add(position[0], differ[0]),
         ee::add(position[2], differ[2]),
     ];
     let own_angle = wrap_angle(ee::sub(TAU, yaw));
-    // CreateCollisionSquare writes nothing for a circle walk, and no circle
-    // square is read below.
+    // A circle walk has no square, and no circle square is read below.
     let own_square = if own_circle {
         [[0.0; 2]; 4]
     } else {
         create_collision_square(walk, own, own_angle)
     };
-    // 2A36B4..2A3720.
+    // The other walk's centre and angle.
     let centre = [other.centre[0], other.centre[2]];
     let other_angle = wrap_angle(ee::sub(TAU, other.yaw));
     let other_square = if other_circle {
@@ -304,7 +299,7 @@ pub fn collision_check_of_chara2(
         create_collision_square(other.volume, centre, other_angle)
     };
 
-    // 2A3724..2A387C: the edge mask.
+    // The edge mask.
     let mut edges = 0usize;
     if !own_circle && !other_circle {
         for own_edge in 0..4 {
@@ -331,7 +326,7 @@ pub fn collision_check_of_chara2(
             }
         }
     }
-    // 2A3880..2A38C4.
+    // No crossing edge: a centre inside the other's square counts as all edges.
     if edges == 0 {
         if !own_circle && is_point_in_square(&own_square, centre) {
             edges = 15;
@@ -347,7 +342,7 @@ pub fn collision_check_of_chara2(
         return true;
     }
 
-    // 2A38F0..2A39D4: the push heading.
+    // The push heading.
     let reach = ee::mul(2.0, other_radius);
     let heading = f32::from_bits(SQUARE_RADIANT[edges]);
     let direction = if ee::eq(-1.0, heading) {
@@ -363,11 +358,12 @@ pub fn collision_check_of_chara2(
     };
 
     let mut best = 0.0f32;
-    // sp+0x168/0x16C. Every arm below writes it before reading it except the
-    // circle arm's IsCrossLineAndCircle miss (2A3C64 ignores its result).
+    // Every arm below writes the push before reading it except the circle
+    // arm's line-against-circle miss, whose result is ignored.
     let mut push: Point = [0.0; 2];
     if !own_circle && !other_circle {
-        // 2A39EC..2A3B94.
+        // Box against box: each own corner's probe along the heading against
+        // the other box's edges.
         for corner in own_square {
             let tip = [
                 ee::add(corner[0], direction[0]),
@@ -403,7 +399,7 @@ pub fn collision_check_of_chara2(
             }
         }
     } else if own_circle {
-        // 2A3BA0..2A3CAC: the first box edge the inward probe crosses.
+        // The first box edge the inward probe crosses.
         for index in 0..4 {
             let far = other_square[(index + 2) & 3];
             let near = other_square[(index + 1) & 3];
@@ -421,7 +417,7 @@ pub fn collision_check_of_chara2(
                 break;
             }
         }
-        // 2A3CB0..2A3DA8: box corners inside the circle.
+        // Box corners inside the circle.
         let radius_square = ee::mul(own_radius, own_radius);
         if ee::eq(0.0, best) {
             for corner in other_square {
@@ -444,8 +440,8 @@ pub fn collision_check_of_chara2(
             }
         }
     } else {
-        // 2A3DB0..2A3F64: the shortest own edge crossing of the probe from
-        // the circle boundary.
+        // The shortest own edge crossing of the probe from the circle
+        // boundary.
         for index in 0..4 {
             let far = own_square[(index + 2) & 3];
             let near = own_square[(index + 1) & 3];
@@ -473,7 +469,7 @@ pub fn collision_check_of_chara2(
                 }
             }
         }
-        // 2A3F68..2A4054: own corners inside the circle.
+        // Own corners inside the circle.
         let radius_square = ee::mul(other_radius, other_radius);
         if ee::eq(0.0, best) {
             for corner in own_square {
@@ -497,7 +493,8 @@ pub fn collision_check_of_chara2(
         }
     }
 
-    // 2A4058..2A40F4.
+    // The push-out: a unit step along the heading when nothing resolved, else
+    // the shortest crossing plus the clearance.
     if ee::le(best, 0.0) {
         let length = ee::sqrt(squared(direction));
         differ[0] = ee::add(differ[0], ee::div(direction[0], length));
@@ -511,11 +508,10 @@ pub fn collision_check_of_chara2(
     true
 }
 
-/// CChrCollisionManager::CheckCollisionAndLine 2A3080..2A3224: the line's
-/// x/z against the walk at its GetMoveCollisionPosition centre (`yaw`
-/// unwrapped there). Circle walks use IsCrossLineAndCircle; box walks wrap
-/// 2pi - yaw once each way (no fmodf, 2A3190..2A31B4) and test the four
-/// square edges with IsCrossLines.
+/// The kick line test: the line's x/z against the walk at its centre (`yaw`
+/// unwrapped there). Circle walks use [`is_cross_line_and_circle`]; box walks
+/// wrap 2pi - yaw once each way (no fmodf) and test the four square edges
+/// with [`is_cross_lines`].
 #[must_use]
 pub fn check_collision_and_line(
     world: [f32; 3],

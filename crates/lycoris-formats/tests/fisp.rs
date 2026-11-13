@@ -23,7 +23,7 @@ fn put_f32(bytes: &mut [u8], at: usize, value: f32) {
     put(bytes, at, &value.to_le_bytes());
 }
 
-/// One `ANIMHEADER_PSIF` plus its sprite table, laid out as the engine reads it.
+/// One animation header plus its sprite table, laid out as the engine reads it.
 fn element(frames: u8, passes: u8, loop_mode: u8, durations: &[f32]) -> Vec<u8> {
     let sprites = usize::from(frames) * usize::from(passes);
     let mut bytes = vec![0u8; 0xc0 + sprites * 0x50];
@@ -94,7 +94,7 @@ fn fisp(elements: &[Vec<u8>]) -> Vec<u8> {
 /// One `LCTP` emitter whose inline chain is a `FIS` image followed by a `FISP`.
 ///
 /// The package is a single segment: the emitter payload carries the
-/// `SSFPARTICLE`, the texture-reference block at `+0x300` and the chunk chain
+/// particle record, the texture-reference block at `+0x300` and the chunk chain
 /// inline at `texref+0x30`, which is how kind 0 ships.
 struct Fixture {
     package: Vec<u8>,

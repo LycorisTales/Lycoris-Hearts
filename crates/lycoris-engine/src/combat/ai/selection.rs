@@ -2,7 +2,7 @@ use super::*;
 use commands::{angle_difference, direction_to};
 use std::collections::BTreeMap;
 
-/// Unlike IsCanComThinkTarget, the searcher tests the actual ailment mask.
+/// Unlike the think-target check, the searcher tests the actual ailment mask.
 fn searchable(character: &AiCharacter, exclude_disabled: bool) -> bool {
     character.attach_status >= 4
         && character.targetable
@@ -10,8 +10,8 @@ fn searchable(character: &AiCharacter, exclude_disabled: bool) -> bool {
         && (!exclude_disabled || (!character.sucking && character.status != 10))
 }
 
-/// The searcher's SortByDistanceNear predicate (QuickSort 3BAAF0): VU0
-/// `vsub`, (x*x + y*y) + z*z, VSQRT.
+/// The searcher's nearest-first sort predicate: VU0 `vsub`,
+/// (x*x + y*y) + z*z, VSQRT.
 pub(super) fn xyz_distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     crate::vu0::distance(a, b)
 }
@@ -32,9 +32,9 @@ fn enemy(character: &AiCharacter, origin: &AiCharacter) -> bool {
     }
 }
 
-/// USA CBtlCharacterSearcher::QuickSort 0x3B9750: first-element pivot,
-/// three-element sorting network, and equality swaps only when inverted.
-/// The literal algorithm matters when equivalent candidates precede a RNG draw.
+/// The searcher's quicksort: first-element pivot, three-element sorting
+/// network, and equality swaps only when inverted. The exact algorithm
+/// matters when equivalent candidates precede a RNG draw.
 fn native_sort<T>(values: &mut [T], less: impl Fn(&T, &T) -> bool + Copy, invert: bool) {
     let reverse = !invert;
     let swap_pair = |values: &mut [T], a: usize, b: usize| {
@@ -67,8 +67,8 @@ fn native_sort<T>(values: &mut [T], less: impl Fn(&T, &T) -> bool + Copy, invert
 }
 
 impl ComThinkEngine {
-    /// USA CharacterDeleted 0x3D8410. Called before retiring the shell so its
-    /// team still qualifies the native cure-target search.
+    /// Tells the AI a character was deleted. Called before retiring the shell so
+    /// its team still qualifies the cure-target search.
     pub fn character_deleted<H: ComThinkHost>(
         &mut self,
         deleted: u32,
@@ -125,7 +125,7 @@ impl ComThinkEngine {
         }
         let mut origin = self.self_character(host)?;
         if mode & 0x40000 != 0 {
-            // 0x3DC7CC reads T0's union word directly, without conversion.
+            // T0's union word is read directly, without conversion.
             if let Some(character) =
                 self.resolve_character(shared.t[0].register().bits as i32, host)?
             {
@@ -136,7 +136,7 @@ impl ComThinkEngine {
         let invert = mode & 0x20000 != 0;
         shared.search.invert = invert;
         if !shared.search.filled && sub <= 24 && !matches!(sub, 8 | 9 | 12) {
-            // Native count=-1 is lazy SetAll; continuing an unfilled search
+            // A count of -1 selects all lazily; continuing an unfilled search
             // does not add the restart targetability filter.
             shared.search.handles = all.iter().map(|character| character.handle).collect();
             shared.search.filled = true;
@@ -202,7 +202,7 @@ impl ComThinkEngine {
             4 => native_sort(&mut candidates, |a, b| a.defence > b.defence, invert),
             5 => native_sort(&mut candidates, |a, b| a.number() < b.number(), invert),
             7 => native_sort(&mut candidates, |a, b| a.hp < b.hp, invert),
-            8 | 9 | 12 => (), // Retail jump-table entries lead directly to output.
+            8 | 9 | 12 => (), // These jump-table entries lead directly to output.
             10 => filter(&mut candidates, &|character| {
                 (a < 0 || i32::from(character.number()) == a)
                     && (b < 0 || i32::from(character.instance()) == b)
@@ -215,7 +215,7 @@ impl ComThinkEngine {
             }),
             15 => {
                 // The no-team special branch forces inversion while removing
-                // self, irrespective of the caller's invert bit (0x3B6C14).
+                // self, irrespective of the caller's invert bit.
                 if origin.team == 0xf {
                     candidates.retain(|character| character.handle != origin.handle);
                 } else {
@@ -265,8 +265,8 @@ impl ComThinkEngine {
                         .any(|trigger| i32::from(*trigger) == a)
             }),
             20 => {
-                // USA 0x3DCF14/0x3DD01C retains a null select-info pointer.
-                // For ailments it tests the raw ailment id, not its bit mask.
+                // A null select-info pointer is retained. For ailments it tests
+                // the raw ailment id, not its bit mask.
                 candidates.retain(|character| {
                     character.attack_select.as_ref().is_none_or(|select| {
                         if origin.ailment != 0 {
@@ -293,13 +293,13 @@ impl ComThinkEngine {
             24 => filter(&mut candidates, &|character| {
                 i32::from(character.modeling_type) == a
             }),
-            _ => (), // Retail sub-operation >=25 returns its retained list.
+            _ => (), // Sub-operation >= 25 returns its retained list.
         }
         shared.search.handles = candidates
             .iter()
             .map(|character| character.handle)
             .collect();
-        // USA 0x3DD548 writes count entries, even past the sixteen-register
+        // Count entries would be written even past the sixteen-register
         // allocation. Refuse that unsafe path instead of truncating silently.
         if candidates.len() > shared.r.len() {
             return Err(AiFault::bare(AiFaultKind::RegisterBounds {
@@ -340,7 +340,7 @@ impl ComThinkEngine {
                 target = Some(decoy.clone());
             }
         }
-        // Native confusion only randomizes an already non-null target.
+        // Confusion only randomizes an already non-null target.
         if me.ailment == 2 && target.is_some() {
             let candidates: Vec<_> = host
                 .characters()
@@ -356,7 +356,7 @@ impl ComThinkEngine {
             };
         }
         shared.r[0] = AiRegister::ZERO;
-        // Native IsCanComThinkTarget(NULL) returns true: clearing succeeds.
+        // The think-target check passes a null target: clearing succeeds.
         if target
             .as_ref()
             .is_none_or(|target| target.can_think_target(true))

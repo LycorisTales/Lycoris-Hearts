@@ -39,7 +39,7 @@ pub struct Marker {
     pub mode: u8,
     pub seconds: u32,
     pub ticks: u32,
-    /// Bit 19: `person+0x331` bit 0.
+    /// Bit 19: the person's restart flag.
     pub restart_flag: bool,
 }
 
@@ -209,8 +209,8 @@ impl ScheduleData {
         let lists = read(LIST_FILE)?;
         let external = Kods::parse(&table, 0)?;
         let mut entries = Vec::new();
-        // The final slot bounds the last entry and is not itself an entry, as
-        // GetKodsDataOffset's `idx < count - 1` test says.
+        // The final slot bounds the last entry and is not itself an entry
+        // (`idx < count - 1`).
         for person in 0..external.count.saturating_sub(1) {
             let Some(span) = external.external_span(person, lists.len() as u64)? else {
                 continue;

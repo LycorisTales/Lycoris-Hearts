@@ -59,9 +59,6 @@ impl ClipPolicy {
 
 /// One draw record's slice of the shared vertex and index buffers, plus the
 /// view-space rows it is tested with.
-///
-/// Mirrors the `vbase`/`vcount`/`ibase`/`icount`/`skip`/`rows` tables
-/// `lycoris_native.NativeNearLayout` pins once per upload.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipRecord {
     pub vertex_base: usize,
@@ -91,7 +88,7 @@ impl Default for ClipRecord {
     }
 }
 
-/// Per-record result. `kept_indices` is `counts[i]` in `lycoris_near`'s terms.
+/// Per-record result: the surviving index count and the rejected triangles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RecordDiagnostic {
     pub kept_indices: usize,
@@ -114,8 +111,7 @@ impl ClipScratch {
         Self::default()
     }
 
-    /// Per-vertex survival flags from the last [`clip_records`] call — the
-    /// `ok` array of `lycoris_near`.
+    /// Per-vertex survival flags from the last [`clip_records`] call.
     #[must_use]
     pub fn visible(&self) -> &[bool] {
         &self.visible
@@ -126,10 +122,9 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-/// `(((p0*r0 + p1*r1) + p2*r2) + r3)`, the association `lycoris_near` uses.
+/// `(((p0*r0 + p1*r1) + p2*r2) + r3)`, in exactly that association.
 ///
-/// Deliberately unfused: `kernels.c` writes plain `*` and `+` here, so
-/// `f32::mul_add` would change the result.
+/// Deliberately unfused: `f32::mul_add` would change the result.
 #[must_use]
 #[inline]
 pub fn ordered_row_dot(row: &[f32; 4], p: &[f32; 3]) -> f32 {
@@ -231,23 +226,15 @@ fn validate_layout(
 /// Apply `policy` to every record, writing compacted per-record index runs into
 /// `output` and one [`RecordDiagnostic`] per record.
 ///
-/// `output` is first filled with `indices` verbatim and each record's survivors
-/// are then written over the head of its own range, exactly as `lycoris_near`
-/// does: survivors keep their input order, the tail of a range keeps its
-/// pristine copy, and a record's run never moves. `output` is left with the
-/// holes that [`compact_indices`] removes.
-///
-/// Nothing is allocated per triangle. `scratch` grows at most to one `bool` per
-/// vertex and is reused.
+/// `output` starts as a copy of `indices`; each record's survivors, in input
+/// order, overwrite the head of its range, leaving holes for [`compact_indices`].
 ///
 /// # Errors
 ///
-/// Returns [`io::ErrorKind::InvalidData`] when the policy carries a nonfinite
-/// parameter, when the buffer lengths disagree, when a record leaves its
-/// buffer, when a record is not whole triangles, when index ranges overlap or
-/// descend, or when an index is outside the vertex buffer. The layout is fully
-/// validated before anything is written, so a rejected call leaves `output` and
-/// `diagnostics` untouched.
+/// [`io::ErrorKind::InvalidData`] for a nonfinite policy parameter, disagreeing
+/// buffer lengths, a record outside its buffer or not whole triangles,
+/// overlapping or descending ranges, or an index outside the vertex buffer; a
+/// rejected call leaves `output` and `diagnostics` untouched.
 pub fn clip_records(
     policy: &ClipPolicy,
     positions: &[[f32; 3]],
@@ -266,10 +253,9 @@ pub fn clip_records(
         diagnostics,
     )?;
 
-    // lycoris_near leaves `ok` untouched for vertices no record covers; the
-    // viewer's own layout check makes the records partition the buffer, so that
-    // gap is unreachable there. Here it is defined: uncovered vertices are not
-    // visible, and a triangle referencing one is rejected.
+    // Vertices no record covers are not visible, and a triangle referencing one
+    // is rejected; the viewer's layout check makes the records partition the
+    // buffer, so that never happens there.
     scratch.visible.clear();
     scratch.visible.resize(positions.len(), false);
 
@@ -331,20 +317,17 @@ pub fn clip_records(
     Ok(())
 }
 
-/// `native/kernels.c::lycoris_compact_indices`: remove the holes per-record
-/// rejection left, without reordering **any** surviving primitive.
-///
-/// `bases[i]` is where record `i`'s run starts in `indices` and `counts[i]` how
-/// many of its entries survived; `capacity` is the end of the last run.
-/// `starts[i]` receives the run's new start, so adjacent equal-state draws can
-/// then share one range. The whole layout is validated before a single entry
-/// moves, so a malformed table never partially compacts.
+/// Remove the holes per-record rejection left, without reordering **any**
+/// surviving primitive. `bases[i]` is where record `i`'s run starts in
+/// `indices`, `counts[i]` how many of its entries survived and `capacity` the
+/// end of the last run; `starts[i]` receives the run's new start, so adjacent
+/// equal-state draws can share one range.
 ///
 /// # Errors
 ///
-/// Returns [`io::ErrorKind::InvalidData`] when the tables disagree in length,
-/// when `indices` is shorter than `capacity`, when the bases descend or a run
-/// leaves its slot, or when a count is not a whole number of triangles.
+/// [`io::ErrorKind::InvalidData`] when the tables disagree in length, `indices`
+/// is shorter than `capacity`, the bases descend, a run leaves its slot, or a
+/// count is not whole triangles. Nothing moves before the layout validates.
 pub fn compact_indices(
     bases: &[usize],
     counts: &[usize],

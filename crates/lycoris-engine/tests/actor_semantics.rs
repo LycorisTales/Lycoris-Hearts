@@ -190,8 +190,8 @@ fn command_20_creates_and_loads_every_flagged_slot() -> io::Result<()> {
 
 #[test]
 fn command_20_stores_the_empty_variant_and_yields_to_schedule_lists() -> io::Result<()> {
-    // Raw variant 200 creates from 10; GetEmptyCharaID (USA2D4188) skips the
-    // live 10, and the slot byte (2D4208) stores the 11 it picked.
+    // Raw variant 200 creates from 10; the empty-variant search skips the
+    // live 10, and the slot byte stores the 11 it picked.
     let live = [actor(3, 11, 10)];
     let mutation = run(0x20, 0x01, &[0x00C8_000B, 0], &live)?;
     assert_eq!(
@@ -207,8 +207,8 @@ fn command_20_stores_the_empty_variant_and_yields_to_schedule_lists() -> io::Res
     assert_eq!(writes[0].offset, 0x5B);
     assert_eq!(writes[0].value, FieldValue::U8(11));
 
-    // USA2D434C..2D4418: outside battle a scheduled person loads neither its
-    // action nor its animation sets, and no SetError is raised.
+    // Outside battle a scheduled person loads neither its action nor its
+    // animation sets, and no error is raised.
     let mut persons = PersonManager::default();
     persons.people[11].list = 4;
     let operands = [0x0000_000B, 0x6, 0x11, 0x1402];
@@ -258,7 +258,7 @@ fn command_21_deletes_or_detaches() -> io::Result<()> {
             mode: 3,
         }
     );
-    // Neither arm raises a SetError when the character is not live.
+    // Neither arm raises an error when the character is not live.
     let mutation = run(0x21, 0x00, &[0x0000_0000], &[])?;
     assert!(mutation.failure().is_none());
     assert_eq!(mutation.calls().count(), 0);
@@ -295,7 +295,7 @@ fn command_22_writes_the_four_flag_fields_in_order() -> io::Result<()> {
         }
     );
     let writes: Vec<_> = mutation.writes().collect();
-    // Argument bit 2 set => `+0x0A` bit 1 is cleared.
+    // Argument bit 2 set => the render flags' bit 1 is cleared.
     assert_eq!(writes[1].value, FieldValue::Bit { bit: 1, set: false });
     Ok(())
 }
@@ -325,7 +325,7 @@ fn command_23_sub_flags_select_the_animdat_copies() -> io::Result<()> {
     };
     assert!(!copies.object_name);
 
-    // USA2D3C0C: selector 0 takes the Ez arm whatever argument bits 6-7 say.
+    // Selector 0 takes the Ez arm whatever argument bits 6-7 say.
     let mutation = run(0x23, 0x40, &[0x0000_0001, 0x0000_0005], &live)?;
     assert!(matches!(first_call(&mutation)?, Call::Animation { .. }));
     Ok(())
@@ -370,7 +370,7 @@ fn command_26_attaches_to_a_bone_and_overrides_collision() -> io::Result<()> {
         return Err(io::Error::other("expected an inline name"));
     };
     assert_eq!(&bytes[..4], b"HEAD");
-    // USA2D3708: the override is keyed on the parent the attach leaves, so
+    // The override is keyed on the parent the attach leaves, so
     // it follows every attach of a child with a collision record.
     assert_eq!(
         calls[1],
@@ -408,8 +408,8 @@ fn command_26_attaches_to_a_bone_and_overrides_collision() -> io::Result<()> {
 
 #[test]
 fn command_27_follows_the_parent_character_pointer() -> io::Result<()> {
-    // USA2D336C: a background parent leaves chr+0x34 null, so even flags 6
-    // take the CBackGround arm; the collision restore follows either arm.
+    // A background parent leaves the character parent null, so even flags 6
+    // take the background arm; the collision restore follows either arm.
     let mut live = one();
     live[0].parent = true;
     let mutation = run(0x27, 0xC0, &[], &live)?;
@@ -537,13 +537,13 @@ fn command_2d_option_passes_the_node_and_tests_the_class_first() -> io::Result<(
     else {
         return Err(io::Error::other("expected a character capture"));
     };
-    // USA2D20B4 keeps `word >> 16` unmasked; 2D2100 passes the name through;
-    // 2D2114 reads bit 11 of the argument byte, never of the control word.
+    // `word >> 16` stays unmasked; the name passes through; bit 11 is read
+    // from the argument byte, never from the control word.
     assert_eq!((*character, *variant), (9, 0x100));
     assert_eq!(*name, Some(*b"HEAD\0\0\0\0\0\0\0\0\0\0\0\0"));
     assert!(!offset.local);
 
-    // USA2D1F30..2D1F60: no Option class, no attribute-3 write.
+    // No option class, no attribute-3 write.
     live[0].option_class = false;
     let mutation = run(0x2d, 0x06, &operands, &live)?;
     assert_eq!(mutation.calls().count(), 0);
@@ -661,7 +661,7 @@ fn command_31_streams_the_attribute_block() -> io::Result<()> {
         },
     ];
     assert_eq!(setup.writes, expected);
-    // Every flag form reaches the RCAD owner (USA2D0EC8..2D1244).
+    // Every flag form reaches the RCAD owner.
     let Call::AttributeSetup { request } = first_call(&mutation)? else {
         return Err(io::Error::other("expected an attribute setup call"));
     };
@@ -960,7 +960,7 @@ fn command_37_creates_a_tail_object() -> io::Result<()> {
 
 #[test]
 fn command_37_mosaic_reaches_its_owner_and_a_zero_level_is_one() -> io::Result<()> {
-    // id 0x42, family 2, sub 1; level byte 0 (USA2CF51C takes it as 1).
+    // id 0x42, family 2, sub 1; level byte 0 (taken as 1).
     let mutation = run(0x37, 0x00, &[0x0102_0042, 0, 0], &one())?;
     assert!(mutation.failure().is_none());
     assert!(mutation.unimplemented().next().is_none());
@@ -1056,7 +1056,7 @@ fn command_3a_connects_a_capture_slot() -> io::Result<()> {
 // The open handlers, and the table itself
 // ---------------------------------------------------------------------------
 
-/// Debug 2F2370..239C: only the main selector consumes the frame operand.
+/// Only the main selector consumes the frame operand.
 #[test]
 fn command_24_frame_consumption_and_order() -> io::Result<()> {
     let live = one();
@@ -1135,9 +1135,8 @@ fn equipment_reference_failures_propagate_only_at_character_operands() -> io::Re
     Ok(())
 }
 
-/// GetCharacterClass2 (USA 280EF0) runs 2A88F0 again on a number of 9900 or
-/// more: 9900 is the current character, 9901..9911 their rows, and 9912 stays
-/// literal.
+/// Character lookup resolves a number of 9900 or more again: 9900 is the
+/// current character, 9901..9911 their rows, and 9912 stays literal.
 #[test]
 fn find_resolves_surviving_common_codes_again() {
     let live = [actor(0, 5, 0), actor(1, 12, 0)];

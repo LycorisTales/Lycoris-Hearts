@@ -1,7 +1,7 @@
 use super::{PadState, bit};
 
 #[test]
-fn window_direction_repeat_uses_the_native_twelve_three_timing() {
+fn window_direction_repeat_uses_the_twelve_three_timing() {
     let mut state = PadState::default();
     assert_eq!(
         state.window_direction_edges(bit::DOWN, bit::DOWN),
@@ -30,7 +30,7 @@ fn window_direction_repeat_uses_the_native_twelve_three_timing() {
 }
 
 #[test]
-fn usa_readpad_repeats_shoulders_and_retains_phase_across_animation_and_release() {
+fn window_repeat_covers_shoulders_and_retains_phase_across_animation_and_release() {
     let mut pad = PadState::default();
     let ticks: Vec<_> = (0..40)
         .filter(|tick| pad.window_repeat_edges(0x200, if *tick == 0 { 0x200 } else { 0 }) != 0)
@@ -45,9 +45,8 @@ fn usa_readpad_repeats_shoulders_and_retains_phase_across_animation_and_release(
     assert_eq!(pad.window_repeat_edges(0x100, 0), 0x100);
 }
 
-/// CCampCursor::Run USA31EF60..31EF78 and UpdatePadData 31F7D8..31F7F8: a
-/// newly pressed button (mask 0xFF0F) drops the directions of that Run from
-/// both words, so the button acts.
+/// A newly pressed button (mask 0xFF0F) drops the directions of that frame
+/// from both words, so the button acts.
 #[test]
 fn a_new_button_press_drops_the_directions_for_that_run() {
     use super::window_input_from_words;

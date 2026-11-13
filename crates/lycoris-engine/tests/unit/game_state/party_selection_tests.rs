@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn normal_field_step0_consumes_native_mode_bit_and_replaces_saved_flag_zero() -> io::Result<()> {
+fn normal_field_step0_consumes_the_mode_bit_and_replaces_saved_flag_zero() -> io::Result<()> {
     for (byte, expected) in [(0xA0, false), (0xA1, true)] {
         let mut state = PersistentGameState::blank()?;
         state.config.bytes[2] = byte;

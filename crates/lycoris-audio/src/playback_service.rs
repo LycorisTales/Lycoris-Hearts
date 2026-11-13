@@ -1,46 +1,15 @@
 //! The audio playback service: one worker between the session and the device.
 //!
-//! [`AudioPlaybackService`] owns an [`AudioTimeline`], a resampler and a
-//! [`DeviceSession`] on a worker thread of its own. It takes per-tick audio
-//! requests tagged with the tick that ran them and the session generation they
-//! belong to, schedules them, renders whole engine ticks **ahead of the device
-//! inside a stated bound**, submits each block through the converter into the
-//! bounded queue, and publishes an [`AudioClockReading`] the picture worker
-//! selects against to present the newest eligible picture.
-//!
-//! **Nothing here runs in the device callback.** Rendering, conversion and
-//! every allocation happen on this worker; the callback only drains finished
-//! PCM out of [`crate::transport`].
-//!
-//! **The bounded lead.** The service never renders more than
-//! [`ServiceConfig::lead_blocks`] blocks (default [`DEFAULT_LEAD_BLOCKS`] = 8,
-//! which is 6,400 timeline frames — 133.3 ms at 48 kHz) beyond the timeline
-//! sample the device has consumed, and it starts the device only after
-//! [`ServiceConfig::prime_blocks`] blocks are queued. A block the queue refuses
-//! is **retained**, not dropped: the converter did not advance either, so the
-//! same block is offered again on the next pass. The transport's own capacity
-//! is a second, independent bound.
-//!
-//! **Four counters, never merged.** Late events, starvation silence, device
-//! underruns and recovery gaps stay separate. [`ServiceDiagnostics`] keeps
-//! them as four groups and derives none from another: lateness comes from the
-//! schedules, starvation from [`crate::timeline::BlockReport::bgm_starved_frames`],
-//! underruns from the device's own missing-frame count, and gaps from
-//! [`crate::recovery::DeviceGap`].
-//!
-//! **Generations.** Every batch of requests carries the session generation it
-//! was produced for. A batch from a generation the service has left behind is
-//! refused and counted, never played late. A snapshot restore must arrive with
-//! a *new* generation; that is what invalidates the work still queued for the
-//! old one.
-//!
-//! **No history.** The service keeps no checkpoints or request log and cannot
-//! seek: a host that rewinds restarts the session from a snapshot.
-//! [`ServiceControl::restore_snapshot`] re-primes at a saved tick under a new
-//! generation without rendering or replaying anything before it: the timeline
-//! starts empty there and a native music owner's consumer resumes after its
-//! restored cut. Only a device loss renders silently, forward, from where the
-//! timeline stood to the tick the new device resumes at.
+//! [`AudioPlaybackService`] owns an [`AudioTimeline`], a resampler and a [`DeviceSession`] on its
+//! own thread. It schedules per-tick requests tagged with their tick and session generation,
+//! renders whole ticks ahead of the device by at most [`ServiceConfig::lead_blocks`] (default
+//! [`DEFAULT_LEAD_BLOCKS`], 133.3 ms at 48 kHz), starts the device after
+//! [`ServiceConfig::prime_blocks`], and publishes the [`AudioClockReading`] pictures are selected
+//! against. Nothing runs in the device callback, which only drains PCM from [`crate::transport`];
+//! a block the queue refuses is retained and offered again. Late events, starvation silence,
+//! device underruns and recovery gaps stay four separate counters ([`ServiceDiagnostics`]). A
+//! batch from a generation the service has left is refused and counted; a snapshot restore
+//! ([`ServiceControl::restore_snapshot`]) starts a new generation and renders nothing before it.
 use crate::bank::{SeBank, SeBankSet};
 pub use crate::bgm_output::{
     BgmConsumerCut, BgmConsumerInspection, BgmDeliveryDisposition, BgmDeliveryOverrun,
@@ -123,15 +92,15 @@ pub struct TickAudioRequest {
 /// Receiving a batch for tick `T` is also the statement that **no further
 /// request for tick `T` will arrive**: the service will not render `T` before
 /// its batch has been taken, which is what keeps a request from being late for
-/// a reason of this port's own making.
+/// a reason of the service's own making.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TickAudioRequests {
     pub tick: u64,
     /// The session generation this Run belongs to.
     pub generation: u64,
-    /// `gfSyncCount` for this Run.
+    /// The sync count for this Run.
     pub sync_count: f32,
-    /// Native scene hold and final SPU2 master for this particular Run.
+    /// Scene hold and final SPU2 master for this particular Run.
     pub pause: InGameAudioPause,
     pub bgm_dispatch: BgmDispatch,
     pub requests: Vec<TickAudioRequest>,
@@ -799,7 +768,7 @@ pub struct PublicationLink {
 }
 
 impl PublicationLink {
-    /// EE sound-manager state at the last published native tick, independent of
+    /// EE sound-manager state at the last published tick, independent of
     /// queued PCM/device latency. Uses the same BgmState as the playback schedule.
     pub fn published_bgm_state(&self) -> io::Result<Option<PublishedBgmState>> {
         self.cell
@@ -874,8 +843,8 @@ impl PublicationLink {
 /// The legacy BGM a restored session's logical state says is playing, as the
 /// two requests that start it again. The decoder position is not part of the
 /// engine state, so the music restarts from its beginning at the staged
-/// volume; fades, ramps and the `RADIBGM_INF` side fields are not restored.
-/// Native BGM (a qualified source owner) never takes this path.
+/// volume; fades, ramps and the BGM info side fields are not restored.
+/// BGM with a qualified source owner never takes this path.
 fn restored_legacy_bgm(publication: &EngineAudioPublication) -> Vec<EngineAudioRequestKind> {
     if !matches!(publication.bgm_dispatch, BgmDispatch::LegacyRequests)
         || publication.state.native_bgm.is_some()
@@ -1000,7 +969,7 @@ impl SessionPublicationSender {
         self
     }
 
-    /// Declare this run's residency lazily, the way the console does.
+    /// Declare this run's residency lazily.
     ///
     /// With a demand sender attached, every publication's `LoadBank`,
     /// `BgmSet` and `Voice` records are declared **before** the batch carrying
@@ -1185,23 +1154,16 @@ impl SessionPublicationSender {
     }
 }
 
-/// An [`AudioRequestSource`] over the session's published snapshot stream.
+/// An [`AudioRequestSource`] over the session's published snapshot stream. It
+/// never blocks: the service polls it.
 ///
-/// It enforces two things the service should not have to infer:
-///
-/// * **Tick order.** A batch is a watermark — receiving one for tick *T* is the
-///   statement that no further request for *T* will arrive — so a batch at or
-///   before the watermark inside one generation is an out-of-order or repeated
-///   publication and is dropped and counted, never replayed into a schedule
-///   that has moved past it.
+/// * **Tick order.** A batch for tick *T* says no further request for *T*
+///   will arrive, so a batch at or before that watermark inside one
+///   generation is dropped and counted, never replayed.
 /// * **Generations.** A snapshot restore starts a new generation
-///   ([`PublicationLink::begin_snapshot_generation`]); everything still queued for the
-///   old one is flushed as it drains, so nothing belonging to a run that no
-///   longer exists reaches the timeline. A batch carrying a *newer* generation
-///   than the adapter holds is adopted and counted, because the producer has
-///   already moved on and refusing it would drop live audio.
-///
-/// It never blocks: the service polls it.
+///   ([`PublicationLink::begin_snapshot_generation`]) and flushes what is
+///   still queued for the old one. A batch carrying a *newer* generation is
+///   adopted and counted, because refusing it would drop live audio.
 #[derive(Debug)]
 pub struct SessionPublicationSource {
     receiver: Receiver<TickAudioRequests>,
@@ -1992,12 +1954,12 @@ impl AudioClockHandle {
     /// playing. This is the shape the application's picture selection takes.
     ///
     /// The worker publishes when it services the device, which leaves gaps of
-    /// about 8 ms on the GTX 970 machine's WASAPI device. Between them the
+    /// about 8 ms on a typical WASAPI device. Between them the
     /// position advances at the timeline rate from the published reading, by
     /// at most its stated uncertainty (one device callback and one block), and
     /// never falls below a position already handed out in this generation.
     /// A picture due inside a gap is then due on time rather than at the next
-    /// publication (2026-11-04).
+    /// publication.
     pub fn position_frames(&self) -> Option<u64> {
         let (reading, published) = self.cell.read_timed();
         if !reading.playing {
@@ -2240,7 +2202,7 @@ pub struct TickRecord {
     /// produced to reach the resumed state, never submitted, never audible.
     pub silent_replay: bool,
     pub clock: AudioClockReading,
-    /// Scoped native dialogue future AFTER this rendered block, in both lanes.
+    /// Scoped dialogue future AFTER this rendered block, in both lanes.
     pub voice_future: [u8; 32],
 }
 
@@ -2353,7 +2315,7 @@ pub struct ServiceConfig {
     /// `AudioAssets::voices_secondary` and a sink with a second endpoint arm
     /// it too; this is the explicit switch for a lazy loader.
     pub dual_voice_lane: bool,
-    /// Reject reached native sound effects whose consumer is absent.
+    /// Reject reached sound effects whose consumer is absent.
     pub accuracy_strict: bool,
     /// How long a qualified sound owner waits, silent, for the host's rebind
     /// after a physical BGM delivery overrun before the worker stops with it.
@@ -2443,8 +2405,7 @@ impl AssetKey {
     }
 }
 
-/// A residency the console would satisfy with a disc read, as one Run asked
-/// for it.
+/// A residency that needs a disc read, as one Run asked for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AssetDemand {
     /// The Run whose script asked. This is the deadline: an asset that is not
@@ -2469,7 +2430,7 @@ pub enum BankSource {
     Keep,
     Map(u32),
     Event(u32),
-    /// Native LoadBattleVoiceFile: selectors1..6 use kind0; selector7 kind4.
+    /// Battle voice files: selectors 1..6 use kind 0; selector 7 kind 4.
     Battle {
         kind: u32,
         alias: u32,
@@ -2967,7 +2928,7 @@ impl ServiceControl {
     pub fn is_paused(&self) -> bool {
         ServiceState::from_code(self.counters.state.load(Ordering::Acquire)) == ServiceState::Paused
     }
-    /// A physical BGM delivery fault. It never denotes native wait/readiness.
+    /// A physical BGM delivery fault. It never denotes the game's wait/readiness.
     pub fn bgm_delivery_overrun(&self) -> Option<BgmDeliveryOverrun> {
         self.bgm_overrun.lock().ok().and_then(|overrun| *overrun)
     }
@@ -3079,20 +3040,16 @@ impl ServiceControl {
         Ok(receiver)
     }
     /// Re-prime at `tick` with **no history**, under a **new** `generation`:
-    /// the emulator-style snapshot load. Nothing before `tick` is rendered or
-    /// replayed; schedules and drivers start empty there, and the endpoint is
+    /// nothing before `tick` is rendered or replayed, and the endpoint is
     /// re-primed at `tick`'s first sample and left paused (`resume` starts
-    /// it). `tick` is the restored session's own tick: its first publication
-    /// afterwards is `tick + 1`.
+    /// it). The restored session's first publication afterwards is `tick + 1`.
     ///
-    /// `native_bgm` is the restored music owner's delivery attachment and
-    /// consumer cut: the next batch of that attachment, service serial
-    /// `cut.service_serial + 1`, is accepted as the continuation of the music
-    /// at its saved position. `None` is the legacy (non-native) path.
-    ///
-    /// Call [`PublicationLink::begin_snapshot_generation`] with the same
-    /// generation first. The receiver completes once the worker has adopted
-    /// the restore; publish nothing for the new generation before that.
+    /// `native_bgm` is the restored music owner's attachment and consumer cut:
+    /// its next batch (serial `cut.service_serial + 1`) continues the music at
+    /// its saved position. `None` is the legacy path. Call
+    /// [`PublicationLink::begin_snapshot_generation`] with the same generation
+    /// first; the receiver completes once the worker has adopted the restore,
+    /// and nothing should be published for the new generation before that.
     pub fn restore_snapshot(
         &self,
         tick: u64,
@@ -3364,7 +3321,7 @@ fn discarded_bgm_receipt(batch: &BgmCommittedBatch) -> BgmDeliveryReceipt {
     }
 }
 
-/// Extra native publications must not turn an EE asset hold into unbounded
+/// Extra publications must not turn an EE asset hold into unbounded
 /// SE/dialogue lookahead. A held stop can fan out into two scheduled operations;
 /// reserve that worst case before changing any schedule or watermark.
 fn native_ordinary_admission_fits(
@@ -3825,9 +3782,9 @@ fn voice_service_future(
     use crate::voice::{fold_u64, fold_usize};
     use crate::voice_schedule::VoiceOperation;
     let mut hash = Digest::new();
-    // v2: the receipt count and byte total are no longer folded. No completion
-    // is ever refused for capacity, and a folded history describes the same
-    // future as one that was not.
+    // The receipt count and byte total are not folded: no completion is ever
+    // refused for capacity, and a folded history describes the same future as
+    // one that was not.
     hash.update(b"lycoris-dialogue-worker-future-v2");
     hash.update(&timeline.voice_future_digest());
     let mut word = |value: u32| hash.update(&value.to_le_bytes());
@@ -5208,7 +5165,7 @@ where
             }
         }
 
-        // A qualified sound owner cannot fall back to a silent native BGM
+        // A qualified sound owner cannot fall back to a silent BGM
         // bus after physical delivery was detached: its render gate waits for
         // the host's explicit rebind (RebindBgmDelivery). Stop the physical
         // worker at that fault only when no rebind follows; canonical source
@@ -5446,7 +5403,7 @@ where
                 let native = matches!(&batch.bgm_dispatch, BgmDispatch::NativeCommitted(_));
                 staged.push(batch);
                 if native {
-                    // Native PCM has its own bounded ready queue. Render its
+                    // Sound-driver PCM has its own bounded ready queue. Render its
                     // retained frames between admissions; ordinary lookahead
                     // must not fill that queue before its first render.
                     break;
@@ -5804,7 +5761,7 @@ where
             let bound = if started_device && host_hold {
                 // Held PCM advances sound while picture time is stopped.
                 // Explicit preparation and automatic source startup keep the
-                // native prime reserve for bursty delivery. An explicit live
+                // prime reserve for bursty delivery. An explicit live
                 // hold still uses the callback reserve, including at startup.
                 // Live work and pending live assets cannot queue a startup-sized
                 // pause after the fence ends.
@@ -6042,8 +5999,8 @@ where
             .cursor()
             .saturating_sub(sink.consumed_timeline_sample());
         // Start only after accepted PCM exists. Finishing a short source says
-        // there are no more requests; it did not previously prove that even
-        // one of those requests had been rendered and queued.
+        // there are no more requests, not that any of them has been rendered
+        // and queued.
         if !started_device
             && !matches!(state, ServiceState::Paused)
             && lead > 0

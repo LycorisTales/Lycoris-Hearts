@@ -94,8 +94,8 @@ fn run_fly(world: &mut World, id: ActorId) -> io::Result<()> {
 fn fly_uses_collision_height_and_adds_correction_to_pending_differ() -> io::Result<()> {
     let (mut world, id) = flight_actor(-260.0)?;
     world.actors.get_mut(id).unwrap().animation.root_delta = [3.0, -2.0, 5.0];
-    // The absent background returns input Y. Command_GetGroundHeight38CA38
-    // must instead use Collision+64=0, so this actor descends toward -200.
+    // The absent background returns input Y. The ground-height command must
+    // instead use the collision height 0, so this actor descends toward -200.
     run_fly(&mut world, id)?;
     let actor = world.actors.get(id).unwrap();
     assert_eq!(actor.local_position().as_array(), [0.0, -260.0, 0.0]);

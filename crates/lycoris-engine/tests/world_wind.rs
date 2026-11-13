@@ -70,7 +70,8 @@ fn dynamics_001ce048_scales_wind_by_positive_mass_and_visits_fixed_joints() -> i
             Some([want, 0., 0.]),
             "mass{mass} fixed{fixed}"
         );
-        // EmitForce0x001CC730 advances even when random range is zero.
+        // Emitting a force advances the random stream even when the range is
+        // zero.
         let mut expected = ParticleRandom::new(13, 0);
         expected.unit();
         assert_eq!(random.parts().0.seed(), expected.parts().0.seed());

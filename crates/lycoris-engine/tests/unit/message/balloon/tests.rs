@@ -120,7 +120,7 @@ fn cancel_is_gated_on_bit_seven() {
 }
 
 /// The option walk cuts at each opcode-0 record and measures the halfwords
-/// `_MES_DATA+0x34` skips.
+/// the message reader skips.
 #[test]
 fn the_option_walk_cuts_at_each_terminator() {
     // "AB" 00, "C" 00 — glyph words 0x0011 and 0x0012, then a 2-byte 00.
@@ -161,7 +161,7 @@ fn the_option_copy_drops_the_authored_position_and_appends_the_newline_record() 
     assert_eq!(
         &copied.bytes[newline + 2..newline + 8],
         &NEWLINE_SUFFIX,
-        "0x0037EED0 follows every copied newline"
+        "the newline suffix follows every copied newline"
     );
     assert!(
         !copied
@@ -173,7 +173,7 @@ fn the_option_copy_drops_the_authored_position_and_appends_the_newline_record() 
     assert_eq!(
         &copied.bytes[copied.bytes.len() - 2..],
         &OPTION_TERMINATOR,
-        "WriteCommand(dst, 0, 0, 0, 0) at 0x00315948"
+        "the options end with an all-zero command"
     );
 }
 
@@ -193,21 +193,20 @@ fn a_copied_two_line_option_keeps_its_lines_under_one_another() {
     assert_eq!(laid.lines[0].x, 0, "the first line starts at the origin");
     assert_eq!(
         laid.lines[1].x, 0,
-        "0A returns the pen to mes+0x18 and 04 21 adds nothing to x"
+        "0A returns the pen to the line start and 04 21 adds nothing to x"
     );
     let pitch = laid.lines[1].y - laid.lines[0].y;
     let step = line_height(Dimensions::DIALOGUE_2005);
-    assert_eq!(step, 44, "(mes+0x12 << 5) >> 12 for the dialogue template");
-    assert_eq!(pitch, step - 20, "44 from the 0A, -20 from 0x0037EED0");
+    assert_eq!(step, 44, "(height << 5) >> 12 for the dialogue template");
+    assert_eq!(pitch, step - 20, "44 from the 0A, -20 from its suffix");
     assert_eq!(pitch, 24);
 
     assert_eq!(option_text_height(&laid, 0), 68);
     assert_eq!(laid.extent[1], 88, "LaidPage::extent stays the row product");
 }
 
-/// `_CbWaitSelect2` USA2F1EB0..2F1F48: the cursor moves from the repeat word
-/// (SelectionCursorMove 2F08E8), then Circle and Cross are tested on the
-/// new-press word, all in one Run.
+/// Waiting on a selection: the cursor moves from the repeat word, then Circle
+/// and Cross are tested on the new-press word, all in one frame.
 #[test]
 fn a_direction_and_a_button_of_one_run_both_act() {
     use crate::pad::{CIRCLE, CROSS, DOWN};
@@ -250,7 +249,7 @@ fn a_direction_and_a_button_of_one_run_both_act() {
         })
     ));
 
-    // While the open clock runs the words are not read (2F1E88..2F1EAC).
+    // While the open clock runs the words are not read.
     let mut runtime = BalloonRuntime::new();
     open_balloon(&mut runtime, 3, 0);
     let step = runtime.run_with_pad(1.0, None, (CROSS | DOWN, DOWN), None, None);
@@ -258,7 +257,7 @@ fn a_direction_and_a_button_of_one_run_both_act() {
     assert_eq!(cursor_of(&runtime), 0);
 }
 
-/// The jitter draws retail's one `Random()` stream; the balloon's copy lives
+/// The jitter draws the game's one `Random()` stream; the balloon's copy lives
 /// only between `set_random_state` and `copy_random_state_to`. A later copy
 /// without a new install must not write an old word back.
 #[test]

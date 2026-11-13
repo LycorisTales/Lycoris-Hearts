@@ -12,7 +12,7 @@ const INSIDE_CAMERA_WORLD: lycoris_assets::skin::MatrixRows = [
     [0.123_523_68, -0.503_339_59, 0.855_214_06, -717.0],
     [0.0, 0.0, 0.0, 1.0],
 ];
-/// The same camera's `+0x290`, `+0x2A0`, `+0x278` and `+0x27C`.
+/// The same camera's two viewport rows, projection scale and aspect ratio.
 const INSIDE_VIEWPORT_290: [f32; 4] = [1760.0, 1840.0, 48.0, 1.0];
 const INSIDE_VIEWPORT_2A0: [f32; 4] = [2336.0, 2256.0, 16_770_000.0, 1.0];
 const INSIDE_SCALE_278: f32 = 768.0;
@@ -88,7 +88,7 @@ fn the_sphere_half_reproduces_the_506_3_armour_stand_marks() -> io::Result<()> {
         assert_eq!(
             outside,
             flags & 0x10 != 0,
-            "{name}: this port says {class:?} where the console's object+0x6C is {flags:#06x}"
+            "{name}: this port says {class:?} where the captured object flags are {flags:#06x}"
         );
         rejected += usize::from(outside);
     }

@@ -8,13 +8,13 @@ fn invalid(message: impl Into<String>) -> io::Error {
 pub const EE_RAM_BYTES: usize = 32 * 1024 * 1024;
 const EE_MASK: u32 = 0x01FF_FFFF;
 
-/// `gpTalk`.
+/// Address of the talk manager pointer.
 pub const GP_TALK: u32 = 0x003B_2CF0;
 
 pub const GP_MESSAGE: u32 = 0x003B_2CD0;
-/// `gpTalkBustup`.
+/// Address of the bust-up manager pointer.
 pub const GP_TALK_BUSTUP: u32 = 0x003B_2D08;
-/// `gpCharaManager`.
+/// Address of the character manager pointer.
 pub const GP_CHARA_MANAGER: u32 = 0x003B_2CF8;
 
 pub const TALK_VTABLE: u32 = 0x0016_13A0;
@@ -210,10 +210,10 @@ fn read_sprites(
 }
 
 // ---------------------------------------------------------------------------
-// _MES_DATA
+// Message slots
 // ---------------------------------------------------------------------------
 
-/// One live `_MES_DATA`, field for field.
+/// One live message slot, field for field.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LiveMessageData {
     pub slot: usize,
@@ -417,7 +417,7 @@ pub struct LiveTalkControl {
     pub cursor_slot: u32,
     /// `+0x2E`, the live cursor mode.
     pub cursor_mode: u8,
-    /// `+0x14` / `+0x18`, 300 and 220 in every software-renderer savestate.
+    /// `+0x14` / `+0x18`, the cursor position (normally 300, 220).
     pub cursor_position: [f32; 2],
 
     pub balloon_type: u8,
@@ -695,7 +695,7 @@ impl LiveRmf {
 pub struct LiveMessageState {
     pub talk: Option<LiveTalk>,
     pub control: Option<LiveTalkControl>,
-    /// Every allocated `_MES_DATA`, template included.
+    /// Every allocated message slot, template included.
     pub slots: Vec<LiveMessageData>,
 
     pub name_windows: Vec<LiveNameWindow>,
@@ -764,7 +764,7 @@ impl LiveMessageState {
                     )?);
                 }
             }
-            None => notes.push(format!("gpMessage [{GP_MESSAGE:#010X}] is null")),
+            None => notes.push(format!("message manager [{GP_MESSAGE:#010X}] is null")),
         }
         let mut name_windows = Vec::new();
         for address in memory.find_word(NAME_WINDOW_VTABLE, limits.max_name_windows) {
@@ -776,7 +776,7 @@ impl LiveMessageState {
         let bustup = match memory.pointer(memory.u32_at(GP_TALK_BUSTUP)?, 0x48) {
             Some(address) => Some(LiveBustupControl::read(memory, address)?),
             None => {
-                notes.push(format!("gpTalkBustup [{GP_TALK_BUSTUP:#010X}] is null"));
+                notes.push(format!("bust-up control [{GP_TALK_BUSTUP:#010X}] is null"));
                 None
             }
         };
@@ -824,7 +824,7 @@ impl LiveMessageState {
     }
 }
 
-/// `gpCPrimAnim`.
+/// Address of the primitive-animation manager pointer.
 pub const GP_PRIM_ANIM: u32 = 0x003B_2CC0;
 
 pub const PRIM_ANIM_SEQ_VTABLE: u32 = 0x0016_2290;

@@ -1,20 +1,15 @@
 //! UV islands of one mesh, for filtered sampling.
 //!
-//! A bilinear tap reads the texel past the one it lands in once the sample
-//! point passes that texel's centre. Inside an island the next texel is the
-//! same picture; past an island's edge it belongs to whatever the texture
-//! packs beside it. The console renders at 512x448, where a pixel spans
-//! several texels and almost never lands in that sliver; at host resolutions
-//! a whole column does, and a mirrored face drew its neighbour's colour down
-//! the centre line (Jiorus's chin, character 86: the face's centre UV is
-//! 81.625 texels, and texel 82 is the moustache's grey).
+//! A bilinear tap past a texel's centre reads the next texel; past an island's
+//! edge that texel belongs to whatever the texture packs beside it, which at
+//! host resolutions shows as a seam in the neighbour's colour.
 //!
 //! An island is the set of vertices joined by a shared index within a record
 //! and by an identical position, UV and material across records. Each vertex
 //! carries its UV's distances to the island's lowest and highest u and v; the
 //! scene shader keeps a filtered tap between the island's first and last
-//! texel centres. Every corner of a triangle is in one island, so the
-//! distances walk across it as exactly as the UV does.
+//! texel centres. A triangle lies in one island, so the distances interpolate
+//! across it exactly as the UV does.
 use lycoris_formats::model::Mesh;
 use std::collections::HashMap;
 

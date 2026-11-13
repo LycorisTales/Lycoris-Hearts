@@ -26,12 +26,12 @@ pub enum PreloadExclusion {
 }
 
 /// Prove a single RBAD row cannot supply an ordinary authored contact.
-/// USA ChangeMap3872F0 selects the first passing row; condition0 is true,
-/// condition80 is its inverse. The optional census covers ALL normal RLF
-/// groups, including hidden/moving groups and native preload-only contacts.
+/// A map change selects the first passing row; condition 0 is true,
+/// condition 0x80 is its inverse. The optional census covers ALL normal RLF
+/// groups, including hidden/moving groups and preload-only contacts.
 /// None means unknown: absence of a decoded landscape is never exclusion.
 /// This does not assert that the destination is globally inaccessible; a
-/// script, native demand or accepted Warp can still request it normally.
+/// script, game demand or accepted Warp can still request it normally.
 pub fn preload_exclusion(
     records: &[ExitRecord],
     index: usize,
@@ -106,7 +106,7 @@ pub fn decode_exit_records(bytes: &[u8]) -> io::Result<Vec<ExitRecord>> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExitContact {
-    /// Character collision +0x10, supplied by the real landscape query.
+    /// The character collision payload, supplied by the real landscape query.
     pub normal_payload: u32,
 
     pub collision_attribute: u32,
@@ -139,7 +139,7 @@ pub struct SelectedExit {
     pub action: ExitAction,
 }
 
-/// First matching record whose four native conditions pass, in file order.
+/// First matching record whose four conditions pass, in file order.
 /// The callback must use the live script condition evaluator, including its
 /// inversion bits and state; no preview trigger table supplies these answers.
 pub fn select_exit<E>(
@@ -163,8 +163,8 @@ pub fn select_exit<E>(
     } else {
         raw_exit
     };
-    // USA 3873A8 seeds a0 = 1; a failed candidate clears it (387410), and the
-    // next row for another exit then ends the scan with no transition (387420).
+    // The scan starts allowing other exits; a failed candidate clears that,
+    // and the next row for another exit then ends the scan with no transition.
     let mut skip_other_exits = true;
     for (record_index, record) in records.iter().enumerate() {
         if record.exit_id != exit_id {

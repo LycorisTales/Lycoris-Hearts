@@ -1,8 +1,8 @@
-//! Renderer classes selected by the USA SSF handler at object admission.
+//! Renderer classes the SSF handler selects at object admission.
 //!
-//! USA `CreateTree` 23AB20..23AC98 only dispatches SSF mesh type1 through
-//! the shadow branch. CHR_ATTR byte9 bit5 sets both force-volume and
-//! group-volume globals for that admission (281E24..281EC8).
+//! Only SSF mesh type 1 goes through the shadow branch when a tree is built.
+//! CHR_ATTR byte 9 bit 5 sets both the force-volume and the group-volume
+//! switches for that admission.
 
 #[derive(
     Debug,
@@ -20,9 +20,9 @@
 pub enum ShadowClass {
     #[default]
     Ordinary,
-    /// CSsfHandler2 request8, CProjectedShadowObject type110 (secondary111).
+    /// A projected shadow: handler request 8, object type 110 (secondary 111).
     Projected,
-    /// CSsfHandler2 request2C, CShadowVolumeObject type120 (secondary121).
+    /// A shadow volume: handler request 0x2C, object type 120 (secondary 121).
     Volume,
 }
 
@@ -40,8 +40,8 @@ pub const fn shadow_class(source_node_type: u8, flags: u32, force_volume: bool) 
 }
 
 /// One admitted shadow object. `primary` is its own node for an independent
-/// object, or the first grouped volume in the same CreateTree invocation.
-/// Children are not inserted in the global object manager (23AE94..23AEB4).
+/// object, or the first grouped volume in the same tree build. Children are
+/// not inserted in the global object manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShadowObject {
     pub tree_offset: usize,
@@ -50,7 +50,7 @@ pub struct ShadowObject {
     pub primary: usize,
 }
 
-/// Retained actor-side CreateTree facts. Empty objects are a factual empty
+/// Retained actor-side tree-build facts. Empty objects are a factual empty
 /// handler; inspection has no publication and resolves its source tree.
 #[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -60,8 +60,8 @@ pub struct ShadowPublication {
     pub objects: Vec<ShadowObject>,
 }
 
-/// The local first-primary pointer remains set when command11 is switched
-/// off and on again. It resets only on another CreateTree (23A54C..554).
+/// The local first-primary pointer remains set when command 11 is switched
+/// off and on again. It resets only on another tree build.
 #[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ShadowAdmission {
@@ -126,7 +126,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn usa_group_toggle_retains_first_volume_and_excludes_projected_children() {
+    fn group_toggle_retains_first_volume_and_excludes_projected_children() {
         let mut admission = ShadowAdmission::default();
         assert_eq!(
             admission

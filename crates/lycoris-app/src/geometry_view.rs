@@ -1,11 +1,9 @@
 //! Offscreen target ownership and the capture path around [`crate::scene_pass`].
 //!
-//! This type used to be the renderer: it concatenated every stored FPS record
-//! into one buffer and drew it with one pipeline. It is now the *target* half
-//! only — MSAA colour, depth/stencil, resolve, readback, PNG export and the
-//! shadow-volume plumbing — and the scene itself is built and submitted by
-//! [`crate::scene_pass::ScenePass`] in engine paint order. The public surface is
-//! unchanged so the capture path, the GPU checks and the viewport keep working.
+//! This is the *target* half of rendering: MSAA colour, depth/stencil,
+//! resolve, readback, PNG export and the shadow-volume plumbing. The scene
+//! itself is built and submitted by [`crate::scene_pass::ScenePass`] in engine
+//! paint order.
 use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use std::io;
@@ -14,7 +12,7 @@ pub(crate) mod gpu_timing;
 
 /// Sample count every pipeline on this offscreen path declares, including the
 /// shadow prime and resolve passes. A different count is refused, never
-/// substituted: plan M2 forbids reaching a picture by reducing the sample count.
+/// substituted: a picture is never reached by reducing the sample count.
 pub const SAMPLE_COUNT: u32 = 4;
 /// The live game picture's size and sample count: the gate's 1280x720 at
 /// [`SAMPLE_COUNT`] unless the player picks another Resolution or
@@ -29,7 +27,7 @@ static PICTURE_SAMPLES: std::sync::atomic::AtomicU32 =
 
 /// Set once at game start, before the first picture is prepared. A size or
 /// count [`CaptureTarget::validate`] would refuse leaves the previous value.
-/// Fit to window (plan `fit-to-window-plan.md`): the picture target takes
+/// Fit to window: the picture target takes
 /// the window's shape and the 3-D camera draws a wider canvas around the
 /// composed frame, 4:3 or 16:9, whichever the window suits ([`fit_base`]).
 static FIT_WINDOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -145,17 +143,16 @@ pub fn set_picture_target(size: [u32; 2], samples: u32) {
 const ASPECT: (u32, u32) = (1280, 720);
 
 pub const CONSOLE_DRAW_TARGET: (u32, u32) = (576, 416);
-/// Sample count the console draw target is rendered at.
+/// Sample count the native draw target is rendered at.
 ///
 /// **One, and it is not a reduction of the gate configuration.** The GS has no
 /// multisampling at all: it rasterises one sample per pixel and the game's own
 /// anti-aliasing, such as it is, happens in the copy to the display buffer.
 /// Rendering this target at 4x and resolving would put edge coverage in the
-/// picture that the console cannot produce, so a comparison against a console
+/// picture that the GS cannot produce, so a comparison against a reference
 /// frame is run at 1x. A capture taken this way is deliberately **not**
-/// gate-eligible — `capture-gate` requires 1280x720 at 4x — and the console
-/// comparison reports say so rather than letting the number pass for a gate
-/// result.
+/// gate-eligible (`capture-gate` requires 1280x720 at 4x), and comparison
+/// reports say so.
 pub const CONSOLE_SAMPLE_COUNT: u32 = 1;
 
 /// The viewer's own backdrop for a scene shown under the inspection orbit. Not
@@ -195,7 +192,7 @@ pub struct FrameRequest<'a> {
     pub shadow_clip: Option<lycoris_assets::skin::MatrixRows>,
 }
 
-/// Explicit offscreen capture configuration. The default is the M2 exit
+/// Explicit offscreen capture configuration. The default is the capture gate's
 /// configuration; any other request must still be one this path can honour
 /// exactly, so it is validated rather than clamped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,8 +232,8 @@ impl CaptureTarget {
         }
     }
 
-    /// True when this is the console draw-target configuration rather than the
-    /// M2 gate one. A capture report that says so is not gate-eligible.
+    /// True when this is the native draw-target configuration rather than the
+    /// capture gate's. A capture report that says so is not gate-eligible.
     #[must_use]
     pub fn is_console_draw_target(&self) -> bool {
         (self.width, self.height) == CONSOLE_DRAW_TARGET
@@ -245,9 +242,9 @@ impl CaptureTarget {
 
     /// Refuse by name anything this path cannot render or read back exactly.
     ///
-    /// Accepted: the M2 gate's 1280:720 at 4x MSAA; the player's picture at
-    /// any size up to 16384 on a side and 1, 2, 4 or 8 samples (gate-eligible
-    /// only at the gate's own configuration); and the console draw target at
+    /// Accepted: the capture gate's 1280:720 at 4x MSAA; the player's picture
+    /// at any size up to 16384 on a side and 1, 2, 4 or 8 samples (gate-eligible
+    /// only at the gate's own configuration); and the native draw target at
     /// 1x. Fit to window gives the picture the window's own shape, so the
     /// aspect is free; [`GeometryView::read_pixels`] pads readback rows to the
     /// copy alignment and strips the padding. Every other size or sample
@@ -258,7 +255,7 @@ impl CaptureTarget {
         }
         if (self.width, self.height) == CONSOLE_DRAW_TARGET {
             return Err(io::Error::other(format!(
-                "capture_console_sample_count: the console draw target travels at {CONSOLE_SAMPLE_COUNT}x only, not {}x",
+                "capture_console_sample_count: the native draw target travels at {CONSOLE_SAMPLE_COUNT}x only, not {}x",
                 self.sample_count
             )));
         }
@@ -651,11 +648,8 @@ pub struct GeometryView {
     /// Triangles in every first-pass submission the paint list carries.
     pub triangles: usize,
     scene: crate::scene_pass::ScenePass,
-    /// The four attachment views every frame binds, created once.
-    ///
-    /// They used to be minted per frame, which is cheap on its own but makes a
-    /// bind group that names one valid for exactly one frame. Holding them is
-    /// what lets `shadow_bindings` keep the batches' immutable source bindings
+    /// The four attachment views every frame binds, created once, so
+    /// `shadow_bindings` can keep the batches' immutable source bindings
     /// across frames instead of minting a uniform buffer and a bind group per
     /// batch per frame.
     views: TargetViews,
@@ -681,19 +675,19 @@ pub struct GeometryView {
     /// `&self` and retaining a buffer is the only mutation it performs.
     shadow_volumes: std::cell::RefCell<crate::shadow_volume::RetainedVolumes>,
     wave_filter: std::cell::RefCell<Option<crate::wave_filter_pass::WaveFilterPass>>,
-    /// CFilterTexture's bucket-8 copy, allocated only once a record names it.
+    /// The filter texture's bucket-8 copy, allocated only once a record names it.
     filter_texture: Option<crate::wave_filter_pass::FilterTextureCapture>,
     myopia_state: std::cell::RefCell<Option<lycoris_engine::combat::myopia::MyopiaFrame>>,
-    /// CMosaicEffectRadi filters published by the session for this picture.
+    /// Mosaic filters published by the session for this picture.
     mosaic_state: std::cell::RefCell<Vec<lycoris_engine::tail_effects::MosaicDraw>>,
     light_filters_state:
         std::cell::Cell<Option<lycoris_engine::world::background_environment::LightSnapshot>>,
     light_flare_pass: std::cell::RefCell<Option<crate::light_flare_pass::LightFlarePass>>,
-    /// CLensFlare's packets and coverage investigators.
+    /// The lens flares' packets and coverage investigators.
     lens_flare_pass: std::cell::RefCell<Option<crate::lens_flare_pass::LensFlarePass>>,
-    /// The active camera's `+0x244`, PrepareForRendering's axis distance.
+    /// The active camera's distance, the lens flares' axis distance.
     lens_flare_axis: std::cell::Cell<f32>,
-    /// Console rows each shown black bar covers, for the depth of field.
+    /// Native rows each shown black bar covers, for the depth of field.
     black_bar_rows: std::cell::Cell<f32>,
     /// This frame's Fit to window canvas, for the light filters.
     frame_canvas: std::cell::Cell<lycoris_render::view::CanvasExtent>,
@@ -712,7 +706,7 @@ pub struct GeometryView {
     display_alpha: std::cell::RefCell<Option<crate::display_alpha::DisplayAlpha>>,
     /// Set for one picture by the presenter when the event obi is down: the
     /// bust-up portraits are then held back from the scene pass and drawn by
-    /// [`GeometryView::composite_overlay`] over the obi band, as the console
+    /// [`GeometryView::composite_overlay`] over the obi band, as the game
     /// draws them over its obi model.
     defer_portraits: std::cell::Cell<bool>,
     deferred_portraits: std::cell::RefCell<Option<DeferredPortraits>>,
@@ -830,18 +824,18 @@ pub fn pixel_diff_summary(before: &[u8], after: &[u8], width: u32) -> String {
     )
 }
 
-/// One light-filter packet in `MakePaintingListSub` order (0x1F27B0..0x1F2A38).
+/// One light-filter packet, in paint order.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum LightEffect {
-    /// CLightGlare with AF && !AE, right after the opaque lists.
+    /// The light glare with AF && !AE, right after the opaque lists.
     Glare(crate::light_flare_pass::GlareSettings),
-    /// CLightGlarePrepare, when either filter is on in masked mode.
+    /// The glare preparation, when either filter is on in masked mode.
     Prepare,
-    /// CLightFlare, after the transparent list.
+    /// The light flare, after the transparent list.
     Flare(crate::light_flare_pass::FlareSettings),
-    /// Every CLensFlare packet this frame prepared, in list `+0x43CC`.
+    /// Every lens-flare packet this frame prepared, in the lens-flare list.
     LensFlares,
-    /// CHDR_FrameFilter's depth of field, after list 8 and before list 9.
+    /// The depth-of-field filter, after list 8 and before list 9.
     DepthOfField,
 }
 
@@ -944,7 +938,7 @@ impl GeometryView {
             ),
         );
     }
-    /// Make CPersistence's target ready and find where it is drawn: its
+    /// Make the persistence filter's target ready and find where it is drawn: its
     /// boundary in the prepared paint order and the TEX1 state it reads.
     fn prepare_persistence(
         &self,
@@ -967,7 +961,7 @@ impl GeometryView {
         let boundary = self.scene.persistence_boundary()?;
         Ok((boundary, self.scene.persistence_tex1()?))
     }
-    /// The console rows each black bar covers at the top and bottom of the
+    /// The native rows each black bar covers at the top and bottom of the
     /// picture this frame: zero when they are hidden or down.
     pub(crate) fn set_black_bar_rows(&self, rows: f32) {
         self.black_bar_rows.set(rows);
@@ -1221,7 +1215,7 @@ impl GeometryView {
             .map(crate::persistence_pass::PersistencePass::checkpoint)
     }
 
-    /// Undo the persistence Draw since `checkpoint` (see
+    /// Undo the persistence draw since `checkpoint` (see
     /// [`crate::persistence_pass::PersistencePass::rewind`]).
     pub(crate) fn rewind_persistence(
         &self,
@@ -1459,7 +1453,7 @@ impl GeometryView {
                 == lycoris_render::ambient::AmbientSource::Substituted,
             ambient_engine_derived: self.scene.lighting_ambient_source.engine_derived(),
             ambient_note: format!(
-                "gpLightManager+0x310 = {:?} ({})",
+                "ambient colour = {:?} ({})",
                 self.scene.lighting_ambient,
                 self.scene.lighting_ambient_source.name()
             ),
@@ -1727,8 +1721,8 @@ impl GeometryView {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC
                 // `dof_pass` composites into its own target and copies the
-                // answer back over the resolved frame, the way the console's
-                // filter writes the frame buffer it read.
+                // answer back over the resolved frame, as the filter writes
+                // the frame buffer it read.
                 | wgpu::TextureUsages::COPY_DST,
         );
         let msaa = make_texture(
@@ -1923,7 +1917,7 @@ impl GeometryView {
         // a pass. Rebinding attachments between draws stabilizes the retained
         // synthetic differential; this backend emits no resource barrier for
         // a Store/Load pair alone. Actual-model validation remains separate.
-        // Keep the native draw states, sample count and resolve points intact.
+        // Keep the draw states, sample count and resolve points intact.
         let ordered_blends = multisampled && device.adapter_info().backend == wgpu::Backend::Dx12;
         let defer_portraits = self.defer_portraits.replace(false);
         self.deferred_portraits.borrow_mut().take();
@@ -1931,7 +1925,7 @@ impl GeometryView {
             [self.target.width, self.target.height],
             request.viewport,
         )?;
-        // Fit to window: the screen-locked SubCamera and the bust-up portraits
+        // Fit to window: the screen-locked sub camera and the bust-up portraits
         // are drawn into the composed frame of the canvas.
         let canvas = request_canvas(request.camera);
         self.scene.set_canvas(canvas);
@@ -1980,7 +1974,7 @@ impl GeometryView {
         };
         let split = resolve_at.is_some();
         let mut persistence_pass = self.persistence_pass.borrow_mut();
-        // CPersistence is drawn only when its target, its place in the paint
+        // The persistence filter is drawn only when its target, its place in the paint
         // order and its TEX1 state are all known before anything is encoded.
         let persistence = match self.persistence_state.get() {
             Some(state) => match self.prepare_persistence(device, &mut persistence_pass) {
@@ -2101,18 +2095,14 @@ impl GeometryView {
             now
         });
         // The colour pass is split only when there is both a resolve point and
-        // something to resolve. Without a receiver `shadow_resolve_index` is
-        // `None` and the whole list is painted in one span, which is what the
-        // console does when nothing is drawn before the volume.
-        // A single-sample frame with shadow batches paints the scene into slot
-        // zero, so the batches have a source to read; the last batch then
-        // writes the finished colour into `view` itself, because a one-sample
-        // attachment has no resolve target. With no batch at all it draws
-        // straight into `view`, which is what the GS does.
-        // CLightGlare / CLightGlarePrepare / CLightFlare: GS packets placed
-        // between the paint lists (0x1F27E8, 0x1F2820, 0x1F29FC, 0x1F2A38).
-        // `LYCORIS_LIGHT_FILTERS=off` draws the picture without CLightGlare,
-        // CLightGlarePrepare and CLightFlare from the same binary. A
+        // something to resolve; without a receiver the whole list is painted
+        // in one span. A single-sample frame with shadow batches paints the
+        // scene into slot zero so the batches have a source to read, and the
+        // last batch writes the finished colour into `view` (a one-sample
+        // attachment has no resolve target); with no batch it draws straight
+        // into `view`, as the GS does. The light glare, its preparation and
+        // the light flare are GS packets placed between the paint lists;
+        // `LYCORIS_LIGHT_FILTERS=off` leaves them out of the same binary, a
         // measurement switch, never a policy.
         let light_state = self.light_filters_state.get().filter(|_| {
             !std::env::var_os("LYCORIS_LIGHT_FILTERS")
@@ -2125,7 +2115,7 @@ impl GeometryView {
             .and_then(|state| state.flare)
             .and_then(crate::light_flare_pass::FlareSettings::from_state);
         let mut light_events = Vec::new();
-        // CLightGlare and CLightFlare are left out of a picture whose paint
+        // The light glare and flare are left out of a picture whose paint
         // order cannot place them.
         let light_boundaries = if glare.is_some() || flare.is_some() {
             let opaque_end = self.scene.light_prepare_boundary();
@@ -2152,7 +2142,7 @@ impl GeometryView {
             {
                 light_events.push((opaque_end, LightEffect::Prepare));
             }
-            // The masked glare needs a non-empty transparent list (0x1F29FC).
+            // The masked glare needs a non-empty transparent list.
             if let Some(glare) = glare.filter(|glare| glare.masked())
                 && transparent_end > opaque_end
             {
@@ -2167,7 +2157,7 @@ impl GeometryView {
                 .viewport
                 .unwrap_or([0, 0, self.target.width, self.target.height]);
         let light_filters = !light_events.is_empty();
-        // CLensFlare: PrepareForRendering for each flare, the coverage
+        // Lens flares: each flare is prepared for rendering, the coverage
         // investigators having run on the readback the last frame stored.
         if let Some(camera) = request.camera
             && !self.scene.lens_flares().is_empty()
@@ -2221,11 +2211,9 @@ impl GeometryView {
         } else {
             *self.lens_flare_pass.borrow_mut() = None;
         }
-        // CHDR_FrameFilter is not in a sorted list: MakePaintingListSub paints
-        // it from the manager's own slot +0x447C (USA 1F2C38), after list 7,
-        // CLightGlare, CLightFlare, CFilterTexture, list 8 and
-        // CFilterLockFree, and before list 9, whose lens flares and later
-        // lists stay sharp.
+        // The depth-of-field filter is not depth-sorted: it runs after list 8
+        // (and the glare, flare and filter-texture passes) and before list 9,
+        // so lens flares and later lists stay sharp.
         let mut filtered = false;
         if request
             .focus
@@ -2388,9 +2376,9 @@ impl GeometryView {
             (shadow_view, &self.blend_sources.shadow)
         };
         if split {
-            // Native map admission appends CStencilClearObject after the shadow
-            // prefix. It writes alpha128 before later actor geometry (313478,
-            // MakePaintingListSub1F1940), regardless of whether any volume drew.
+            // Map admission appends a stencil-clear object after the shadow
+            // prefix. It writes alpha 128 before later actor geometry,
+            // regardless of whether any volume drew.
             let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("native post-shadow alpha clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2532,7 +2520,7 @@ impl GeometryView {
             }
         }
         if let Some(order) = &filter_order {
-            // CFilterTexture captures after CLightFlare (0x1F2A38 < 0x1F2A74).
+            // The filter texture captures after the light flare.
             let before = light_flush(&mut light_events, order.capture_at);
             {
                 self.encode_boundary_events(
@@ -2665,7 +2653,7 @@ impl GeometryView {
                 &mut filtered,
             )?;
         }
-        // CFlareCoverageInvestigator's stores read the finished world's Z,
+        // The flare coverage investigators' stores read the finished world's Z,
         // before a portrait clears depth for its own draw.
         if let Some(pass) = self.lens_flare_pass.borrow_mut().as_mut() {
             pass.encode_coverage(device, &mut encoder, &self.views.depth_sample);
@@ -2716,7 +2704,7 @@ impl GeometryView {
         // it over the whole picture. Under Fit to window its camera is
         // widened to the canvas (`prepare_bustups`), so it draws over the
         // whole picture too and the frame lands at the same relative size;
-        // a retail SetScissor still maps onto that frame.
+        // a script scissor still maps onto that frame.
         let portrait_viewport = request.viewport;
         let portrait_frame = if canvas.is_none() {
             request.viewport
@@ -2930,7 +2918,7 @@ impl GeometryView {
             }
             return Ok(());
         };
-        // FrameRequest::camera names the native camera that supplied clip/view.
+        // FrameRequest::camera names the game camera that supplied clip/view.
         // Every GameCamera shares GS Z; inspection matrices remain independent.
         focus.native_gs_depth = request.camera.is_some();
         focus.covered_rows = self.black_bar_rows.get();
@@ -2992,7 +2980,7 @@ impl GeometryView {
             .map_err(io::Error::other)?;
         for (draw, key) in plan.draws.iter().zip(&keys) {
             lycoris_assets::shadow::resolve_rgb(draw.rgb, [0; 3], draw.alpha)?;
-            // Clipped/empty geometry still has a native prime/resolve phase.
+            // Clipped/empty geometry still has a prime/resolve phase.
             // Keep that phase even when no vertex upload can affect a sample.
             if draw.vertices.is_empty()
                 || (!crate::shadow_pass::probe().legacy_empty
@@ -3030,7 +3018,7 @@ impl GeometryView {
         Ok(retained)
     }
 
-    /// A native phase cannot share a prime with a disjoint neighbour: prime7
+    /// A shadow phase cannot share a prime with a disjoint neighbour: prime 7
     /// writes viewport alpha, and each child resets all earlier child counters.
     fn batch_volumes(
         &self,
@@ -3267,7 +3255,7 @@ impl GeometryView {
         if self.deferred_portraits.borrow().is_none() {
             return overlay.composite(device, queue, draw());
         }
-        // The console draws the event obi as a model before the bust-ups,
+        // The game draws the event obi as a model before the bust-ups,
         // and the message windows after them: the obi band goes under the
         // held-back portraits, the rest of the overlay over them.
         use crate::overlay_pass::OverlayLayer;
@@ -3287,7 +3275,7 @@ impl GeometryView {
 
     /// Final GUI boundary only; retain GS alpha until all compositing is done.
     pub fn seal_display_alpha(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
-        // Same-binary measurement control for the previously displayed defect.
+        // Same-binary measurement control: leave the display alpha raw.
         if std::env::var_os("LYCORIS_DISPLAY_ALPHA").is_some_and(|value| value == "raw") {
             return;
         }
@@ -3554,7 +3542,7 @@ impl GeometryView {
     }
 }
 
-/// One actual native MakeTag phase, including a clipped phase with no vertices.
+/// One actual shadow tag phase, including a clipped phase with no vertices.
 struct RetainedShadowPhase {
     volume: Option<crate::shadow_volume::VolumeKey>,
     rgb: [u8; 3],

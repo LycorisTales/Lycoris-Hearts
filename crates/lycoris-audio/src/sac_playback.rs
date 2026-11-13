@@ -1,4 +1,5 @@
-//! Reusable SAC worker/device lifecycle. Portable arithmetic is not bit-exact PS2.
+//! Reusable SAC worker/device lifecycle. Portable arithmetic is not bit-exact
+//! with the hardware.
 use crate::{
     device::{DeviceMetadata, DeviceStats, OutputDevice},
     sac_decoder::Decoder,

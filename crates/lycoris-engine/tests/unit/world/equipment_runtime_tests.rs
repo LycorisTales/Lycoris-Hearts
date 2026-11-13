@@ -187,7 +187,7 @@ fn live_equipment_creation_callbacks_update_active_slot_list_and_checkpoint() ->
     assert_eq!(world.actors.next_manager_actor()?, Some(parent));
 
     // Invoke real World equipment model/character callbacks while the manager
-    // list is active. This does not claim LoadCheck currently executes scripts.
+    // list is active. This does not claim the load check currently executes scripts.
     world.display_equipment_owned_with_scripts(
         &mut source,
         Some(&mut interpreter),
@@ -246,9 +246,9 @@ fn person_seven(world: &mut World) -> &mut crate::personal::PersonalData {
     seed.state.people.get_mut(7).unwrap()
 }
 
-/// Command_1a with item 0 (2CB618..2CB640): SearchItemInfo finds no index,
-/// and ReflectArmorModelingType 2967DC..2968D4 writes record 0's model byte
-/// only behind CharaParaCode_023's equipped-armor answer (288710).
+/// Command 0x1A with item 0: the item search finds no index, and the armor
+/// model type writes record 0's model byte only behind the equipped-armor
+/// parameter's answer.
 #[test]
 fn command_1a_item_zero_reflects_record_zero_behind_the_equipped_armor_gate() -> io::Result<()> {
     let mut raw = vec![0; ITEM_PARAMETER_BYTES];
@@ -271,20 +271,20 @@ fn command_1a_item_zero_reflects_record_zero_behind_the_equipped_armor_gate() ->
         display_operation: 0,
     };
     person_seven(&mut world).set_armor_model(9);
-    // 2887FC..288808: an equipped weapon is passed over; the getter is 0.
+    // An equipped weapon is passed over; the getter is 0.
     person_seven(&mut world).inventory.second[0] = ItemInfo([3, 0, 1, 1]);
     world.apply_equipment(&mut Source, request)?;
     assert_eq!(person_seven(&mut world).armor_model(), 9);
-    // 2887C8..2887D0: so is an armor whose +3 bit 0 is clear.
+    // So is an armor whose byte 3 bit 0 is clear.
     person_seven(&mut world).inventory.second[1] = ItemInfo([2, 0, 1, 0]);
     world.apply_equipment(&mut Source, request)?;
     assert_eq!(person_seven(&mut world).armor_model(), 9);
-    // Equipped, it opens the gate, and 296820 reads record 0 (s3 is still
-    // the item operand): 296848 loads 0x0105 and 2968D4 stores its low byte.
+    // Equipped, it opens the gate, and record 0 is read (the item operand is
+    // still 0): it loads 0x0105 and stores its low byte.
     person_seven(&mut world).inventory.second[1] = ItemInfo([2, 0, 1, 1]);
     world.apply_equipment(&mut Source, request)?;
     assert_eq!(person_seven(&mut world).armor_model(), 5);
-    // 2CB624: no index, so no entry's equipped bit changed.
+    // No index, so no entry's equipped bit changed.
     let entries = person_seven(&mut world).inventory.second;
     assert_eq!((entries[0].0, entries[1].0), ([3, 0, 1, 1], [2, 0, 1, 1]));
     Ok(())

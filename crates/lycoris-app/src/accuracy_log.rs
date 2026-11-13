@@ -66,7 +66,7 @@ impl Notices {
 /// Shared by simulation, presentation and audio recoveries, with or without
 /// an active playtest recorder. No window focus or simulation pause is taken.
 /// The game draws these only in a `--playtest` launch; ordinary play keeps
-/// them in the accuracy log alone, as the console shows nothing.
+/// them in the accuracy log alone.
 pub fn show_notices(ctx: &egui::Context, top: f32) {
     let Some(notices) = NOTICES.get() else {
         return;

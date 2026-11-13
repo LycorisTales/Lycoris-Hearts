@@ -1,61 +1,14 @@
 //! Timeline-to-device sample-rate conversion, off the callback.
 //!
-//! The media timeline renders at 48 kHz ([`crate::timeline`]); a device offers
-//! its own sample rate. Conversion runs on the worker; the callback never resamples.
-//! [`RateConverter::convert`] takes caller-owned input and output storage,
-//! allocates nothing, reads no file, logs nothing and blocks on nothing, so it
-//! runs on the same bounded worker that renders the timeline, in the same
-//! per-tick blocks, and the device callback still only drains finished PCM.
-//!
-//! # Design
-//!
-//! A windowed-sinc polyphase rational resampler. [`RateRatio`] reduces
-//! `device_rate / 48000` to `up / down` in lowest terms (147/160 for 44.1 kHz,
-//! 2/1 for 96 kHz, 1/1 for 48 kHz). Conceptually the input is upsampled by
-//! `up`, low-pass filtered and decimated by `down`; the polyphase form skips
-//! the zero-stuffed samples, so output frame `m` is
-//!
-//! ```text
-//! y[m] = sum(t in 0..TAPS) h[p + t*up] * x[q - t],
-//!        p = (m * down) mod up,  q = (m * down) div up
-//! ```
-//!
-//! `p` and `q` are maintained as integers, never as an accumulated float, which
-//! is what makes the position bookkeeping in [`crate::clock::RateRatio`] exact
-//! for a session of any length.
-//!
-//! The prototype `h` is `up * TAPS_PER_PHASE` long, an ideal low-pass at
-//! `min(input, output)` Nyquist times a Kaiser window (`beta = 9.0`), stored
-//! with its first entry forced to zero so the kernel that is actually used is
-//! odd-length and exactly symmetric about `up * TAPS_PER_PHASE / 2`. Its group
-//! delay is therefore exactly `TAPS_PER_PHASE / 2` timeline frames — an
-//! integer, not a rational — and [`RateConverter::group_delay_frames`] reports
-//! it so a device cursor can be mapped back to a timeline sample.
-//!
-//! Each phase is normalised to unit DC gain. Two consequences are load-bearing:
-//!
-//! * **48 kHz -> 48 kHz is bit-exact.** `up == down == 1` short-circuits to a
-//!   copy; no sample goes near a float.
-//! * **Integer upsampling has a pass-through phase.** When `down == 1` the
-//!   cutoff is exactly the input Nyquist, so the sinc is exactly zero at every
-//!   nonzero multiple of `up` (computed from the integer ratio, so the zero is
-//!   exact, not 1e-17). Phase 0 is a single unit tap and is copied rather than
-//!   convolved, so 48 kHz -> 96 kHz reproduces every input sample bit-exactly
-//!   at the even output frames and interpolates only the odd ones.
-//!
-//! Quality is stated, not assumed: `tests/resample.rs` measures passband
-//! flatness, stopband rejection and the frequency of a converted sine.
-//!
-//! # Determinism
-//!
-//! The coefficient table is built once, in [`RateConverter::try_new`], from a
-//! closed form over `f64`; conversion is a fixed-order `f32` multiply-add per
-//! tap and a round-half-away-from-zero to `i16` with a counted clamp. On one
-//! host the same input gives bit-identical output regardless of how the caller
-//! splits it into blocks (`tests/resample.rs` proves the split invariance).
-//! Across hosts the table depends on the platform's `sin` and `exp`; this is a
-//! deterministic converter, not a bit-exact cross-platform one, and no claim is
-//! made that it reproduces any console behaviour — the console had none.
+//! The media timeline renders at 48 kHz ([`crate::timeline`]); [`RateRatio`]
+//! reduces `device_rate / 48000` to `up / down`. [`RateConverter::convert`] is
+//! a windowed-sinc polyphase resampler (Kaiser, `beta = 9.0`) that runs on the
+//! timeline worker with caller-owned storage and allocates nothing. Phase
+//! positions are integers, each phase has unit DC gain, and the symmetric
+//! kernel's group delay is exactly `TAPS_PER_PHASE / 2` frames. 48 -> 48 kHz is
+//! a bit-exact copy and integer upsampling copies its pass-through phase. On
+//! one host the output is identical however the input is split into blocks;
+//! across hosts the table depends on the platform's `sin` and `exp`.
 use crate::clock::{ClockError, RateRatio};
 use crate::transport::StereoFrame;
 use core::fmt;

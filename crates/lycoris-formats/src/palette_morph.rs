@@ -53,11 +53,11 @@ pub struct Record {
     pub word_08: u32,
     /// `+0x1C` record stride.
     pub size: u32,
-    /// Payload-relative base float block (`obj+0x48`).
+    /// Payload-relative base float block.
     pub base_at: usize,
-    /// Payload-relative morph float block (`obj+0x4C`).
+    /// Payload-relative morph float block.
     pub morph_at: usize,
-    /// Payload-relative slot-index byte table (`obj+0x50`).
+    /// Payload-relative slot-index byte table.
     pub index_at: usize,
 
     pub first_for_slot: bool,
@@ -458,7 +458,7 @@ pub fn effective_clut_with_values(
     effective_clut_with_record_values(payload, all, slot, stored, limits, live, &[])
 }
 
-/// Apply each exact record's current +0x5C before the legacy index fallback.
+/// Apply each exact record's current parameter (`+0x5C`) before the legacy index fallback.
 /// The caller scopes record offsets to this FPS payload.
 pub fn effective_clut_with_record_values(
     payload: &[u8],

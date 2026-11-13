@@ -76,8 +76,8 @@ fn normal_save_reconstructs_duplicates_and_rolls_back_unowned_producers() -> io:
         } else {
             world.initialize_fresh_equipment_effects(&mut Assets, random)
         };
-        // USA2DFC18: saved byte 10 is cleared and reaches the 900A cure row;
-        // skill C061 fails the 0x61 group test (2E3010). Neither creates.
+        // Saved byte 10 is cleared and reaches the 900A cure row; skill C061
+        // fails the 0x61 group test. Neither creates.
         if failure == 3 {
             assert!(result.is_err());
             assert_eq!(world.session_seed.as_ref().unwrap().state, before);
@@ -317,8 +317,8 @@ fn party_speed_config_survives_publication_and_failed_replacement_rolls_back() -
         world::{PlaybackPolicy, World, party::PartyMutation},
     };
     let mut raw = vec![0; crate::game_state::ITEM_PARAMETER_BYTES];
-    // 0x20FF returns -1 at type table 372D50 (no failure); grow 0x34 draws
-    // the global Random (2E1808), which this caller does not pass.
+    // 0x20FF returns -1 at the type table (no failure); grow 0x34 draws the
+    // global random, which this caller does not pass.
     for (item, effect, value) in [(1usize, 0x2039u16, 30u32), (2, 0x9034, 1)] {
         let row = &mut raw[item * 28..(item + 1) * 28];
         row[6..8].copy_from_slice(&effect.to_le_bytes());
@@ -440,9 +440,9 @@ fn removing_hp_bonus_clamps_current_hp_and_retained_weapon_effect_does_not_poiso
     Ok(())
 }
 
-/// CCampEquipListWindow::OnPush USA3FEBE0/3FEC0C never refuses an effect:
-/// every ID the field ExecuteSpecialEffect_Main admits (220 clear) is an
-/// immediate row, a status or an owned element class.
+/// The camp equip list never refuses an effect: every ID the field special
+/// effect admits (220 clear) is an immediate row, a status or an owned element
+/// class.
 #[test]
 fn every_admitted_field_effect_is_owned() {
     for id in 0..=0xffffu32 {
@@ -450,8 +450,8 @@ fn every_admitted_field_effect_is_owned() {
     }
 }
 
-/// ExecuteSkillSpecialEffect 2DF8CC..2DF908: value = row + rank * 4 with no
-/// bound, so the 3-bit ranks 6 and 7 read the next row's first two words.
+/// The skill special effect: value = row + rank * 4 with no bound, so the
+/// 3-bit ranks 6 and 7 read the next row's first two words.
 #[test]
 fn skill_rank_past_five_reads_into_the_next_row() {
     let rows = [[0x1a, 3, 6, 10, 15, 20], [0x20, 4, 7, 11, 16, 21]];

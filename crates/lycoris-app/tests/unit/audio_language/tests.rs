@@ -49,13 +49,13 @@ impl AssetSource for DamagedEventSource<'_> {
 }
 
 #[test]
-fn retail_sources_validate_all_required_vocals_and_event_failures_before_route_selection()
+fn disc_sources_validate_all_required_vocals_and_event_failures_before_route_selection()
 -> io::Result<()> {
     let (Some(usa), Some(japan)) = (
         std::env::var_os("LYCORIS_USA_ISO"),
         std::env::var_os("LYCORIS_JAPAN_ISO"),
     ) else {
-        eprintln!("skipped: set both supplied retail source paths for complete language preflight");
+        eprintln!("skipped: set both USA and Japan source paths for complete language preflight");
         return Ok(());
     };
     let usa = PathBuf::from(usa);
@@ -162,7 +162,7 @@ fn retail_sources_validate_all_required_vocals_and_event_failures_before_route_s
     Ok(())
 }
 
-/// Voice Language's mixes as ReMiX builds them, and Custom.
+/// Voice Language's mixes, and Custom.
 #[test]
 fn each_choice_gives_every_speaker_a_language() {
     use crate::config::AudioSettings;

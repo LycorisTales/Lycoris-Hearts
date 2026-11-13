@@ -1,4 +1,4 @@
-//! Source-retained equipment fade destinations and native life-controller bridge.
+//! Source-retained equipment fade destinations and the life-controller bridge.
 use super::*;
 use crate::life_controller::LifeControllers;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -78,8 +78,8 @@ impl EquipmentFadeState {
     }
 }
 impl World {
-    /// USA285F70 callback priority3000, AFTER equipment attach2800. Native
-    /// instance presence is retained even when this host lacks destination data.
+    /// Callback priority 0x3000, AFTER the equipment attach (0x2800). Instance
+    /// presence is kept even when this host lacks destination data.
     pub(super) fn equipment_fade_attach(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -161,12 +161,12 @@ impl World {
                 "attached actor has no owned AutoRate instance lifetime (clone/import path)",
             ));
         }
-        //297924 allocates life before297968 tests AutoRate existence.
+        // Life is allocated before the auto-rate existence test.
         self.equipment_fades.life.ensure(id)?;
         Ok(self.equipment_fades.slot(id)?.map(|_| id))
     }
-    /// Flags0,index1,nameNULL; resolve current runtime renderer bindings from
-    /// retained source ordinals, including nullable particle-engine bindings.
+    /// Flags 0, index 1, name NULL; resolve current runtime renderer bindings
+    /// from retained source ordinals, including nullable particle-engine bindings.
     pub(super) fn equipment_fade_play(
         &mut self,
         id: ActorId,
@@ -230,7 +230,7 @@ impl World {
             .ok_or_else(|| io::Error::other("equipment fade life owner absent"))?
             .append_equipment_transparency(number, packed, number, packed)
     }
-    /// Invoke only at native admitted priority50002000. True short-circuits
+    /// Invoke only at the admitted priority 0x50002000. True short-circuits
     /// later submanagers after deleting the owner; this does not advance ramps.
     pub(super) fn character_life_run_timed(
         &mut self,
@@ -252,7 +252,7 @@ impl World {
                     let remaining = f32::from_bits(condition.value) - seconds;
                     self.equipment_fades.life.get_mut(id).unwrap().conditions[index].value =
                         remaining.to_bits();
-                    // Native c.le.s, so NaN does not count as settled.
+                    // `c.le.s`, so NaN does not count as settled.
                     Some(!(remaining <= 0.))
                 }
                 6 => {
@@ -266,8 +266,8 @@ impl World {
                         condition.value as u16 as u32,
                         (condition.value >> 16) as u8 as u32,
                     );
-                    // An attached model with no qualified AutoRate lifetime
-                    // remains unresolved; a native absent instance settles.
+                    // An attached model with no qualified auto-rate lifetime
+                    // remains unresolved; an absent instance settles.
                     let unowned_rate = condition.flags & 0x70 != 0
                         && target.is_some_and(|target| {
                             self.actors.get(target).is_some_and(|a| a.data_attached)

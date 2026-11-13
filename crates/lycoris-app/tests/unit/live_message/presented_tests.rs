@@ -244,8 +244,8 @@ fn an_open_window_draws_its_page_under_the_plate_and_over_the_fade() -> io::Resu
         "{:?}",
         out.diagnostics
     );
-    // The command's copy of the speaker's live personal+0x2C is the plate
-    // text (Rachel after ForConeria's switch), without any roster lookup.
+    // The command's copy of the speaker's live personal name is the plate
+    // text (Rachel after the Cornelia form's switch), without any roster lookup.
     let mut rachel = [0; 16];
     for (target, code) in rachel
         .iter_mut()
@@ -270,10 +270,9 @@ fn an_open_window_draws_its_page_under_the_plate_and_over_the_fade() -> io::Resu
     Ok(())
 }
 
-/// USA _CbEnd 2F3110 releases the page (2F3198..2F31DC) and sets +0x28
-/// (2F31FC); CTalk::Process keeps the talk open until its bars are down
-/// (2EB460..2EB4A8). That open, ended, pageless talk is normal; an open talk
-/// that has not ended and has no page is not.
+/// Ending a talk releases its page and marks it ended, but the talk stays open
+/// until its bars are down. That open, ended, pageless talk is normal; an open
+/// talk that has not ended and has no page is not.
 #[test]
 fn an_ended_talk_waiting_for_its_bars_is_not_a_missing_page() -> io::Result<()> {
     let Some(font) = usa_font()? else {

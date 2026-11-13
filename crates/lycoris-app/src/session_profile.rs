@@ -100,7 +100,7 @@ pub struct SessionProfiles {
     continuation: Option<SessionSeed>,
     result: Option<Arc<ReadySessionSeed>>,
     /// The Profile workspace's document, bound to the next Play by name.
-    /// `None` is the historical behaviour: the seed clone is used unchanged.
+    /// With `None` the seed clone is used unchanged.
     next_play_profile: Option<(String, GameProfile)>,
     pub prompt_open: bool,
     pub choice: InitializerChoice,
@@ -434,9 +434,9 @@ impl SessionProfiles {
         }
     }
 
-    /// Retain a runtime result without modifying the selected profile. This is
-    /// the app half of the console's persistent/config split: an event changes
-    /// the running copy, while Save/Commit is a separate owner action.
+    /// Retain a runtime result without modifying the selected profile: an
+    /// event changes the running copy, while Save/Commit is a separate owner
+    /// action.
     pub fn observe_result(&mut self, result: Arc<ReadySessionSeed>) {
         self.result = Some(result);
     }

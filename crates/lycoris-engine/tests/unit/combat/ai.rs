@@ -275,7 +275,7 @@ fn run(bytes: Vec<u8>) -> (ComThinkEngine, ComThinkShared, Host, AiRunReport) {
 }
 
 #[test]
-fn usa_3d8410_deleted_cure_target_uses_its_team_then_hp_order_and_shared_random() {
+fn deleted_cure_target_uses_its_team_then_hp_order_and_shared_random() {
     let (mut engine, _, mut host, _) = run(commands(&[(0x200d, 1, vec![OTHER])]));
     let mut effect = character(3, 2, 1);
     effect.effect = true;
@@ -333,7 +333,7 @@ fn apc_selection_fixture() -> lycoris_formats::apc::ApcFile {
 }
 
 #[test]
-fn usa_386770_apc_selection_preserves_grab_skip_combo_exclusion_and_prayer_masks() {
+fn apc_selection_preserves_grab_skip_combo_exclusion_and_prayer_masks() {
     let file = apc_selection_fixture();
     let selection =
         AiAttackSelect::from_apc(&file.groups()[0], [0, 2, 0xff, 0xff, 0xff], false).unwrap();
@@ -367,12 +367,12 @@ fn marker(value: f32) -> Vec<u8> {
 }
 
 #[test]
-fn usa_3d7948_scheduler_keeps_damage_and_down_state_body_and_respects_all_locks() {
+fn scheduler_keeps_damage_and_down_state_body_and_respects_all_locks() {
     for status in [1, 9, 10] {
         for lock in 0..=3 {
             let mut source = Source::new();
-            // Serialized +8 onEnter becomes runtime node+C; serialized +C
-            // everyFrame becomes runtime node+8 (InitEngine 0x3D7F48/70).
+            // The serialized on-enter (+8) and every-frame (+C) fields swap
+            // places in the runtime node.
             for (at, value) in [
                 (0x18, 1.0),
                 (0x14, 2.0),
@@ -412,7 +412,7 @@ fn usa_3d7948_scheduler_keeps_damage_and_down_state_body_and_respects_all_locks(
 }
 
 #[test]
-fn usa_3d9380_pop_restores_partial_shelter_bytes_and_one_push_flag() {
+fn pop_restores_partial_shelter_bytes_and_one_push_flag() {
     let mut shared = ComThinkShared::default();
     for i in 0..8 {
         shared.t[i].set_register(AiRegister {
@@ -479,7 +479,7 @@ fn usa_3d9380_pop_restores_partial_shelter_bytes_and_one_push_flag() {
 }
 
 #[test]
-fn usa_3b6fd0_shuffle_matches_forward_rng_consumption_and_checkpoint_digest() {
+fn shuffle_matches_forward_rng_consumption_and_checkpoint_digest() {
     let engine = ComThinkEngine::new(Source::new().finish(), SELF);
     let mut shared = ComThinkShared::default();
     let mut host = Host::new();
@@ -510,8 +510,8 @@ fn usa_3b6fd0_shuffle_matches_forward_rng_consumption_and_checkpoint_digest() {
 }
 
 #[test]
-fn usa_3d91a0_selector_attack_categories_and_combo_consume_native_rng() {
-    // ActAttack's second operand is a nonnegative numeric value, not a target.
+fn selector_attack_categories_and_combo_consume_rng() {
+    // The attack action's second operand is a nonnegative numeric value, not a target.
     let (_, shared, host, _) = run(commands(&[(0x2005, 5, vec![100, 1])]));
     assert_eq!(shared.r[0].bits, 1);
     assert!(
@@ -590,7 +590,7 @@ fn unsafe_pc_unknown_opcodes_register_overflow_and_loops_produce_explicit_latche
 }
 
 #[test]
-fn every_one_of_the_88_retail_commands_executes_its_defined_path() {
+fn every_one_of_the_88_commands_executes_its_defined_path() {
     assert_eq!(RETAIL_OPCODES.len(), 88);
     for opcode in RETAIL_OPCODES {
         let (flags, ops) = match opcode {
@@ -654,10 +654,10 @@ fn every_one_of_the_88_retail_commands_executes_its_defined_path() {
 }
 
 #[test]
-fn usa_ant_1008_step1_waits_for_first_attack_capability_not_timer() {
+fn ant_1008_step1_waits_for_first_attack_capability_not_timer() {
     use crate::combat::action::{ActionCatalog, ActionParameters, ActionState};
 
-    // Exact instruction words at 7A0..7F8 in USA Ant1008 kind8/list1.
+    // Exact instruction words at offsets 0x7A0..0x7F8 of Ant1008 kind8/list1.
     // Decoded source SHA256:
     // 892c73d11d32b6ca2d940d186cd7d21db278e9406391872985bdd6140aa6fc47.
     // Preserve absolute branch addresses and the real global/state/step
@@ -732,7 +732,7 @@ fn usa_ant_1008_step1_waits_for_first_attack_capability_not_timer() {
         assert!(host.actions.is_empty());
     }
 
-    // The native Ant model3 alias admits battle animation type2. This changes
+    // The Ant model3 alias admits battle animation type 2. This changes
     // the factual capability supplied by the host; it does not bypass a wait.
     action.animation_type = 2;
     host.characters[0].can_first_attack = action
@@ -750,9 +750,9 @@ fn usa_ant_1008_step1_waits_for_first_attack_capability_not_timer() {
 }
 
 #[test]
-fn usa_character12_g7_s2_waits_through_attack_approach_before_backstep() {
+fn character12_g7_s2_waits_through_attack_approach_before_backstep() {
     use crate::combat::action::ActionState;
-    // Exact USA character12 kind8/list1 bytes8D78..8DF4, G7.S2 steps7/8.
+    // Exact character12 kind8/list1 bytes 0x8D78..0x8DF4, G7.S2 steps 7/8.
     // Decoded BCB SHA256:
     // 0c8a91c9b4c40eb1404b1b4daaed066cfe1707dbc317f6215924c519cfa89256.
     // Keep absolute branches, eight globals, and G7's seven states.
@@ -855,8 +855,7 @@ fn usa_character12_g7_s2_waits_through_attack_approach_before_backstep() {
 
 #[test]
 fn ai_planar_distance_and_bearing_use_ee_operations() {
-    // GetNearLandscapeDistance 3DF894 `sqrt.s` rounds sqrt(5) to nearest
-    // (ee-division-rounding.md case C).
+    // `sqrt.s` rounds sqrt(5) to nearest.
     assert_eq!(
         commands::xz_distance([0.0; 3], [1.0, 5.0, 2.0]).to_bits(),
         0x400f_1bbd
@@ -869,7 +868,7 @@ fn ai_planar_distance_and_bearing_use_ee_operations() {
 
 #[test]
 fn ai_search_distance_is_the_searchers_vu_length() {
-    // QuickSort 3BAAF0 VSQRT truncates: |(1, 0, 2)| is 0x400F1BBC.
+    // VSQRT truncates: |(1, 0, 2)| is 0x400F1BBC.
     assert_eq!(
         selection::xyz_distance([1.0, 0.0, 2.0], [0.0; 3]).to_bits(),
         0x400f_1bbc

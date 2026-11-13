@@ -91,9 +91,7 @@ pub fn binding_live(
                         &order.durations,
                     )?;
                     selected = Some(*order.textures.get(index).ok_or_else(|| {
-                        io::Error::other(
-                            "SetTexture 0x0027F8D0: selected texture outside FISA pointer table",
-                        )
+                        io::Error::other("selected texture is outside the FISA pointer table")
                     })?);
                 }
             }
@@ -117,9 +115,9 @@ pub fn texture_name(package: &[u8], entry: &texture::Entry<'_>) -> io::Result<[u
                 r.u32(package_offset + 8).map_err(io::Error::other)?,
             ])
         }
-        texture::ImageReference::Unsupported { .. } => Err(io::Error::other(
-            "GetTextureName 0x00244650: unsupported texture reference",
-        )),
+        texture::ImageReference::Unsupported { .. } => {
+            Err(io::Error::other("unsupported texture reference"))
+        }
     }
 }
 
@@ -244,9 +242,7 @@ pub fn binding(
             )?;
 
             selected = Some(*order.textures.get(index).ok_or_else(|| {
-                io::Error::other(
-                    "SetTexture 0x0027F8D0: selected texture outside FISA pointer table",
-                )
+                io::Error::other("selected texture is outside the FISA pointer table")
             })?);
         }
     }

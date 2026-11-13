@@ -1,11 +1,11 @@
-//! USA CMosaicFilterForMyopia (0x3B1950 / 0x3B1AE0). The controller
-//! advances once per native Run, independently of the scene Sync value.
+//! The myopia mosaic filter. The controller advances once per game update,
+//! independently of the scene sync value.
 
 #[serde_with::serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MyopiaFrame {
     pub intensity: f32,
-    /// CManager append serial, independent of the owning character slot.
+    /// The manager's append serial, independent of the owning character slot.
     pub registration: u64,
     /// Retained filters continue drawing after controlled-hero changes.
     /// ActorStore bounds one filter per live owner to196, in task order.
@@ -52,11 +52,11 @@ impl MyopiaFrame {
     }
     pub const HALF_EXTENT: f32 = 1000.0;
     pub const UV_SCALE: f32 = f32::from_bits(0x3f78_51ec);
-    /// SetMosaicLevel(1), native CLAMP.WMS/WMT=REGION_REPEAT.
+    /// Mosaic level 1, with CLAMP.WMS/WMT=REGION_REPEAT.
     pub const TEXEL_MASK: u32 = 0x1f8;
 
-    /// PrepareForRendering 0x306318 uses CVT.W, whose normal mode rounds
-    /// to the nearest even integer. RGB remains GS neutral 128.
+    /// The EE's CVT.W rounds to the nearest even integer in its normal mode.
+    /// RGB remains GS neutral 128.
     pub fn alpha(self) -> u8 {
         (128.0 * self.intensity).round_ties_even() as u8
     }
@@ -75,7 +75,7 @@ pub struct MyopiaMosaic {
 }
 
 impl MyopiaMosaic {
-    /// Native pool exhaustion immediately selects intensity one. The host
+    /// Pool exhaustion immediately selects intensity one. The host
     /// supplies allocation availability; a missing source is not exhaustion.
     pub fn new(controller_available: bool, neglected: bool) -> Self {
         Self {
@@ -90,16 +90,16 @@ impl MyopiaMosaic {
         self.neglected = neglected;
     }
     pub fn run(&mut self, paused: bool) {
-        // InitObject 0x3067AC defers drawing until the second base Run
-        // clears object flag 0x40. This counter also runs while paused.
+        // Drawing is deferred until the second base update clears object flag
+        // 0x40. This counter also runs while paused.
         self.warmup = self.warmup.saturating_sub(1);
         if !self.controller || paused {
             return;
         }
         self.elapsed += f32::from_bits(0x3d08_8889);
-        // AddControlPoint accepts null tangents as zero (0x1D2EF0).
-        // GetCoefficient 0x21E5C0 uses this multiplication order. The
-        // after-range controller retains the final value at elapsed >= 1.
+        // Null tangents count as zero, and the coefficient uses this
+        // multiplication order. The after-range controller retains the final
+        // value at elapsed >= 1.
         self.intensity = if self.elapsed >= 1.0 {
             1.0
         } else {
@@ -135,8 +135,8 @@ pub struct MyopiaCureParameters {
     pub texture_scale_multiplier: f32,
 }
 impl MyopiaCureParameters {
-    /// USA 0x3B1700..0x3B179C. Widescreen reads Radi.config bit1, rather
-    /// than estimating the aspect ratio from the output surface.
+    /// Widescreen reads the config's widescreen bit rather than estimating the
+    /// aspect ratio from the output surface.
     pub fn from_lens(
         near: f32,
         scale_254: f32,
@@ -161,7 +161,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn usa_myopia_is_zero_tangent_hermite_with_fixed_run_clock() {
+    fn myopia_is_zero_tangent_hermite_with_fixed_run_clock() {
         let mut mosaic = MyopiaMosaic::new(true, false);
         assert!(mosaic.frame().is_none());
         mosaic.run(true);
@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(immediate.frame().unwrap().intensity, 1.0);
     }
     #[test]
-    fn usa_cure_emission_uses_lens_and_config_aspect() {
+    fn cure_emission_uses_lens_and_config_aspect() {
         let normal =
             MyopiaCureParameters::from_lens(100.0, 2.0, 0.5, std::f32::consts::FRAC_PI_2, false);
         let wide =

@@ -4,8 +4,8 @@ use super::{
 };
 use crate::wait::TriggerRecord;
 
-/// USA2F3448/2AB8E0: live animation attachment plus raw file read bits.
-/// Both script waits and battle lifecycle loading must accept ready status4.
+/// Live animation attachment plus raw file read bits. Both script waits and
+/// battle lifecycle loading must accept ready status 4.
 pub(super) fn animations_loading(world: &World) -> bool {
     super::loading::animations_loading(world)
 }
@@ -52,7 +52,7 @@ pub(super) fn check_trigger(host: &mut WorldHost<'_>, record: &mut TriggerRecord
             unowned(
                 host.world,
                 "session.trigger.sound_state_unowned",
-                "trigger type 13 needs audio runtime+0x68 and +0x50, written by audio runtime run and reset sound system; this session publishes audio requests but runs no sound task",
+                "trigger type 13 needs two sound-runtime fields that the sound task writes; this session publishes audio requests but runs no sound task",
             );
             None
         }
@@ -87,9 +87,9 @@ fn background_animation(world: &mut World, record: TriggerRecord) -> Option<bool
             }
         }
     }
-    // USA2F3DFC/2F3E34/2F3E6C: background+14EC IsWorking(kind,
-    // maskFF,NULL,false). Unlike animation flag1, these manager checks
-    // ignore the resolved payload object, child flag and rate index.
+    // The background manager's working checks (kind, mask 0xFF, no object).
+    // Unlike animation flag 1, these manager checks ignore the resolved payload
+    // object, child flag and rate index.
     for (bit, kind) in [(0x0002u16, 1u8), (0x0004, 3), (0x0008, 5)] {
         if record.flags & bit != 0 && world.map.auto_rate.kind_is_working(kind) {
             return Some(true);
@@ -99,7 +99,7 @@ fn background_animation(world: &mut World, record: TriggerRecord) -> Option<bool
         unowned(
             world,
             "session.trigger.background_object_rate_unowned",
-            "trigger type 10 flag 0x0010 holds while the float at [[record+0x04]+0x3E4]+0xAAC is non-zero; neither field is modelled",
+            "trigger type 10 flag 0x0010 holds while the background object's rate is non-zero; that field is not modelled",
         );
         unowned_bit = true;
     }
@@ -374,21 +374,20 @@ fn fade(world: &mut World, flags: u16) -> bool {
 fn camera(world: &mut World, flags: u16) -> Option<bool> {
     let system = &world.camera_system.system;
     if flags & 1 != 0 && system.is_movement_waiting() {
-        return Some(true); // Native OR returns before vibration qualification.
+        return Some(true); // The OR returns before vibration qualification.
     }
-    // USA CVariousTrigger::Checking 2F38F0..2F3964: flag 2 holds while the
-    // camera's position vibration list (+0x280) is non-empty, flag 4 while
-    // the target's (+0x2A0) is. Opcode 0x57 fills both.
+    // Flag 2 holds while the camera's position vibration list is non-empty,
+    // flag 4 while the target's is. Opcode 0x57 fills both.
     Some(system.vibration_waiting(flags & 2 != 0, flags & 4 != 0))
 }
 
 fn map_change(world: &mut World, flags: u16) -> Option<bool> {
     match flags {
-        // USA 2F3D38..68: the application request is tested before the
-        // background manager's low-six-bit transition mode.
+        // The application request is tested before the background manager's
+        // low-six-bit transition mode.
         0 => Some(world.application.flags_174 & 1 != 0 || world.background_mode_low6() != 0),
-        // USA 2F3D70..8C: these bits are the pending time-change mode.
-        // A retained transition record is not this request byte.
+        // These bits are the pending time-change mode. A retained transition
+        // record is not this request byte.
         1 => Some(world.application.flags_174 & 0x0c != 0),
 
         _ => Some(false),

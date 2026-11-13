@@ -41,7 +41,7 @@ pub enum LinkAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LinkGap {
-    /// Native DInfo text setter accepts only IDs 1..10.
+    /// The detail-info text setter accepts only IDs 1..10.
     DetailIdOutOfRange(u8),
 
     RankIdOutOfRange(u8),
@@ -52,16 +52,16 @@ pub struct LinkState {
     pub stage: LinkStage,
     /// Navi cursor userdata, four equipped Link slots.
     pub slot: u8,
-    /// Four native equipped IDs, mirrored for presentation at Run boundaries.
+    /// Four equipped IDs, mirrored for presentation at Run boundaries.
     pub equipped_ids: [u8; 4],
 
     pub list_rows: Vec<u8>,
-    /// List cursor index; `list_rows.len()` is native userdata 11 (Return).
+    /// List cursor index; `list_rows.len()` is userdata 11 (Return).
     pub list_cursor: u8,
-    /// Equipped ID captured in list+0xEC at construction, not reread live.
+    /// Equipped ID captured by the list at construction, not reread live.
     pub list_equipped_id: u8,
-    /// Rank cursor: native userdata 1..party-1 less one (rank rows 1..3),
-    /// then 4 for native userdata 5 (confirm).
+    /// Rank cursor: userdata 1..party-1 less one (rank rows 1..3),
+    /// then 4 for userdata 5 (confirm).
     pub rank_cursor: u8,
 
     pub selected_rank: Option<u8>,
@@ -70,7 +70,7 @@ pub struct LinkState {
     pub list_result: i16,
     /// Rank child result: 1 cancel, 2 commit.
     pub rank_result: u8,
-    /// Native -1 means an unset/invalid rank before edits. The writer maps
+    /// A -1 means an unset/invalid rank before edits. The writer maps
     /// it to sentinel seven only when the rank child commits.
     pub ranks: [i8; 4],
     /// Read-only DInfo overlays Navi or List without closing that child.
@@ -88,10 +88,9 @@ pub struct LinkState {
     child_clock_bits: u32,
     detail_clock_bits: u32,
     diagram_clock_bits: u32,
-    /// Closed DInfo windows still playing their exit (CCampDtlCmtWinBase
-    /// DeleteThis 31B7E0: PlayExitAnim +0xE4 = PAF 8, set by the constructor
-    /// 31B964), newest last. They stay in the window list until it ends and
-    /// count for the Square guards 3F8D5C / 3F9924.
+    /// Closed detail-info windows still playing their exit animation (PAF 8),
+    /// newest last. They stay in the window list until it ends and count for
+    /// the Square guards.
     #[serde(default)]
     detail_exits: [Option<(u8, u32)>; 2],
     /// Which DInfo window this is: a count bumped at each open, kept by the
@@ -155,8 +154,8 @@ impl LinkState {
         }
         self.rank_view_ready = true;
         self.rank_view_id = id;
-        // RefreshRankWindow 3F8000 -> RefreshData 3F8100: id 0 leaves -1,
-        // ids 11..14 read their rows past the table (see `rank_rows`).
+        // Refreshing the rank window: id 0 leaves -1, ids 11..14 read their
+        // rows past the table (see `rank_rows`).
         self.rank_view_ranks = read_ranks(flags, id);
         self.rank_refresh_pending = true;
     }
@@ -192,8 +191,8 @@ impl LinkState {
         self.detail_exits
             .map(|exit| exit.map(|(id, bits)| (id, f32::from_bits(bits))))
     }
-    /// DInfo windows in the window list (GetSingleID 1, 412D70): the open
-    /// one and the exiting ones.
+    /// Detail-info windows in the window list: the open one and the exiting
+    /// ones.
     pub fn detail_windows(&self) -> usize {
         usize::from(self.detail_id.is_some()) + self.detail_exits.iter().flatten().count()
     }
@@ -263,11 +262,10 @@ impl LinkState {
             .collect()
     }
 
-    /// One CCampCursor::Run (USA31ECA0) over the Link stop windows.
-    /// `pressed` is the new-press word (Radi+0x54E) their OnPush reads;
-    /// `repeat` is the repeat word (Radi+0x54C) the cursor's own
-    /// Up/Down/Left/Right moves read at 31F368..31F55C. `party` is the
-    /// provider's vtable+0x20 count (40F3A0) that sizes the Rank points.
+    /// One camp-cursor update over the Link stop windows. `pressed` is the
+    /// new-press word their push handlers read; `repeat` is the repeat word the
+    /// cursor's own Up/Down/Left/Right moves read. `party` is the provider's
+    /// party count that sizes the Rank points.
     pub fn run_input(
         &mut self,
         pressed: u16,
@@ -294,8 +292,8 @@ impl LinkState {
         }
     }
 
-    /// USA Link OnPush invokes the shared CCampSound callbacks. The cursor
-    /// callback is emitted only when the native cursor changes userdata.
+    /// The Link push handlers invoke the shared camp sound callbacks. The
+    /// cursor callback is emitted only when the cursor changes userdata.
     pub fn run_input_with_sound(
         &mut self,
         pressed: u16,
@@ -312,8 +310,8 @@ impl LinkState {
         let cursor = (self.slot, self.list_cursor, self.rank_cursor);
         let action = self.run_input(pressed, repeat, party, flags)?;
         let sound = if detail {
-            // CCampLinkNaviWindow/ListWindow::OnPush, USA3F97DC/3F8D58:
-            // any press dismisses DInfo; directions/Start alone are silent.
+            // The navi and list push handlers: any press dismisses the detail
+            // window; directions/Start alone are silent.
             (pressed & 0xef0f != 0).then_some(CampSound::Ok)
         } else if matches!(stage, LinkStage::Navi | LinkStage::List | LinkStage::Rank) {
             if pressed & CROSS != 0 {
@@ -332,8 +330,8 @@ impl LinkState {
                 } else if self.detail_id.is_some() {
                     Some(CampSound::Ok)
                 } else if zero_row {
-                    // DispLinkDInfoWindow(0) warns (3F9284..3F9298), then the
-                    // List OnPush plays OK (3F8D88).
+                    // Showing the detail window for 0 warns, then the list's
+                    // push plays OK.
                     return Ok((action, vec![CampSound::Warning, CampSound::Ok]));
                 } else {
                     Some(CampSound::Warning)
@@ -386,12 +384,13 @@ impl LinkState {
                     self.stage = LinkStage::Navi;
                     self.show_navi_slot_rank(flags);
                 } else {
-                    // Native result 1 recreates the list child and refreshes
+                    // Result 1 recreates the list child and refreshes
                     // the candidate hint after discarding uncommitted swaps.
                     self.ranks = read_ranks(flags, self.candidate_id);
                     self.list_rows = Self::available_ids(flags);
-                    // Navi Work passes its chosen candidate as List+0xEC;
-                    // it does not recapture the old equipped slot ID.
+                    // The navi passes its chosen candidate as the list's
+                    // equipped id; it does not recapture the old equipped slot
+                    // ID.
                     self.list_equipped_id = self.candidate_id;
                     self.list_cursor = initial_list_cursor(&self.list_rows, self.candidate_id);
                     self.stage = LinkStage::List;
@@ -422,23 +421,22 @@ impl LinkState {
             self.stage = LinkStage::Returning;
             return Ok(LinkAction::NaviClosed);
         } else if pressed & SQUARE != 0 {
-            // 3F98DC..3F9928: two detail windows in the list return silently.
+            // Two detail windows in the list return silently.
             if self.detail_windows() >= 2 {
                 return Ok(LinkAction::None);
             }
             let id = Self::slot_id(flags, self.slot).unwrap_or(0);
-            // 3F9974..3F997C: a nonzero slot id goes to DispLinkDInfoWindow
-            // 3F9260 with no range test; 0 only warns (3F99A0).
+            // A nonzero slot id opens the detail window with no range test; 0
+            // only warns.
             if id != 0 {
                 self.open_detail(id);
                 self.detail_clock_bits = 0.0f32.to_bits();
             }
         } else {
-            // CCampLinkNaviWindow::SetCursorPoints USA3F9B28..3F9BC0: every
-            // other slot links Up to 1, Down to 3, Left to 0 and Right to 2.
-            // CCampCursor::Run 31F368..31F55C tests the repeat word in that
-            // order and passes over a direction whose link is null, which
-            // is the slot the cursor is already on.
+            // Every other slot links Up to 1, Down to 3, Left to 0 and Right to
+            // 2. The cursor tests the repeat word in that order and passes over
+            // a direction whose link is null, which is the slot the cursor is
+            // already on.
             for (direction, slot) in [(UP, 1), (DOWN, 3), (LEFT, 0), (RIGHT, 2)] {
                 if repeat & direction != 0 && self.slot != slot {
                     self.slot = slot;
@@ -459,16 +457,15 @@ impl LinkState {
         if pressed & CROSS != 0 {
             let result = self.list_rows.get(usize::from(self.list_cursor)).copied();
             match result {
-                // On userdata 11 with captured equipped ID zero, native
+                // On userdata 11 with captured equipped ID zero, the window
                 // invokes the denial callback and leaves the list working.
                 None if self.list_equipped_id == 0 => {}
                 None => {
                     self.list_result = 0;
                     self.stage = LinkStage::ListResult;
                 }
-                // CCampLinkListWindow::OnPush 3F8C88..3F8C94 returns the
-                // row's id (+0xF4[point]) with no range test; Navi Work
-                // 3F94D0 opens the Rank window for any positive id.
+                // The list's push returns the row's id with no range test; the
+                // navi opens the Rank window for any positive id.
                 Some(id) => {
                     self.list_result = i16::from(id);
                     self.stage = LinkStage::ListResult;
@@ -478,23 +475,21 @@ impl LinkState {
             self.list_result = -1;
             self.stage = LinkStage::ListResult;
         } else if pressed & SQUARE != 0 {
-            // 3F8D14..3F8D60: two detail windows in the list return silently.
+            // Two detail windows in the list return silently.
             if self.detail_windows() >= 2 {
                 return Ok(LinkAction::None);
             }
             if let Some(&id) = self.list_rows.get(usize::from(self.list_cursor)) {
-                // 3F8D78..3F8D84: the row's id goes to DispLinkDInfoWindow
-                // 3F9260, which has no range test and creates no window
-                // only for 0 (3F9284).
+                // The row's id goes to the detail window, which has no range
+                // test and creates no window only for 0.
                 if id != 0 {
                     self.open_detail(id);
                     self.detail_clock_bits = 0.0f32.to_bits();
                 }
             }
         } else {
-            // CCampLinkListWindow::SetCursorPoints USA3F8F40..3F8F78 links
-            // the rows and Return (userdata 11) into one Up/Down ring, which
-            // CCampCursor::Run follows from the repeat word.
+            // The rows and Return (userdata 11) link into one Up/Down ring,
+            // which the cursor follows from the repeat word.
             move_vertical_ring(
                 &mut self.list_cursor,
                 self.list_rows.len() as u8 + 1,
@@ -508,11 +503,10 @@ impl LinkState {
     fn run_rank(&mut self, pressed: u16, repeat: u16, party: u8) -> Result<LinkAction, LinkGap> {
         if pressed & CROSS != 0 {
             if let Some(selected) = self.selected_rank.take() {
-                // CCampLinkRankWindow::OnPush USA3F8568 calls SwapChrIndex
-                // (3F8050) with the selected and the hovered userdata, which
-                // are cursor + 1: it exchanges the two ranks[] entries that
-                // hold those values and changes nothing when either value
-                // has no holder.
+                // The rank window's push swaps the selected and the hovered
+                // userdata, which are cursor + 1: it exchanges the two ranks[]
+                // entries that hold those values and changes nothing when
+                // either value has no holder.
                 if self.rank_cursor < 4 && selected != self.rank_cursor {
                     let holder = |ranks: &[i8; 4], cursor: u8| {
                         ranks.iter().rposition(|&rank| rank == (cursor + 1) as i8)
@@ -624,12 +618,10 @@ fn write_bits(flags: &mut EventFlags, start: u32, count: u32, value: u32) {
     }
 }
 
-/// Rows 11..14 of the Link rank table: CCampLinkRankWindow::RefreshData
-/// 3F8160..3F8180 and SetLinkRankData 3F7F68..3F7F84 index the halfword
-/// pairs (first flag, flag count) at 0x3726B0 + (id - 1) * 0x10 with no
-/// range test. Past the ten Link rows lie the constant words at
-/// 0x372750..0x37278F (a jump table); read as pairs they name flags from
-/// 0xEF40 on, 0x2A each.
+/// Rows 11..14 of the Link rank table: the rank lookups index the halfword
+/// pairs (first flag, flag count) at `(id - 1) * 0x10` into the table with no
+/// range test. Past the ten Link rows lie constant words (a jump table); read
+/// as pairs they name flags from 0xEF40 on, 0x2A each.
 const RANK_FLAG_ROWS_PAST: [[(u16, u16); 4]; 4] = [
     [
         (0xEF40, 0x2A),
@@ -657,10 +649,9 @@ const RANK_FLAG_ROWS_PAST: [[(u16, u16); 4]; 4] = [
     ],
 ];
 
-/// The (first flag, count) pairs for a Link id; `None` for id 0 (RefreshData
-/// 3F814C leaves -1) and for ids from 15 on, whose rows lie in data that is
-/// not constant (0x3727E0 on is ~CCharacterFallControl::msc_vFieldJumpMove)
-/// and that no List row reaches (its four-bit ids stop at 14).
+/// The (first flag, count) pairs for a Link id; `None` for id 0 (left -1) and
+/// for ids from 15 on, whose rows lie in data that is not constant and that no
+/// List row reaches (its four-bit ids stop at 14).
 fn rank_rows(id: u8) -> Option<[(u32, u32); 4]> {
     match id {
         1..=10 => Some(RANK_FLAG_STARTS[usize::from(id - 1)].map(|start| (u32::from(start), 3))),
@@ -672,13 +663,13 @@ fn rank_rows(id: u8) -> Option<[(u32, u32); 4]> {
     }
 }
 
-/// CRadiApp::GetConfigEventFlag 276FC0 reads 0 for a flag of 0x2000 or more.
+/// A config event flag of 0x2000 or more reads 0.
 fn config_flag(flags: &EventFlags, flag: u32) -> bool {
     flag < 0x2000 && flags.get(flag)
 }
 
-/// RefreshData 3F8190..3F81D8: the count bits OR'ed at shift `i` (sllv uses
-/// its low five bits), then a value of 4 or more is -1.
+/// The count bits OR'ed at shift `i` (the shift uses its low five bits), then a
+/// value of 4 or more is -1.
 fn read_ranks(flags: &EventFlags, id: u8) -> [i8; 4] {
     let Some(rows) = rank_rows(id) else {
         return [-1; 4];
@@ -691,9 +682,8 @@ fn read_ranks(flags: &EventFlags, id: u8) -> [i8; 4] {
     })
 }
 
-/// SetLinkRankData 3F7F40..3F7FC4: a rank outside 0..3 writes 7; each of the
-/// count flags takes the next low bit. CRadiApp::SetConfigEventFlag 277000
-/// ignores a flag of 0x2000 or more.
+/// A rank outside 0..3 writes 7; each of the count flags takes the next low
+/// bit. Setting a config event flag of 0x2000 or more is ignored.
 fn write_ranks(flags: &mut EventFlags, id: u8, ranks: [i8; 4]) {
     let Some(rows) = rank_rows(id) else {
         return;
@@ -724,12 +714,11 @@ fn move_vertical_ring(cursor: &mut u8, count: u8, pressed: u16) {
     }
 }
 
-/// CCampLinkRankWindow::SetCursorPoints USA3F86B0: the points are userdata
-/// 1..party-1 (cursor 0..party-2; camp+0x14 stops at four, 4114AC), then
-/// userdata 5 (cursor 4) while no rank is selected (+0xEC < 0). 3F8790..3F87D0
-/// links each point Down to the next and that one Up to it; table slot 0
-/// stays null, so neither end wraps. CCampCursor::Run 31F368..31F45C follows
-/// Up, else Down, from the repeat word.
+/// The rank cursor's points are userdata 1..party-1 (cursor 0..party-2; the
+/// party stops at four), then userdata 5 (cursor 4) while no rank is selected.
+/// Each point links Down to the next and that one Up to it; table slot 0 stays
+/// null, so neither end wraps. The cursor follows Up, else Down, from the
+/// repeat word.
 fn move_rank_cursor(cursor: &mut u8, party: u8, confirm: bool, repeat: u16) {
     let rows = party.saturating_sub(1).min(3);
     let up = if *cursor == 4 {

@@ -3,8 +3,8 @@ use lycoris_formats::evd::Instruction;
 
 #[test]
 fn curve_15_holds_its_second_vertex_at_the_start_color() -> std::io::Result<()> {
-    // USA 32E220 row [0, FFFFFFFF, denormal, 0]: mul.s 2B121C clamps the
-    // second delay to -max, so cvt.w.s 2B0F44 keeps its t below zero.
+    // Fade row [0, FFFFFFFF, denormal, 0]: mul.s clamps the second delay to
+    // -max, so cvt.w.s keeps its t below zero.
     let mut fade = lycoris_engine::fade::ColorFade::new(0, 0x8000_0000, 4., 0x11, 15)?;
     for _ in 0..4 {
         fade.run(1., false)?;
@@ -174,7 +174,7 @@ fn fade_requests_preserve_mode_controls_and_lazy_color() -> std::io::Result<()> 
         )
         .is_err()
     );
-    // USA2D7E08: presets 2..14 colour with the handler's int (slot or -1).
+    // Presets 2..14 colour with the handler's int (slot or -1).
     for (control, register, start, end) in [
         (0x2000, 7, 0x8000_0007, 7),
         (0xe001, u32::MAX, u32::MAX, u32::MAX),

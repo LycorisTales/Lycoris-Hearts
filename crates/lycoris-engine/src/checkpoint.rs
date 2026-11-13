@@ -1,16 +1,15 @@
 //! `SessionCheckpoint`: complete restorable simulation state.
 //!
-//! A checkpoint holds script slots, world state, RNG, actor/dynamics/particle
-//! state, camera, messages and logical audio decoder/sequence positions. A
-//! session snapshot (`.lycostate`) is a checkpoint at the saved tick plus the
-//! few session fields outside it (`crate::session`). The engine keeps no
-//! history of checkpoints: a host that rewinds keeps its own snapshots and
-//! the inputs recorded between them.
+//! A checkpoint holds script slots, world state, RNG, actor/dynamics/particle state, camera,
+//! messages and logical audio decoder/sequence positions. A session snapshot (`.lycostate`) is a
+//! checkpoint at the saved tick plus the few session fields outside it (`crate::session`). The
+//! engine keeps no history of checkpoints: a host that rewinds keeps its own snapshots and the
+//! inputs recorded between them.
 //!
 //! # What is deliberately absent
 //!
-//! GPU objects and physical device queues are absent. Dynamic particle state
-//! is copied; immutable map particle assets are shared.
+//! GPU objects and physical device queues are absent. Dynamic particle state is copied; immutable
+//! map particle assets are shared.
 use crate::{
     actors::ActorStore,
     background::{BackgroundSlot, BackgroundSlots},
@@ -123,8 +122,8 @@ pub struct WorldState {
     /// Pad policy progress and the last decision mask. Held/edge and the
     /// current `run_input` are rebuilt at the next Run boundary.
     pub pad: crate::world::pad::PadState,
-    /// CRadiPad::ReadPad's stored stick words (USA 2BE1F0..2BE220); the next
-    /// ReadPad's sign-flip zeroing (2BDEE0) reads them.
+    /// The pad's stored stick words; the next read's sign-flip zeroing reads
+    /// them.
     pub warp_axis: [i16; 2],
     pub right_stick_axis: [i16; 2],
 
@@ -454,16 +453,11 @@ impl WorldState {
 
     /// Everything this state retains, for a host that budgets checkpoints.
     ///
-    /// `playback-session.md` section 8 open item (d): the figure this replaces
-    /// costed an actor at `live() * size_of::<Actor>()`, which sees neither the
-    /// 196-slot array a store always holds nor a single one of the animation
-    /// stage's buffers — the sampled pose, the applied state and the complement
-    /// copy frozen at the last switch are three `Vec`s behind
-    /// [`crate::animation_driver::ActorAnimation`], and on `757/2` they are
-    /// most of a checkpoint. Every term below is capacity-based and every owned
-    /// buffer answers for itself through its own `retained_bytes`, so a new
-    /// per-actor `Vec` is counted the day it is added rather than the day
-    /// someone notices a budget drifting.
+    /// Every term below is capacity-based and every owned buffer answers for
+    /// itself through its own `retained_bytes`, so a new per-actor `Vec` is
+    /// counted the day it is added. The 196-slot actor array and the animation
+    /// stage's buffers behind [`crate::animation_driver::ActorAnimation`] are
+    /// most of a checkpoint.
     pub fn retained_bytes(&self) -> usize {
         #[cfg(feature = "step2-debug")]
         let debug_bytes = self.debug_runtime.retained_bytes()
@@ -590,13 +584,13 @@ pub struct SessionCheckpoint {
     /// The generation the checkpoint was taken under. Restoring across a
     /// generation boundary is refused: the prepared event behind it changed.
     pub generation: SessionGeneration,
-    /// All 48 `SCR_DATA` slots, live and free.
+    /// All 48 script-data slots, live and free.
     pub slots: Vec<ScriptSlot>,
     pub flags: EventFlags,
     #[serde_as(as = "[_; 256]")]
     pub values: [u32; 256],
-    /// `gdwRBuf` and `gnRandPos`: the Knuth subtractive generator's whole
-    /// state, so a replay draws the identical sequence.
+    /// The Knuth subtractive generator's whole state (table and position), so
+    /// a replay draws the identical sequence.
     #[serde_as(as = "([_; TABLE_WORDS], _)")]
     pub rng: ([u32; TABLE_WORDS], u32),
     pub world: WorldState,

@@ -163,7 +163,7 @@ fn character_euler_channels_materialize_before_dynamics_reads_the_pose() -> io::
 }
 
 #[test]
-fn second_controller_uses_default_dispatch_and_the_native_apply_once_gate() -> io::Result<()> {
+fn second_controller_uses_default_dispatch_and_the_apply_once_gate() -> io::Result<()> {
     let mut scale = vector_channel(9);
     scale.per_object_flag = 1;
     scale.keys = Keys::Vector(vec![VectorKey {

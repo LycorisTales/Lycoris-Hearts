@@ -1,26 +1,15 @@
-//! The particle engines whose quads are in CAutoFocus's Z readback.
+//! The particle engines whose quads are in the auto-focus Z readback. Their
+//! quads are built as the renderer builds them (`lycoris_render::particle_draw`).
 //!
-//! Retail (USA, read this pass):
-//!
-//! - CParticleEngine::IsTransparent 202260..202328 picks the paint bucket:
-//!   `+0x210 ? 2 : 0`, `+0x59D` bit 4 → 10, `+0x6C & 0x1000` → 7, renderer
-//!   (`+0xAED`) 5 → 8, `+0xAEE == 0` → the default, then layer (`+0xAEC`)
-//!   0 → 1, 1 → 5, 2 → 2, 3 → 3, else the default. MakePaintingListSub
-//!   paints lists 8 and 9 after list 7, where the store sits (1F2AB8,
-//!   1F2C80), so an engine in bucket 8 or more is not in the readback.
-//! - CParticleEngine::SetAttribute 2004A8..200530: with an element (`+0x618`)
-//!   `+0xAEE` = 1 when a pass byte (`+0x0C`, `+0x01` of them) is non-zero,
-//!   untouched otherwise; without one, `+0xAEE` = the blend index; state
-//!   `+0x2C` = 1 for a non-zero blend index.
-//! - ZBUF_1.ZMSK is VU 0x0F.y | VU 0x61.w (the particle programs' first
-//!   chunk, DEBUG microcode as `fix-particles-b.md` reads it, not re-read
-//!   here): packet `+0x104` (any of the element's `+0x0C..+0x0F` bytes, or
-//!   `+0x210` without one) OR the blend index.
-//! - TEST_1 is the camera's (PrepareForRendering 201E74..201ED0): ATST
+//! - Paint bucket: forced transparency 2 (else 0), extended transparency → 10,
+//!   draw flag 0x1000 → 7, renderer 5 → 8, a clear attribute byte → the default,
+//!   then layer 0 → 1, 1 → 5, 2 → 2, 3 → 3, else the default. Buckets 8 and up
+//!   paint after the store in list 7, so they are not in the readback.
+//! - Attribute byte: with an element, 1 when a pass byte is non-zero (else
+//!   untouched); without one, the blend index.
+//! - ZBUF_1.ZMSK is any of the element's four pass bytes (or forced transparency
+//!   without an element) OR the blend index. TEST_1 is the camera's: ATST
 //!   GREATER, AREF 0, AFAIL KEEP, so a pixel whose alpha is 0 writes no Z.
-//!
-//! The quads are built as the renderer builds them from the engine's
-//! published elements (`lycoris_render::particle_draw` / `sprites`).
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use super::depth::{AlphaPlane, BlockBounds, Face, FaceAlpha, Surface};
@@ -31,11 +20,11 @@ use std::sync::Arc;
 
 const SEGMENT_LIMIT: usize = 65_536;
 const NODE_LIMIT: usize = 65_536;
-/// `SSFPARTICLE+0x2F`, the ALPHA_1 table index.
+/// The SSF particle node's byte 0x2F: the ALPHA_1 table index.
 const BLEND_INDEX: usize = 0x2f;
-/// MakePaintingListSub's lists before and including the store's list 7.
+/// The first paint list after the store's list 7.
 const FIRST_LIST_AFTER_STORE: u8 = 8;
-/// The element colour ceiling (`_$Vu1ShaderColorRateEnter` slot 0x2B1).
+/// The element colour ceiling of the VU1 colour-rate shader.
 const ELEMENT_COLOUR_MAXIMUM: f32 = 255.0;
 const IMAGE_BYTES: usize = 16 * 1024 * 1024;
 const VRAM_BYTES: usize = 4 * 1024 * 1024;
@@ -44,11 +33,10 @@ const TEXEL_LIMIT: usize = 4 * 1024 * 1024;
 /// The two readings the engine takes of a `FISP` element's `+0x0C` bytes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ElementBytes {
-    /// A non-zero byte among the element's own passes (SetAttribute
-    /// 2004B4..2004F0).
+    /// A non-zero byte among the element's own passes (read by the attribute
+    /// setup).
     pub any_pass: bool,
-    /// A non-zero byte among `+0x0C..+0x0F` (PrepareForRendering
-    /// 201FE0..202008).
+    /// A non-zero byte among `+0x0C..+0x0F` (read when preparing to render).
     pub any_of_four: bool,
 }
 
@@ -73,9 +61,8 @@ pub fn depth_write_masked(
     packet_104 || blend_index != 0
 }
 
-/// CParticleEngine::IsTransparent 202260..202328 with `+0x210` and
-/// `+0x59D` bit 4 clear (no SetExtendTransparent or runtime layer store
-/// reaches a particle engine the port runs).
+/// The paint bucket, with forced and extended transparency clear (nothing that
+/// sets them reaches a particle engine here).
 #[must_use]
 pub fn bucket(forced_transparent: bool, renderer: u8, transparent: bool, layer: u8) -> u8 {
     if forced_transparent {
@@ -109,7 +96,7 @@ pub enum Shape {
         width: f32,
         tail_alpha_step: f32,
     },
-    /// Renderer 4 with a tail (`SSFPARTICLE+0x1C >= 2`).
+    /// Renderer 4 with a tail (particle record `+0x1C >= 2`).
     Line {
         extend_line: f32,
         width: f32,
@@ -117,7 +104,7 @@ pub enum Shape {
     },
     /// Renderer 3 (and 4 without a tail): the camera-facing quad.
     Sprite,
-    /// Renderer 5, the FilterTexture sprite (bucket 8).
+    /// Renderer 5, the filter-texture sprite (bucket 8).
     Filter,
     /// Renderer 6, the element-local quad.
     Sprite3D,
@@ -368,8 +355,8 @@ impl crate::world::World {
                 let Some(engine) = self.particles.engines.get(engine_index) else {
                     continue;
                 };
-                // MakePaintingListSub skips +0x6C & 0x59 (1F18F4); the
-                // culling bit is the engine's own clip-out state.
+                // Painting skips draw flags & 0x59; the culling bit is the
+                // engine's own clip-out state.
                 if engine.draw_flags & 0x59 != 0 || engine.clip_out.culled {
                     continue;
                 }
@@ -385,8 +372,8 @@ impl crate::world::World {
                 let forced = parameters.clip_out.object_flags & 0x1000 != 0;
                 let untextured = matches!(renderer, 0 | 1 | 2 | 5);
                 let (zmsk, transparent, image) = if untextured {
-                    // No element: SetAttribute stores the blend index to
-                    // +0xAEE (200500). An engine without a readable blend
+                    // No element: the attribute setup stores the blend index to
+                    // the attribute byte. An engine without a readable blend
                     // byte is not drawn by the renderer either.
                     let Some(blend) = fact.blend else {
                         continue;
@@ -410,8 +397,8 @@ impl crate::world::World {
                     let Some(zmsk) = zmsk else {
                         continue;
                     };
-                    // An element with no non-zero pass byte leaves +0xAEE
-                    // unwritten (no code writes it); the renderer reads it as
+                    // An element with no non-zero pass byte leaves the attribute
+                    // byte unwritten (nothing writes it); the renderer reads it as
                     // set, and so does this query.
                     (
                         zmsk,

@@ -1,4 +1,4 @@
-//! Secondary-volume slot lifecycle from 0x2439EC..0x243C38.
+//! Secondary-volume slot lifecycle.
 use std::io;
 
 #[derive(Debug, Clone, Copy)]
@@ -25,9 +25,10 @@ impl<Id: Copy> SecondaryShadows<Id> {
     }
 
     /// Call after mesh/caster/light preparation gates. `selected_rows` already
-    /// reflects sorting and limits; eligible_light_count is counted before limits; row zero uses the primary shadow. The owner
-    /// creates/clones scene objects and releases caster references on destruction.
-    /// A failed allocation/clone is None, which leaves that slot unavailable.
+    /// reflects sorting and limits; `eligible_light_count` is counted before
+    /// limits; row zero uses the primary shadow. The owner creates/clones scene
+    /// objects and releases caster references on destruction. A failed
+    /// allocation/clone is None, which leaves that slot unavailable.
     pub fn prepare(
         &mut self,
         selected_rows: &[u8],

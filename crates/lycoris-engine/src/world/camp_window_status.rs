@@ -11,8 +11,8 @@ impl CampWindowStatus {
         Self::push_with_flags(world, true, true)
     }
 
-    /// USA2C1BF8..2C1C40: false keep_show hides, true halt suspends.
-    /// Camp keeps visibility; Command11 mode1 hides and suspends.
+    /// A false `keep_show` hides and a true `halt` suspends. Camp keeps
+    /// visibility; command 0x11 mode 1 hides and suspends.
     pub fn push_with_flags(
         world: &mut World,
         keep_show: bool,
@@ -83,8 +83,8 @@ fn send(world: &mut World, id: u32, message: i32) -> std::io::Result<()> {
             || id == 0x0f && world.battle.presentation.countdown.is_some()
             || id == 0x15 && world.battle.presentation.tactics.is_some())
     {
-        // PushWindowStatus2C1B70 walks the common native process list;
-        // battle facades participate in the same status/suspend messages.
+        // The status push walks the common process list; battle facades
+        // take part in the same status/suspend messages.
         world.battle_window_message(id as u16, message as u32)?;
     } else {
         world.window_send(id, message, None);

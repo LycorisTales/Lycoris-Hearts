@@ -32,7 +32,7 @@ fn reversing_manual_orbit_cancels_old_velocity_before_applying_acceleration() {
 }
 
 #[test]
-fn timed_capture_offset_uses_native_hermite_and_survives_pause_and_clone() -> io::Result<()> {
+fn timed_capture_offset_uses_hermite_and_survives_pause_and_clone() -> io::Result<()> {
     let mut system = scalar_system();
     system.arm_capture(-1.0);
     system.set_capture_offset([4.0, 6.0, 0.0], false);
@@ -70,7 +70,7 @@ fn timed_capture_offset_uses_native_hermite_and_survives_pause_and_clone() -> io
 
 #[test]
 fn zero_friction_approach_divides_as_the_ee_does() {
-    // CRLHCamera::Run 2C0E50: 0/0 is +Fmax steps and 0 * Fmax a zero stopping
+    // In the orbit camera's step 0/0 is +Fmax steps and 0 * Fmax a zero stopping
     // distance, so a resting camera accelerates toward its target.
     let mut orbit = OrbitCamera {
         limits: [0.1, -0.1, 0.0],
@@ -94,8 +94,8 @@ fn zero_friction_approach_divides_as_the_ee_does() {
 
 #[test]
 fn zero_radius_collision_height_is_fmax_not_nan() -> io::Result<()> {
-    // CRLHCamera::Run 2C150C: 0/0 is +Fmax, and 2C1510..2C151C scale the
-    // height past Fmax, which the eye holds as f32::MAX.
+    // 0/0 is +Fmax, and the following scale takes the height past Fmax,
+    // which the eye holds as f32::MAX.
     let orbit = OrbitCamera {
         flags: 2,
         radius: 0.0,
@@ -108,7 +108,7 @@ fn zero_radius_collision_height_is_fmax_not_nan() -> io::Result<()> {
 
 #[test]
 fn zero_length_orbit_distance_scale_keeps_zero_lanes() {
-    // Command_52 2D72D8: 500/0 is +Fmax and 0 * Fmax is 0 (2D72E4, 2D7334).
+    // Command 0x52: 500/0 is +Fmax and 0 * Fmax is 0.
     let mut orbit = OrbitCamera {
         radius: 0.0,
         height: 0.0,

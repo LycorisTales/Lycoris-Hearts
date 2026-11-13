@@ -159,7 +159,7 @@ fn extracted_payload_decodes_all_three_ranges_and_preserves_input() -> std::io::
 }
 
 #[test]
-fn encoder_consumes_native_rng_and_seals_both_checksums() -> std::io::Result<()> {
+fn encoder_consumes_its_rng_and_seals_both_checksums() -> std::io::Result<()> {
     for (build, size, crc_offset) in LAYOUTS {
         let mut input = vec![0x5a; size];
         input[0x80..0x90].copy_from_slice(b"persistent-state");

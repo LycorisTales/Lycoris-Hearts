@@ -117,8 +117,8 @@ impl MovieInput {
         Self { buttons }
     }
 
-    /// CMovieManager::Run USA2BDC4C..2BDC5C: the repeat word (Radi+0x54C)
-    /// and 0x6008, which is Cross, Circle or Start, stops a skippable movie.
+    /// The pad's repeat word and 0x6008, which is Cross, Circle or Start,
+    /// stops a skippable movie.
     #[must_use]
     pub const fn skip_pressed(self) -> bool {
         self.buttons & (PAD_START | PAD_CIRCLE | PAD_CROSS) != 0
@@ -156,9 +156,9 @@ pub struct MovieState {
     pub state_4c: bool,
     /// Presented-picture count or [`MOVIE_FINISHED`].
     pub presented_5c: i32,
-    /// Previous presented count, manager `+0x60`.
+    /// Previous presented count.
     pub previous_60: i32,
-    /// No-progress VSync accumulator, manager `+0x64`.
+    /// No-progress VSync accumulator.
     pub watchdog_64: f32,
     pub active_id: Option<u16>,
     pub request_serial: u64,

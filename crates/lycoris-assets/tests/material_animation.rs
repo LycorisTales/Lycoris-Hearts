@@ -304,7 +304,7 @@ fn colour_rate_slots_multiply_in_the_engine_order() -> io::Result<()> {
     assert_eq!(rate.combined, [1.0; 4]);
     assert_eq!(rate.extend_transparent, 0);
 
-    // Slot 0 is +0x570, slots 1 and 2 are +0x820 and +0x830.
+    // Slot 0 is the object's own rate, slots 1 and 2 the two extra ones.
     assert!(rate.set_programmable(0, [0.5, 1.0, 1.0, 0.5])?);
     assert_eq!(rate.combined, [0.5, 1.0, 1.0, 0.5]);
     assert_eq!(rate.extend_transparent, 2);

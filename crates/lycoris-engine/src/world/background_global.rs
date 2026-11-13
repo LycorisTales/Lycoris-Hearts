@@ -1,5 +1,5 @@
-//! Primary raw-RBAD state, native Command4C results and source-qualified phases.
-//! This module never prepares sources or substitutes displayed-map identity.
+//! Primary raw-RBAD state, background command 0x4C results and source-qualified
+//! phases. This module never prepares sources or substitutes displayed-map identity.
 
 #[cfg(test)]
 mod world_integration_tests {
@@ -108,8 +108,7 @@ mod world_integration_tests {
         }
     }
     #[test]
-    fn exact_163_and_754_command_pairs_keep_native_results_in_interpreter_trace() -> io::Result<()>
-    {
+    fn exact_163_and_754_command_pairs_keep_their_results_in_interpreter_trace() -> io::Result<()> {
         for (map, offset, fallback) in [(163, 304, 388u32), (754, 448, 503)] {
             for present in [false, true] {
                 let rbad = if present {
@@ -119,7 +118,7 @@ mod world_integration_tests {
                 };
                 let (mut world, mut assets) = fixture_world(map, rbad)?;
                 // Synthetic EVD carrier, embedding unchanged actual command
-                // words at their original byte offsets. It is not the full
+                // words at their source byte offsets. It is not the full
                 // source event and does not claim the omitted prefix ran.
                 let mut bytes = vec![0u8; offset + 28];
                 bytes[..4].copy_from_slice(&0x0144_5645u32.to_le_bytes());
@@ -231,7 +230,7 @@ mod world_integration_tests {
     }
     #[test]
     fn selected_scratch_store_executes_with_the_other_selected_words() -> io::Result<()> {
-        // Command_4c 2D5294 stores RBAD+0x10; nothing in retail reads it back.
+        // Command 0x4C stores RBAD+0x10; nothing reads it back.
         let (mut world, mut assets) = fixture_world(754, actual_header_metadata(754))?;
         assert_eq!(
             world.background_global_command(
@@ -311,7 +310,7 @@ pub enum PreparedRbad {
 }
 
 impl PreparedRbad {
-    /// Decode outside Run. A proved missing member or native magic rejection
+    /// Decode outside the frame. A proved missing member or a magic rejection
     /// is absent; a truncated/failed source read is never an absence answer.
     pub fn from_decoded(raw: Option<&[u8]>) -> io::Result<Self> {
         let Some(raw) = raw else {
@@ -381,8 +380,8 @@ impl BackgroundGlobalOwner {
             phase_offset: 0.0,
         })
     }
-    /// SettingMap reaches this store after the full attach succeeds. Detach
-    /// alone does not call it: native memset ends immediately before +98.
+    /// Map setting reaches this store after the full attach succeeds. Detach
+    /// alone does not call it: its clear stops just short of the phase offset.
     pub fn full_setting_map_phase_reset(&mut self) {
         self.phase_offset = 0.0;
     }
@@ -414,7 +413,7 @@ impl BackgroundGlobalOwner {
     }
 }
 
-/// Invoke only after the actual successful AttachData_Main equivalent.
+/// Invoke only after a successful main map attachment.
 /// Existing serial state is retained, including raw scratch and detached phase.
 pub fn attach_owner(
     owners: &mut BTreeMap<u64, BackgroundGlobalOwner>,
@@ -502,8 +501,9 @@ pub struct GlobalWritePlan {
     pub battle_fallback_map: Option<u16>,
 }
 
-/// Native selected words are in 2/4/8 order, including unsigned low/high halves.
-/// Qualification runs against the entire plan before any selected mutation.
+/// Runs background command 0x4C. Selected words are in 2/4/8 order, including
+/// unsigned low/high halves. Qualification runs against the entire plan before
+/// any selected mutation.
 pub fn command_4c(
     owner: Option<&mut BackgroundGlobalOwner>,
     command: &DecodedCommand,
@@ -537,7 +537,7 @@ pub fn command_4c(
         None
     };
     let phase_offset = if flags & 4 != 0 {
-        // 2D52B4: cvt.s.w under the EE FPU's fixed round-to-zero mode.
+        // cvt.s.w under the EE FPU's fixed round-to-zero mode.
         let signed = next()? as i32;
         Some(r5900::mul(r5900::cvt_s_w(signed), 120.0))
     } else {
@@ -592,18 +592,18 @@ impl EnvironmentPhases {
     }
 }
 
-/// Native +718 global animation frame and GetPlayingAnimationFrame(int 0) are
-/// distinct inputs. USA277D80 leaves the output unwritten for an empty slot;
-/// SetWldFog only reads it when an interface4/5/6 controller exists. Carry that
-/// absence to the prepared consumer instead of evaluating an unused reader.
+/// The global animation frame and slot 0's playing animation frame are
+/// distinct inputs. An empty slot leaves the output unwritten; the world fog
+/// only reads it when an interface 4/5/6 controller exists. Carry that absence
+/// to the prepared consumer instead of evaluating an unused reader.
 pub fn environment_phases(
     owner: &BackgroundGlobalOwner,
     selected_clock_word: u32,
     global_animation_frame: Option<f32>,
     playing_animation_zero: Option<f32>,
 ) -> io::Result<EnvironmentPhases> {
-    // BackGroundProcess 2723F0..27241C and SetWldFog 27A5D4..27A5EC read
-    // slot0+0x98 as an FPU operand. Every register pattern is defined there:
+    // The background process and the world fog read slot 0's phase offset
+    // as an FPU operand. Every register pattern is defined there:
     // exponent 0 reads as zero, results clamp to +/-Fmax and cvt.w.s
     // saturates, so no offset is refused.
     let offset = owner.phase_offset;
@@ -611,7 +611,7 @@ pub fn environment_phases(
     let day = r5900::div(ticks as f32, DAY_FRAME_DIVISOR);
     let background = r5900::add_register(day, offset);
     let quotient = r5900::div_register(offset, 120.0);
-    // 27A5DC/27A5E0: cvt.w.s, then cvt.s.w under the fixed round-to-zero mode.
+    // cvt.w.s, then cvt.s.w under the fixed round-to-zero mode.
     let quantised = r5900::cvt_s_w(r5900::cvt_w_s(quotient));
     let fog_distance = r5900::add_register(day, r5900::mul_register(quantised, 120.0));
     let flags = owner.rbad.as_ref().map_or(0, |raw| raw.source.flags_30);
@@ -623,7 +623,7 @@ pub fn environment_phases(
             unsupported("RBAD selected +718 animation frame owner is unavailable")
         })?;
         // Its readers take it as an FPU operand (exponent 0 is zero). A host
-        // Inf/NaN has no EE producer: the port's own clock arithmetic failed.
+        // Inf/NaN has no EE producer: the clock arithmetic here failed.
         if !frame.is_finite() {
             return Err(unsupported("RBAD +718 frame is a host Inf/NaN"));
         }
@@ -804,8 +804,8 @@ impl super::World {
         let clock_word = self.map.world_clock.current() as u32;
         let global_frame = self.map.animation.frame;
         let mut fallback = self.application.battle_fallback_map;
-        // Flag 2's RBAD+0x10 store (2D5294) has no reader in any USA segment
-        // (main, step0_00, step1_xx, step2_xx), so the store is its whole effect.
+        // Flag 2's RBAD+0x10 store has no reader anywhere in the game, so
+        // the store is its whole effect.
         let result = command_4c(owner.as_mut(), command, &mut fallback, |plan| {
             if let Some(offset) = plan.phase_offset {
                 let mut candidate = original.clone().unwrap();
@@ -978,10 +978,10 @@ mod tests {
     }
     #[test]
     fn authored_754_operands_and_unread_flag_one_are_preserved() {
-        // Exact source EVD instructions from disk960/slot2/member0, whose
-        // SHA256 is pinned in the private contract. Metadata is also extracted
-        // from the real168-byte RBAD; source read/hash verification is a later
-        // SourceAssets/interpreter fixture, not claimed by this unit test.
+        // Exact source EVD instructions from disk960/slot2/member0; the
+        // metadata comes from the real 168-byte RBAD. Source read and hash
+        // verification belong to the SourceAssets/interpreter fixture, not
+        // to this unit test.
         let mut owner = BackgroundGlobalOwner::new(resource(1), &authored_754_metadata()).unwrap();
         let mut fallback = 0;
         let phase = authored(&[0x4c, 2, 0, 0x80, 4, 0, 0, 0, 0, 0, 0, 0], 448);
@@ -1082,7 +1082,7 @@ mod tests {
         assert_eq!(fallback, 503);
     }
     #[test]
-    fn unknown_attached_metadata_is_not_native_missing_pointer() {
+    fn unknown_attached_metadata_is_not_a_missing_pointer() {
         let mut owners = BTreeMap::new();
         let slots = slots([Some(resource(1)), None, None, None]);
         assert!(primary_owner_mut(&mut owners, &slots).is_err());
@@ -1116,7 +1116,7 @@ mod tests {
             .unwrap()
             .phase_offset = -120.0;
         world.delete_background_data(0)?;
-        // Field Step1 (USA384DF4) swaps its preloaded raw file into slot0
+        // Field step 1 swaps its preloaded raw file into slot 0
         // before starting the return event. Both resources name map754.
         let mut pending = world.map.slots.slots().clone();
         pending[1].status = 4;
@@ -1156,8 +1156,8 @@ mod tests {
         assert_eq!(status, 0);
         assert_eq!(owner.phase_offset, r5900::mul(16_777_216.0, 120.0));
     }
-    /// 2723F0 / 27A5D4..27A5EC: a denormal offset reads as zero, and an
-    /// exponent-255 one (1.0 x 2^128 on the EE) saturates SetWldFog's cvt.w.s.
+    /// A denormal offset reads as zero, and an exponent-255 one (1.0 x 2^128 on
+    /// the EE) saturates the world fog's cvt.w.s.
     #[test]
     fn environment_phase_offsets_follow_the_ee_register_domain() {
         let mut owner = BackgroundGlobalOwner::new(resource(1), &prepared(0)).unwrap();

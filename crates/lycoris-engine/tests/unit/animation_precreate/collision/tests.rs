@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn usa_move_radius_selects_broad20_and_visits_children_before_siblings() -> io::Result<()> {
+fn move_radius_selects_broad20_and_visits_children_before_siblings() -> io::Result<()> {
     // Native DFS is Root0 -> child1 -> grandchild3 -> sibling2. A flat array
     // walk would incorrectly choose sibling2's99, while filtering volumes by
     // their disable/channel bits would incorrectly reject grandchild3's box.

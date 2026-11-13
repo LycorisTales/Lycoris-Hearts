@@ -4,7 +4,7 @@ fn le(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
 
-/// ReMiX `186#751/15~0/1` and `/16`: a sixteen-byte RMF member whose packet
+/// A sixteen-byte RMF member (as modded scripts have) whose packet
 /// count lies past the script's decode buffer. The attachment succeeds and no
 /// packet resolves, which is `GetPacketAddress`'s NULL: no window, no error.
 #[test]
@@ -19,7 +19,7 @@ fn a_header_cut_short_resolves_no_packet() -> io::Result<()> {
     Ok(())
 }
 
-/// ReMiX `186#999/3~0/1`: packet 1's offset lands mid-stream and reads a
+/// A modded script whose packet 1 offset lands mid-stream and reads a
 /// speaker word of `0xFF8A2004`. Packet 0 still resolves whole, and packet 1
 /// resolves to its own bytes for the talk runtime to open no window on.
 #[test]

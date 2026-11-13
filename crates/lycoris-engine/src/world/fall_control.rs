@@ -12,7 +12,7 @@ use crate::{
 };
 use std::{cell::RefCell, io};
 
-/// A provider snapshot is leased only on the first native query branch.
+/// A provider snapshot is leased only on the first query branch.
 struct QueryLease<'a> {
     world: &'a World,
     assets: &'a mut dyn EventAssets,
@@ -28,7 +28,7 @@ impl<'a> QueryLease<'a> {
     }
     fn prepared(&mut self) -> io::Result<&mut PreparedFallGround> {
         if self.shadow.is_none() {
-            // CharacterManager's actor walk has published prior actors' Collision
+            // The character manager's actor walk has published prior actors' Collision
             // state before this Move/Option prediction leases the shared query.
             self.shadow = Some(PreparedFallGround::new(self.world, self.assets)?);
         }
@@ -46,25 +46,22 @@ impl FallQueries for QueryLease<'_> {
     }
 }
 
-/// The handler's +0x30 rotation: the rotate's facing times body slope
-/// (ReflectCharaDiffer 28B07C..28B0B0). An attached handler keeps it, like
-/// +0x20, relative to its parent (MakeMatrix 1CEB70..1CEB8C).
-/// The handler's +0x30 quaternion as `handler_quaternion` builds it, for the
-/// collision manager (CharacterRun_Field 2A2630 reads +0x30, publishes it
-/// to Collision+0x50 at 2A2CAC) and GetCharaRotate2 28A3E0.
+/// The handler's rotation quaternion as `handler_quaternion` builds it: the
+/// rotate's facing times body slope. An attached handler keeps it, like its
+/// position, relative to its parent. The collision manager and
+/// [`chara_rotate2`] read it.
 pub(crate) fn handler_rotation(actor: &Actor) -> [f32; 4] {
     handler_quaternion(actor)
 }
 
-/// CCharacter::GetCharaRotate2 28A3E0: CQuaternion::ToEuler 1EA360 of the
-/// handler's +0x30 (a null model leaves the caller's stack, not modelled).
+/// The Euler angles of the handler's rotation quaternion (a character with no
+/// model is not modelled).
 pub(crate) fn chara_rotate2(actor: &Actor) -> [f32; 3] {
     crate::particles::frame::quaternion_to_euler(handler_quaternion(actor))
 }
 
-/// The handler's +0x90 translation (+0x9C/+0xAC/+0xBC), which
-/// GetMoveCollisionPosition 2A1F40..2A1F60 and CharacterRun_Field 2A25E8 read;
-/// zero without a model (+0x5C null, 2A1F28).
+/// The translation of the handler's world matrix, which the move collision
+/// and the field character run read; zero without a model.
 pub(crate) fn handler_translation(actor: &Actor) -> [f32; 3] {
     if !actor.data_attached {
         return [0.0; 3];
@@ -88,14 +85,14 @@ pub(super) fn handler_quaternion(actor: &Actor) -> [f32; 4] {
 }
 
 pub(crate) fn actor_context(actor: &Actor) -> FallContext {
-    // AddCharaDiffer 28B1E8..28B244 inverts the handler's +0x90 (slope too):
-    // the folded world MakeMatrix 1CEAF0 builds, parent included.
+    // The differ add inverts the handler's world matrix (slope too), parent
+    // included.
     let matrix = actor.world_matrix();
     let handler = actor.data_attached.then(|| {
         let position = actor.local_position();
         RigidHandlerFrame {
             position: NativeQuad::from_f32([position.x, position.y, position.z, 1.0]),
-            // SetInertiaMove 2B2EF4 turns by CQuaternion::ToEuler 1EA360 of +0x30.
+            // Inertia turns by the yaw of the handler's rotation quaternion.
             yaw: crate::particles::frame::quaternion_to_euler(handler_quaternion(actor))[1],
             world_to_local: crate::dynamics::inverse_rotate(&matrix),
         }
@@ -129,8 +126,8 @@ fn apply_context(actor: &mut Actor, context: &FallContext) {
         actor.floor.unlimited_once = c.unlimited_once;
     }
 }
-/// USA274B80..8C explicitly clears the surviving hero Move's embedded Fall.
-/// This does not reconstruct a class or invent destructor/ChangeSection writes.
+/// Clears the surviving hero move's embedded fall state. This does not
+/// reconstruct a class or invent destructor or section-change writes.
 pub(super) fn clear_actor_fall(actor: &mut Actor) {
     let Some(mut fall) = actor.fall.take() else {
         return;
@@ -149,10 +146,10 @@ fn automatic_motion(actor: &Actor) -> io::Result<AutomaticMotion> {
         });
     };
     let kind = ((set >> 10) & 0xff) as u8;
-    // CheckFallStart 2B1FD0/2B206C reads CMotionSwitchData+334[slot]+8 bit0.
-    // Attached data is what MakeMotionAtrb read at its attach; while a load
-    // is pending (LoadAnimationData 2822F0 attaches none) the slot keeps the
-    // attribute its last kind 1/3 attach made. `None` is a null pointer.
+    // The fall-start check reads the slot's motion attribute bit 0. Attached
+    // data is what the attribute read at its attach; while a load is pending
+    // (which attaches none) the slot keeps the attribute its last kind 1/3
+    // attach made. `None` is a missing attribute.
     let clip7 = if matches!(kind, 1 | 3) {
         let source = actor
             .animation
@@ -181,10 +178,9 @@ fn automatic_motion(actor: &Actor) -> io::Result<AutomaticMotion> {
     };
     Ok(AutomaticMotion { kind, clip7 })
 }
-/// CFld/CBtlMotionAtrb::Init 2BC488/2BC1C0 set +8 bit0 from IsAnimOn(slot,
-/// -1, 7) 28D760: GetKodsAddress 304DD0(set data, 14) is not -1. It is -1
-/// without the Kods magic, for a slot number at or past the count, or for the
-/// width's sentinel; table widths 2 and 3 answer the table pointer itself.
+/// The motion attribute bit: whether the set data's Kods entry 14 is present.
+/// It is absent without the Kods magic, for a slot number at or past the
+/// count, or for the width's sentinel; table widths 2 and 3 always answer.
 pub(super) fn motion_attribute_bit(source: &[u8]) -> io::Result<bool> {
     if source.get(..4) != Some(&b"Kods"[..]) {
         return Ok(false);
@@ -215,8 +211,8 @@ pub(super) fn motion_attribute_bit(source: &[u8]) -> io::Result<bool> {
         _ => true,
     })
 }
-/// Set/SetCharaDifferFromWorldPos's VU0 rows (28B47C..28B4BC): each row times
-/// the differ (W 0), summed x: (x+y)+z, y: (y+x)+z, z: (z+y)+x, then +w.
+/// The differ set's VU0 rows: each row times the differ (W 0), summed
+/// x: (x+y)+z, y: (y+x)+z, z: (z+y)+x, then +w.
 pub(super) fn set_differ_transform(matrix: &crate::dynamics::Matrix, vector: [f32; 3]) -> [f32; 3] {
     let v = [vector[0], vector[1], vector[2], 0.0];
     let p: [[f32; 4]; 3] =
@@ -228,7 +224,7 @@ pub(super) fn set_differ_transform(matrix: &crate::dynamics::Matrix, vector: [f3
     ]
 }
 
-/// CMatrix::ApplyVector 1EB700 (FPU mula/madd/adda per row) with W 0:
+/// A matrix applied to a vector on the FPU (mula/madd/adda per row) with W 0:
 /// (m2*z + (m1*y + m0*x)) + m3*w.
 pub(super) fn apply_vector(matrix: &crate::dynamics::Matrix, vector: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|row| {
@@ -251,7 +247,7 @@ fn publish_fall_differ(
     };
     let mut output = fall.output.xyz();
     if !(2..=6).contains(&fall.section) && fall.section != 12 {
-        // USA2982B0 clears Fall's vertical lane before AddCharaDiffer(...,1).
+        // The fall's vertical lane is cleared before the differ add.
         // Adding a zero vector does not transform or replace the incoming
         // animation differ.
         output[1] = 0.0;
@@ -260,24 +256,25 @@ fn publish_fall_differ(
             return Ok(());
         }
     }
-    // The handler frame is the attached object's own: +0x90 includes its
-    // parent, so the differ stays in the handler's local frame either way.
+    // The handler frame is the attached object's own: its world matrix
+    // includes the parent, so the differ stays in the handler's local frame
+    // either way.
     let mut incoming = actor.animation.root_delta;
     if actor.animation.root_delta_world_space {
-        // Deferred SetCharaDifferFromWorldPos 28B36C..28B3C0 (VU0 rows).
+        // The deferred world-position differ (VU0 rows).
         incoming = set_differ_transform(&handler.world_to_local, incoming);
     }
     let local = if (2..=6).contains(&fall.section) {
-        // SetCharaDiffer(output, 1) 28B464..28B4BC replaces the differ.
+        // The fall output replaces the differ.
         set_differ_transform(&handler.world_to_local, output)
     } else {
         if fall.section == 12 {
-            // 298274..29828C: SetCharaDiffer(differ with Y 0, 0) stores it.
+            // The incoming differ is stored with Y 0.
             incoming[1] = 0.0;
         } else {
             output[1] = 0.0;
         }
-        // AddCharaDiffer 28B244..28B278: ApplyVector, then add.s per lane.
+        // The differ add: the matrix applied, then add.s per lane.
         let addition = apply_vector(&handler.world_to_local, output);
         std::array::from_fn(|lane| ee::add(incoming[lane], addition[lane]))
     };
@@ -292,8 +289,8 @@ fn apply_move_outcome(actor: &mut Actor, outcome: &crate::movement::TickOutcome)
         actor.animation.root_delta_world_space = false;
     }
     if let Some(world) = outcome.world_position {
-        // SetCharaDifferFromWorldPos 28B2FC..28B31C: sub.s of the handler's
-        // +0x90 translation; its VU0 rotation is deferred to the consumer.
+        // A world-position differ: sub.s of the handler's translation; its
+        // VU0 rotation is deferred to the consumer.
         let current = actor.placement.position.as_array();
         actor.animation.root_delta =
             std::array::from_fn(|lane| ee::sub(world[lane], current[lane]));
@@ -310,10 +307,10 @@ fn apply_move_outcome(actor: &mut Actor, outcome: &crate::movement::TickOutcome)
     }
 }
 impl World {
-    /// USA MoveFly::Process3A7D40..3A7F1C, after the request state runs:
-    /// touching ground (Move+1C) or a falling section 2..6 sets Collision
-    /// attribute bit1 (landscape follow); otherwise the bit is cleared and a
-    /// grounded Fall (section0) changes to hovering section11.
+    /// A flying move, after the request state runs: touching ground or a
+    /// falling section 2..6 sets collision attribute bit 1 (landscape
+    /// follow); otherwise the bit is cleared and a grounded fall (section 0)
+    /// changes to hovering section 11.
     pub(super) fn battle_fly_ground_follow(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -390,8 +387,8 @@ impl World {
         let Some(mut candidate) = self.actors.get(id).cloned() else {
             return Ok(false);
         };
-        // Config flag 220 means step1_02 is resident; the port's resident
-        // battle task is a live battle runtime.
+        // Config flag 220 means the battle code is resident; here that is a
+        // live battle runtime.
         let overlay_resident = self.battle.active();
         let mut tail = None;
         let result = (|| -> io::Result<Option<PreparedFallGround>> {
@@ -416,7 +413,7 @@ impl World {
                         candidate.fall = Some(fall);
                         return Ok(None);
                     }
-                    // 2D9EC8/2D9F08: the raw operand word is stored at +74.
+                    // The raw operand word is stored as the jump speed.
                     fall.set_jump_speed(speed);
                     fall.change_section(12, &mut context, &mut queries)?;
                     candidate.fall = Some(fall);
@@ -440,7 +437,7 @@ impl World {
                     let Some(mut fall) = candidate.fall.take() else {
                         return Ok(None);
                     };
-                    // USACommand2A initializes XYZ only. Canonical W1 is the
+                    // The inertia command initializes XYZ only. Canonical W1 is the
                     // explicit port policy for its undefined stack lane.
                     fall.set_inertia(
                         NativeQuad::from_f32([velocity[0], velocity[1], velocity[2], 1.0]),
@@ -468,9 +465,9 @@ impl World {
             .get_mut(id)
             .ok_or_else(|| gap("Fall actor incarnation changed before commit"))? = candidate;
         if let Some(plugin) = tail {
-            // SieveByChrCls 3B6D48..3B6DA4 finds no battle character for an
-            // actor outside the battle (A0 ends); 2D9E8C/2D9F70 skip when
-            // its AF bit0 is set, else ActivatePlugin 3A4650(plugin, 0).
+            // An actor outside the battle has no battle character (command
+            // 0xA0 ends); a locked plugin is skipped, else the plugin is
+            // activated.
             if self.battle.character(id).is_some()
                 && !self
                     .battle
@@ -606,7 +603,7 @@ impl World {
                     return Err(error);
                 }
                 apply_move_outcome(&mut candidate, outcome);
-                // USA29A520 ConnectProc is after ordinary Move and BEFORE FallProc.
+                // The connection runs after the ordinary move and before the fall.
                 let connected = connection.process(crate::movement::connect::ConnectFrame {
                     sample: connect_sample,
                     self_position: if candidate.data_attached {
@@ -651,7 +648,7 @@ impl World {
         };
         *movement.connection_mut() = connection;
         candidate.movement = movement;
-        // Camera catch is native AFTER FallProc and may replace its differ.
+        // The camera catch runs AFTER the fall step and may replace its differ.
         apply_move_outcome(&mut candidate, &outcome);
         let animation_before = self.animation.clone();
         *self
@@ -703,9 +700,9 @@ impl World {
         Ok(())
     }
 }
-/// A0 2D9E30/2D9F14: GetConfigEventFlag(220) gates the step1_02 tail. With
-/// the flag set and no resident battle overlay, 3B6D10 is not
-/// SieveByChrCls; the console would run whatever code is loaded there.
+/// Command 0xA0's battle tail is gated by config flag 220. With the flag set
+/// and no battle code resident, the tail has no defined target, so it is
+/// refused.
 fn admit_battle_tail(
     flag: Option<bool>,
     overlay_resident: bool,
@@ -715,7 +712,7 @@ fn admit_battle_tail(
         Some(false) => Ok(None),
         Some(true) if overlay_resident => Ok(Some(plugin)),
         Some(true) => Err(gap(&format!(
-            "A0 flag220 tail for plugin {plugin:03X} calls step1_02 3B6D10 with no battle overlay resident"
+            "A0 flag220 tail for plugin {plugin:03X} calls battle code with none resident"
         ))),
         None => Err(gap(
             "A0 conditional battle tail requires actual caller/session flag220",

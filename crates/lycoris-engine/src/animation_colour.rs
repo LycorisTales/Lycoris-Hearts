@@ -1,11 +1,10 @@
 //! Persistent renderer colour values, keyed by actual model objects.
 //!
-//! SetValue37..39 preserve +0x57C; SetValue42..44 preserve RGB. Model
-//! attachment supplies the qualified destination map, including the particle emitter type0x500's
-//! +0x3E4 redirect to its particle engine. Ordinary SPF instances may share
-//! geometry handlers while retaining distinct colour objects. A missing target is a native absent renderer, not node zero.
-//! Model lifetime/checkpoints are integrated. Controller writes and publication
-//! remain guarded pending the remaining P09/AM11 bridge.
+//! Value commands 37..39 preserve the colour's fourth lane and 42..44 preserve
+//! RGB. Model attachment supplies the destination map, including a type 0x500
+//! particle emitter's redirect to its particle engine. Ordinary SPF instances
+//! may share geometry handlers while keeping distinct colour objects. A
+//! missing target is an absent renderer, not node zero.
 use crate::animation_driver::{ActorPose, TRACK_NAME_BYTES};
 use std::{io, sync::Arc};
 
@@ -156,7 +155,7 @@ pub enum ColourDestination {
     Mesh(ColourObjectId),
 
     ParticleEngine(ColourObjectId),
-    /// No native colour destination has been qualified for this node class.
+    /// No colour destination has been qualified for this node class.
     Unqualified {
         category: u8,
         node_type: u8,
@@ -164,9 +163,9 @@ pub enum ColourDestination {
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ColourModelNode {
-    /// SSF+0F; only mesh type1 uses the projected/volume class branch.
+    /// SSF+0F; only mesh type 1 uses the projected/volume class branch.
     pub source_node_type: u8,
-    /// Last FSS command11 word before this node, independent of RCAD force.
+    /// Last FSS command 11 word before this node, independent of RCAD force.
     pub source_group_shadow_volume: bool,
     /// SSF+1C. Runtime class also depends on the admission's RCAD force flag.
     pub render_flags: u32,
@@ -192,8 +191,8 @@ impl ColourModelLayout {
                 .try_reserve(tree.nodes.len())
                 .map_err(io::Error::other)?;
             for (index, node) in tree.nodes.iter().enumerate() {
-                // USA23E9A4..23E9B4 reads the complete command11 u32. Keep
-                // the chronological state; a following toggle is not retroactive.
+                // Command 11 is read as a whole u32. Keep the chronological
+                // state; a following toggle is not retroactive.
                 while let Some(command) = tree.commands.get(command_cursor)
                     && command.offset < node.offset
                 {
@@ -249,14 +248,14 @@ impl ColourModelLayout {
     }
 }
 
-/// CRendererObject219590..2195F0 initializes the meaningful low five bits.
-/// The global is read at object birth, independently of CPersistence pixels.
+/// A new renderer object's low five flag bits. The alpha-cap setting is read
+/// at object birth, independently of the persistence pixels.
 #[must_use]
 pub const fn renderer_constructor_flags(alpha_cap_enabled: bool) -> u8 {
     0x09 | ((alpha_cap_enabled as u8) << 1)
 }
 
-/// USA311D80..311E1C, after the renderer-only native handler iterator.
+/// The flags a renderer of `class` takes when persistence is set to `enabled`.
 #[must_use]
 pub const fn persistence_flags_for_class(
     flags: u8,
@@ -271,8 +270,9 @@ pub const fn persistence_flags_for_class(
     }
 }
 
-/// One genuine CreateTree admission, retained even if colour metadata arrives
-/// later. Clone keeps source bit1; model detach/replacement clears the owner.
+/// One genuine tree-creation admission, retained even if colour metadata
+/// arrives later. Clone keeps source bit 1; model detach or replacement clears
+/// the owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RendererConstructors {
     pub flags_59d: u8,
@@ -284,9 +284,9 @@ pub struct RendererConstructors {
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModelColourState {
-    /// Native CreateTree's temporary global37F160, retained at admission.
+    /// The tree creation's force-shadow-volume setting, retained at admission.
     pub force_shadow_volume: bool,
-    /// Retained native59D values. None belongs only to unadmitted fixtures.
+    /// Retained renderer flag bytes. None belongs only to unadmitted fixtures.
     pub persistence_flags: Vec<Option<u8>>,
     #[serde_as(as = "crate::snapshot::Shared")]
     pub layout: Arc<ColourModelLayout>,
@@ -350,9 +350,9 @@ impl ModelColourState {
         }
     }
 
-    /// USA311D50: projected classes110/111 clear bit1; volume120/121 are
-    /// skipped. Ordinary renderers set bit0 and replace bit1 with !enabled.
-    /// GetFirst/NextObject239DC0/2394C0 selects only source0|2 types1|8.
+    /// Projected classes 110/111 clear bit 1; volume classes 120/121 are
+    /// skipped. Ordinary renderers set bit 0 and replace bit 1 with !enabled.
+    /// Only objects of source 0|2 and type 1|8 are visited.
     pub fn set_persistence_all(&mut self, enabled: bool) {
         for (node, flags) in self.layout.nodes.iter().zip(&mut self.persistence_flags) {
             if !matches!(node.destination, ColourDestination::Mesh(_)) {
@@ -396,7 +396,7 @@ impl ModelColourState {
             .ok_or("particle-engine renderer pointer is null")
     }
 
-    /// Current +0x570 quad for a bound renderer, including particle-engine
+    /// Current colour quad for a bound renderer, including particle-engine
     /// aliases. Complement captures read this before their first write.
     pub fn colour_value_for_node(&self, node: usize) -> Result<[f32; 4], &'static str> {
         let target = self.resolve_colour_node(node)?;
@@ -407,7 +407,7 @@ impl ModelColourState {
             .ok_or("resolved colour target outside model")
     }
 
-    /// Apply one native programmable slot-0 store to the same +0x570 owner
+    /// Apply one programmable slot-0 store to the same colour quad
     /// that SAF writes. A qualified null particle pointer returns false.
     pub fn write_colour_value_for_node(
         &mut self,
@@ -506,8 +506,9 @@ impl ModelColourState {
         Ok(mapping)
     }
 
-    /// Construct the type0x500 emitter +0x3E4 redirect from actual selected
-    /// particle tree metadata. A together emitter uses its partner's engine;
+    /// Construct the type 0x500 emitter's redirect to its particle engine
+    /// from the selected particle tree metadata. A together emitter uses its
+    /// partner's engine;
     /// validate every alias before publishing the new map.
     pub fn bind_particle_tree(
         &mut self,
@@ -744,7 +745,7 @@ pub(crate) fn native_name_equal(a: &[u8; TRACK_NAME_BYTES], b: &[u8; TRACK_NAME_
 }
 impl ModelColourState {
     /// Retain model-node indices, including particle/unqualified destinations;
-    /// the consumer must distinguish those from a native absent name.
+    /// the consumer must distinguish those from an absent name.
     pub fn bind_tracks(&mut self, tracks: &[ColourControllerTrack], sub: bool) {
         let mut targets = Vec::with_capacity(tracks.len());
         for track in tracks {
@@ -808,7 +809,7 @@ impl ModelColourState {
                 .ok_or("sampled track exceeds retained controller bindings")?;
             let Some(target) = *target else {
                 continue;
-            }; // Native absent object.
+            }; // Absent object.
             self.resolve_colour_node(target)?;
         }
         for track in (0..pose.len()).filter(|&i| driven(i)) {
@@ -975,8 +976,8 @@ fn build_controller_entries(
     let mut entries = Vec::new();
     for (track_index, track) in tracks.iter().enumerate() {
         let found = targets.get(track_index).copied().flatten();
-        // 23EA98..23EAAC skips allocation for the ENTIRE track when its
-        // first selector is below E0 and the model name is absent.
+        // Allocation is skipped for the entire track when its first selector
+        // is below E0 and the model name is absent.
         let skipped = found.is_none()
             && track.lookup_name
             && track
@@ -1099,7 +1100,7 @@ impl PreparedColourControllerRow {
 impl ModelColourState {
     /// Resolve one precreated controller without replacing live main/sub
     /// bindings or moving the handler cursor. Commit `final_cursor` only at the
-    /// caller's native construction boundary after its other owners succeed.
+    /// caller's construction boundary after its other owners succeed.
     pub fn prepare_precreated_row(
         &self,
         tracks: &[ColourControllerTrack],
@@ -1285,8 +1286,8 @@ impl ModelColourState {
                         entry.target = ControllerTarget::Node(node);
                     }
                 }
-                // The shared-interface branch passes collision=null at
-                // 2A2F7C/2A2E6C, so >=F0 keeps the cleared target.
+                // The shared-interface branch passes no collision, so >=F0
+                // keeps the cleared target.
                 if !sub && native_name_equal(&track.name, b"MoveBox\0\0\0\0\0\0\0\0\0") {
                     entry.target = ControllerTarget::Differential;
                 }

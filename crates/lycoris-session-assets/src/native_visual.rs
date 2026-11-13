@@ -1,12 +1,12 @@
-//! Source qualification for the host AA and CPersistence MainLoop receipts.
-//! Retail USA and Japanese builds, and modified discs that keep either
-//! product code, are admitted by their identified build alone; this proves
-//! the admitted native code path, not historical interrupt timing.
+//! Source qualification for the host AA and persistence main-loop receipts.
+//! The USA and Japanese builds, and modified discs that keep either product
+//! code, are admitted by their identified build alone; this proves the
+//! admitted code path, not interrupt timing.
 use lycoris_core::GameBuild;
 use std::{io, path::Path};
 
-/// The same source code proof admits CPU CPersistence initialization
-/// independently from the host AA MainLoop receipt.
+/// The same source code proof admits CPU persistence initialization
+/// independently from the host AA main-loop receipt.
 pub fn qualify_persistence(
     path: &Path,
     assets: &super::SourceAssets,
@@ -16,10 +16,9 @@ pub fn qualify_persistence(
         .map(|_| lycoris_engine::world::global_visual::ORDINARY_USA_PERSISTENCE))
 }
 
-/// Returns the fixed host AA MainLoop identity label for the USA and
+/// Returns the fixed host AA main-loop identity label for the USA and
 /// Japanese builds. The label is the same for both (it is folded into the
-/// global visual digest, so USA digests stay unchanged); `Debug` and
-/// `Unknown` sources are not served.
+/// global visual digest); `Debug` and `Unknown` sources are not served.
 pub fn qualify(
     _path: &Path,
     _assets: &super::SourceAssets,

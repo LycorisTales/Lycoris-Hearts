@@ -1,4 +1,4 @@
-//! FISA texture-order payload from InitializeDirect27F8E0; owner addresses are offsets.
+//! FISA texture-order payload; owner addresses are offsets.
 use crate::{chain::Segment, reader::Reader};
 use std::io;
 
@@ -41,7 +41,7 @@ pub struct ScrollRecord {
     pub far: [i32; 2],
 
     pub mode: u8,
-    /// `+0x28` -> `anim+0x3C`, the identifier.
+    /// `+0x28`, the identifier.
     pub id: u32,
 
     pub rate_bits: u32,

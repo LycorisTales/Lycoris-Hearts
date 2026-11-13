@@ -57,7 +57,7 @@ pub struct CampItemsPage {
     descriptions: ItemDescriptions,
 
     details: ItemDescriptions,
-    /// SetTacticsNameMsg326FC0's tactics names (camp message member 1/3).
+    /// The tactics names (camp message member 1/3).
     tactics_names: ItemDescriptions,
 
     pictures: BTreeMap<u16, u16>,
@@ -73,8 +73,8 @@ pub struct CampItemsPage {
     /// feature `camp-save`. `None` when the feature is off or the disc does
     /// not give them; only that window goes without.
     save_load_titles: Option<[SaveLoadTitle; 2]>,
-    /// Book message data 10.. (`CCampBookMsg`), indexed by book; one RMF page
-    /// per packet. A book whose data is absent or malformed is `None`.
+    /// Book message data 10.., indexed by book; one RMF page per packet. A book
+    /// whose data is absent or malformed is `None`.
     books: Vec<Option<ItemDescriptions>>,
 }
 
@@ -116,9 +116,9 @@ impl CampItemsPage {
         let mut labels = BTreeMap::new();
         let mut label_tiles = None;
 
-        // Packet 32 is OrderGetWindow Update40E01C's SetCampMsg(0x20).
-        // 0x36/0x37 are ItemWarningWindow Update4093E4's SetCampMsg ids.
-        // 0..3 are ChrAbilityWindow Update40C884..40C944's row labels.
+        // Packet 32 is the order-get window's message (0x20). 0x36/0x37 are
+        // the item warning window's message ids. 0..3 are the ability
+        // window's row labels.
         for packet in (0..=3u16)
             .chain(19..=26)
             .chain(28..=32)
@@ -306,14 +306,14 @@ pub fn draw_save_load_choice(
     Ok(items.len() - before)
 }
 
-/// The idle control bar (CCampCtrlInfoWindow): PAF 350's plate and ticker,
-/// with PAF 352's lift once the pad is touched.
+/// The idle control bar: PAF 350's plate and ticker, with PAF 352's lift once
+/// the pad is touched.
 ///
 /// `extent_x` is how far the picture extends the composed frame across (1 in
 /// 4:3, 16:9 and Fit in a window of the base's shape). The bar is authored to
-/// start just past the console's right edge; in a wider picture that point is
-/// on screen, so the bar starts at the picture's right edge instead and
-/// travels the extra way at its own speed, reaching each console position
+/// start just past the 4:3 frame's right edge; in a wider picture that point
+/// is on screen, so the bar starts at the picture's right edge instead and
+/// travels the extra way at its own speed, reaching each authored position
 /// that much later. The engine's clock is untouched.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_ctrl_info(
@@ -332,8 +332,8 @@ pub fn draw_ctrl_info(
     let base = source.member(350)?;
     let exit = source.member(352)?;
     let mut sequence = 0x001C_0000;
-    // Each window's packet message as the engine's text pool left it
-    // (CCampCtrlInfoWindow::Update USA40EBD0): no slot, no text sprites.
+    // Each window's packet message as the engine's text pool left it: no
+    // slot, no text sprites.
     use lycoris_engine::world::game_mode::CampWindowKey;
     let texts = [
         menu.text.message(CampWindowKey::CtrlInfo, 4),
@@ -451,7 +451,7 @@ pub fn draw_ctrl_info(
         }
         // In a wider picture the bar's whole run is that much longer at both
         // ends: it comes in from the picture's right edge and, once its
-        // animation is over (its tail just past the console's left edge),
+        // animation is over (its tail just past the 4:3 frame's left edge),
         // keeps its speed until that tail is past the picture's left edge.
         // Then nothing is drawn. The last frame's pose is one frame short of
         // the duration, where the plate's own animation starts over.
@@ -589,8 +589,8 @@ pub(crate) fn draw_packet_coloured(
     )
 }
 
-/// [`draw_packet_coloured`] for a `CCampMsgObject` message the engine ran
-/// through the text pool (`pool`: what it left; `None` draws it whole).
+/// [`draw_packet_coloured`] for a camp message object the engine ran through
+/// the text pool (`pool`: what it left; `None` draws it whole).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_packet_pooled(
     items: &mut Vec<OverlayItem>,
@@ -656,8 +656,8 @@ fn draw_packet_scaled(
     let Some(bytes) = bytes else {
         return Ok(0);
     };
-    // A message the text pool gave no slot has no sprites (SetMsg
-    // USA2EAB08); its glyphs with no cell are laid as PutText lays them.
+    // A message the text pool gave no slot has no sprites; its glyphs with
+    // no cell are laid as text output lays them.
     if pool.is_some_and(|text| !text.shown()) {
         return Ok(0);
     }
@@ -847,9 +847,9 @@ fn draw_detail_picture(
     Ok(())
 }
 
-/// Draw native source plates and the current eight-row viewport. Row names
-/// come from parameter kind 6, quantities from the live personal inventory,
-/// and a conditionally admitted detail child from OtherData 3's item-description RMF.
+/// Draw the source plates and the current eight-row viewport. Row names come
+/// from parameter kind 6, quantities from the live personal inventory, and a
+/// conditionally admitted detail child from other-data 3's item-description RMF.
 #[allow(clippy::too_many_arguments)]
 
 fn list_plate(source: &CampItemsPage, menu: &CampMenu, mode: DisplayMode) -> io::Result<paf::Paf> {
@@ -983,7 +983,7 @@ pub fn draw(
             );
         }
         // An older detail still playing its exit draws under the newer one
-        // (both stay in the window list, guard USA4004C4).
+        // (both stay in the window list).
         let info = menu.status_personal.map(|p| p.info);
         if let Some(info) = info.filter(|info| info.detail.is_some() || info.closing.is_some()) {
             let before = items.len();
@@ -1055,10 +1055,8 @@ pub fn draw(
         if special { &[0, 1, 2] } else { &[0, 1] },
         diagnostics,
     )?;
-    // The Items windows' messages (CCampItemBack::Update USA408A20,
-    // CCampItemListWindow::Update 407140, CCampItemSimpleInfoWindow::Update
-    // 409510, CCampItemActWindow::Update 408040) as the engine's text pool
-    // left them, by retail object number.
+    // The Items windows' messages (back, list, simple info and action
+    // windows) as the engine's text pool left them, by object number.
     let pooled = |key, object: usize| menu.text.message(key, object);
     if !special {
         draw_packet_pooled(
@@ -1301,8 +1299,8 @@ pub fn draw(
         )?;
     }
 
-    // Every detail window in the list draws: the exiting ones (older first,
-    // guard USA4068B4 lets a new one open while one leaves), then the open one.
+    // Every detail window in the list draws: the exiting ones (older first; a
+    // new one may open while one leaves), then the open one.
     let exits = menu
         .items_view
         .detail_exits()
@@ -1336,7 +1334,7 @@ pub fn draw(
             diagnostics,
         )?;
     }
-    // The action and its nested children are separate native camp windows.
+    // The action and its nested children are separate camp windows.
     // Keep the parent browse surface visible beneath their source PAF plates.
     if let (Some(focus), Some(action), Some(_card)) = (menu.items_focus, menu.items_action, card)
         && matches!(
@@ -1402,8 +1400,8 @@ pub fn draw(
         }
         if matches!(focus, CampItemsFocus::Count | CampItemsFocus::CountResult) {
             let mut count = member(370)?.clone();
-            // USA406AD0/407CC0/31B31C retain the selected quantity-row Y
-            // in the nested Count setup; its X is the authored PAF370 value.
+            // The nested Count setup keeps the selected quantity-row Y; its X
+            // is the authored PAF370 value.
             let row_y = prims
                 .get(11 + child.selected_row.saturating_sub(window.start))
                 .ok_or_else(|| io::Error::other("Camp count parent quantity object absent"))?
@@ -1521,7 +1519,7 @@ pub fn draw(
 }
 
 /// The engine retains every animation pose and the transaction's HP facts.
-/// Rendering is a pure consumer, including PAF458's native early deletion.
+/// Rendering is a pure consumer, including PAF458's early deletion.
 fn draw_item_use(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -1547,7 +1545,7 @@ fn draw_item_use(
             .card_anchor(slot, wide)
             .ok_or_else(|| io::Error::other("Camp Use source anchor is absent"))?;
         if let Some(target) = child.battle_targets.get(slot).filter(|target| target.enemy) {
-            // USA40CB30 modifies the generic enemy sprite, rather than a
+            // The enemy card modifies the generic enemy sprite, rather than a
             // character face archive: [64,0] for one, [0,0] for all enemies.
             let mut pose = card.window.pose().evaluate(0.0, [0, 0]);
             let icon = pose
@@ -1572,8 +1570,8 @@ fn draw_item_use(
                 diagnostics,
             )?;
             let name_anchor = [anchor[0].wrapping_add(child.enemy_alias(wide)), anchor[1]];
-            // EnemyStatus Update40CCC4..40CD54 writes object4 (SetCharaName,
-            // or camp message for all) and then calls its ChangeRight.
+            // The enemy status window writes object 4 (the character name, or a
+            // camp message for all) and then shifts it right.
             let Some(name_object) = item_window_draw::primitives(&plate).get(3).copied() else {
                 continue;
             };
@@ -1598,7 +1596,7 @@ fn draw_item_use(
                     f32::from(name_object.size[0]) * name_object.scale[0],
                 )
             });
-            // Update40CC20's object4 message as the engine's text pool left it.
+            // The window's object-4 message as the engine's text pool left it.
             let enemy_text = text
                 .window(CampWindowKey::UseEnemy(slot as u8))
                 .filter(|state| state.subject == target.character)
@@ -1616,7 +1614,7 @@ fn draw_item_use(
                     source.label_tiles(),
                     name_anchor,
                     0xC51A_E019,
-                    // Widened below, after the native ChangeRight shift.
+                    // Widened below, after the right shift.
                     DisplayMode::FourThree,
                     None,
                     None,
@@ -1672,9 +1670,9 @@ fn draw_item_use(
             &suppressed,
             diagnostics,
         )?;
-        // Update40D380: grow mode replaces object13 (Life Berry's red max HP).
-        // CCampItemCharaStatusWindow's base Update (40D810) messages as the
-        // engine's text pool left them.
+        // Grow mode replaces object 13 (Life Berry's red max HP). The
+        // character status window's base messages as the engine's text pool
+        // left them.
         let card_text = text
             .window(CampWindowKey::UseCard(slot as u8))
             .filter(|state| state.subject == card.character)
@@ -1699,8 +1697,8 @@ fn draw_item_use(
             sequence,
             diagnostics,
         )?;
-        // PlayUseEffect40CFE0: one GetEffectID member (0x1C8 grow, else
-        // 0x1CA) per SetEffect object the card's +158 bits select.
+        // One effect member (0x1C8 grow, else 0x1CA) per effect object the
+        // card's bits select.
         let fx_member = child.fx_member();
         for object in child.fx_objects(slot) {
             let Some(fx) = child.fx_pose() else {
@@ -1819,8 +1817,7 @@ fn draw_item_use(
             &[3, 4, 6],
             diagnostics,
         )?;
-        // CCampItemLastAskWindow::Update 4085A0's messages as the pool left
-        // them.
+        // The last-ask window's messages as the pool left them.
         let ask_text = text.window(CampWindowKey::UseLastAsk);
         for (object, packet) in [(4usize, 24u16), (5, 25), (7, 26)] {
             draw_packet_pooled(
@@ -1849,11 +1846,11 @@ fn draw_item_use(
     Ok(())
 }
 
-/// CCampChrAbilityWindow (PAF450 at party250 object slot+5). Update40C720
-/// writes objects 2..5 with camp messages 0..3 (SetCampMsg, colour -1) and
-/// objects 6..9 with 3-digit SetNumber in DispStatusHiLow's colour; a window
-/// that never updated (no life) shows only its plate. PlayUseEffect's
-/// CCampPlayPafAnim 0x1C8 sits on objects 10..13 while the use effect shows.
+/// The ability window (PAF450 at the party window's object slot 5). Objects
+/// 2..5 hold camp messages 0..3 (colour -1) and objects 6..9 3-digit numbers
+/// in the status high/low colour; a window that never updated (no life) shows
+/// only its plate. The use effect's PAF animation 0x1C8 sits on objects 10..13
+/// while it shows.
 #[allow(clippy::too_many_arguments)]
 fn draw_ability(
     items: &mut Vec<OverlayItem>,
@@ -1898,7 +1895,7 @@ fn draw_ability(
     ];
     let prims = item_window_draw::primitives(plate);
     for (row, number) in numbers.iter().enumerate() {
-        // Update40C720's SetCampMsg as the engine's text pool left it.
+        // The window's camp message as the engine's text pool left it.
         draw_packet_pooled(
             items,
             images,
@@ -1938,7 +1935,7 @@ fn draw_ability(
         )?;
         camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, plate, 5 + row);
     }
-    // A deleted window's DeleteEffect already removed its effects.
+    // A deleted window's effect deletion already removed its effects.
     if !child
         .ability
         .as_ref()
@@ -1978,8 +1975,8 @@ fn draw_ability(
     Ok(())
 }
 
-/// CCampOrderGetWindow (PAF460): Update40DFB0 sets object4 to camp message
-/// 0x20 and object3 to the tactic's name, then centres the pair on object2:
+/// The order-get window (PAF460): object 4 holds camp message 0x20 and object
+/// 3 the tactic's name, then the pair is centred on object 2:
 /// x4 = x2 + (w2 - (w3 + w4)) / 2, x3 = x4 + 8 + w4 (f32, cvt.w.s).
 #[allow(clippy::too_many_arguments)]
 fn draw_order_get(
@@ -2053,7 +2050,7 @@ fn draw_order_get(
             0xC51A_7100 + u64::from(tactic),
         ),
     ] {
-        // Update40DFB0's messages as the engine's text pool left them.
+        // The window's messages as the engine's text pool left them.
         draw_packet_pooled(
             items,
             images,
@@ -2077,9 +2074,9 @@ fn draw_order_get(
     Ok(())
 }
 
-/// CCampItemWarningWindow (PAF758): Update4093B0 writes the camp message to
-/// object3 and centres it (ChangeCenter3249C0). An exiting window keeps its
-/// art only; its owner already dropped the message.
+/// The item warning window (PAF758): the camp message goes to object 3,
+/// centred. An exiting window keeps its art only; its owner already dropped
+/// the message.
 #[allow(clippy::too_many_arguments)]
 fn draw_item_warning(
     items: &mut Vec<OverlayItem>,
@@ -2130,7 +2127,7 @@ fn draw_item_warning(
         None => 0,
     };
     let start = items.len();
-    // Update4093B0's message as the engine's text pool left it.
+    // The window's message as the engine's text pool left it.
     draw_packet_pooled(
         items,
         images,
@@ -2169,8 +2166,8 @@ pub(crate) fn draw_item_detail(
     mode: DisplayMode,
     font: &Font,
     raster: Option<&GlyphRaster<'_>>,
-    // Object 5's vt+0x80 line pitch: 0x20 for the camp and shop cards,
-    // 0x1C for CPresentDtlCmtWindow::Update (USA 399418).
+    // Object 5's line pitch: 0x20 for the camp and shop cards, 0x1C for
+    // the present detail comment window.
     pitch: i32,
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
@@ -2192,8 +2189,7 @@ pub(crate) fn draw_item_detail(
 }
 
 /// [`draw_item_detail`] with the detail window's messages as the engine's
-/// text pool left them (`text`, filtered to the item it was made for):
-/// CCampItemDtlCmtWin::Update 409610 / CCampEquipItemDtlCmtWin 400970.
+/// text pool left them (`text`, filtered to the item it was made for).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_item_detail_pooled(
     items: &mut Vec<OverlayItem>,
@@ -2328,7 +2324,7 @@ fn draw_equipment_info(
         diagnostics,
     )?;
     if let Some(row) = list.selected().filter(|row| row.item != 0) {
-        // CCampEquipSimpleInfoWindow::Update 3FF840's message as the
+        // The equipment simple info window's message as the
         // engine's text pool left it.
         let pool = text
             .window(CampWindowKey::EquipSimpleInfo)
@@ -2352,8 +2348,8 @@ fn draw_equipment_info(
             &mut sequence,
             diagnostics,
         )?;
-        // Exiting details (older first, guard USA3FEFF4) under the open one,
-        // each with the item it was opened for (EntryItemDtlInfo 3FFF50).
+        // Exiting details (older first) under the open one, each with the
+        // item it was opened for.
         let [open_item, exit_item, older_item] = list.detail_items;
         let exits = [
             (list.detail_exit_older_bits, older_item),
@@ -2391,22 +2387,18 @@ fn draw_equipment_info(
     Ok(items.len() - before)
 }
 
-/// CCampBookViewWindow: window PAF 0x1D6, text object 4 showing the page
-/// (`Update` 0x3F77E0, `ChangeLinesPitch` 0x20) and the looping page arrows
-/// 0x1DA/0x1D8. Retail hides every other camp window while the view exists.
+/// The book view window: window PAF 0x1D6, text object 4 showing the page
+/// (line pitch 0x20) and the looping page arrows 0x1DA/0x1D8. Every other camp
+/// window is hidden while the view exists.
 ///
-/// The book is unused on the disc and its layout unfinished. The window is
-/// one 16:9 picture, three 285-pixel panels 855 by 480 GS pixels, and none
-/// of its primitives carries the wide-scale attribute, so the camp's own
-/// 16:9 squeeze passed it by and it drew stretched and cropped. This port
-/// places the whole book itself ([`BookFrame`]): squeezed by 3/4 in 16:9,
-/// where it fills the frame, and in 4:3 scaled uniformly so its content
-/// spans the frame's width, with black above and below.
-///
-/// Its text object kept the Japanese square glyph scale (0.8125 by 0.8125),
-/// which draws the USA disc's half-width Latin glyphs twice as wide for
-/// their height and runs the English lines past the object's 512-pixel
-/// box. English draws at [`BOOK_ENGLISH_SCALE`] instead.
+/// The book is unused on the disc and its layout unfinished: one 16:9 picture,
+/// three 285-pixel panels 855 by 480 GS pixels, none of whose primitives
+/// carries the wide-scale attribute. The whole book is placed here
+/// ([`BookFrame`]): squeezed by 3/4 in 16:9, where it fills the frame, and in
+/// 4:3 scaled uniformly so its content spans the frame's width, with black
+/// above and below. Its text object keeps the Japanese square glyph scale,
+/// which draws half-width Latin glyphs twice as wide and runs English lines
+/// past the object's 512-pixel box, so English draws at [`BOOK_ENGLISH_SCALE`].
 #[allow(clippy::too_many_arguments)]
 pub fn draw_book(
     items: &mut Vec<OverlayItem>,
@@ -2434,7 +2426,7 @@ pub fn draw_book(
 }
 
 /// [`draw_book`] with the Camp text the engine's text pool left
-/// (`menu.text`): CCampBookViewWindow::Update 3F77E0's page message.
+/// (`menu.text`): the view window's page message.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_book_pooled(
     items: &mut Vec<OverlayItem>,
@@ -2534,7 +2526,7 @@ pub fn draw_book_pooled(
             continue;
         };
         let source_arrow = source.member(id)?;
-        // CCampPlayPafAnim with an end of FLT_MAX: the attribute-0x4000 track
+        // A PAF animation with an end of FLT_MAX: the attribute-0x4000 track
         // loops for as long as the arrow exists.
         let duration = f32::from(source_arrow.duration.max(1));
         let mut arrow = source_arrow.clone();
@@ -2558,11 +2550,11 @@ pub fn draw_book_pooled(
     Ok(items.len() - before)
 }
 
-/// The USA build's camp text scale (Items members 0x15E object 4 and 0x2F6
+/// The USA disc's camp text scale (Items members 0x15E object 4 and 0x2F6
 /// object 3; the dialogue's own glyph box, 2867 by 5734). At it the book's
 /// English lines, which were broken for it, end inside the text object's
-/// 512-pixel box, and the native line pitch (0x20) spaces them as Settings'
-/// comments are (0x1C on a box about 38 tall).
+/// 512-pixel box, and the line pitch (0x20) spaces them as Settings' comments
+/// are (0x1C on a box about 38 tall).
 pub(crate) const BOOK_ENGLISH_SCALE: [f32; 2] = [0.7, 1.4];
 
 /// Where the book's art lands in the frame: `x' = (x - centre) * scale[0]`,

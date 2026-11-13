@@ -1,14 +1,11 @@
-//! Battle-shell script operation, USA `CRadiScript::Command_d0` 0x2dc9c0.
+//! Battle-shell script operation, event-script command 0xD0.
 //!
 //! D0 has header flags, not numbered subcommands. It wraps an existing field
 //! character in a battle shell, or reconfigures that shell. Field creation,
 //! positioning, animation, script chaining and battle-scene startup retain
 //! their existing owners. In particular, D0 does not apply item effects to HP:
-//! it makes a Param402 item shot whose later collision uses the damage owner.
-//!
-//! The public rules below come from USA instructions. Supplied PCSX2 combat
-//! captures have a DEBUG executable and are observations only; DEBUG pointers
-//! must be qualified separately before comparing those observations.
+//! it makes an item shot (plugin 0x402) whose later collision uses the damage
+//! owner.
 
 use super::setup::{BattleOrder, OrderFlags};
 use crate::commands::DecodedCommand;
@@ -25,7 +22,7 @@ pub struct CharacterReference {
 }
 
 impl CharacterReference {
-    /// GetCharacterID reads only the low halfword and byte 2. Byte 3 is ignored.
+    /// Only the low halfword and byte 2 are read. Byte 3 is ignored.
     pub fn from_word(word: u32) -> Self {
         Self {
             character: word & 0xffff,
@@ -56,7 +53,7 @@ pub struct ItemShotTarget {
     pub team: u8,
 }
 
-/// ParamForShot::SetAttackParamItemID, USA 0x3ad324..0x3ad3b4. Apply this to
+/// The item shot's target filter. Apply this to
 /// the copied item attack set's target-filter byte. A null using-item target
 /// retains the authored filter; D0's explicit target is assigned afterwards.
 pub fn item_shot_target_filter(
@@ -98,11 +95,11 @@ pub struct D0Command {
     pub subject: CharacterReference,
     pub creator: CharacterReference,
     pub target: Option<CharacterReference>,
-    /// Control, Loader, Action, Param, Move, Collision, in native call order.
+    /// Control, Loader, Action, Param, Move, Collision, in call order.
     /// Each present value is a full plugin id, e.g. byte 2 in group 4 => 0x402.
     pub plugins: [Option<u16>; 6],
     pub attack_parameter: Option<AttackParameterChange>,
-    /// Payload byte 7, with 0xff mapped to native sentinel -2.
+    /// Payload byte 7, with 0xff mapped to the sentinel -2.
     pub attachment: i16,
     pub flags: Option<OrderFlags>,
     pub words_consumed: usize,
@@ -189,7 +186,7 @@ impl D0Command {
     }
 }
 
-/// Concrete calls/writes in the order prescribed by USA Command_d0.
+/// Concrete calls/writes, in the order command 0xD0 makes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BattleScriptEffect<H> {
     SetCreator {
@@ -213,7 +210,8 @@ pub enum BattleScriptEffect<H> {
         plugin: u16,
         mode: u32,
     },
-    /// CBtlCharacter+0xae bit 1. Required even when activation is locked out.
+    /// The battle character's attach-pending bit. Required even when
+    /// activation is locked out.
     SetAttachPending {
         character: H,
     },
@@ -230,15 +228,15 @@ pub enum BattleScriptEffect<H> {
         target: Option<H>,
     },
     /// Applied after the item APC is copied, so it does not replace the target
-    /// used by ParamForShot::SetAttackParamItemID to adjust its target filter.
+    /// [`item_shot_target_filter`] used to adjust the filter.
     SetTarget {
         character: H,
         target: H,
     },
     DeleteCharacter {
         character: H,
-        /// Native delete's bool sets +0xae bit 7; false also deletes the field
-        /// CCharacter in the battle-shell destructor (USA 0x390da0/0x38aa90).
+        /// True sets the battle character's keep-field bit; false also deletes
+        /// the field character when the battle shell is destroyed.
         keep_field_character: bool,
     },
 }
@@ -264,8 +262,8 @@ pub trait D0Owner {
     ) -> io::Result<Option<Self::BattleCharacter>>;
     fn modelling_type(&self, field: Self::FieldCharacter) -> io::Result<u8>;
     fn team(&self, character: Self::BattleCharacter) -> io::Result<u8>;
-    /// Native MakeBtlCharacter(order, field). The zero order identity is
-    /// overwritten from `field` by Initialize; preserve that behavior.
+    /// Makes a battle character from `order` and `field`. The zero order
+    /// identity is overwritten from `field` on initialization; preserve that.
     fn create_character(
         &mut self,
         field: Self::FieldCharacter,
@@ -279,8 +277,8 @@ pub trait D0Owner {
         &self,
         character: Self::BattleCharacter,
     ) -> io::Result<Option<Self::BattleCharacter>>;
-    /// Only ActivatePlugin's sign is inspected. Other native calls return
-    /// values the command ignores; I/O/ownership failures still propagate.
+    /// Only ActivatePlugin's sign is inspected. Other calls return values the
+    /// command ignores; I/O/ownership failures still propagate.
     fn apply(&mut self, effect: BattleScriptEffect<Self::BattleCharacter>) -> io::Result<i32>;
 }
 
@@ -333,7 +331,7 @@ fn activate<O: D0Owner>(
     Ok(false)
 }
 
-/// Execute with the native manager/selector/field-miss guards. Abstraction
+/// Execute with the manager/selector/field-miss guards. Abstraction
 /// references are resolved at their own call points, including implicit
 /// subject/creator defaults. A missing creator/target field fails; an existing
 /// field without a battle counterpart is a valid null creator/target.
@@ -393,8 +391,8 @@ pub fn execute_d0<O: D0Owner>(
             character,
             attachment: decoded.attachment,
         })?;
-        // USA 0x2dccac clears the temporary creator. Existing +0xa8 stays put;
-        // relative APC and item inheritance consequently use no creator here.
+        // The temporary creator is cleared; the existing creator stays put, so
+        // relative APC and item inheritance use no creator here.
         creator = None;
         character
     } else {

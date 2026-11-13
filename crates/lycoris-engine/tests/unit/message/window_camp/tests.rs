@@ -104,8 +104,9 @@ fn map_name_plate(window: &MapNameWindow) -> (i32, [u8; 2], f32, u8) {
     )
 }
 
-/// USA CFieldMapNameDispWindow::Show 3906A0 and CNameWindowPrimitive::Process
-/// 2F4A70 at gfSyncCount 1, every value in the EE's arithmetic (mul.s truncates, div.s rounds to nearest).
+/// The field map name window's show and the name plate's process at sync
+/// count 1, every value in the EE's arithmetic (mul.s truncates, div.s rounds
+/// to nearest).
 #[test]
 fn the_map_name_plate_wipes_holds_and_fades() {
     let mut window = map_name_window_shown(false, false);
@@ -117,9 +118,9 @@ fn the_map_name_plate_wipes_holds_and_fades() {
             MAP_NAME_DEFAULT_FRAMES
         )
     );
-    // Init 2F63A8: a zero-width sprite with alpha-0 corners.
+    // Init: a zero-width sprite with alpha-0 corners.
     assert_eq!(map_name_plate(&window), (0, [0, 0], 0.0, 0));
-    assert_eq!(window.window_result(), 1, "state 2 answers 1 (390800)");
+    assert_eq!(window.window_result(), 1, "state 2 answers 1");
     // Run 1: wipe 1 -> 21.333334 texels; left 1 * (120 / 12), right
     // 1 * ((120 - 8) / 12); the text ramp is still at -7.
     assert_eq!(window.run(), 0);
@@ -146,7 +147,7 @@ fn the_map_name_plate_wipes_holds_and_fades() {
     window.run();
     assert_eq!(window.phase, NamePlatePhase::Holding);
     assert_eq!(map_name_plate(&window), (256, [120, 24], 128.0, 51));
-    assert_eq!(window.window_status(), 1, "SetShow(true) at 2F52A0");
+    assert_eq!(window.window_status(), 1, "the hold shows the window");
     // The hold is the parameter's 120 units: Disappear on Run 152.
     for _ in 32..151 {
         window.run();
@@ -168,7 +169,7 @@ fn the_map_name_plate_wipes_holds_and_fades() {
         window.run();
     }
     assert_eq!(map_name_plate(&window), (256, [60, 12], 64.0, 25));
-    // Run 215: the ramp reads 0 and the plate is still live (2F4BFC is a
+    // Run 215: the ramp reads 0 and the plate is still live (the test is a
     // strict less-than); Run 216 clears it and answers 1.
     for _ in 185..215 {
         assert_eq!(window.run(), 0);
@@ -178,10 +179,10 @@ fn the_map_name_plate_wipes_holds_and_fades() {
     assert_eq!(window.run(), 1);
     assert_eq!(window.phase, NamePlatePhase::Dead);
     assert!(window.snapshot().is_none());
-    assert_eq!(window.run(), 0, "state 0 answers 0 (3905EC)");
+    assert_eq!(window.run(), 0, "state 0 answers 0");
 }
 
-/// USA Show 3906FC..390720 and Init 2F61E8..2F61FC: the mirrored side.
+/// Show and init on the mirrored side.
 #[test]
 fn the_map_name_plate_mirrors_its_anchor_and_gradient() {
     let mut window = map_name_window_shown(true, true);
@@ -195,11 +196,11 @@ fn the_map_name_plate_mirrors_its_anchor_and_gradient() {
     assert_eq!(map_name_window_shown(false, true).plate_x, -407);
 }
 
-/// USA Hide 390650, Disappear 2F54A0 and Process 2F4A84..2F4B98, 2F52B0.
+/// Hide, disappear and process.
 #[test]
 fn the_map_name_plate_hides_through_the_exit_ramp_and_zero_frames_hold() {
     use super::super::window::NameDispParam;
-    // A talk's name command (USA _CbNameWindow 2F286C: frames 0) holds
+    // A talk's name command (frames 0) holds
     // until it is hidden.
     let mut window = MapNameWindow {
         live_map: 163,
@@ -255,7 +256,7 @@ fn the_map_name_plate_hides_through_the_exit_ramp_and_zero_frames_hold() {
     assert_eq!(window.run(), 1);
     assert!(window.snapshot().is_none());
     // Hidden mid-wipe, the sprite keeps the width it had reached (the width
-    // is written only while the wipe is short of 12, 2F4B08) and the exit
+    // is written only while the wipe is short of 12) and the exit
     // ramp starts from full alpha.
     let mut window = map_name_window_shown(false, false);
     for _ in 0..6 {
@@ -266,14 +267,14 @@ fn the_map_name_plate_hides_through_the_exit_ramp_and_zero_frames_hold() {
         window.run();
     }
     assert_eq!(map_name_plate(&window), (128, [118, 23], 125.0, 50));
-    // Hide in state 0 or 4 is Clear (390680): the plate goes at once.
+    // Hide in state 0 or 4 is Clear: the plate goes at once.
     assert!(window.send(12));
     assert_eq!(window.phase, NamePlatePhase::Dead);
     assert!(window.snapshot().is_none());
 }
 
-/// USA StartWindowProcess 301604..30160C zeroes x, y and frames, and Show
-/// 3906D4..390750 replaces only the sentinels.
+/// Starting the window process zeroes x, y and frames, and Show replaces only
+/// the sentinels.
 #[test]
 fn the_map_name_plate_shown_without_a_parameter_keeps_the_constructors_zeroes() {
     let mut window = MapNameWindow {
@@ -282,7 +283,7 @@ fn the_map_name_plate_shown_without_a_parameter_keeps_the_constructors_zeroes() 
     };
     assert!(window.send(11));
     assert_eq!((window.plate_x, window.plate_y, window.frames), (0, 0, 0));
-    // Maps outside 1..=999 show nothing (3906B4..3906C8).
+    // Maps outside 1..=999 show nothing.
     for map in [0, 1000] {
         let mut window = MapNameWindow {
             live_map: map,
@@ -294,8 +295,8 @@ fn the_map_name_plate_shown_without_a_parameter_keeps_the_constructors_zeroes() 
     }
 }
 
-/// USA CTalk::_CbNameWindow 2F2940..2F295C (window 5 is sent y -0x8000) and
-/// 2F292C (the Voice Only arm's 0xB8 stands).
+/// The talk's name window callback (window 5 is sent y -0x8000) and the Voice
+/// Only arm's 0xB8 stands.
 #[test]
 fn the_talk_name_routed_to_window_5_takes_shows_default_y() {
     use super::super::NameWindow;
@@ -403,7 +404,7 @@ fn the_chr_in_out_window_requires_settled_animation_and_a_committed_mutation() {
 }
 
 #[test]
-fn reward_cards_keep_their_visible_exit_until_native_completion() {
+fn reward_cards_keep_their_visible_exit_until_completion() {
     for id in [23, 24] {
         let mut window = CampStyleWindow::for_window(id);
         window.paf_durations[0] = Some(CampPafDuration { entry: 2, exit: 5 });
@@ -419,8 +420,7 @@ fn reward_cards_keep_their_visible_exit_until_native_completion() {
             assert_eq!(window.take_event_item_grant(), Some((856, 1)));
             window.resolve_event_item_grant(true);
         }
-        // The card reads nothing until its entry has settled
-        // (USA394AE0..394B0C).
+        // The card reads nothing until its entry has settled.
         for _ in 0..2 {
             window.run_input(1.0, None, &mut sounds);
         }
@@ -465,7 +465,7 @@ fn reward_cards_keep_their_visible_exit_until_native_completion() {
     }
 }
 
-/// The point cursor confirms a route or cancels from native winRun.
+/// The point cursor confirms a route or cancels from the window run.
 #[test]
 fn the_warp_window_answers_the_cursors_cancel() {
     let mut se = Vec::new();
@@ -478,14 +478,14 @@ fn the_warp_window_answers_the_cursors_cancel() {
     assert_eq!(
         row.finish.input(),
         WindowInput::Cancel,
-        "the policy chooses the native cancel arm"
+        "the policy chooses the cancel arm"
     );
     assert_eq!(
         (row.paf_slot, row.paf_id),
         (10, 5),
         "warp windows use their dedicated PAF slot"
     );
-    assert_eq!(row.card, None, "winFrameIn builds a cursor, not a card");
+    assert_eq!(row.card, None, "the window opens a cursor, not a card");
     window.send(11);
     window.run(1.0, false, &mut se);
     assert_eq!(
@@ -504,7 +504,7 @@ fn the_warp_window_answers_the_cursors_cancel() {
 }
 
 #[test]
-fn warp_accepted_selection_closes_input_and_emits_native_sound_once() {
+fn warp_accepted_selection_closes_input_and_emits_its_sound_once() {
     for (input, selected, sound, result) in [
         (
             WindowInput::Confirm,
@@ -532,7 +532,7 @@ fn warp_accepted_selection_closes_input_and_emits_native_sound_once() {
         );
         if result != CAMP_RESULT_RUNNING {
             window.run_warp(1.0, Some(input), (0, 0), &mut se);
-            assert_eq!(se.len(), 1, "USA OnPush clears display working byte+D8");
+            assert_eq!(se.len(), 1, "accepted input plays no second sound");
         }
     }
 }
@@ -590,8 +590,8 @@ fn event_item_queue_splits_equipment_and_preserves_all_refusals() {
     assert_eq!(window.event_items_len, 5);
     assert_eq!(window.event_items_cursor, 0);
     assert!(window.event_item_refused);
-    // CEvItemGetWindowManager::winRun USA3977A0..3977B8: CreateListWindow
-    // with PlayWinMoveSound.
+    // The event item window's run creates the list window with the window move
+    // sound.
     assert_eq!(
         se.iter().map(|s| (s.bank, s.id)).collect::<Vec<_>>(),
         [(0, 15)]
@@ -665,7 +665,7 @@ fn castle_warp_base_steps_floors_and_slides_the_number() {
     assert_eq!(
         se.iter().map(|s| (s.bank, s.id)).collect::<Vec<_>>(),
         [(0, 15)],
-        "PlayWinMoveSound"
+        "the window move sound"
     );
     let base = window.warp_base.unwrap();
     assert_eq!(base.floor, 2);
@@ -688,9 +688,9 @@ fn castle_warp_base_steps_floors_and_slides_the_number() {
     assert_eq!(window.warp_base.unwrap().floor, 0);
 }
 
-/// CPartyNowListWindow::Init USA39F318 opens on the second slot, and
-/// CPartyChrParamWindow::Update USA39DB10 fills from any personal record, so
-/// the hero, who is off the friends list, still has an info row.
+/// The party list opens on the second slot, and the party parameter card
+/// fills from any personal record, so the hero, who is off the friends list,
+/// still has an info row.
 #[test]
 fn party_select_opens_on_second_slot_and_shows_the_unlisted_hero() {
     use super::super::camp_windows::{PartyCharacterInfo, PartyFocus, PartyRosterEntry};
@@ -708,7 +708,7 @@ fn party_select_opens_on_second_slot_and_shows_the_unlisted_hero() {
     assert_eq!(
         window.recruited[..usize::from(window.recruited_len)],
         [0, 2],
-        "CreatePartyList USA3A1900 lists only the friends"
+        "the party list holds only the friends"
     );
     window.flags = 1;
     window.send(11);
@@ -725,9 +725,9 @@ fn party_select_opens_on_second_slot_and_shows_the_unlisted_hero() {
     );
 }
 
-/// CEvItemGetCard::Work (USA394AD0) and CFrendGetCard::Work (USA391390):
-/// while the entry moves nothing is read and the timer stays; once settled
-/// the held word's Cross (Radi+0x528 & 0x4000) closes the card.
+/// The event item card and friend card: while the entry moves nothing is read
+/// and the timer stays; once settled the held word's Cross (0x4000) closes the
+/// card.
 #[test]
 fn reward_cards_read_held_cross_only_once_settled() {
     let held = CardPad {
@@ -756,7 +756,7 @@ fn reward_cards_read_held_cross_only_once_settled() {
             assert!(card.working, "window {id}: no read while the entry moves");
             assert_eq!(card.dwell(), 0.0, "window {id}: the timer waits too");
         }
-        // Settled with no button: the timer counts gfSyncCount.
+        // Settled with no button: the timer counts the sync count.
         window.run_input_with_card_pad(1.0, None, &mut sounds, 0, (0, 0), CardPad::default());
         assert_eq!(window.card.map(|card| card.dwell()), Some(1.0));
         assert!(window.accepting_input());
@@ -767,8 +767,7 @@ fn reward_cards_read_held_cross_only_once_settled() {
     }
 }
 
-/// The 600 counts from the settle and is tested before the add
-/// (USA394B24..394B38, 394B60..394B84).
+/// The 600 counts from the settle and is tested before the add.
 #[test]
 fn reward_card_dwell_counts_600_from_the_settle() {
     let mut window = CampStyleWindow::for_window(23);
@@ -795,9 +794,9 @@ fn reward_card_dwell_counts_600_from_the_settle() {
     );
 }
 
-/// CMoneyWindowBase::Work (USA38CDB0): new-press Cross (Radi+0x54E & 0x4000)
-/// is read only while the shown amount differs from the party's, and snaps
-/// the roll. The held word does nothing.
+/// The money window: new-press Cross (0x4000) is read only while the shown
+/// amount differs from the party's, and snaps the roll. The held word does
+/// nothing.
 #[test]
 fn money_card_snaps_its_roll_on_new_press_cross() {
     use super::super::camp_windows::money_status;
@@ -837,8 +836,8 @@ fn money_card_snaps_its_roll_on_new_press_cross() {
     );
 }
 
-/// CRadiCastleMapDisp::OnPush USA3A5CF4..3A5D2C: while the floor number's
-/// slide plays, the castle takes no push (no floor step, no Circle).
+/// The castle map: while the floor number's slide plays, the castle takes no
+/// push (no floor step, no Circle).
 #[test]
 fn the_castle_takes_no_push_while_the_floor_number_slides() {
     use crate::world::game_mode::{FLOOR_SLIDE_FRAMES, FloorNumber, MapCamp};
@@ -875,9 +874,8 @@ fn the_castle_takes_no_push_while_the_floor_number_slides() {
     );
 }
 
-/// CPartyDropAskWindow::OnPush USA39D738..39D7DC with +0xE8 set
-/// (CEventChrInOutWindowManager::IsChrInOutWindow 3A2BD0 answers 1): Cross
-/// on Yes is silent, Cross on No plays OK, Circle plays Cancel.
+/// The party drop question in the join/leave window: Cross on Yes is silent,
+/// Cross on No plays OK, Circle plays Cancel.
 #[test]
 fn the_event_party_drop_ask_is_silent_on_yes() {
     use super::super::event_party::Phase;
@@ -904,11 +902,10 @@ fn the_event_party_drop_ask_is_silent_on_yes() {
     assert_eq!(ask(0, WindowInput::Cancel), [2]);
 }
 
-/// CEventChrInOutWindowManager::winFrameIn's select arm (USA3A0140..3A055C)
-/// adds the prompt (CEventChrInOutCmt(0, 0)), both CPartyChrParamWindow
-/// cards and the CPartyArrow beside the list; the list starts on point id 2
-/// (CPartyNowListWindow::Init 39F318) and SwitchChrParam 39E700 follows the
-/// cursor. state_select (3A0AE0..3A0B68) deletes them together.
+/// The join/leave window's select arm adds the prompt, both party parameter
+/// cards and the party arrow beside the list; the list starts on point id 2
+/// and the parameter switch follows the cursor. The select state deletes them
+/// together.
 #[test]
 fn the_event_party_select_arm_publishes_its_children() {
     use super::super::camp_windows::{
@@ -992,11 +989,9 @@ fn the_event_party_select_arm_publishes_its_children() {
     assert!(window.camp_cards()[2..].iter().all(Option::is_none));
 }
 
-/// The select arm's four children are manager elements (CCampWindowManager::
-/// Add 38D550) until CCampWindow::Run 320A90..320BC8 destroys them after
-/// their exits; the arrow, with no exit, goes in the Run it is deleted. The
-/// member card's +0xF0 (Update 39DE80..39DE9C) counts down in its Run
-/// (39DA7C..39DAB4).
+/// The select arm's four children are manager elements until the camp window
+/// run destroys them after their exits; the arrow, with no exit, goes in the
+/// Run it is deleted. The member card's face countdown counts down in its Run.
 #[test]
 fn the_event_party_select_children_are_manager_elements() {
     use super::super::camp_windows::{
@@ -1050,9 +1045,9 @@ fn the_event_party_select_children_are_manager_elements() {
     assert!(window.chr_select_children.is_none());
 }
 
-/// CPartyNowListWindow::SetCursorPoints USA39EE48..39EE98 links the slots
-/// without a wrap: Up on the first slot has no neighbour, so nothing moves
-/// and neither SwitchChrParam nor the cursor sound runs.
+/// The party list links the slots without a wrap: Up on the first slot has no
+/// neighbour, so nothing moves and neither the parameter switch nor the cursor
+/// sound runs.
 #[test]
 fn event_party_select_up_at_the_top_does_not_move() {
     let mut window = CampStyleWindow::for_window(13);
@@ -1066,14 +1061,13 @@ fn event_party_select_up_at_the_top_does_not_move() {
     assert!(se.is_empty());
 }
 
-/// CEventChrInOutWindowManager::winFrameIn 3A0150..3A02F4: InitFaceIcon(0xC0,
-/// 0x40), the joiner's DrawFaceIcon (the sheet's first: it only starts the
-/// face file's load, 3168DC..31692C), each member's, then UpdateIcon. The
-/// member card's SetFaceIcon (39E01C) finds its member's entry, already
-/// coloured, so the face shows from the frame-in Run; the joiner card finds
-/// none (325984) and shows no face for the window's life (UpdateIcon runs
-/// only here, AttatchFaceIcon 39FC80 is empty). A member on the sheet shows
-/// at once when the cursor reaches it.
+/// The join/leave window's frame-in initialises the face icons (0xC0, 0x40),
+/// draws the joiner's (the sheet's first: it only starts the face file's
+/// load), each member's, then updates the icons. The member card finds its
+/// member's entry, already coloured, so the face shows from the frame-in Run;
+/// the joiner card finds none and shows no face for the window's life (the
+/// icons update only here). A member on the sheet shows at once when the
+/// cursor reaches it.
 #[test]
 fn the_event_party_cards_show_what_the_face_sheet_holds() {
     use super::super::camp_windows::{
@@ -1115,12 +1109,11 @@ fn the_event_party_cards_show_what_the_face_sheet_holds() {
     assert_eq!(window.camp_cards()[3].unwrap().face, Some((3, 0)));
 }
 
-/// Window 13's info card: Init's CreateFaceIcon (3A1820) starts the face
-/// file's load, the Update SetSelect reaches (UpdateFaceIcon 3A1750) draws the
-/// member and stores +0xF0 = 2 (39DE94); the card's Run counts it down after
-/// the cursor's (39DA7C..39DAB4) and at 0 AttatchFaceIcon runs UpdateIcon
-/// (3A1730). So a face not yet on the sheet first shows in the Run after its
-/// Update, the Update's own Run having counted 2 -> 1.
+/// Window 13's info card: its init starts the face file's load, the update a
+/// selection reaches draws the member and sets the face countdown to 2; the
+/// card's Run counts it down after the cursor's and at 0 updates the icons.
+/// So a face not yet on the sheet first shows in the Run after its Update, the
+/// Update's own Run having counted 2 -> 1.
 #[test]
 fn the_party_info_card_shows_a_new_face_from_the_run_after_its_update() {
     let mut window = CampStyleWindow::for_window(13);
@@ -1131,9 +1124,9 @@ fn the_party_info_card_shows_a_new_face_from_the_run_after_its_update() {
     let shown = |window: &CampStyleWindow| window.party_info_face.shown(&window.face_sheet);
     assert_eq!(shown(&window), None, "drawn, its colours not yet copied");
     window.run_party_info_face();
-    assert_eq!(shown(&window), None, "+0xF0 2 -> 1");
+    assert_eq!(shown(&window), None, "countdown 2 -> 1");
     window.run_party_info_face();
-    assert_eq!(shown(&window), Some((2, 0)), "+0xF0 1 -> 0: UpdateIcon");
+    assert_eq!(shown(&window), Some((2, 0)), "countdown 1 -> 0 shows it");
 
     window.state = BaseState::Run;
     window.frame = camp_state::ON;
@@ -1142,5 +1135,5 @@ fn the_party_info_card_shows_a_new_face_from_the_run_after_its_update() {
     assert_eq!(window.selected_info_character(), 3);
     assert_eq!(shown(&window), None, "the switch's Run: 2 -> 1");
     window.run_input(1.0, None, &mut se);
-    assert_eq!(shown(&window), Some((3, 0)), "1 -> 0: UpdateIcon");
+    assert_eq!(shown(&window), Some((3, 0)), "1 -> 0 shows it");
 }

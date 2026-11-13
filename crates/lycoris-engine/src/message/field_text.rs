@@ -1,26 +1,15 @@
-//! The field's camp-style windows (overlay `step1_01`) on the shared text
-//! pool.
+//! The field's camp-style windows on the shared text pool.
 //!
-//! Every field window class is a `CCampStyleWindowBase` whose
-//! `basestate_Init` (USA3178C0) calls vtable +0x20, `SettingManager`
-//! (USA390120 in step1_01, the same body as step0_00's 3025A0, for every
-//! field class: mission, clock, friend get, lottery, item get, money, event
-//! item get, item select, event character in/out, party select, warp). It
-//! makes the window's own `CCampWindowManager` (vtable +0x1C, the class's
-//! `CreateManager`) once, stores the window at the manager's `+0x2A0`
-//! (3901..) and sets the manager's `CCampMsgIDManager` (`+0x18`): any old
-//! bits freed, 8 ids (`+0x18` = 8, one 64-bit word), first id 0x30
-//! (`+0x2C`), all clear, set up (`+0x30` = 1). The window's destructor
-//! (`~CCampStyleWindowBase` 317B80) clears the manager (vtable +0x10C) and
-//! deletes it, which deletes every `CCampWindow` it holds
-//! (`~CCampWindow` 3219A0 -> `ClearObjects` 321880: ClearMsgCache, then
-//! each `CCampMsgObject`'s ClearMsg).
+//! Every field window (mission, clock, friend get, lottery, item get, money, event item get,
+//! item select, event character in/out, party select, warp) owns a window manager made once
+//! when it opens, with a message id bitmap of 8 ids starting at 0x30. Closing the window
+//! releases the manager and every text window it holds.
 //!
-//! The port keeps, per live window process, that bitmap and each
-//! `CCampWindow` the port draws that makes `CCampMsgObject` text, and runs
-//! each class's `Update` (the `GetMsgID` / setter calls, in retail order)
-//! when a window appears or what it shows changes. The drawing reads the
-//! published slots and dropped glyphs and leaves out what the pool refused.
+//! Per live window process this module keeps that bitmap and each text-making window, and runs
+//! each window's update steps (id lookups and setters, in order) when a window appears or what
+//! it shows changes. Steps are written `object N (id K)`: the window looks up message id K,
+//! then sets object N's text. The drawing reads the published slots and dropped glyphs and
+//! leaves out what the pool refused.
 
 use crate::message::camp_windows::{CampCardState, PersonalNames};
 use crate::message::text_pool::{
@@ -29,28 +18,26 @@ use crate::message::text_pool::{
 };
 use crate::message::window::{WindowProcess, WindowProcessState};
 
-/// `SettingManager` USA390120 (step1_01) / 3025A0: `+0x18` = 8.
+/// Message ids each field manager owns.
 pub const FIELD_MSG_ID_COUNT: i32 = 8;
-/// `SettingManager` USA3901D4..3901E0: `+0x2C` = 0x30.
+/// The first message id of a field manager.
 pub const FIELD_MSG_ID_BASE: i32 = 0x30;
 
-/// The field managers' Camp message (`GetCampMsg`), message data 7, as the
-/// app's camp card page reads it (`camp_windows::CAMP_MESSAGE_DATA`).
+/// The field managers' Camp message, message data 7, as the app's camp card page reads it
+/// (`camp_windows::CAMP_MESSAGE_DATA`).
 pub const FIELD_CAMP_MESSAGE: CampTextSource =
     CampTextSource::MessageData(crate::message::camp_windows::CAMP_MESSAGE_DATA);
-/// `CMissionManager::GetMissionMsg` USA38FF20 (`+0x2A8`): message data 1,
-/// as the app's mission drawing reads it.
+/// The mission messages: message data 1, as the app's mission drawing reads it.
 pub const MISSION_MESSAGE: CampTextSource = CampTextSource::MessageData(1);
-/// `CPartySelectWindowManager::GetSkillNameMsg` USA3A2BE0: the manager's
-/// OtherData member 2; the party OtherData container 7 the app reads
-/// (`item_window::PARTY_OTHER_DATA`, `SKILL_MESSAGE_MEMBER`).
+/// The party skill names: the manager's OtherData member 2; the party OtherData container 7
+/// the app reads (`item_window::PARTY_OTHER_DATA`, `SKILL_MESSAGE_MEMBER`).
 pub const PARTY_SKILL_NAMES: CampTextSource = CampTextSource::OtherData {
     container: 7,
     member: 2,
 };
 
-/// `GetItemMsg` (the item descriptions, OtherData member 3) as the app
-/// reads them (`ItemDescriptions::load`: OtherData container 3, member 3).
+/// The item descriptions (OtherData member 3) as the app reads them
+/// (`ItemDescriptions::load`: OtherData container 3, member 3).
 pub const ITEM_DESCRIPTIONS: CampTextSource = CampTextSource::OtherData {
     container: 3,
     member: 3,
@@ -62,83 +49,78 @@ pub fn field_msg_ids() -> CampMsgIds {
     CampMsgIds::with(FIELD_MSG_ID_COUNT, FIELD_MSG_ID_BASE)
 }
 
-/// One `CCampWindow` of a field manager that makes text.
+/// One text-making window of a field manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum FieldWindowKey {
     /// A camp card the window publishes (`CampCardState`), by its variant.
     Card(u8),
-    /// `CItemGetWindowManager::CItemGetCard`.
+    /// The item get card.
     ItemGetCard,
-    /// `CMissionSelectList`.
+    /// The mission select list.
     MissionList,
-    /// `CMissionDetailWindow`.
+    /// The mission detail window.
     MissionDetail,
-    /// `CTakeAskWindow`.
+    /// The mission take question.
     MissionTakeAsk,
-    /// `CEndAskWindow`.
+    /// The mission end question.
     MissionEndAsk,
-    /// `CTraningMenuList`.
+    /// The training lesson list.
     TrainingList,
-    /// `CDictionaryTopWindow`.
+    /// The friend dictionary's top window.
     DictionaryTop,
-    /// `CDictionaryListWindow`.
+    /// The friend dictionary's list.
     DictionaryList,
-    /// `CDictionaryDetailWindow`.
+    /// The friend dictionary's detail window.
     DictionaryDetail,
-    /// `CEvItemGet_NewItemList` (the incoming items).
+    /// The event item replacement's incoming items.
     EvNewItemList,
-    /// `CEvItemGet_MyItemList` (the owned items).
+    /// The event item replacement's owned items.
     EvMyItemList,
-    /// `CEvItemGetSInfo`.
+    /// The event item replacement's simple info.
     EvSInfo,
-    /// `CEvItemGetComment`.
+    /// The event item replacement's comment.
     EvComment,
-    /// `CEvItemGetCaution`.
+    /// The event item replacement's caution.
     EvCaution,
-    /// `CEvLastAskWindow`.
+    /// The event item replacement's last question.
     EvLastAsk,
-    /// The warp window's world display
-    /// (`CampStyleWindow::CRadiWarpMapDisp::DrawMapName` USA3A6150).
+    /// The warp window's world display (the hovered point's name).
     WarpPointName,
-    /// The warp window's town/castle base display
-    /// (`CampStyleWindow::CRadiMapDispBase::DrawMapName` USA3A7480).
+    /// The warp window's town/castle base display (the map's name).
     WarpMapName,
-    /// Window 13's `CPartySelectSortTypeWindow` (USA39D0B0).
+    /// Window 13's sort-type window.
     PartySortType,
-    /// Window 7's list: `CPresentItemList` (USA39AE00) or `CShopItemList`
-    /// (2F92E0).
+    /// Window 7's list (present or shop).
     ItemList,
-    /// Window 7's simple info: `CPersentSInfo` (399EB0) or `CShopSInfo`
-    /// (2F81E0).
+    /// Window 7's simple info (present or shop).
     ItemSInfo,
-    /// `CShopChrParamWindow` (2F6EE0).
+    /// The shop's character parameter window.
     ShopChrParam,
-    /// A `CPresentDtlCmtWindow` (399360) / `CShopDtlCmtWindow` (2F76A0), by
-    /// its serial.
+    /// A present or shop detail window, by its serial.
     ItemDetail(u32),
-    /// `CPresentAskWindow` (399BD0) / `CShopPriceAskWindow` (2F7D50).
+    /// The present question or the shop's price question.
     ItemAsk,
-    /// `CPresentSelectAskWindow` (`CPresentSel2AskWindow::Update` 3994A0).
+    /// The present's leave question.
     ItemLeaveAsk,
-    /// `CShopEquipAskWindow` (2F7A00).
+    /// The shop's equip question.
     ShopEquipAsk,
-    /// `CShopSubTotalWindow` (2F6C90).
+    /// The shop's subtotal window.
     ShopSubTotal,
-    /// `CPresentWarningWindow` (399D80), the present's or the shop's.
+    /// The present's or the shop's warning window.
     ItemWarning,
 }
 
-/// One window the text step wants live, with its `Update`'s steps in order.
+/// One window the text step wants live, with its update's steps in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldWindowDesired {
     pub key: FieldWindowKey,
     pub ops: Vec<CampMsgOp>,
-    /// Steps a per-row Draw makes after that Update without ClearMsgCache
-    /// (a scrolling list's `DrawScrlItem`), run again when they change.
+    /// Steps a per-row draw makes after that update without freeing ids (a scrolling list's
+    /// arriving row), run again when they change.
     pub draws: Vec<CampMsgOp>,
 }
 
-/// A live window's text and the `Update` it last ran.
+/// A live window's text and the update it last ran.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FieldWindowState {
     pub key: FieldWindowKey,
@@ -182,9 +164,8 @@ impl FieldManagerText {
         }
     }
 
-    /// Deleted windows release; each wanted window runs its `Update` when it
-    /// is new (the manager's Add -> Init -> Update) or when what it shows
-    /// changed (the class's Update callers), in the order given.
+    /// Deleted windows release; each wanted window runs its update when it is
+    /// new or when what it shows changed, in the order given.
     fn apply(
         &mut self,
         desired: &[FieldWindowDesired],
@@ -220,8 +201,8 @@ impl FieldManagerText {
                 }
                 state.ops = want.ops.clone();
                 state.draws = want.draws.clone();
-                // An object no step of this Update touches keeps its message
-                // (ClearMsgCache frees ids only), so it stays published.
+                // An object no step of this update touches keeps its message (the update
+                // frees ids only), so it stays published.
                 let steps = all();
                 let mut next = published(&steps, sources);
                 for object in &state.published {
@@ -262,7 +243,7 @@ fn touched(ops: &[CampMsgOp]) -> Vec<u8> {
 }
 
 /// The objects whose last step the engine could resolve: a name it holds,
-/// a loaded file, an item name it read, a ClearMsg or an SJIS text.
+/// a loaded file, an item name it read, a clear or an SJIS text.
 fn published(ops: &[CampMsgOp], sources: &CampTextSources) -> Vec<u8> {
     let mut objects: Vec<(u8, bool)> = Vec::new();
     for op in ops {
@@ -295,9 +276,8 @@ fn published(ops: &[CampMsgOp], sources: &CampTextSources) -> Vec<u8> {
 #[serde(default)]
 pub struct FieldText {
     pub managers: Vec<FieldManagerText>,
-    /// The message files the port has loaded for the field windows (filled
-    /// between the window Runs and the text step; a restored state reloads
-    /// them).
+    /// The message files loaded for the field windows (filled between the
+    /// window runs and the text step; a restored state reloads them).
     #[serde(skip)]
     pub sources: CampTextSources,
     /// Sources and item names a provider could not give (not asked again).
@@ -306,16 +286,15 @@ pub struct FieldText {
     #[serde(skip)]
     pub missing_items: std::collections::BTreeSet<u16>,
     /// The font's glyph words for the full-width digits 0..9 (SJIS 0x824F +
-    /// digit), for `NumberToWideText` + `SetSJISMsg`.
+    /// digit), for wide number messages.
     #[serde(skip)]
     pub digits: [Option<u16>; 10],
 }
 
 impl FieldText {
     /// The text step for every live field window process, in list order:
-    /// a manager whose process is gone releases its windows (the window's
-    /// destructor), a new process gets its bitmap (`SettingManager`), and
-    /// each process's windows run their Updates.
+    /// a manager whose process is gone releases its windows, a new process
+    /// gets its bitmap, and each process's windows run their updates.
     pub fn apply(&mut self, live: &[(u32, u64, Vec<FieldWindowDesired>)], pool: &mut TextPool) {
         let mut index = 0;
         while index < self.managers.len() {
@@ -373,7 +352,7 @@ impl FieldText {
         FieldTextSnapshot { windows }
     }
 
-    /// The training event's packets as a Camp message file (`GetTrainingMsg`).
+    /// The training event's packets as a Camp message file.
     pub fn set_training_packets(
         &mut self,
         packets: &std::collections::BTreeMap<u16, crate::message::MessageAsset>,
@@ -462,8 +441,8 @@ fn packet_op(object: u8, index: u8, source: CampTextSource, packet: u16) -> Camp
     }
 }
 
-/// `SetCharaName` USA3238D0 for characters 1..0x130: the live personal
-/// record's words (323A58..323A88, at most 16); none -> no message.
+/// A character's name for characters 1..0x130: the live personal record's
+/// words (at most 16); none -> no message.
 fn chara_name(object: u8, index: u8, names: &PersonalNames, character: u16) -> CampMsgOp {
     CampMsgOp::Words {
         object,
@@ -473,13 +452,12 @@ fn chara_name(object: u8, index: u8, names: &PersonalNames, character: u16) -> C
     }
 }
 
-/// Each camp card's `Update`, by window id and variant.
+/// Each camp card's update steps, by window id and variant.
 fn card_ops(card: &CampCardState, names: &PersonalNames) -> Option<Vec<CampMsgOp>> {
     use crate::message::camp_windows as law;
     let ops = match (card.window, card.variant) {
-        // CEvItemGetCard::Update USA394BE0: object 5 GetMsgID(0) SetItemMsg
-        // (item +0xDC, type 0 -> SetItemMsg2, 324378..324388), object 6
-        // GetMsgID(1) SetCampMsg 0x17 (394C74).
+        // Event item card: object 5 (id 0) the item's name, object 6 (id 1) Camp
+        // message 0x17.
         (24, 0) => vec![
             CampMsgOp::ItemName {
                 object: 5,
@@ -488,14 +466,13 @@ fn card_ops(card: &CampCardState, names: &PersonalNames) -> Option<Vec<CampMsgOp
             },
             camp(6, 1, 0x17),
         ],
-        // CFrendGetCard::Update USA3914A0: object 3 GetMsgID(0) SetCharaName
-        // (+0x3C), object 4 GetMsgID(1) SetCampMsg 0x3E.
+        // Friend get card: object 3 (id 0) the character's name, object 4 (id 1)
+        // Camp message 0x3E.
         (23, 0) => vec![chara_name(3, 0, names, card.character), camp(4, 1, 0x3E)],
-        // CEventChrInOutCmt::Update USA39D3D0 on +0xD4: 0 -> object 3
-        // GetMsgID(0) SetCampMsg 0x2C, object 4 ClearMsg; 1/2 -> object 3
-        // GetMsgID(0) SetCharaName(+0xD0), object 4 GetMsgID(0) SetCampMsg
-        // 0x2D/0x2E; 3 -> object 3 GetMsgID(0) SetCampMsg(+0xD0), object 4
-        // ClearMsg.
+        // Event character in/out comment, by variant: 0 -> object 3 (id 0) Camp
+        // message 0x2C, object 4 cleared; 1/2 -> object 3 (id 0) the character's
+        // name, object 4 (id 0) 0x2D/0x2E; 3 -> object 3 (id 0) the breakup
+        // message, object 4 cleared.
         (20, 0) => vec![camp(3, 0, 0x2C), CampMsgOp::Clear { object: 4 }],
         (20, 1) => vec![chara_name(3, 0, names, card.character), camp(4, 0, 0x2D)],
         (20, 2) => vec![chara_name(3, 0, names, card.character), camp(4, 0, 0x2E)],
@@ -503,11 +480,9 @@ fn card_ops(card: &CampCardState, names: &PersonalNames) -> Option<Vec<CampMsgOp
             camp(3, 0, card.breakup_packet),
             CampMsgOp::Clear { object: 4 },
         ],
-        // CPartySelectList::Update USA39F920: object 0x1A GetMsgID(1)
-        // SetCampMsg 0x1B; then DrawItem 39F9B0 for rows 0..9 (object 3 +
-        // row, index first + row): a candidate -> GetMsgID(0) SetCharaName;
-        // none at index 0 -> GetMsgID(2) SetCampMsg 0x38; none elsewhere ->
-        // ClearMsg.
+        // Party select list: object 0x1A (id 1) Camp message 0x1B; then rows 0..9
+        // (object 3 + row, index first + row): a candidate -> (id 0) its name;
+        // none at index 0 -> (id 2) Camp message 0x38; none elsewhere -> cleared.
         (13, law::PARTY_SELECT_FRIENDS_VARIANT) => {
             let mut ops = vec![camp(0x1A, 1, 0x1B)];
             for row in 0..law::PARTY_SELECT_ROWS as u8 {
@@ -526,11 +501,9 @@ fn card_ops(card: &CampCardState, names: &PersonalNames) -> Option<Vec<CampMsgOp
             }
             ops
         }
-        // CPartyNowListWindow::Update USA39EF20: object 4 GetMsgID(1)
-        // SetCampMsg 0x1F; rows 0..3 (object 5 + row): a member -> GetMsgID(0)
-        // SetCharaName, none -> ClearMsg; then the manager's vtable +0x1B8
-        // (the event manager answers set): clear -> object 0xD GetMsgID(1)
-        // SetCampMsg 0x39, set -> ClearMsg (39F170..39F1E0).
+        // Current party list: object 4 (id 1) Camp message 0x1F; rows 0..3 (object
+        // 5 + row): a member -> (id 0) its name, none -> cleared; then object 0xD
+        // (id 1) Camp message 0x39 in party select, cleared in the event window.
         (13, law::PARTY_SELECT_CURRENT_PARTY_VARIANT) | (20, law::PARTY_LIST_VARIANT) => {
             let mut ops = vec![camp(4, 1, 0x1F)];
             let party = card.party();
@@ -552,12 +525,10 @@ fn card_ops(card: &CampCardState, names: &PersonalNames) -> Option<Vec<CampMsgOp
             }
             ops
         }
-        // CPartyChrParamWindow::Update USA39DB10: objects 0x14..0x17
-        // GetMsgID(0) SetCampMsg 0x11..0x14; no character or no personal
-        // record -> objects 3 and 0xB ClearMsg (list 3B5540); else object 3
-        // GetMsgID(1) SetCharaName (39E034), object 0xB GetMsgID(2)
-        // SetSkillNameMsg(+0x58) (39E234: 1..0x27 -> packet skill - 1, else
-        // ClearMsg, 323650).
+        // Party character parameters: objects 0x14..0x17 (id 0) Camp messages
+        // 0x11..0x14; no character or no personal record -> objects 3 and 0xB
+        // cleared; else object 3 (id 1) the name and object 0xB (id 2) the skill
+        // name (skills 1..0x27 -> packet skill - 1, else cleared).
         (13 | 20, law::PARTY_SELECT_INFO_VARIANT) | (20, law::CHR_SELECT_JOINER_INFO_VARIANT) => {
             let mut ops = vec![
                 camp(0x14, 0, 0x11),
@@ -582,16 +553,14 @@ fn card_ops(card: &CampCardState, names: &PersonalNames) -> Option<Vec<CampMsgOp
             }
             ops
         }
-        // CPartyDropAskWindow::Update USA39D8A0: object 4 GetMsgID(0)
-        // SetCampMsg 0x1C when +0xE8 is set, else 0x37 (39D8BC..39D8C8);
-        // +0xE8 is the manager's IsChrInOutWindow (stored at creation,
-        // 39EAE8): 1 for window 20 (3A2BD0), 0 for window 13 (39ED80).
-        // Objects 5/6 GetMsgID(0) 0x1D/0x1E.
+        // Party drop question: object 4 (id 0) Camp message 0x1C in the event
+        // character window (20), 0x37 in party select (13); objects 5/6 (id 0)
+        // 0x1D/0x1E.
         (13 | 20, law::PARTY_SELECT_CONFIRM_VARIANT) => {
             let question = if card.window == 20 { 0x1C } else { 0x37 };
             vec![camp(4, 0, question), camp(5, 0, 0x1D), camp(6, 0, 0x1E)]
         }
-        // The money card (SetNumber only) and the party arrow make no text.
+        // The money card (a number only) and the party arrow make no text.
         _ => return None,
     };
     Some(ops)
@@ -600,13 +569,12 @@ fn card_ops(card: &CampCardState, names: &PersonalNames) -> Option<Vec<CampMsgOp
 /// The friend dictionary's Camp message: message data 5, as the app's
 /// dictionary page reads its labels.
 pub const DICTIONARY_MESSAGE: CampTextSource = CampTextSource::MessageData(5);
-/// `GetFrendProfileMsg` (vtable +0x68): message data 60, as the app's
-/// dictionary page reads the profiles.
+/// The friend profiles: message data 60, as the app's dictionary page reads
+/// them.
 pub const DICTIONARY_PROFILES: CampTextSource = CampTextSource::MessageData(60);
 
-/// The friend dictionary's windows (window 22's
-/// `CFrendDictionaryWindowManager`), from the port's views: the live phase
-/// and the one playing its exit.
+/// The friend dictionary's windows (window 22), from its views: the live
+/// phase and the one playing its exit.
 fn dictionary_windows(
     state: &crate::message::friend_dictionary_window::FriendDictionarySnapshot,
     names: &PersonalNames,
@@ -638,8 +606,8 @@ fn dictionary_windows(
                     .iter()
                     .any(|want| want.key == FieldWindowKey::DictionaryTop)
                 {
-                    // CDictionaryTopWindow::Update USA3AAE70: object 3
-                    // GetMsgID(0) SetCampMsg 0x2E (object 2 is a number).
+                    // Top window: object 3 (id 0) Camp message 0x2E (object 2
+                    // is a number).
                     out.push(FieldWindowDesired {
                         key: FieldWindowKey::DictionaryTop,
                         ops: vec![label(3, 0, 0x2E)],
@@ -652,14 +620,11 @@ fn dictionary_windows(
                 {
                     continue;
                 }
-                // CDictionaryListWindow::Update USA3A9A30: object 4
-                // GetMsgID(0) SetCampMsg 0x2F; object 5 GetMsgID(0)
-                // SetCampMsg table 3B5750[+0x1144] (0x33, 0x34) and
-                // ChangeCenter; DrawItem 3A9BA0 for the visible rows (text
-                // object 8 + row): no record -> ClearMsg; a character not
-                // 0xFE -> GetMsgID(1) SetCharaName and, unmet (+2 == 0),
-                // GetMsgID(2) ChangeQuestions; else GetMsgID(3) SetCampMsg
-                // 0x35.
+                // List: object 4 (id 0) Camp message 0x2F; object 5 (id 0)
+                // the sort label (0x33 or 0x34), centred; the visible rows
+                // (object 8 + row): no record -> cleared; a character not
+                // 0xFE -> (id 1) its name and, unmet, (id 2) question
+                // marks; else (id 3) Camp message 0x35.
                 let mut ops = vec![
                     label(4, 0, 0x2F),
                     label(5, 0, if state.sort_mode == 0 { 0x33 } else { 0x34 }),
@@ -690,12 +655,10 @@ fn dictionary_windows(
                 {
                     continue;
                 }
-                // CDictionaryDetailWindow::Update USA3AA740: objects 1/2/3
-                // GetMsgID(0) SetCampMsg 0x30..0x32; object 4 GetMsgID(1)
-                // SetCharaName; objects 5/6/7 GetMsgID(2)
-                // SetFrendProfileMsg(character, 0..2) (323250: character 0
-                // or part >= 3 -> ClearMsg; else packet 3 * character +
-                // part); object 7 ChangeLinesPitch 0x1C.
+                // Detail: objects 1/2/3 (id 0) Camp messages 0x30..0x32;
+                // object 4 (id 1) the name; objects 5/6/7 (id 2) the three
+                // profile parts (packet 3 * character + part; character 0
+                // clears them); object 7 uses line pitch 0x1C.
                 let character = character.unwrap_or(0);
                 let mut ops = vec![label(1, 0, 0x30), label(2, 0, 0x31), label(3, 0, 0x32)];
                 ops.push(chara_name(4, 1, names, character));
@@ -712,12 +675,10 @@ fn dictionary_windows(
                         ));
                     }
                 }
-                // ClearChangeMsg 3AA680 (Work 3AA198): CCampWindow::Update
-                // (ClearMsgCache: every id freed, the slots kept), ClearMsg on
-                // objects 4..7, ClearNumber on 0xB, `+0xEA` = 2; objects 1..3
-                // keep their messages until the Run's Update (+0xEA) sets the
-                // next character. Run as its own Update whose only steps are
-                // those ClearMsgs.
+                // Hiding the message frees every id (the slots stay) and
+                // clears objects 4..7 and the number; objects 1..3 keep their
+                // messages until the next character is set. That runs as its
+                // own update whose only steps are those clears.
                 if state.detail_message_hidden && !departing {
                     ops = (4..=7).map(|object| CampMsgOp::Clear { object }).collect();
                 }
@@ -733,18 +694,17 @@ fn dictionary_windows(
     out
 }
 
-/// The event item replacement's windows (window 24's
-/// `CEvItemGetWindowManager`, the port's `event_item_replace::Replacement`).
+/// The event item replacement's windows (window 24,
+/// `event_item_replace::Replacement`).
 fn event_item_windows(
     state: &crate::message::event_item_replace::Replacement,
 ) -> Vec<FieldWindowDesired> {
     use crate::message::event_item_replace::Phase;
     let mut out = Vec::new();
-    // CEvItemGet_NewItemList::Update USA395970: object 3 GetMsgID(0)
-    // SetCampMsg 0x43; object 0xA GetMsgID(0) SetCampMsg 0x39 (colour from
-    // IsCanEnd); rows 0..4: SetItemNameAndIcon (324020) on object 5 + row
-    // with GetMsgID(1), the item for a row below the count (+0x5F8), item
-    // 0 (icon off, ClearMsg) past it (395B50..395B98).
+    // Incoming items: object 3 (id 0) Camp message 0x43; object 0xA (id 0) Camp
+    // message 0x39 (its colour shows whether the replacement can end); rows
+    // 0..4 (object 5 + row, id 1): the item's name and icon below the count,
+    // item 0 (icon off, cleared) past it.
     let mut ops = vec![camp(3, 0, 0x43), camp(0xA, 0, 0x39)];
     for row in 0..5u8 {
         let item = (row < state.incoming_len)
@@ -761,11 +721,10 @@ fn event_item_windows(
         ops,
         draws: Vec::new(),
     });
-    // CEvItemGet_MyItemList::Update USA396770: object 0x31 GetMsgID(1)
-    // SetCampMsg 0x42; DrawItem 396810 for rows 0..7 (text 0xC + row,
-    // index first + row): an item -> GetMsgID(0) SetItemNameAndIcon(item),
-    // none -> item 0. A scroll runs DrawScrlItem 3966A0 -> DrawItem(0x14,
-    // 0xB, 0x26, 0x2F, index) for the arriving row, no Update.
+    // Owned items: object 0x31 (id 1) Camp message 0x42; rows 0..7 (object 0xC
+    // + row, index first + row, id 0): the item's name and icon, item 0 for
+    // none. A scroll runs no update: only the arriving row is drawn, on object
+    // 0x14.
     let owned_row = |object: u8, index: usize| CampMsgOp::ItemName {
         object,
         index: 0,
@@ -794,9 +753,8 @@ fn event_item_windows(
         ops,
         draws,
     });
-    // CEvItemGetSInfo::Update USA3945B0: +0xD0 set -> object 3 GetMsgID(0)
-    // SetItemMsg(item, type 1 -> GetItemMsg, the manager's OtherData member
-    // 3, 39C5B0) and ChangeLinesPitch 0x1C; clear -> ClearMsg.
+    // Simple info: an item -> object 3 (id 0) its description (the manager's
+    // OtherData member 3) with line pitch 0x1C; none -> cleared.
     let item = if state.phase == Phase::Owned {
         (state.owned_len > 0)
             .then(|| {
@@ -820,14 +778,13 @@ fn event_item_windows(
         },
         draws: Vec::new(),
     });
-    // CEvItemGetComment::Update USA3946A0: object 3 GetMsgID(0) SetCampMsg
-    // 0x44.
+    // Comment: object 3 (id 0) Camp message 0x44.
     out.push(FieldWindowDesired {
         key: FieldWindowKey::EvComment,
         ops: vec![camp(3, 0, 0x44)],
         draws: Vec::new(),
     });
-    // CEvItemGetCaution::Update USA394760: object 3 GetMsgID(0) 0x45.
+    // Caution: object 3 (id 0) Camp message 0x45.
     if state.caution().is_some() {
         out.push(FieldWindowDesired {
             key: FieldWindowKey::EvCaution,
@@ -835,8 +792,7 @@ fn event_item_windows(
             draws: Vec::new(),
         });
     }
-    // CEvLastAskWindow::Update USA3943F0: objects 3/5/6 GetMsgID(0)
-    // SetCampMsg 0x46/0x1D/0x1E.
+    // Last question: objects 3/5/6 (id 0) Camp messages 0x46/0x1D/0x1E.
     if state.phase == Phase::ConfirmLeave || state.confirm_closing {
         out.push(FieldWindowDesired {
             key: FieldWindowKey::EvLastAsk,
@@ -847,19 +803,16 @@ fn event_item_windows(
     out
 }
 
-/// `GetItemDInfoMsg` of the present and shop managers
-/// (`CPresentWindowManagerBase` USA39C7A0, `CShopWindowBase` 2FD0A0): member
-/// 2 of their `CPresentOtherData`, whose GetOtherDataID answers 3 (39C100,
-/// 2FC430).
+/// The item details of the present and shop managers: member 2 of their
+/// OtherData container 3.
 pub const ITEM_DETAILS: CampTextSource = CampTextSource::OtherData {
     container: 3,
     member: 2,
 };
 
-/// `CPresentWindowManagerBase::UpdateItemData` USA39B660's `+0x438` word for
-/// list index `index`: window type 6's first row (the "stop" entry, item 0)
-/// stores 0x001A0019 (39B7A0..39B7B8), every other row its possession index
-/// (39B850). Only the rows below the count are written.
+/// The present list's label word for list index `index`: window type 6's first row (the "stop"
+/// entry, item 0) stores labels 0x1A (high half) and 0x19 (low half), every other row its
+/// possession index. Only the rows below the count are written.
 fn present_label_word(
     state: &crate::message::item_select_window::ItemSelectSnapshot,
     index: usize,
@@ -870,8 +823,8 @@ fn present_label_word(
     state.rows.get(index).map_or(0, |row| row.source_slot)
 }
 
-/// `SetItemMsg(item, 2)` USA324340 for a detail window: item 0 -> ClearMsg
-/// after the GetMsgID (3243F0..324408); else SetRmfMsg on GetItemDInfoMsg.
+/// An item's details for a detail window: item 0 -> cleared after the id
+/// lookup; else the item's details packet.
 fn item_details(object: u8, index: u8, item: u16) -> Vec<CampMsgOp> {
     if item == 0 {
         vec![CampMsgOp::Id { index }, CampMsgOp::Clear { object }]
@@ -880,8 +833,7 @@ fn item_details(object: u8, index: u8, item: u16) -> Vec<CampMsgOp> {
     }
 }
 
-/// Window 7's windows (`CItemSelectWindow::CreateManager` USA39BF00: types
-/// 0..7 a `CPresentWindowManagerBase`, 8/9 a `CShopWindowBase`).
+/// Window 7's windows (types 0..7 are a present, 8/9 a shop).
 fn item_select_windows(
     state: &crate::message::item_select_window::ItemSelectSnapshot,
 ) -> Vec<FieldWindowDesired> {
@@ -902,15 +854,12 @@ fn item_select_windows(
         ops,
         draws: Vec::new(),
     };
-    // The list (created first: CreateListWindow 39B4E8 / CreateShopWindow
-    // 2FB420).
+    // The list (created first).
     let mut ops = Vec::new();
     if shop {
-        // CShopItemList::Update 2F92E0: objects 0x43/0x44/0x45 GetMsgID(1)
-        // SetCampMsg 0x3D (a sale, +0x350 == 9) or 0x3A, then 0x3B, 0x3C;
-        // DrawItemData 2F9430 for rows 0..7 (index top + row): past the count
-        // (+0xDAC) SetItemNameAndIcon(item 0) on object 0xC + row, else the
-        // row's item, both with GetMsgID(0).
+        // Shop list: objects 0x43/0x44/0x45 (id 1) Camp messages 0x3D (a sale,
+        // subtype 9) or 0x3A, then 0x3B, 0x3C; rows 0..7 (index top + row, object
+        // 0xC + row, id 0): the row's item name and icon, item 0 past the count.
         ops.push(camp(0x43, 1, if state.subtype == 9 { 0x3D } else { 0x3A }));
         ops.push(camp(0x44, 1, 0x3B));
         ops.push(camp(0x45, 1, 0x3C));
@@ -926,13 +875,11 @@ fn item_select_windows(
             });
         }
     } else {
-        // CPresentItemList::Update 39AE00: object 0x28 GetMsgID(1) SetCampMsg
-        // by window type (jump table 3C04E0: 9, 0xA, 7, 8, 0xB, 0xC, 0xD, 6);
-        // rows 0..7 (index top + row): past the count (+0xEC) ->
-        // SetItemNameAndIcon(item 0); an item 0 row -> item 0, then
-        // GetMsgID(1) SetCampMsg(low half of +0x438[row], indexed by the
-        // screen row, 39AFE8..39B004); else SetItemNameAndIcon(item), all
-        // with GetMsgID(0) on object 0xC + row.
+        // Present list: object 0x28 (id 1) the header by window type (9, 0xA, 7,
+        // 8, 0xB, 0xC, 0xD, 6); rows 0..7 (index top + row, object 0xC + row, id
+        // 0): past the count -> item 0; an item 0 row -> item 0, then (id 1) the
+        // Camp message in the low half of its label word (indexed by the screen
+        // row); else the item's name and icon.
         const HEADERS: [u16; 8] = [9, 0xA, 7, 8, 0xB, 0xC, 0xD, 6];
         match HEADERS.get(usize::from(state.subtype)) {
             Some(packet) => ops.push(camp(0x28, 1, *packet)),
@@ -959,22 +906,19 @@ fn item_select_windows(
         }
     }
     out.push(window(FieldWindowKey::ItemList, ops));
-    // The simple info (made second) runs Update on every SetSelectItemIndex.
+    // The simple info (made second) updates on every cursor move.
     let cursor_item = state.rows.get(state.cursor).map(|entry| entry.item);
     let sinfo = if shop {
-        // CShopItemList::SetSelectItemIndex 2F9180: +0xD0 = the row's item;
-        // CShopSInfo::Update 2F81E0: object 3 GetMsgID(0) SetItemMsg(+0xD0,
-        // 1) (item 0 -> ClearMsg).
+        // Shop: object 3 (id 0) the cursor item's description (item
+        // 0 -> cleared).
         match cursor_item.unwrap_or(0) {
             0 => vec![CampMsgOp::Id { index: 0 }, CampMsgOp::Clear { object: 3 }],
             item => vec![packet_op(3, 0, ITEM_DESCRIPTIONS, item)],
         }
     } else {
-        // CPresentItemList::SetSelectItemIndex 39ACF0: past the count ->
-        // +0xD0 0, +0xD4 0; an item -> +0xD0 item, +0xD4 0; item 0 -> +0xD0
-        // the high half of +0x438[index], +0xD4 1. CPersentSInfo::Update
-        // 399EB0: +0xD4 -> object 3 GetMsgID(0) SetCampMsg(+0xD0); else an
-        // item -> GetMsgID(0) SetItemMsg(item, 1); else ClearMsg.
+        // Present: past the count -> cleared; an item -> object 3 (id
+        // 0) its description; item 0 -> (id 0) the Camp message in
+        // the high half of its label word.
         match cursor_item {
             None => vec![CampMsgOp::Clear { object: 3 }],
             Some(0) => vec![camp(
@@ -985,8 +929,8 @@ fn item_select_windows(
             Some(item) => vec![packet_op(3, 0, ITEM_DESCRIPTIONS, item)],
         }
     };
-    // CShopWindowBase::SwitchParamWindow 2FA360 swaps the CShopSInfo and
-    // the CShopChrParamWindow; the replaced one plays its exit.
+    // The shop swaps its simple info and its character parameter window; the
+    // replaced one plays its exit.
     let param_live = |panel: Option<crate::message::item_select_window::ShopPanel>| {
         panel.is_some_and(|panel| panel.param)
     };
@@ -996,9 +940,8 @@ fn item_select_windows(
         out.push(window(FieldWindowKey::ItemSInfo, sinfo));
     }
     if shop && (param_live(state.panel) || param_live(state.panel_exit)) {
-        // CShopChrParamWindow::Update 2F6EE0: with the customer's records
-        // (else it returns at 2F6F84 / 2F70B0) objects 5..8 GetMsgID(1)
-        // SetCampMsg 0x11..0x14; the rest are numbers and a gauge.
+        // With the customer's records objects 5..8 (id 1) show Camp messages
+        // 0x11..0x14; the rest are numbers and a gauge.
         let ops = if state.param_facts.is_some() {
             vec![
                 camp(5, 1, 0x11),
@@ -1011,9 +954,8 @@ fn item_select_windows(
         };
         out.push(window(FieldWindowKey::ShopChrParam, ops));
     }
-    // CPresentDtlCmtWindow::Update 399360 / CShopDtlCmtWindow::Update
-    // 2F76A0: object 3 GetMsgID(0) SetItemMsg(+0xE8, 0) (the name), object 5
-    // GetMsgID(1) SetItemMsg(+0xE8, 2) (the details).
+    // Detail windows: object 3 (id 0) the item's name, object 5 (id 1) its
+    // details.
     for detail in [state.detail_exit_older, state.detail_exit, state.detail]
         .into_iter()
         .flatten()
@@ -1035,18 +977,16 @@ fn item_select_windows(
             .outgoing_values
             .is_some_and(|values| values.closing_quantity))
     {
-        // CShopSubTotalWindow::Update 2F6C90: objects 5/8 GetMsgID(0)
-        // SetCampMsg 0x15/0x16 (the count window, CItemCountWindowBase::
-        // Update 31B2A0, only sets a number).
+        // Subtotal: objects 5/8 (id 0) Camp messages 0x15/0x16 (the count window
+        // only sets a number).
         out.push(window(
             FieldWindowKey::ShopSubTotal,
             vec![camp(5, 0, 0x15), camp(8, 0, 0x16)],
         ));
     }
     if live(ItemSelectFocus::Confirm) {
-        // CShopPriceAskWindow::Update 2F7D50: objects 4/5/6 GetMsgID(0)
-        // SetCampMsg 3/4/5. CPresentAskWindow::Update 399BD0: objects 3/5/6
-        // GetMsgID(0) SetCampMsg 0/1/2.
+        // Shop price question: objects 4/5/6 (id 0) Camp messages 3/4/5. Present
+        // question: objects 3/5/6 (id 0) Camp messages 0/1/2.
         let ops = if shop {
             vec![camp(4, 0, 3), camp(5, 0, 4), camp(6, 0, 5)]
         } else {
@@ -1055,8 +995,8 @@ fn item_select_windows(
         out.push(window(FieldWindowKey::ItemAsk, ops));
     }
     if !shop && live(ItemSelectFocus::Leave) {
-        // CPresentSel2AskWindow::Update 3994A0: window type 7 -> 0xE/0xF/
-        // 0x10 on objects 3/5/6, any other type packet 0 on all three.
+        // Window type 7 -> 0xE/0xF/0x10 on objects 3/5/6, any other
+        // type packet 0 on all three.
         let (a, b, c) = if state.subtype == 7 {
             (0xE, 0xF, 0x10)
         } else {
@@ -1068,16 +1008,15 @@ fn item_select_windows(
         ));
     }
     if shop && live(ItemSelectFocus::Equip) {
-        // CShopEquipAskWindow::Update 2F7A00: objects 4/5/6 GetMsgID(0)
-        // SetCampMsg 0x3F/0x40/0x41.
+        // Equip question: objects 4/5/6 (id 0) Camp messages
+        // 0x3F/0x40/0x41.
         out.push(window(
             FieldWindowKey::ShopEquipAsk,
             vec![camp(4, 0, 0x3F), camp(5, 0, 0x40), camp(6, 0, 0x41)],
         ));
     }
     if let Some((packet, _, _)) = state.warning {
-        // CPresentWarningWindow::Update 399D80: object 3 GetMsgID(0)
-        // SetCampMsg(+0xD0), then ChangeCenter.
+        // Warning: object 3 (id 0) the warning's Camp message, centred.
         out.push(window(
             FieldWindowKey::ItemWarning,
             vec![camp(3, 0, packet)],
@@ -1086,9 +1025,9 @@ fn item_select_windows(
     out
 }
 
-/// `CItemGetCard::Update` USA392B30: manager `+0x40` clear -> object 5
-/// GetMsgID(0) SetItemMsg(item, type 0); set (money) -> object 3 SetNumber,
-/// object 5 ClearMsg; then object 6 GetMsgID(1) SetCampMsg 0x17 (392D14).
+/// The item get card: an item -> object 5 (id 0) the item's name; money ->
+/// object 3 is a number and object 5 is cleared; then object 6 (id 1) Camp
+/// message 0x17.
 fn item_get_ops(state: &crate::message::field_item_get::ItemGetSnapshot) -> Vec<CampMsgOp> {
     let mut ops = Vec::new();
     if state.abstraction == 0 {
@@ -1104,8 +1043,7 @@ fn item_get_ops(state: &crate::message::field_item_get::ItemGetSnapshot) -> Vec<
     ops
 }
 
-/// `CMissionSelectList::Update` USA38ECF0 and `CMissionDetailWindow::Update`
-/// 38E220, `CTakeAskWindow::Update` 38E060, `CEndAskWindow::Update` 38DD30.
+/// The mission list, detail window and take/end questions.
 fn mission_windows(
     state: &crate::message::mission_window::MissionSnapshot,
 ) -> Vec<FieldWindowDesired> {
@@ -1115,14 +1053,12 @@ fn mission_windows(
         return out;
     }
     if state.focus != MissionFocus::CurrentDetail {
-        // Object 0x25 GetMsgID(1) SetCampMsg 0x20; DrawData 38ED90 for rows
-        // 0..9 (object 3 + row): a mission -> GetMsgID(0) SetMissionMsg(id,
-        // 0) (packet 4 * id + 0, 323840); none (-1) -> ClearMsg.
+        // Object 0x25 (id 1) Camp message 0x20; rows 0..9 (object 3 + row, id
+        // 0): a mission -> its first packet (4 * id), none -> cleared.
         //
-        // A scroll (CCampItemScrollWindow 31D710..31D758 up, 31D868..31D8BC
-        // down) runs no Update: the rows keep the old page's messages and
-        // DrawScrlItem 38ECB0 draws the arriving item, DrawData(0xD, 0x23,
-        // index), on object 0xD; OnScrollEnd 31D040 then runs Update.
+        // A scroll runs no update: the rows keep the old page's messages and
+        // the arriving item is drawn on object 0xD; the scroll's end then runs
+        // the update.
         let row_op = |object: u8, index: usize| match state.rows.get(index) {
             Some(row) if row.mission != 0 => {
                 packet_op(object, 0, MISSION_MESSAGE, 4 * u16::from(row.mission - 1))
@@ -1167,8 +1103,8 @@ fn mission_windows(
                     .iter()
                     .any(|want| want.key == FieldWindowKey::MissionDetail)
             {
-                // Objects 3/5/7/9 GetMsgID(0) SetMissionMsg(+0xEC, 0..3);
-                // objects 4/6/8 GetMsgID(1) SetCampMsg 0x21..0x23.
+                // Objects 3/5/7/9 (id 0) the mission's packets 0..3;
+                // objects 4/6/8 (id 1) Camp messages 0x21..0x23.
                 let base = 4 * u16::from(mission - 1);
                 out.push(FieldWindowDesired {
                     draws: Vec::new(),
@@ -1193,7 +1129,7 @@ fn mission_windows(
         if let Some((key, first)) = ask
             && !out.iter().any(|want| want.key == key)
         {
-            // Objects 4/5/6 GetMsgID(0) SetCampMsg first..first + 2.
+            // Objects 4/5/6 (id 0) Camp messages first..first + 2.
             out.push(FieldWindowDesired {
                 draws: Vec::new(),
                 key,
@@ -1208,15 +1144,12 @@ fn mission_windows(
     out
 }
 
-/// `CTraningMenuList::Update` USA3A3310: object 0x34 GetMsgID(0)
-/// SetTrainingCommentMsg(weapon), object 0x35 GetMsgID(0)
-/// SetTrainingCommentMsg(0) (323700: packet n for n < 5, else nothing), then
-/// DrawListItem 3A33E0 for rows 0..9 (lesson first + row): object 8 + row
-/// GetMsgID(0) SetNumberMsg(lesson + 1, 2 digits, fill '0') (3A3440 ->
-/// NumberToWideText + SetSJISMsg); object 0x1E + row GetMsgID(0)
-/// SetTrainingMenuMsg(weapon, lesson) (323790: weapon 1..4 -> packet
-/// 5 + lesson + 20 * (weapon - 1), else nothing); a lesson whose two config
-/// flags read below 2 -> GetMsgID(1) ChangeQuestions on that object.
+/// The training list: objects 0x34/0x35 (id 0) the comments for the weapon
+/// and 0 (packet n for n < 5, else nothing); then rows 0..9 (lesson first +
+/// row): object 8 + row (id 0) the two-digit lesson number with fill '0';
+/// object 0x1E + row (id 0) the lesson name (weapons 1..4 -> packet 5 +
+/// lesson + 20 * (weapon - 1), else nothing); a lesson whose two config
+/// flags read below 2 -> (id 1) question marks on that object.
 fn training_ops(
     state: &crate::message::training_window::TrainingSnapshot,
     digits: &[Option<u16>; 10],
@@ -1230,9 +1163,8 @@ fn training_ops(
             ops.push(CampMsgOp::Id { index: 0 });
         }
     }
-    // A scroll runs no Update: the rows keep the old page (DrawScrlItem
-    // 3A32E0 -> DrawListItem(10, index) for the arriving lesson, see
-    // `mission_windows`).
+    // A scroll runs no update: the rows keep the old page and only the
+    // arriving lesson is drawn, as row 10 (see `mission_windows`).
     let first = state.scroll_from.unwrap_or(state.first);
     for row in 0..10u8 {
         ops.extend(training_row(state, row, first + usize::from(row), digits));
@@ -1240,7 +1172,7 @@ fn training_ops(
     ops
 }
 
-/// The training window's scroll item (`DrawScrlItem` 3A32E0: row 10).
+/// The training window's scroll item (row 10).
 fn training_draws(
     state: &crate::message::training_window::TrainingSnapshot,
     digits: &[Option<u16>; 10],
@@ -1258,7 +1190,7 @@ fn training_draws(
     }
 }
 
-/// `CTraningMenuList::DrawListItem(row, lesson)` USA3A33E0.
+/// One training row's steps for `lesson`.
 fn training_row(
     state: &crate::message::training_window::TrainingSnapshot,
     row: u8,
@@ -1268,7 +1200,7 @@ fn training_row(
     let source = CampTextSource::TrainingEvent;
     let mut ops = Vec::new();
     {
-        // SetNumberMsg(lesson + 1, 2, -1, '0') (3A342C..3A3444).
+        // The lesson number: two digits, fill '0'.
         let tokens = wide_number_tokens(lesson as i32 + 1, 2, b'0', digits, None);
         ops.push(CampMsgOp::Sjis {
             object: 8 + row,
@@ -1298,11 +1230,10 @@ fn training_row(
     ops
 }
 
-/// `NumberToText` USA123EE0 (main): a negative value writes `-` and goes on
-/// with its negation (123EE4..123EF8); `digits > 0` writes exactly `digits`
-/// characters, the low decimal digits right-aligned (stopping once the value
-/// reaches 0, 123F28..123F70) and `fill` before them (123F80..123F98); else
-/// every digit (123FC0..1240A8).
+/// Decimal text for `value`: a negative value writes `-` and goes on with
+/// its negation; `digits > 0` writes exactly `digits` characters, the low
+/// decimal digits right-aligned (stopping once the value reaches 0) and
+/// `fill` before them; else every digit.
 #[must_use]
 pub fn number_to_text(value: i32, digits: i32, fill: u8) -> Vec<u8> {
     let mut out = Vec::new();
@@ -1339,8 +1270,8 @@ pub fn number_to_text(value: i32, digits: i32, fill: u8) -> Vec<u8> {
     out
 }
 
-/// `NumberToWideText` USA2A8830: `NumberToText`, then per character `' '` ->
-/// 81 40, `'-'` -> 81 7C, else 82 (c + 0x1F) (2A8878..2A88B8).
+/// [`number_to_text`] in full-width Shift-JIS: `' '` -> 81 40, `'-'` ->
+/// 81 7C, else 82 (c + 0x1F).
 #[must_use]
 pub fn number_to_wide_text(value: i32, digits: i32, fill: u8) -> Vec<u8> {
     let mut out = Vec::new();
@@ -1354,9 +1285,8 @@ pub fn number_to_wide_text(value: i32, digits: i32, fill: u8) -> Vec<u8> {
     out
 }
 
-/// `SetNumberMsg` 3245F0's tokens: `NumberToWideText` converted by
-/// `ConvetStringFromSJIS` with the font's full-width digit words (SJIS
-/// 0x824F + digit) and minus (0x817C).
+/// A number message's tokens: [`number_to_wide_text`] converted with the
+/// font's full-width digit words (SJIS 0x824F + digit) and minus (0x817C).
 #[must_use]
 pub fn wide_number_tokens(
     value: i32,
@@ -1376,13 +1306,11 @@ pub fn wide_number_tokens(
     })
 }
 
-/// `CampStyleWindow::CRadiMapDispBase::DrawMapName` USA3A7480 (object 2):
-/// no map (`+0xFA` 0) -> ClearMsg (3A74A0..3A74B4); a point name
-/// (`+0x104` set, `+0xE8` clear) -> GetMsgID(1) SetMapPointNameMsg(map)
-/// (3A75A8..3A75D8: map 1..0xBB7 -> packet map % 1000 of the region's point
-/// names, 3233B4..3233DC, else ClearMsg); else the map's name RMF attached
-/// to the talk (AttachData 3A7514; a failure returns, 3A7520) ->
-/// GetMsgID(0) SetRmfMsg packet 0 (3A7570..3A7590).
+/// The warp base's map name on object 2: no map -> cleared; a point name ->
+/// (id 1) the point's name (maps 1..0xBB7 -> packet map % 1000 of the
+/// region's point names, else cleared); else the map's name file attached
+/// to the talk -> (id 0) packet 0. A name file not loaded yet leaves the
+/// window as it was.
 fn warp_map_name_ops(
     map: &crate::world::game_mode::MapCamp,
     held: Option<&FieldWindowState>,
@@ -1406,7 +1334,7 @@ fn warp_map_name_ops(
         Some(MapName::Field(field)) => {
             let source = CampTextSource::MapNames(field);
             if !sources.files.contains_key(&source) {
-                // AttachData failed: the window keeps what it had.
+                // The name file is not loaded: the window keeps what it had.
                 return held.map(|state| state.ops.clone());
             }
             vec![packet_op(2, 0, source, 0)]
@@ -1431,11 +1359,10 @@ pub fn desired(
             }
             let mut cards: Vec<CampCardState> = window.camp_cards().into_iter().flatten().collect();
             if process.id == 13 {
-                // CPartySelectWindowManager::winFrameIn USA3A1C94..3A1EC8
-                // adds CPartyChrParamWindow, CPartySelectList,
-                // CPartyNowListWindow, CPartyArrow and then the sort-type
-                // window, in that order (the drop ask comes later, from
-                // OnPush).
+                // Party select adds the character parameters, the
+                // candidate list, the current party list, the arrow and
+                // then the sort-type window, in that order (the drop
+                // question comes later).
                 use crate::message::camp_windows as law;
                 let rank = |variant: u8| match variant {
                     law::PARTY_SELECT_INFO_VARIANT => 0,
@@ -1458,9 +1385,8 @@ pub fn desired(
                     });
                 }
             }
-            // CPartySelectSortTypeWindow::Update USA39D0B0: object 1
-            // GetMsgID(0) SetCampMsg(+0xD8 + 0x2F), ChangeCenter; run at Init
-            // and on every L1/R1 (winRun 3A2248..3A2264).
+            // Sort type: object 1 (id 0) the sort's Camp message, centred; run when
+            // the window opens and on every L1/R1.
             if let Some(sort) = window.party_sort_type() {
                 out.push(FieldWindowDesired {
                     key: FieldWindowKey::PartySortType,
@@ -1468,12 +1394,9 @@ pub fn desired(
                     draws: Vec::new(),
                 });
             }
-            // CRadiWarpMapDisp::DrawMapName USA3A6150 on object 2: the
-            // hovered point record (`+0xFA`, 16 bytes copied by the base
-            // Work 3A7704..3A770C; `+0x104` is its kind byte) of kind 2 or 3
-            // -> GetMsgID(0) SetMapPointNameMsg(map) (3A6180..3A61B0), else
-            // ClearMsg (3A61C0). The port's world display keeps that hover
-            // as `warp_name_map` (`warp::hovered_name`: kind 2/3 points).
+            // World display: the hovered point of kind 2 or 3 -> object 2 (id 0) its
+            // name, else cleared. The world display keeps that hover as
+            // `warp_name_map` (`warp::hovered_name`).
             if process.id == 18 && window.warp_base.is_none() && window.warp_region.is_some() {
                 let ops = match window.warp_name_map {
                     Some(map) if (1..0xBB8).contains(&map) => vec![packet_op(

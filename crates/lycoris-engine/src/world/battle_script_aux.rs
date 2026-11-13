@@ -1,4 +1,4 @@
-//! Resident script helpers, qualified against USA Command_d1..d4/d6 and a0.
+//! Resident script helpers for event commands 0xD1..0xD4, 0xD6 and 0xA0.
 use super::ScriptBattleOwner;
 use crate::combat::{
     action::ActionAnimationEvent,
@@ -27,8 +27,8 @@ fn packed_actor(world: &World, id: ActorId) -> u32 {
         .get(id)
         .map_or(0, |actor| actor.number | actor.packed.wrapping_shl(16))
 }
-/// D2 modes 0 and 4 pack only the low byte of CCharacter+4 (LBU at USA2DBEE8
-/// and 2DC68C), unlike D3's full word.
+/// D2 modes 0 and 4 pack only the low byte of the character's id word,
+/// unlike D3's full word.
 fn array_actor(world: &World, id: ActorId) -> u32 {
     world
         .actors
@@ -38,7 +38,7 @@ fn array_actor(world: &World, id: ActorId) -> u32 {
 
 impl World {
     /// Script counters and tactic/formation queries shared by every battle.
-    /// USA2894F0/2893F0 use active Param virtuals, not a cached Standard.
+    /// These use the active parameter set's getters, not a cached standard set.
     pub(in crate::world) fn battle_script_progress_parameter(
         &mut self,
         number: u32,
@@ -56,8 +56,8 @@ impl World {
                 .get(&actor)
                 .is_some_and(|p| p.ids[3] == 0x401)
             {
-                // Base and Shot share no-op setters and literal-zero getters
-                // at39DAA0..39DAD4. Standard stores raw words at+B4/B8.
+                // Base and shot sets share no-op setters and literal-zero getters.
+                // The standard set stores raw words.
                 return 0;
             }
             let Some(character) = self.battle.character_mut(actor) else {
@@ -79,13 +79,13 @@ impl World {
             return 0;
         }
         if code == 70 {
-            // USA286690: Param.vt164 -> active permanent history ->+14.
+            // The parameter set's active permanent history record.
             return self
                 .battle_active_tactics(actor, 1)
                 .map_or(0, |order| u32::from(order.id));
         }
-        // USA2864D0 first tests the subject's IsFormationMember (vt94),
-        // then reads GetActiveFormationID (vt14C) on its same-team leader.
+        // Formation membership is tested first, then the active formation id
+        // is read on the subject's same-team leader.
         if !self
             .battle
             .plugins
@@ -108,8 +108,8 @@ impl World {
             .filter(|c| {
                 c.leader
                     && if subject.team == 0xf {
-                        // SameTeam(-2), USA3B6CA0..6CB8: neutral subjects
-                        // resolve only their own CharacterClass.
+                        // Same team (-2): neutral subjects resolve only their own
+                        // character class.
                         c.actor == actor
                     } else {
                         c.team == subject.team
@@ -181,9 +181,9 @@ impl ScriptBattleOwner<'_> {
         let mut cursor = 0;
         let subject = reference(command, &mut cursor, 1, self.pair())?;
         if command.opcode == 0xd2 {
-            // USA2DB844/2DC6D8: the result starts at 0 and every early exit,
-            // a missing subject included, still stores it. The indirect
-            // selector is read first (2DB8C4), and D2 always returns 0.
+            // The result starts at 0 and every early exit, a missing subject
+            // included, still stores it. The indirect selector is read first, and
+            // D2 always returns 0.
             let parsed = ArrayCommand::decode(command, self.pair())?;
             let identity = self.resolve_character(subject)?;
             let selector = if parsed.indirect {
@@ -228,10 +228,9 @@ impl ScriptBattleOwner<'_> {
                     let geometry = self.world.battle_prepare_hit_geometry(self.assets)?;
                     let a = geometry.shortest(actor, second_centre, 0x20).point;
                     let b = geometry.shortest(second, first_centre, 0x20).point;
-                    // Script_CalcVoltyDistance 3BECBC..3BED78: `sub.s`
-                    // lanes with Y zeroed, (x*x + y*y) + z*z through
-                    // `adda.s`/`madd.s`, `sqrt.s`, then base + (first -
-                    // second) by `sub.s` and `add.s`.
+                    // The Volty distance: `sub.s` lanes with Y zeroed,
+                    // (x*x + y*y) + z*z through `adda.s`/`madd.s`, `sqrt.s`, then
+                    // base + (first - second) by `sub.s` and `add.s`.
                     use crate::fall_control::ee;
                     let length = |a: [f32; 3], b: [f32; 3]| {
                         let x = ee::sub(a[0], b[0]);
@@ -269,9 +268,8 @@ impl ScriptBattleOwner<'_> {
                 None => return Ok(-1),
             },
         };
-        // USA2DC7F0..2DC830: without bit 3 the slot-default character is the
-        // source. A missing source keeps (1,1,1) and the subject is still
-        // scaled (2DC844..2DC87C, 2DC918).
+        // Without bit 3 the slot-default character is the source. A missing
+        // source keeps (1,1,1) and the subject is still scaled.
         let scale = if let Some(source) = self.resolve_field(parsed.source)? {
             if let Some(node) = self.world.battle_local_node_channels(
                 self.assets,
@@ -296,7 +294,7 @@ impl ScriptBattleOwner<'_> {
         } else {
             [1.0; 3]
         };
-        // CBaseObject::SetScale1AD9F0 is an absolute local scale write.
+        // The scale write is an absolute local scale.
         Ok(
             if self.world.battle_set_visual_node_transform(
                 self.assets,
@@ -358,11 +356,10 @@ impl ScriptBattleOwner<'_> {
             _ => 0,
         })
     }
-    /// SieveBySameTeam(-2) 3B6C60 and SieveByOtherTeam(-1) 3B6BD0 over
-    /// SetAll 3B6360, which visits physical character slots. The team
-    /// predicates (3B8E50, 3B8DF0) keep self and neutral characters. A
-    /// neutral (team 15) subject sieves by its own CharacterClass instead:
-    /// itself only for "same", everyone else for "other" (inverted 3B8FF0).
+    /// Same-team (-2) and other-team (-1) sieves over every physical character
+    /// slot. The team predicates keep self and neutral characters. A neutral
+    /// (team 15) subject sieves by its own character class instead: itself only
+    /// for "same", everyone else for "other".
     fn array_team(&self, actor: ActorId, team: u8, same: bool) -> Vec<ActorId> {
         if team == 15 && same {
             return vec![actor];
@@ -397,8 +394,8 @@ impl ScriptBattleOwner<'_> {
                 .collect(),
             5 => match subject.action.item {
                 Some(item) if item.target_type == 4 => {
-                    // Native rebirth identity goes straight to the array,
-                    // without SieveByNotEffect or SieveByLive.
+                    // Rebirth identity goes straight to the array, without the
+                    // effect or live sieves.
                     let values = item
                         .revive_identity
                         .into_iter()
@@ -409,14 +406,14 @@ impl ScriptBattleOwner<'_> {
                 Some(item) if item.target_type == 1 => self.array_team(actor, subject.team, true),
                 Some(item) if item.target_type == 2 => self.array_team(actor, subject.team, false),
                 Some(item) if item.target_type == 3 => item.target.into_iter().collect(),
-                // USA2DBD88: other item target types leave the array empty.
+                // Other item target types leave the array empty.
                 _ => Vec::new(),
             },
-            // USA2DBDC8: selector 0 and 6+ leave the array empty; the push
-            // at 2DBDE0 is unreachable.
+            // Selector 0 and 6+ leave the array empty; the push after them is
+            // unreachable.
             _ => Vec::new(),
         };
-        // This query's Live sieve is literally HP!=0. Finish uses Action::IsDying.
+        // This query's live sieve is literally HP != 0. Finish uses the dying test.
         let values = candidates
             .into_iter()
             .filter(|id| {
@@ -470,8 +467,8 @@ impl ScriptBattleOwner<'_> {
                         .transpose()?
                         .flatten()
                     {
-                        // Command_d2 2DC31C..2DC344: VU0 `vsub` stand -
-                        // point, (x*x + y*y) + z*z, VSQRT.
+                        // VU0 `vsub` stand - point, (x*x + y*y) + z*z,
+                        // VSQRT.
                         use crate::fall_control::ee;
                         let delta = std::array::from_fn::<_, 3, _>(|axis| {
                             ee::sub(pose.authored[axis], point[axis])
@@ -628,10 +625,10 @@ impl ScriptBattleOwner<'_> {
                     }
                     _ => {}
                 },
-                _ => {} // Qualified base SendMessage and Loader/Move/Collision return-1.
+                _ => {} // Base messages and loader/move/collision return -1.
             }
         }
-        Ok(0) // CBtlCharaPluginGroup ignores individual handler returns.
+        Ok(0) // The plugin group ignores individual handler returns.
     }
 }
 
@@ -674,8 +671,8 @@ impl World {
         }
         Ok(Some(channels))
     }
-    /// USA Util_GetCenter38C290: Walk half-height/centre transformed by local
-    /// root quaternion and actual root world translation, with unit scale.
+    /// The walk half-height/centre transformed by the local root quaternion and
+    /// the actual root world translation, with unit scale.
     pub(crate) fn battle_native_centre(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -684,9 +681,9 @@ impl World {
         let Some(root) = self.battle_local_node_channels(assets, id, None)? else {
             return Ok([0.0; 3]);
         };
-        // GetCharaPosition38CC20 calls root MakeMatrix before reading its
-        // translation. A preceding SC24/attachment setter in this same script
-        // must be visible even when the display manager has not run.
+        // The position read rebuilds the root matrix before reading its
+        // translation. A preceding position or attachment setter in this same
+        // script must be visible even when the display manager has not run.
         let Some(matrix) = self.position_character_matrix(
             assets,
             id,
@@ -724,8 +721,8 @@ impl World {
         }))
     }
 
-    /// CopyCharacter2901D0 allocates ordinary source-backed characters. It
-    /// neither aliases model ownership via CreateClone nor copies a battle shell.
+    /// Copying a character allocates ordinary source-backed characters. It
+    /// neither aliases model ownership through a clone nor copies a battle shell.
     fn battle_copy_field_actor(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -743,8 +740,8 @@ impl World {
                 _ => None,
             };
             if original != source && snapshot.attachment.is_some() && parent.is_none() {
-                // Native recursion does not visit children after their parent
-                // copy fails. Its caller ignores an individual child's -1.
+                // Recursion does not visit children after their parent copy
+                // fails. Its caller ignores an individual child's -1.
                 continue;
             }
             let instance = self.actors.empty_variant(snapshot.number, 1, 255)?;
@@ -856,7 +853,7 @@ impl World {
             } else {
                 Posture::default()
             };
-            // CopyCharacter 2903DC writes the copy through SetCharaPosition.
+            // The copy is written through the character position setter.
             self.actors
                 .get_mut(copy)
                 .ok_or_else(|| io::Error::other("required battle script actor disappeared"))?
@@ -1117,10 +1114,9 @@ impl World {
                         {
                             field.floor.attribute &= !0xffc0_0000;
                         }
-                        // Command_a0 2DA2A0..2DA2B4 sets the searcher's invert
-                        // byte (+0x318) before SieveByBtlChr(subject) 3B6E40:
-                        // 3B9304..3B9310 drops the subject, so the virtual at
-                        // 2DA2FC goes to every other battle character.
+                        // Command 0xA0 sets the searcher's invert flag before sieving
+                        // by the subject, which drops the subject, so the call goes to
+                        // every other battle character.
                         let recipients = owner
                             .world
                             .battle

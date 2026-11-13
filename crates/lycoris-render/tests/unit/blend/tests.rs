@@ -22,7 +22,7 @@ fn native_material() -> Vec<u8> {
 }
 
 #[test]
-fn native_material_preserves_camera_tex1_with_upper_address_metadata() -> io::Result<()> {
+fn material_preserves_camera_tex1_with_upper_address_metadata() -> io::Result<()> {
     let mut raw = native_material();
     let draw = fps::DrawRecord::read_at(&raw, 0)?;
     assert_eq!(draw_tex1_1(&draw, false)?, None);

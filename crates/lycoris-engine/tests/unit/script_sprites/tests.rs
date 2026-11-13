@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn native_helper_display_gate_preserves_sprite_and_animation_state() -> io::Result<()> {
+fn helper_display_gate_preserves_sprite_and_animation_state() -> io::Result<()> {
     let mut state = State::default();
     state.sprites[1][0] = Sprite {
         attribute: 0,
@@ -32,8 +32,8 @@ fn native_helper_display_gate_preserves_sprite_and_animation_state() -> io::Resu
     assert_eq!(state.sprites[1][0].attribute, 0);
     state.run(1.0)?;
     assert_eq!(state.active_moves(), 1);
-    // Native Run samples the current clock before adding sync. A hidden
-    // helper advances that clock just like a displayed one.
+    // The run samples the current clock before adding sync. A hidden helper
+    // advances that clock just like a displayed one.
     assert_eq!(state.sprites[1][0].position[0], 0);
     assert_eq!(state.moves[0].time, 1.0);
     state.run(1.0)?;
@@ -111,7 +111,7 @@ fn move_boundary_modes_repeats_and_lanes_follow_cprimanim_run() -> io::Result<()
 fn oversized_sprite_slots_alias_later_groups_and_helper_four_is_helper_zero() -> io::Result<()> {
     let mut state = State::default();
     assert_eq!(state.helper_pages, [5, 6, 7]);
-    // Command62 group 0 slot 51 is sprite (1, 1); flag 2 writes the depth.
+    // Command 0x62 group 0 slot 51 is sprite (1, 1); flag 2 writes the depth.
     state.command(&command(0x62, 0, &[0x3300_0002, 77, 0]))?;
     assert_eq!(state.sprites[1][1].depth, 77);
     assert_eq!(
@@ -128,7 +128,7 @@ fn oversized_sprite_slots_alias_later_groups_and_helper_four_is_helper_zero() ->
 
 #[test]
 fn helper_five_rewrites_sprite_zero_gif_descriptors_eight_and_nine() -> io::Result<()> {
-    // Command_69 2D79EC stores arg>>3 at sprite (0,0)'s packet +0xC, the
+    // The sprite command stores arg>>3 at sprite (0,0)'s packet +0xC, the
     // REGS byte of descriptors 8 (vertex 1's XYZ) and 9 (vertex 2's RGBAQ).
     let mut state = State::default();
     state.command(&command(0x62, 0, &[0x0000_0041, 0, 0x0010_0010, 0]))?;

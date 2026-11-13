@@ -39,8 +39,8 @@ fn short_lists_take_fresh_shoulders_and_long_lists_the_repeat() {
     );
 }
 
-/// CCampCursor::Run USA31EF60..31EF78: a new button drops both words'
-/// directions; with none, the repeat word moves the cursor.
+/// A new button drops both words' directions; with none, the repeat word
+/// moves the cursor.
 #[test]
 fn camp_cursor_words_drop_directions_under_a_new_button() {
     use crate::pad::{L1, LEFT, TRIANGLE};
@@ -76,8 +76,8 @@ fn camp_cursor_words_drop_directions_under_a_new_button() {
     );
 }
 
-/// CCampCursor::Run USA31EF7C..31F010: a cursor outside +-0x140 (+-0x1AB
-/// with the 16:9 bit) by +-0xF0 loses a new Cross from both words.
+/// A cursor outside +-0x140 (+-0x1AB with the 16:9 bit) by +-0xF0 loses a
+/// new Cross from both words.
 #[test]
 fn an_off_screen_cursor_drops_a_new_cross() {
     use crate::pad::{CIRCLE, CROSS, DOWN};
@@ -87,7 +87,7 @@ fn an_off_screen_cursor_drops_a_new_cross() {
     assert!(camp_cursor_offscreen(Some([-428.0, 0.0]), true));
     assert!(camp_cursor_offscreen(Some([0.0, 241.0]), true));
     assert!(!camp_cursor_offscreen(None, false));
-    // The direction mask (31EF60) applies first; Cross then goes.
+    // The direction mask applies first; Cross then goes.
     assert_eq!(drop_offscreen_cross(CROSS | DOWN, CROSS | DOWN), (0, 0));
     assert_eq!(drop_offscreen_cross(CROSS | CIRCLE, CROSS), (CIRCLE, 0));
     // Without a new Cross the words pass untouched.

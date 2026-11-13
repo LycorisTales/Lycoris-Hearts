@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn sc12_native_motion_or_covers_animation_and_each_of_eight_slots() -> io::Result<()> {
+fn sc12_motion_or_covers_animation_and_each_of_eight_slots() -> io::Result<()> {
     let mut animation = CameraSystem::new();
     animation.mode = CameraMode::Animation;
     assert!(animation.is_movement_waiting());

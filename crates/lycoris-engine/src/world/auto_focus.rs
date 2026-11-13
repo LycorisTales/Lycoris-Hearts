@@ -1,25 +1,15 @@
-//! CAutoFocus (autofocus.cpp): the depth of field focus that follows the
-//! nearest surface near the centre of the picture.
+//! The auto focus: the depth of field focus that follows the nearest surface
+//! near the centre of the picture.
 //!
-//! Retail (USA): the constructor 1B3B00, SetFocusPointNumber 1B3860 and Run
-//! 1B3270, created and switched by CCameraManager::Run 1B5B00. Run reads 8 x 8
-//! blocks of the GS Z buffer back (CStoreImageObject::SetDefStoreImage
-//! 269620), takes the largest Z and turns it into a distance through the
-//! inverse ScreenMatrix. The port keeps that state machine and replaces only
-//! the source of the Z: the same pixels of the game camera's own projection
-//! cast against the meshes retail has drawn by then ([`depth`]): the attached
-//! maps' mesh nodes and the drawn characters' posed meshes.
+//! Its run reads 8 x 8 blocks of the GS Z buffer back, takes the largest Z
+//! and turns it into a distance through the inverse screen matrix. The port
+//! keeps that state machine and replaces only the source of the Z: the same
+//! pixels of the camera's projection cast against the meshes drawn by then
+//! ([`depth`]), the attached maps' and the drawn characters' meshes.
 //!
-//! When the Z is read (USA): CRadiApp::MainLoop 2B5320 swaps (and queues the
-//! clear) at 2B5358, paints the list the previous frame built at 2B5454
-//! (CObjectManager::OnPaint 1F4DD0, where CheckVu1Painting 1F48E0 calls the
-//! store's PrepareForRendering 2696C0 and OnPaint 2695B0), then runs the task
-//! levels at 2B5474: the camera manager (8), the kicker's culling (0x0A),
-//! CWaitDrawing (0x0D: MakePaintingList 26CC00, then the wait for the painting
-//! 26CC30) and CAutoFocus (0x0E). So Run N's request is stored while frame N+1
-//! paints and Run N+1 reads it: the Z of the scene as it stood at Run N, one
-//! Run late. A pixel no Z-writing mesh covers holds the clear's 0, the far
-//! plane, which Run turns into +0x2A8 at most 50000.
+//! Run N's request is stored while frame N+1 paints and Run N+1 reads it: the
+//! Z of the scene at Run N, one Run late. A pixel no Z-writing mesh covers
+//! holds the clear's 0, the far plane (a distance of at most 50000).
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 pub mod depth;
@@ -28,40 +18,40 @@ pub mod particles;
 use crate::camera_runtime::{CameraFrame, r5900};
 use depth::{BlockBounds, CarryState, DepthMesh, DepthSource, Surface};
 
-/// The object's five point slots (`+0x20 + 16 * i`, `+0x590 + 4 * i`).
+/// The object's five point slots.
 pub const MAX_POINTS: usize = 5;
 
-/// The readback block's side in pixels (1B33AC..1B33B4).
+/// The readback block's side in pixels.
 pub const BLOCK_SIZE: i32 = 8;
 
-/// The constructor's point offsets (1B3B54..1B3BC0): x 0, +160, -160, +80,
-/// -80; y 0 for all five.
+/// The constructor's point offsets: x 0, +160, -160, +80, -80; y 0 for all
+/// five.
 const POINT_X: [f32; MAX_POINTS] = [0.0, 160.0, -160.0, 80.0, -80.0];
 const POINT_Y: [f32; MAX_POINTS] = [0.0; MAX_POINTS];
 
-/// The constructor's `+0x7C` (1B3BDC) and `+0x84` (1B3BD4).
+/// The constructor's focus distance and step.
 pub const INITIAL_DISTANCE: f32 = 1000.0;
 pub const INITIAL_STEP: f32 = 10.0;
 
-/// The CCamera constructor's `+0x3DB` (1B53E4) and `+0x3C8` (1B53EC), what
-/// a lens no SetValue store reached stands for; SelectCamera keeps both.
+/// The camera constructor's point count and focus step, what a lens no value
+/// store reached stands for; selecting a camera keeps both.
 pub const DEFAULT_POINTS_3DB: u8 = 3;
 pub const DEFAULT_STEP_3C8: f32 = 10.0;
 
-/// Run's clamp on the measured distance (1B3660..1B3698).
+/// The run's clamp on the measured distance.
 pub const DISTANCE_CEILING: f32 = 50_000.0;
 
-/// Run's ceiling on the speed it accelerates (1B3748..1B375C).
+/// The run's ceiling on the speed it accelerates.
 pub const VELOCITY_CEILING: f32 = 5_000.0;
 
-/// CDB+0x3C74 is 0x31 (PSMZ24): Run reads three bytes a pixel (1B3500).
+/// The Z buffer is PSMZ24 (0x31): the run reads three bytes a pixel.
 pub const PSMZ24_MAX: u32 = 0x00ff_ffff;
 
 /// The XYOFFSET centre the draw buffer sits on: buffer pixel 0 is screen
-/// 2048 - CDB+0x3C6C / 2 (persistence's sprite origin, 2074BC..207510).
+/// 2048 - draw width / 2.
 const SCREEN_ORIGIN: i32 = 2048;
 
-/// The ScreenMatrix centre a lens without a +0x284/+0x288 store has.
+/// The screen matrix centre a lens without a centre store has.
 const SCREEN_CENTRE: f32 = 2048.0;
 
 /// What the readback query found: the largest PSMZ24 Z over the blocks (0,
@@ -69,29 +59,28 @@ const SCREEN_CENTRE: f32 = 2048.0;
 /// camera frame to cast from.
 pub type Readback = Option<u32>;
 
-/// gpCameraManager+0x90's CAutoFocus.
+/// The camera manager's auto focus object.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AutoFocus {
-    /// gpCameraManager+0x90 is nonzero: the object was created (1B5B30..
-    /// 1B5B94). Nothing deletes it while the manager lives.
+    /// The object was created. Nothing deletes it while the manager lives.
     pub exists: bool,
-    /// `+0x14`.
+    /// Whether the object runs.
     pub enabled: bool,
-    /// `+0x70`, the point count; SetFocusPointNumber stores any int.
+    /// The point count; setting it stores any int.
     pub points: i32,
-    /// `+0x7C`, the focus distance Run writes to the camera's +0x244.
+    /// The focus distance the run writes to the camera.
     pub current: f32,
-    /// `+0x80`.
+    /// The focus speed.
     pub velocity: f32,
-    /// `+0x84`, the acceleration a Run adds or takes.
+    /// The acceleration a Run adds or takes.
     pub step: f32,
-    /// `+0x88`: the next measured Run snaps to its target.
+    /// The next measured Run snaps to its target.
     pub snap: bool,
-    /// `+0x89`: the next Run requests and returns.
+    /// The next Run requests and returns.
     pub skip: bool,
-    /// The blocks the last request brought back (`+0x90 + 0x100 * i`). The
-    /// constructor zeroes the buffers (1B3BE8..1B3C34).
+    /// The blocks the last request brought back. The constructor zeroes the
+    /// buffers.
     pub readback: Readback,
 }
 
@@ -113,23 +102,22 @@ impl Default for AutoFocus {
     }
 }
 
-/// What CCameraManager::Run reads off the active camera for the object.
+/// What the camera manager's run reads off the active camera for the object.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ManagerInputs {
-    /// Camera +0x3E0, the depth of field switch.
+    /// The camera's depth of field switch.
     pub dof_3e0: bool,
-    /// Camera +0x3DF.
+    /// The camera's auto-focus create byte.
     pub byte_3df: u8,
-    /// Camera +0x3DB, read with `lbu` (1B5DF4, 1B6058).
+    /// The camera's focus point count, read unsigned.
     pub points_3db: u8,
-    /// Camera +0x3C8 (1B5E08, 1B6070).
+    /// The camera's focus step.
     pub step_3c8: f32,
 }
 
 impl AutoFocus {
-    /// CCameraManager::Run 1B5B54..1B5B90: `new` of 0x5B0 bytes, the
-    /// constructor with a null CDB (1B5B64) and this manager, then `+0x14 = 0`
-    /// (1B5B7C) before it joins gpSystemTaskManager.
+    /// The camera manager creates the object with no draw buffer bound and
+    /// disabled before it joins the system task manager.
     #[must_use]
     pub fn created() -> Self {
         Self {
@@ -138,10 +126,10 @@ impl AutoFocus {
         }
     }
 
-    /// SetFocusPointNumber 1B3860: only a different count frees the store
-    /// objects, builds `count` new ones and sets `+0x89` (1B3958). True when
-    /// the count passes the object's five slots: retail's loop (1B38E8..
-    /// 1B3950) then writes store pointers past the 0x5B0-byte object.
+    /// Only a different count frees the store objects, builds `count` new
+    /// ones and sets the skip flag. True when the count passes the object's
+    /// five slots: the game's loop then writes store pointers past the
+    /// 0x5B0-byte object.
     pub fn set_focus_point_number(&mut self, count: i32) -> bool {
         if self.points == count {
             return false;
@@ -151,39 +139,37 @@ impl AutoFocus {
         count > MAX_POINTS as i32
     }
 
-    /// CCameraManager::Run's part for the object on gpCameraManager. True
-    /// when a point count past the five slots was stored.
+    /// The camera manager run's part for the object. True when a point count
+    /// past the five slots was stored.
     pub fn manage(&mut self, inputs: ManagerInputs) -> bool {
-        // 1B5B30..1B5B94: the active camera's +0x3DF creates the object once,
-        // whatever +0x3E0 says.
+        // The active camera's create byte creates the object once, whatever
+        // the depth of field switch says.
         if !self.exists && inputs.byte_3df != 0 {
             *self = Self::created();
         }
-        // 1B5E34..1B5E38: nothing below runs without +0x3E0, so a running
-        // object keeps running. The +0x99 arm (1B5BBC, 1B5DC4..1B5E24) is
-        // unreachable: EnableDOF is only called with enable 0.
+        // Nothing below runs without the depth of field switch, so a running
+        // object keeps running. The manager's own enable arm is unreachable:
+        // the depth of field enable is only ever called with 0.
         if !inputs.dof_3e0 || !self.exists {
             return false;
         }
         if inputs.byte_3df == 0 {
-            // 1B6088..1B6090.
             self.enabled = false;
             return false;
         }
-        // 1B604C..1B6080: +0x74 = the manager's CDB, SetFocusPointNumber(
-        // +0x3DB), +0x84 = +0x3C8, +0x14 = 1. The bound CDB is not kept: the
-        // only path that enables the object binds it too.
+        // Bind the manager's draw buffer, set the point count and the step,
+        // and enable. The bound buffer is not kept: the only path that
+        // enables the object binds it too.
         let overflow = self.set_focus_point_number(i32::from(inputs.points_3db));
         self.step = inputs.step_3c8;
         self.enabled = true;
         overflow
     }
 
-    /// CAutoFocus::Run 1B3270. `request` answers this Run's blocks for the
-    /// point count; they come back for a later Run. `terms` are the active
-    /// camera's ScreenMatrix depth terms, `sync` the frames this Run spans
-    /// (`60 * gfDt`). The distance to store at camera +0x244 (with +0x3DE
-    /// cleared) when the Run writes.
+    /// The auto focus run. `request` answers this Run's blocks for the point
+    /// count; they come back for a later Run. `terms` are the active camera's
+    /// screen matrix depth terms, `sync` the frames this Run spans. Returns
+    /// the focus distance to store on the camera when the Run writes.
     pub fn run(
         &mut self,
         request: impl FnOnce(i32) -> Readback,
@@ -191,28 +177,26 @@ impl AutoFocus {
         sync: f32,
     ) -> Option<f32> {
         use r5900::{add, div, mul, sub};
-        // 1B3288..1B3298.
         if !self.enabled {
             return None;
         }
-        // 1B32A0..1B33C8: SetDefStoreImage queues each point's block. The
-        // transfer runs with a later frame's GS work, so the buffers read
-        // below hold what an earlier request brought back.
+        // Queue each point's block. The transfer runs with a later frame's
+        // GS work, so the buffers read below hold what an earlier request
+        // brought back.
         let readback = self.readback;
         self.readback = request(self.points);
-        // 1B33D0..1B33E0.
         if self.skip {
             self.skip = false;
             return None;
         }
-        // 1B33E8..1B33F0: the active camera; its ScreenMatrix (1B33F8..
-        // 1B341C). A frame the port could not make has none.
+        // The active camera's screen matrix. A frame the port could not make
+        // has none.
         let terms = terms?;
-        // Port: with no camera frame the query cast no ray, so the Z retail
+        // Port: with no camera frame the query cast no ray, so the Z the game
         // read is not known. Writing nothing keeps the stored focus distance.
         let zmax = readback?;
-        // 1B35F8..1B3698: the inverse ScreenMatrix's z, at most 50000 and at
-        // least 0 (`c.le.s` then `c.lt.s`).
+        // The inverse screen matrix's z, at most 50000 and at least 0
+        // (`c.le.s` then `c.lt.s`).
         let mut target = distance_from_depth(terms, zmax);
         if !(target <= DISTANCE_CEILING) {
             target = DISTANCE_CEILING;
@@ -221,19 +205,17 @@ impl AutoFocus {
             target = 0.0;
         }
         if self.snap {
-            // 1B36A0..1B36D4.
             self.snap = false;
             self.current = target;
             self.velocity = 0.0;
             return Some(self.current);
         }
-        // 1B36D8..1B3794.
         let (current, velocity) = (self.current, self.velocity);
         let speed = velocity.abs();
         if sub(current, target).abs() < mul(2.0, speed) {
-            // Closing faster than the gap allows: `c.le.s |v|, v` (1B3708)
-            // leaves for v >= 0, so only a negative velocity is braked
-            // (1B3738); the `v -= a` arm (1B3728) is unreachable.
+            // Closing faster than the gap allows: `c.le.s |v|, v` leaves for
+            // v >= 0, so only a negative velocity is braked; the `v -= a` arm
+            // is unreachable.
             if !(speed <= velocity) {
                 self.velocity = add(velocity, self.step);
             }
@@ -244,7 +226,7 @@ impl AutoFocus {
                 self.velocity = add(velocity, self.step);
             }
         }
-        // 1B3798..1B382C: c += 60 * (v * gfDt), stopping on the target.
+        // c += 60 * (v * frame time), stopping on the target.
         let dt = div(sync, 60.0);
         let moved = add(current, mul(60.0, mul(self.velocity, dt)));
         self.current = moved;
@@ -257,15 +239,15 @@ impl AutoFocus {
             self.current = target;
             self.velocity = 0.0;
         }
-        // 1B3830..1B3838: camera +0x3DE = 0, +0x244 = +0x7C.
+        // The camera's focus distance takes the current distance.
         Some(self.current)
     }
 }
 
-/// CMatrix::ScreenMatrix 1EBE00's depth row, in MakeCameraMatrix's operands
-/// (1B5050..1B5088): `(a, b)` with screen `Z = a + b / z`. `near` is +0x298,
-/// `far` +0x2A8, the depths +0x3CC (far) and +0x3D0 (near) through
-/// `cvt.s.w`. `None` when `far == near`, a `div.s` by zero.
+/// The screen matrix's depth row, in the camera matrix's operands: `(a, b)`
+/// with screen `Z = a + b / z`, from the near and far planes and the GS
+/// depths at far and near through `cvt.s.w`. `None` when `far == near`, a
+/// `div.s` by zero.
 #[must_use]
 pub fn screen_depth_terms(
     near: f32,
@@ -274,9 +256,8 @@ pub fn screen_depth_terms(
     depth_near: f32,
 ) -> Option<(f32, f32)> {
     use r5900::{div, mul, sub};
-    // 1EBE68..1EBE90: (zf*far - zn*near) / (far - near) at +0x28 and
-    // far*near*(zn - zf) / (far - near) at +0x2C. The `mula`/`msub` pair is
-    // taken as a product and a subtract.
+    // (zf*far - zn*near) / (far - near) and far*near*(zn - zf) / (far - near).
+    // The `mula`/`msub` pair is taken as a product and a subtract.
     let span = sub(far, near);
     if span == 0.0 {
         return None;
@@ -286,7 +267,7 @@ pub fn screen_depth_terms(
     Some((a, b))
 }
 
-/// The PSMZ24 Z a surface at view depth `distance` leaves: the ScreenMatrix
+/// The PSMZ24 Z a surface at view depth `distance` leaves: the screen matrix
 /// depth `a + b / z`, as an integer of the format.
 #[must_use]
 pub fn gs_depth(terms: (f32, f32), distance: f32) -> u32 {
@@ -296,12 +277,12 @@ pub fn gs_depth(terms: (f32, f32), distance: f32) -> u32 {
     r5900::cvt_w_s(z).clamp(0, PSMZ24_MAX as i32) as u32
 }
 
-/// Run 1B35F8..1B365C: the largest Z through the inverse ScreenMatrix, the z
-/// lane of `(0, 0, Z, 1)` after the divide, which is `b / (Z - a)`.
+/// The largest Z through the inverse screen matrix, the z lane of
+/// `(0, 0, Z, 1)` after the divide, which is `b / (Z - a)`.
 #[must_use]
 pub fn distance_from_depth(terms: (f32, f32), zmax: u32) -> f32 {
     let (a, b) = terms;
-    // 1B35FC..1B362C: an unsigned word to float.
+    // An unsigned word to float.
     let z = if (zmax as i32) >= 0 {
         r5900::cvt_s_w(zmax as i32)
     } else {
@@ -317,7 +298,7 @@ pub fn distance_from_depth(terms: (f32, f32), zmax: u32) -> f32 {
             -f32::MAX
         };
     }
-    // The divide is the VU0 micro's (vcallms 0 at 1B364C), which keeps the
+    // The divide is the VU0 micro's (vcallms 0), which keeps the
     // truncating model; it is not an EE `div.s`.
     r5900::div_truncated(b, denominator)
 }
@@ -328,11 +309,11 @@ pub struct ScreenProjection {
     pub eye: [f32; 3],
     /// The camera world's x (right), y (down) and z (forward) columns.
     pub axes: [[f32; 3]; 3],
-    /// The ScreenMatrix centre: +0x284/+0x288 less +0x3F0/+0x3F4 (1B5084).
+    /// The screen matrix centre: the lens centre less the shake.
     pub centre: [f32; 2],
-    /// +0x278 and +0x278 * +0x27C.
+    /// The horizontal scale and the horizontal scale times the aspect ratio.
     pub scale: [f32; 2],
-    /// +0x298 and +0x2A8.
+    /// The near and far planes.
     pub near: f32,
     pub far: f32,
     /// [`screen_depth_terms`] of this camera.
@@ -390,8 +371,8 @@ impl ScreenProjection {
         std::array::from_fn(|row| u * right[row] + v * down[row] + forward[row])
     }
 
-    /// Whether `_$ncnlnf_loop` (DEBUG 39AB40..39ABA0, the cross of the two
-    /// latest screen edges and `fmand` of the z sign flag) keeps the
+    /// Whether the VU1 backface test (the cross of the two latest screen
+    /// edges and `fmand` of the z sign flag) keeps the
     /// triangle: after the strip-parity normalisation the drawn face turns
     /// counter-clockwise on the y-down screen. The screen area's sign is the
     /// projection scales' times the camera basis' times `(a - eye) . n` for
@@ -436,7 +417,7 @@ fn block_count(points: i32) -> usize {
     usize::try_from(points).map_or(MAX_POINTS, |points| points.min(MAX_POINTS))
 }
 
-/// Run 1B32C4..1B3378: block `block`'s first pixel,
+/// Block `block`'s first pixel,
 /// `cvt.w.s((float)(W / 2) + offset - 4.0)` with the C divide.
 fn block_origin(draw: [i32; 2], block: usize) -> [i32; 2] {
     let origin = |axis: usize, offset: f32| {
@@ -460,10 +441,10 @@ pub fn focus_blocks(
 }
 
 /// The readback of `points` blocks: for each of the 64 pixels of the 8 x 8
-/// squares Run requests (1B32C4..1B3378), the nearest Z-writing triangle
-/// between the near and far planes as a PSMZ24 Z, and the unsigned largest
-/// over all blocks (1B3500..1B3574). A pixel nothing covers holds the clear's
-/// 0 (GsSetDefClear 1252A0); a count of 0 or less reads no block, also 0.
+/// squares the run requests, the nearest Z-writing triangle between the near
+/// and far planes as a PSMZ24 Z, and the unsigned largest over all blocks. A
+/// pixel nothing covers holds the clear's 0; a count of 0 or less reads no
+/// block, also 0.
 /// A single-sided triangle counts only from its front
 /// ([`ScreenProjection::front_facing`]); a pixel that fails the alpha test
 /// (ATST GREATER 0, AFAIL KEEP) writes no Z, so the ray goes on past it.
@@ -531,10 +512,10 @@ struct MapCulling {
 }
 
 impl MapCulling {
-    /// ViewFrustumCulling 1F3DA0 (the authored FPS sphere through the
-    /// object's world, as `cull_character_meshes` tests a character mesh),
-    /// then OcclusionCulling 1F38B0 for a sphere the frustum kept. A sphere
-    /// whose arithmetic fails is kept, as the clip-out walk keeps it.
+    /// View-frustum culling (the authored FPS sphere through the object's
+    /// world, as `cull_character_meshes` tests a character mesh), then
+    /// occlusion culling for a sphere the frustum kept. A sphere whose
+    /// arithmetic fails is kept, as the clip-out walk keeps it.
     fn culled(&self, world: &crate::dynamics::Matrix, mesh: &DepthMesh) -> bool {
         use lycoris_core::frustum::SphereFrustumClass;
         let Ok((centre, radius)) =
@@ -552,10 +533,9 @@ impl MapCulling {
     }
 }
 
-/// +0x6C bit 0x40 from the slot's SetBgVisibility requests in order
-/// (CSsfHandler2::SetVisibility 3128E0: a name prefix, `with_child`
-/// reaching the subtree through SetVisibilityWithChild 312760), hidden when
-/// the last value that reached the object is below 0.5.
+/// The object's hidden bit (0x40) from the slot's background visibility
+/// requests in order (a name prefix, `with_child` reaching the subtree),
+/// hidden when the last value that reached the object is below 0.5.
 fn map_node_hidden(
     visibility: &crate::background::BackgroundVisibility,
     slot: usize,
@@ -575,7 +555,7 @@ fn map_node_hidden(
     value.is_some_and(|value| value < 0.5)
 }
 
-/// The published CWaveModifier grids of the mesh's SPF source.
+/// The published wave modifier grids of the mesh's SPF source.
 fn wave_heights<'a>(
     rows: &'a [crate::wave_modifier::WavePresentation],
     mesh: &DepthMesh,
@@ -590,11 +570,10 @@ fn wave_heights<'a>(
         .collect()
 }
 
-/// CPolygonObject2::CalcColorRate 307DD0's +0x58C for a character mesh:
-/// slot 0's +0x570 times slots 1 and 2 (+0x820, +0x830, the camera fade's
-/// slot among them, SetProgrammableColorRate 307070) as the session
-/// publishes them; a model without colour state keeps the auto-rate
-/// transparency product. +0x560 is taken as the constructor's 1.
+/// A character mesh's colour-rate alpha: slot 0's alpha times the
+/// programmable slots 1 and 2 (the camera fade's slot among them) as the
+/// session publishes them; a model without colour state keeps the auto-rate
+/// transparency product. The base rate is taken as the constructor's 1.
 fn character_mesh_alpha(actor: &crate::actors::Actor, mesh: &DepthMesh) -> f32 {
     let rates = actor
         .auto_rate
@@ -631,8 +610,8 @@ impl super::World {
     /// The Z-writing surfaces near the focus blocks, in the order the
     /// painting list draws them before the store: the attached maps' meshes,
     /// the drawn characters' meshes, then the particle engines. Only objects
-    /// MakePaintingListSub puts in a list (`+0x6C & 0x59` clear, 1F18F4) and
-    /// in a bucket before list 8 are painted. The VU state a record without
+    /// the painting list takes (flags `& 0x59` clear) and in a bucket before
+    /// list 8 are painted. The VU state a record without
     /// its own block draws with is carried in that order.
     fn auto_focus_surfaces(
         &mut self,
@@ -678,10 +657,9 @@ impl super::World {
     }
 
     /// The kicker's culling for map objects, which the port does not run
-    /// for them otherwise: ViewFrustumCulling's planes (1F3DA0, the frame's
-    /// MakeCameraMatrix planes as `clip_out_planes`) and OcclusionCulling's
-    /// occluder list (1F38B0, MakeOccluderList 1F5930 over every attached
-    /// tree's COccluder in slot order).
+    /// for them otherwise: the view frustum's planes (the frame's camera
+    /// matrix planes as `clip_out_planes`) and the occluder list (built over
+    /// every attached tree's occluders in slot order).
     fn auto_focus_map_culling(
         &mut self,
         assets: &mut dyn super::EventAssets,
@@ -718,8 +696,8 @@ impl super::World {
         })
     }
 
-    /// Every attached map tree's mesh nodes (AttachData_Main hands every slot
-    /// to gpObjectManager, 2758F0). The displayed map's first tree takes the
+    /// Every attached map tree's mesh nodes (attaching hands every slot to the
+    /// object manager). The displayed map's first tree takes the
     /// provider's animated node worlds, its background manager's alphas,
     /// visibilities and wave grids; any other tree its authored channels,
     /// with slot 0's background Root position on its Root.
@@ -766,8 +744,8 @@ impl super::World {
             } else {
                 None
             };
-            // The background manager's per-object records (CMapObjectDisp's
-            // transparency and the visibility and wave modifiers) belong to
+            // The background manager's per-object records (the map object
+            // display's transparency and the visibility and wave modifiers) belong to
             // the displayed map's first tree.
             let display = &self.map.object_display;
             let managed = displayed && display.pack.as_ref().is_some_and(|pack| pack.map == map);
@@ -788,7 +766,7 @@ impl super::World {
                     .and_then(|worlds| worlds.get(usize::try_from(node).ok()?).copied().flatten())
             };
             for mesh in &model.meshes {
-                // SetNoRenderFlag 239020 and ChangeBgZone 273BE0 (bit 0).
+                // The no-render flag and zone changes (bit 0).
                 if self.map.visibility.object_no_render(
                     slot,
                     &mesh.name,
@@ -797,10 +775,9 @@ impl super::World {
                 ) {
                     continue;
                 }
-                // CSsfHandler2::SetVisibility (CBackGround::SetBgVisibility
-                // 2741C0..274200) and the background manager's visibility
-                // rows (PlayVisibilityAnimOne arms the +0x6C 0x20 gate,
-                // CRendererObject::Run 219160 keeps 0x40 below 0.5).
+                // Background visibility requests and the background
+                // manager's visibility rows (a visibility animation arms the
+                // 0x20 gate; the renderer keeps 0x40 below 0.5).
                 let managed_tree = managed && mesh.tree == 0;
                 let rate_hidden = managed_tree
                     && rates.iter().any(|rate| {
@@ -810,7 +787,7 @@ impl super::World {
                 if rate_hidden || map_node_hidden(&self.map.visibility, slot, mesh) {
                     continue;
                 }
-                // IsTransparent's bucket 8 or 11: painted after the store.
+                // Transparency bucket 8 or 11: painted after the store.
                 if mesh.after_store {
                     continue;
                 }
@@ -830,13 +807,13 @@ impl super::World {
                         world
                     }
                 };
-                // ViewFrustumCulling and OcclusionCulling set +0x6C 0x10.
+                // Frustum and occlusion culling set the culled bit (0x10).
                 if culling.is_some_and(|culling| culling.culled(&world, mesh)) {
                     continue;
                 }
-                // CPolygonObject2::CalcColorRate 307DD0: +0x58C below 1 calls
-                // SetExtendTransparent(2), and PrepareForRendering masks
-                // depth for every record (VU 0x0F.y).
+                // A colour-rate alpha below 1 extends the transparency, and
+                // preparing for rendering masks depth for every record (VU
+                // 0x0F.y).
                 let alpha = if managed_tree {
                     alphas
                         .iter()
@@ -893,8 +870,8 @@ impl super::World {
 
     /// The drawn characters' meshes in this Run's pose, through the same
     /// node graph and root the clip-out walk poses (cull_character_meshes).
-    /// A character in clip-out, a hidden mesh (+0x6C bit 0x40) and a mesh
-    /// the last culling pass culled (+0x6C bit 0x10) are not painted.
+    /// A character in clip-out, a hidden mesh (bit 0x40) and a mesh the last
+    /// culling pass culled (bit 0x10) are not painted.
     fn auto_focus_actor_surfaces(
         &mut self,
         assets: &mut dyn super::EventAssets,
@@ -961,8 +938,8 @@ impl super::World {
                 .waves
                 .as_ref()
                 .map_or_else(Vec::new, |waves| waves.rows());
-            // Per mesh: culled by the last ViewFrustumCulling/OcclusionCulling
-            // (the clip-out list's bits), and VU 0x0F.y from the object's
+            // Per mesh: culled by the last frustum/occlusion culling (the
+            // clip-out list's bits), and VU 0x0F.y from the object's
             // combined colour-rate alpha.
             let states: Vec<(bool, bool)> = model
                 .meshes
@@ -983,9 +960,8 @@ impl super::World {
             for ((mesh, hidden), (culled, object_zmsk)) in
                 model.meshes.iter().zip(hidden).zip(states)
             {
-                // CPolygonObject2::IsTransparent 307F7C: +0x20E bit 0 is
-                // bucket 12 (the specified camera's), and buckets 8 and 11
-                // come after the store.
+                // A screen-locked mesh is bucket 12 (the specified camera's),
+                // and buckets 8 and 11 come after the store.
                 if hidden || culled || mesh.after_store || (specified_camera && mesh.screen_locked)
                 {
                     continue;
@@ -1038,9 +1014,9 @@ impl super::World {
         }
     }
 
-    /// CCameraManager::Run's CAutoFocus part (1B5B30..1B5B94, 1B6028..
-    /// 1B6090) after its depth of field read of +0x244 (1B5E4C), then the
-    /// object's own Run (task level 0x0E, after the manager's 8).
+    /// The camera manager's auto focus part, after its depth of field read of
+    /// the focus distance, then the object's own run (task level 0x0E, after
+    /// the manager's 8).
     pub(super) fn run_auto_focus(&mut self, assets: &mut dyn super::EventAssets, sync: f32) {
         let lens = self.camera_system.system.lens();
         let inputs = ManagerInputs {
@@ -1081,18 +1057,18 @@ impl super::World {
         let lens = self.camera_system.system.lens_mut();
         lens.dof_focus_244 = None;
         if let Some(distance) = written {
-            // The manager's depth of field block read +0x244 before this
-            // Run's write (1B5E4C, 1B3838), so the published focus keeps it.
+            // The manager's depth of field block read the focus distance
+            // before this Run's write, so the published focus keeps it.
             lens.dof_focus_244 = Some(lens.distance_244);
             lens.distance_244 = distance;
-            // 1B3830: +0x3DE = 0 stops CCamera::Run's +0x244 write (1B4594).
+            // Clearing the track flag stops the camera run's own focus write.
             lens.stored_3d8[6] = Some(0);
             lens.track_3de = false;
         }
         if auto_focus.enabled {
             self.note_once(
                 "session.camera.autofocus_depth_partial",
-                "CAutoFocus::Run (1B3270) refocuses +0x244 from a Z readback; the port casts the focus pixels against the attached maps' and the drawn characters' meshes and the sprite and strip particle engines painted before the store (depth mask, face culling, alpha test, waves, fades, culling and visibility as retail draws them); morph targets, palette and texture animation, map SAF visibility tracks, LOD selection, tail effects and one-pixel point and line particles are not in the query, and the store's place in the list-7 depth sort is not known".to_owned(),
+                "auto focus sets the focus distance from a Z readback; this session casts the focus pixels against the attached maps' and the drawn characters' meshes and the sprite and strip particle engines painted before the store (depth mask, face culling, alpha test, waves, fades, culling and visibility as the game draws them); morph targets, palette and texture animation, map SAF visibility tracks, LOD selection, tail effects and one-pixel point and line particles are not in the query, and the store's place in the list-7 depth sort is not known".to_owned(),
                 None,
             );
         }
@@ -1100,7 +1076,7 @@ impl super::World {
             self.note_once(
                 "session.camera.autofocus_point_overflow",
                 format!(
-                    "the active camera's +0x3DB asks CAutoFocus::SetFocusPointNumber (1B3860) for {} points; retail writes store objects past the 0x5B0-byte object's five slots, the port reads five blocks",
+                    "the active camera asks auto focus for {} focus points; the game writes store objects past the auto focus object's five slots, this session reads five blocks",
                     auto_focus.points
                 ),
                 None,

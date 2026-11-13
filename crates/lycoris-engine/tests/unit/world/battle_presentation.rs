@@ -50,7 +50,7 @@ fn battle_in_command(
         assets: &mut NoSources,
     };
     if external {
-        // The actual private SAF SCR_DATA is temporarily appended to the
+        // The actual private SAF script data is temporarily appended to the
         // interpreter, and must borrow the same RNG as an ordinary slot.
         let mut slot = interpreter.slot(0).unwrap().clone();
         slot.defaults.status = 2;
@@ -95,11 +95,11 @@ fn strict_command67_battle_in_preserves_capture_flags_shared_rng_and_checkpoint(
             let mut interpreter = interpreter();
             interpreter.context.build = GameBuild::Usa;
             let before = interpreter.random.clone();
-            // The setter ignores duration even for the largest native u16.
+            // The setter ignores duration even for the largest u16.
             battle_in_command(&mut world, &mut interpreter, 0x8400, u16::MAX, external)?;
             let frame = world.battle.presentation.battle_in_frame().unwrap();
-            // CrossFaderBase sizes itself from DB+0x3C6C/+0x3C6E, the draw
-            // buffer, whichever display height the CRTC uses.
+            // The cross fader sizes itself from the draw buffer, whichever
+            // display height the CRTC uses.
             assert_eq!(frame.display_size, [576, 416]);
             assert_eq!(frame.capture_size, [640, 224]);
             assert_eq!((frame.sequence, frame.state), (0, 0));
@@ -159,7 +159,8 @@ fn strict_command67_battle_in_preserves_capture_flags_shared_rng_and_checkpoint(
                     5
                 );
                 // Release retains the original capture and does not re-arm
-                // exclusivity from Command67's newly supplied OR0x10.
+                // exclusivity from script command 0x67's newly supplied OR
+                // 0x10.
                 world.fade.replace(
                     0,
                     crate::fade::ColorFade::new(0x8000_0000, 0, 1000.0, 1, 0)?,
@@ -247,13 +248,13 @@ fn battle_damage_projection_reads_the_live_display_option() -> io::Result<()> {
     assert_ne!(ordinary[0], 0.0);
     assert_eq!(ordinary, plain);
 
-    // Damage's TransPers(true) compensates the live primitive-group squeeze.
+    // The damage display's perspective transform compensates the live primitive-group squeeze.
     // Status/conversation's false path and the depth law remain unchanged.
     world.set_display_option(DisplayOption::from_config_byte(3));
     let wide = world.battle_project_primitive_point(point, true)?;
     let factor = world.display_option().overlay_horizontal_scale();
     assert_ne!(factor, 1.0);
-    // Native30B258/28C puts the squeeze inside the denominator before
+    // The squeeze goes inside the denominator before
     // multiplying projected X; post-scaling the ordinary result can round
     // differently and overflows at the camera plane.
     let draw_width = f32::from(world.global_visual.native_dimensions().unwrap().draw[0]);
@@ -322,7 +323,7 @@ fn camp_suspend_halts_existing_damage_animation_handles_and_resume_replays_the_s
 }
 
 #[test]
-fn native_end_destroys_active_and_closing_hud_and_volty_children() -> io::Result<()> {
+fn battle_end_destroys_active_and_closing_hud_and_volty_children() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let layout = window_layout(17);
     world.battle.presentation.hud = Some(HeroHud::new(layout.clone(), 0.0));
@@ -346,7 +347,7 @@ fn native_end_destroys_active_and_closing_hud_and_volty_children() -> io::Result
     world.battle.presentation.volty_parameter.amount = 25;
     world.battle_window_message(8, 1)?;
     world.battle_window_message(0x1B, 1)?;
-    // Preserve a nondefault manager value after native Start initializes it.
+    // Preserve a nondefault manager value after Start initializes it.
     world.battle.presentation.hud_meters.hp = 73;
     world.battle_window_message(8, 2)?;
     world.battle_window_message(0x1B, 2)?;
@@ -368,7 +369,7 @@ fn native_end_destroys_active_and_closing_hud_and_volty_children() -> io::Result
 }
 
 #[test]
-fn native_command_marker_requires_nonleader_hero_and_active_think_target() -> io::Result<()> {
+fn command_marker_requires_nonleader_hero_and_active_think_target() -> io::Result<()> {
     use crate::combat::{
         action::ActionState,
         character::{BattleCharacter, CharacterParameters},

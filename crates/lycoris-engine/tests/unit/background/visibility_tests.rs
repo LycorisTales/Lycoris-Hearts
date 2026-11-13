@@ -24,8 +24,8 @@ fn command_47_keeps_overlapping_writes_in_stream_order() -> io::Result<()> {
     assert_eq!(state.resolved(0, b"EVA_DOOR"), Some(1.0));
 
     // The shipped `arg 0x53` form (events 414/1, 502/3, 508/1): hide the named
-    // object and SetLightShadowEnable(0, name). StrnCmp is exact over 16
-    // bytes, and a name stops at the first light it matches.
+    // object and disable its light shadow (0, name). The name compare is exact
+    // over 16 bytes, and a name stops at the first light it matches.
     let shadow = command_47(
         &command(0x47, 0x53, vec![u32::from_le_bytes(*b"Lt01"), 0]),
         None,
@@ -120,7 +120,7 @@ fn command_4d_stop_reads_no_elements_and_selects_by_the_start_bits() -> io::Resu
             visibility: true,
         })
     );
-    // 2D4D58: argument bit 4 takes the rate from the resolved event value.
+    // Argument bit 4 takes the rate from the resolved event value.
     let event = command(0x4d, 0x10, vec![0x01, 5]);
     assert!(command_4d(&event).is_err());
     let request = command_4d_with_event_value(&event, Some((-3i32) as u32))?;
@@ -155,8 +155,8 @@ fn command_49_sets_one_group_origin_and_keeps_the_last_writer() -> io::Result<()
     Ok(())
 }
 
-/// Command_4e selector 0 reads +0x6C bit 0 (2D4A68). SetNoRenderFlag 239020
-/// reaches categories 0/2/3 except types 0x17/0x0A; ChangeBgZone 273BE0 every
+/// Command 0x4e selector 0 reads object flag bit 0. The no-render flag reaches
+/// categories 0/2/3 except types 0x17/0x0A; the background zone change every
 /// "Zone" object, showing those whose digits before '_' name the zone. The
 /// later of the two writers holds.
 #[test]

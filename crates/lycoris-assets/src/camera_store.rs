@@ -136,7 +136,7 @@ impl CameraStore {
         self.rebuild_detached(id, authored_flags, mode, target)
     }
 
-    /// FSS camera loading (0x25064C onward), for the projection/control subset
+    /// FSS camera loading, for the projection/control subset
     /// represented here. Caller validates/resolves parent and target identities.
     /// A missing current basis is diagnosed; constructor defaults are not guessed.
     pub fn load_camera(

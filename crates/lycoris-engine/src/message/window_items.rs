@@ -57,7 +57,7 @@ pub struct CampItemsChild {
     pub selected_row: usize,
 
     pub first_visible_row: usize,
-    /// Native list+0x2D5 selects parameter byte+0x15 bit 0 bank.
+    /// Selects the bank by bit 0 of the item parameter's byte 0x15.
     pub special_bank: bool,
     pub phase: ItemsPhase,
 }
@@ -161,11 +161,10 @@ impl CampItemsChild {
         true
     }
 
-    /// L2/R2 (CCampItemListWindow::OnPush USA406C38..406CC0, or
-    /// CCampCursor::Run31F1A0..31F2C8 for a scrolled list) call the shared
-    /// OnScrollPagePrev31D3A0/PageNext31D0B0: keep the visible row while a
-    /// page moves; on the first/last page go to the end, then wrap only on
-    /// a fresh press (Radi+54E). A true result plays PlayCursorSound.
+    /// L2/R2 (from the item list, or the cursor for a scrolled list) page
+    /// through the list: keep the visible row while a page moves; on the
+    /// first/last page go to the end, then wrap only on a fresh press. A true
+    /// result plays the cursor sound.
     pub fn page(&mut self, next: bool, row_count: usize, fresh: bool) -> bool {
         if self.phase != ItemsPhase::Active {
             return false;
@@ -211,9 +210,9 @@ impl CampItemsChild {
         rows.get(self.selected_row)
     }
 
-    /// The parent BackDataLoop returns only after list and all four tabs are
-    /// inactive. This records the child's exit request; the parent owns that
-    /// completion gate and the transition to Top.
+    /// The parent returns only after the list and all four tabs are inactive.
+    /// This records the child's exit request; the parent owns that completion
+    /// gate and the transition to Top.
     pub fn begin_return(&mut self) -> bool {
         if self.phase != ItemsPhase::Active {
             return false;

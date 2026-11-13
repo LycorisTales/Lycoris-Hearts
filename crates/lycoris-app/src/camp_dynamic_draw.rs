@@ -42,8 +42,8 @@ pub(crate) fn widen_native_primitive(
 }
 
 /// [`widen_native_primitive`] for an object whose bit 27 comes from the
-/// owning window's seed. CCampNumberObject::ReflectSpriteState 322330 copies
-/// the base sprite's `+0x0C` onto every digit, bit 27 included.
+/// owning window's seed. A number object copies the base sprite's attribute
+/// word onto every digit, bit 27 included.
 pub(crate) fn widen_seeded_primitive(
     items: &mut [OverlayItem],
     mode: DisplayMode,
@@ -61,7 +61,7 @@ pub(crate) fn widen_seeded_primitive(
     }
 }
 
-/// Applies the native per-primitive wide X squeeze to already composed plane
+/// Applies the per-primitive wide X squeeze to already composed plane
 /// quads, including rotated script-sprite corner points.
 pub(crate) fn widen_plane_items(items: &mut [OverlayItem], mode: DisplayMode) {
     let scale = f64::from(mode.overlay_horizontal_scale());
@@ -113,10 +113,9 @@ impl CampDynamicPage {
     }
 }
 
-/// `ICampInformation::GetQueerIconInfo` 0x326070 copies the 0x84-byte
-/// QUEERICONINFO table at resident step0_00 0x351510: rows of
-/// `{u32 state, u16 u, u16 v, u32 rgb}` ended by state -1. The camp step2_00
-/// windows keep this base table (only Results step2_01 overrides it).
+/// The 0x84-byte ailment-icon table: rows of `{u32 state, u16 u, u16 v,
+/// u32 rgb}` ended by state -1. The camp windows keep this base table (only
+/// the battle Results screen overrides it).
 #[derive(Debug, Clone, Default)]
 pub(crate) struct QueerIcons(Vec<(u32, [u16; 2], u32)>);
 
@@ -134,9 +133,8 @@ impl QueerIcons {
     }
 }
 
-/// `CCampObject::SetQueerIcon` 0x3256C0: state 0 or an unlisted state keeps
-/// the object hidden; a listed state shows it with the row's source U/V and
-/// `(authored alpha) | rgb`.
+/// Ailment icon: state 0 or an unlisted state keeps the object hidden; a
+/// listed state shows it with the row's source U/V and `(authored alpha) | rgb`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_queer_icon(
     items: &mut Vec<OverlayItem>,
@@ -735,11 +733,10 @@ pub(crate) fn draw_words(
     )
 }
 
-/// `draw_words` for a `CCampMsgObject` message the engine ran through the
-/// text pool: a message with no slot draws nothing (`SetMsg` attaches no
-/// sprites, USA2EAB08..2EAB0C), and a glyph that found no cell has no
-/// sprite while the pen still moves one glyph box (`PutText` 2B9408 ->
-/// 2B9850), as `layout_page_dropping` lays it.
+/// `draw_words` for a camp message object the engine ran through the text
+/// pool: a message with no slot draws nothing (no sprites are attached), and
+/// a glyph that found no cell has no sprite while the pen still moves one
+/// glyph box, as `layout_page_dropping` lays it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_pool_words(
     items: &mut Vec<OverlayItem>,
@@ -903,8 +900,8 @@ pub fn draw_card(
     )
 }
 
-/// CCampNumberObject::ReflectSpriteState 322330: a SetNumber colour other
-/// than 0 or -1 keeps the template's alpha and replaces its RGB.
+/// A number colour other than 0 or -1 keeps the template's alpha and
+/// replaces its RGB.
 #[must_use]
 pub(crate) fn reflect_number_colour(template: u32, colour: u32) -> u32 {
     if colour == 0 || colour == u32::MAX {
@@ -914,8 +911,8 @@ pub(crate) fn reflect_number_colour(template: u32, colour: u32) -> u32 {
     }
 }
 
-/// `draw_card` with Camp Use's grow-mode object13, which
-/// CCampItemCharaStatusWindow::Update 40D380 sets after the base Update.
+/// `draw_card` with Camp Use's grow-mode object 13, which the item window's
+/// character card sets after the base update.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_card_with_hp(
     items: &mut Vec<OverlayItem>,
@@ -952,9 +949,8 @@ pub fn draw_card_with_hp(
     )
 }
 
-/// The text of one `CCampCharaStatusWindow` as the engine's text pool left
-/// it: object 10's name and object 14's skill name (Update USA40D8EC..
-/// 40D95C).
+/// The text of one character status card as the engine's text pool left it:
+/// object 10's name and object 14's skill name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CardText {
     pub name: CampMsgText,
@@ -999,8 +995,7 @@ pub(crate) fn draw_card_with_text(
         diagnostics,
     )?;
     widen_native_primitive(&mut items[start..], mode, plate, 3);
-    // CCampCharaStatusWindow::Update 0x40D8D4..E4: object 6 (index 5)
-    // shows CPersonalData+0x54 through SetQueerIcon.
+    // Object 6 (index 5) shows the character's ailment icon.
     let start = items.len();
     draw_queer_icon(
         items,
@@ -1069,8 +1064,8 @@ pub(crate) fn draw_card_with_text(
         widen_native_primitive(&mut items[start..], mode, plate, 11);
     }
     if let Some(&hp) = prims.get(12) {
-        // Grow mode: SetNumber2(+140, +144, 4, colour); a negative value
-        // returns after ClearNumber (322668).
+        // Grow mode: HP and maximum HP over four digits in the given colour;
+        // a negative value clears the number and draws nothing.
         let (primitive, value, maximum) = match hp_number {
             Some(number) => (
                 crate::item_window_draw::CardPrimitive {
@@ -1110,7 +1105,7 @@ pub(crate) fn draw_card_with_text(
             .map_or_else(|| camp_text_style([1.0, 1.0]), |p| camp_text_style(p.scale));
         let packet = MessagePacket::parse(usize::from(card.skill - 1), raw, style, MAX_TOKENS)?;
         let metrics = SpacingTable::new(font);
-        // Glyphs the pool found no cell for are laid as PutText lays them.
+        // Glyphs the pool found no cell for keep their place but draw nothing.
         let page = match text {
             Some(text) => {
                 packet.simple_page_dropping([0, 0], style, &metrics, &text.skill.dropped_set())

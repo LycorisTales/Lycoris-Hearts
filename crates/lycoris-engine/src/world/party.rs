@@ -1,4 +1,4 @@
-//! Shared native party mutations for Command18 and event-party windows.
+//! Shared party mutations for command 0x18 and event-party windows.
 use super::World;
 use std::io;
 
@@ -22,16 +22,16 @@ pub enum PartyMutation {
 }
 
 impl World {
-    /// `random` is the global Random 1239F0 an installed item's Execute can
-    /// draw; `assets` answers the 2082 forms' text owner.
+    /// `random` is the global Random an installed item's effect can draw;
+    /// `assets` answers the 2082 forms' text owner.
     pub fn apply_party_mutation(
         &mut self,
         mutation: PartyMutation,
         assets: &mut dyn super::EventAssets,
         random: Option<&mut crate::rng::EngineRandom>,
     ) -> io::Result<i32> {
-        // Every native path writes the config block at Radi+164 (+830..+848);
-        // an unseeded run has no such block, so this is port policy only.
+        // Every party change writes the persistent config's party words; an
+        // unseeded run has no config, so this refusal is port policy only.
         let Some(seed) = self.session_seed.as_ref() else {
             return Err(crate::accuracy::UnsupportedBehavior::new(
                 "FL07",
@@ -40,7 +40,7 @@ impl World {
             )
             .into_error());
         };
-        // Preview the native refusal before asking for side effects: duplicate,
+        // Preview the game's refusal before asking for side effects: duplicate,
         // missing and protected records must stay harmless even with a manager.
         let mut config = seed.state.config.clone();
         config.set_world_clock(self.map.world_clock);
@@ -82,14 +82,14 @@ impl World {
                 }
                 _ => false,
             };
-        // AddParty 277490..2774A4 and ReleaseParty 277320..277338 call the
-        // manager whenever gpCharaManager+60 is set; its own Execute/Abort
-        // owners decide each record, so there is no up-front refusal here.
+        // Adding and releasing party members call the effect manager whenever
+        // one is installed; its own install/abort owners decide each record,
+        // so there is no up-front refusal here.
         let battle_context = self.application.task_readiness(4) == 4 || seed.state.flags.get(220);
         if has_effect_call && battle_context {
             let before = seed.state.config.party();
             let after = config.party();
-            // Installation remains a distinct native operation. Preflight it
+            // Installation remains a distinct operation. Preflight it
             // before removing anything in a mixed replacement transaction.
             if after.into_iter().any(|c| c != 0 && !before.contains(&c)) {
                 self.require_field_effect_context()?;
@@ -136,8 +136,8 @@ impl World {
                     )?;
                 }
             }
-            // AddParty's SetItemEquipmentSpecialEffect 2DFA70 shares the
-            // global Random and the 2082 forms with every Execute caller.
+            // Installing a new member's equipment effects shares the global
+            // Random and the 2082 forms with every other effect caller.
             let mut host = self.field_effect_host(assets, random);
             for character in after.into_iter().filter(|c| *c != 0 && !before.contains(c)) {
                 effects.install_character_equipment(
@@ -148,7 +148,8 @@ impl World {
                 )?;
             }
             let written = host.written_form();
-            // Effects can also write config: USA SpeedUp changes +0x4E0.
+            // Effects can also write config: the speed-up effect changes the
+            // hero speed.
             // Retain that staged result when publishing the party selection.
             config.set_hero_speed_setting(state.config.hero_speed_setting());
             for flag in super::special_effects::field_effect_flags() {
@@ -285,9 +286,8 @@ impl World {
             &defaults,
             &locals,
             |code| self.resolve_inventory_character(code),
-            // USA Command_18 2CBA78 uses GetAbstractionCharacterNumber
-            // 2C7840: 9950..9952 name an equipment holder (2C7898..2C7970),
-            // 9970/9971 the default person's +350 words (2C79A8..2C7A6C).
+            // Abstract character numbers: 9950..9952 name an equipment
+            // holder, 9970/9971 the default person's stored words.
             |code| {
                 let pair = match code {
                     9950..=9952 => {

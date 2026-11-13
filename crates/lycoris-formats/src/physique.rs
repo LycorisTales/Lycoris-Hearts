@@ -246,13 +246,13 @@ pub const NODE_PHYSIQUE: u8 = 0x40;
 pub const NODE_MORPH: u8 = 0x41;
 
 pub const NODE_REFLECT: u8 = 0x42;
-/// `CRefractModifier` (AttachModifierData 218E10). No disc model uses it.
+/// The refract modifier. No disc model uses it.
 pub const NODE_REFRACT: u8 = 0x43;
 
 pub const NODE_RGBA: u8 = 0x45;
-/// `CWaveModifier` (factory 27). No disc model uses it.
+/// The wave modifier. No disc model uses it.
 pub const NODE_WAVE: u8 = 0x46;
-/// `CNormalWaveModifier` (factory 46). No disc model uses it.
+/// The normal wave modifier. No disc model uses it.
 pub const NODE_NORMAL_WAVE: u8 = 0x47;
 /// Every modifier node type with a reader here, in ascending order.
 pub const MODIFIER_NODE_TYPES: [u8; 7] = [
@@ -374,7 +374,7 @@ pub struct ModifierBlock<'a> {
     pub payload: &'a [u8],
 }
 
-/// One morph entry: two quadwords, read by `Vu0Morpher` as `vf03`/`vf04`.
+/// One morph entry: two quadwords, which the VU0 morpher reads as `vf03`/`vf04`.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MorphDelta {
     pub position: [f32; 3],
@@ -507,8 +507,8 @@ impl<'a> ReflectModifier<'a> {
     }
 }
 
-/// Reflect's layout with i16 counts (218E44) and the view coefficient that
-/// ApplyModifier 218920 hands VU0 in vf29.
+/// Reflect's layout with i16 counts and the view coefficient the modifier
+/// hands VU0.
 #[derive(Debug)]
 pub struct RefractModifier<'a> {
     pub selection: RecordSelection,
@@ -516,7 +516,7 @@ pub struct RefractModifier<'a> {
     pub list_offset: u32,
     /// Payload `+0x08`.
     pub coefficient: f32,
-    /// Payload `+0x0C`: PrepareModifier 218D04 applies `m_mPoleMatrix`.
+    /// Payload `+0x0C`: the pole matrix the modifier applies.
     pub pole: u32,
     list: &'a [u8],
 }
@@ -553,21 +553,21 @@ impl<'a> RgbaModifier<'a> {
 }
 
 /// The `IDOM` payload the four readers share; the node type picks the layout.
-/// `CWaveModifier`/`CNormalWaveModifier` data (AttachModifierData 26D820 /
-/// 1EFE00): a `(W+2) x (H+2)` cell grid with a one-cell border, its mask, and
-/// one u16 cell index per vertex for every record of the mesh.
+/// Wave and normal wave modifier data: a `(W+2) x (H+2)` cell grid with a
+/// one-cell border, its mask, and one u16 cell index per vertex for every
+/// record of the mesh.
 #[derive(Debug, Clone, Copy)]
 pub struct WaveModifier<'a> {
     /// Payload `+0x00`/`+0x04`: interior cells across and down.
     pub width: u32,
     pub height: u32,
-    /// Payload `+0x10`: Wave's normal y is `-scale` (26D564).
+    /// Payload `+0x10`: the wave's normal y is `-scale`.
     pub scale: f32,
-    /// Payload `+0x14`: the wave speed, multiplied by gfDt.
+    /// Payload `+0x14`: the wave speed, multiplied by the frame time.
     pub speed: f32,
     /// Payload `+0x18`: the random drop's velocity.
     pub drop: f32,
-    /// Payload `+0x1C`: one random drop per Prepare.
+    /// Payload `+0x1C`: one random drop per prepare.
     pub random_drop: bool,
     /// Payload `+0x1D`: nonzero skips the mask in the velocity step.
     pub unmasked: bool,
@@ -595,8 +595,8 @@ impl<'a> WaveModifier<'a> {
             .ok_or_else(|| invalid("wave mask outside payload"))?;
         Ok(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
-    /// The per-record cell lists, consumed in record order by
-    /// GetNeedDataPointer (26D6E0): `align16(count * 2)` bytes each.
+    /// The per-record cell lists, consumed in record order:
+    /// `align16(count * 2)` bytes each.
     pub fn record_cells(&self, vertex_counts: &[usize]) -> io::Result<Vec<Vec<u16>>> {
         let mut at = 0x20 + ((self.cells() + 3) & !3) * 4;
         let mut records = Vec::new();

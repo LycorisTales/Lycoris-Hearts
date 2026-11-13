@@ -1,9 +1,9 @@
 use super::*;
 
-/// Original Main Camp Jack: class 1, capacity 9, configured [0,3,0,3,15]
-/// with source costs 1/2 (see camp-technique-proof.md).
+/// Jack in the main camp: class 1, capacity 9, configured [0,3,0,3,15]
+/// with costs 1/2.
 #[test]
-fn tec_edit_follows_native_add_sub_decide() {
+fn tec_edit_follows_add_sub_decide() {
     let mut costs = [0xffu8; 12];
     costs[0] = 1;
     costs[1] = 1;
@@ -31,8 +31,8 @@ fn tec_edit_follows_native_add_sub_decide() {
     assert_eq!(edit.working[2], 0, "restored original");
     assert!(edit.pending[2]);
     assert_eq!(edit.decide(&costs), Some([2, 9, 15, 15, 15]));
-    // DecideTec 3FD2D0 charges each decided slot with slot 2 (original 0,
-    // cost 1), not with its own technique.
+    // Deciding charges each decided slot with slot 2 (original 0, cost 1),
+    // not with its own technique.
     assert_eq!((edit.committed, edit.total), (2, 2));
     assert_eq!(edit.pending, [false; 5]);
     // Circle with nothing picked re-decides the originals: slot 4 holds 15,
@@ -40,7 +40,7 @@ fn tec_edit_follows_native_add_sub_decide() {
     let mut cancel = TecEdit::open([0, 3, 0, 3, 15], 9);
     assert_eq!(cancel.sub(&costs), (false, Some([0, 3, 0, 3, 15])));
     assert_eq!(cancel.total, 4 * 0xff);
-    // Five picks read +0xF6, the cleared pending byte: technique 0.
+    // Five picks read the cleared pending byte: technique 0.
     let mut full = TecEdit::open([0, 1, 0, 1, 0], 20);
     full.count = 5;
     assert_eq!(full.decide(&costs), Some([0, 1, 0, 1, 0]));
@@ -50,7 +50,7 @@ fn tec_edit_follows_native_add_sub_decide() {
     assert_eq!(empty.sub(&costs), (false, None));
 }
 
-/// Two gear rows and two Tec slots left: UpdatPersonalData 0x403E80 moves a
+/// Two gear rows and two Tec slots left: the personal-data update moves a
 /// vanished focus down, and u2's rebuilt right link is the first Tec point.
 #[test]
 fn personal_cursor_settles_and_relinks_on_fewer_points() {
@@ -180,7 +180,7 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
         world.game_mode.menu.page,
         crate::world::game_mode::CampPage::PersonalStatus
     );
-    // Skills and Commands admit their native children in both policies.
+    // Skills and Commands admit their child windows in both policies.
     // Opening either list must preserve the character's inventory.
     let parent_checkpoint = WorldState::capture(&world);
     let original_policy = world.policy.accuracy;
@@ -381,7 +381,7 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
         Some(crate::world::game_mode::PersonalSection::Tec)
     );
     assert_eq!(child.focus, 7, "UpdatPersonalData steps down to slot 1");
-    // Volty owns open/move/close sounds after its native entry clock settles.
+    // Volty owns open/move/close sounds after its entry clock settles.
     costs[10] = 1;
     world.camp_technique_costs.insert((2, 17, 1), costs);
     world.refresh_camp_presentations(None)?;
@@ -446,7 +446,7 @@ fn selected_personal_stats_use_existing_party_formula_and_checkpoint() -> io::Re
     Ok(())
 }
 
-/// CCampEquipSelectWindow::RefreshData 3FFB38..3FFDF0: with no armour the
+/// The equipment select window's refresh: with no armour the
 /// accessories sit in rows 1 and 2, and the slot-1-first swap exchanges the
 /// fixed rows 2 and 3; flag 0x212 greys the slots of the current member.
 #[test]
@@ -494,9 +494,8 @@ fn equip_select_refresh_swaps_fixed_rows_and_greys_on_flag_530() -> io::Result<(
     Ok(())
 }
 
-/// CCampTecListWindow::Update USA3FC590..3FC5E8: the fits test uses
-/// (capacity - total) & 0xFF, so a total past the capacity wraps; five
-/// picks grey every row (3FC41C).
+/// The technique list's fits test uses (capacity - total) & 0xFF, so a total
+/// past the capacity wraps; five picks grey every row.
 #[test]
 fn tec_list_rows_grey_on_the_wrapped_remaining_byte() {
     let mut edit = TecEdit::open([15; 5], 9);

@@ -1,5 +1,5 @@
-//! USA CBtlCharaEffectBase (38E2C0..38F718) over the source model,
-//! retained hierarchy and native Life owners. No effect completion clock.
+//! Battle character effects over the source model, retained hierarchy and
+//! Life owners. There is no effect completion clock.
 use super::*;
 use crate::{
     combat::ailments::{AilmentControl, AilmentOp},
@@ -10,13 +10,13 @@ use crate::{
 };
 use std::collections::BTreeMap;
 
-/// HitmarkRandomRotateTask::Run 39E430..39E44C: RandomFloat 123940, then
-/// `mul.s` 2pi * value for the node's Euler Z.
+/// The hit mark's random roll: a random float, then `mul.s` 2pi * value for
+/// the node's Euler Z.
 fn hitmark_roll(random: &mut crate::rng::EngineRandom) -> f32 {
     crate::fall_control::ee::mul(f32::from_bits(0x40c9_0fdb), random.draw_float())
 }
 
-/// CBtlEffectPrsSynchronizerForFormationLine::Run 38FA30..38FA44.
+/// The formation line's XZ length: `sub.s`, `mul.s`, `add.s`, `sqrt.s`.
 fn formation_line_length(x: f32, z: f32, point: [f32; 3]) -> f32 {
     let dx = ee::sub(x, point[0]);
     let dz = ee::sub(z, point[2]);
@@ -31,7 +31,7 @@ fn unsupported(message: &str) -> io::Error {
 pub struct VisualNode {
     pub actor: ActorId,
     /// None is the actual hierarchy root; named nodes fall back only where
-    /// the native SetSynchronizer explicitly does so.
+    /// the synchronizer setup explicitly does so.
     pub name: Option<[u8; 16]>,
 }
 impl VisualNode {
@@ -49,8 +49,8 @@ impl VisualNode {
     }
 }
 
-/// Exact independent PRS links and extra fields of native synchronizer +20..
-/// +71. Class-specific ailment owners may modify offset/frame/turn directly.
+/// The synchronizer's exact independent PRS links and extra fields.
+/// Class-specific ailment owners may modify offset/frame/turn directly.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectSynchronizer {
     pub position: Option<VisualNode>,
@@ -112,8 +112,8 @@ impl VisualEffect {
     }
 }
 
-/// USA38CEB0 snapshots the four manager members and named model links once.
-/// Alpha target/duration are synchronizer+C4/C8 and outlive the heap class.
+/// Snapshots the four manager members and named model links once. The alpha
+/// target/duration belong to the synchronizer and outlive the heap class.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SurroundAreaSynchronizer {
     pub members: [Option<ActorId>; 4],
@@ -126,7 +126,7 @@ pub struct SurroundAreaSynchronizer {
 }
 
 fn surround_line_side(a: [f32; 3], b: [f32; 3], point: [f32; 3]) -> i32 {
-    // USA3C3CCC: MULA then MSUB, retaining the source product order.
+    // MULA then MSUB, retaining the source product order.
     let side = (b[0] - a[0]) * (point[2] - a[2]) - (b[2] - a[2]) * (point[0] - a[0]);
     if side > 0.0 {
         1
@@ -138,7 +138,7 @@ fn surround_line_side(a: [f32; 3], b: [f32; 3], point: [f32; 3]) -> i32 {
 }
 
 fn surround_lines_cross(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]) -> bool {
-    // USA2A5660 rejects touching/collinear segments: both products must be<0.
+    // Touching/collinear segments are rejected: both products must be < 0.
     let ab = [b[0] - a[0], b[2] - a[2]];
     let cd = [d[0] - c[0], d[2] - c[2]];
     let cross = |first: [f32; 2], second: [f32; 2]| first[0] * second[1] - first[1] * second[0];
@@ -149,8 +149,8 @@ fn surround_lines_cross(a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3]) -> b
     cross(ab, ac) * cross(ab, ad) < 0.0 && cross(cd, ca) * cross(cd, cb) < 0.0
 }
 
-/// Native38FF10's missing member is synthesized only after computing the
-/// three-member centroid. Source chooses the corresponding opposite midpoint.
+/// The missing member is synthesized only after computing the three-member
+/// centroid. Source chooses the corresponding opposite midpoint.
 fn surround_member_points(
     members: [Option<[f32; 3]>; 4],
     missing_pairs: [[u8; 2]; 4],
@@ -194,8 +194,8 @@ pub enum VisualClassKind {
 }
 
 /// Heap effect classes have their own identity, independently of their model
-/// actor. Summon+14 is initialized to zero by USA3C065C and advances only from
-/// the caller's real Process, not the general model or PRS task.
+/// actor. The summon counter starts at zero and advances only from the
+/// caller's real process, not the general model or PRS task.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct VisualClass {
     pub kind: VisualClassKind,
@@ -208,7 +208,7 @@ pub struct VisualClass {
 #[serde(default)]
 pub struct BattleVisualEffects {
     pub effects: BTreeMap<ActorId, VisualEffect>,
-    /// USA39B440 appends task4 owners. Each task retires after its first Run.
+    /// Task-level-4 owners, appended in order. Each retires after its first Run.
     pub hitmark_rotation_tasks: Vec<ActorId>,
     pub classes: BTreeMap<u32, VisualClass>,
     pub next_class: u32,
@@ -322,8 +322,8 @@ impl BattleVisualEffects {
 }
 
 impl World {
-    /// USA293550 PlayCharacterEffect. This class uses animation slot3 and the
-    /// ordinary handler render flags; CBtlCharaEffectBase uses slot0 instead.
+    /// Plays a character effect. This class uses animation slot 3 and the
+    /// ordinary handler render flags; the battle effect base uses slot 0.
     #[expect(
         clippy::too_many_arguments,
         reason = "Preserves the native effect operands and explicit script/RNG ownership."
@@ -350,9 +350,8 @@ impl World {
         )
     }
 
-    /// PlayCharacterEffect's f12 operand, which 29370C passes to
-    /// SwitchMotionDirect as the play speed. Every caller but the ground
-    /// class's wading wake (295A48) passes 1.
+    /// The effect's play speed, passed on to the direct motion switch. Every
+    /// caller but the ground class's wading wake passes 1.
     #[expect(
         clippy::too_many_arguments,
         reason = "Preserves the native effect operands and explicit script/RNG ownership."
@@ -451,10 +450,10 @@ impl World {
             self.battle_set_visual_node_transform(assets, id, &[0; 16], None, None, Some(scale))?;
         }
         if animation != 0 && motion != 0 {
-            // PlayCharacterEffect293718 -> SwitchMotionDirect2BB590 calls
-            // SetAnimation28E050. IsAnimOn28D760 checks this exact slot's
-            // even Kods member before any request-ring or direct-status write.
-            // An absent motion still leaves the model and native Life owner.
+            // The direct motion switch sets the animation; its availability
+            // test checks this exact slot's even Kods member before any
+            // request-ring or direct-status write. An absent motion still
+            // leaves the model and Life owner.
             let actor = self
                 .actors
                 .get(id)
@@ -518,9 +517,9 @@ impl World {
         Ok(Some(id))
     }
 
-    /// USA GuardCounter Initialize38E1D0 (vt15E7C0), immediately followed
-    /// by base DeleteThis(true) at399CD8. The class itself is freed, while
-    /// its actor/PRS and native end-motion Life conditions remain owned.
+    /// The guard-counter effect, released right after initialization. The
+    /// class itself is freed, while its actor/PRS and end-motion Life
+    /// conditions remain owned.
     pub(crate) fn battle_guard_counter_effect_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -550,8 +549,8 @@ impl World {
         self.battle_visual_release_with_scripts(assets, interpreter, effect, true)
     }
 
-    /// Action Process399494..399698 owns the actual sign-aura transition
-    /// and its300-frame Volty Break restriction before the revival tail.
+    /// The action process owns the actual sign-aura transition and its
+    /// 300-frame Volty Break restriction before the revival tail.
     pub(crate) fn battle_full_volty_aura_run_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -594,8 +593,8 @@ impl World {
             .advance_full_volty_cooldown(sync)
     }
 
-    /// USA38DF80, vt15E760: genuine source actor4054 and PRS followed by
-    /// the authored onset and loop requests. Failure retains no aura class.
+    /// Genuine source actor 4054 and PRS, followed by the authored onset and
+    /// loop requests. Failure retains no aura class.
     pub(crate) fn battle_start_full_volty_aura_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -656,8 +655,8 @@ impl World {
         }
     }
 
-    /// USA38DEE0 requests a real20-frame alpha fade, then Release(true).
-    /// Native animation/particle/AutoRate Life predicates determine retirement.
+    /// Requests a real 20-frame alpha fade, then releases the class.
+    /// Animation/particle/AutoRate Life predicates determine retirement.
     pub(crate) fn battle_end_full_volty_aura_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -687,7 +686,7 @@ impl World {
         Ok(())
     }
 
-    /// Type0 is the endured/event heal; types1/2 select native cure motions4/3.
+    /// Type 0 is the endured/event heal; types 1/2 select cure motions 4/3.
     pub(crate) fn battle_cure_effect_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -725,7 +724,7 @@ impl World {
             0,
             1.0,
         )?;
-        // Native callers invoke DeleteThis(true) immediately after Initialize.
+        // Callers release the class immediately after initialization.
         self.battle_visual_release_with_scripts(assets, interpreter, effect, true)
     }
 
@@ -806,8 +805,8 @@ impl World {
         Ok(())
     }
 
-    /// Task level4, once per enqueued native RandomRotate owner. SearchName
-    /// gates each RNG draw; absent numbered nodes consume no draw.
+    /// Task level 4, once per enqueued random-rotate owner. The node name
+    /// search gates each RNG draw; absent numbered nodes consume no draw.
     pub(crate) fn battle_run_hitmark_rotation_tasks(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -887,7 +886,7 @@ impl World {
         _random: &mut crate::rng::EngineRandom,
     ) -> io::Result<()> {
         if kind == 1 {
-            // FormationSurroundSmoke38D620, followed by DeleteThis(true).
+            // The formation surround smoke, released right away.
             let Some(effect) = self.battle_make_visual_effect_with_scripts(
                 assets,
                 interpreter.as_deref_mut(),
@@ -904,7 +903,7 @@ impl World {
                 .get(effect)
                 .and_then(|actor| actor.animation.applied.point(0))
                 .map_or([1.0; 3], |point| point.scale);
-            // NewSynchronizer38D4C0 measures owner scaling but restores the
+            // The new synchronizer measures owner scaling but restores the
             // actual effect root scale before installing the PRS subclass.
             let rate = self.battle_visual_scale(assets, effect, 1)?;
             self.battle_set_visual_node_transform(
@@ -926,7 +925,7 @@ impl World {
             self.battle_visual_motion(effect, 2, 7, 0, 1.0)?;
             self.battle_visual_release_with_scripts(assets, interpreter, effect, true)?;
         } else if kind == 2 {
-            // 39D0C0 rotates [0,0,-100] in XZ, not in the vertical plane.
+            // [0,0,-100] rotates in XZ, not in the vertical plane.
             let (sine, cosine) = crate::movement::sin_cos(direction);
             let position = [point[0] - 100.0 * sine, point[1], point[2] - 100.0 * cosine];
             let descriptor = self
@@ -996,8 +995,8 @@ impl World {
         Ok(())
     }
 
-    /// Native particle fields must receive the current SAF writes before a
-    /// task4 subclass modifies them. Publication later observes this stamp.
+    /// Particle fields must receive the current SAF writes before a task-4
+    /// subclass modifies them. Publication later observes this stamp.
     fn battle_visual_particle_writes(&mut self, effect: ActorId) {
         let Some(actor) = self.actors.get(effect) else {
             return;
@@ -1065,7 +1064,7 @@ impl World {
                     .get(slot)
                     .and_then(|index| self.particles.emitters.get_mut(*index))
                 {
-                    // USA38FCD0 scales +380/+390/+3A0/+3B0. The owned scalar
+                    // The effect scale applies to four emitter rows. The owned scalar
                     // base/range projections are the consumers of these rows.
                     for value in emitter
                         .parameters
@@ -1080,8 +1079,8 @@ impl World {
         }
     }
 
-    /// MakeEffect38F560 uses a fresh ordinary actor, not a shared-resource clone
-    /// and not a battle shell. The native base always calls model1; selectors
+    /// Effect creation uses a fresh ordinary actor, not a shared-resource clone
+    /// and not a battle shell. The battle base always uses model 1; selectors
     /// here also serve the other qualified field-effect creation callers.
     pub(crate) fn battle_make_visual_effect_with_scripts(
         &mut self,
@@ -1133,7 +1132,7 @@ impl World {
             {
                 return Ok(false);
             }
-            // Native AttachData asks for developed model pointers immediately.
+            // Attaching asks for developed model pointers immediately.
             // An admitted read is not equivalent to a ready model.
             let key = crate::model_resources::Key {
                 character: number as u16,
@@ -1473,9 +1472,8 @@ impl World {
         let scale = if let Some(link) = sync.scale {
             self.battle_visual_node_matrix(assets, link)?.map(|matrix| {
                 std::array::from_fn(|column| {
-                    // CBtlEffectPrsSynchronizer::Run 38E5C0..38E614: the
-                    // VU0 micro 0xFE column lengths (micro code, its internal
-                    // order not read; modelled as the VU0 lane length), mul.s.
+                    // The VU0 micro routine's column lengths (its internal
+                    // order is modelled as the VU0 lane length), then mul.s.
                     ee::mul(
                         crate::vu0::length([
                             matrix[0][column],
@@ -1537,7 +1535,7 @@ impl World {
         Ok(())
     }
 
-    /// USA38F8F0: the line follows its owner's root, but its height comes from
+    /// The line follows its owner's root, but its height comes from
     /// the other character's ground effect and its yaw/length face that root.
     fn battle_formation_line_run(
         &mut self,
@@ -1561,7 +1559,7 @@ impl World {
             .get(other)
             .filter(|actor| actor.data_attached)
             .map_or([0.0; 3], |actor| actor.local_position().as_array());
-        // 38F9D0..38F9E8: atan2f of the `sub.s` deltas point - root.
+        // atan2f of the `sub.s` deltas point - root.
         let dx = ee::sub(point[0], position.x);
         let dz = ee::sub(point[2], position.z);
         let posture = Posture {
@@ -1583,7 +1581,7 @@ impl World {
             &[0; 16],
             None,
             None,
-            // 38FA30..38FA44: `sub.s` root - point, `mul.s`, `add.s`
+            // `sub.s` root - point, `mul.s`, `add.s`
             // x*x + z*z, `sqrt.s`.
             Some([
                 1.0,
@@ -1668,7 +1666,7 @@ impl World {
         Ok(())
     }
 
-    /// Surround AddMemberEffect3C3F60 calls this only for the leader after
+    /// Adding surround member effects calls this only for the leader after
     /// cut-in. All four manager slots are already assigned at that boundary.
     pub(crate) fn battle_surround_area_create_with_scripts(
         &mut self,
@@ -1677,8 +1675,8 @@ impl World {
         leader: ActorId,
         members: [Option<ActorId>; 4],
     ) -> io::Result<Option<u32>> {
-        // These native strings and ordering rows are already retained from
-        // the qualified USA overlay. Run never loads a research constant/file.
+        // These strings and ordering rows are already retained from the
+        // battle tables. Run never loads a research constant/file.
         let native = self
             .battle
             .tables
@@ -1796,7 +1794,7 @@ impl World {
         result
     }
 
-    /// Manager destructor3C4198 invokes DeleteThis(true), which fades alpha
+    /// The manager's destructor releases the effect, which fades alpha
     /// over six source sync units, then leaves the model to its real Life owner.
     pub(crate) fn battle_surround_area_delete_with_scripts(
         &mut self,
@@ -1821,8 +1819,8 @@ impl World {
         else {
             return Ok(());
         };
-        // CharacterRelease destroys this entire PRS task; DettachData does
-        // not, because SetSynchronizer(0,0,1,0) sets root-links-only byte+71.
+        // Character release destroys this entire PRS task; detaching data
+        // does not, because this synchronizer setup sets root-links-only.
         let owner = self
             .battle
             .visual_effects
@@ -1930,8 +1928,8 @@ impl World {
             };
             skeleton.world(parent as usize)
         };
-        // VU0 callms5A is CMatrix::InverseMatrix1EB640, retaining full parent
-        // scale/shear. Quaternion FromMatrix intentionally keeps that scale.
+        // The full matrix inverse retains parent scale/shear, and the
+        // quaternion conversion intentionally keeps that scale.
         let inverse = crate::particles::math::transpose(&crate::particles::math::inverse(
             &crate::particles::math::transpose(&parent),
         ));
@@ -1947,7 +1945,7 @@ impl World {
             let Some(name) = state.nodes[usize::from(order[index])] else {
                 continue;
             };
-            // SurroundArea Run 390454..39046C: atan2f of the `sub.s`
+            // atan2f of the `sub.s`
             // deltas centre - point.
             let yaw = super::fall_ground::atan2f(
                 ee::sub(centre[0], point[0]),
@@ -2262,7 +2260,7 @@ impl World {
                     .put_effect_descriptors
                     .get(kind as usize)
                     .ok_or_else(|| unsupported("put-effect selector outside native seven rows"))?;
-                // Arrow3C1E54 keeps this mark looping until StopHitmark.
+                // The arrow keeps this mark looping until its hit mark stops.
                 let actor = self.battle_play_character_effect_with_scripts(
                     assets,
                     interpreter,
@@ -2295,8 +2293,8 @@ impl World {
                     .get(effect)
                     .filter(|actor| actor.anim.data_attached())
                 {
-                    // PlayCharacterEffect supplies direct motion only, so the
-                    // saved-lasting word+ C0 is zero for these owned marks.
+                    // Playing a character effect supplies direct motion only,
+                    // so the saved lasting word is zero for these owned marks.
                     if actor.animation.field_lasting.is_some() {
                         return Err(unsupported(
                             "StopHitmark saved native direct motion is unqualified",
@@ -2652,7 +2650,7 @@ impl World {
             }
         }));
         // The synchronizer keeps its task after the base releases its field
-        // pointer. CharacterRelease later retires its tracked links.
+        // pointer. Character release later retires its tracked links.
         Ok(())
     }
 
@@ -2759,7 +2757,7 @@ impl World {
         Ok(())
     }
 
-    /// USA38FB10: model detach retires a PRS task only when it has bone links.
+    /// Model detach retires a PRS task only when it has bone links.
     /// The tracked list includes the effect, owner, Line's other actor, and
     /// Surround's snapshotted members. Root-only tasks survive this event.
     pub(super) fn battle_visual_character_detached(&mut self, actor: ActorId, flags: u32) {
@@ -2778,8 +2776,8 @@ impl World {
         }
     }
 
-    /// USA38FB90 retires the entire PRS on any tracked CharacterRelease.
-    /// Base38CE90 separately clears the heap class's effect-character pointer.
+    /// Retires the entire PRS on any tracked character release. The base
+    /// separately clears the heap class's effect-character pointer.
     /// Neither callback deletes the surviving model or fabricates Life.
     pub(super) fn battle_visual_character_released(&mut self, actor: ActorId) {
         self.battle.visual_effects.effects.retain(|visual, state| {
@@ -2815,7 +2813,8 @@ pub(super) fn normalize_quaternion(value: [f32; 4]) -> [f32; 4] {
     crate::dynamics::normalize(value)
 }
 
-/// Shared USA1E8720 owner; camera capture and PRS use the same matrix convention.
+/// Shared quaternion conversion; camera capture and PRS use the same matrix
+/// convention.
 pub(super) fn quaternion_from_matrix(matrix: &Matrix) -> [f32; 4] {
     crate::dynamics::quaternion_from_matrix(matrix)
 }

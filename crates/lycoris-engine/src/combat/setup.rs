@@ -1,4 +1,4 @@
-//! USA step0_00 Command16 (0x2CBD70) and Command17 (0x2CBB80).
+//! Battle setup commands 0x16 (settings) and 0x17 (orders).
 use super::finish::FinishCondition;
 use crate::commands::DecodedCommand;
 use std::io;
@@ -18,7 +18,7 @@ pub struct BattleEvent {
 pub struct BattleSettings {
     pub map: u16,
     pub bgm: u16,
-    /// Radi+0x308 bits 0 (ambush) and 1; no meaning invented for bit 1.
+    /// Battle flags: bit 0 is ambush; bit 1 is kept with no meaning assigned.
     pub flags: u8,
     pub finish: [FinishCondition; 3],
     /// Stored literally; zero selects battle script file 1 at load time.
@@ -146,7 +146,7 @@ impl OrderFlags {
     pub fn role(self) -> u8 {
         ((self.0 >> 4) & 0xf) as u8
     }
-    /// SieveByLeader accepts any nonzero role nibble.
+    /// The leader sieve accepts any nonzero role nibble.
     pub fn is_leader(self) -> bool {
         self.role() != 0
     }
@@ -192,7 +192,7 @@ pub struct BattleOrder {
     pub instance: u32,
     /// Order +8; stand-position meaning is inferred from the authored corpus.
     pub stand: u16,
-    /// Signed initial ComThink file (USA3A19AC); -2 disables its engine.
+    /// Signed initial AI think file; -2 disables its engine.
     pub placement_a: i16,
     pub placement_b: u16,
     pub placement_c: u8,
@@ -200,8 +200,8 @@ pub struct BattleOrder {
 }
 
 impl BattleOrder {
-    /// Character indirection is supplied by the caller at Command17's native
-    /// GetCharacterID call point, before reading the three payload words.
+    /// Character indirection is supplied by the caller, resolved before the
+    /// three payload words are read.
     pub fn decode(
         command: &DecodedCommand,
         defaults: (u16, u16),
@@ -309,7 +309,7 @@ impl BattleSetup {
             {
                 free += 1;
             }
-            // Native moves the OLD duplicate. The new order keeps its requested
+            // The OLD duplicate moves. The new order keeps its requested
             // instance so subsequent scripts address the newly added enemy.
             self.orders[index].instance = free;
         }

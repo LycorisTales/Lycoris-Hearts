@@ -68,8 +68,8 @@ fn signed_relative_branches_and_value_comparisons() -> std::io::Result<()> {
 
 #[test]
 fn short_count_branch_reads_its_condition_from_the_stream() -> std::io::Result<()> {
-    // USA Command_02 loads the condition pair through the cursor (2CDCC0/C4)
-    // whatever the count; the branch base follows the words it read.
+    // Command 0x02 loads the condition pair through the cursor whatever the
+    // count; the branch base follows the words it read.
     let payload: Vec<u8> = [0x0000_0102u32, 0x0200_0001, 1009, 0]
         .into_iter()
         .flat_map(u32::to_le_bytes)

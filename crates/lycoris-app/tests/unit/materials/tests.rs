@@ -199,7 +199,7 @@ fn the_live_light_rate_moves_the_row_rate_and_leaves_unsampled_lights_alone() ->
     let notes = bindings.apply_live_light_rates(rates)?;
     assert!(
         notes.iter().any(|note| note.contains("group-one")
-            && note.contains("light+0x22C")
+            && note.contains("intensity")
             && note.contains("map-animation")),
         "{notes:?}"
     );
@@ -353,7 +353,7 @@ fn a_lens_flare_takes_its_parent_lights_colour_and_needs_its_streaks() {
         ),
     ];
     let sources = bindings.lens_flare_sources();
-    // The streak flare has no MakeFlare layout yet and is left out.
+    // The streak flare has no flare layout yet and is left out.
     assert_eq!(sources.len(), 2);
     assert_eq!(sources[0].light.colour, 0x0000_7FFF);
     assert_eq!(sources[0].light.intensity, 2.0);
@@ -363,9 +363,9 @@ fn a_lens_flare_takes_its_parent_lights_colour_and_needs_its_streaks() {
     assert_eq!(sources[1].light.position, [1.0, 2.0, 3.0]);
 }
 
-/// CreateTree's hemisphere node with +0x3D7 set, then SetValue types 332-335:
-/// CalcHemisphereCoefficient 1E4840 rebuilds the +0x390 ambient and the
-/// +0x3A0 row from the stored colours; a tree without the node ignores them.
+/// A tree's hemisphere node with its flag set, then value types 332-335: the
+/// hemisphere coefficients rebuild the ambient and the hemisphere row from
+/// the stored colours; a tree without the node ignores them.
 #[test]
 fn stored_hemisphere_colours_rebuild_the_ambient_and_the_row() {
     let mut bindings = LightBindings::empty("hemisphere".to_owned());

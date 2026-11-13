@@ -1,8 +1,8 @@
-//! USA battle banter owner: GetConversationParam 0x3BC940, AddRequest
-//! 0x3BDE30, Process 0x3BE210 and request lifetime 0x3BCC40..0x3BD7F4.
-//! Scripts, voice, portrait clones and projection remain with their existing
-//! World owners. In particular a line does not complete on a guessed voice or
-//! animation timer: its actual mode-13 script and action state are observed.
+//! Battle banter owner: conversation parameters, request admission, the
+//! per-frame process and request lifetime. Scripts, voice, portrait clones
+//! and projection remain with their existing World owners. In particular a
+//! line does not complete on a guessed voice or animation timer: its actual
+//! mode-13 script and action state are observed.
 use crate::actors::ActorId;
 use std::io;
 
@@ -18,7 +18,7 @@ const PARAMS: [u32; 27] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConversationParam {
-    /// The native list sorts ascending: a smaller number is nearer its head.
+    /// The request list sorts ascending: a smaller number is nearer its head.
     pub priority: u8,
     pub flags: u8,
     pub duration: u16,
@@ -46,7 +46,7 @@ impl ConversationParam {
     }
 }
 
-/// Native CBtlChrQueerControl::IsCanSpeak, USA table 0x3F23A0.
+/// Whether a character with this ailment can speak.
 pub fn ailment_can_speak(ailment: u8) -> bool {
     matches!(ailment, 0 | 1 | 4 | 6 | 7 | 8 | 9 | 10)
 }
@@ -63,8 +63,8 @@ pub struct SpeakerFacts {
     pub fake_death: bool,
     pub targeting_non_effect: usize,
     pub last_bustup_base_signal: f32,
-    /// The speaker is the current hero's instance 0: the request destructor
-    /// (USA 0x3BD684..0x3BD6C4) compares character+A4 with Radi+164 +830.
+    /// The speaker is the current hero's instance 0: the request teardown
+    /// compares the speaker's character with the session's current character.
     pub current_hero: bool,
 }
 
@@ -86,11 +86,11 @@ pub trait ConversationHost {
     fn speaker(&self, actor: ActorId) -> Option<SpeakerFacts>;
     fn team_zero_non_effect(&self) -> Vec<ActorId>;
     fn random(&mut self, upper: u32) -> io::Result<u32>;
-    /// IsInForbiddenArea tests the hero and its current target, not the speaker.
+    /// The forbidden-area test checks the hero and its current target, not the speaker.
     fn forbidden_area(&self) -> io::Result<bool>;
     fn rmf_exit(&mut self) -> io::Result<()>;
-    /// Start real mode13/script0 and write the conversation id to local 1000.
-    /// None is a native failed SetScriptNumber receipt, not fabricated success.
+    /// Start real mode 13/script 0 and write the conversation id to local 1000.
+    /// None is a failed script-start receipt, not fabricated success.
     fn start_script(&mut self, speaker: ActorId, id: u16) -> io::Result<Option<usize>>;
     fn script_live(&self, speaker: ActorId, slot: usize) -> bool;
     fn stop_script(&mut self, slot: usize) -> io::Result<()>;
@@ -167,7 +167,7 @@ impl ConversationManager {
         self.ending = ending;
     }
 
-    /// Native AddRequest returns zero on insertion and -1 for a refusal.
+    /// Returns zero on insertion and -1 for a refusal.
     pub fn add_request(
         &mut self,
         host: &mut impl ConversationHost,
@@ -191,7 +191,7 @@ impl ConversationManager {
         if param.flags & 4 == 0 && self.search(Some(speaker), Some(id)).is_some() {
             return Ok(-1);
         }
-        // USA3BDFC0..3BE01C: a droppable line is refused whenever a line is
+        // A droppable line is refused whenever a line is
         // showing, or when the waiting head's priority is <= the new one.
         if param.droppable()
             && (self.showing_time >= 0.0
@@ -227,7 +227,7 @@ impl ConversationManager {
         }
         self.requests.try_reserve(1).map_err(io::Error::other)?;
         // A live request remains the first node. Equal-priority arrivals are
-        // appended after earlier equal-priority requests, matching 3BDD78.
+        // appended after earlier equal-priority requests.
         let start = usize::from(self.showing_time >= 0.0 && !self.requests.is_empty());
         let mut insert = self.requests.len();
         for (index, request) in self.requests.iter().enumerate().skip(start) {
@@ -260,8 +260,9 @@ impl ConversationManager {
     ) -> io::Result<()> {
         let showing = index == 0;
         let request = self.requests.remove(index);
-        // DeleteRequest calls FinishShow for the list head, even if it has not
-        // started; this is distinct from DeleteShowing's showing-time guard.
+        // Deleting the list head finishes its show even if it has not
+        // started; this is distinct from the showing-time guard used when
+        // only the showing line is deleted.
         if showing {
             if let Some(slot) = request.script_slot {
                 host.stop_script(slot)?;
@@ -273,19 +274,16 @@ impl ConversationManager {
                 self.remembered_portrait = Some(request.speaker);
             }
         }
-        // The node is unlinked and FinishShow has run; its destructor follows
-        // (vtable+8 at 0x3BD970).
+        // The node is unlinked and its show has finished; its teardown
+        // follows.
         self.request_destroyed(host, &request)
     }
 
-    /// ~CBtlConversationRequest (USA 0x3BD530). A 0xCD line, or a 0xC8 line
-    /// whose speaker is not the current hero (0x3BD684..0x3BD6C4), that
-    /// actually showed (+0x21 cleared by StartShow 0x3BD508) and leaves the
-    /// list empty (manager+0xC, the CManager count) asks one teammate to
-    /// answer with 0xDE / 0xDF. The searcher keeps team 0, non-effect
-    /// characters other than the speaker whose HP rate is not below one half
-    /// (0x3BD5E0..0x3BD614; SieveByHpLowerRate 0x3B85D0 with the invert byte
-    /// set), and draws only when one remains (0x3BD618..0x3BD64C).
+    /// Request teardown. A 0xCD line, or a 0xC8 line whose speaker is not the
+    /// current hero, that actually showed and leaves the list empty asks one
+    /// teammate to answer with 0xDE / 0xDF. The searcher keeps team 0,
+    /// non-effect characters other than the speaker whose HP rate is not
+    /// below one half, and draws only when one remains.
     fn request_destroyed(
         &mut self,
         host: &mut impl ConversationHost,
@@ -348,9 +346,9 @@ impl ConversationManager {
     }
 
     pub fn delete_all(&mut self, host: &mut impl ConversationHost) -> io::Result<()> {
-        // DeleteAllRequest (USA 0x3BDB10..0x3BDB30) saves each node's next
-        // pointer before DeleteRequest, so a reply the last node's destructor
-        // queues lands after the walk and survives it.
+        // Deleting every request saves each node's next pointer before the
+        // node goes, so a reply the last node's teardown queues lands after
+        // the walk and survives it.
         for _ in 0..self.requests.len() {
             self.delete_request(host, 0, false)?;
         }
@@ -410,7 +408,7 @@ impl ConversationManager {
             return Ok(-1);
         };
         let id = if facts.ailment != 0 {
-            // USA3BDB88 places the getter's low byte in a0 before IsCanSpeak.
+            // The speak test reads the ailment getter's low byte.
             if !ailment_can_speak(facts.ailment) {
                 return Ok(-1);
             }
@@ -552,7 +550,7 @@ impl ConversationManager {
                 self.long_battle_requested = true;
                 self.random_request(host, 0xd8)?;
             }
-            // USA Process 3BE458..3BE470: `add.s` sync, `c.lt.s` 600 < time,
+            // The banter timer: `add.s` sync, `c.lt.s` 600 < time,
             // `sub.s` 600, then Random(300) < 10.
             use crate::fall_control::ee;
             self.chatter_time = ee::add(self.chatter_time, frame.sync);
@@ -640,7 +638,7 @@ impl ConversationManager {
     }
 }
 
-/// IsInForbiddenArea's inclusive overlap test, USA3BCBA0..3BCC04. Points use
+/// The forbidden-area inclusive overlap test. Points use
 /// primitive-group logical 640x480 centered coordinates, not host window pixels.
 pub fn overlaps_forbidden_area(points: [[f32; 2]; 2]) -> bool {
     let xmin = points[0][0].min(points[1][0]);

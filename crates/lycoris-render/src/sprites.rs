@@ -165,7 +165,7 @@ pub fn bucket(layer: u8) -> io::Result<u8> {
         other => Err(io::Error::new(
             io::ErrorKind::Unsupported,
             format!(
-                "particle layer {other} falls through is transparent's switch to the engine+0x210 default, which this port does not hold"
+                "particle layer {other} falls through to the engine's default bucket, which this port does not hold"
             ),
         )),
     }
@@ -462,9 +462,9 @@ pub fn paf_item(
     let rotated = angle != 0.0;
     // A GS-scaled sprite with TEX1 MMAG linear is filtered by the GS itself;
     // carry it as a script sprite so the overlay honours that bit.
-    // SetSprite3108CC emits TEX1 only after slot12 SetTextureParam; without
-    // it the sprite inherits the GS filter, linear for the camp watermark
-    // (PAF5/514, x8, no slot12) on console. [inferred default]
+    // TEX1 is emitted only after the sprite's texture parameter (slot 12) is
+    // set; without it the sprite inherits the GS filter, linear for the camp
+    // watermark (PAF 5/514, x8, no slot 12). [inferred default]
     let filtered = primitive.bit_pair.map_or(true, |p| p[0] & 1 != 0) && scale != [1.0, 1.0];
     let script = rotated || filtered;
     let native_corners = primitive.colours.unwrap_or([0x8080_8080; 4]);
@@ -534,13 +534,13 @@ pub fn paf_item(
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpriteG {
-    /// `+0x14`/`+0x16`.
+    /// The sprite's position (x, y).
     pub position: [i16; 2],
-    /// `+0x1C`/`+0x1E`.
+    /// The sprite's origin (x, y).
     pub origin: [u16; 2],
-    /// `+0x20`/`+0x22`.
+    /// The sprite's size (width, height).
     pub size: [u16; 2],
-    /// `+0x24`/`+0x28`.
+    /// The sprite's scale (x, y).
     pub scale: [f32; 2],
 
     pub corners: [u32; 4],

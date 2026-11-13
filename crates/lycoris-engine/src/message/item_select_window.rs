@@ -5,7 +5,7 @@ pub const VISIBLE_ROWS: usize = 8;
 pub const SHOP_TRANSITION_FRAMES: f32 = 9.0;
 pub const COMMON_TRANSITION_FRAMES: f32 = 11.0;
 pub const RESULT_LOADING: i32 = -1;
-/// CShopItemCountWindow Get{Up,Down,Left,Right}PafID, USA2F7F00..2F7F34.
+/// The count window's up, down, left and right PAFs.
 pub const COUNT_UP_PAF: u16 = 118;
 pub const COUNT_DOWN_PAF: u16 = 120;
 pub const COUNT_LEFT_PAF: u16 = 122;
@@ -65,7 +65,7 @@ pub enum ItemSelectFocus {
     Quantity,
     Confirm,
     Equip,
-    /// Present's separate Continue/Cancel child (USA399460..3995C8).
+    /// The present's separate Continue/Cancel child.
     Leave,
 }
 
@@ -79,27 +79,25 @@ enum ChildResult {
 pub struct ItemSelectRow {
     pub item: u16,
     pub count: u8,
-    /// Native Shop row +8; independent of merchant possession quantity.
+    /// The shop row's own maximum quantity, independent of the merchant's possession quantity.
     pub maximum_quantity: u8,
 
     pub source_slot: u32,
     pub kind: u8,
     pub price: u32,
     pub owned: u16,
-    /// Native Shop row +0x14 controls its collection marker sprite.
+    /// The shop row's flag that shows its collection marker sprite.
     pub owned_marker: bool,
     pub enabled: bool,
-    /// CShopWindowBase::IsPurchase (USA2FA0D0): false only for a buy list
-    /// (+0x350 == 8) whose customer's money (+0x68) is below the item's
-    /// undiscounted price (kind-5 record +0xC). It picks the shop warning's
-    /// packet (2F8878..2F888C).
+    /// False only for a buy list whose customer's money is below the item's
+    /// undiscounted price. It picks the shop warning's packet.
     #[serde(default)]
     pub purchasable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemSelectAction {
-    /// USA399010 consumes the donor's selected item; it does not add it to
+    /// The gift consumes the donor's selected item; it does not add it to
     /// the recipient's possession inventory.
     Gift {
         from: u16,
@@ -137,7 +135,7 @@ pub enum ItemSelectAction {
 pub enum ItemSelectSound {
     Cursor,
     Decide,
-    /// CCampSound PlayWinMoveSound (+0xD0 vt4C), id 15.
+    /// The window move sound, id 15.
     WinMove,
     Cancel,
     Warning,
@@ -145,10 +143,9 @@ pub enum ItemSelectSound {
     MoneyDown,
 }
 
-/// The shop's right-hand panel: CShopSInfo (+0x2FC, PAF 82/84/86) or, after
-/// R1, CShopChrParamWindow (+0x304, PAF 0x8C/0x8E/0x90).
-/// CShopWindowBase::SwitchParamWindow 2FA360 deletes the live one (its exit
-/// plays) and creates the other (its entry plays).
+/// The shop's right-hand panel: the simple info (PAF 82/84/86) or, after R1, the character
+/// parameter window (PAF 0x8C/0x8E/0x90). Switching deletes the live one (its exit plays) and
+/// creates the other (its entry plays).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShopPanel {
     pub param: bool,
@@ -162,12 +159,10 @@ impl ShopPanel {
     }
 }
 
-/// CShopSInfoSwitchWindow (CShopWindowBase +0x308): Init 2F6BE0 builds PAF
-/// 0xA0 with no CAMPWINDAT and plays no entry; DeleteThis 2F6990 plays exit
-/// 0xA4. Its Run 2F69E0 creates, once its animation has stopped, a
-/// CCampDispChangeIcon at object 1's sprite (+0xD8 = 1), whose Init 319790
-/// takes pair 1 of CShopWindowBase::GetDispChgIconInfo 2FBC70: setup 0x18C,
-/// looping 0x190. The icon's DeleteThis 319750 stops it at once (no exit).
+/// The shop's simple-info switch window: it builds PAF 0xA0 with no window data and plays no
+/// entry; deleting it plays exit 0xA4. Once its animation has stopped it creates a change icon
+/// at object 1's sprite, the shop's icon pair 1: setup 0x18C, looping 0x190. Deleting the icon
+/// stops it at once (no exit).
 pub const SHOP_SINFO_SWITCH_PAF: u16 = 0xA0;
 pub const SHOP_SINFO_SWITCH_EXIT_PAF: u16 = 0xA4;
 pub const SHOP_SINFO_ICON_PAFS: (u16, u16) = (0x18C, 0x190);
@@ -178,26 +173,26 @@ pub const SHOP_PARAM_SETUP: u16 = 0x8C;
 pub const SHOP_PARAM_ENTRY: u16 = 0x8E;
 pub const SHOP_PARAM_EXIT: u16 = 0x90;
 
-/// The customer's live facts behind CShopChrParamWindow::Update 2F6EE0.
+/// The customer's live facts behind the shop's character parameter window.
 #[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ShopParamFacts {
-    /// Character record +0xC and its ceiling: SetGauge / SetNumber2 (obj 4/9).
+    /// The character's HP and its ceiling: the gauge and number (objects 4/9).
     pub hp: i32,
     pub ceiling: i32,
-    /// GetStrAttack / GetDefense with item -1 (equipped).
+    /// The attack and defense with the equipped items.
     pub attack: i32,
     pub defense: i32,
-    /// The +14/+16 and +18/+1A halfword sums, before any item.
+    /// The base attack and defense: two record halfword sums each, before any item.
     pub attack_base: i32,
     pub defense_base: i32,
-    /// The +1C/+1E and +20/+22 sums, clamped 0..999 (objects 12 and 14).
+    /// Two more record halfword sums, clamped 0..999 (objects 12 and 14).
     pub raw: [i32; 2],
-    /// Per listed item: its kind and GetItemParam value for that kind.
+    /// Per listed item: its kind and its parameter value for that kind.
     pub try_on: Vec<(u16, u8, i32)>,
 }
 
-/// What Update writes for one tried-on item (+0xF0).
+/// What the parameter window shows for one tried-on item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ShopParamNumbers {
     pub hp: i32,
@@ -210,10 +205,10 @@ pub struct ShopParamNumbers {
 }
 
 impl ShopParamFacts {
-    /// 2F7068..2F7164: GetStrAttack/GetDefense(item) add the item's value
-    /// only when its kind matches, so a non-equipment item shows the bare
-    /// sums. A weapon shows its attack (red when lower, blue when higher)
-    /// beside the live defense; armour the reverse. Item 0 keeps both live.
+    /// Attack and defense add the item's value only when its kind matches,
+    /// so a non-equipment item shows the bare sums. A weapon shows its attack
+    /// (red when lower, blue when higher) beside the live defense; armour the
+    /// reverse. Item 0 keeps both live.
     #[must_use]
     pub fn numbers(&self, item: u16) -> Option<ShopParamNumbers> {
         const LOWER: u32 = 0x8050_0A00;
@@ -270,15 +265,15 @@ pub struct ItemSelectModalValues {
     pub money: i64,
 }
 
-/// The read-only CCampDtlCmtWinBase child (CShopDtlCmtWindow, or
-/// CPresentDtlCmtWindow for every CPresentItemList kind) retains its item.
+/// The read-only detail child (the shop's, or the present's for every present list kind)
+/// retains its item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ItemSelectDetail {
     pub item: u16,
     clock_bits: u32,
-    /// Which detail window this is (one `CCampWindow` from its creation by
-    /// OnPush to the end of its exit), so its text follows it from the open
-    /// slot to the closing ones.
+    /// Which detail window this is (one window from its creation by the push
+    /// to the end of its exit), so its text follows it from the open slot to
+    /// the closing ones.
     #[serde(default)]
     pub serial: u32,
 }
@@ -310,7 +305,7 @@ pub struct ItemSelectSnapshot {
     /// A second detail still playing its exit (an element until it ends).
     #[serde(default)]
     pub detail_exit_older: Option<ItemSelectDetail>,
-    /// `None` until the first R1: the setup's own CShopSInfo.
+    /// `None` until the first R1: the setup's own simple info.
     pub panel: Option<ShopPanel>,
     pub panel_exit: Option<ShopPanel>,
     pub param_facts: Option<ShopParamFacts>,
@@ -318,7 +313,7 @@ pub struct ItemSelectSnapshot {
     pub first: usize,
     pub rows: Vec<ItemSelectRow>,
     pub quantity: u8,
-    /// CItemCountWindowBase `+0xF8` is 10 (cursor point 2) rather than 1.
+    /// The count window's step is 10 (cursor point 2) rather than 1.
     pub quantity_tens: bool,
     /// The count PAF last played (`0` when none has played).
     pub count_paf: u16,
@@ -333,13 +328,12 @@ pub struct ItemSelectSnapshot {
     pub result: i32,
     pub idle_runs: u32,
     pub equipment_pending: bool,
-    /// The list's CPresentWarningWindow (CPresentItemList +0x114,
-    /// CShopItemList +0x11C): its packet, clock and whether it is playing
+    /// The list's warning window: its packet, clock and whether it is playing
     /// its exit.
     #[serde(default)]
     pub warning: Option<(u16, u32, bool)>,
-    /// The shop's CShopSInfoSwitchWindow (+0x308): its clock and whether it
-    /// is playing its exit 0xA4.
+    /// The shop's simple-info switch window: its clock and whether it is
+    /// playing its exit 0xA4.
     #[serde(default)]
     pub sinfo_switch: Option<(u32, bool)>,
 }
@@ -360,7 +354,7 @@ impl ItemSelectSnapshot {
             .map(|(packet, bits, exiting)| (packet, f32::from_bits(bits), exiting))
     }
 
-    /// Update's numbers for the item under the cursor (TryOnItem 2F6E90).
+    /// The parameter window's numbers for the item under the cursor.
     #[must_use]
     pub fn param_numbers(&self) -> Option<ShopParamNumbers> {
         let item = self.rows.get(self.cursor).map_or(0, |row| row.item);
@@ -407,7 +401,7 @@ pub struct ItemSelectWindow {
     /// A second detail still playing its exit (an element until it ends).
     #[serde(default)]
     pub detail_exit_older: Option<ItemSelectDetail>,
-    /// `None` until the first R1: the setup's own CShopSInfo.
+    /// `None` until the first R1: the setup's own simple info.
     pub panel: Option<ShopPanel>,
     pub panel_exit: Option<ShopPanel>,
     pub param_facts: Option<ShopParamFacts>,
@@ -415,7 +409,7 @@ pub struct ItemSelectWindow {
     pub first: usize,
     pub rows: Vec<ItemSelectRow>,
     pub quantity: u8,
-    /// CItemCountWindowBase `+0xF8` is 10 (cursor point 2) rather than 1.
+    /// The count window's step is 10 (cursor point 2) rather than 1.
     pub quantity_tens: bool,
     /// The count PAF last played (`0` when none has played).
     pub count_paf: u16,
@@ -440,43 +434,39 @@ pub struct ItemSelectWindow {
     open_requested: bool,
     /// This Run's fresh pad word; Up/Down repeats arrive without it.
     fresh_pad: u16,
-    /// This Run's repeat word (Radi+54C), which pages a bound list.
+    /// This Run's repeat word, which pages a bound list.
     repeat_pad: u16,
-    /// CPresentItemList +0x114, CPresentWarningWindow (PAF 350/352/354,
-    /// packet 42 centred on object 3): its entry clock while open.
+    /// The warning window (PAF 350/352/354, its packet centred on object 3):
+    /// its entry clock while open.
     #[serde(default)]
     pub warning_bits: Option<u32>,
     /// A closed warning window playing its exit 354, with its exit clock.
     #[serde(default)]
     pub warning_exit_bits: Option<u32>,
-    /// The packet the warning window shows (its +0xD0): 42 for the present
-    /// lists (39A5A0); the shop's 42, or 43 when IsPurchase answers false
-    /// (2F887C..2F888C).
+    /// The packet the warning window shows: 42 for the present lists; the
+    /// shop's 42, or 43 when the purchase is not affordable.
     #[serde(default)]
     pub warning_packet: u16,
-    /// CShopWindowBase +0x308, CShopSInfoSwitchWindow: its clock while live
-    /// (ShowSInfoIcon 2F9FB0 true creates one when none is live, false
-    /// deletes it).
+    /// The shop's simple-info switch window: its clock while live (showing
+    /// the icon creates one when none is live, hiding it deletes it).
     #[serde(default)]
     pub sinfo_switch_bits: Option<u32>,
     /// A deleted switch window playing its exit 0xA4, with its exit clock.
     #[serde(default)]
     pub sinfo_switch_exit_bits: Option<u32>,
-    /// An accepted purchase waiting for CShopWindowBase::winRun state 2
-    /// (2FB908..2FB9D8): the money window's status (+0xDC, GetStatusResult
-    /// 2FBAF0) reads 1 once the shown money equals the party's. `Some(true)`
-    /// when the equip question follows.
+    /// An accepted purchase waiting for the shop's settle state: the money
+    /// window's status reads 1 once the shown money equals the party's.
+    /// `Some(true)` when the equip question follows.
     #[serde(default)]
     pub settle: Option<bool>,
-    /// An equip Yes waiting for winRun state 4 (JackModelChange 2FBA88).
+    /// An equip Yes waiting for the model change to finish.
     #[serde(default)]
     pub sinfo_after_equip: bool,
     /// The last detail window's serial ([`ItemSelectDetail::serial`]).
     #[serde(default)]
     pub detail_serial: u32,
     /// The warning window's exit 354 length: its element (and its message
-    /// text) goes once the exit has played (CPresentWarningWindow::
-    /// DeleteThis 399D60 -> PlayExitAnim).
+    /// text) goes once the exit has played.
     #[serde(default)]
     pub warning_exit_frames: Option<u16>,
     /// The camp PAF archive has been read for [`Self::warning_exit_frames`].
@@ -484,14 +474,12 @@ pub struct ItemSelectWindow {
     pub paf_checked: bool,
 }
 
-/// CPresentWarningWindow::Init / DeleteThis (USA399E30, 399E54, 399D6C).
+/// The warning window's setup, entry and exit PAFs.
 pub const PRESENT_WARNING_PAFS: [u16; 3] = [350, 352, 354];
-/// The packet CPresentItemList::OnPush stores at the window's +0xD0
-/// (USA39A5A0) and Update sets on object 3 (399DBC..399DE4, then
-/// ChangeCenter).
+/// The packet the present list's warning window shows, centred on object 3.
 pub const PRESENT_WARNING_PACKET: u16 = 42;
-/// The packet CShopItemList::OnPush stores instead when IsPurchase answers
-/// false, the shop's not-enough-money line (2F8840..2F8924).
+/// The packet the shop shows instead when the purchase is not affordable, the shop's
+/// not-enough-money line.
 pub const SHOP_PURCHASE_WARNING_PACKET: u16 = 43;
 
 impl Default for ItemSelectWindow {
@@ -630,24 +618,23 @@ impl ItemSelectWindow {
         }
     }
 
-    /// CShopWindowBase::winFrameIn 2FB7B0 -> CreateShopWindow 2FB390 creates
-    /// the switch window (2FB500..2FB54C) beside the list.
+    /// The shop's frame-in creates the switch window beside the list.
     fn frame_in_sinfo(&mut self) {
         self.sinfo_switch_bits = None;
         self.sinfo_switch_exit_bits = None;
         self.show_sinfo();
     }
 
-    /// CShopWindowBase::ShowSInfoIcon(true) 2F9FF0..2FA03C: a new switch
-    /// window only when none is live. Shop windows only.
+    /// Showing the icon: a new switch window only when none is live. Shop
+    /// windows only.
     fn show_sinfo(&mut self) {
         if self.kind() == ItemSelectKind::Shop && self.sinfo_switch_bits.is_none() {
             self.sinfo_switch_bits = Some(0.0f32.to_bits());
         }
     }
 
-    /// ShowSInfoIcon(false) 2F9FCC..2F9FEC, and DeleteShopWindow 2FB2F0 at
-    /// frame-out: DeleteThis 2F6990 plays exit 0xA4 and drops the icon.
+    /// Hiding the icon, also at frame-out: the switch window plays exit 0xA4
+    /// and drops the icon.
     fn hide_sinfo(&mut self) {
         if self.sinfo_switch_bits.take().is_some() {
             self.sinfo_switch_exit_bits = Some(0.0f32.to_bits());
@@ -748,7 +735,7 @@ impl ItemSelectWindow {
         self.run_with_pads(sync, input, pressed, pressed)
     }
 
-    /// Square is a raw OnPush bit, absent from the common WindowInput enum;
+    /// Square is a raw push bit, absent from the common WindowInput enum;
     /// L2/R2 page from the cursor's (new-press, repeat) words. Return whether
     /// a detail child consumed this Run's input.
     pub fn run_with_pads(
@@ -762,10 +749,9 @@ impl ItemSelectWindow {
     }
 
     /// [`Self::run_with_pads`] with the Run's raw new-press Cross for the
-    /// shop's money window: CShopMoneyWindow runs CMoneyWindowBase::Work
-    /// (vtable 1571B0 +0x8C, USA38CDB0), which reads Radi+0x54E & 0x4000
-    /// itself (38CEAC) whatever the cursor does. The cursor words get
-    /// CCampCursor::Run's direction mask (USA31EF60..31EF78) here.
+    /// shop's money window, which reads new-press Cross (0x4000) itself
+    /// whatever the cursor does. The cursor words get the cursor's direction
+    /// mask here.
     pub fn run_with_pad_words(
         &mut self,
         sync: f32,
@@ -814,14 +800,14 @@ impl ItemSelectWindow {
             if let Some(detail) = &mut self.detail {
                 detail.clock_bits = (detail.clock() + sync.max(0.0)).to_bits();
             }
-            // USA2F8D48 / 39A910: every fresh button except R3 closes the
-            // child. The close press never reaches the retained list or
-            // transaction. Only the shop plays a sound on the close.
+            // Every fresh button except R3 closes the child. The close press
+            // never reaches the retained list or transaction. Only the shop
+            // plays a sound on the close.
             if admitted
                 && pressed & 0xfffb != 0
                 && let Some(detail) = self.detail.take()
             {
-                // DeleteThis plays the exit; the element stays until it ends,
+                // Deleting plays the exit; the element stays until it ends,
                 // so a second closing detail can be live beside the first.
                 if let Some(exit) = self.detail_exit.take() {
                     self.detail_exit_older = Some(exit);
@@ -834,15 +820,13 @@ impl ItemSelectWindow {
                 if self.kind() == ItemSelectKind::Shop && pressed & 0xff0f != 0 {
                     self.pending_sounds.push(ItemSelectSound::Decide);
                 }
-                // CShopItemList::OnPush 2F8DB0: ShowSInfoIcon(true).
+                // Show the simple-info icon again.
                 self.show_sinfo();
             }
-            // CPresentItemList::OnPush 39A958..39A98C: the same press then
-            // closes the warning window (DeleteThis 399D60, exit 354) and
-            // releases the cursor, silently.
-            // CShopItemList::OnPush 2F8DC8..2F8E14 tests its warning (+0x11C)
-            // only when no detail (+0x114) was open, and closes it on Cross
-            // alone, silently, releasing the cursor.
+            // In the present list the same press then closes the warning
+            // window (exit 354) and releases the cursor, silently. The shop
+            // tests its warning only when no detail was open, and closes it on
+            // Cross alone, silently, releasing the cursor.
             let warning_closes = if self.kind() == ItemSelectKind::Shop {
                 !had_detail && pressed & CROSS != 0
             } else {
@@ -850,7 +834,7 @@ impl ItemSelectWindow {
             };
             if admitted && warning_closes && self.warning_bits.take().is_some() {
                 self.warning_exit_bits = Some(0.0f32.to_bits());
-                // CShopItemList::OnPush 2F8E0C: ShowSInfoIcon(true).
+                // Show the simple-info icon again.
                 self.show_sinfo();
             }
             return admitted && (input.is_some() || pressed != 0);
@@ -860,17 +844,14 @@ impl ItemSelectWindow {
             && self.focus == ItemSelectFocus::List
             && pressed & SQUARE != 0
             && pressed & (CROSS | CIRCLE) == 0
-            // CPresentItemList::OnPush 39A738: window type 6 has no detail
-            // for its first row.
+            // Window type 6 has no detail for its first row.
             && !(self.subtype == 6 && self.cursor == 0);
         self.run_base(sync, if opening { None } else { input }, money_cross);
-        // CShopItemList::OnPush 2F8B48..2F8C58: Square counts the manager's
-        // elements whose GetSingleID answers 1 (CCampDtlCmtWinBase 2FCD30:
-        // the detail windows, closing ones included) and opens a detail
-        // only below 2, for the row's item whatever it is (item 0 on an
-        // empty list, whose row table UpdateItemData cleared) and for a
-        // disabled sale row. CPresentItemList 39A7B0..39A86C opens the
-        // present detail for any nonzero item.
+        // Shop: Square counts the manager's detail windows (closing ones
+        // included) and opens a detail only below 2, for the row's item
+        // whatever it is (item 0 on an empty list, whose row table was
+        // cleared) and for a disabled sale row. The present opens its detail
+        // for any nonzero item.
         let shop = self.kind() == ItemSelectKind::Shop;
         let detail_item = if shop {
             (self.live_detail_exits() < 2)
@@ -882,7 +863,7 @@ impl ItemSelectWindow {
                 .filter(|item| *item != 0)
         };
         if opening && let Some(item) = detail_item {
-            // Holds the cursor (+470) and plays +D0 vt8.
+            // Holds the cursor and plays the decide sound.
             self.detail_serial = self.detail_serial.wrapping_add(1);
             self.detail = Some(ItemSelectDetail {
                 item,
@@ -890,7 +871,7 @@ impl ItemSelectWindow {
                 serial: self.detail_serial,
             });
             self.pending_sounds.push(ItemSelectSound::Decide);
-            // CShopItemList::OnPush 2F8C3C: ShowSInfoIcon(false).
+            // Hide the simple-info icon.
             self.hide_sinfo();
         }
         opening
@@ -901,7 +882,7 @@ impl ItemSelectWindow {
         usize::from(self.detail_exit.is_some()) + usize::from(self.detail_exit_older.is_some())
     }
 
-    /// CShopWindowBase::SwitchParamWindow 2FA360.
+    /// Swap the shop's right-hand panel.
     fn switch_panel(&mut self) {
         let param = self.panel.is_some_and(|panel| panel.param);
         self.panel_exit = Some(ShopPanel {
@@ -942,8 +923,8 @@ impl ItemSelectWindow {
         self.param_facts = facts;
     }
 
-    /// `money_cross` is the Run's raw new-press Cross (CMoneyWindowBase::Work
-    /// USA38CEAC); `input` may carry the queued or policy Confirm instead.
+    /// `money_cross` is the Run's raw new-press Cross the money window reads;
+    /// `input` may carry the queued or policy Confirm instead.
     fn run_base(&mut self, sync: f32, input: Option<WindowInput>, money_cross: bool) {
         if self.suspended {
             return;
@@ -959,9 +940,8 @@ impl ItemSelectWindow {
             }
         }
 
-        // CMoneyWindowBase::Work 38CDB0: status (+0xDC) 1 when the shown
-        // money already equals the party's (38CF88) or a new Cross snaps it
-        // (38CEAC..38CF64); 2 while it rolls (38CF68).
+        // Money window status: 1 when the shown money already equals the
+        // party's or a new Cross snaps it; 2 while it rolls.
         let mut money_settled = false;
         if self.kind() == ItemSelectKind::Shop
             && matches!(
@@ -1008,10 +988,10 @@ impl ItemSelectWindow {
                         .to_bits();
                 }
                 self.advance_outgoing(sync);
-                // Native winRun precedes the list/child Work. The child
-                // releases first; list Work consumes it next Run (39A320),
-                // and winRun publishes a completed gift on the following
-                // Run (39BB58). Do not reuse the same press in its parent.
+                // The manager runs before the list and its child. The child
+                // releases first; the list consumes it next Run, and the
+                // manager publishes a completed gift on the following Run. Do
+                // not reuse the same press in its parent.
                 if let Some(result) = self.result_pending.take() {
                     self.result = result;
                     self.phase = ItemSelectPhase::Decided;
@@ -1021,8 +1001,8 @@ impl ItemSelectWindow {
                     self.resolve_child(child);
                     return;
                 }
-                // winRun state 2 (2FB908..2FB9D8): the stopped list waits for
-                // the money window's status 1.
+                // Settle state: the stopped list waits for the money window's
+                // status 1.
                 if let Some(offer_equip) = self.settle {
                     if money_settled {
                         self.settle = None;
@@ -1066,19 +1046,16 @@ impl ItemSelectWindow {
         }
     }
 
-    /// CShopItemList::OnPush USA2F86A0 and CPresentItemList::OnPush 39A490 are
-    /// else-if chains on the new press: Cross, Circle, Square and (shop
-    /// only) R1 return before the fits guard (2F8CB8, 39A880) and L2/R2
-    /// (2F8CC8/2F8D08, 39A890/39A8D0). Past eight rows SetCursorPoints binds
-    /// the ICampScroll (2F9118, 39AAE8) and CCampCursor::Run pages on the
-    /// repeat word after OnPush, unless OnPush opened a child (its
-    /// SetCursorPoints takes the cursor), held the cursor (+470) or stopped
-    /// the window.
+    /// The shop and present list pushes are else-if chains on the new press:
+    /// Cross, Circle, Square and (shop only) R1 return before the fits guard
+    /// and L2/R2. Past eight rows the list binds a scroll and the cursor pages
+    /// on the repeat word after the push, unless the push opened a child (it
+    /// takes the cursor), held the cursor or stopped the window.
     fn run_list(&mut self, input: Option<WindowInput>) {
         use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
         if self.detail.is_some() {
-            // The open detail holds the cursor (+470); run_with_pads owns
-            // its close press.
+            // The open detail holds the cursor; run_with_pads owns its close
+            // press.
             return;
         }
         let count = self.rows.len();
@@ -1091,7 +1068,7 @@ impl ItemSelectWindow {
         };
         let shop = self.kind() == ItemSelectKind::Shop;
         let (pushed, kept) = match input {
-            // A page takes the Run's directions (31EF78, 31F1C8).
+            // A page takes the Run's directions.
             Some(WindowInput::Up | WindowInput::Down) if page.is_some() => (false, true),
             Some(WindowInput::Up) if !self.rows.is_empty() => {
                 let previous = self.cursor;
@@ -1122,8 +1099,8 @@ impl ItemSelectWindow {
                 }
                 (true, false)
             }
-            // Square (2F8B48, 39A718): run_with_pads opens the detail and
-            // holds the cursor; the press never pages.
+            // Square: run_with_pads opens the detail and holds the cursor;
+            // the press never pages.
             _ if self.fresh_pad & SQUARE != 0 => (
                 true,
                 if shop {
@@ -1133,8 +1110,8 @@ impl ItemSelectWindow {
                         || self.rows.get(self.cursor).is_none_or(|row| row.item == 0)
                 },
             ),
-            // R1 2F8C60: SwitchParamWindow swaps the right-hand panel and
-            // plays PlayWinMoveSound; the cursor stays.
+            // R1 swaps the right-hand panel and plays the window move sound;
+            // the cursor stays.
             _ if shop && self.fresh_pad & crate::pad::R1 != 0 => {
                 self.switch_panel();
                 (true, true)
@@ -1152,7 +1129,7 @@ impl ItemSelectWindow {
                 fresh,
             )
         {
-            // OnScrollPagePrev 31D3A0 / PageNext 31D0B0: true plays +14.
+            // A page turn plays the cursor sound.
             self.first = first;
             self.cursor = cursor;
             self.pending_sounds.push(ItemSelectSound::Cursor);
@@ -1160,17 +1137,15 @@ impl ItemSelectWindow {
     }
 
     /// The list's Cross. Return whether the cursor stays with the list: a
-    /// plain warning keeps it, while the warning window (IsCanReceive
-    /// 2F8A00 / 39A5A0 false: a disabled buy or present row) holds it and an
-    /// accepted row opens the count or ask child.
+    /// plain warning keeps it, while the warning window (a disabled buy or
+    /// present row that cannot be received) holds it and an accepted row
+    /// opens the count or ask child.
     fn confirm_list(&mut self) -> bool {
         let shop = self.kind() == ItemSelectKind::Shop;
         let Some(row) = self.rows.get(self.cursor).copied() else {
-            // CPresentItemList::OnPush USA39A50C..39A618: an index at or
-            // past the count plays the Warning sound. CShopItemList keeps
-            // point 1 on an empty list (SetCursorPoints 2F906C) and reads row
-            // 0 of a table UpdateItemData cleared (memset 2FAA1C): item 0
-            // warns too (2F87D4..2F87F0).
+            // Present: an index at or past the count plays the Warning sound.
+            // The shop keeps point 1 on an empty list and reads row 0 of a
+            // cleared table: item 0 warns too.
             if self.kind() != ItemSelectKind::Invalid {
                 self.pending_sounds.push(ItemSelectSound::Warning);
             }
@@ -1178,13 +1153,12 @@ impl ItemSelectWindow {
         };
         if !row.enabled {
             self.pending_sounds.push(ItemSelectSound::Warning);
-            // CPresentItemList::OnPush 39A570..39A5EC: IsCanReceive false
-            // opens CPresentWarningWindow (when none is open), holds the
-            // cursor (+0x470) and plays the Warning sound. CShopItemList::
-            // OnPush 2F8840..2F8924 does the same for a buy row that cannot
-            // be received (or has no count), with packet 42, or 43 when
-            // IsPurchase answers false; a sale row's own flag is only the
-            // plain warning (2F87C4..2F87F0).
+            // Present: a row that cannot be received opens the warning window
+            // (when none is open), holds the cursor and plays the Warning
+            // sound. The shop does the same for a buy row that cannot be
+            // received (or has no count), with packet 42, or 43 when the
+            // purchase is not affordable; a sale row's own flag is only the
+            // plain warning.
             let opens = match self.kind() {
                 ItemSelectKind::Shop => self.subtype != 9,
                 ItemSelectKind::Invalid => false,
@@ -1198,12 +1172,12 @@ impl ItemSelectWindow {
                 } else {
                     PRESENT_WARNING_PACKET
                 };
-                // CShopItemList::OnPush 2F88E8: ShowSInfoIcon(false), only
-                // when the warning window was created.
+                // Hide the simple-info icon, only when the warning window was
+                // created.
                 self.hide_sinfo();
             }
             // A sale row's own flag (subtype 9, entry bit 0) is the plain
-            // warning before IsCanReceive.
+            // warning before the receive test.
             return self.subtype == 9;
         }
         self.pending_sounds.push(ItemSelectSound::Decide);
@@ -1221,8 +1195,7 @@ impl ItemSelectWindow {
                 self.quantity_tens = false;
                 self.count_paf = 0;
                 self.set_focus(ItemSelectFocus::Quantity);
-                // CShopItemList::OnPush 2F8AE0: ShowSInfoIcon(false) once the
-                // count window exists.
+                // Hide the simple-info icon once the count window exists.
                 self.hide_sinfo();
             }
             ItemSelectKind::Invalid => {}
@@ -1230,11 +1203,11 @@ impl ItemSelectWindow {
         false
     }
 
-    /// CItemCountWindowBase USA31AE40/31AEF0. Left/Right move the cursor
-    /// between the ones (step 1, Right PAF) and tens (step 10, Left PAF)
-    /// points. Up/Down add the step: a repeat stops at 1 and the maximum, a
-    /// fresh press wraps from there, and an overshoot clamps. Each push plays
-    /// its PAF and the cursor sound; none is admitted while a PAF moves.
+    /// The count window. Left/Right move the cursor between the ones (step 1,
+    /// Right PAF) and tens (step 10, Left PAF) points. Up/Down add the step:
+    /// a repeat stops at 1 and the maximum, a fresh press wraps from there,
+    /// and an overshoot clamps. Each push plays its PAF and the cursor sound;
+    /// none is admitted while a PAF moves.
     fn run_quantity(&mut self, input: Option<WindowInput>) {
         let max = i32::from(
             self.rows
@@ -1287,9 +1260,8 @@ impl ItemSelectWindow {
             Some(WindowInput::Cancel) => {
                 self.pending_sounds.push(ItemSelectSound::Cancel);
                 self.set_focus(ItemSelectFocus::List);
-                // CShopItemList::Work 2F8568..2F85A4: a count window that
-                // ends without result 1 puts the cursor back and calls
-                // ShowSInfoIcon(true).
+                // A count window that ends without result 1 puts the cursor
+                // back and shows the simple-info icon.
                 self.show_sinfo();
             }
             _ => {}
@@ -1337,7 +1309,7 @@ impl ItemSelectWindow {
             Some(WindowInput::Confirm) if !self.confirm_yes => {
                 self.pending_sounds.push(ItemSelectSound::Decide);
                 self.set_focus(ItemSelectFocus::List);
-                // The count window ends without result 1 (Work 2F85A0).
+                // The count window ends without result 1.
                 self.show_sinfo();
             }
             Some(WindowInput::Confirm) => {
@@ -1372,12 +1344,10 @@ impl ItemSelectWindow {
                     offer_equip = buying && (row.kind == 2 || (row.kind == 1 && player == 1));
                 }
                 self.confirm_yes = true;
-                // CShopItemList::Work 2F8544..2F8560 stops the list (result
-                // 1) and deletes the count and subtotal windows; winRun
-                // state 1 (2FB840..2FB8C8) books the purchase, and state 2
-                // (2FB908..2FB9D8) waits for the money window before the
-                // equip question (2FB944..2FB99C) or ShowSInfoIcon(true)
-                // and a working list (2FB9A8..2FB9D4).
+                // The list stops (result 1) and the count and subtotal
+                // windows go; the manager books the purchase, then waits for
+                // the money window before the equip question, or shows the
+                // simple-info icon and lets the list work.
                 self.set_focus(ItemSelectFocus::List);
                 self.settle = Some(offer_equip);
             }
@@ -1406,7 +1376,7 @@ impl ItemSelectWindow {
     fn resolve_child(&mut self, child: ChildResult) {
         self.set_focus(ItemSelectFocus::List);
         match child {
-            ChildResult::Leave(true) => {} // native point1: resume the list
+            ChildResult::Leave(true) => {} // point 1: resume the list
             ChildResult::Leave(false) => {
                 self.result = 2; // point0/Circle: caller owns frame-out
                 self.phase = ItemSelectPhase::Decided;
@@ -1450,8 +1420,8 @@ impl ItemSelectWindow {
                 self.confirm_yes = !self.confirm_yes;
                 self.pending_sounds.push(ItemSelectSound::Cursor);
             }
-            // winRun state 3, 2FBA38..2FBA64: any answer but 1 resets the
-            // list, calls ShowSInfoIcon(true) and lets the list work.
+            // Any answer but 1 resets the list, shows the simple-info icon and
+            // lets the list work.
             Some(WindowInput::Cancel) => {
                 self.pending_sounds.push(ItemSelectSound::Cancel);
                 self.set_focus(ItemSelectFocus::List);
@@ -1464,8 +1434,7 @@ impl ItemSelectWindow {
             }
             Some(WindowInput::Confirm) => {
                 self.pending_sounds.push(ItemSelectSound::Decide);
-                // State 4 (2FBA88..2FBAC8) shows it once JackModelChange
-                // answers true.
+                // The icon shows once the model change answers true.
                 self.sinfo_after_equip = true;
                 if let Some(item) = self.selected_item {
                     let player = if self.subtype == 8 {
@@ -1535,7 +1504,7 @@ impl ItemSelectWindow {
     }
 
     fn begin_exit(&mut self) {
-        // CShopWindowBase::winFrameOut 2FB780 -> DeleteShopWindow 2FB2F0.
+        // Frame-out deletes the shop windows.
         self.hide_sinfo();
         self.phase = ItemSelectPhase::Exiting;
         self.phase_clock_bits = 0.0f32.to_bits();

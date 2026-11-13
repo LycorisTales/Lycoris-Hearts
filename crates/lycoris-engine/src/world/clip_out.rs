@@ -1,29 +1,21 @@
-//! Retail clip-out (r_ChrDispManager.cpp): characters whose every listed mesh
-//! is outside the main camera's frustum.
-//!
-//! - CObjectManagerKicker::Run (USA 1F15A0, task level 10) runs
-//!   ViewCulling 1F1600 → ViewFrustumCulling 1F3DA0 after the camera
-//!   manager (level 8). It sets each object's +0x6C bit 0x10, then clears it
-//!   unless the object's world sphere is outside the frustum planes
-//!   MakeViewFrustumPlane built (VU0 slot 16C).
-//! - CCharaDispManager::Run (291C90, level 12) then sets or clears
-//!   CCharacter+0x0A bit 5 and, for a character Command 0x22 armed, halts it
-//!   and pauses its scripts while it is off screen.
-//! - The next Run's CCharacterManager::Run reads bit 5 (the one-Run lag of
-//!   retail's task order).
+//! Character clip-out: characters whose every listed mesh is outside the main
+//! camera's frustum. The object kicker (task level 10) culls after the camera
+//! manager (level 8), setting each object's culled bit 0x10 unless its world
+//! sphere is inside the frustum planes. The character display manager (level
+//! 12) then sets or clears each character's clip-out bit 5 and, for a
+//! character command 0x22 armed, halts it and pauses its scripts while it is
+//! off screen. The next Run's character manager reads bit 5 (a one-Run lag).
 //!
 //! Fit to window shows more picture than the camera's own window, so the
-//! planes span what the window shows ([`World::set_view_extent`]): a
-//! character the player can see is not off screen. With no extent (4:3, 16:9,
-//! Fit in a window of the base's shape) they are the console's planes.
+//! planes span what the window shows ([`World::set_view_extent`]); with no
+//! extent they are the camera's own planes.
 use super::*;
 use lycoris_core::frustum::{FrustumPlanes, SphereFrustumClass};
 
 impl World {
-    /// The main camera's frustum (CObjectManager+0x4080 → +0x94,
-    /// SetViewFrustumToVu0 1B3EC0) from the frame this Run's camera stage
-    /// produced: the planes MakeCameraMatrix 1B51FC builds from +0x278
-    /// (`scale_x`), +0x27C and the +0x290/+0x2A0 window.
+    /// The main camera's frustum from the frame this Run's camera stage
+    /// produced: the planes built from the camera's `scale_x`, its second
+    /// projection factor and its window.
     #[must_use]
     pub(crate) fn clip_out_planes(&self) -> Option<FrustumPlanes> {
         let frame = self.camera_system.frame?;
@@ -33,7 +25,7 @@ impl World {
     }
 
     /// Fit to window: the host's picture extends the camera's window about
-    /// its centre by these factors, across and down (1 = the console's
+    /// its centre by these factors, across and down (1 = the camera's own
     /// window). The lens, the near and far planes and the guard band are
     /// untouched; only what counts as on screen grows.
     pub fn set_view_extent(&mut self, extent: [f32; 2]) {
@@ -51,7 +43,7 @@ impl World {
         self.view_extent
     }
 
-    /// The camera window (+0x290, +0x2A0) widened to what the host shows. An
+    /// The camera window widened to what the host shows. An
     /// axis with no extent keeps its exact bits.
     pub(crate) fn shown_window(&self, low: [f32; 4], high: [f32; 4]) -> ([f32; 4], [f32; 4]) {
         let extend = |low: f32, high: f32, factor: f32| {
@@ -67,13 +59,12 @@ impl World {
         ([x0, y0, low[2], low[3]], [x1, y1, high[2], high[3]])
     }
 
-    /// CCharaDispManager::MakeClipOutList (USA 291E80), which
-    /// CharacterAttachData (292090) runs on every mask-1 AttachData. A clone
-    /// (+0x50) and a model with no qualifying mesh get no record. Listed
-    /// meshes start not culled: CHierarchicalObject's constructor stores
-    /// +0x6C = 0x10 (1CF054), but CreateTree then overwrites a mesh's +0x6C
-    /// with `(SSF+0x1C & 1) ? 2 : 0` (23B02C type 1, 23B4A4 type 8), before
-    /// MakeClipOutList runs in the same AttachData.
+    /// Builds a character's clip-out list, run on every mask-1 data attach. A
+    /// clone and a model with no qualifying mesh get no record. Listed meshes
+    /// start not culled: a hierarchical object is constructed with flags 0x10,
+    /// but tree building then overwrites a mesh's flags with
+    /// `(SSF+0x1C & 1) ? 2 : 0` (types 1 and 8), before the list is made in the
+    /// same attach.
     pub(super) fn make_clip_out_list(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -115,7 +106,7 @@ impl World {
     }
 
     /// The clip-out phase: the kicker's culling of character meshes and
-    /// particle engines, then CCharaDispManager::Run.
+    /// particle engines, then the character display manager.
     pub(crate) fn run_clip_out(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -124,24 +115,24 @@ impl World {
         let planes = self.clip_out_planes();
         let kept = self.cull_character_meshes(assets, planes.as_ref())?;
         self.cull_particle_engines(planes.as_ref());
-        // ViewCulling 1F1600 runs OcclusionCulling 1F38B0 after the frustum
-        // pass, over the objects it kept.
+        // View culling runs occlusion culling after the frustum pass, over the
+        // objects it kept.
         self.occlusion_culling(assets, planes.as_ref(), &kept)?;
         self.chara_disp_manager_run(interpreter);
         Ok(())
     }
 
-    /// ViewFrustumCulling (1F3DA0) for the meshes on clip-out lists.
+    /// View frustum culling for the meshes on clip-out lists.
     ///
-    /// - A no-render handler's objects carry +0x6C bit 0 (SetNoRenderFlag
-    ///   239020), which the walk skips (`& 0x49`, 1F409C): their bits stay.
-    ///   So does a hidden mesh (+0x6C 0x40, [`World::clip_out_mesh_hidden`]),
-    ///   which also stays off the occlusion list.
-    /// - Without a main camera the walk never starts (1F3DF8): every bit
-    ///   keeps its value.
+    /// - A no-render handler's objects carry flag bit 0, which the walk skips
+    ///   (`& 0x49`): their bits stay. So does a hidden mesh (flag 0x40,
+    ///   [`World::clip_out_mesh_hidden`]), which also stays off the occlusion
+    ///   list.
+    /// - Without a main camera the walk never starts: every bit keeps its
+    ///   value.
     /// - A world sphere is the authored sphere through the node's posed world
-    ///   matrix, its radius scaled by the largest column (CPolygonObject).
-    /// - The kept meshes' spheres are the occlusion list (1F4588..1F45F8).
+    ///   matrix, its radius scaled by the largest column.
+    /// - The kept meshes' spheres are the occlusion list.
     fn cull_character_meshes(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -175,7 +166,7 @@ impl World {
             for node in nodes {
                 skipped.push(self.clip_out_mesh_hidden(assets, id, node as usize));
             }
-            // A character drawn through its own camera (SetSpecifiedCamera)
+            // A character drawn through its own specified camera
             // is tested against that camera, which the engine does not
             // publish; it counts as in view.
             let specified = self
@@ -249,16 +240,15 @@ impl World {
         Ok(kept)
     }
 
-    /// Whether ViewFrustumCulling skips this listed mesh (`+0x6C & 0x49`,
-    /// 1F409C) and keeps its culled bit. For a drawn character only 0x40 can
-    /// be set on a listed mesh: 0x01 is the whole handler's no-render
-    /// (filtered out before), and 0x08 belongs to CLodGroup members, which no
-    /// character model has (`fit-to-window-plan.md` §6.1). 0x40 is
-    /// SetVisibility's gated "inherited +0x200 < 0.5" (1CE870, re-derived by
-    /// CRendererObject::Run 219160) or the ungated forced store
-    /// (CSsfHandler2::SetVisibility 312B04/312838). A mesh with neither the
-    /// gate nor the forced bit cannot be hidden, so most meshes skip the
-    /// parent walk; one whose bits cannot be read is tested as drawn.
+    /// Whether frustum culling skips this listed mesh (`flags & 0x49`) and
+    /// keeps its culled bit. For a drawn character only 0x40 can be set on a
+    /// listed mesh: 0x01 is the whole handler's no-render (filtered out
+    /// before), and 0x08 belongs to LOD group members, which no character model
+    /// has. 0x40 is the gated "inherited visibility < 0.5" store (re-derived
+    /// every renderer Run) or the ungated forced store of the handler's
+    /// visibility. A mesh with neither the gate nor the forced bit cannot be
+    /// hidden, so most meshes skip the parent walk; one whose bits cannot be
+    /// read is tested as drawn.
     pub(super) fn clip_out_mesh_hidden(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -278,18 +268,16 @@ impl World {
                 .is_ok_and(|flags| flags & 0x40 != 0)
     }
 
-    /// CCharaDispManager::Run (USA 291C90), in character slot order.
+    /// The character display manager's Run, in character slot order.
     ///
-    /// - A character not clipped out, or one with +0x54 set (a clone after it,
-    ///   [`Actor::clone_next`]), enters clip-out when every listed mesh is
-    ///   culled (291D00..291D60). It re-enters every Run while +0x54 holds,
-    ///   since that path never leaves.
-    /// - A clipped-out character leaves it when any mesh is back (291DA8..
-    ///   291DEC).
-    /// - An armed record (Command 0x22 bit 1) halts the character with
-    ///   SetHaltFlag(1, 1) and pauses its scripts with
-    ///   PauseCharacterScript(.., 1, 1) on entry (291D78, 291D98), and
-    ///   undoes both on leaving (291E08, 291E28).
+    /// - A character not clipped out, or one with a clone after it
+    ///   ([`Actor::clone_next`]), enters clip-out when every listed mesh is
+    ///   culled. It re-enters every Run while the clone link holds, since that
+    ///   path never leaves.
+    /// - A clipped-out character leaves it when any mesh is back.
+    /// - An armed record (command 0x22 bit 1) halts the character (halt flag
+    ///   1, 1) and pauses its scripts (.., 1, 1) on entry, and undoes both on
+    ///   leaving.
     fn chara_disp_manager_run(&mut self, interpreter: &mut crate::interpreter::Interpreter) {
         for index in 0..crate::actors::ACTOR_SLOTS {
             let Some(id) = self.actors.id_at_index(index) else {
@@ -324,10 +312,9 @@ impl World {
     }
 }
 
-/// CRadiScript::PauseCharacterScript (USA 2C5AC0): every slot
-/// SearchScriptSlot (2C69D0) finds for the character — live, +0x10 equal to
-/// its number, +0x12 to its packed word — whose mode is 2 or 4 gets
-/// PauseScript (2C5F60): the +0x02 byte's `mask` bits set to `value`.
+/// Pauses a character's scripts: every live script slot whose character
+/// number and packed word match and whose mode is 2 or 4 gets its pause
+/// mask's `mask` bits set to `value`.
 pub(crate) fn pause_character_script(
     interpreter: &mut crate::interpreter::Interpreter,
     number: u32,

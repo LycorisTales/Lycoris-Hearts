@@ -19,14 +19,13 @@ pub struct CampPartyCard {
     pub face_variant: u8,
 
     pub leader: bool,
-    /// CPersonalData+0x54, the persistent ailment that
-    /// CCampCharaStatusWindow::Update 0x40D8E4 passes to SetQueerIcon.
+    /// The persistent ailment the camp status window shows as its ailment icon.
     pub ailment: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampPresentation {
-    /// Preserve all five configured slots; the native page chooses visible slots.
+    /// Preserve all five configured slots; the page chooses visible slots.
     pub party: [Option<CampPartyCard>; 5],
     pub current_character: u16,
     pub money: i64,

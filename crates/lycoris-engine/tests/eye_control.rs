@@ -26,7 +26,7 @@ fn attr_data(joints: u8, weights: &[f32], axis_z: bool, limits: LookLimits) -> V
 }
 
 /// A generator answering a fixed list of `Random()` words, so a test can pin
-/// the *order* of draws without claiming a console stream (D009).
+/// the *order* of draws without claiming a particular random stream.
 struct ScriptedRandom {
     words: Vec<u32>,
     cursor: usize,
@@ -175,11 +175,11 @@ fn a_finite_capture_spends_its_duration_and_a_continuous_one_does_not() -> io::R
     assert!(!finite.continuous);
     finite.raw = [0.5, 0.25];
     finite.step(&input(&attributes), &mut output)?;
-    assert_eq!(finite.duration, 1.0, "one frame of gfSyncCount was spent");
+    assert_eq!(finite.duration, 1.0, "one sync frame was spent");
     assert_eq!(
         finite.raw,
         [0.0, 0.0],
-        "a resolution failure zeroes while time remains (0x002B3E70)"
+        "a resolution failure zeroes while time remains"
     );
     finite.step(&input(&attributes), &mut output)?;
     assert_eq!(finite.duration, 0.0);
@@ -207,7 +207,7 @@ fn a_finite_capture_spends_its_duration_and_a_continuous_one_does_not() -> io::R
         },
     });
     assert!(continuous.continuous);
-    assert_eq!(continuous.duration, 1.0, "0x002B47A0 stores 1.0");
+    assert_eq!(continuous.duration, 1.0, "a continuous capture stores 1.0");
     for _ in 0..600 {
         continuous.step(&input(&attributes), &mut output)?;
     }

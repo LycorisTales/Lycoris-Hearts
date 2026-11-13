@@ -11,7 +11,7 @@ pub fn boot_seed(count: u32) -> u32 {
         .wrapping_add(0x0CAD)
 }
 
-/// `afx.cpp`'s `Random()` state: `gdwRBuf` plus `gnRandPos`.
+/// The engine's random-number state: the table buffer plus its position.
 ///
 /// Cloneable so a `SessionCheckpoint` can store it by value; there is no
 /// interior mutability and no global, unlike the engine's own file-scope pair.
@@ -94,17 +94,17 @@ impl EngineRandom {
         self.draw() & 0x7fff_ffff
     }
 
-    /// USA `Random(unsigned)` 0x1239F0. Zero consumes no table word.
+    /// A table draw modulo `upper`. Zero consumes no table word.
     pub fn draw_modulo(&mut self, upper: u32) -> u32 {
         if upper == 0 { 0 } else { self.draw() % upper }
     }
 
-    /// USA `RandomFloat()` 0x123940, using the same table as [`Self::draw`].
+    /// A float in about [0, 1], using the same table as [`Self::draw`].
     ///
-    /// The sign-bit path at 0x1239B0 converts the rounded half-word, then
-    /// doubles it. The native scale 0x2F800001 is slightly above 2^-32;
-    /// preserve it rather than clamping the occasional result above 1.0.
-    /// Particle `FastRandom` is a separate inlined LCG.
+    /// The sign-bit path converts the rounded half-word, then doubles it. The
+    /// scale 0x2F800001 is slightly above 2^-32; preserve it rather
+    /// than clamping the occasional result above 1.0. The particles' fast
+    /// random is a separate inlined LCG.
     pub fn draw_float(&mut self) -> f32 {
         let word = self.draw();
         let value = if word & 0x8000_0000 == 0 {

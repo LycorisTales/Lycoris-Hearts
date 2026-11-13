@@ -6,7 +6,7 @@ fn fixture() -> io::Result<PreparedSource> {
 
 fn fixture_with(header: impl FnOnce(&mut [u8])) -> io::Result<PreparedSource> {
     // A real bounded container shape with one all-zero entropy frame
-    // (sequence 7, also the final one); synthetic tables, not console audio.
+    // (sequence 7, also the final one); synthetic tables, not disc audio.
     let mut bytes = vec![0; 32];
     bytes[0..4].copy_from_slice(&32u32.to_le_bytes());
     bytes[12..14].copy_from_slice(&7u16.to_le_bytes());

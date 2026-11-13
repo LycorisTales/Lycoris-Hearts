@@ -17,9 +17,7 @@ pub const ACTOR_SLOTS: usize = 196;
 ///
 /// `index` is the engine's own slot index. `generation` is this port's: it
 /// increments every time the slot is re-created, so a stale id from an earlier
-/// occupant resolves to nothing instead of to whoever moved in. Plan section 2
-/// ("typed, generational identifiers"); it replaces the legacy `id()`-keyed
-/// identity that `runtime-modules-audit.md` finding 10 records.
+/// occupant resolves to nothing instead of to whoever moved in.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
@@ -28,19 +26,19 @@ pub struct ActorId {
     pub generation: u32,
 }
 
-/// The separately allocated CChrGroundEffect's constructor D0 scale and EC
-/// instance. EC is a native instance byte, so lookup deliberately follows a
-/// current4014 incarnation rather than retaining a generational actor pointer.
+/// The separately allocated ground effect's construction scale and instance.
+/// The instance is a plain byte, so lookup deliberately follows the slot's
+/// current occupant rather than retaining a generational actor pointer.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GroundWaterEffectState {
     pub scale: [f32; 4],
     pub instance: Option<u8>,
-    /// +E4: the wading wake's countdown (ChrGroundEffectRun294800, 2958D8).
+    /// The wading wake's countdown.
     pub wake: f32,
-    /// +E8: 180 on a water surface, then counting down; wet footprints
-    /// follow while it is positive (294880, 294C38).
+    /// 180 on a water surface, then counting down; wet footprints follow
+    /// while it is positive.
     pub wet: f32,
-    /// +E0 bit31: the water-entry splash is armed (295398, 295518).
+    /// The water-entry splash is armed.
     pub splash_armed: bool,
 }
 
@@ -89,14 +87,14 @@ pub struct RenderState {
     pub hierarchy_transform: bool,
 
     pub inhibited: bool,
-    /// Bit 5, the clip-out flag CCharaDispManager::Run (USA 291C90) sets when
-    /// every mesh on the character's clip-out list was culled by the last
-    /// ViewFrustumCulling, and clears when one is back in the frustum.
+    /// Bit 5, the clip-out flag the display manager sets when every mesh on
+    /// the character's clip-out list was culled by the last frustum culling,
+    /// and clears when one is back in the frustum.
     pub clip_out: bool,
 }
 
 impl RenderState {
-    /// What the presentation layer draws. Visibility is `+0x0A` bit 0
+    /// What the presentation layer draws. Visibility is the no-render bit
     /// **inverted**; an actor whose data was never attached has nothing to draw
     /// however its flags read.
     pub fn drawn(self, data_attached: bool) -> bool {
@@ -163,11 +161,11 @@ pub struct Actor {
 
     pub modelling_selector: Option<u8>,
     pub model_load: ModelLoadState,
-    /// USA load-check mask for actors admitted through shared model resources.
+    /// Load-check mask for actors admitted through shared model resources.
     pub shared_model_load: Option<u16>,
     /// Which model the currently installed model-tied facts came from.
     pub model_facts: ModelFacts,
-    /// The CharaAttrData facts the package carries, when the session's asset
+    /// The character attribute facts the package carries, when the session's asset
     /// provider resolved the package. `None` means "not resolved", never "no
     /// face".
     pub attributes: Option<AttributeFacts>,
@@ -175,7 +173,7 @@ pub struct Actor {
     pub default_rotation_speed: Option<f32>,
 
     pub movement_angle_limit: Option<f32>,
-    /// `CharaAttrData+0x92..+0x9A`, used by field actor interaction.
+    /// Attribute record bytes `+0x92..+0x9A`, used by field actor interaction.
     pub interaction_bounds: Option<InteractionBounds>,
     pub placement: Placement,
 
@@ -193,7 +191,7 @@ pub struct Actor {
 
     pub camera_walk: Option<crate::character_display::CharacterWalk>,
     pub attachment: Option<Attachment>,
-    /// Parent+38 is a prepend list. A retained serial preserves sibling order
+    /// Children are prepended to a parent's list. A retained serial preserves sibling order
     /// across detach/reattach, slot reuse, cloning and checkpoint restore.
     pub attachment_serial: u64,
     pub anim: CharacterAnim,
@@ -233,7 +231,7 @@ pub struct Actor {
 
     pub script_parameters: [u32; 5],
 
-    /// CommandD2's native character-parameter array (+14 pointer, +18 count).
+    /// Command 0xD2's character-parameter array.
     /// Indexed reads and failed stand/empty child selections retain this array.
     pub script_character_array: Vec<u32>,
 
@@ -243,10 +241,10 @@ pub struct Actor {
     /// "no head-look".
     pub look_attributes: Option<LookAttributes>,
     /// Reusable per-tick head-look output. Fixed capacity, so a tick allocates
-    /// nothing (`head-look.md` item 1).
+    /// nothing.
     pub head_look_output: HeadLookOutput,
     /// The override set hierarchy evaluation consumes. `reset()` each tick
-    /// keeps the buffers; **D007**: `apply_head_look` writes rotations only and
+    /// keeps the buffers; `apply_head_look` writes rotations only and
     /// cannot reach a per-axis position lane.
     pub overrides: NodeOverrides,
 
@@ -254,18 +252,18 @@ pub struct Actor {
 
     pub movement: CharacterMove,
 
-    /// Native Move owns Fall. Compatibility movement storage exists before
-    /// mask1 AttachData and does not establish class presence.
+    /// The move class owns Fall. Movement storage exists before the mask-1
+    /// data attach and does not establish class presence.
     pub fall: Option<FallController>,
-    /// Retained character+0C bits0/5 and inhibit bit10 for Fall, plus bit11
-    /// written by Escape Activate/Deactivate and read by CharaPara24.
+    /// The character's retained status bits 0/5 and inhibit bit 10 for Fall,
+    /// plus bit 11 written by escape activation and read by parameter 24.
     /// Existing contact/event/reaction booleans remain their sole owners.
     pub fall_character_bits: u32,
     pub collision_present: bool,
-    /// Identity of the native Collision allocation, distinct from actor-slot
-    /// identity so a same-turn mask1 detach/reattach retires its cached pointer.
+    /// Identity of the collision allocation, distinct from actor-slot
+    /// identity so a same-turn mask-1 detach/reattach retires its cached pointer.
     pub(crate) collision_generation: u32,
-    /// SettingCharacter qualifies this class from RCAD+09 bit4; an unanswered
+    /// Character setup qualifies this class from RCAD+09 bit4; an unanswered
     /// fact is distinct from a qualified absent Option.
     pub option_present: bool,
     pub option_qualified: bool,
@@ -275,14 +273,15 @@ pub struct Actor {
     pub floor: FloorFollow,
 
     pub ground_airborne_mask: u8,
-    /// CChrEffect's three initial Run calls (USA2945E8..294614).
+    /// The character effect's three initial runs.
     pub ground_effect_warmup: u8,
-    /// GroundEffect+F0 bit0. Command37/FF toggles an existing record only.
+    /// Ground effect flag bit 0. Command 0x37 / 0xFF toggles an existing
+    /// record only.
     pub ground_effect_enabled: bool,
-    /// CChrGroundEffect+F0 bit2: one smoke emission at next Run, requested by
-    /// the battle navigator or field HeroProcess385CB0's speed-up trail.
+    /// Ground effect flag bit 2: one smoke emission next Run, requested by
+    /// the battle navigator or the field hero's speed-up trail.
     pub ground_navigator_pulse: bool,
-    /// Native +330 Ground allocation; clones have no separate ground class.
+    /// The separate ground allocation; clones have no separate ground class.
     pub ground_water: Option<GroundWaterEffectState>,
 
     pub collision_override: bool,
@@ -314,11 +313,11 @@ pub struct Actor {
     pub created_tick: u64,
 
     pub display_world: Option<Placement>,
-    /// CCharacter+5C's +0xD0 as its last MakeMatrix left it. Only a data
-    /// attached, drawn, unhalted character is remade every Run (the
-    /// CCharacterManager::Run 283500 masks); any other handler keeps this
-    /// until a reader makes it again. `None` while its +0x61 is still clear
-    /// from CHierarchicalObject 1CF024. The object outlives every model.
+    /// The character object's world basis as its last matrix build left it.
+    /// Only a data attached, drawn, unhalted character is remade every Run
+    /// (the character manager's masks); any other handler keeps this until a
+    /// reader makes it again. `None` until it is first made. The object
+    /// outlives every model.
     pub handler_made: Option<crate::dynamics::Matrix>,
 
     pub clone_of: Option<ActorId>,
@@ -332,34 +331,30 @@ pub struct Actor {
     pub bustup_offsets: Option<crate::message::bustup::BustupOffsets>,
 
     pub fog: bool,
-    /// CCharaFixObjectManager+0x20[character]: the four CFixObjects the first
-    /// Command_3a allocates (USA 2CE71C); CharacterRun 284A40 drives them.
+    /// The four fixed objects the first command 0x3A allocates; the
+    /// character's update drives them.
     pub fix_objects: Option<crate::world::fix_object::FixObjects>,
-    /// CCharacter+5C's own `+0x6C` draw bits: 0x01 no-render, 0x20 the
+    /// The character object's own draw bits: 0x01 no-render, 0x20 the
     /// visibility gate, 0x40 hidden. The object outlives every model; see
     /// [`Actor::root_draw_flags`] for the bits while a model binds it.
     pub root_draw_flags_6c: u8,
-    /// CCharacter+5C's own `+0x200` (constructor 1.0, 1CF0A4), kept like
-    /// [`Actor::root_draw_flags_6c`] while no model binds the object.
+    /// The character object's own visibility value (1.0 at construction),
+    /// kept like [`Actor::root_draw_flags_6c`] while no model binds the object.
     pub root_visibility_200: f32,
-    /// CCharaDispManager+0x58[slot]: the clip-out record MakeClipOutList
-    /// (USA 291E80) builds at every mask-1 AttachData and
-    /// CharacterDettachData (291B60) frees.
+    /// The display manager's clip-out record, built at every mask-1 data
+    /// attach and freed at detach.
     pub clip_out_list: Option<ClipOutList>,
 }
 
-/// One CCharaDispManager clip-out record (MakeClipOutList, USA 291E80).
+/// One display-manager clip-out record.
 #[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ClipOutList {
-    /// Record +0x04/+0x08: the handler's mesh objects with SSF node type 1
-    /// or 8 and no shadow class (+0x6E not 0x110/0x111/0x120/0x121). Retail
-    /// fills the array from its end; CCharaDispManager::Run only asks
-    /// whether all of them or any of them are culled, so the order is kept
-    /// ascending here.
+    /// The handler's mesh objects with SSF node type 1 or 8 and no shadow
+    /// class (not 0x110/0x111/0x120/0x121). Only whether all or any of them
+    /// are culled is asked, so the order is kept ascending here.
     pub meshes: Vec<ClipOutMesh>,
-    /// Record +0x0A bit 0: Command 0x22 argument bit 1 (USA 2D3F44..2D3F60).
-    /// MakeClipOutList clears it.
+    /// Armed by command 0x22 argument bit 1; rebuilding the list clears it.
     pub armed: bool,
 }
 
@@ -373,15 +368,14 @@ pub struct ClipOutMesh {
     /// a body, before the node's world matrix places and scales it.
     pub centre: [f32; 3],
     pub radius: f32,
-    /// The object's +0x6C bit 0x10 as the last ViewFrustumCulling (USA
-    /// 1F3DA0) left it. A no-render handler's objects carry +0x6C bit 0
-    /// (SetNoRenderFlag 239020), which the culling skips (`& 0x49`), so
-    /// the bit keeps its last value.
+    /// The object's culled bit (0x10) as the last frustum culling left it. A
+    /// no-render handler's objects carry the no-render bit, which the culling
+    /// skips (`& 0x49`), so the bit keeps its last value.
     pub culled: bool,
 }
 
 impl Actor {
-    /// Sorted mask1 Move/Collision construction, before SettingCharacter.
+    /// Sorted mask-1 move/collision construction, before character setup.
     pub fn attach_move_collision_classes(&mut self) -> io::Result<()> {
         let next = self
             .collision_generation
@@ -396,18 +390,18 @@ impl Actor {
         self.floor = FloorFollow::default();
         self.collision_present = true;
         self.collision_generation = next;
-        // CharacterAttachData USA 0x29F870 constructs +104 as zero, then
-        // 0x29F934 caches the first admitted current RTA volume. A previous
-        // class's Guard-adjusted radius cannot survive this reallocation.
+        // The data attach constructs the collision radius as zero, then
+        // caches the first admitted current RTA volume. A previous class's
+        // Guard-adjusted radius cannot survive this reallocation.
         self.animation
             .collision_fields
             .setup_move_collision_radius()?;
         Ok(())
     }
 
-    /// Rotate Run 29F3A8..29F494 hands SetCharaRotateDifferFromQuaternion the
-    /// facing (+0x30) times the body slope (+0x80). The world keeps the facing
-    /// that rotate and movement read back; only the drawn object tilts.
+    /// The rotate hands the drawn object the facing times the body slope. The
+    /// world keeps the facing that rotate and movement read back; only the
+    /// drawn object tilts.
     pub fn presented_placement(&self) -> crate::placement::Placement {
         if self.rotate.body_slope_quaternion() == [0.0, 0.0, 0.0, 1.0] {
             return self.placement;
@@ -418,9 +412,8 @@ impl Actor {
         }
     }
 
-    /// The handler's rotation (+0x30) once ReflectCharaDiffer 28B07C..28B0B0
-    /// applies the rotate's differ: facing times body slope. Exactly the
-    /// facing's quaternion without a slope.
+    /// The handler's rotation once the rotate's differ is applied: facing
+    /// times body slope. Exactly the facing's quaternion without a slope.
     pub fn world_quaternion(&self) -> [f32; 4] {
         let posture = self.placement.posture;
         let facing = crate::dynamics::root_quaternion([posture.pitch, posture.yaw, posture.roll]);
@@ -432,9 +425,8 @@ impl Actor {
         }
     }
 
-    /// The handler's object matrix (+0x90) with the body slope. Children
-    /// (MakeMatrix 1CEB4C), CCharacterCapture 291588, ReflectCharaDiffer 28AF38
-    /// and SetCharaDifferFromWorldPos 28B2F8 read it; the rotate reads only the
+    /// The handler's object matrix with the body slope. Children, the camera
+    /// capture and the differ steps read it; the rotate reads only the
     /// facing, so the posture never takes the tilt and cannot compound it.
     /// Exactly `placement.matrix()` without a slope.
     pub fn world_matrix(&self) -> crate::dynamics::Matrix {
@@ -447,8 +439,8 @@ impl Actor {
         )
     }
 
-    /// USA281810 follows mask1 callbacks. Metadata reads do not allocate
-    /// Option, and the disabled arm does not destroy an existing row.
+    /// Runs after the mask-1 callbacks. Metadata reads do not allocate the
+    /// option class, and the disabled arm does not destroy an existing row.
     pub fn setting_option_class(&mut self) {
         let Some(attributes) = self.attributes else {
             self.option_qualified = false;
@@ -460,13 +452,15 @@ impl Actor {
             self.rotate
                 .set_body_slope_mode(u8::from(attributes.body_slope));
         }
-        // USA281888..94 forces character+08 bit17. Later ordered Command20
-        // flags can select a different final differ-publication gate.
+        // Option setup forces the character's status bit 17. Later ordered
+        // command 0x20 flags can select a different final differ-publication
+        // gate.
         self.render.differential_motion = true;
     }
 
-    /// Mask1 destructor clears bits0/5 only: no ChangeSection(0), speed restore
-    /// or climb rewrite. Mask2 animation/action detach does not call this.
+    /// The mask-1 destructor clears bits 0/5 only: no section change, speed
+    /// restore or climb rewrite. Mask-2 animation/action detach does not call
+    /// this.
     pub fn detach_move_collision_option_classes(&mut self) -> io::Result<()> {
         let next = self
             .collision_generation
@@ -482,7 +476,7 @@ impl Actor {
         Ok(())
     }
 
-    /// Recovered +0C lanes consumed by Fall, composed from their single owners.
+    /// Recovered status-word lanes consumed by Fall, composed from their single owners.
     #[must_use]
     pub fn fall_flags_0c(&self) -> u32 {
         (self.fall_character_bits & 0x421)
@@ -535,10 +529,10 @@ impl Actor {
         {
             fold(lane.to_bits());
         }
-        // SwitchMotionGrp retains the logical immediate row and re-resolves
-        // the live active slot when animation later consumes it.
+        // A motion group switch retains the logical immediate row and
+        // re-resolves the live active slot when animation later consumes it.
         fold(u32::from(self.animation.motion_active_slot));
-        // CMotionSwitchData+334: CheckFallStart's per-slot attribute bit.
+        // The fall-start check's per-slot attribute bit.
         for attribute in self.animation.motion_attributes {
             fold(match attribute {
                 None => 0,
@@ -577,10 +571,10 @@ impl Actor {
         self.halt_mask == 0 && self.render.display_manager_runs(self.data_attached)
     }
 
-    /// CCharacterManager::Run (USA 28368C..2836A4) withholds mask bit
-    /// 0x20000000 from a clipped-out character, unless its +0x54 (the clone
-    /// chain, [`Actor::clone_next`]) is set. Every sub-manager whose id
-    /// carries that bit skips the character for the Run.
+    /// The character manager withholds mask bit 0x20000000 from a
+    /// clipped-out character, unless its clone chain ([`Actor::clone_next`])
+    /// is set. Every sub-manager whose id carries that bit skips the
+    /// character for the Run.
     #[must_use]
     pub fn clip_out_skips_managers(&self) -> bool {
         self.render.clip_out && self.clone_next.is_none()
@@ -600,22 +594,22 @@ impl Actor {
         if !self.data_attached {
             self.display_world = None;
         } else if self.display_manager_runs() {
-            // The handler's +0x90 carries the body slope (rotate Run 29F3A8).
+            // The handler's matrix carries the body slope.
             self.display_world = Some(self.presented_placement());
             self.handler_made = Some(self.hierarchy_root());
         } else if !self.render.no_render && self.display_world.is_none() {
             // A halted model is still drawn but no manager remakes it.
-            // ViewFrustumCulling 1F40CC..1F40E4 makes a drawn object only
-            // while its +0x61 is clear, so the first draw is its last make.
+            // Culling makes a drawn object only while it has never been
+            // made, so the first draw is its last make.
             self.display_world = Some(self.presented_placement());
             self.handler_made.get_or_insert(self.hierarchy_root());
         }
     }
 
-    /// The root the renderer draws: the +0x90 CharacterRun remakes every Run,
-    /// or, for a halted model, the one it last made. Every
-    /// CCharacterManager::Run 283500 mask and CBtlCharacterManager's
-    /// 0x10000800 need +0x09 clear, and culling never remakes a made object.
+    /// The root the renderer draws: the matrix the character update remakes
+    /// every Run, or, for a halted model, the one it last made. Every
+    /// character manager mask and the battle manager's 0x10000800 need the
+    /// halt mask clear, and culling never remakes a made object.
     pub fn drawn_placement(&self) -> crate::placement::Placement {
         match self.display_world {
             Some(made) if self.data_attached && !self.render.no_render && self.halt_mask != 0 => {
@@ -630,9 +624,8 @@ impl Actor {
         self.dynamics_blend_frames = 8.0;
     }
 
-    /// CCharacter::SetCharaPosition (USA 28ADB0): with a model handler the
-    /// dynamics joints move by the same change (MoveAllJoints, 28AE20) before
-    /// the position is written.
+    /// Sets the character position: with a model handler the dynamics joints
+    /// move by the same change before the position is written.
     pub fn set_chara_position(&mut self, position: crate::placement::Vector3) {
         let current = self.local_position();
         if self.data_attached
@@ -706,9 +699,8 @@ impl Actor {
         }
     }
 
-    /// The selected model's category-3/type-0 object: CSsfHandler2::
-    /// CreateObject 312F38 returns handler+0xB0, which AttachModeling
-    /// 28B944..28B948 set to CCharacter+5C.
+    /// The selected model's category-3/type-0 object, which attaching the
+    /// model binds as the character object.
     pub fn bound_root_node(&self) -> Option<usize> {
         if !self.data_attached {
             return None;
@@ -730,11 +722,10 @@ impl Actor {
             })
     }
 
-    /// CCharacter+5C's `+0x6C` bits 0x01/0x20/0x40. While a model binds it,
-    /// bit 0 is the handler's last SetNoRenderFlag 239020 (every +0x0A bit-0
-    /// writer also calls it) and bit 0x40 the gated `+0x200 < 0.5` of
-    /// SetVisibility 1CE870 (the root's +0x20C is 0, 23A95C). `None` while
-    /// the attached model's layout is unprepared.
+    /// The character object's draw bits 0x01/0x20/0x40. While a model binds
+    /// it, bit 0 is the handler's last no-render write and bit 0x40 the gated
+    /// `visibility < 0.5` of the visibility store. `None` while the attached
+    /// model's layout is unprepared.
     pub fn root_draw_flags(&self) -> Option<u8> {
         if !self.data_attached {
             return Some(self.root_draw_flags_6c);
@@ -751,7 +742,7 @@ impl Actor {
         let visibility = fields
             .and_then(|fields| fields.visibility_200)
             .unwrap_or(1.0);
-        // Ungated, only CSsfHandler2::SetVisibility 312B04/312838 forces it.
+        // Ungated, only the handler's sticky visibility store forces it.
         let forced = fields.and_then(|fields| fields.hidden_6c_40) == Some(true);
         let hidden = if (gate != 0 && visibility < 0.5) || (gate == 0 && forced) {
             0x40
@@ -761,8 +752,8 @@ impl Actor {
         Some(gate | hidden | u8::from(self.render.no_render))
     }
 
-    /// DetachData destroys the handler but not CCharacter+5C, which keeps
-    /// the bits it had.
+    /// Detaching data destroys the handler but not the character object,
+    /// which keeps the bits it had.
     pub fn retain_root_draw_flags(&mut self) {
         if let Some(flags) = self.root_draw_flags() {
             self.root_draw_flags_6c = flags;
@@ -901,16 +892,17 @@ pub struct AttributeFacts {
     pub eye_control: bool,
     pub expressions: u16,
 
-    /// RCAD+08 bit4 admits CChrGroundEffect (USA28197C..281994).
+    /// RCAD+08 bit4 admits the ground effect.
     pub ground_effect: bool,
     pub ground_sound_flags: u8,
-    /// RCAD+09 bit4 admits native Option construction (USA2819D8..281B10).
+    /// RCAD+09 bit4 admits the option class.
     pub option_class: bool,
-    /// RCAD+09 bit6, the rotate's body-slope mode 1 (USA281A00..281A28).
+    /// RCAD+09 bit6, the rotate's body-slope mode 1.
     pub body_slope: bool,
-    /// RCAD+0A halfword bits6..9, used by Loader301 without reclassification.
+    /// RCAD+0A halfword bits6..9, used by the battle loader without
+    /// reclassification.
     pub weight_index: u8,
-    /// CharaAttrData+0A bit4 selects root-based fire-effect synchronization.
+    /// RCAD+0A bit4 selects root-based fire-effect synchronization.
     pub effect_root_sync: bool,
 }
 
@@ -935,12 +927,12 @@ struct Slot {
 pub enum CreateOutcome {
     Created(ActorId),
     /// The manager found the identity already live and returned it without
-    /// reinitialising anything (native error `0x01B2`).
+    /// reinitialising anything (the game's error `0x01B2`).
     Existing(ActorId),
     /// Character number 0, or 9900 and above: an abstraction code that was
-    /// never resolved (native error `0x01AB`).
+    /// never resolved (the game's error `0x01AB`).
     InvalidNumber,
-    /// All 196 slots are occupied (native error `0x01B7`).
+    /// All 196 slots are occupied (the game's error `0x01B7`).
     Full,
 }
 
@@ -972,8 +964,9 @@ pub struct ActorStore {
     next_attachment_serial: u64,
 }
 
-/// Native manager+1C pointer array, +20 count, +24 active flag. Pointers
-/// identify slots, not occupant generations; deletion nulls entries in place.
+/// The manager's run list: a pointer array, its count and an active flag.
+/// Pointers identify slots, not occupant generations; deletion nulls entries
+/// in place.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct ManagerRun {
     entries: Vec<Option<u16>>,
@@ -1003,8 +996,8 @@ impl ActorStore {
         self.live
     }
 
-    /// CharacterManager.Initialize after DeleteAllCharacter has completed.
-    /// Host generations and attachment serials outlive native pool resets,
+    /// Re-initialises the manager after every character has been deleted.
+    /// Host generations and attachment serials outlive pool resets,
     /// otherwise an old published ActorId could alias a newly created actor.
     pub(crate) fn reset_empty_manager(&mut self) -> io::Result<()> {
         if self.live != 0 || self.slots.iter().any(|slot| slot.actor.is_some()) {
@@ -1042,7 +1035,8 @@ impl ActorStore {
         Ok(true)
     }
 
-    /// USA28AB48 prepends to parent+38; GetChildrenClass28A680 walks+3C.
+    /// Attaching prepends to the parent's child list, and the children are
+    /// walked from that list's head.
     /// Zero serials occur only in field-only fixtures that directly assign an
     /// attachment; their stable descending slot order remains deterministic.
     pub fn children_native(&self, parent: ActorId) -> Vec<ActorId> {
@@ -1163,8 +1157,8 @@ impl ActorStore {
         }
     }
 
-    /// Create282E74 and Clone282B7C fill the first null even when its index
-    /// is already behind the cursor. With no null they append. They never
+    /// Creating and cloning fill the first null even when its index is
+    /// already behind the cursor. With no null they append. They never
     /// search for an existing pointer to a formerly empty actor slot.
     fn created_during_manager_run(&mut self, slot: u16) {
         if let Some(run) = &mut self.active_run {
@@ -1239,16 +1233,15 @@ impl ActorStore {
 
     /// The slot search alone, for a number that is already an actor number.
     /// A script's number goes through `World::find_character`, which gives
-    /// [`Self::find_resolving`] GetCharacterClass2's 99xx pass.
+    /// [`Self::find_resolving`] the lookup's 99xx pass.
     pub fn find(&self, number: u32, variant: u32) -> Option<ActorId> {
         self.find_resolving(number, variant, Ok)
     }
 
-    /// CCharacterManager::GetCharacterClass2 (USA 280EB0..280F88): zero finds
-    /// nothing, a number of 9900 or more is resolved again through
-    /// `resolve_common`, the global GetAbstractionCharacterNumber
-    /// (280EF0..280EFC, 2A88F0), then the slots are searched by number and the
-    /// variant's low byte.
+    /// Character lookup: zero finds nothing, a number of 9900 or more is
+    /// resolved again through `resolve_common`, the global abstract character
+    /// resolution, then the slots are searched by number and the variant's
+    /// low byte.
     pub fn find_resolving(
         &self,
         number: u32,
@@ -1343,10 +1336,10 @@ impl ActorStore {
         }
     }
 
-    /// CCharacterManager+0x10: one past the highest occupied slot. Create
-    /// raises it to index + 1 (USA 282E40..282E50) and DeleteOneCharacter
-    /// recomputes it as the last occupied index + 1 when the top slot goes
-    /// (2827C0..282804), so it always equals that bound here.
+    /// The manager's high-water mark: one past the highest occupied slot.
+    /// Creating raises it to index + 1 and deleting recomputes it as the last
+    /// occupied index + 1 when the top slot goes, so it always equals that
+    /// bound here.
     fn high_water(&self) -> usize {
         self.slots
             .iter()
@@ -1367,9 +1360,9 @@ impl ActorStore {
         tick: u64,
     ) -> io::Result<CreateOutcome> {
         let identities = self.identities();
-        // GetCharacterClass2 (USA 282DD4) scans to the manager's high-water
-        // mark at +0x10, not the live count: after a lower slot is deleted a
-        // duplicate above `live` is still found.
+        // The lookup scans to the manager's high-water mark, not the live
+        // count: after a lower slot is deleted a duplicate above `live` is
+        // still found.
         let outcome =
             character_lookup::creation_slot(&identities, self.high_water(), number, packed)?;
         match outcome {
@@ -1477,7 +1470,7 @@ impl ActorStore {
                     bustup_offsets: None,
                     fog: true,
                     fix_objects: None,
-                    // CHierarchicalObject::CHierarchicalObject 1CF054: 0x10.
+                    // A new object's flags start at 0x10, none of these bits.
                     root_draw_flags_6c: 0,
                     root_visibility_200: 1.0,
                     clip_out_list: None,
@@ -1557,12 +1550,12 @@ impl ActorStore {
         actor.id = clone_id;
         actor.packed = packed;
         actor.created_tick = tick;
-        // A clone (+0x50 set) gets no clip-out record: MakeClipOutList
-        // returns at once for it (USA 291EB4..291EC0).
+        // A clone gets no clip-out record: building the list returns at
+        // once for it.
         actor.clip_out_list = None;
         actor.render.clip_out = false;
         actor.clone_of = Some(source);
-        actor.shared_model_load = None; // Native clones do not own shared file counts.
+        actor.shared_model_load = None; // Clones do not own shared file counts.
         actor.model_load = ModelLoadState::Idle;
 
         actor.animation_speed_from_differ = Default::default();
@@ -1574,15 +1567,15 @@ impl ActorStore {
 
         actor.animation.precreated_sources = Default::default();
         actor.animation.loaded_sources = Default::default();
-        // The clone's own CMotionSwitchData starts with null attributes (2BBE3C).
+        // The clone's own motion switch data starts with null attributes.
         actor.animation.motion_attributes = Default::default();
 
         actor.animation.collision_fields =
             crate::animation_precreate::collision::CollisionRuntimeState::null_handler();
         actor.anim = CharacterAnim::new();
-        actor.anim.clear_clone_differ_defaults(); // CreateCloneCharacter298FE0..90 clears91 bits0/1.
+        actor.anim.clear_clone_differ_defaults(); // Cloning clears flag bits 0/1.
         actor.animation.publication_flags_91.clear_clone_bits();
-        actor.anim.set_data_attached(); // Clone has its own attached handler (+00), despite no request clock.
+        actor.anim.set_data_attached(); // Own attached handler, despite no request clock.
         actor.animation.sub = crate::complement::SubAnimation::new();
         actor.animation.script = crate::animation_script::AnimationScript::default();
 
@@ -1647,7 +1640,7 @@ impl ActorStore {
         }
         actor.option_present = false;
         actor.option_qualified = true;
-        // CharacterClone293D60 copies ordinary effects, leaving +330 null.
+        // Cloning copies ordinary effects, leaving the ground allocation null.
         actor.ground_water = None;
         actor.ground_effect_enabled = false;
         actor.ground_effect_warmup = 0;
@@ -1696,10 +1689,10 @@ impl ActorStore {
         actor.specified_camera = None;
         actor.scissor = None;
         actor.fog = true;
-        // A new character slot has no CFixObject array (CharacterRelease 284990).
+        // A new character slot has no fixed-object array.
         actor.fix_objects = None;
-        // The clone's own +5C is a fresh object; CSsfHandler::Clone 236048
-        // binds it as the root without copying the source's +6C.
+        // The clone's own character object is fresh; cloning the handler
+        // binds it as the root without copying the source's draw bits.
         actor.root_draw_flags_6c = 0;
         actor.root_visibility_200 = 1.0;
         actor.display_world = None;
@@ -1747,10 +1740,10 @@ impl ActorStore {
                     self.get_mut(child_clone)
                         .ok_or_else(|| io::Error::other("new child clone is no longer live"))?
                         .placement = placement;
-                    // CreateCloneCharacter 282C80..282D2C copies the child
-                    // handler's position, rotation and scale, its pose in
-                    // the parent's node, then AttachParent(flags 0) keeps
-                    // them as the clone's local: a held weapon keeps its grip.
+                    // Cloning copies the child handler's position, rotation
+                    // and scale, its pose in the parent's node, then the
+                    // parent attach (flags 0) keeps them as the clone's
+                    // local: a held weapon keeps its grip.
                     self.set_attachment_native(
                         child_clone,
                         Some(Attachment::CharacterBone {
@@ -1791,7 +1784,7 @@ impl ActorStore {
         })
     }
 
-    /// DetachData2A59C8..2A5A18 ignores the slot mask for a clone.
+    /// Detaching data ignores the slot mask for a clone.
     /// This literal source-head store is not a predecessor-search unlink.
     pub(crate) fn detach_clone_animation(&mut self, id: ActorId) -> bool {
         let Some(actor) = self.get(id) else {
@@ -1819,7 +1812,7 @@ impl ActorStore {
         while let Some(current) = next {
             if chain.contains(&current) {
                 break;
-            } // corrupt host state, not a native cycle claim
+            } // corrupt host state, not a cycle the game could form
             let Some(actor) = self.get(current) else {
                 break;
             };
@@ -1839,7 +1832,7 @@ impl ActorStore {
         };
         let source = actor.clone_of;
         let next = actor.clone_next;
-        // Character::DetachData2A23F8..2424, separate from animation detach.
+        // The character's own data detach, separate from animation detach.
         // Keep the literal source-head store; do not repair a predecessor.
         if let Some(origin) = source.and_then(|source| self.get_mut(source)) {
             origin.clone_next = next;

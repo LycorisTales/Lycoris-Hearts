@@ -33,8 +33,8 @@ pub struct Sequence {
     pub seed: u32,
 
     pub depth: u32,
-    /// The colour the owner forces onto the first four sprites through the
-    /// vtable's `+0x1C`, when it does. `None` leaves the frame's own.
+    /// The colour the owner forces onto the first four sprites, when it does.
+    /// `None` leaves the frame's own.
     pub colour: Option<u32>,
     /// False while the owner has the sequence stopped.
     pub live: bool,

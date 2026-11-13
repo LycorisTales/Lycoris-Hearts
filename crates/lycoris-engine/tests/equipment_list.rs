@@ -216,7 +216,7 @@ impl lycoris_engine::equipment_element::EquipmentRunOwner<u16> for Owner {
 }
 
 #[test]
-fn usa_model_attach_runs_immediately_and_repeats_without_recreating() -> std::io::Result<()> {
+fn model_attach_runs_immediately_and_repeats_without_recreating() -> std::io::Result<()> {
     use lycoris_engine::{character_lookup::CharacterIdentity, equipment_list::EquipmentSlots};
     let table = equipment::parameters()?;
     let mut slots = EquipmentSlots::default();

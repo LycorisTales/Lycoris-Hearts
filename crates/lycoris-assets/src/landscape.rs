@@ -15,7 +15,7 @@ pub trait TerrainScene {
     fn flags(&self, object: Self::ObjectId) -> io::Result<u16>;
     fn world_position(&mut self, object: Self::ObjectId) -> io::Result<[f32; 3]>;
     /// Follow runtime parents regardless of visibility inheritance flags, then
-    /// read the terminal object's local Y (+0x24), not its world translation.
+    /// read the terminal object's local Y, not its world translation.
     fn top_parent_y(&self, _object: Self::ObjectId) -> io::Result<f32> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -153,8 +153,8 @@ impl<'a, 'data, Id: Copy> TerrainInstance<'a, 'data, Id> {
         &self.states
     }
 
-    /// Object context is resolved before the background enable check, matching
-    /// 0x288850..0x2888B4. A null object preserves the caller's query Y.
+    /// Object context is resolved before the background enable check. A null
+    /// object preserves the caller's query Y.
     pub fn query_for_object(
         &mut self,
         mut request: BackgroundQuery,
@@ -176,7 +176,7 @@ pub struct SceneObjectName<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AttachmentUpdate {
-    /// Null handler clears the group's pointer at +0x14.
+    /// Null handler clears the group's handler pointer.
     Clear,
     /// A non-null handler with no match leaves its previous pointer unchanged.
     Preserve,
@@ -241,7 +241,7 @@ pub fn attachment_update(
 #[derive(Debug, Clone, Copy)]
 pub struct BackgroundQuery {
     pub point: [f32; 3],
-    /// Local Y (+0x24) of the queried object's top parent, if an object is supplied.
+    /// Local Y of the queried object's top parent, if an object is supplied.
     pub top_parent_y: Option<f32>,
     pub enabled: bool,
     pub max_triangles_per_group: usize,
@@ -385,8 +385,8 @@ impl BackgroundSelection {
         })
     }
 
-    /// Debug 0x2889C4..0x288C0C. Group index replaces payload's high byte for
-    /// normal/camera hits. Event lane masks preserve the payload's high byte.
+    /// Group index replaces payload's high byte for normal/camera hits. Event
+    /// lane masks preserve the payload's high byte.
     pub fn consider(&mut self, group_index: u8, flags: u16, hit: &GroupHit) -> io::Result<()> {
         let delta = hit.height - self.query_y;
         if !hit.height.is_finite() || !delta.is_finite() {
@@ -573,8 +573,9 @@ pub fn query_group(
     Ok(None)
 }
 
-/// cross_point_y at debug 0x2CCED0. Caller has already tested the local X/Z
-/// point against a normal-group triangle. This does not test containment.
+/// The height of a triangle's plane at a point. Caller has already tested the
+/// local X/Z point against a normal-group triangle. This does not test
+/// containment.
 /// Preserve the engine's zero-divisor substitution rather than rejecting a
 /// degenerate triangle. Ordered host f32, not exact VU exceptional arithmetic.
 pub fn triangle_height(vertices: [[f32; 3]; 3], point_xz: [f32; 2]) -> io::Result<f32> {

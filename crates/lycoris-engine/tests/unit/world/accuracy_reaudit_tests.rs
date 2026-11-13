@@ -35,7 +35,7 @@ fn movement_fast_random_survives_camera_transition_and_restore() -> io::Result<(
     for _ in 0..2 {
         world.run_actors(&mut Assets, 1.)?;
         world.run_camera(&mut Assets, 1.)?;
-        // Two USA2BE884 draws from the single 37EDE0 word seeded123.
+        // Two draws from the single fast-random word seeded 123.
         assert_eq!(world.particles.random().parts().0.seed(), 1_868_869_221);
         assert_eq!(world.faces.fast_random_state().seed(), 1_868_869_221);
         assert_eq!(world.camera_system.system.noise_seed(), 1_868_869_221);
@@ -84,7 +84,7 @@ fn field_transition_restores_owned_state_and_next_run() -> io::Result<()> {
 }
 
 #[test]
-fn held_confirm_does_not_interrupt_native_wait() -> io::Result<()> {
+fn held_confirm_does_not_interrupt_a_text_wait() -> io::Result<()> {
     use crate::message::{
         FixedPitch, MessagePacket, PAD_CONFIRM, PadInput, PageStyle, TalkConfig, TalkRuntime,
     };

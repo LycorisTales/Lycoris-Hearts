@@ -83,8 +83,8 @@ impl CampPafWindow {
             self.queued.push_back((id, source));
             return true;
         }
-        // USA320654 falls through to immediate play when the ring is full.
-        // No free handle is the native -1 return, not an invented eviction.
+        // A full ring falls through to immediate play: with no free handle
+        // the play returns -1 and nothing is evicted.
         if self.playing.len() == 16 {
             return true;
         }
@@ -95,8 +95,8 @@ impl CampPafWindow {
             pending: 0,
             finished: false,
         };
-        // Setup3213E8 sets seqInfo bit0: PlayPafSequence30A154 executes Run
-        // immediately, then registers the handle at30A198.
+        // Setup sets sequence-info bit 0, so play runs the sequence once
+        // immediately, then registers the handle.
         Self::run_sequence(&mut self.pose, &mut animation, sync);
         self.playing.push(animation);
         true
@@ -127,8 +127,8 @@ impl CampPafWindow {
             }
             *pose = pool.snapshot();
         }
-        // SeqRun308C00 invokes BaseRun after applying reached commands.
-        // BaseRun3099B0 returns 1 only when bit5 was already set on entry.
+        // The base run follows the reached commands; it reports finished only
+        // when bit 5 was already set on entry.
         if animation.finished {
             return true;
         }
@@ -145,7 +145,7 @@ impl CampPafWindow {
             .retain_mut(|animation| !Self::run_sequence(&mut self.pose, animation, sync));
     }
 
-    /// Window Run320A90..320AE4 starts at most one queued animation, only
+    /// The window's run starts at most one queued animation, only
     /// after the global manager has retired every live handle.
     pub fn run_window(&mut self, sync: f32) {
         if self.playing.is_empty()

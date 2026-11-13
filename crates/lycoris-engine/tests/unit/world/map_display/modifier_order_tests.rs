@@ -24,9 +24,8 @@ fn dropping_wave() -> Arc<WaveLayout> {
     })
 }
 
-/// The level-11 CModifierManager tasks are appended by CTaskManager::Add
-/// 13A690 (via SetObject 1EE518) and walked oldest first (MakeTaskList
-/// 13A258), so the wave draws follow the trees' creation order, not the
+/// The level-11 modifier tasks are appended as each object is set and walked
+/// oldest first, so the wave draws follow the trees' creation order, not the
 /// character slot order.
 #[test]
 fn wave_modifiers_draw_in_tree_creation_order() {
@@ -78,8 +77,8 @@ fn wave_modifiers_draw_in_tree_creation_order() {
     assert_eq!(random.state(), expected_random.state());
 }
 
-/// AttachData_Main's CreateTree (2758F4) runs MakeFlare 1D9F30 once per new
-/// tree; the Modifiers phase that follows must not draw them again.
+/// Attaching data builds each new tree's flares once; the Modifiers phase that
+/// follows must not draw them again.
 #[test]
 fn one_map_attach_draws_its_flares_exactly_once() {
     use lycoris_formats::lens_flare::{Element, FlareShape, LensFlare, Shape};
@@ -163,9 +162,9 @@ fn one_map_attach_draws_its_flares_exactly_once() {
     );
 }
 
-/// CCharacter::CreateClone 28A564 → CSsfHandler::Clone: the clone's tree
-/// runs MakeFlare (236E94) itself, so the copied runtime is rebuilt with the
-/// shared Random; without one it is left for the Modifiers phase.
+/// A character clone's tree builds its flares itself, so the copied runtime
+/// is rebuilt with the shared Random; without one it is left for the
+/// Modifiers phase.
 #[test]
 fn a_clone_rebuilds_its_flares_with_the_shared_random() {
     let mut world = super::super::World::new(

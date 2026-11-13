@@ -76,7 +76,7 @@ struct Args {
     save_state: Option<PathBuf>,
     #[arg(long, requires = "save_state")]
     save_state_tick: Option<u64>,
-    /// Verification: hold the native debug R1 input when title becomes active.
+    /// Verification: hold the game's debug R1 input when title becomes active.
     #[arg(long, requires = "game_path")]
     smoke_field: bool,
     /// Verification: use the existing R2 debug-room title entry.
@@ -94,10 +94,10 @@ struct Args {
     /// Verification-only initial field clock, HH:MM (natural transition still runs).
     #[arg(long, value_parser = parse_field_clock, requires = "smoke_field")]
     smoke_field_clock: Option<u16>,
-    /// Verification-only pad samples: tick:mask[:left-x:left-y], raw PS2 bytes.
+    /// Verification-only pad samples: tick:mask[:left-x:left-y], raw pad bytes.
     #[arg(long, value_delimiter = ',', value_parser = parse_field_pad, requires = "game_path")]
     field_pad: Vec<(u64, u16, [u8; 4])>,
-    /// Verification transitions in executed native title ticks, with explicit releases.
+    /// Verification transitions in executed title ticks, with explicit releases.
     #[arg(long, value_delimiter=',', value_parser=parse_field_pad, requires="game_path", conflicts_with="smoke_field")]
     title_pad: Vec<(u64, u16, [u8; 4])>,
     /// Verification transitions in executed standalone Load-menu ticks.
@@ -143,7 +143,7 @@ struct Args {
     #[arg(long, requires = "save_game_slot")]
     overwrite_save_game: bool,
     /// Record accuracy issues and replay states, and show an on-screen notice
-    /// when behavior this port has not implemented is skipped.
+    /// when unimplemented behavior is skipped.
     #[arg(long)]
     playtest: bool,
     /// Parent folder for playtest reports and their shared known-issue catalog.
@@ -208,21 +208,10 @@ struct Args {
 
 impl Args {
     /// Whether this launch loads mods. Off for `--no-mods` and for every
-    /// verification, capture or scripted run, so golden hashes and accuracy
-    /// checks see the disc as released:
-    /// - smoke runs: `--smoke-field` (and its `--smoke-field-*` options),
-    ///   `--smoke-frames`, `--smoke-cycles`;
-    /// - captures: `--capture-*`, `--load-menu-capture-*`,
-    ///   `--settings-capture-*`;
-    /// - scripted input: `--field-pad`, `--title-pad`, `--load-menu-pad`,
-    ///   `--settings-pad`, `--settings-open*`, `--settings-exit-after-return`,
-    ///   `--cross-tick`/`--cross-release-tick`;
-    /// - states and inspection saves: `--save-state*`, `--load-state`,
-    ///   `--resume-state`, `--save-game-slot`/`--save-game-tick`;
-    /// - playtest verification marks: `--playtest-mark-ticks`,
-    ///   `--playtest-mark-movie-frames`.
-    ///
-    /// Mods stay on for ordinary launches and for `--playtest`,
+    /// verification, capture or scripted run (smoke runs, captures, scripted
+    /// pad and settings input, state saves and loads, game-slot saves and
+    /// playtest marks), so golden hashes and accuracy checks see the disc as
+    /// released. Mods stay on for ordinary launches and for `--playtest`,
     /// `--continue-slot`, `--debug-menu`, `--game-path`, `--window-size` and
     /// the display, save-folder and preload options, and for any launch with
     /// `--with-mods` (checking a state the user saved with mods).
@@ -696,8 +685,8 @@ struct Game {
     /// until it returns (an app drawing there is stopped by the system).
     suspended: bool,
     endpoint: Option<TitleEndpoint>,
-    /// Battle Camera chosen in New Game's initial settings. Native writes the
-    /// live config byte0 bits6..7 there; ResetAllConfig 0x2B47A0 keeps it.
+    /// Battle Camera chosen in New Game's initial settings. The game writes the
+    /// live config byte 0 bits 6..7 there; the config reset keeps it.
     new_game_battle_camera_homing: Option<bool>,
     new_game_vibration: Option<bool>,
     title_load_menu: Option<crate::title_load_menu::TitleLoadMenu>,
@@ -775,7 +764,7 @@ struct Game {
     capture_title_return: bool,
     title_return_capture_armed: bool,
 }
-// Native title script EOF precedes memory-card window ownership; preserve the
+// The title script's EOF precedes memory-card window ownership; keep the
 // global sound producer until that transition rather than publishing permanent EOF.
 fn worker_audio_completion_request(field: bool) -> Option<TransportCommand> {
     field.then_some(TransportCommand::FinishAudioOnCompletion)
@@ -788,7 +777,7 @@ fn retains_title_menu_audio(
     !field
         && flags.progress == 3
         && match flags.selection {
-            0 | 3 => true, // Initial settings inherits the native title selection cue.
+            0 | 3 => true, // Initial settings inherits the title selection cue.
             1 => direct_slot.is_none(),
             _ => false,
         }
@@ -1477,10 +1466,9 @@ impl Game {
                 _ => None,
             }
         };
-        // CTitle::InitialSetting edits the live config, then the New Game
-        // reset keeps byte0 (ResetAllConfig 0x2B47A0). The fresh seed's
-        // cleared config already holds Manual and vibration off (boot memset
-        // 0x2B61E4), so only an enabled choice needs writing.
+        // The title's initial settings edit the live config, then the New Game
+        // reset keeps byte 0. The fresh seed's cleared config already holds
+        // Manual and vibration off, so only an enabled choice needs writing.
         let new_game_homing = self.new_game_battle_camera_homing.take();
         let new_game_vibration = self.new_game_vibration.take();
         if field == Some(lycoris_engine::game_state::SeedSource::NewGame)
@@ -1569,7 +1557,7 @@ impl Game {
                 return;
             }
         }
-        let _ = entry; // Native title uses map 990's script 256, rather than an event-file entry.
+        let _ = entry; // The title uses map 990's script 256, rather than an event-file entry.
         let title_resume_flags = if field.is_none() {
             self.title_resume_flags.take()
         } else {
@@ -1729,7 +1717,7 @@ impl Game {
         self.presenter
             .set_overlay(overlay, Some(runtime.overlay_channel()));
         // Title EOF precedes the global-audio transition; poll_playback decides its
-        // lifetime from native selection flags. Field EOF drains in the worker.
+        // lifetime from the title's selection flags. Field EOF drains in the worker.
         if let Some(command) = worker_audio_completion_request(field.is_some())
             && let Err(error) = runtime.send(command)
         {
@@ -1765,8 +1753,8 @@ impl Game {
     }
     fn pause_if_needed(&mut self) {
         let paused = self.suspended || self.settings_session.is_some() || self.state_io.paused();
-        // Only on the way into the pause: SetConfigVibration's 10-frame
-        // PlayVibration (0x277580) keeps running inside the Config menu.
+        // Only on the way into the pause: the config's 10-frame vibration keeps
+        // running inside the Config menu.
         if paused && !self.paused {
             self.stop_motor_output(false);
         }
@@ -1837,8 +1825,8 @@ impl Game {
         self.black = 0.0;
         self.title_picture_epoch = None;
         self.endpoint = None;
-        // A reset title left by a route other than CleanupTitle (the R1/R2
-        // development entry) ends here; the next Reset1 boots its own logo.
+        // A reset title left by a route other than the title cleanup (the R1/R2
+        // development entry) ends here; the next reset boots its own logo.
         self.native_title_reset_boot = false;
         self.native_title_reset_consumed = None;
         self.native_title_reset_resume_start = false;
@@ -2017,10 +2005,10 @@ impl Game {
                     {
                         self.error = Some(error);
                     }
-                    // USA383800/38381C select the native camera before the
-                    // script starts. The host's warm-up image at tick0 has not
-                    // run that camera yet. Keep the opaque boot image until a
-                    // post-start picture with that projection is committed.
+                    // The title selects its camera before the script starts.
+                    // The host's warm-up image at tick 0 has not run that camera
+                    // yet. Keep the opaque boot image until a post-start picture
+                    // with that projection is committed.
                     self.title_picture_epoch = self.runtime.as_ref().map(|runtime| runtime.epoch());
                     self.black = 1.0;
                     self.fade = None; // The authored script owns title fades.
@@ -2244,8 +2232,8 @@ impl Game {
                 self.error = Some("Save storage has no selected game source".into());
                 return;
             }
-            // A declined overwrite must not run the native save-preparation
-            // writer, because that writer updates live cfg and the replay log.
+            // A declined overwrite must not run the save-preparation writer,
+            // because that writer updates live cfg and the replay log.
             // SaveStore::save still performs its atomic no-replace check for
             // an external process that occupies the slot after this read.
             if decision == lycoris_engine::normal_save::SaveDecision::SaveIfEmpty {
@@ -2407,7 +2395,7 @@ impl Game {
                 )
             {
                 // Close publications at simulation EOF so the restored event
-                // endpoint drains through its fence during the native fade.
+                // endpoint drains through its fence during the game's fade.
                 runtime.complete_audio();
             }
         }
@@ -2666,7 +2654,7 @@ impl Game {
         } else {
             lycoris_render::view::DisplayMode::FourThree
         };
-        // The native picture's own aspect: the one its packet was drawn for,
+        // The game picture's own aspect: the one its packet was drawn for,
         // which follows the engine's live wide-display bit. A picture drawn
         // before a switch keeps its shape while it stays on screen; host
         // menus and Settings keep the setting.
@@ -2934,8 +2922,8 @@ impl Game {
                     remember_changed = actions.remember_changed;
                 } else {
                     if movie_texture.is_some() {
-                        // The FMV aspect setting (plan §5.1), in a centred
-                        // frame of its own aspect.
+                        // The FMV aspect setting, in a centred frame of its own
+                        // aspect.
                         let display = self.settings.movie_display();
                         let movie = egui::Rect::from_center_size(
                             available.center(),
@@ -2998,7 +2986,7 @@ impl Game {
                         };
                         ui.painter().image(logo.id(), rect, uv, egui::Color32::WHITE);
                     }
-                    // The host fade covers the native picture too when its
+                    // The host fade covers the game picture too when its
                     // aspect differs from the setting's.
                     ui.painter().rect_filled(picture.union(native_picture), 0.0,
                         egui::Color32::from_black_alpha((self.black.clamp(0.0, 1.0) * 255.0) as u8));
@@ -3077,9 +3065,9 @@ impl Game {
                 }
             });
             // The picture fills CentralPanel. A label appended underneath can
-            // be clipped completely, leaving an unexplained black native fade.
-            // The same text is shown in the window. A capture run, a
-            // playtest log or a hidden window has only the log to go by.
+            // be clipped completely, leaving an unexplained black fade. The
+            // same text is shown in the window. A capture run, a playtest log
+            // or a hidden window has only the log to go by.
             if self.error != self.logged_error {
                 if let Some(error) = &self.error {
                     eprintln!("game.error: {error}");
@@ -3106,9 +3094,9 @@ impl Game {
                 status_box(&ctx, "mods-notice", egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0),
                     egui::RichText::new(message).color(egui::Color32::YELLOW), 560.0);
             }
-            // Like the console, ordinary play shows nothing when it skips
-            // behavior this port has not implemented; the accuracy log keeps
-            // the record. A `--playtest` launch also shows it on screen.
+            // Ordinary play shows nothing when it skips unimplemented behavior;
+            // the accuracy log keeps the record. A `--playtest` launch also
+            // shows it on screen.
             if self.error.is_none() && self.playtest.shows_runtime_notices() {
                 crate::accuracy_log::show_notices(&ctx, if self.state_io.message.is_some() { 72.0 } else { 12.0 });
             }
@@ -3300,7 +3288,7 @@ impl Game {
             }
         }
         // About two hours at 60 fps: a long playtest trace keeps its acquire
-        // and render rows (24,000 ended them after 6.7 minutes).
+        // and render rows.
         if self.cadence_rows < 432_000 && crate::metrics::cadence_probe::enabled() {
             crate::metrics::cadence_probe::record(
                 "game_swap",
@@ -4042,7 +4030,7 @@ impl Game {
         if context != previous_context {
             self.input_context = context;
         }
-        // The touch controls' PS2 bits join the keyboard's, so every gate
+        // The touch controls' pad bits join the keyboard's, so every gate
         // and transition rule applies to them alike.
         let touch = self.touch_input(context);
         let mut keyboard_input = self.settings.resolve_keyboard(context, &self.held_keys);
@@ -4809,7 +4797,7 @@ impl Game {
                             self.endpoint = None;
                             match action {
                                 crate::title_load_menu::Action::Cancel => {
-                                    // Desktop99-slot view omits the native port selector. Its
+                                    // The desktop 99-slot view omits the game's port selector. Its
                                     // final Cancel resumes the captured title flags, not startup.
                                     if let Some(flags) = self.title_flags_before_cleanup.take() {
                                         self.title_resume_flags = Some(flags);
@@ -5050,7 +5038,7 @@ pub(crate) fn run() -> ExitCode {
 }
 
 /// A key press joins the held set; an OS auto-repeat only re-asserts a key
-/// that is still tracked. When a transition (a native reset, focus loss) has
+/// that is still tracked. When a transition (a game reset, focus loss) has
 /// cleared the set while the key stayed down, its repeats must not bring it
 /// back: the release gate already saw it released, so a game-over confirm
 /// still held into the reset would reach the title as a fresh Cross and skip
@@ -5151,7 +5139,7 @@ impl Game {
             );
         }
         // Fit to window on a tall touch shape: the controls take the band
-        // below the picture, as portrait emulators do (plan §2.5).
+        // below the picture, as portrait emulators do.
         let band = self.settings.aspect_ratio.fit_window() && self.touch_controls_visible();
         self.touch_overlay.set_band(band);
         if !self.touch_controls_visible() {
@@ -5180,10 +5168,10 @@ impl Game {
     }
     fn perform_application_action(&mut self, action: ApplicationAction) {
         match action {
-            // In a game Settings is Camp → Config only, as on the console:
-            // events choose their framing from the aspect when they set a
-            // shot up, so a switch mid-event would leave the old framing.
-            // The library screen has no game running.
+            // In a game Settings is Camp → Config only: events choose their
+            // framing from the aspect when they set a shot up, so a switch
+            // mid-event would leave the old framing. The library screen has no
+            // game running.
             ApplicationAction::Settings => {
                 if self.source.is_none() {
                     self.open_settings(crate::settings_service::SettingsCaller::Startup);
@@ -5275,8 +5263,8 @@ impl FitTarget {
     }
 }
 
-/// "Keep events framed" (plan §5 decision 2): how far the bars have eased in,
-/// 0 (the full canvas) to 1 (the composed 4:3 or 16:9 frame).
+/// "Keep events framed": how far the bars have eased in, 0 (the full canvas)
+/// to 1 (the composed 4:3 or 16:9 frame).
 #[derive(Debug, Default)]
 struct EventBars {
     level: f32,
@@ -5350,10 +5338,10 @@ fn event_bar_rects(
 }
 
 /// Where a mod's boot logo of `texture_size` texels is drawn in `picture`:
-/// as wide as the disc's logo (398 of 640 PS2 pixels, scaled by the
-/// picture's height over 448 lines like the disc's logo), as tall as the
-/// image's shape gives, centred, and shrunk uniformly when it would be wider
-/// or taller than `picture`.
+/// as wide as the disc's logo (398 of 640 pixels, scaled by the picture's
+/// height over 448 lines like the disc's logo), as tall as the image's shape
+/// gives, centred, and shrunk uniformly when it would be wider or taller
+/// than `picture`.
 fn mod_logo_rect(picture: egui::Rect, texture_size: [usize; 2]) -> egui::Rect {
     let [texture_width, texture_height] = texture_size;
     if texture_width == 0 || texture_height == 0 {

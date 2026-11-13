@@ -1,6 +1,5 @@
-//! Native standard-parameter initialization and persistent-person writeback.
-//! USA ParamStandard::Initialize 0x3B04A0, StatusParameter::Init 0x3BBAE0,
-//! SetEquipment 0x3BB690. Effects and Attach2 run after this initialization.
+//! Standard-parameter initialization, equipment, and persistent-person
+//! writeback. Effects and the second data attach run after this initialization.
 
 use super::{
     assets::BattleSourceTables,
@@ -11,7 +10,8 @@ use crate::personal::PersonalData;
 use lycoris_formats::item_parameters::ItemParameters;
 use std::io;
 
-/// PopParams restores field PMF entry9 independently of the life-data alias.
+/// Restoring the pushed parameters restores field PMF entry 9 independently of
+/// the life-data alias.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RestoredEmotion {
     pub value: u8,
@@ -19,15 +19,15 @@ pub struct RestoredEmotion {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleParameters {
-    /// Canonical CLifeData prefix plus the native person/enemy tail.
+    /// The canonical life-data prefix plus the person/enemy tail.
     pub life: Vec<u8>,
     /// Instance byte zero people use live persistent data; all other records
     /// are private copies. The record is never inferred from the character team.
     pub persistent_person: Option<u16>,
     pub is_enemy: bool,
-    /// Native StatusParameter+74, independent from the LifeData+54 byte.
-    /// A NULL first-variant SE Finish can clear shared PersonalData+54 without
-    /// changing a later instance0's cached GetQueerState value (USA2E9FFC).
+    /// The cached ailment, independent from the life record's ailment byte.
+    /// A null first-variant SE finish can clear the shared personal ailment
+    /// byte without changing a later instance 0's cached ailment.
     cached_ailment: u8,
     pub equipment: [Option<u16>; 4],
     pub core: CoreStats,
@@ -38,7 +38,8 @@ pub struct BattleParameters {
     pub weapon_class: u8,
     pub attack_element: u8,
     pub defence_element: u8,
-    /// PushParams precedes the challenge opponent's temporary HP/ailment/Volty.
+    /// The pushed parameters precede the challenge opponent's temporary
+    /// HP/ailment/Volty.
     fresh_state: Option<(i32, u8, u8, u8)>,
 }
 
@@ -87,8 +88,8 @@ impl BattleParameters {
             life[0x54] = 0;
         }
         let fresh_state = if !is_enemy && order.flags.fresh_person() {
-            // PushParams stores the emotion getter into one byte (+6), even
-            // though the field parameter is signed 16-bit. PopParams uses lbu.
+            // Pushing stores the emotion getter into one byte, even though the
+            // field parameter is signed 16-bit; restoring uses lbu.
             let previous = (hp, life[0x24], life[0x54], life[0x7a]);
             life[..4].copy_from_slice(&maximum.to_le_bytes());
             life[0x24] = 50;
@@ -118,9 +119,9 @@ impl BattleParameters {
         Ok(result)
     }
 
-    /// Standard::EquipmentChanged USA3ADDE0 calls only SetEquipment3BB690.
-    /// Reuse its authored item decoding without rerunning Initialize/PushParams
-    /// or replacing life, ailment, Volty, and the challenge restoration record.
+    /// An equipment change re-reads only the equipment: reuse its authored item
+    /// decoding without rerunning initialization or replacing life, ailment,
+    /// Volty, and the challenge restoration record.
     pub fn refresh_equipment(
         &mut self,
         person: Option<&PersonalData>,
@@ -229,8 +230,8 @@ impl BattleParameters {
         }
     }
 
-    /// USA3AD980 writes cached status+74 on every call, and nonenemy life+54
-    /// even when the requested q already equals the cached getter value.
+    /// Writes the cached ailment on every call, and a non-enemy's life-record
+    /// ailment byte even when `ailment` already equals the cached value.
     pub fn set_ailment_only(&mut self, person: Option<&mut PersonalData>, ailment: u8) {
         self.cached_ailment = ailment;
         if !self.is_enemy {
@@ -243,10 +244,11 @@ impl BattleParameters {
         }
     }
 
-    /// Commit portable getter changes without deriving raw life+54 from an
-    /// unchanged status+74. Exact direct-LifeData writes are mirrored separately.
+    /// Commit portable getter changes without deriving the raw life-record
+    /// ailment byte from an unchanged cached ailment. Exact direct life-record
+    /// writes are mirrored separately.
     /// HP/death/revival mutations update the portable q getter before publication;
-    /// explicit native setters use set_ailment_only even for the same cached q.
+    /// explicit setters use set_ailment_only even for the same cached q.
     pub fn publish(&mut self, person: Option<&mut PersonalData>, hp: u32, volty: u8, ailment: u8) {
         if self.cached_ailment != ailment {
             self.set_ailment_only(None, ailment);
@@ -265,7 +267,8 @@ impl BattleParameters {
 
     pub fn finish(&mut self, mut person: Option<&mut PersonalData>) -> Option<RestoredEmotion> {
         if let Some((hp, volty, ailment, emotion)) = self.fresh_state.take() {
-            // PopParams is an explicit native restoration, including same-q.
+            // Restoring the pushed parameters is an explicit restoration,
+            // including same-q.
             self.set_ailment_only(person.as_deref_mut(), ailment);
             self.publish(
                 person.as_deref_mut(),

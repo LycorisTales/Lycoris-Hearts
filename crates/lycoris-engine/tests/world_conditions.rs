@@ -64,7 +64,7 @@ fn world_host_exposes_policy_without_claiming_to_own_unknown_state() {
     }
 }
 
-/// One `SCR_DATA` block, as the interpreter would leave it for a live script.
+/// One script slot block, as the interpreter would leave it for a live script.
 fn slot(index: usize, mode: u8, script: u32, character: u16, variant: u16) -> ScriptSlot {
     ScriptSlot {
         invocation: std::sync::Arc::new(()),
@@ -287,8 +287,8 @@ fn base_0x04_answers_the_world_clock_in_ticks() -> io::Result<()> {
     let mut assets = NoAssets;
     // `1 - Map6`'s live counter: day 1, 15:31:53.00.
     world.map.world_clock.counters = [8_538_780, 216_000];
-    // byte 0 = 0x1F: counter selector 1 ([cfg+0x08]) and all four parts, so
-    // `left` is the whole counter back again.
+    // byte 0 = 0x1F: counter selector 1 (the first world-clock counter) and all
+    // four parts, so `left` is the whole counter back again.
     let result = ask(&mut world, &mut assets, 0x04, 0x0000_001f, 8_538_780)
         .ok_or_else(|| io::Error::other("base 0x04 was not answered"))?;
     assert_eq!(result.control & 0x80, 0x80, "0x04 packs a comparison");
@@ -306,14 +306,14 @@ fn base_0x04_answers_the_world_clock_in_ticks() -> io::Result<()> {
     let result = ask(&mut world, &mut assets, 0x04, 0x0000_0016, 0)
         .ok_or_else(|| io::Error::other("base 0x04 was not answered"))?;
     assert_eq!(result.left, 15 * 216_000 + 31 * 3_600);
-    // Selector 2 is [cfg+0x0C]; selector 0 follows bit 29.
+    // Selector 2 is the second counter; selector 0 follows bit 29.
     let result = ask(&mut world, &mut assets, 0x04, 0x0000_002f, 0)
         .ok_or_else(|| io::Error::other("base 0x04 was not answered"))?;
     assert_eq!(result.left, 216_000);
     world.map.world_clock.selected = 1;
     let result = ask(&mut world, &mut assets, 0x04, 0x0000_000f, 0)
         .ok_or_else(|| io::Error::other("base 0x04 was not answered"))?;
-    assert_eq!(result.left, 216_000, "selector 0 follows [cfg+0x00] bit 29");
+    assert_eq!(result.left, 216_000, "selector 0 follows config bit 29");
 
     let result = ask(&mut world, &mut assets, 0x04, 0x0000_003f, 0)
         .ok_or_else(|| io::Error::other("base 0x04 was not answered"))?;
@@ -326,8 +326,8 @@ fn base_0x04_answers_the_world_clock_in_ticks() -> io::Result<()> {
         Comparator::from_selector(result.control & 7),
         Comparator::GreaterOrEqual
     );
-    // The answer is never read as a console reading: the session says the
-    // counter is an input.
+    // The answer is never treated as a hardware reading: the session reports the
+    // counter as an input.
     assert!(
         world
             .diagnostics()
@@ -342,13 +342,12 @@ fn base_0x04_answers_the_world_clock_in_ticks() -> io::Result<()> {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn field_status_conditions_require_personal_state_before_native_life_reads() {
+fn field_status_conditions_require_personal_state_before_life_reads() {
     use lycoris_engine::accuracy::AccuracyPolicy;
 
-    // CheckCondition07 USA2C97AC/B0 passes getter mode1 with t0=0.
-    // Outside ready task4, the HP/max/ailment functions read the retained
-    // personal life pointer. An absent manager reaches NULL dereferences at
-    // USA28A110,289EA0,2893C4; it does not define a portable zero result.
+    // Condition 07 passes getter mode 1 with t0=0. Outside ready task 4, the
+    // HP/max/ailment getters read the retained personal life pointer. An absent
+    // manager would dereference null; it does not define a portable zero result.
     for code in [0u32, 1, 12] {
         let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
         assert_eq!(world.policy.accuracy, AccuracyPolicy::Strict);
@@ -367,8 +366,8 @@ fn field_status_conditions_require_personal_state_before_native_life_reads() {
         assert_eq!(host.world.stats().condition_bases_answered, 0);
     }
 
-    // The native unsigned number>=305 gate precedes the personal pointer.
-    // Code12 stores are also inert before any life read and retain t0.
+    // The unsigned number>=305 gate precedes the personal pointer. Code 12
+    // stores are also inert before any life read and retain t0.
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let mut assets = NoAssets;
     let mut host = WorldHost {

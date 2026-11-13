@@ -261,7 +261,7 @@ fn the_two_clut_banks_are_two_atlases_and_bank_one_is_unchanged() -> io::Result<
 }
 
 /// A snapshot with a live window, built field by field: `MessageSnapshot`
-/// has no `Default`, and every field here is one `MessageRuntime::snapshot`
+/// has no `Default`, and every field here is one `TalkRuntime::snapshot`
 /// publishes.
 pub(super) fn published_snapshot(
     style: PageStyle,
@@ -308,7 +308,7 @@ pub(super) fn published_snapshot(
 
 /// The published path lays the same two runs out of a `MessageSnapshot`,
 /// with no savestate anywhere, and reports the producers whose texels live
-/// in the console's VRAM.
+/// in GS VRAM.
 #[test]
 fn the_published_snapshot_lays_out_the_same_runs() -> io::Result<()> {
     let Some(font) = usa_font()? else {
@@ -373,7 +373,7 @@ fn the_published_snapshot_lays_out_the_same_runs() -> io::Result<()> {
     assert_eq!(
         name_plate_rect(118, true).x,
         NAME_PLATE_X_MIRRORED - NAME_PLATE_WIDTH,
-        "RefreshPrimPosition subtracts [this+0x18C] for a mirrored plate"
+        "a mirrored plate subtracts its width"
     );
     assert_eq!(plate.origin, [-280, 156]);
     assert_eq!(plate.quads, 5);
@@ -383,7 +383,7 @@ fn the_published_snapshot_lays_out_the_same_runs() -> io::Result<()> {
     assert!(out.items.iter().all(overlay::OverlayItem::oracle_ready));
     let order: Vec<u16> = out.items.iter().map(|item| item.priority).collect();
     assert!(order.windows(2).all(|pair| pair[0] >= pair[1]));
-    // The producers whose texels are console VRAM are named, not drawn.
+    // The producers whose texels are in GS VRAM are named, not drawn.
     assert!(
         out.diagnostics
             .iter()
@@ -569,7 +569,7 @@ fn frame_out_and_field_window_requests_do_not_draw_a_character_plate() -> io::Re
         0,
         None,
     )?;
-    // Window 5's plate is the map-name window's (USA _CbNameWindow 2F2814),
+    // Window 5's plate is the map-name window's,
     // drawn from `WindowsSnapshot::map_name`, not by the talk's compositor.
     assert!(out.items.is_empty());
     assert!(

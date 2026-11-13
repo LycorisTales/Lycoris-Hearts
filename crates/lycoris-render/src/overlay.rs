@@ -13,8 +13,8 @@ fn unsupported(message: impl Into<String>) -> io::Error {
 // ------------------------------------------------------ the primitive plane --
 
 pub const PLANE_WIDTH: u32 = 640;
-/// The plane's height. `+0x106` is three quarters of `+0x104`, so the plane is
-/// 640x480 and its aspect is 4:3.
+/// The plane's height: three quarters of its width, so the plane is 640x480
+/// and its aspect is 4:3.
 pub const PLANE_HEIGHT: u32 = 480;
 
 pub const DISPLAY_BUFFER: [u32; 2] = [640, 448];
@@ -509,7 +509,7 @@ pub enum OverlayKind {
     Glyph,
     /// A generic screen-space quad, textured or not.
     Quad,
-    /// Native script sprite strip. Coordinates are f64 bits in the item's space.
+    /// A script sprite strip. Coordinates are f64 bits in the item's space.
     ScriptSprite {
         points: [[u64; 2]; 4],
         tfx: u8,
@@ -547,14 +547,14 @@ impl OverlayKind {
 /// same.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Reach {
-    /// Layout UI: placed in the plane box at the console's positions and not
-    /// clipped to it, so in a wider frame the parts the console's screen
-    /// edge cut off show, and slide-ins come from further out (what the
-    /// console's own widescreen patches show).
+    /// Layout UI: placed in the plane box at the game's positions and not
+    /// clipped to it, so in a wider frame the parts a 4:3 screen edge cuts
+    /// off show, and slide-ins come from further out (as widescreen patches
+    /// show).
     #[default]
     Layout,
     /// World-anchored 2-D (damage numbers, status icons): placed by the
-    /// engine's retail projection and drawn wherever it lands on the canvas.
+    /// engine's own projection and drawn wherever it lands on the canvas.
     /// Drawn as [`Reach::Layout`]; the name records why it may leave the
     /// plane.
     World,
@@ -563,7 +563,7 @@ pub enum Reach {
     Fill,
     /// A flat sheet a script draws over the picture (a flash, a tint). While
     /// it hides the whole plane box it is carried to the frame's edges like
-    /// [`Reach::Fill`], because on the console it hid the whole picture; one
+    /// [`Reach::Fill`], because at 4:3 it hides the whole picture; one
     /// that leaves any plane edge showing draws as [`Reach::Layout`].
     Cover,
     /// A band along the top or bottom of the plane (the event obi), never
@@ -725,7 +725,7 @@ pub struct OverlayItem {
     pub reach: Reach,
 
     pub priority: u16,
-    /// Native helper submission priority, when distinct from the sprite's
+    /// The helper's submission priority, when distinct from the sprite's
     /// depth. Helpers are submitted before their local primitive Z values
     /// matter; this key is a full word (FenceIn uses 0x000f_effe).
     pub helper_priority: Option<u32>,
@@ -969,7 +969,7 @@ pub fn presentation_bars(
             blend: BlendMode::Alpha,
             scale: ColourScale::Direct255,
             note: Some(
-                "presentation policy: the console's letterbox is letterbox's geometry, not a 2-D quad",
+                "presentation policy: the letterbox is drawn as letterbox geometry, not a 2-D quad",
             ),
         })
         .collect()

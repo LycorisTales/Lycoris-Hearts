@@ -45,7 +45,7 @@ fn authored_record_order_and_script_branch_keep_destination_staging() -> io::Res
 }
 #[test]
 fn failed_candidate_then_other_exit_row_ends_the_scan() -> io::Result<()> {
-    // USA 387410/387420: other-exit rows are skipped only until a candidate fails.
+    // Other-exit rows are skipped only until a candidate fails.
     let other = ExitRecord {
         exit_id: 2,
         ..record(0, 0)

@@ -228,8 +228,8 @@ fn a_stop_fade_seeds_the_ramp_from_the_register_not_the_script_volume() -> io::R
         first,
         Some(music_volume_register(12_500, MUSIC_MASTER_VOLUME))
     );
-    // Native leaves +0x50 naming the old bank through states 1..3 and
-    // clears it only when state 4 takes the music-zero branch.
+    // The old bank stays named through states 1..3 and is cleared only when
+    // state 4 takes the music-zero branch.
     assert_eq!(state.playing(), 2);
     Ok(())
 }

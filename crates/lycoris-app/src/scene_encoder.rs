@@ -1,14 +1,12 @@
-//! CPU finish workers for the scene encoder. GPU commands retain source order
+//! CPU finish workers for the scene encoder. GPU commands keep source order
 //! at submission.
 //!
-//! wgpu encodes the recorded passes into backend commands at `finish`, so a
-//! heavy picture's finish took 15–22 ms on the main thread. A scene past
+//! wgpu encodes the recorded passes into backend commands at `finish`, which
+//! is slow for a heavy picture on the main thread. A scene past
 //! [`GROUPS_PER_CHUNK`] colour groups is split at group boundaries and its
-//! segments finish on workers. On by default since 2026-11-04: captured
-//! pictures are identical, and the Archdemon orbs map's and
-//! Ridley's heaviest pictures take 23 and 18 ms instead of 39 and 21.
+//! segments finish on workers; captured pictures are identical.
 //! `LYCORIS_PARALLEL_SCENE_FINISH=0` finishes every scene on the calling
-//! thread, as before.
+//! thread.
 use egui_wgpu::wgpu;
 use std::{
     io,

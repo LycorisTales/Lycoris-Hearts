@@ -1,24 +1,23 @@
 use lycoris_assets::material_animation::SPECIAL_UV_SHIFT;
 use std::io;
 
-/// The `_$Vu1UVShiftShader` selector, which may occur in any active lane
-/// of VU quad 5 in the record's batch header.
+/// The UV-shift shader's selector, which may occur in any active lane of VU
+/// quad 5 in the record's batch header.
 ///
 /// A record with any other selector ignores the parameter block's UV-shift
 /// quads entirely, so [`UvShift::applies_to_selector`] is the gate a caller
 /// must pass before translating anything.
 pub const UV_SHIFT_SHADER: i64 = 48;
 
-/// The `_$Vu1ScreenUVShader` selector: add-shader table entry 0x488 + 40 =
-/// 0x4B0 is `b 0x416`, which projects each vertex's clip position into ST
-/// through `CFilterTexture`'s clip-to-UV pair (VU quads 38/39).
+/// The screen-UV shader's selector: it projects each vertex's clip position
+/// into ST through the filter texture's clip-to-UV pair (VU quads 38/39).
 pub const SCREEN_UV_SHADER: i64 = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ShiftPair {
     First,
-    /// `+0x7D8`/`+0x7DC` → VU `+0x288`/`+0x28C`. Reached only by FAS types
-    /// 255..260.
+    /// The second word pair, uploaded to VU quad 40 lanes z/w. Reached only
+    /// by FAS types 255..260.
     Second,
 }
 
@@ -39,7 +38,7 @@ pub struct UvShift {
 }
 
 impl UvShift {
-    /// The four words as they stand at `obj+0x7D0..+0x7DC`.
+    /// The object's four shift words, in order.
     pub const fn new(lanes: [f32; 4]) -> Self {
         Self { lanes }
     }
@@ -144,7 +143,7 @@ const HEADER_PACKETS: usize = 48;
 /// One record's shader selector: **VU quad 5 lane x** of the batch-header
 /// UNPACK at address 0, or 0 when the record has none.
 ///
-/// `_$Vu1UVShiftShader` is selector [`UV_SHIFT_SHADER`]; every other value
+/// The UV-shift shader is selector [`UV_SHIFT_SHADER`]; every other value
 /// ignores the parameter block's UV-shift quads entirely.
 pub fn record_shader_selector(data: &[u8], record_offset: usize) -> io::Result<i64> {
     let Some((offset, _, _)) = header_packet(data, record_offset)? else {
@@ -159,7 +158,7 @@ pub fn record_shader_selector(data: &[u8], record_offset: usize) -> io::Result<i
     packet.integer(5, 0)
 }
 
-/// First UV-shift operation in the record's native shader chain.
+/// First UV-shift operation in the record's shader chain.
 pub fn record_shift_pair(data: &[u8], record_offset: usize) -> io::Result<Option<ShiftPair>> {
     Ok(record_shift_pairs(data, record_offset)?
         .into_iter()
@@ -167,9 +166,9 @@ pub fn record_shift_pair(data: &[u8], record_offset: usize) -> io::Result<Option
         .next())
 }
 
-/// Whether the record's add-shader chain runs `_$Vu1ScreenUVShader`. The
-/// chain is quad 5 xyzw in dispatch order (USA VU1 slots 0x4F2..0x508), ended
-/// by a zero selector, exactly as [`record_shift_pairs`] walks it.
+/// Whether the record's add-shader chain runs the screen-UV shader. The chain
+/// is quad 5 xyzw in dispatch order, ended by a zero selector, exactly as
+/// [`record_shift_pairs`] walks it.
 pub fn record_uses_screen_uv(data: &[u8], record_offset: usize) -> io::Result<bool> {
     let Some((offset, _, _)) = header_packet(data, record_offset)? else {
         return Ok(false);
@@ -187,9 +186,8 @@ pub fn record_uses_screen_uv(data: &[u8], record_offset: usize) -> io::Result<bo
     Ok(false)
 }
 
-/// USA VU1 slots 0x4F2..0x508 dispatch quad 5 xyzw in order, paired
-/// with quad 4 xyzw parameter addresses; a zero selector ends the chain.
-/// UV shift is selector 48 (entry 0x4B8, parameter load 0x4B9).
+/// VU1 dispatches quad 5 xyzw in order, paired with quad 4 xyzw parameter
+/// addresses; a zero selector ends the chain. UV shift is selector 48.
 pub fn record_shift_pairs(data: &[u8], record_offset: usize) -> io::Result<[Option<ShiftPair>; 4]> {
     let mut pairs = [None; 4];
     let Some((offset, _, _)) = header_packet(data, record_offset)? else {

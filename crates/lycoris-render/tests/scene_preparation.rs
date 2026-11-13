@@ -210,8 +210,7 @@ fn build_package(nodes: &[NodeSpec]) -> io::Result<Vec<u8>> {
 
 /// One package chain holding an FSS tree per group, each followed by its own
 /// nodes' FPS segments. With a single group this is exactly what
-/// [`build_package`] used to lay out on its own, so every fixture built through
-/// it is unchanged byte for byte.
+/// [`build_package`] lays out.
 fn build_trees(groups: &[&[NodeSpec]]) -> io::Result<Vec<u8>> {
     // A node record stores its mesh's **absolute** package offset, so the whole
     // chain is measured before any part of it is written.

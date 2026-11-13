@@ -131,7 +131,7 @@ pub enum BlendMode {
 }
 
 impl BlendMode {
-    /// Stable order, matching the legacy `BLENDS` tuple's indices.
+    /// Every blend mode, in a stable order whose indices never change.
     pub const ALL: [Self; 4] = [Self::Opaque, Self::Alpha, Self::Add, Self::Subtract];
 
     pub fn name(self) -> &'static str {
@@ -151,10 +151,10 @@ impl BlendMode {
     ///
     /// `A == B` collapses to `Cs` whatever C and D select, so it is opaque.
     /// `(0,2,0,1)` is `Cs*As + Cd`, `(0,1,0,1)` is `Cs*As + Cd*(1-As)`, and
-    /// `(2,0,0,1)` is `Cd - Cs*As` — table entry 3, whose own comment calls it
-    /// subtractive. Every other combination falls back to ordinary alpha
-    /// blending, which is a legacy policy with no engine citation: use
-    /// [`Self::classify_checked`] where an unnamed combination must be reported.
+    /// `(2,0,0,1)` is `Cd - Cs*As`, the subtractive blend. Every other
+    /// combination falls back to ordinary alpha blending, a permissive
+    /// default: use [`Self::classify_checked`] where an unnamed combination
+    /// must be reported.
     pub fn classify(alpha: GsAlpha) -> Self {
         match alpha.selectors() {
             (a, b, _, _) if a == b => Self::Opaque,
@@ -180,7 +180,7 @@ impl BlendMode {
         }
     }
 
-    /// The framebuffer arithmetic, in integer PS2 space.
+    /// The framebuffer arithmetic, in integer GS space.
     pub fn equation(self) -> BlendEquation {
         match self {
             Self::Opaque => BlendEquation {
@@ -222,8 +222,7 @@ pub enum BlendFactor {
     OneMinusSourceAlpha,
 }
 
-/// A triangle's winding in the console's own screen space, whose **y points
-/// down**.
+/// A triangle's winding in the native screen space, whose **y points down**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScreenWinding {
     Clockwise,
@@ -290,7 +289,7 @@ pub fn record_state(
         return Ok(None);
     };
     // A record too short to hold the field keeps the reference default, which
-    // is "two-sided": the legacy reader's default, not an engine reading.
+    // is "two-sided", a permissive default.
     let two_sided_raw = read_u16(data, record.offset, offsets::RECORD_TWO_SIDED).unwrap_or(1);
     let zmsk = read_u32(data, record.offset, offsets::RECORD_ZMSK).is_some_and(|v| v & 1 != 0);
     let slot_b_zmsk =
@@ -323,7 +322,7 @@ pub fn record_state(
 ///
 /// Entry `i` is the state record `i` draws with: its own block when it has one,
 /// otherwise the last flagged record's before it. `None` means no flagged
-/// record precedes it in this mesh, so the console draws it with whatever the
+/// record precedes it in this mesh, so it is drawn with whatever the
 /// previously painted object left programmed. The archive cannot answer that;
 /// it is a reported unknown, never a substituted default.
 pub fn mesh_states(
@@ -346,9 +345,10 @@ pub fn mesh_states(
 }
 
 /// TEX1_1 write made by the resident material block, when this record uploads
-/// one. USA MakeTag20C588 and VU q7..q20 admit the four-A+D material family.
-/// Its ALPHA/TEX0/TEX0/PRIM addresses leave the camera's TEX1_1 unchanged.
-/// Upper ADDR bits are metadata (including ZMSK), not another GS address.
+/// one. The material tag builder and VU q7..q20 admit the four-A+D material
+/// family. Its ALPHA/TEX0/TEX0/PRIM addresses leave the camera's TEX1_1
+/// unchanged. Upper ADDR bits are metadata (including ZMSK), not another GS
+/// address.
 ///
 /// A listed bound draw overwrites these VU quads before MSCAL. The caller must
 /// use `draw_tex1_1` for that effective copy instead of folding both blocks.
@@ -369,9 +369,9 @@ pub fn record_tex1_1(data: &[u8], record: &fps::Record) -> io::Result<Option<u64
     material_tex1_1(raw, false)
 }
 
-/// TEX1_1 write from the effective bound material's selected slot. Slot B
-/// emits only when the record asks for a second pass and +84 enables it;
-/// the caller owns the former gate. B substitutes its three A+D pairs while
+/// TEX1_1 write from the effective bound material's selected slot. Slot B emits
+/// only when the record asks for a second pass and draw-record `+0x84` enables
+/// it; the caller owns the former gate. B substitutes its three A+D pairs while
 /// retaining the common PRIM placeholder, so it also preserves TEX1_1.
 pub fn draw_tex1_1(draw: &fps::DrawRecord<'_>, slot_b: bool) -> io::Result<Option<u64>> {
     material_tex1_1(draw.raw, slot_b)
@@ -389,7 +389,8 @@ fn material_tex1_1(raw: &[u8], slot_b: bool) -> io::Result<Option<u64>> {
     let registers =
         read_u64(raw, 0, 0x18).ok_or_else(|| invalid("GS material GIF registers are truncated"))?;
     // NLOOP 0 sends no register data (PRE may still set PRIM), so no TEX1
-    // write exists: step2_99's direct-SPF free-camera target is this form.
+    // write exists: the debug menu's direct-SPF free-camera target is this
+    // form.
     if tag & 0x7fff == 0 {
         return Ok(None);
     }
@@ -408,9 +409,10 @@ fn material_tex1_1(raw: &[u8], slot_b: bool) -> io::Result<Option<u64>> {
             .ok_or_else(|| invalid("GS material A+D address is truncated"))?
             as u8;
         if address != expected {
-            // TEX0 values are relocated by InitTexturePage20D0C0 and VU also
-            // changes PRIM. An arbitrary address cannot be interpreted as a
-            // raw unrelocated TEX1 write without its corresponding producer.
+            // TEX0 values are relocated when the texture page is initialised,
+            // and VU also changes PRIM. An arbitrary address cannot be
+            // interpreted as a raw unrelocated TEX1 write without its
+            // corresponding producer.
             return Err(unsupported(format!(
                 "GS material slot{} +{offset:X} address{address:X} has no qualified TEX1 producer",
                 if slot_b { "B" } else { "A" },
@@ -436,10 +438,10 @@ pub struct SlotBState {
     pub alpha: GsAlpha,
 }
 
-/// What an absent PRE bit means for slot B: the legacy decoder treats the
-/// record as ABE and TME set rather than as "keep the previous PRIM".
+/// What an absent PRE bit means for slot B: the record is treated as ABE and
+/// TME set rather than as "keep the previous PRIM".
 ///
-/// This is a permissive default with no engine citation behind it. It is named
+/// This is a permissive default. It is named
 /// and tested here so it cannot change silently; every slot B on the disc
 /// carries PRE, so nothing shipped exercises it (`0x05C` everywhere except
 /// package 2400's `Armageddon5`, which is `0x04C`).

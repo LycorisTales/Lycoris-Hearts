@@ -1,31 +1,21 @@
 //! The 48-voice SPU2 mix, driven by [`crate::sequencer::VoiceEvent`]s.
 //!
-//! The mixer owns the SPU2 hardware side: one [`crate::voice::Voice`] per
-//! hardware voice slot, a fixed-size i32 accumulator and the saturation into
-//! stereo `i16`. The interpreter owns which slot a note takes and when a voice
-//! is stolen, because that is `Csm_`'s decision (`sub_0038D0`), not the mixer's.
-//!
-//! Allocation. `Mixer::new` takes every buffer it will ever need; `render`
-//! allocates nothing, reads nothing and blocks on nothing, so it runs on a
-//! preparation worker and the device callback only drains the finished PCM
-//! through the bounded transport. `retired` is a reused `Vec` whose capacity is
-//! the voice count, so pushing into it never reallocates either.
-//!
-//! Summing. Voices add into a signed 32-bit accumulator and the block is
-//! clamped once, at the end, into `i16`. The SPU2 sums its 24 voices per core
-//! the same way before the core's master volume. `render_buses` exposes the
-//! two physical wet inputs to an admitted native sound service; the legacy
-//! `render` path still produces dry output. This mixer owns no effect tail,
-//! master volume or core-to-core routing, and
-//! [`RenderStats::clipped`] counts every sample the clamp had to move so an
-//! over-hot mix is visible rather than silently distorted.
+//! The mixer owns the hardware side: one [`crate::voice::Voice`] per voice
+//! slot, a fixed-size i32 accumulator and the saturation into stereo `i16`.
+//! Which slot a note takes and when a voice is stolen is the sound driver's
+//! decision, owned by the interpreter. `Mixer::new` takes every buffer it will
+//! ever need; `render` allocates, reads and blocks on nothing. Voices add into
+//! a signed 32-bit accumulator clamped once into `i16`, as the SPU2 sums its
+//! 24 voices per core. `render_buses` exposes the two physical wet inputs;
+//! this mixer owns no effect tail, master volume or core-to-core routing.
+//! [`RenderStats::clipped`] counts every clamped sample.
 use crate::bank::SeBankSet;
 use crate::sequencer::{Synth, VoiceEvent};
 use crate::voice::Voice;
 use std::{io, mem::size_of};
 
 /// Frames a block holds by default: one 60 Hz engine frame at 48 kHz, so a
-/// block is exactly the work one `Csm::7` frame routine produced.
+/// block is exactly the work of one sound-driver frame.
 pub const DEFAULT_BLOCK_FRAMES: usize = 800;
 
 /// What one `render` call did.
@@ -45,7 +35,7 @@ pub struct RenderStats {
 
 /// Borrowed interleaved stereo sums before any core/output clamp or EVOL.
 /// The caller applies actual hardware wet masks and processes each physical
-/// effect core once per native sample. No voice is advanced a second time.
+/// effect core once per 48 kHz sample. No voice is advanced a second time.
 pub struct MixBuses<'a> {
     pub frames: usize,
     pub sounding: usize,
@@ -207,7 +197,7 @@ impl Mixer {
         stats
     }
 
-    /// Produce dry and native core0/core1 wet buses from the same samples.
+    /// Produce dry and SPU2 core0/core1 wet buses from the same samples.
     /// Extent errors are explicit and occur before any physical voice moves.
     pub fn render_buses<'a>(
         &'a mut self,
@@ -316,7 +306,7 @@ impl<'de> serde::Deserialize<'de> for Mixer {
             block_frames: usize,
         }
         let saved = Saved::deserialize(deserializer)?;
-        // A native mixer holds 48 voices and 800-frame blocks; refuse an
+        // The game's mixer holds 48 voices and 800-frame blocks; refuse an
         // extent that would allocate past any mixer this crate builds.
         if saved.block_frames == 0 || saved.block_frames > 1 << 16 || saved.voices.len() > 1024 {
             return Err(serde::de::Error::custom(

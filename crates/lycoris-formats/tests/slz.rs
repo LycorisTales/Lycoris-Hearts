@@ -53,10 +53,9 @@ fn relative_chain_links_and_aggregate_limit() -> std::io::Result<()> {
     assert!(decode_chain(&block(0, 1, b"a", u32::MAX), 6, 3).is_err());
     Ok(())
 }
-/// The console decoders take no input length (`CDecompress::Decode`, USA
-/// 0x12B480), so a block whose stream outruns its buffer decodes bytes that
-/// were never loaded. ReMiX entity 12's model entry ends 24 bytes into its
-/// last member's stream.
+/// The game's decoders take no input length, so a block whose stream outruns
+/// its buffer decodes bytes that were never loaded, as a modded model entry
+/// that ends part-way into its last member's stream does.
 #[test]
 fn streams_past_their_buffer_are_flagged_per_chain() {
     let bytes = [block(0, 1, b"a", 17), block(0, 3, b"def", 0)].concat();
@@ -210,10 +209,10 @@ fn the_slice_decoder_matches_the_byte_decoder() {
     assert!(decoded > 100, "{decoded} complete streams");
 }
 
-/// The console decoders' stopping rules (USA `DecodeLZOnly` 0x12ADF0 and
-/// `DecodeLZWord` 0x12A440 stop only on a zero-distance token and store whole
-/// halfword literals; `DecodeLZRun` 0x12A8E0 stops at `raw_size`; none cuts a
-/// token at `raw_size`). Answers the output and the input bytes read.
+/// The game decoders' stopping rules (the LZ and halfword decoders stop only on
+/// a zero-distance token and store whole halfword literals; the LZ-with-runs
+/// decoder stops at `raw_size`; none cuts a token at `raw_size`). Answers the
+/// output and the input bytes read.
 fn console(payload: &[u8], mode: u8, raw_size: usize) -> Option<(Vec<u8>, usize)> {
     let wide = mode == 3;
     let mut out: Vec<u8> = Vec::new();

@@ -1,7 +1,7 @@
 use super::*;
 
 /// Prepared model/animation ownership is real, while the tiny model hierarchy
-/// is a fixture. Rules below are from retail399C40/38E1D0, not capture offsets.
+/// is a fixture. The rules below are the game's own, not capture offsets.
 struct NativeActionVisualAssets {
     model: Arc<[u8]>,
     animation: Arc<[u8]>,
@@ -27,8 +27,8 @@ impl NativeActionVisualAssets {
         model.extend_from_slice(&attributes);
         model.extend_from_slice(&stored(b"fixture model"));
         // The visual effects request motions 1 and 2, and the guard follow-up
-        // motion 25. SetAnimation's IsAnimOn (USA 28E0D0) reads even Kods
-        // member 2 * motion before queueing, so an empty archive is an absent
+        // motion 25. Setting an animation checks even Kods member 2 * motion
+        // before queueing, so an empty archive is an absent
         // motion; give each one a member.
         let mut animation = b"Kods".to_vec();
         animation.extend_from_slice(&52u32.to_le_bytes());
@@ -111,7 +111,7 @@ impl EventAssets for NativeActionVisualAssets {
         _: Option<u32>,
         _: [f32; 3],
     ) -> io::Result<Option<crate::movement::GroundHit>> {
-        // The native aura's height selector6 requires actual ground evidence;
+        // The aura's height selector 6 requires actual ground evidence;
         // this fixture supplies a prepared horizontal plane at y0.
         Ok(Some(crate::movement::GroundHit {
             height: 0.0,
@@ -437,8 +437,7 @@ fn full_volty_aura_owns_prepared_actor_cooldown_fade_and_destructor() -> io::Res
 }
 
 #[test]
-fn ordinary_guarded_hit_then_followup_owns_native_counter_colour_effect_and_life() -> io::Result<()>
-{
+fn ordinary_guarded_hit_then_followup_owns_counter_colour_effect_and_life() -> io::Result<()> {
     use crate::{
         combat::{
             action::{
@@ -490,7 +489,7 @@ fn ordinary_guarded_hit_then_followup_owns_native_counter_colour_effect_and_life
         character.collision.on_ground = true;
         character.collision.hurt_enabled = true;
         // The fixture admits an ordinary battle action catalog, after the
-        // native constructor's absent-animation/empty-combo state.
+        // constructor's absent-animation/empty-combo state.
         character.action = ActionState::new(number == 1, [0, 1, 2, 3, 0xff], 4);
         character.action.kind = 1;
         character.action.base_status = 1;
@@ -596,7 +595,7 @@ fn ordinary_guarded_hit_then_followup_owns_native_counter_colour_effect_and_life
     entry.run_display_matrix();
     let mut assets = NativeActionVisualAssets::new();
     // The owner's battle set, as attach leaves it: the follow-up's motion 25
-    // passes SetAnimation's IsAnimOn (USA 28E0D0) only with Kods member 50.
+    // passes the animation check only with Kods member 50.
     entry.set_animation_slot(0, 0x1401);
     entry.animation.loaded_sources[0] = Some(assets.animation.clone());
     world
@@ -704,7 +703,7 @@ fn surround_three_member_centroid_precedes_missing_corner_midpoint() {
 }
 
 #[test]
-fn native_quaternion_matrix_branch_retains_scaled_trace_and_diagonal_ties() {
+fn quaternion_matrix_branch_retains_scaled_trace_and_diagonal_ties() {
     let matrix = crate::dynamics::root_matrix([0.0; 3], [0.0; 3]);
     assert_eq!(quaternion_from_matrix(&matrix), [0.0, 0.0, 0.0, 1.0]);
     let mut scaled = matrix;
@@ -816,7 +815,7 @@ fn prs_model_detach_preserves_root_links_and_retires_all_bone_task_state() -> io
 
 #[test]
 fn hitmark_roll_is_one_random_float_times_two_pi_with_ee_mul() {
-    // 39E430 RandomFloat, 39E44C `mul.s` 2pi * value.
+    // A random float, then `mul.s` 2pi * value.
     let mut random = crate::rng::EngineRandom::from_seed(11);
     let mut expected = random.clone();
     let value = expected.draw_float();
@@ -829,8 +828,8 @@ fn hitmark_roll_is_one_random_float_times_two_pi_with_ee_mul() {
 
 #[test]
 fn formation_line_length_rounds_like_sqrt_s() {
-    // 38FA44 `sqrt.s` of 1 + 4 rounds to nearest, 0x400F1BBD
-    // (ee-division-rounding.md case C); a truncated root is 0x400F1BBC.
+    // `sqrt.s` of 1 + 4 rounds to nearest, 0x400F1BBD; a truncated root is
+    // 0x400F1BBC.
     assert_eq!(
         formation_line_length(1.0, 2.0, [0.0; 3]).to_bits(),
         0x400f_1bbd

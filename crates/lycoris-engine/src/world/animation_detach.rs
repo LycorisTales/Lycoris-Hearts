@@ -1,4 +1,4 @@
-//! USA2814C8 -> 28E7C0: release each selected source, then detach locally.
+//! Release each selected source, then detach locally.
 use super::*;
 
 impl World {
@@ -45,8 +45,8 @@ impl World {
         if self.actors.get(id).is_none() {
             return Ok(());
         }
-        // Manager28141C tests Actor+50, then passes -1 to LOCAL detach.
-        // Animator+8 may already be unlinked by an earlier animation-only detach.
+        // The manager tests the actor's clone link, then passes -1 to the LOCAL
+        // detach. The animator may already be unlinked by an earlier animation-only detach.
         let manager_clone = release_shared && self.actors.get(id).unwrap().clone_of.is_some();
         let mask = if manager_clone { 0xff } else { mask };
         let release_shared = release_shared && !manager_clone;
@@ -68,7 +68,7 @@ impl World {
                 ));
             }
         }
-        // Native clone arm ignores the slot mask and unlinks clone controllers.
+        // The clone branch ignores the slot mask and unlinks clone controllers.
         if self.actors.detach_clone_animation(id) {
             return Ok(());
         }
@@ -93,7 +93,7 @@ impl World {
             }
             if release_shared {
                 // Reread selector/pending state for each slot AFTER the previous
-                // slot's synchronous cleanup, matching USA281438..28150C.
+                // slot's synchronous cleanup.
                 self.detach_shared_actor_data(id, 1 << (slot + 2));
             }
             let actor = self.actors.get(id).ok_or_else(|| {
@@ -126,9 +126,9 @@ impl World {
                 )
             })?;
 
-            // 28E820..28E82C. StopSubAnimation DeleteThis-es +0x304 even when
-            // GetSafController (28C9B0, 28CA00) gave it this slot's cached
-            // table row, which the table then still names.
+            // Stopping the sub-animation deletes its controller even when the
+            // controller lookup gave it this slot's cached table row, which the
+            // table then still names.
             let mut freed_row = None;
             if actor.animation.sub.running().map_or(0, |block| block.slot) == slot {
                 let sub = actor.animation.sub.running();
@@ -146,15 +146,14 @@ impl World {
             let source_present =
                 self.actors.get(id).unwrap().animation.loaded_sources[usize::from(slot)].is_some();
             if source_present {
-                // 28E838..28E848 then runs PrecreateAnimationCtrl(slot, 0),
-                // whose row loop (28E480..28E4AC) DeleteThis-es that row
-                // through the CDeleteElement vtable its destructor left: the
-                // zero word at +0x10 is a jump to address 0 (28E49C).
+                // Precreating the slot's controllers then deletes that row
+                // through the vtable its destructor left: the zero word at
+                // +0x10 is a jump to address 0.
                 if let Some(index) = freed_row {
                     return Err(crate::accuracy::UnsupportedBehavior::new(
                         "AM05",
                         format!(
-                            "animation detach of cached slot {slot} deletes row {index}, which StopSubAnimation just freed: DeleteThis calls CDeleteElement's vtable +0x10, a jump to address 0 (28E49C)"
+                            "animation detach of cached slot {slot} deletes row {index}, which stopping the sub animation just freed: the delete goes through the vtable its destructor left, a jump to address 0"
                         ),
                         self.tick,
                     )
@@ -169,8 +168,8 @@ impl World {
                         "callback-active animation detach requires retained main-controller source ownership",
                     ));
                 }
-                // Retain the old source through both stop callbacks and table
-                // retirement. This also preserves the native equal-mode return.
+                // Keep the old source through both stop callbacks and table
+                // retirement. This also keeps the equal-mode return.
                 self.precreate_animation_with_scripts(
                     assets,
                     interpreter.as_deref_mut(),

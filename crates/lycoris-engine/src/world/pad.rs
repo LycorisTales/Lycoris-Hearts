@@ -3,7 +3,7 @@ use crate::message::window::WindowInput;
 pub const HELD_ADDRESS: u32 = 0x003B_2A2C;
 
 pub const EDGE_ADDRESS: u32 = 0x003B_2A52;
-/// `AbstractData$21682`, the logical-button table.
+/// The address of the logical-button table.
 pub const BUTTON_TABLE_ADDRESS: u32 = 0x0037_EA90;
 
 pub const BUTTON_CONFIG_FLAG_A: u32 = 891;
@@ -19,7 +19,7 @@ pub const BUTTON_TABLE: [u16; 16] = [
     0x0000, 0x0000, 0xFFFF, 0xFFFF,
 ];
 
-/// The PS2 button bits this session can supply.
+/// The pad button bits this session can supply.
 pub mod bit {
     pub const SELECT: u16 = 0x0001;
     pub const START: u16 = 0x0008;
@@ -35,11 +35,9 @@ pub mod bit {
 }
 
 /// The Run's one semantic window input from the real new-press and repeat
-/// words. CCampCursor::Run (USA31EF60..31EF78) and UpdatePadData
-/// (31F7D8..31F7F8): when any button in mask 0xFF0F is newly pressed, both
-/// words lose their directions for that Run, so the button acts and the
-/// cursor does not move. `shoulder` is the L1/R1 input, when a window reads
-/// one.
+/// words. When any button in mask 0xFF0F is newly pressed, both words lose
+/// their directions for that Run, so the button acts and the cursor does not
+/// move. `shoulder` is the L1/R1 input, when a window reads one.
 #[must_use]
 pub fn window_input_from_words(
     pressed: u16,
@@ -92,16 +90,15 @@ pub struct PadState {
     pub last_decisions: u16,
 
     pub window_repeat_held: u16,
-    /// Initial repeat delay. Retail initializes 12 and fires on the following
-    /// held sample, thirteen samples after the initial edge.
+    /// Initial repeat delay. It starts at 12 and fires on the following held
+    /// sample, thirteen samples after the initial edge.
     pub window_repeat_delay: u8,
-    /// Subsequent interval. Retail initializes 3 after a repeat and fires on
-    /// the sample after 3 -> 2 -> 1 -> 0, every four held samples.
+    /// Subsequent interval. It starts at 3 after a repeat and fires on the
+    /// sample after 3 -> 2 -> 1 -> 0, every four held samples.
     pub window_repeat_interval: u8,
-    /// The left-stick directions the last ReadPad ORed into the held word
-    /// (USA2BE180..2BE188): zero while Radi+0x580 was clear (2BE0FC). They are
-    /// part of the previous-held word (pad+2) the next new-press test reads
-    /// (2BE244..2BE260).
+    /// The left-stick directions the last pad read ORed into the held word:
+    /// zero while the stick-as-d-pad byte was clear. They are part of the
+    /// previous-held word the next new-press test reads.
     pub stick_directions: u16,
 }
 
@@ -120,8 +117,8 @@ impl PadState {
         if held == 0 || held != self.window_repeat_held {
             self.window_repeat_held = held;
             self.window_repeat_delay = if held == 0 { 0 } else { INITIAL_DELAY };
-            // 2BE308 resets only +28; the repeat phase at +30 survives a
-            // release or changed held mask until its next eligible countdown.
+            // Only the delay resets; the repeat phase survives a release or
+            // changed held mask until its next eligible countdown.
             return pressed;
         }
         if self.window_repeat_delay != 0 {

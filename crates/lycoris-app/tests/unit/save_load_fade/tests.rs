@@ -15,7 +15,7 @@ fn the_screen_fades_in_from_black_over_twelve_frames() -> io::Result<()> {
     Ok(())
 }
 #[test]
-fn native_held_endpoint_must_be_drawn_and_painted_before_transition() -> io::Result<()> {
+fn held_endpoint_must_be_drawn_and_painted_before_transition() -> io::Result<()> {
     let mut fade = CloseFade::new()?;
     assert_eq!(fade.corners, Some([0x0a000000; 4]));
     fade.advance(10.0)?;

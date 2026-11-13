@@ -1,4 +1,4 @@
-//! Posed authored RTA hit geometry and USA ShortestDistancePoint (0x38B0E0).
+//! Posed authored RTA hit geometry and the shortest-distance point query.
 //! Preparation captures live SAF volume words and both hierarchy matrices.
 //! Queries thereafter own their inputs and perform no source reads.
 use super::{EventAssets, World};
@@ -26,9 +26,9 @@ fn invalid(message: impl Into<String>) -> io::Error {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PosedCollisionNode {
     pub source: CollisionNode,
-    /// Hierarchy +D0, before its pivot, used by CCollision::Intersect.
+    /// The hierarchy matrix before its pivot, used by the intersection tests.
     pub matrix: Option<Matrix>,
-    /// Hierarchy +90, used by the volume iterator and shortest-point helper.
+    /// The pivoted hierarchy matrix, used by the volume iterator and shortest-point helper.
     pub volume_matrix: Option<Matrix>,
 }
 
@@ -48,7 +48,7 @@ pub struct ActorHitGeometry {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ShortestCollisionPoint {
     pub point: [f32; 3],
-    /// Native auxiliary pointer is written only when a volume is selected.
+    /// The auxiliary reference point, written only when a volume is selected.
     pub reference: Option<[f32; 3]>,
 }
 
@@ -167,8 +167,8 @@ impl BattleHitGeometry {
         if !use_y {
             return true;
         }
-        // SieveByCollisionUseY uses the FIRST intersected hierarchy pair. It
-        // compares source model Z with the node-origin direction projected XZ.
+        // The Y sieve uses the FIRST intersected hierarchy pair. It compares
+        // source model Z with the node-origin direction projected XZ.
         let (Some(first), Some(second)) = (
             source.nodes[first].volume_matrix,
             victim.nodes[second].volume_matrix,
@@ -254,7 +254,7 @@ impl ActorHitGeometry {
         if self.nodes.is_empty() {
             return Ok(());
         }
-        // Native iterator keeps 32 ancestors. A cycle cannot masquerade as a
+        // The iterator keeps 32 ancestors. A cycle cannot masquerade as a
         // long child walk; aliases without a cycle remain valid.
         let mut stack = vec![(0usize, Vec::<usize>::new())];
         let mut visits = 0usize;
@@ -319,10 +319,10 @@ impl ActorHitGeometry {
         Err(invalid("RTA volume list lacks a bounded final record"))
     }
 
-    /// CCollisionHandlerIterator visits a node's volume list before children.
-    /// A rejected +8 at the FIRST volume skips the current list; iterator
-    /// state3 still walks children. Disabled volumes remain visible
-    /// to this iterator (ShortestDistancePoint does not test tag bit4).
+    /// The volume iterator visits a node's volume list before children. A
+    /// rejected +8 at the FIRST volume skips the current list; iterator state 3
+    /// still walks children. Disabled volumes remain visible to this iterator
+    /// (the shortest-point query does not test tag bit 4).
     fn walk_volumes(
         &self,
         mask: Option<u32>,
@@ -450,8 +450,8 @@ fn intersect_nodes(
     source_mask: u32,
     victim_mask: u32,
 ) -> Option<(usize, usize)> {
-    // Iterative equivalent of 1B7780's ordered recursion. Both-child case
-    // visits (source,destination children) before (source children,destination).
+    // Iterative equivalent of the ordered recursion. The both-child case
+    // visits (source, destination children) before (source children, destination).
     let mut stack = vec![(0usize, 0usize)];
     let mut visited = BTreeSet::new();
     while let Some((s, d)) = stack.pop() {
@@ -480,7 +480,7 @@ fn intersect_nodes(
         let db = second.source.sphere_words.map(f32::from_bits);
         let centre_s = xyz(transform(&sm, homogeneous([sb[0], sb[1], sb[2]])));
         let centre_d = xyz(transform(&dm, homogeneous([db[0], db[1], db[2]])));
-        // 1B7AC0..1B7AC4: radius * node scale (`vmulx.w` / `vmuly.w`).
+        // Radius * node scale (`vmulx.w` / `vmuly.w`).
         if !sphere_intersects(
             centre_s,
             crate::vu0::mul(sb[3], ss),
@@ -490,7 +490,7 @@ fn intersect_nodes(
             continue;
         }
         if first.source.volume_index >= 0 && second.source.volume_index >= 0 {
-            // Native returns immediately when either node's volume-channel
+            // The walk returns immediately when either node's volume-channel
             // gate fails here, including that pair's descendants.
             if u32::from(first.source.broad_channel) & source_mask == 0
                 || u32::from(second.source.broad_channel) & victim_mask == 0
@@ -565,9 +565,8 @@ fn volume_intersects(
     }
 }
 
-/// CCollision::Intersect(const CVector*, const CVector*) 1B7520 (and the
-/// node walk 1B7AB0..1B7B34), VU0: d = `vsub.xyz` of the world centres,
-/// r = `vadd.w` of the scaled radii, then ((1 dx2 + 1 dy2) - 1 r2) + 1 dz2
+/// Sphere against sphere on VU0: d = `vsub.xyz` of the world centres, r =
+/// `vadd.w` of the scaled radii, then ((1 dx2 + 1 dy2) - 1 r2) + 1 dz2
 /// (`vmulax.x`, `vmadday.x`, `vmsubaw.x`, `vmaddz.x`) `c.le.s` 0.
 fn sphere_intersects(a: [f32; 3], ar: f32, b: [f32; 3], br: f32) -> bool {
     use crate::vu0;
@@ -590,14 +589,13 @@ fn box_sphere(
     sm: &Matrix,
     ss: f32,
 ) -> bool {
-    // CCollision::Intersect(const CVector*, const CVector*, const CVector*,
-    // bool, const CMatrix*) 1B6DE0. VU0: the sphere centre through its
-    // matrix (w 1) and then through the box inverse (`vmaddw.xyz` by 1);
-    // radius * scale (`vmulx.w`), squared (`vmul.w`), times VSQRT of the
-    // largest inverse row square sum (`vmula`/`vmadda`/`vmadd`, `vmaxy.x`,
-    // `vmaxz.x`); extent * scale (`vmulx.xyz`), hi/lo = centre +/- extent.
-    // COP1 per axis: `c.lt.s` c < lo adds `mul.s` (c - lo)^2, else not
-    // `c.le.s` c <= hi adds (c - hi)^2 (`add.s`); `c.le.s` against r2 * Q.
+    // Sphere against box. VU0: the sphere centre through its matrix (w 1)
+    // and then through the box inverse (`vmaddw.xyz` by 1); radius * scale
+    // (`vmulx.w`), squared (`vmul.w`), times VSQRT of the largest inverse
+    // row square sum (`vmula`/`vmadda`/`vmadd`, `vmaxy.x`, `vmaxz.x`);
+    // extent * scale (`vmulx.xyz`), hi/lo = centre +/- extent. COP1 per
+    // axis: `c.lt.s` c < lo adds `mul.s` (c - lo)^2, else not `c.le.s`
+    // c <= hi adds (c - hi)^2 (`add.s`); `c.le.s` against r2 * Q.
     use crate::{fall_control::ee, vu0};
     let inverse = native_inverse(bm);
     let centre = xyz(transform(&inverse, transform(sm, sphere.centre())));
@@ -620,16 +618,14 @@ fn box_sphere(
     ee::le(distance, bound)
 }
 
-/// CCollision::Intersect(const CVector*, const CVector*, const CVector*,
-/// const CVector*) 1B6FA0, all VU0. The axes are the memory rows (this port
-/// matrix's columns); extents times the node scales (`vmulx`/`vmuly`);
-/// delta = `vsub.xyz` B - A centre. R[i][j] and the projections t are lane
-/// products summed (x + y) + z (`vmul`, `vmulax`/`vmadday`/`vmaddz` by 1).
-/// Face bounds ((e0|R0| + e1|R1|) + e_own) + e2|R2| `c.le.s`; each cross
-/// axis |R[i1][j] t[i2] - R[i2][j] t[i1]| against (A pair) + (B pair) by
-/// `vadd`. **Retail quirk**: for A0 x B0 (1B7240..1B726C) the B pair's
-/// second term is eB2 * |R[1][1]| (`vmaddz.y vf28, vf22, vf25`), not
-/// |R[0][1]|; ported as read.
+/// Box against box, all VU0. The axes are the memory rows (this matrix's
+/// columns); extents times the node scales (`vmulx`/`vmuly`); delta =
+/// `vsub.xyz` B - A centre. R[i][j] and the projections t are lane products
+/// summed (x + y) + z (`vmul`, `vmulax`/`vmadday`/`vmaddz` by 1). Face bounds
+/// ((e0|R0| + e1|R1|) + e_own) + e2|R2| `c.le.s`; each cross axis
+/// |R[i1][j] t[i2] - R[i2][j] t[i1]| against (A pair) + (B pair) by `vadd`.
+/// Quirk kept as is: for A0 x B0 the B pair's second term is eB2 * |R[1][1]|
+/// (`vmaddz.y vf28, vf22, vf25`), not |R[0][1]|.
 fn boxes_intersect(
     sc: [f32; 3],
     se: [f32; 3],
@@ -698,8 +694,8 @@ fn boxes_intersect(
     reason = "Native plane-ray candidate selection replaces the current value on an unordered comparison."
 )]
 fn shortest_box(query: [f32; 4], centre: [f32; 4], volume: Volume, matrix: &Matrix) -> [f32; 4] {
-    // GetScale (30F140) supplies the radius in every lane for any non-box
-    // kind; Sub1 takes the box path for every kind other than sphere (1).
+    // The scale supplies the radius in every lane for any non-box kind; the
+    // box path is taken for every kind other than sphere (1).
     let extent = if volume.kind() == 0 {
         volume.extent()
     } else {
@@ -708,7 +704,7 @@ fn shortest_box(query: [f32; 4], centre: [f32; 4], volume: Volume, matrix: &Matr
     let local = volume.centre();
     let mut selected = [f32::NAN; 4];
     let mut best = f32::MAX;
-    // Native face order: +X,-X,+Z,-Z,+Y,-Y.
+    // Face order: +X,-X,+Z,-Z,+Y,-Y.
     for (axis, sign) in [
         (0, 1.0),
         (0, -1.0),
@@ -734,8 +730,8 @@ fn shortest_box(query: [f32; 4], centre: [f32; 4], volume: Volume, matrix: &Matr
             ee_div(1.0, ee_mul(centre[3], w)),
         );
         let distance = dot4(candidate, candidate);
-        // Native compares distance from the box centre to the plane-ray
-        // intersection, then divides the retained candidate by its w.
+        // Compare the distance from the box centre to the plane-ray
+        // intersection, then divide the kept candidate by its w.
         if !(best <= distance) {
             best = distance;
             selected = sub4(scale4(query, at_centre), scale4(centre, at_query));
@@ -744,9 +740,9 @@ fn shortest_box(query: [f32; 4], centre: [f32; 4], volume: Volume, matrix: &Matr
     scale4(selected, ee_div(1.0, selected[3]))
 }
 
-/// 1B6E30..1B6E48 for the box inverse, a row-vector matrix in memory whose
-/// rows are this port matrix's columns: lane j of `vmula.xyz`/`vmadda.xyz`/
-/// `vmadd.xyz` is the square sum of port row j; `vmaxy.x`, `vmaxz.x`, VSQRT.
+/// The box inverse's row scale: a row-vector matrix in memory whose rows are
+/// this matrix's columns; lane j of `vmula.xyz`/`vmadda.xyz`/`vmadd.xyz` is
+/// the square sum of row j; `vmaxy.x`, `vmaxz.x`, VSQRT.
 fn inverse_row_scale(matrix: &Matrix) -> f32 {
     use crate::vu0;
     let square = |row: usize| {
@@ -763,11 +759,10 @@ fn inverse_row_scale(matrix: &Matrix) -> f32 {
     vu0::sqrt(vu0::max(vu0::max(square(0), square(1)), square(2)))
 }
 
-/// The node scale +0x204 of CCollision::Intersect(node, node) 1B79D0..1B7A08:
-/// VU0 micro 0xFE on the node +0x90 (port columns: lane sums of the rows
-/// `mula`/`madda`/`madd`, SQRT per lane), then `max.s` of x, y, z. A
-/// truncating root is monotone, so this equals the root of the largest
-/// square, computed that way here.
+/// The node scale of a node-against-node test: VU0 column lengths of the
+/// pivoted matrix (lane sums of the rows `mula`/`madda`/`madd`, SQRT per
+/// lane), then `max.s` of x, y, z. A truncating root is monotone, so this
+/// equals the root of the largest square, computed that way here.
 fn matrix_scale(matrix: &Matrix) -> f32 {
     use crate::vu0;
     let square = |column: usize| {
@@ -784,8 +779,8 @@ fn matrix_scale(matrix: &Matrix) -> f32 {
     vu0::sqrt(vu0::max(vu0::max(square(0), square(1)), square(2)))
 }
 
-/// CMatrix::InverseMatrixLowError (1EB280), retaining column permutation and
-/// the native scaled pivot scores instead of substituting a cofactor inverse.
+/// The low-error matrix inverse, keeping the column permutation and the
+/// scaled pivot scores instead of substituting a cofactor inverse.
 #[expect(
     clippy::neg_cmp_op_on_partial_ord,
     reason = "Native inverse pivot selection preserves the unordered less-or-equal branch."
@@ -794,26 +789,24 @@ pub(crate) fn native_inverse(matrix: &Matrix) -> Matrix {
     hierarchical_inverse(matrix, matrix)
 }
 
-/// CHierarchicalObject::Inverse 1CE6B0 with its two sources apart: the
-/// orthonormal test reads +0x90 (`lengths`), the inverse is of +0x150
-/// (`matrix`, port convention). They differ where a caller refreshed +0x150
-/// from +0xD0 (CConnectDynamicsManager::Run 1BBFFC..1BC03C).
+/// The hierarchy inverse with its two sources apart: the orthonormal test
+/// reads `lengths`, the inverse is of `matrix`. They differ where a caller
+/// refreshed the matrix from the unpivoted one (the connect dynamics run).
 pub(crate) fn hierarchical_inverse(lengths: &Matrix, matrix: &Matrix) -> Matrix {
     use crate::{fall_control::ee, vu0};
     let raw = crate::particles::math::transpose(matrix);
-    // CHierarchicalObject::Inverse 1CE6B0..1CE740: VU0 micro 0xFE column
-    // lengths (`vu0::micro_column_lengths`), `vsubw` 1, `vabs`, `c.lt.s`
-    // 0x358637BD per lane; all three take InverseRotateTransposedMatrix
-    // 1EAFD0 (`vu0::inverse_rotate`).
+    // VU0 column lengths (`vu0::micro_column_lengths`), `vsubw` 1, `vabs`,
+    // `c.lt.s` 0x358637BD per lane; all three take the transposed rotation
+    // inverse (`vu0::inverse_rotate`).
     if vu0::micro_column_lengths(lengths)
         .into_iter()
         .all(|length| ee::lt(vu0::sub(length, 1.0).abs(), f32::from_bits(0x3586_37bd)))
     {
         return vu0::inverse_rotate(matrix);
     }
-    // 1EB298..1EB348: vf28 = 0 (`vmulx`), `vabs` rows, `vmax` lane by lane;
-    // then row r of the absolute values times VDIV 1 / vf28 lane r (the
-    // row's own index, not the column's).
+    // vf28 = 0 (`vmulx`), `vabs` rows, `vmax` lane by lane; then row r of the
+    // absolute values times VDIV 1 / vf28 lane r (the row's own index, not
+    // the column's).
     let column_max: [f32; 4] = std::array::from_fn(|column| {
         raw.iter()
             .fold(0.0, |max, row| vu0::max(row[column].abs(), max))
@@ -879,7 +872,7 @@ fn xyz(point: [f32; 4]) -> [f32; 3] {
     [point[0], point[1], point[2]]
 }
 /// The `vmulax`/`vmadday`/`vmaddaz`/`vmaddw` transform of a row-vector
-/// matrix in memory (this port matrix transposed): lane r = ((m[r][0] x +
+/// matrix in memory (this matrix transposed): lane r = ((m[r][0] x +
 /// m[r][1] y) + m[r][2] z) + m[r][3] w on VU0.
 fn transform(matrix: &Matrix, point: [f32; 4]) -> [f32; 4] {
     use crate::vu0;
@@ -917,10 +910,10 @@ fn normalize4(a: [f32; 4]) -> [f32; 4] {
     scale4(a, ee_div(1.0, crate::fall_control::ee::sqrt(dot4(a, a))))
 }
 
-// This f32 port represents EE/VU finite saturation with IEEE's finite maximum.
+// This f32 code represents EE/VU finite saturation with IEEE's finite maximum.
 // It does not emulate the EE's extra exponent-255 range or instruction rounding.
 // Signed zero/denormal division must still saturate, including 0/0: otherwise
-// parallel box faces generate IEEE NaNs that overwrite the native selected face.
+// parallel box faces generate IEEE NaNs that overwrite the selected face.
 // Primary reference: PCSX2 pcsx2/FPU.cpp checkDivideByZero/checkOverflow.
 // https://github.com/PCSX2/pcsx2/blob/master/pcsx2/FPU.cpp
 fn ee_bound(value: f32) -> f32 {
@@ -950,8 +943,8 @@ fn ee_div(a: f32, b: f32) -> f32 {
 }
 
 impl World {
-    /// USA39FF80 writes the collision plugin angle even for nonpositive reach.
-    /// Positive reach resizes only attack-channel sphere lists in the live RTA.
+    /// Writes the collision plugin angle even for nonpositive reach. Positive
+    /// reach resizes only attack-channel sphere lists in the live RTA.
     pub(crate) fn battle_set_collision_size(
         &mut self,
         _assets: &mut dyn EventAssets,
@@ -962,8 +955,8 @@ impl World {
         self.battle_set_collision_area(actor, radius, angle)
     }
 
-    /// The prepared RTA owner is already admitted. Native movement's begin
-    /// callback invokes the same collision setter without another source read.
+    /// The prepared RTA owner is already admitted. Movement's begin callback
+    /// invokes the same collision setter without another source read.
     pub(crate) fn battle_set_collision_area(
         &mut self,
         actor: ActorId,
@@ -985,9 +978,9 @@ impl World {
         set_collision_size(&mut actor.animation.collision_fields, radius)
     }
 
-    /// USA3C4E00..3C4ECC changes the first attack-channel RTA volume in
-    /// native object order. Only shape0's XYZ extents are rewritten; the
-    /// first qualifying object ends the search even for another shape.
+    /// Changes the first attack-channel RTA volume in object order. Only shape
+    /// 0's XYZ extents are rewritten; the first qualifying object ends the
+    /// search even for another shape.
     pub(crate) fn battle_resize_shockwave_rta(
         &mut self,
         _assets: &mut dyn EventAssets,
@@ -1001,7 +994,7 @@ impl World {
         resize_shockwave_rta(&mut actor.animation.collision_fields, radius)
     }
     /// The formation navigator samples the authored MoveBox node's pivoted
-    /// hierarchy matrix (+0x90), using the actor's currently applied motion.
+    /// hierarchy matrix, using the actor's currently applied motion.
     pub fn battle_move_box_matrix(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1017,7 +1010,7 @@ impl World {
                     "formation leader has no prepared MoveBox hierarchy node",
                 )
             })?;
-        // FormationGeometry reads native CMatrix rows (axes in rows 0..2,
+        // FormationGeometry reads row-major matrices (axes in rows 0..2,
         // translation in row 3); render_world keeps translation in column 3.
         Ok(std::array::from_fn(|row| {
             std::array::from_fn(|column| world[column][row])
@@ -1056,8 +1049,8 @@ impl World {
         let geometry = self.battle_geometry_actor(assets, actor, None)?;
         geometry.validate()?;
         let answer = geometry.shortest(point, mask);
-        // The two-coordinate convenience API carries actor origin when the
-        // native auxiliary pointer was untouched. `shortest` retains None.
+        // The two-coordinate convenience API carries the actor origin when
+        // the auxiliary point was untouched. `shortest` keeps None.
         Ok((answer.point, answer.reference.unwrap_or(geometry.position)))
     }
 
@@ -1196,7 +1189,7 @@ impl World {
         if !state.layout().handler_present {
             return Ok(result);
         }
-        // Intersect1B783C/1B785C refreshes dirty object matrices, including
+        // The intersection refreshes dirty object matrices, including
         // attached ancestors. `placement` can still be the preceding fold.
         let root = self
             .position_character_matrix(
@@ -1220,8 +1213,8 @@ impl World {
                 "authored RTA has no prepared posed model hierarchy",
             ));
         };
-        // Force a fresh root/model read, like Util_ShortestDistancePoint's
-        // ResetFlag/MakeMatrixEx, even if an earlier query posed this Run.
+        // Force a fresh root/model read, like the shortest-point utility's
+        // matrix reset, even if an earlier query posed this Run.
         self.attach_graphs[graph].posed_this_run = false;
         self.pose_attach_graph(graph, root)?;
         let mut temporary: Option<Box<Skeleton>> = self.attach_graphs[graph].skeleton.clone();
@@ -1368,7 +1361,7 @@ fn set_collision_size(
             .node_mut(node)
             .ok_or_else(|| invalid("collision-size selected node disappeared"))?
             .sphere_words = sphere;
-        // RTA payload root is 0x30 bytes; tree+0x40 is root node+0x10.
+        // The RTA payload root is 0x30 bytes; tree +0x40 is root node +0x10.
         state
             .node_mut(0)
             .ok_or_else(|| invalid("collision-size root node disappeared"))?

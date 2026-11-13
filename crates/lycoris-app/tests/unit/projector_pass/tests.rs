@@ -2,10 +2,10 @@ use super::*;
 use lycoris_engine::dynamics::IDENTITY;
 use lycoris_engine::projector::{Projector, ProjectorManager, ProjectorTarget};
 
-/// SpecialTextureProcess USA 20E4F0 chooses the projector, InitProjectorTexture
-/// 209F94 gives the pass ALPHA entry 0x44 and TME|ABE, and each vertex keeps
-/// its lit RGB with `_$Vu1ProjectionShader`'s alpha; a vertex behind the
-/// projector gets alpha 0. The mesh remembers its projector (+0x780).
+/// The special-texture pass chooses the projector, the projector texture gives
+/// the pass ALPHA entry 0x44 and TME|ABE, and each vertex keeps its lit RGB
+/// with the projection shader's alpha; a vertex behind the projector gets
+/// alpha 0. The mesh remembers its projector.
 #[test]
 fn a_receiving_mesh_gets_the_projector_pass_vertices() {
     let mut world = IDENTITY;

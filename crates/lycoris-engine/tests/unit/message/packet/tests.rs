@@ -1,6 +1,6 @@
 use super::*;
 
-/// The first 32 bytes of ReMiX `186#999/3~0/1` packet 1. Its table offset
+/// The first 32 bytes of a modded script's packet 1. Its table offset
 /// lands 0x34 bytes into the real packet, so `packet+4` is the `04 20` Position
 /// record's first word pair.
 const MID_STREAM: [u8; 32] = [

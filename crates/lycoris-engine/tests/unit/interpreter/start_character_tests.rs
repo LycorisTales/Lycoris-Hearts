@@ -33,9 +33,9 @@ impl ScriptHost for ParameterHost {
     }
 }
 
-/// USA Command_14 2CC650: a zero character number takes SCR_DATA+10/+12
-/// before GetAbstractionCharacterNumber, so event 805/1's code030 win store
-/// on default 9953 reaches the opponent packed in local1000.
+/// Command 0x14: a zero character number takes the slot's default status and
+/// character before the abstract character is resolved, so event 805/1's win
+/// store on default 9953 reaches the opponent packed in local 1000.
 #[test]
 fn command_14_zero_character_resolves_default_abstraction() -> io::Result<()> {
     // Event 805/1 +1B0: set_value(character=0, property=0x1E, value=1).

@@ -71,7 +71,7 @@ impl MaterialFrame {
             .and_then(|index| self.slots.get(index))
     }
 
-    /// `obj+0x7D0`..`+0x7DC` as VU1 receives them, or `None` when the object's
+    /// The UV shift as VU1 receives it, or `None` when the object's
     /// special-texture flags leave bit 2 clear.
     pub fn uv_shift(&self) -> Option<[f32; 4]> {
         self.uv_shift

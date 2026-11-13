@@ -64,8 +64,8 @@ fn volume_loading_requires_explicit_class_and_keeps_caster_identity() -> std::io
         },
     };
     // Without the explicit volume class the shadow-flagged record still loads
-    // its visibility (CreateTree USA 23ADC0 joins every type-1 branch), but no
-    // volume is attached to it.
+    // its visibility (tree creation joins every type-1 branch), but no volume
+    // is attached to it.
     let plain = StaticTerrainScene::from_tree(
         &tree,
         &[],
@@ -1113,9 +1113,9 @@ fn static_scene_applies_visibility_and_rejects_replaced_scene_ids() -> std::io::
     Ok(())
 }
 
-/// CreateTree USA 23A800 (CLodGroup, category 1 type 7) and 23B3A8 (type-8
-/// member, light mask stored at 23B888) as on map 20, plus a type-10 emitter
-/// (23C0C8) whose payload byte +0x2c (23C210) sets object flag 4.
+/// A LOD group (category 1 type 7) and a type-8 member with its light mask,
+/// as on map 20, plus a type-10 emitter whose payload byte +0x2c sets object
+/// flag 4.
 #[test]
 fn lod_members_and_emitters_load_with_their_package() -> std::io::Result<()> {
     use lycoris_formats::chain::Segment;

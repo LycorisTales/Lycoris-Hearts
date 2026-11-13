@@ -1,8 +1,8 @@
 use super::{LookRef, SessionCamera};
 
-/// CameraProcess_CharaPos USA278984..278990 zeroes the active camera's +0x210
-/// and +0x208 on every Run of mode 5; a suspended system (CameraProcess not
-/// run) leaves both records alone.
+/// The character-position camera process zeroes the active camera's two
+/// settle records on every run of mode 5; a suspended system (the camera
+/// process not run) leaves both records alone.
 #[test]
 fn a_mode_5_run_leaves_the_camera_without_look_or_parent() {
     let mut camera = SessionCamera::default();

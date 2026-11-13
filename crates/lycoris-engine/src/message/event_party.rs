@@ -1,4 +1,4 @@
-//! Window20 manager phases (debug 3D5540..3D5B20; USA 3A0680..3A0C60).
+//! Window 20 manager phases.
 //! Readiness is a receipt from the animation owner, never elapsed-time inference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Phase {

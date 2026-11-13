@@ -1,5 +1,5 @@
-//! Original config background, tapered cursor and windows (r_InitialSetting),
-//! with the windows' text laid by the game's own camp text path.
+//! The config background, tapered cursor and windows, with the windows' text
+//! laid by the game's own camp text path.
 //! Archive ids are zero-based: extracted _menu/0006 is PAF archive 5.
 use crate::{
     live_message::{MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS},
@@ -30,13 +30,13 @@ use std::{collections::BTreeMap, io, path::Path};
 const CONFIG_ARCHIVE: u32 = 5;
 const BACKGROUND: usize = 0x1B0;
 const CURSOR: usize = 0x1AE;
-/// CConfigTopMenuWindow (title, six rows, End).
+/// The top menu window (title, six rows, End).
 const TOP_MENU: usize = 0x1B2;
-/// CConfigSettingWindowBase (title, five options, comment, markers).
+/// The option window (title, five options, comment, markers).
 const OPTION_WINDOW: usize = 0x1B8;
 const CONFIG_TEXTURE_SLOT: u16 = 19;
 const CONFIG_TEXTURE_MEMBER: usize = 42;
-/// CConfigMsg::GetMessageDataNumber 0x41A1D0.
+/// The config windows' message data number.
 const CONFIG_MESSAGES: u16 = 9;
 const TEXT_KEY: u64 = 0xC53B_0000_0000_0000;
 /// Object 8's 512-wide comment box at scale 0.7, less the brush margin.
@@ -86,7 +86,7 @@ impl SettingsArtwork {
         if !matches!(build, GameBuild::Usa | GameBuild::Japan) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "Settings artwork requires a supported Radiata Stories source",
+                "Settings artwork requires a supported release of the game",
             ));
         }
         let archive = paf::read_archive(source, CONFIG_ARCHIVE, MAX_PAGE_BYTES)?
@@ -106,8 +106,8 @@ impl SettingsArtwork {
             CONFIG_TEXTURE_MEMBER,
         )?;
         let roster = lycoris_session_assets::item_window::CharaNameWords::load(source, build).ok();
-        // Retail rows use their own packets; a source without them falls
-        // back to the USA wording through the port's text.
+        // Disc rows use their own packets; a source without them falls
+        // back to the English wording of the built-in text.
         let mut messages = BTreeMap::new();
         if let Ok(rmf) =
             lycoris_session_assets::item_window::read_message_data(source, CONFIG_MESSAGES)
@@ -162,7 +162,7 @@ impl SettingsArtwork {
         &self.layout
     }
     /// The Japanese source's font has only full-width Latin glyphs, which
-    /// space the port's own English words a cell apart. With such a font the
+    /// space the built-in English words a cell apart. With such a font the
     /// windows leave those words out and the host draws them with its own
     /// font at the same places (`NativeSettings::paint_host_words`); the
     /// disc's own packets are drawn here as ever.
@@ -191,7 +191,7 @@ impl SettingsArtwork {
         cursor_target: Option<[f32; 2]>,
         frame: &SettingsFrame,
     ) -> io::Result<egui::TextureId> {
-        // Native source geometry occupies a 640x448 plane. This adaptation uses
+        // The source geometry occupies a 640x448 plane. This adaptation uses
         // that plane for both display aspects; the host fits the requested
         // `canvas`. Under Fit to window the target is the larger `page` the
         // picture fills, with that canvas centred in it as the plane, so the
@@ -251,10 +251,8 @@ impl SettingsArtwork {
     }
     /// The plane's overlay items in submission order: parchment, windows, cursor.
     /// In 16:9 the objects carrying the wide-scale bit are squeezed so the
-    /// stretched picture keeps their shape: background prims 1 and 2 by
-    /// their PAF attribute, every option-window object through
-    /// CConfigSettingWindowBase::Renewal 0x419B40, and the top menu's text as
-    /// the retail 16:9 capture shows it.
+    /// stretched picture keeps their shape: background prims 1 and 2 by their
+    /// PAF attribute, every option-window object, and the top menu's text.
     fn compose(
         &mut self,
         cursor_target: Option<[f32; 2]>,
@@ -345,7 +343,7 @@ impl SettingsArtwork {
             crate::camp_dynamic_draw::widen_plane_items(&mut items[start..], mode);
         }
         if let Some([x, y]) = cursor_target.filter(|_| room.is_none()) {
-            // GetTargetPosition uses the selected text x and bottom minus five.
+            // The target position uses the selected text x and bottom minus five.
             // The cursor's source UV, origin, scale and colours stay untouched.
             let reached = self.cursor.evaluate(0.0, [0, 0]);
             let position = reached
@@ -401,10 +399,9 @@ impl SettingsArtwork {
             ),
         })
     }
-    /// One window: CConfigTopMenuWindow or CConfigSettingWindowBase objects,
-    /// at the alpha their open/exit animations have reached. Speaker
-    /// Settings over the room shows no rows: the cursor points at the
-    /// speaker and the comment names it.
+    /// One window: the top menu's or an option window's objects, at the alpha
+    /// their open/exit animations have reached. Speaker Settings over the room
+    /// shows no rows: the cursor points at the speaker and the comment names it.
     fn window(
         &mut self,
         window: &FrameWindow,
@@ -557,7 +554,7 @@ impl SettingsArtwork {
         if let ScreenText::Packet(packet) = text
             && let Some(asset) = self.messages.get(packet).cloned()
         {
-            // SetCampMsg(GetMsgID(0), packet, -1) keeps the PAF colour.
+            // Camp message text keeps the PAF colour.
             let pose = text_pose(plate, index, alpha);
             let Some(scale) = pose_scale(&pose, index) else {
                 return Ok(());
@@ -612,7 +609,7 @@ impl SettingsArtwork {
         let width = |words: &[u16]| -> io::Result<i32> {
             Ok(crate::item_window_draw::lay_words(words, style, &metrics)?.extent[0])
         };
-        // Comments wrap at word boundaries into SetComment's three lines.
+        // Comments wrap at word boundaries into the comment's three lines.
         let mut lines: Vec<Vec<u16>> = Vec::new();
         for paragraph in text.english().split('\n') {
             let mut line: Vec<u16> = Vec::new();
@@ -722,7 +719,8 @@ impl SettingsArtwork {
 
 /// The window's pool at its open pose, with one text object's alpha set.
 /// Row objects as authored: the top menu is title, rows, then End last
-/// (USA 8 primitives, ReMiX 9); option rows are objects 2..6.
+/// (8 primitives on the USA disc, more on a modded one); option rows are
+/// objects 2..6.
 fn menu_layout(top: &paf::Paf, option: &paf::Paf) -> MenuLayout {
     let at = |plate: &paf::Paf| -> Vec<Option<[f32; 2]>> {
         plate
@@ -798,7 +796,7 @@ fn text_key(value: &impl std::hash::Hash) -> u64 {
     value.hash(&mut hasher);
     TEXT_KEY | ((hasher.finish() & 0xFFFF_FFFF) << 8)
 }
-/// The port's own text in the source font's Latin glyphs; `01` is a space.
+/// Built-in text in the source font's Latin glyphs; `01` is a space.
 fn plain_words(font: &Font, text: &str) -> Vec<u16> {
     text.chars()
         .filter_map(|ch| match ch {
@@ -937,7 +935,7 @@ impl BitmapText {
         }
         let mut pixels = vec![egui::Color32::TRANSPARENT; 512 * 192];
         let mut glyphs = BTreeMap::new();
-        // The Japanese Latin tiles are square, with taller ink and no native
+        // The Japanese Latin tiles are square, with taller ink and no
         // spacing table. Keep their source shapes while fitting the same
         // authored English cap height/baseline as the USA config font.
         let japanese = font.fixed_pitch();

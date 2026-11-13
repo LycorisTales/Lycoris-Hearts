@@ -133,22 +133,22 @@ fn command_2d_operation_6_turns_the_body_to_the_left_stick() -> io::Result<()> {
     world.camera.target = Vector3::new(0.0, 0.0, 1.0);
     world.battle.pad.connected = true;
 
-    // 2D1C58..2D1C64 with post-process 1: the type alone.
+    // Post-process 1: the type alone.
     assert!(world.apply_call(&mut assets, origin, 0x2d, stick_turn(1), &mut created, None)?);
     let rotate = &world.actors.get(id).unwrap().rotate;
     assert!(rotate.stick_turn());
     assert!(rotate.active);
     assert_eq!(rotate.rate, 0.2);
 
-    // 29EE58..29EE68: a radius of 9 leaves +0x20 alone.
+    // A radius of 9 leaves the target vector alone.
     world.battle.pad.sticks = [128 + 32 + 9, 128, 128, 128];
     world.rotate_stage(1.0);
     let entry = world.actors.get(id).unwrap();
     assert_eq!(entry.rotate.target.yaw, 0.0);
     assert!(entry.placement.posture.yaw.abs() < 1.0e-6);
 
-    // Stick right at radius 90: yaw 0x3FC90FDB (29EF48), and Run
-    // 29F308..29F3A4 slerps +0x30 to it at +0x40 = 0.2.
+    // Stick right at radius 90: yaw 0x3FC90FDB, and the update slerps the
+    // current rotation to it at rate 0.2.
     world.battle.pad.sticks = [255, 128, 128, 128];
     world.rotate_stage(1.0);
     let entry = world.actors.get(id).unwrap();
@@ -157,9 +157,9 @@ fn command_2d_operation_6_turns_the_body_to_the_left_stick() -> io::Result<()> {
     assert!(yaw > 0.1 && yaw < 0.6, "{yaw}");
     assert!(entry.rotate.stick_turn());
 
-    // Post-process 0 (2D1D34..2D1E70) copies +0x20 to +0x30 and stores
-    // +0x40 = 1.0: a Run then lands on the stick's yaw (up is the camera's
-    // own heading, 0).
+    // Post-process 0 copies the target to the current rotation and stores rate
+    // 1.0: an update then lands on the stick's yaw (up is the camera's own
+    // heading, 0).
     assert!(world.apply_call(&mut assets, origin, 0x2d, stick_turn(0), &mut created, None)?);
     let entry = world.actors.get(id).unwrap();
     assert!(entry.rotate.stick_turn());
@@ -169,7 +169,8 @@ fn command_2d_operation_6_turns_the_body_to_the_left_stick() -> io::Result<()> {
     let yaw = world.actors.get(id).unwrap().placement.posture.yaw;
     assert!(yaw.abs() < 1.0e-3, "{yaw}");
 
-    // SetTargetVector 29E978 writes its own type: the stick is ignored again.
+    // Setting the target vector writes its own type: the stick is ignored
+    // again.
     world.battle.pad.sticks = [255, 128, 128, 128];
     assert!(world.apply_call(
         &mut assets,

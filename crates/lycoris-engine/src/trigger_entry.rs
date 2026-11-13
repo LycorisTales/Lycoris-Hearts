@@ -42,7 +42,7 @@ pub enum EntrySource {
     /// block authors one. This is an explicit preview fallback.
     AuthoredPreview,
     /// The debug room directly launches this script on map 994. This source is
-    /// valid for debug preview only and never enters a retail candidate set.
+    /// valid for debug preview only and never enters a normal-play candidate set.
     DebugPreview,
 }
 
@@ -102,7 +102,7 @@ pub struct TriggerMapEntry {
 
     pub stand: u32,
     pub stand_source: StandSource,
-    /// `[cfg+0x08]` in ticks, when a launch gate on condition base 04 fixes a
+    /// The game clock in ticks, when a launch gate on condition base 04 fixes a
     /// lower bound; `None` when the chain fixes no time.
     pub clock_ticks: Option<i32>,
     /// The whole interval that gate allows, as the table printed it.
@@ -116,7 +116,7 @@ pub struct TriggerMapEntry {
     /// The map the static chain read this event's own script as displaying
     /// before its first content line, or `None` when it displays none.
     ///
-    /// **Stated, never applied.** The chain cannot tell a load on the console's
+    /// **Stated, never applied.** The chain cannot tell a load on the normal
     /// path from one inside the script's flag-8000 debug block; [`own_map_path`]
     /// decides that from the payload. The column exists so a report can print
     /// what the chain read beside what the bytes say.
@@ -203,7 +203,7 @@ impl MapDisplayCommand {
 pub enum OwnMapPath {
     /// No command in the payload can display a map.
     None,
-    /// Every such command is inside a flag-8000 debug block, so a console run
+    /// Every such command is inside a flag-8000 debug block, so normal play
     /// executes none of them: the map the event plays on came from the trigger.
     DebugOnly { commands: Vec<MapDisplayCommand> },
     /// At least one real map source is outside every debug block.
@@ -320,9 +320,9 @@ pub fn authored_preview_pose(
         .filter(|gate| gate.enters_when_set())
         .filter_map(|gate| gate.block)
         .collect();
-    // Anchor the retail prefix specifically after the debug block that
+    // Anchor the normal-play prefix specifically after the debug block that
     // displayed this preview map. A later unrelated debug block must not make
-    // us skip retail commands that precede it.
+    // us skip normal-play commands that precede it.
     let preview_source = map_display_commands(payload, decode_limit, marker_limit)
         .into_iter()
         .find(|command| command.debug_gated && command.map == Some(preview_map))?;
@@ -340,7 +340,7 @@ pub fn authored_preview_pose(
     let script = lycoris_formats::evd::Script::parse(payload, decode_limit, marker_limit).ok()?;
     let end = script.payload().len();
     let mut bypassed_until = retail_start;
-    // Prove that no earlier retail edge jumps around the selected preview
+    // Prove that no earlier normal-play edge jumps around the selected preview
     // gate and into or beyond the candidate prefix. The gate itself is the
     // one expected edge: flag 8000 clear lands exactly at `retail_start`.
     let mut offset = lycoris_formats::evd::ENTRY_OFFSET;
@@ -592,11 +592,11 @@ pub const STAND_ROTATION_SCALE_BITS: u32 = 0x3AC9_0FDB;
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct EntryContext {
-    /// `[cfg+0x84A]`: the map in bits 0-9, the stand in bits 10-15.
+    /// The saved entry word: the map in bits 0-9, the stand in bits 10-15.
     pub word: u16,
-    /// `[cfg+0x810]`, the saved entry position quad.
+    /// The saved entry position quad.
     pub position: [f32; 4],
-    /// `[cfg+0x820]`, the saved entry rotation quad.
+    /// The saved entry rotation quad.
     pub rotation: [f32; 4],
 
     pub written: bool,

@@ -1,4 +1,4 @@
-//! Native version-5 save construction for each supported source layout.
+//! Version-5 save construction for each supported source layout.
 //! This constructs persistent bytes only; the caller owns RTC, save context,
 //! shared fast RNG and atomic file publication.
 use crate::game_state::PersistentGameState;
@@ -16,7 +16,7 @@ pub struct NativeSaveTimestamp {
     pub second: u8,
 }
 
-/// Replayable external inputs to one confirmed native save operation.
+/// Replayable external inputs to one confirmed save operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeSaveRequest {
     /// One-based memory-card slot, 1..=99.
@@ -34,11 +34,11 @@ pub struct NativeSaveMetadata {
     pub timestamp: NativeSaveTimestamp,
     /// Playing BGM bank captured before menu pause; -1 is stored as 0xFFFF.
     pub bgm_bank: u16,
-    /// Sound manager bank 2 track (+2C), stored at save+8D2/config+852.
+    /// Sound bank 2's playing track, stored at save+8D2/config+852.
     pub bgm_bank2_track: u16,
-    /// The save list's place (header 0x58) when it is not cfg+0x500's: a
-    /// save from the camp (mod feature `camp-save`) writes 0, the list's
-    /// "Other". The saved config keeps its own cfg+0x500.
+    /// The save list's place (header 0x58) when it is not the config's
+    /// (config offset 0x500): a save from the camp (mod feature `camp-save`)
+    /// writes 0, the list's "Other". The saved config keeps its own place.
     #[serde(default)]
     pub place: Option<u16>,
 }
@@ -47,8 +47,8 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-/// Construct the unsealed MEMORYCARD_FORMAT that native Encode receives.
-/// Record0 and allocation padding are zero, matching the initial memset.
+/// Construct the unsealed memory-card payload that is then encoded.
+/// Record 0 and allocation padding are zero.
 pub fn build_decoded_payload(
     state: &PersistentGameState,
     metadata: &NativeSaveMetadata,
@@ -94,7 +94,7 @@ pub fn build_decoded_payload_for_build(
         .copy_from_slice(&metadata.slot.to_le_bytes());
     bytes[save::PLAYTIME_OFFSET..save::PLAYTIME_OFFSET + 4]
         .copy_from_slice(&metadata.playtime.to_le_bytes());
-    // Native truncates cfg+500 to u16. This is progress, not current map.
+    // Config offset 0x500 is truncated to u16. This is progress, not current map.
     let place = match metadata.place {
         Some(place) => place.to_le_bytes(),
         None => [state.config.bytes()[0x500], state.config.bytes()[0x501]],

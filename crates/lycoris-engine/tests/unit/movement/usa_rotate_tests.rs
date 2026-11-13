@@ -55,7 +55,7 @@ fn set_character_quaternion_preserves_raw_sign_and_the_retained_turn_owner() {
 
 #[test]
 fn stick_turn_lasts_until_another_rotate_type_is_written() {
-    // Command_2d operation 6, 2D1C58..2D1C64: +0x08 = 3, +0x0C = 0.
+    // Command 0x2D operation 6: rotate type 3, speed-limit flag 0.
     let armed = || {
         let mut rotate = CharacterRotate::new(Posture::from_yaw(0.4));
         rotate.set_speed_limit(0.1, 0.0, None);
@@ -68,11 +68,11 @@ fn stick_turn_lasts_until_another_rotate_type_is_written() {
     assert!(!rotate.speed_limited);
     assert_eq!(rotate.rate, 0.2);
     assert_eq!(rotate.capture, None);
-    // +0x20/+0x30 keep their values.
+    // The target and current postures keep their values.
     assert_eq!(rotate.target, Posture::from_yaw(0.4));
     assert_eq!(rotate.current, Posture::from_yaw(0.4));
 
-    // BodyRotateProcess 29EF4C: Euler((0, yaw, 0)) replaces +0x20 only.
+    // The body rotation step's Euler((0, yaw, 0)) replaces the target only.
     let mut turned = armed();
     turned.set_stick_yaw(1.0);
     assert_eq!(turned.target, Posture::from_yaw(1.0));
@@ -81,15 +81,15 @@ fn stick_turn_lasts_until_another_rotate_type_is_written() {
         super::posture_quaternion(Posture::from_yaw(1.0))
     );
     assert_eq!(turned.current, Posture::from_yaw(0.4));
-    // 29EA1C: type 3 has no product with the rotation differ.
+    // Type 3 has no product with the rotation differ.
     assert!(!turned.absorb_root_rotation(Posture::default(), [0.0, 0.1, 0.0, 1.0]));
     assert_eq!(turned.current, Posture::from_yaw(0.4));
-    // SetSpeedLimit 29DCB0 writes +0x0C, not the type.
+    // Setting a speed limit writes the speed-limit flag, not the type.
     turned.set_speed_limit(0.1, 0.0, None);
     assert!(turned.stick_turn());
 
-    // SetTarget* (+0x08 = 1), the Command_2d prologue (0),
-    // SetCharaPostureSmooth 29E9E8 (0) and SetMovePosture 29DFB8 (2).
+    // Setting a target (type 1), the command 0x2D prologue (0), a smooth
+    // posture set (0) and a move posture (2).
     let mut rotate = armed();
     rotate.arm(
         super::RotateCapture::Vector([1.0, 0.0, 0.0]),

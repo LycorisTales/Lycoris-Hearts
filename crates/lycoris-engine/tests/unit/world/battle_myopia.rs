@@ -18,7 +18,7 @@ fn digest(state: &BattleMyopia) -> Vec<u32> {
 }
 
 #[test]
-fn native_mosaic_tasks_keep_creation_order_pause_and_independent_clear() -> io::Result<()> {
+fn mosaic_tasks_keep_creation_order_pause_and_independent_clear() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let first = actor(&mut world, 4014)?;
     let second = actor(&mut world, 4015)?;
@@ -97,9 +97,9 @@ fn controlled_hero(world: &mut World, actor: ActorId) -> io::Result<()> {
 #[test]
 fn myopia_filter_belongs_to_the_controller_not_to_its_effect() -> io::Result<()> {
     use crate::combat::ailments::{AilmentControl, AilmentOp};
-    // USA Myopia::Process stage0 (3B1D80..3B1E34) builds the current hero's
-    // filter without testing controller +0xC, and SetNeglect (3B1CA8) tests
-    // only the filter +0x28. A NULL effect must not cost the screen mosaic.
+    // Myopia's stage 0 builds the current hero's filter without testing the
+    // controller's effect, and the neglect switch tests only the filter. A
+    // NULL effect must not cost the screen mosaic.
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let owner = actor(&mut world, 4014)?;
     controlled_hero(&mut world, owner)?;
@@ -130,8 +130,9 @@ fn myopia_filter_belongs_to_the_controller_not_to_its_effect() -> io::Result<()>
         AilmentOp::VisualNeglect(false),
     )?;
     assert!(world.battle_myopia_frame().is_some());
-    // A later controller's stage0 builds a fresh filter (DeleteThis 3B2250
-    // always deleted the earlier one), restarting the two-Run draw delay.
+    // A later controller's stage 0 builds a fresh filter (deleting the
+    // controller always deleted the earlier one), restarting the two-Run
+    // draw delay.
     let first = world.battle.myopia.filters[0].registration;
     let mut next = AilmentControl::new(8, false)?;
     world.battle_ailment_class_visual(
@@ -190,11 +191,10 @@ fn identity_camera() -> crate::camera_runtime::CameraFrame {
 #[test]
 fn myopia_cure_without_a_particle_tree_still_registers_its_task() -> io::Result<()> {
     use crate::combat::ailments::{AilmentControl, AilmentOp};
-    // USA DeleteThis(true) (3B21D0..3B21F4) builds the synchronizer for any
-    // effect character. Its constructor edits only the particles the handler
-    // holds (SearchParticle/SearchNext 3B1638..3B1684, SearchName 3B16C0,
-    // NULL skip 3B16D0) and registers the task regardless (3B18E8..3B1920):
-    // a refused or absent tree is skipped, never an error that stops the frame.
+    // Releasing the controller builds the synchronizer for any effect
+    // character. Its constructor edits only the particles the handler holds
+    // (found by name, NULL skipped) and registers the task regardless: a
+    // refused or absent tree is skipped, never an error that stops the frame.
     for refused in [true, false] {
         let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
         let owner = actor(&mut world, 4014)?;
@@ -227,7 +227,7 @@ fn myopia_cure_without_a_particle_tree_still_registers_its_task() -> io::Result<
         assert_eq!(task.effect, effect);
         assert!(task.frozen_engine_frames.is_empty());
         assert_eq!(task.selected_emitter, None);
-        // Run (3B5850) only repositions the effect in front of the camera.
+        // Its Run only repositions the effect in front of the camera.
         world.battle_myopia_cure_run()?;
         assert_eq!(world.battle.myopia.cures.len(), 1);
     }

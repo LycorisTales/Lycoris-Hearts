@@ -1,10 +1,10 @@
-//! The formation navigator's native CChrGroundEffect smoke pulse.
+//! The formation navigator's ground-effect smoke pulse.
 use super::*;
 use crate::commands::actor_semantics::Call;
 
 impl World {
-    /// Navigator3CC2F0 and HeroProcess385E30 set +F0 bit2 only if a
-    /// ground-effect class exists.
+    /// The navigator and the hero's process set the ground pulse bit only if
+    /// a ground-effect class exists.
     pub(super) fn battle_navigator_ground_pulse(&mut self, id: ActorId) -> io::Result<()> {
         if let Some(actor) = self.actors.get_mut(id).filter(|actor| {
             actor.data_attached
@@ -16,7 +16,7 @@ impl World {
         Ok(())
     }
 
-    /// GroundEffect294410 lazily creates the shared4014/0 model1 actor.
+    /// Lazily creates the shared 4014/0 model 1 actor.
     pub(super) fn battle_ground_effect_actor(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -78,8 +78,8 @@ impl World {
         only: Option<ActorId>,
         origin: Option<super::ground_effect_audio::GroundEffectOrigin>,
     ) -> io::Result<()> {
-        // GroundEffect294598 requires the slot0 background and Collision,
-        // and2945E8 retains the pulse throughout the three-Run warmup.
+        // The ground effect requires the slot 0 background and collision, and
+        // retains the pulse throughout the three-run warm-up.
         if self.map.slots.slots()[0].status == 0x2000 || self.map.data_map().is_none() {
             return Ok(());
         }
@@ -106,7 +106,7 @@ impl World {
             };
             let position = origin.position;
             let yaw = origin.posture.yaw;
-            // 295C88 clears the request even if subsequent allocation fails.
+            // The request is cleared even if subsequent allocation fails.
             self.actors
                 .get_mut(owner)
                 .ok_or_else(|| io::Error::other("required battle actor disappeared"))?
@@ -124,8 +124,8 @@ impl World {
                 position.z + offset[2],
             );
             let name = *b"P_smoke01\0\0\0\0\0\0\0";
-            // CChrEffectManager293A50 resets Euler to zero and sets the
-            // emitter node's scale, then Emit receives the world position.
+            // The effect manager resets the Euler angles to zero and sets the
+            // emitter node's scale, then the emit receives the world position.
             if !self.battle_set_visual_node_transform(
                 assets,
                 effect,

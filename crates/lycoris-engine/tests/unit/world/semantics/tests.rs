@@ -141,7 +141,7 @@ fn fall_call_gates_actual_move_presence_and_executes_inertia_once() {
         .actor_semantics_command_with_values(&mut assets, origin, &fall, None)
         .unwrap();
     let retained = world.actors.get(id).unwrap().fall.as_ref().unwrap();
-    // Vector SetInertiaMove scales by fast_sincosf 2B2F18 of the posture's
+    // The vector inertia move scales by the fast sin/cos of the posture's
     // Euler angles: its cos 0 is 0x3F80001E, not 1.0.
     let cos0 = f32::from_bits(0x3f80_001e);
     assert_eq!(
@@ -154,7 +154,7 @@ fn fall_call_gates_actual_move_presence_and_executes_inertia_once() {
 }
 
 #[test]
-fn command_24_speed_from_differ_respects_native_target_gate() {
+fn command_24_speed_from_differ_respects_the_target_gate() {
     let mut world = World::new(
         lycoris_core::GameBuild::Usa,
         super::super::PlaybackPolicy::default(),
@@ -209,9 +209,9 @@ fn command_24_speed_from_differ_respects_native_target_gate() {
         .unwrap();
 }
 
-/// GetPosisionCode30_38 zeroes its point first (USA2CE148). A code 1 source
-/// character that is not live returns with the point still zero (2CE1C8),
-/// and Command30 places the character there regardless.
+/// The position code 30..38 lookup zeroes its point first. A code 1 source
+/// character that is not live returns with the point still zero, and command
+/// 0x30 places the character there regardless.
 #[test]
 fn command_30_missing_source_character_places_at_the_origin() {
     let mut world = World::new(

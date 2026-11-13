@@ -26,7 +26,7 @@ impl AnimationScript {
         self.slot.as_ref()
     }
 
-    /// Native private-script frame gate, independent of the model counter.
+    /// Private-script frame gate, independent of the model counter.
     #[must_use]
     pub fn next_frame(&self) -> i32 {
         self.next_frame
@@ -47,9 +47,9 @@ impl AnimationScript {
     }
 }
 
-/// USA28C1F0 stops the outgoing private SCR_DATA before ChangeAnimation_sub
-/// publishes the incoming controller. Unlike StopAnimation, this preserves
-/// the motion owner and queued requests; cleanup commands own any changes.
+/// Stops the outgoing private script before the animation change publishes
+/// the incoming controller. Unlike a full animation stop, this preserves the
+/// motion owner and queued requests; cleanup commands own any changes.
 pub(crate) fn stop_private(
     world: &mut World,
     assets: &mut dyn EventAssets,
@@ -226,7 +226,7 @@ pub(crate) fn seek_current(
     run_internal(world, assets, interpreter, id, sync, Some(frame), None).map(|_| ())
 }
 
-/// Main's f22/f23 bounds are independent of the live callback-visible counter.
+/// The main marker bounds are independent of the live callback-visible counter.
 pub(crate) fn run_markers(
     world: &mut World,
     assets: &mut dyn EventAssets,
@@ -270,7 +270,7 @@ fn run_internal(
         marker_bounds,
         &mut state,
     );
-    // Every exit retains the private SCR_DATA, including provider/parser errors
+    // Every exit retains the private script, including provider/parser errors
     // and budget stops. Already executed effects/cursor changes stay inspectable.
     // ActorId checks the generation if a callback destroyed/replaced the actor.
     if let Some(actor) = world.actors.get_mut(id) {
@@ -310,7 +310,7 @@ fn run_owned(
             .running()
             .is_some_and(|request| request.behaviour & 0x20 != 0)
         {
-            None // USA 0x28C470..47C: no animation script.
+            None // No animation script.
         } else {
             actor
                 .animation

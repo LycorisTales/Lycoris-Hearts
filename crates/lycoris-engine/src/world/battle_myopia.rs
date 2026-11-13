@@ -1,4 +1,4 @@
-//! USA Myopia mosaic object task and detached cure-emitter system task.
+//! The myopia mosaic object task and the detached cure-emitter system task.
 use super::*;
 use crate::combat::myopia::{MyopiaCureParameters, MyopiaFrame, MyopiaMosaic};
 use crate::particles::{Matrix, parameters::Volume};
@@ -6,8 +6,8 @@ use crate::particles::{Matrix, parameters::Volume};
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct MyopiaFilter {
     pub owner: ActorId,
-    /// The controller's effect at construction; NULL does not prevent the
-    /// filter (USA 3B1D80..3B1E34 never tests controller +0xC).
+    /// The controller's effect at construction; a missing effect does not
+    /// prevent the filter.
     pub effect: Option<ActorId>,
     pub registration: u64,
     pub mosaic: MyopiaMosaic,
@@ -85,10 +85,10 @@ impl World {
         _carried_from_field: bool,
         neglect: bool,
     ) -> io::Result<()> {
-        // Stage0 of Process (USA 3B1D80..3B1E34) runs once per controller and
-        // constructs that controller's own filter, only for current hero
-        // instance0. DeleteThis (3B2250) always deletes the previous one, so
-        // no earlier filter of this owner survives into a new controller.
+        // Stage 0 runs once per controller and constructs that controller's
+        // own filter, only for the current hero's instance 0. Deleting a
+        // controller always deletes its filter, so no earlier filter of this
+        // owner survives into a new controller.
         self.battle
             .myopia
             .filters
@@ -119,15 +119,15 @@ impl World {
             filter.mosaic.set_neglect(value);
         }
     }
-    /// DeleteMyopia removes its filter independently of the effect handler.
+    /// Deleting the myopia removes its filter independently of the effect handler.
     pub(super) fn battle_myopia_clear(&mut self, owner: ActorId) {
         self.battle
             .myopia
             .filters
             .retain(|filter| filter.owner != owner);
     }
-    /// Object task level4: the base draw-delay counter runs even when paused;
-    /// the controller's fixed 1/30 clock pauses (0x3B1950).
+    /// Object task level 4: the base draw-delay counter runs even when paused;
+    /// the controller's fixed 1/30 clock pauses.
     pub(crate) fn battle_myopia_mosaic_run(&mut self, paused: bool) {
         self.battle
             .myopia
@@ -158,8 +158,8 @@ impl World {
         owner: ActorId,
         effect: ActorId,
     ) -> io::Result<()> {
-        // DeleteMyopia 0x3B2120 always removes the retained filter, even when
-        // the owner is no longer the controlled hero at cure time.
+        // The cure always removes the retained filter, even when the owner is
+        // no longer the controlled hero at cure time.
         self.battle_myopia_clear(owner);
         let hero = self
             .battle
@@ -187,13 +187,12 @@ impl World {
             frozen_engine_frames: Vec::new(),
             selected_emitter: None,
         };
-        // The constructor edits only the particles its handler holds:
-        // SearchParticle/SearchNext (0x3B1638..0x3B1684) walk them and
-        // SearchName (0x3B16C0) finds P_mosaicbreak01, skipping the box setup
-        // when it is NULL (0x3B16D0). A handler with no tree (absent, or
-        // refused by this port's decoder/budget, already noted at install)
-        // finds nothing and edits nothing; the task is still registered
-        // (0x3B18E8..0x3B1920), so the cure never stops the frame.
+        // The constructor edits only the particles its handler holds, and
+        // finds P_mosaicbreak01 by name, skipping the box setup when it is
+        // absent. A handler with no tree (absent, or refused by this port's
+        // decoder/budget, already noted at install) finds nothing and edits
+        // nothing; the task is still registered, so the cure never stops the
+        // frame.
         if let Some(owner) = self
             .actor_particle_owners
             .iter()
@@ -213,8 +212,8 @@ impl World {
                 let Some(engine) = self.particles.engines.get_mut(emitter.engine) else {
                     return Err(io::Error::other("Myopia cure has a stale particle engine"));
                 };
-                // Constructor 0x3B1654 clears every particle's follow bit
-                // and engine parent, preserving the current engine matrix.
+                // The constructor clears every particle's follow bit and
+                // engine parent, preserving the current engine matrix.
                 emitter.parameters.follow_node = false;
                 if !node.parameters.together {
                     task.frozen_engine_frames.push((slot, engine.matrix));
@@ -267,8 +266,8 @@ impl World {
         }
         Ok(())
     }
-    /// CMyopiaEmitterSynchronizer system task level12 (0x3B5850). Its only
-    /// lifetime condition is the handler's CharacterRelease notification.
+    /// The cure-emitter synchronizer, system task level 12. Its only lifetime
+    /// condition is the handler's character-release notification.
     pub(crate) fn battle_myopia_cure_run(&mut self) -> io::Result<()> {
         self.battle
             .myopia
@@ -287,7 +286,7 @@ impl World {
         Ok(())
     }
     /// Called after every ordinary actor-particle pose, including immediate
-    /// emission. Native pointer detachment outlives the ailment controller.
+    /// emission. The particle's pointer detachment outlives the ailment controller.
     pub(super) fn battle_myopia_particle_frame(&mut self, owner_index: usize) {
         let Some(owner) = self.actor_particle_owners.get(owner_index) else {
             return;

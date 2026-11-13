@@ -55,8 +55,8 @@ fn throw_to_point_releases_after_limit_and_retracts_pending_output() {
     let first = movement.run(&input([0.0; 3]));
     assert_eq!(first.world_position, Some([0.0; 3]));
     assert_eq!(first.state, move_state::THROW_TO_POINT);
-    // CThrowVector::Run 2BF0D0..2BF128: mul.s 60 * (1/60) chops to 1.0, and
-    // the z lane is that times fast_cosf(0) (fast_sincosf 1E8E60's z lane):
+    // The throw's update: mul.s 60 * (1/60) chops to 1.0, and the z lane is
+    // that times fast_cosf(0) (the fast sine/cosine's z lane):
     // its degree-9 sine polynomial at pi/2 steps to 0x3F80001E, not 1.0.
     let reach = f32::from_bits(0x3f80_001e);
     let second = movement.run(&input([0.0; 3]));
@@ -108,7 +108,7 @@ fn catch_camera_keeps_screen_bearing_and_releases_one_tick_after_countdown() {
     assert!(movement.catch_camera().is_none());
 
     // Squared lengths differ by about 0.0012, but plain lengths by
-    // about 0.00005. Native therefore accepts the second candidate.
+    // about 0.00005. The second candidate is therefore accepted.
     let mut threshold = CharacterMove::new();
     threshold.catch_camera_position(super::catch_camera_params([3.0, 0.0, 1.0, 100.0]));
     threshold.run_with_special(&input([10.0, 0.0, 5.0]), None, None, Some(&camera));
@@ -118,7 +118,7 @@ fn catch_camera_keeps_screen_bearing_and_releases_one_tick_after_countdown() {
 }
 
 #[test]
-fn native_stop_releases_special_controllers_but_preserves_other_native_owners() {
+fn stop_releases_special_controllers_but_preserves_other_owners() {
     let mut movement = CharacterMove::new();
     assert_eq!(movement.move_position([0.0; 3], [5.0; 3], 10.0, 1.0), 0);
     let position_rate = movement.position_rate();
@@ -135,7 +135,7 @@ fn native_stop_releases_special_controllers_but_preserves_other_native_owners() 
     let pending = movement.special_pending;
     movement.catch_camera_position(super::catch_camera_params([2.0, 1.0, 3.0, 6.0]));
     let catch = movement.catch_camera();
-    // Retained native pointers can coexist independently of current state.
+    // Retained pointers can coexist independently of current state.
     movement.throw = Some(ThrowParams {
         attribute: 0,
         field_08: 0.0,
@@ -186,9 +186,9 @@ fn native_stop_releases_special_controllers_but_preserves_other_native_owners() 
 
 #[test]
 fn throw_to_point_zero_divisors_solve_as_the_ee_does() {
-    // CThrowVector::SetParam 2BEF48: a jump straight up divides by speed * 0.
-    // div.s gives Fmax by the sign product, held as f32::MAX; 2BEF50's
-    // 0 / speed is a zero time limit.
+    // The throw's parameter setup: a jump straight up divides by speed * 0.
+    // div.s gives Fmax by the sign product, held as f32::MAX; the setup's 0 /
+    // speed is a zero time limit.
     let up = throw_set_param_to_point(0, [0.0, -50.0, 0.0], true, 300.0, 980.0, 0.5);
     assert_eq!(
         (up.field_1c, up.field_20, up.field_0c),
@@ -196,10 +196,10 @@ fn throw_to_point_zero_divisors_solve_as_the_ee_does() {
     );
     let down = throw_set_param_to_point(0, [0.0, 50.0, 0.0], true, 300.0, 980.0, 0.5);
     assert_eq!(down.field_1c, -f32::MAX);
-    // 2BEF50: 0/0 is +Fmax too.
+    // 0/0 is +Fmax too.
     let still = throw_set_param_to_point(0, [0.0; 3], false, 300.0, 980.0, 0.5);
     assert_eq!((still.field_20, still.field_0c), (0.0, f32::MAX));
-    // 2BEEB4 leaves Fmax for a zero speed and 2BEF50 divides by that word:
+    // A zero speed leaves Fmax and the setup divides by that word:
     // 5 / Fmax underflows to zero.
     let slow = throw_set_param_to_point(0, [3.0, 0.0, 4.0], false, 0.0, 980.0, 0.5);
     assert_eq!((slow.field_20, slow.field_0c), (f32::MAX, 0.0));
@@ -207,17 +207,16 @@ fn throw_to_point_zero_divisors_solve_as_the_ee_does() {
 
 #[test]
 fn throw_to_point_unreachable_height_takes_the_ee_root() {
-    // 2BEF04: sqrt.s of -4899975 (25 - 4900000) is the root of 4899975.
+    // sqrt.s of -4899975 (25 - 4900000) is the root of 4899975.
     let params = throw_set_param_to_point(0, [3.0, -100.0, 4.0], false, 1.0, 980.0, 0.5);
     assert_eq!(params.field_20, (-5.0 + 4_899_975.0f32.sqrt()) / -200.0);
 }
 
 #[test]
 fn throw_tick_clamps_the_fmax_rise_as_mul_s_does() {
-    // CThrowVector::Run 2BF10C: mul.s of the Fmax word SetParam 2BEF48 left
-    // in [+0x1C] by a two second clock clamps at Fmax, held as f32::MAX. The
-    // 0.5 * 980 * 2 * 2 that sub.s 2BF110 takes off is far below its last
-    // place, and neg.s 2BF114 stores the height.
+    // The throw's update: mul.s of the Fmax word the setup left by a two second
+    // clock clamps at Fmax, held as f32::MAX. The 0.5 * 980 * 2 * 2 that sub.s
+    // takes off is far below its last place, and neg.s stores the height.
     let mut movement = CharacterMove::new();
     assert!(movement.throw_position_to_point(ThrowParams {
         attribute: 0,

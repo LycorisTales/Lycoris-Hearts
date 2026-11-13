@@ -133,8 +133,8 @@ fn the_widescreen_arm_is_the_only_thing_that_widens_a_shot() -> io::Result<()> {
         wide.ratio_27c,
         camera::widescreen_aspect(four_three.ratio_27c).to_bits(),
     )?;
-    // `7 - 16x9 Map312` is the state that proves the sign of this: the wide
-    // picture is squeezed, so `+0x258` falls and `+0x27C` rises.
+    // The wide picture is squeezed, so the vertical scale falls and the
+    // aspect ratio rises.
     if !(wide.scale_258 < four_three.scale_258 && wide.ratio_27c > four_three.ratio_27c) {
         return Err(io::Error::other(
             "the widescreen arm must lower +0x258 and raise +0x27C",
@@ -158,8 +158,8 @@ fn the_16x9_map312_savestate_camera_words_are_reproduced_bit_for_bit() -> io::Re
     // Both states hold `zoom_254 = zoom_258 = 1.0` and that angle; the shot is
     // driven with the script's own kinds rather than by writing fields.
     let mut commands = cut_prologue(0x3f80_0000); // kind 2, zoom base 1.0
-    commands.push(animate(3, 0x3f80_0000)); // kind 3, +0x254 = 1.0
-    commands.push(animate(5, LIVE_ANGLE_BITS)); // kind 5, +0x260
+    commands.push(animate(3, 0x3f80_0000)); // kind 3, zoom 1.0
+    commands.push(animate(5, LIVE_ANGLE_BITS)); // kind 5, the angle
     commands.push(transform([
         0x0000_0000,
         0x0000_0000,

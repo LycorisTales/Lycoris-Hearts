@@ -1,4 +1,4 @@
-//! Actual USA SAC bodies through the sole staged source owner. These complement
+//! SAC bodies from the USA disc through the sole staged source owner. These complement
 //! the high-level authored-map/World and app production-codec tests.
 use lycoris_core::GameBuild;
 use lycoris_engine::{bgm_source::BgmPreparedAdmission, world::EventAssets};

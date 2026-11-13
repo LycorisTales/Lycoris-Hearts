@@ -203,9 +203,9 @@ fn a_clear_window_draws_from_the_second_frame_and_a_covered_one_never_does()
     Ok(())
 }
 
-/// Run 1D93F0: a new investigator's first call only requests (+0x1C); one a
-/// loaded state restored has made that call, requests the saved window,
-/// draws at the saved +0x42C and counts its next readback normally.
+/// A new investigator's first call only requests a readback; one restored
+/// from a loaded state has made that call, so it requests the saved window,
+/// draws at the saved coverage and counts its next readback normally.
 #[test]
 fn restored_investigator_keeps_saved_coverage_and_skips_the_first_run() {
     let saved = lycoris_engine::lens_flare::FlareCoverage {

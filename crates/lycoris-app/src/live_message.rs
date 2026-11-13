@@ -39,7 +39,7 @@ pub const NAME_TEXT_PRIORITY: u16 = 95;
 
 pub const NAME_TEXT_FONT_PAGE: u8 = 1;
 /// The first `TextureKey::id` this module claims for its glyph atlases. The
-/// console-comparison path uploads nothing else, so the band only has to be
+/// savestate-comparison path uploads nothing else, so the band only has to be
 /// stable within one frame.
 pub const ATLAS_FIRST_KEY: u64 = 0x0100;
 
@@ -137,7 +137,7 @@ pub const CURSOR_TEXTURE_SLOT: u16 = paf::SYSTEM_TEXTURE_SLOT;
 
 // ---------------------------------------------------------------------- runs
 
-/// One laid-out run of glyphs the console was drawing, and how it was placed.
+/// One laid-out run of glyphs the savestate was drawing, and how it was placed.
 #[derive(Debug, Clone)]
 pub struct TextRun {
     /// `dialogue`, `name-window`, ... — the producer, for the report.
@@ -153,12 +153,12 @@ pub struct TextRun {
     pub text: String,
     /// The glyph quads this run produced.
     pub quads: usize,
-    /// Live sprites the console had for the same run.
+    /// Live sprites the savestate had for the same run.
     pub live_sprites: usize,
     /// Worst |computed - live| over every matched sprite edge, in draw-target
     /// pixels. `None` when there was nothing to compare against.
     pub placement_deviation: Option<f64>,
-    /// The plane unit the console's own first sprite starts at, recovered from
+    /// The plane unit the savestate's own first sprite starts at, recovered from
     /// its GS 12.4 words by [`plane_unit_at`]. This is the *measurement* the
     /// computed origin is stated against, never an input to it.
     pub live_origin: Option<[i32; 2]>,
@@ -167,7 +167,7 @@ pub struct TextRun {
 }
 
 impl TextRun {
-    /// One line for the console-comparison log.
+    /// One line for the savestate-comparison log.
     #[must_use]
     pub fn summary(&self) -> String {
         format!(
@@ -205,7 +205,7 @@ pub struct LiveMessageOverlay {
     pub images: Vec<OverlayImage>,
     pub runs: Vec<TextRun>,
     /// Live 2-D sprite producers — the PAF sequences and the primitives the
-    /// engine authors in code — evaluated and checked against the console's
+    /// engine authors in code — evaluated and checked against the savestate's
     /// own primitives.
     pub sprite_sequences: Vec<SpriteSequenceReport>,
     /// Live state worth printing whether or not anything was drawn.
@@ -248,7 +248,7 @@ pub fn plane_unit_at(placement: &overlay::Placement, pixel: f64, axis: usize) ->
 }
 
 /// The worst distance, in draw-target pixels, between a run's computed quads and
-/// the live sprites the console actually held.
+/// the live sprites the savestate actually held.
 ///
 /// Both rectangles are the same thing on two routes: the left/top pair from
 /// `layout_page` through `Placement::plane_rect`, and the GS 12.4 words the
@@ -282,7 +282,7 @@ pub fn placement_check(
 
 // -------------------------------------------------------------------- atlases
 
-/// Native glyphs keep their original contiguous publication. Optional font
+/// The game's glyphs keep their original contiguous publication. Optional font
 /// cells use shared source chunks, so each label does not own a large copy of
 /// the same supersampled glyph span.
 pub(crate) fn build_atlases(
@@ -314,13 +314,12 @@ fn slot_tiles<'a>(
     }
 }
 
-/// The slots whose tile the console's glyph path actually draws.
+/// The slots whose tile the game's glyph path actually draws.
 ///
-/// `PutText` takes the tile base from the page's pointer in the text message
-/// object (USA 0x002B94A0-0x002B94D0) and skips a glyph whose page pointer is
-/// null (`beqz t2` at 0x002B94D8), so an unattached page draws nothing. The
-/// cache blit (0x002B94F0-0x002B9608) reads `base + (index << 9)` with no
-/// bound, so an index past the member reads on into the memory that follows
+/// The text output takes the tile base from the page's pointer in the text
+/// message object and skips a glyph whose page pointer is null, so an
+/// unattached page draws nothing. The cache blit reads `base + (index << 9)`
+/// with no bound, so an index past the member reads on into the memory that follows
 /// it, which [`lycoris_formats::font::TilePage::tile`] answers where it is
 /// known. A slot neither answers is left out here, so its one glyph finds no
 /// atlas and is reported missing while the rest of its box is drawn.
@@ -808,8 +807,8 @@ struct Pending {
     page: LaidPage,
     revealed: usize,
     priority: u16,
-    /// Whether `PutText`'s shadow sprites are drawn here from the glyphs'
-    /// `[mes+0x04]` ([`text_layout::GlyphQuad::shadow_rect`]). The name text
+    /// Whether the text output's shadow sprites are drawn here from the
+    /// glyphs' shadow offset ([`text_layout::GlyphQuad::shadow_rect`]). The name text
     /// is not: the name window primitive moves its shadow sprites and
     /// rewrites their alpha every frame, so a published name run goes
     /// through [`push_name_glyph_items`] with its record's ramp instead.
@@ -820,9 +819,9 @@ struct Pending {
     run: TextRun,
 }
 
-/// One run's glyph sprites in `PutText`'s creation order: a glyph's shadow
-/// sprite, when it draws one, just before the glyph's own (USA 0x002B9740,
-/// 0x002B97F0), one priority behind it.
+/// One run's glyph sprites in the text output's creation order: a glyph's
+/// shadow sprite, when it draws one, just before the glyph's own, one
+/// priority behind it.
 fn push_glyph_items(
     items: &mut Vec<OverlayItem>,
     quads: &[text_layout::GlyphQuad],
@@ -920,7 +919,7 @@ pub fn compose(
                 out.diagnostics.push(LiveMessageDiagnostic {
                     code: "message.live-packet-absent".to_owned(),
                     summary: format!(
-                        "dialogue runtime+0xB8 names packet {index} and the attached RMF's offset table has no such packet"
+                        "the dialogue names packet {index} and the attached RMF's offset table has no such packet"
                     ),
                     evidence: format!(
                         "the RMF at {:#010X} declares {} packet(s)",
@@ -1034,7 +1033,7 @@ pub fn compose(
                     "the name plate at {:#010X} is drawing {} glyph(s) and the live page carries no 0E 4E name window record naming a speaker, so its roster character is unknown",
                     window.address, window.glyph_count
                 ),
-                evidence: "disp passes the character as set text chara name([name window param+0x04], [+0x06]) and the primitive keeps only Init's own id at +0x188, so nothing in the object answers it"
+                evidence: "the speaker is passed in from the name window record when the plate is drawn, and the plate object keeps only its own id, so nothing in the object answers it"
                     .to_owned(),
             });
             continue;
@@ -1046,7 +1045,7 @@ pub fn compose(
                     "the live page's name window record asks for mode {} and only mode 1, the speaker's roster name, is reproduced here",
                     request.mode & 3
                 ),
-                evidence: "name window: cmd[4] & 3 chooses frame-out, the roster name or RMF message cmd[8] through rmf start simple"
+                evidence: "name window: cmd[4] & 3 chooses frame-out, the roster name or RMF message cmd[8]"
                     .to_owned(),
             });
             continue;
@@ -1061,7 +1060,7 @@ pub fn compose(
                      answered no glyph ids",
                     request.character
                 ),
-                evidence: "set text chara name reads [[[gpCharaManager+0x54]+0x20] + 880*character] + 12 + 0x2C"
+                evidence: "the name is read from the character parameter table: 880 bytes per character, glyph ids at byte 12 + 0x2C"
                     .to_owned(),
             });
             continue;
@@ -1147,7 +1146,7 @@ pub fn compose(
 
     // ---- atlases, then quads, then the placement check --------------------
     if !pending.is_empty() {
-        // The console-comparison path is the reference picture and always
+        // The savestate-comparison path is the reference picture and always
         // draws the game's own glyph images.
         let (atlases, images) = build_atlases(font, None, &slots, ATLAS_FIRST_KEY, None)?;
         out.images = images;
@@ -1184,7 +1183,7 @@ pub fn compose(
     // ---- the balloon and the talk cursor ----------------------------------
     if let Some(control) = state.control {
         out.state.push(format!(
-            "Live talk primitive control at {:#010X}: balloon helper {:#010X} (type {}, mirror {}), cursor helper {:#010X} mode {}, cursor position {:?}",
+            "Live talk control at {:#010X}: balloon helper {:#010X} (type {}, mirror {}), cursor helper {:#010X} mode {}, cursor position {:?}",
             control.address,
             control.balloon,
             control.balloon_type,
@@ -1225,9 +1224,9 @@ pub fn compose(
         if control.balloon == 0 {
             out.diagnostics.push(LiveMessageDiagnostic {
                 code: "overlay.message-box-absent".to_owned(),
-                summary: "no balloon exists on this frame: talk primitive control+0x04, the helper create balloon stores, is null"
+                summary: "no balloon exists on this frame: the talk control's balloon pointer is null"
                     .to_owned(),
-                evidence: "create balloon builds it from get paf address(3, 3) and (3, 4) with the PAF1 magic checked and anchors it through balloon anchor table / get balloon position; with no helper there is no sequence and no primitive to read, so nothing is invented for it"
+                evidence: "a balloon is built from PAF slot 3 members 3 and 4 (PAF1 magic checked) and placed through the balloon anchor table; with no balloon there is no sequence and no primitive to read, so nothing is invented for it"
                     .to_owned(),
             });
         } else {
@@ -1248,16 +1247,16 @@ pub fn compose(
                     &slots,
                     anim,
                     "message-box",
-                    "not composited: the balloon's texels are the 2-D texture page get tpage allocates from [group+0xE8]'s own loaded files, which this path does not resolve",
+                    "not composited: the balloon's texels are a 2-D texture page allocated from the primitive group's own loaded files, which this path does not resolve",
                 )?);
             }
             out.diagnostics.push(LiveMessageDiagnostic {
                 code: "overlay.message-box-not-composited".to_owned(),
                 summary: format!(
-                    "a balloon is live (talk primitive control+0x04 = {:#010X}, type {}, mirror {}); its geometry is now read from the resident PAF and its texels are not",
+                    "a balloon is live (balloon {:#010X}, type {}, mirror {}); its geometry is read from the resident PAF and its texels are not",
                     control.balloon, control.balloon_type, control.balloon_mirror
                 ),
-                evidence: "create balloon, get paf address(3, 3)/(3, 4); the texture page comes from make texture page through get tpage"
+                evidence: "the balloon is PAF slot 3 members 3 and 4; its texels come from the primitive group's 2-D texture pages"
                     .to_owned(),
             });
         }
@@ -1286,7 +1285,7 @@ pub fn compose(
                         )
                     } else {
                         format!(
-                            "composited: {} quad(s) sampling the 2-D texture page get tpage selects",
+                            "composited: {} quad(s) sampling the cursor's 2-D texture page",
                             composed.items.len()
                         )
                     };
@@ -1300,22 +1299,22 @@ pub fn compose(
                         out.diagnostics.push(LiveMessageDiagnostic {
                             code: "overlay.talk-cursor-not-composited".to_owned(),
                             summary: format!(
-                                "the talk cursor is live (talk primitive control+0x00 = {:#010X}, +0x2E mode {}) and no quad was produced: {}",
+                                "the talk cursor is live (cursor {:#010X}, mode {}) and no quad was produced: {}",
                                 control.cursor,
                                 control.cursor_mode,
                                 composed.notes.join("; "),
                             ),
-                            evidence: "cursor animation reads get paf address(3, mode); the texels are the page make texture page through get tpage selects out of [group+0xE8]"
+                            evidence: "the cursor is PAF slot 3, member = its mode; its texels are a 2-D texture page from the primitive group's loaded files"
                                 .to_owned(),
                         });
                     } else {
                         out.diagnostics.push(LiveMessageDiagnostic {
                             code: "overlay.talk-cursor-composited".to_owned(),
                             summary: format!(
-                                "the talk cursor is drawn from the console's own resident data: \
+                                "the talk cursor is drawn from the savestate's own resident data: \
                                  {} quad(s) at priority {}, geometry from PAF slot 3 member \
                                  {} at clock {} and texels from the 2-D texture page; \
-                                 {} field(s) of it still agree with the console's own \
+                                 {} field(s) of it still agree with the savestate's own \
                                  primitive and {} disagree — {}",
                                 composed.items.len(),
                                 overlay::priority::TALK_CURSOR,
@@ -1329,7 +1328,7 @@ pub fn compose(
                                 report.disagreements(),
                                 report.summary(),
                             ),
-                            evidence: "cursor animation sets set priority(50) and [helper+0x0C] = 0, so the page is attach texture's ucSystemTextureDat slot 0; slot 8's word gives make texture page the PSM and CLUT selector get tpage turns into TEX0"
+                            evidence: "the cursor draws at priority 50 on its helper's texture slot 0, the system texture page; slot 8's word gives the PSM and CLUT selector that become TEX0"
                                 .to_owned(),
                         });
                         out.items.extend(composed.items);
@@ -1343,10 +1342,10 @@ pub fn compose(
                 None => out.diagnostics.push(LiveMessageDiagnostic {
                     code: "overlay.talk-cursor-sequence-absent".to_owned(),
                     summary: format!(
-                        "talk primitive control+0x10 names sequence id {:#010X} and no live prim anim seq carries it",
+                        "the talk control names cursor sequence id {:#010X} and no live primitive animation sequence carries it",
                         control.cursor_slot
                     ),
-                    evidence: "change frame matches [node+0x14] along [gpCPrimAnim+0x00]"
+                    evidence: "a sequence is found by its id along the live primitive animation list"
                         .to_owned(),
                 }),
             }
@@ -1363,7 +1362,7 @@ pub fn compose(
             &sprite,
             first_sequence + u32::try_from(out.items.len()).unwrap_or(0),
         )?;
-        // The computed rectangle against the console's own submission, the same
+        // The computed rectangle against the savestate's own submission, the same
         // measure the glyph runs take: `PRIM` and the four `XYZ2` words the
         // frame froze, never a picture.
         if let Some(item) = &composed.item
@@ -1386,7 +1385,7 @@ pub fn compose(
             }
             composed.state.push(format!(
                 "Live name plate: PRIM {prim:#06X}, placement deviation {worst:.4} draw-target \
-                 pixel(s) against the console's own XYZ2 words"
+                 pixel(s) against the savestate's own XYZ2 words"
             ));
         }
         let report = SpriteSequenceReport {
@@ -1414,7 +1413,7 @@ pub fn compose(
             }],
             note: match &composed.item {
                 Some(_) => format!(
-                    "composited: init authors this sprite in code — it is not PAF data — and its texels are the 2-D texture page make texture page(1, 0, 1, 36) resolves: slot {}, {}, {}",
+                    "composited: this sprite is authored in code — it is not PAF data — and its texels are the 2-D texture page bound as (1, 0, 1, 36): slot {}, {}, {}",
                     composed.slot, composed.binding_summary, composed.geometry_summary,
                 ),
                 None => format!(
@@ -1442,11 +1441,11 @@ pub fn compose(
                 out.diagnostics.push(LiveMessageDiagnostic {
                     code: "overlay.name-plate-background-composited".to_owned(),
                     summary: format!(
-                        "the name plate's background at {:#010X} is drawn from the console's own \
+                        "the name plate's background at {:#010X} is drawn from the savestate's own \
                          resident page at priority {}: {}, {}; its four corners \
                          ({}) lie on one plane, so overlay::composite_pixel answers it with \
                          interpolated_corner and the strip's triangle split is unobservable. {} \
-                         field(s) of it agree with the console's own primitive and {} disagree — \
+                         field(s) of it agree with the savestate's own primitive and {} disagree — \
                          {}",
                         sprite.address,
                         sprite.depth,
@@ -1462,7 +1461,7 @@ pub fn compose(
                         composed.disagreements.len(),
                         report.summary(),
                     ),
-                    evidence: "Init calls set priority(97), seeds the four corners and make texture page(1, 0, 1, 36) = TCC 1, TFX MODULATE, CLUT selector 1, PSMT4HL, on the helper's own slot byte [helper+0x0C]; get tpage forwards that slot and get tpage turns it into the TEX0 pair"
+                    evidence: "the plate is created at priority 97 with its four corners seeded and texture page (1, 0, 1, 36) = TCC 1, TFX MODULATE, CLUT selector 1, PSMT4HL, on its helper's own texture slot, which becomes the TEX0 pair"
                         .to_owned(),
                 });
                 if !item.flat() {
@@ -1475,7 +1474,7 @@ pub fn compose(
                              and truncates",
                             ramp_axis(sprite.colours.as_slice()),
                         ),
-                        evidence: "sprite gx create's PRIM base 0x020C sets IIP and savestate 5's live packet holds PRIM 0x35C with four RGBAQ words; name window primitive process animates them"
+                        evidence: "the sprite's PRIM base 0x020C sets IIP and a live packet holds PRIM 0x35C with four RGBAQ words; the name window animates them"
                             .to_owned(),
                     });
                 }
@@ -1493,7 +1492,7 @@ pub fn compose(
                     sprite.address,
                     composed.notes.join("; "),
                 ),
-                evidence: "init creates the helper at priority 97 and make texture page(1, 0, 1, 36) names its page"
+                evidence: "the plate's helper sits at priority 97 on texture page (1, 0, 1, 36)"
                     .to_owned(),
             }),
         }
@@ -1502,7 +1501,7 @@ pub fn compose(
     // ---- the portrait -----------------------------------------------------
     if let Some(bustup) = state.bustup {
         out.state.push(format!(
-            "Live talk bustup total control at {:#010X}: locked {}, cameras {:#010X}/{:#010X}, bust-ups {:#010X}/{:#010X}",
+            "Live bust-up control at {:#010X}: locked {}, cameras {:#010X}/{:#010X}, bust-ups {:#010X}/{:#010X}",
             bustup.address,
             bustup.locked,
             bustup.cameras[0],
@@ -1517,20 +1516,20 @@ pub fn compose(
                     "{} live bust-up(s); the portrait is a character drawn through its own camera into the same draw target, not a 2-D quad",
                     bustup.live()
                 ),
-                evidence: "bustup disp; set bustup camera parameter writes fov 0x3F060A92 into camera+0x260 and aspect 4/3 * 15/14 * height / width into +0x27C, multiplying both by 4/3 in widescreen"
+                evidence: "the bust-up camera takes fov 0x3F060A92 and aspect 4/3 * 15/14 * height / width, both multiplied by 4/3 in widescreen"
                     .to_owned(),
             });
         } else {
             // Not a gap: the *reason* nothing is composited for the portrait is
-            // that the console had none, and that is worth stating by name so
+            // that the savestate had none, and that is worth stating by name so
             // an empty portrait region is never read as a missing feature.
             out.diagnostics.push(LiveMessageDiagnostic {
                 code: "overlay.portrait-absent".to_owned(),
                 summary: format!(
-                    "no bust-up exists on this frame: talk bustup total control+0x3C and +0x40, the two slots talk bustup total control create fills, are both null (locked byte +0x45 = {}, cameras {:#010X}/{:#010X}), so no portrait is composited and none is invented",
+                    "no bust-up exists on this frame: both bust-up slots of the bust-up control are null (locked {}, cameras {:#010X}/{:#010X}), so no portrait is composited and none is invented",
                     bustup.locked, bustup.cameras[0], bustup.cameras[1]
                 ),
-                evidence: "bustup disp dispatches on its mode byte: 0 search bustup then set visiblity(false), 1 talk bustup total control create, 2 search bustup then erase start(2.0f, fade); the drawn object is a character through the camera set bustup camera parameter configures, in the same 576x416 target as the scene, so a bust-up would reach the picture through live_actors.rs and never as an OverlayItem"
+                evidence: "the bust-up mode byte hides (0), creates (1) or fades out over 2.0 (2) a bust-up; the drawn object is a character seen through the bust-up camera, in the same 576x416 target as the scene, so a bust-up would reach the picture through live_actors.rs and never as an OverlayItem"
                     .to_owned(),
             });
         }
@@ -1563,22 +1562,22 @@ pub struct PafIdentity {
 }
 
 /// One primitive of a live sequence, evaluated from the resident PAF and
-/// compared field by field against the primitive the console actually held.
+/// compared field by field against the primitive the savestate actually held.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpritePrimitiveReport {
     pub index: usize,
 
     pub address: u32,
-    /// `+0x14`/`+0x16` as the console left it.
+    /// The position as the savestate left it.
     pub live_position: [i16; 2],
-    /// `+0x18`/`+0x1A`, `+0x1C`/`+0x1E`, `+0x20`/`+0x22`.
+    /// The source UV, origin and size halfword pairs.
     pub live_source_uv: [u16; 2],
     pub live_origin: [u16; 2],
     pub live_size: [u16; 2],
-    /// `+0x30`..; one word on the 52-byte class, four on the 80-byte one.
+    /// The colour words: one on the 52-byte class, four on the 80-byte one.
     pub live_colours: Vec<u32>,
     /// `field: computed != live` for every field the PAF sets, empty when the
-    /// evaluation reproduces the console's own words exactly.
+    /// evaluation reproduces the savestate's own words exactly.
     pub disagreements: Vec<String>,
     /// Fields the PAF set and the evaluation matched.
     pub agreements: usize,
@@ -1611,7 +1610,7 @@ impl SpritePrimitiveReport {
 }
 
 /// One live 2-D producer this path reads: either a PAF sequence evaluated at
-/// the console's own clock, or a primitive the engine authored in code.
+/// the savestate's own clock, or a primitive the engine authored in code.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpriteSequenceReport {
     /// `talk-cursor`, `name-plate-background`, ... — the producer.
@@ -1622,10 +1621,10 @@ pub struct SpriteSequenceReport {
 
     pub clock: f32,
     pub duration: f32,
-    /// `+0x13` bits 6-7, and bit 5's direction.
+    /// The sequence flag byte's bits 6-7, and bit 5's direction.
     pub loop_mode: String,
     pub reversed: bool,
-    /// The timestamp `+0x40` was left on, which is the first block the clock
+    /// The timestamp the pending pointer was left on, which is the first block the clock
     /// has not reached.
     pub pending_timestamp: Option<u16>,
     /// The block the pending pointer actually lands on, for the check that the
@@ -1646,7 +1645,7 @@ impl SpriteSequenceReport {
     pub fn summary(&self) -> String {
         let paf = match self.paf {
             Some(paf) => format!(
-                "GetPafAddress({}, {}) at {:#010X} (disc {} sector {})",
+                "PAF slot {} member {} at {:#010X} (disc {} sector {})",
                 paf.slot, paf.member, paf.address, paf.disc_file, paf.sector
             ),
             None => "no PAF".to_owned(),
@@ -1787,7 +1786,7 @@ fn identify_paf(
 }
 
 /// Evaluate one live sequence out of the resident PAF and compare every
-/// primitive against the console's own.
+/// primitive against the savestate's own.
 fn sequence_report(
     image: &EeMemory<'_>,
     slots: &[live::LivePafSlot],
@@ -1829,7 +1828,7 @@ fn sequence_report(
     let block = paf::Paf::parse(bytes, offset, &paf::Limits::default())?;
     let sequence = block.evaluate(anim.clock, anim.offset);
     report.pending_timestamp = block.pending_block(anim.clock).map(|b| b.timestamp);
-    // `+0x40` is the block the console's own walk stopped on.
+    // The pending pointer is the block the savestate's own walk stopped on.
     let expected = block
         .pending_block(anim.clock)
         .map(|b| u32::try_from(b.offset).unwrap_or(u32::MAX) + identity.archive);
@@ -1863,10 +1862,10 @@ pub const PAGE_FIRST_KEY: u64 = 0x0200;
 pub const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 /// Texels one decoded page may hold.
 pub const MAX_PAGE_TEXELS: usize = 1024 * 1024;
-/// Slots the table walk will accept, so a wild `[group+0xF8]` is refused.
+/// Slots the table walk will accept, so a wild slot count is refused.
 pub const MAX_PAGE_SLOTS: u16 = 256;
 
-/// One 2-D texture slot as the console left it.
+/// One 2-D texture slot as the savestate left it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LivePageSlot {
     pub slot: u16,
@@ -1876,7 +1875,7 @@ pub struct LivePageSlot {
     pub status: u16,
 
     pub file: u32,
-    /// The record's `+0x17A`, the PSM a `-1` argument falls back to.
+    /// The record's PSM byte, the PSM a `-1` argument falls back to.
     pub psm: u8,
 
     pub tex0: u64,
@@ -1906,7 +1905,7 @@ pub struct LivePageTable {
     pub clut_base: u16,
 }
 impl LivePageTable {
-    /// Read the table, or `None` when `gpCPrimitiveGroup` is null.
+    /// Read the table, or `None` when the primitive group pointer is null.
     pub fn read(memory: &EeMemory<'_>) -> io::Result<Option<Self>> {
         let group = memory.u32_at(PRIMITIVE_GROUP)?;
         let Some(group) = memory.pointer(group, 0x110) else {
@@ -1915,7 +1914,7 @@ impl LivePageTable {
         let count = memory.u16_at(group + 0xF8)?;
         if count > MAX_PAGE_SLOTS {
             return Err(other(format!(
-                "gpCPrimitiveGroup declares {count} texture slots, above the \
+                "the primitive group declares {count} texture slots, above the \
                  {MAX_PAGE_SLOTS} slot budget"
             )));
         }
@@ -1927,7 +1926,7 @@ impl LivePageTable {
             clut_base: memory.u16_at(group + 0xFC)?,
         }))
     }
-    /// One slot, or `None` past `[group+0xF8]`.
+    /// One slot, or `None` past the slot count.
     pub fn slot(&self, memory: &EeMemory<'_>, slot: u16) -> io::Result<Option<LivePageSlot>> {
         if slot >= self.count {
             return Ok(None);
@@ -1971,7 +1970,7 @@ fn read_texture_page(memory: &EeMemory<'_>, address: u32) -> io::Result<paf::Tex
     let magic = memory.bytes(address, 4)?;
     if &magic[..3] != b"FIS" {
         return Err(other(format!(
-            "the page at {address:#010X} is not an FIS, which set texture inf refuses"
+            "the page at {address:#010X} is not an FIS, so it is refused"
         )));
     }
     let header = memory.u32_at(address + 0x1C)?;
@@ -1996,7 +1995,7 @@ fn read_texture_page(memory: &EeMemory<'_>, address: u32) -> io::Result<paf::Tex
 }
 
 /// The primitives one live sequence leaves at its own clock, with the address
-/// of each console primitive.
+/// of each savestate primitive.
 ///
 /// This is [`sequence_report`]'s evaluation, kept separate so the reporting
 /// path stays exactly what it was.
@@ -2055,7 +2054,7 @@ fn compose_sequence(
     }
     let Some(pages) = pages else {
         out.notes
-            .push("gpCPrimitiveGroup is null, so no texture slot table exists".to_owned());
+            .push("the primitive group is null, so no texture slot table exists".to_owned());
         return Ok(out);
     };
     let Some((sequence, addresses)) = sequence_primitives(image, slots, anim)? else {
@@ -2131,13 +2130,13 @@ fn compose_sequence(
 pub struct NamePlateComposition {
     pub item: Option<OverlayItem>,
     pub images: Vec<OverlayImage>,
-    /// The texture slot `[helper+0x0C]` named.
+    /// The texture slot the helper named.
     pub slot: u16,
     /// The resolved `TEX0` fields, in one line.
     pub binding_summary: String,
     /// The computed rectangle and the texels it addresses, in one line.
     pub geometry_summary: String,
-    /// Fields compared against the console's own primitive that disagree.
+    /// Fields compared against the savestate's own primitive that disagree.
     pub disagreements: Vec<String>,
     /// Fields compared that agree.
     pub agreements: usize,
@@ -2182,7 +2181,7 @@ fn sprite_g_draw_rect(
     Ok(Some((prim, [low[0], low[1], high[0], high[1]])))
 }
 
-/// Compose the plate's background from the console's own fields.
+/// Compose the plate's background from the savestate's own fields.
 ///
 /// Everything here is *read*: the sprite's own geometry and colours, the
 /// helper's texture slot, the group's slot table and the decoded page. The one
@@ -2199,10 +2198,9 @@ fn compose_name_plate(
         slot: NAME_PLATE_TEXTURE_SLOT,
         ..NamePlateComposition::default()
     };
-    // The same control the shadow, fog and PAF-sprite waves use, so a before
-    // column is measured from one build rather than quoted from an earlier one.
-    // `LYCORIS_OVERLAY_NAME_PLATE=off` is the narrower one: it leaves the talk
-    // cursor composited, which is the configuration the previous wave measured.
+    // `LYCORIS_OVERLAY_SPRITES=off` turns off every 2-D sprite;
+    // `LYCORIS_OVERLAY_NAME_PLATE=off` is narrower and leaves the talk cursor
+    // composited.
     if std::env::var_os("LYCORIS_OVERLAY_SPRITES").is_some_and(|value| value == "off") {
         out.notes
             .push("LYCORIS_OVERLAY_SPRITES=off, so no 2-D sprite is composited".to_owned());
@@ -2221,15 +2219,15 @@ fn compose_name_plate(
     };
     let Some(pages) = LivePageTable::read(image)? else {
         out.notes
-            .push("gpCPrimitiveGroup is null, so no texture slot table exists".to_owned());
+            .push("the primitive group is null, so no texture slot table exists".to_owned());
         return Ok(out);
     };
-    // `[group+0x118]`, the extra x scale attribute bit 27 asks for. The overlay
+    // The group's extra x scale, which attribute bit 27 asks for. The overlay
     // item carries no second scale, so anything but the identity is refused.
     let wide = image.f32_at(pages.group + 0x118)?;
     if sprite.masked_word & lycoris_formats::paf::ATTRIBUTE_WIDE_SCALE != 0 && wide != 1.0 {
         out.notes.push(format!(
-            "sprite+0x0C bit 27 asks for the group's own x scale [group+0x118] = {wide}, which is \
+            "the sprite's attribute bit 27 asks for the group's own x scale {wide}, which is \
              not the identity and which the overlay item cannot carry"
         ));
         return Ok(out);
@@ -2260,7 +2258,7 @@ fn compose_name_plate(
     };
     let binding = page.binding(entry.psm);
     out.binding_summary = format!(
-        "disc file {} through PSM {:#04X} CSA {} CBP [group+0xFC] + {} (TCC {}, TFX {})",
+        "disc file {} through PSM {:#04X} CSA {} CBP group CLUT base + {} (TCC {}, TFX {})",
         entry.file, binding.psm, binding.csa, binding.clut_block, binding.tcc, binding.tfx
     );
     out.state.push(format!(
@@ -2296,7 +2294,7 @@ fn compose_name_plate(
     )?
     else {
         out.notes.push(
-            "sprite+0x0C hides the primitive or its size is zero, so set sprite emits no rectangle"
+            "the sprite's attribute word hides the primitive or its size is zero, so no rectangle is emitted"
                 .to_owned(),
         );
         return Ok(out);
@@ -2437,8 +2435,8 @@ pub fn name_plates_live(snapshot: &lycoris_engine::message::MessageSnapshot) -> 
     snapshot.windows.name_disp_routed && snapshot.windows.name_disp.is_some()
 }
 
-/// The alphas `CNameWindowPrimitive::Process` (USA 2F4E00..2F519C) writes
-/// into one name run's glyph sprites (`+0x68`) and their shadows (`+0xE8`).
+/// The alphas the name window primitive's process writes into one name run's
+/// glyph sprites and their shadows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct NameTextRamp {
     text: u8,
@@ -2446,9 +2444,9 @@ struct NameTextRamp {
 }
 
 /// One name run's sprites as the name window primitive leaves them: the
-/// shadow sprite `PutText` created just before each glyph, one priority
-/// behind it, moved by `RefreshPrimPosition` (USA 2F564C, 2F5654, 2F5818)
-/// to two plane units right of and below the glyph, with the ramp's alpha
+/// shadow sprite the text output created just before each glyph, one
+/// priority behind it, moved by the position refresh to two plane units
+/// right of and below the glyph, with the ramp's alpha
 /// in the glyph and 0.4 of it in the shadow.
 fn push_name_glyph_items(
     items: &mut Vec<OverlayItem>,
@@ -2484,11 +2482,11 @@ fn push_name_glyph_items(
 /// What one name plate's text is drawn from.
 #[derive(Debug, Clone, Copy)]
 enum NameText<'a> {
-    /// `SetTextCharaName` (USA 2F5DB0): the speaker's name glyph ids.
+    /// A speaker's name: the name glyph ids.
     Words(&'a [u16]),
-    /// `SetTextSimple` (USA 2F5C60): a packet of the attached RMF.
+    /// A packet of the attached RMF.
     Packet(u16, &'a [u8]),
-    /// `_SetText` (USA 2F5A68): three Shift-JIS 81 48 marks.
+    /// An anonymous name: three Shift-JIS 81 48 marks.
     Anonymous,
 }
 
@@ -2530,8 +2528,8 @@ fn lay_name_text(
     )))
 }
 
-/// The first glyph sprite's x and the span to the last one's right edge:
-/// `_SetText`'s `+0x194` (USA 2F5940..2F5970). Spaces make no sprite.
+/// The first glyph sprite's x and the span to the last one's right edge,
+/// the text width the name window keeps. Spaces make no sprite.
 fn name_glyph_span(page: &LaidPage) -> Option<(i32, i32)> {
     let mut drawn = page
         .lines
@@ -2561,9 +2559,9 @@ fn shift_name_glyphs(page: &mut LaidPage, delta: i32) {
     }
 }
 
-/// `_SetText` (USA 2F5978..2F5A2C): a name whose right edge, measured from
-/// where it was laid, plus 60 passes 256 stretches the plate to that width
-/// (`+0x18C`); `None` is a name with no glyph, which keeps 256.
+/// A name whose right edge, measured from where it was laid, plus 60 passes
+/// 256 stretches the plate to that width; `None` is a name with no glyph,
+/// which keeps 256.
 #[must_use]
 pub fn name_plate_full_width(text_right_edge: Option<i32>) -> i32 {
     use lycoris_engine::message::window::name_disp;
@@ -2573,9 +2571,8 @@ pub fn name_plate_full_width(text_right_edge: Option<i32>) -> i32 {
     })
 }
 
-/// Where a name's first glyph sprite starts (`RefreshPrimPosition`, USA
-/// 2F561C..2F5784): 20 right of the anchor, or, mirrored, the name's own
-/// width (`+0x194`) and 20 left of it.
+/// Where a name's first glyph sprite starts: 20 right of the anchor, or,
+/// mirrored, the name's own text width and 20 left of it.
 #[must_use]
 pub fn name_text_start(anchor_x: i32, mirror: bool, text_span: i32) -> i32 {
     if mirror {
@@ -2585,10 +2582,10 @@ pub fn name_text_start(anchor_x: i32, mirror: bool, text_span: i32) -> i32 {
     }
 }
 
-/// One record's plate sprite as `Process` left it (USA 2F4B30, 2F4D20..):
-/// `width` texels of the page with the two corner alphas, drawn `+0x3C` =
-/// `full_width / 256` wide; a mirrored sprite starts its full width left of
-/// the anchor (`RefreshPrimPosition`, USA 2F55C0).
+/// One record's plate sprite as the name window's process left it: `width`
+/// texels of the page with the two corner alphas, drawn with an x scale of
+/// `full_width / 256`; a mirrored sprite starts its full width left of the
+/// anchor.
 pub fn name_plate_sprite(
     record: &lycoris_engine::message::window::NamePlateSnapshot,
     full_width: i32,
@@ -2623,9 +2620,9 @@ pub fn name_plate_wipe_uv(uv: [f32; 4], width: u16) -> [f32; 4] {
     [uv[0], uv[1], uv[0] + (uv[2] - uv[0]) * share, uv[3]]
 }
 
-/// Window 6's plates from the engine's own records (`CCharaNameDispWindow`):
-/// each live record's sprite at the width and corner alphas its `Process`
-/// left, and its name run with the text ramp's alphas.
+/// Window 6's plates from the engine's own name-display records: each live
+/// record's sprite at the width and corner alphas its process left, and its
+/// name run with the text ramp's alphas.
 #[allow(clippy::too_many_arguments)]
 fn compose_name_plates(
     out: &mut LiveMessageOverlay,
@@ -2704,20 +2701,20 @@ fn compose_name_plates(
                     "window 6 record {index} (state {}) names {wanted} and this tick publishes no text for it, so the record is left out",
                     record.state,
                 ),
-                evidence: "Disp takes the text from SetTextSimple(param+0x12, param+0x14) or SetTextCharaName(param+0x04, param+0x06); a published snapshot carries the personal name words and the live talk's own packet only"
+                evidence: "the plate's text is either a message or a character's name, both named by the record; a published snapshot carries the personal name words and the live talk's own packet only"
                     .to_owned(),
             });
             continue;
         }
-        // `_SetText` measures the name itself (USA 2F5940..2F5A2C) before
-        // the anonymous marks replace its sprites (2F5A30).
+        // The name itself is measured before the anonymous marks replace
+        // its sprites.
         let measured = named.as_ref().and_then(name_glyph_span);
         let full_width =
             name_plate_full_width(measured.map(|(first, span)| first + span - origin[0]));
         let mut laid = if !param.anonymous {
             named
         } else if named.is_some() && measured.is_none() {
-            // USA 2F5918: a name with no glyph returns before the marks.
+            // A name with no glyph returns before the marks.
             None
         } else {
             let marks = lay_name_text(font, style, origin, NameText::Anonymous)?;
@@ -2728,7 +2725,7 @@ fn compose_name_plates(
                               attached font has no Shift-JIS 81 48 entry, so no substitute glyph is \
                               drawn"
                         .to_owned(),
-                    evidence: "set text creates three Shift-JIS 81 48 characters and routes them through text outfor sjis"
+                    evidence: "the anonymous name is three Shift-JIS 81 48 characters in the font"
                         .to_owned(),
                 });
             }
@@ -2736,7 +2733,7 @@ fn compose_name_plates(
         };
         // The engine's text pool (TextPool::name_plate_text): a plate with no
         // message draws no text, and a glyph that found no cell draws no
-        // sprite (PutText 2B9408 -> 2B9850).
+        // sprite.
         if record.dropped_glyphs == u32::MAX {
             laid = None;
         } else if record.dropped_glyphs != 0
@@ -2823,10 +2820,10 @@ fn compose_name_plates(
             None => out.diagnostics.push(LiveMessageDiagnostic {
                 code: "overlay.name-plate-background-page-unresolved".to_owned(),
                 summary: format!(
-                    "the published plate record {index} at ({}, {}) has its geometry from the primitive's own state and no texels: its page is 2-D texture slot 1, which lives in the console's VRAM and which a published snapshot does not carry",
+                    "the published plate record {index} at ({}, {}) has its geometry from the primitive's own state and no texels: its page is 2-D texture slot 1, which lives in GS memory and which a published snapshot does not carry",
                     record.x, record.y
                 ),
-                evidence: "Init make texture page(1, 0, 1, 36) with [helper+0x0C] = 1; the slot is filled by load texture file from disc file 189 + 1"
+                evidence: "the plate uses texture page (1, 0, 1, 36) on texture slot 1, which is filled from disc file 189 + 1"
                     .to_owned(),
             }),
         }
@@ -2878,7 +2875,7 @@ pub fn compose_published(
         .message_box
         .is_some_and(|window| window.drawable())
         && !snapshot.windows.message_box_text.is_empty();
-    // Window 6 runs its plates out after `_CbEnd` (USA 2F31E4) hides them, so
+    // Window 6 runs its plates out after the talk's end callback hides them, so
     // they can outlive the dialogue window by a few Runs.
     if !snapshot.window_open() && !message_box_text && !name_plates_live(snapshot) {
         return Ok(out);
@@ -2892,8 +2889,8 @@ pub fn compose_published(
     if let Some(page) = page {
         let revealed = snapshot.revealed.min(page.drawn);
 
-        // A page authoring a non-zero `02 21` (no shipped one does; ReMiX
-        // pages do) gets `PutText`'s shadow sprites from `push_glyph_items`.
+        // A page authoring a non-zero `02 21` (no shipped one does; modded
+        // pages can) gets the text output's shadow sprites from `push_glyph_items`.
         let bank = font::DIALOGUE_BANK;
         slots.extend(page_slots(page, revealed, bank));
         pending.push(Pending {
@@ -2920,12 +2917,12 @@ pub fn compose_published(
     }
 
     // ---- the name plate ----------------------------------------------------
-    // A name command with `cmd[4]` bit 3 goes to window 5 (USA
-    // _CbNameWindow 2F2814), whose plate `compose_presented_with_name_asset`
-    // draws from `WindowsSnapshot::map_name`.
+    // A name command with `cmd[4]` bit 3 goes to window 5, whose plate
+    // `compose_presented_with_name_asset` draws from
+    // `WindowsSnapshot::map_name`.
     if snapshot.windows.name_disp_routed {
-        // The talk's name commands reach window 6 (USA _CbNameWindow
-        // 2F29A0..2F29E4), so its records are the whole picture: the wipe,
+        // The talk's name commands reach window 6, so its records are the
+        // whole picture: the wipe,
         // both alpha ramps, the latched side and the shadow sprites.
         if let Some(disp) = snapshot.windows.name_disp {
             compose_name_plates(
@@ -3026,30 +3023,30 @@ pub fn compose_published(
                           attached font has no Shift-JIS 81 48 entry, so no substitute glyph is \
                           drawn"
                     .to_owned(),
-                evidence: "set text creates three Shift-JIS 81 48 characters and routes them through text outfor sjis"
+                evidence: "the anonymous name is three Shift-JIS 81 48 characters in the font"
                     .to_owned(),
             });
         }
 
         // The side the caller hands in is already the bust-up side inverted
-        // by the two Voice Only display modes (USA _CbNameWindow
-        // 2F2900..2F2934, published as `NameWindow::flipped`).
+        // by the two Voice Only display modes (published as
+        // `NameWindow::flipped`).
         out.diagnostics.push(LiveMessageDiagnostic {
             code: "overlay.name-transition-unresolved".to_owned(),
             summary: "the name text and plate are drawn at their settled geometry: no talk name command has reached window 6 through the window manager in this session, so its records (the 12-unit wipe and the alpha ramps) are not published for this plate"
                 .to_owned(),
-            evidence: "name window primitive process owns the transition; WindowsSnapshot::name_disp_routed is false"
+            evidence: "the name window owns the transition; WindowsSnapshot::name_disp_routed is false"
                 .to_owned(),
         });
         if let Some(laid) = name_page {
             out.diagnostics.push(LiveMessageDiagnostic {
                 code: "overlay.name-text-shadow-not-composited".to_owned(),
                 summary: format!(
-                    "the name run's message state+0x04 is {NAME_TEXT_SHADOW:#010X}, so the console draws a shadow pass behind it — the same glyph boxes offset by {:?} at priority {}, with the appear ramp's alpha scaled by {NAME_TEXT_SHADOW_ALPHA_SCALE} — and this fixed path, which has no ramp to scale, does not draw it; the routed window 6 path does",
+                    "the name run's text flags are {NAME_TEXT_SHADOW:#010X}, so the game draws a shadow pass behind it — the same glyph boxes offset by {:?} at priority {}, with the appear ramp's alpha scaled by {NAME_TEXT_SHADOW_ALPHA_SCALE} — and this fixed path, which has no ramp to scale, does not draw it; the routed window 6 path does",
                     lycoris_engine::message::window::name_disp::TEXT_SHADOW_OFFSET,
                     NAME_TEXT_PRIORITY + 1
                 ),
-                evidence: "set text writes mes+0x04 = 0x00010101 and the shadow output triple mes+0x4C/+0x50 = this+0xE8/32; put text's shadow create sprt is with z + 1 and refresh prim position (USA 2F564C, 2F5654, 2F5818) moves each shadow to its glyph + 2 / + 2; process scales its alpha by 0x3ECCCCCD. Savestate 5's name slot has five live shadow sprites"
+                evidence: "setting the name text writes the flags 0x00010101 and the shadow output colour; each shadow sprite is created at z + 1 and moved to its glyph + 2 / + 2, and its alpha is scaled by 0x3ECCCCCD. A live name slot holds five shadow sprites"
                     .to_owned(),
             });
             let revealed = laid.drawn;
@@ -3078,7 +3075,7 @@ pub fn compose_published(
                 sprites: Vec::new(),
             });
         }
-        // The background: geometry from `Init`'s own literals, texels only when
+        // The background: geometry from the plate's fixed layout, texels only when
         // the caller resolved the page. A published snapshot carries no VRAM.
         match plate.texture {
             Some(texture) => {
@@ -3107,9 +3104,9 @@ pub fn compose_published(
             None => out.diagnostics.push(LiveMessageDiagnostic {
                 code: "overlay.name-plate-background-page-unresolved".to_owned(),
                 summary: format!(
-                    "the published plate at {rect:?} has its geometry from init's own literals and no texels: its page is 2-D texture slot 1, which lives in the console's VRAM and which a published snapshot does not carry"
+                    "the published plate at {rect:?} has its geometry from its fixed layout and no texels: its page is 2-D texture slot 1, which lives in GS memory and which a published snapshot does not carry"
                 ),
-                evidence: "Init make texture page(1, 0, 1, 36) with [helper+0x0C] = 1; the slot is filled by load texture file from disc file 189 + 1"
+                evidence: "the plate uses texture page (1, 0, 1, 36) on texture slot 1, which is filled from disc file 189 + 1"
                     .to_owned(),
             }),
         }
@@ -3131,17 +3128,17 @@ pub fn compose_published(
     if snapshot.portraits.iter().any(|portrait| portrait.visible) {
         out.diagnostics.push(LiveMessageDiagnostic {
             code: "overlay.portrait-3d-not-drawn".to_owned(),
-            summary: "a published bust-up is visible; create bustup makes it a character drawn through the camera set bustup camera parameter configures, into the same target as the scene, so it is not an OverlayItem at all"
+            summary: "a published bust-up is visible; it is a character drawn through the bust-up camera into the same target as the scene, so it is not an OverlayItem at all"
                 .to_owned(),
-            evidence: "portrait visibility -> bustup disp -> talk bustup total control create; set bustup camera parameter"
+            evidence: "the portrait visibility record creates the bust-up and configures its camera"
                 .to_owned(),
         });
     } else {
         out.diagnostics.push(LiveMessageDiagnostic {
             code: "overlay.portrait-absent".to_owned(),
-            summary: "no bust-up is published for this window, and none is invented: talk bustup total control+0x3C/+0x40 — the two slots Create fills — are null in every software-renderer savestate this repository holds, 500/13's own Room and Char states included"
+            summary: "no bust-up is published for this window, and none is invented: both bust-up slots are null in every software-renderer savestate this repository holds"
                 .to_owned(),
-            evidence: "talk bustup total control create stores the talk bustup* at +0x3C + 4i; bustup disp is the only caller and portrait visibility the only record that reaches it"
+            evidence: "only the portrait visibility record creates a bust-up"
                 .to_owned(),
         });
     }
@@ -3187,9 +3184,9 @@ pub fn compose_published(
             out.diagnostics.push(LiveMessageDiagnostic {
                 code: "overlay.balloon-count-refused".to_owned(),
                 summary: format!(
-                    "the record asked for {refused} option(s); create balloon accepts only 2, 3 or 4 and takes its error arm for anything else, so the console draws no bubble either and the choice still runs"
+                    "the record asked for {refused} option(s); a balloon takes only 2, 3 or 4 options and draws no bubble for any other count, while the choice still runs"
                 ),
-                evidence: "create balloon's gate is slti v0, 2 / sltiu v0, 5 and, then error(250, ...)"
+                evidence: "an option count outside 2..=4 raises error 250"
                     .to_owned(),
             });
         }
@@ -3284,7 +3281,7 @@ pub fn compose_published(
                     paf::TALK_PAF_SLOT,
                     paf::SYSTEM_TEXTURE_SLOT
                 ),
-                evidence: "create balloon: get paf address(3, 3), (3, 4), [helper+0x0C] = 0"
+                evidence: "the balloon is PAF slot 3 members 3 and 4 on helper texture slot 0"
                     .to_owned(),
             }),
         }
@@ -3330,10 +3327,10 @@ pub fn compose_published(
             out.diagnostics.push(LiveMessageDiagnostic {
                 code: "overlay.balloon-options-absent".to_owned(),
                 summary: format!(
-                    "the choice declares {} option(s) and the runtime laid none: create balloon message's stream walk found no text past the record",
+                    "the choice declares {} option(s) and the runtime laid none: the balloon's option walk found no text past the record",
                     live.count
                 ),
-                evidence: "create balloon message's option walk is, each option ending at an opcode-0 record"
+                evidence: "the option walk reads each option up to an opcode-0 record"
                     .to_owned(),
             });
         }
@@ -3456,7 +3453,7 @@ pub fn compose_published(
 
     // ---- the talk cursor ---------------------------------------------------
     //
-    // Created **after** the glyphs, exactly as the console creates it: the
+    // Created **after** the glyphs, exactly as the game creates it: the
     // cursor's helper and the dialogue text share priority 50, and
     // `overlay::submission_order`'s creation-index tie-break is what puts the
     // indicator on top of the line.
@@ -3473,7 +3470,7 @@ pub fn compose_published(
                              {CURSOR_PAF_MEMBER} produced no drawable primitive at that clock: {}",
                             composed.notes.join("; ")
                         ),
-                        evidence: "cursor animation get paf address(3, mode); the seed attribute is 0x50000000"
+                        evidence: "the cursor is PAF slot 3, member = its mode; the seed attribute is 0x50000000"
                             .to_owned(),
                     });
                 }
@@ -3489,7 +3486,7 @@ pub fn compose_published(
                 summary: format!(
                     "page wait has raised cursor mode 2 at clock {clock}; its geometry is PAF slot 3 member {CURSOR_PAF_MEMBER} and its texels 2-D texture slot {CURSOR_TEXTURE_SLOT}, and this caller supplied neither"
                 ),
-                evidence: "page wait set cursor mode(2, ...); cursor animation get paf address(3, mode)"
+                evidence: "a page wait sets cursor mode 2; the cursor is PAF slot 3, member = its mode"
                     .to_owned(),
             }),
         }
@@ -3599,10 +3596,10 @@ pub struct PlatePage {
 }
 
 impl PlatePage {
-    /// Disc file 190 through `Init`'s own [`NAME_PLATE_TEXTURE_PAGE`] binding.
+    /// Disc file 190 through the plate's own [`NAME_PLATE_TEXTURE_PAGE`] binding.
     pub fn load(source: &dyn lycoris_formats::source::AssetSource) -> io::Result<Self> {
         let file = paf::texture_disc_file(PLATE_TEXTURE_INDEX)
-            .ok_or_else(|| other("2-D texture index 1 is outside GetTextureFileDatas' table"))?;
+            .ok_or_else(|| other("2-D texture index 1 is outside the 2-D texture file table"))?;
         let size = source.size(file)?;
         if size > MAX_OVERLAY_ASSET_BYTES as u64 {
             return Err(other(format!(
@@ -3622,7 +3619,7 @@ impl PlatePage {
             tfx: u8::try_from(tfx).unwrap_or_default(),
             selector,
         };
-        // The slot PSM is only the fallback for a `0xFF` operand; `Init` names
+        // The slot PSM is only the fallback for a `0xFF` operand; the plate names
         // its own, so the binding does not depend on a resident `TEX0` here.
         let binding = page.binding(psm);
         let rgba = decoded.rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
@@ -3695,7 +3692,7 @@ impl CursorPage {
             })?;
         let selection_sequence = archive
             .member(1, &paf::Limits::default())?
-            .ok_or_else(|| other("the native selection cursor PAF member 1 is absent"))?;
+            .ok_or_else(|| other("the selection cursor PAF member 1 is absent"))?;
         let selection_binding = selection_sequence
             .evaluate(0.0, [0, 0])
             .primitives
@@ -3804,7 +3801,7 @@ impl CursorPage {
             cycle
         };
         // Member 1 has mode 2 (ping-pong) and absolute scale keyframes.
-        // Native reverse Run reapplies reached blocks from the last backward;
+        // A reverse run reapplies reached blocks from the last backward;
         // it does not restart the pulse or choose the preceding forward key.
         let evaluated = if reversed {
             let mut reflected = sequence.clone();
@@ -3988,7 +3985,7 @@ impl WindowFramePage {
         let list = member(window::WINDOW_LIST_MEMBER)?;
         let cursor = member(window::WINDOW_CURSOR_MEMBER)?;
         let file = paf::texture_disc_file(u32::from(window::WINDOW_TEXTURE_SLOT))
-            .ok_or_else(|| other("2-D texture index 1 is outside GetTextureFileDatas' table"))?;
+            .ok_or_else(|| other("2-D texture index 1 is outside the 2-D texture file table"))?;
         let size = source.size(file)?;
         if size > MAX_OVERLAY_ASSET_BYTES as u64 {
             return Err(other(format!(
@@ -4344,7 +4341,7 @@ impl OverlayAssets {
             }
             Err(error) => {
                 notes.push(format!(
-                    "overlay.name-plate-page-unreadable: 2-D texture slot 1 (disc file {}) did not decode ({error}); the plate's geometry is still known from init's literals but no texel is substituted for it",
+                    "overlay.name-plate-page-unreadable: 2-D texture slot 1 (disc file {}) did not decode ({error}); the plate's geometry is still known from its fixed layout but no texel is substituted for it",
                     paf::texture_disc_file(PLATE_TEXTURE_INDEX).map_or(0, |file| file.0)
                 ));
                 None
@@ -4790,9 +4787,9 @@ fn draw_window_frame(
     // Member 2, the choice decoration, at the cursor's own row.
     if window.rows != 0 {
         let list_page = upload(images, &pages.list_binding)?;
-        // The underline is pool slot 1 and names its own page word. Uploading
-        // only the feather's binding drew it through the feather's palette,
-        // which is why the console's solid line arrived as a speckled band.
+        // The underline is pool slot 1 and names its own page word; drawn
+        // through the feather's binding it would take the feather's palette
+        // and turn a solid line into a speckled band.
         let underline_page = match pages.list_bindings.get(1) {
             Some(binding) if *binding != pages.list_binding => Some(upload(images, binding)?),
             _ => None,
@@ -4859,10 +4856,10 @@ fn draw_window_frame(
     Ok(drawn)
 }
 
-/// The shared CCampDtlCmtWinBase card keeps raw PAF depth (524 authors
-/// depths at or below 0x363), while the shop windows submit at `depth - 950`
-/// from depths near 0x3D6, so raw-depth ordering would put the card behind
-/// the list it opens over. Native GS depth puts it in front; keep its own
+/// The shared detail-comment card keeps raw PAF depth (524 authors depths
+/// at or below 0x363), while the shop windows submit at `depth - 950` from
+/// depths near 0x3D6, so raw-depth ordering would put the card behind the
+/// list it opens over. The game's GS depth puts it in front; keep its own
 /// depth order as the tie-break and submit it ahead of every shop window,
 /// behind only the full-screen colour fade.
 pub(crate) const SHOP_DETAIL_HELPER_PRIORITY: u32 = overlay::priority::COLOUR_FADE as u32 + 1;
@@ -4885,15 +4882,13 @@ fn plane_i16(value: f32) -> i16 {
 /// The colour [`overlay::obi_fallback_bars`] paints when the obi package could
 /// not be read.
 ///
-/// It is **not** the console's band. `2140#0.4/1~0`'s two bars sample a
+/// It is **not** the game's band. `2140#0.4/1~0`'s two bars sample a
 /// `256x128` material whose body is `(30, 29, 24)` and modulate it by a vertex
-/// gradient that runs `0x808080` at the outer edge to `0x000000` at the inner
-/// one, so the console's band fades from `24` at the picture edge to `0` where
-/// it meets the scene — the `5 - 500_13 Mid Scene` savestate reads exactly
-/// **23** in row 0 falling to **6** in row 12. This flat opaque black is the
-/// stand-in, and every item that carries it says so in its own note.
-/// `A = 128` is 1.0 on the GS's straight 0..255 alpha scale, which makes
-/// `(Cs - Cd) * 128 >> 7 + Cd` equal `Cs` exactly.
+/// gradient from `0x808080` at the outer edge to `0x000000` at the inner one,
+/// so the real band fades from `24` at the picture edge to `0` where it meets
+/// the scene. This flat opaque black is the stand-in, and every item that
+/// carries it says so in its own note. `A = 128` is 1.0 on the GS's straight
+/// 0..255 alpha scale, which makes `(Cs - Cd) * 128 >> 7 + Cd` equal `Cs`.
 pub const OBI_BAND_COLOUR: u32 = 0x8000_0000;
 
 /// The `TextureKey::id` the obi's own material is published under. Kept clear
@@ -5003,7 +4998,7 @@ pub fn compose_presented_with_name_asset(
             simple_packet: name_asset.simple_packet,
             local_tiles: name_asset.local_tiles,
 
-            // Voice Only inverts the bust-up side flag (USA 2F2930).
+            // Voice Only inverts the bust-up side flag.
             mirrored: snapshot
                 .name_window
                 .and_then(|window| window.speaker)
@@ -5053,10 +5048,9 @@ pub fn compose_presented_with_name_asset(
             out.diagnostics
                 .push(format!("[{}] {}", diagnostic.code, diagnostic.summary));
         }
-        // An ended talk (USA _CbEnd 2F3110: +0x28 set, its page released at
-        // 2F3198..2F31DC) stays open with no page while it waits for its
-        // bars (CTalk::Process 2EB460..2EB4A8), so only a talk that has not
-        // ended is missing its page.
+        // An ended talk (its end flag set and its page released) stays open
+        // with no page while it waits for its bars, so only a talk that has
+        // not ended is missing its page.
         if page.is_none() && ((snapshot.window_open() && !snapshot.ended) || box_text_live) {
             out.diagnostics.push(
                 "[overlay.published-page-absent] the tick's window is open and no laid page was \
@@ -5264,8 +5258,8 @@ pub fn compose_presented_with_name_asset(
                 if let Some(packets) = &assets.map_name_packets
                     && let Some(raw) = packets.packet(field, 0)?
                 {
-                    // The warp window's base display DrawMapName (USA3A7480)
-                    // object 2, as the text pool left it.
+                    // The warp window's base display map-name object 2, as
+                    // the text pool left it.
                     crate::warp_window_draw::draw_map_camp_name_message(
                         &mut out.items,
                         &mut out.images,
@@ -5293,7 +5287,7 @@ pub fn compose_presented_with_name_asset(
                 assets.glyph_raster().as_ref(),
                 &mut out.diagnostics,
                 // The town/castle base display's point name is its own
-                // DrawMapName's (3A7480), the world display's 3A6150's.
+                // map-name draw's; the world display's is its own.
                 snapshot.windows.field_text.message(
                     18,
                     if warp.base.is_some() {
@@ -5406,9 +5400,9 @@ pub fn compose_presented_with_name_asset(
                 use crate::item_window_draw::{MapNameRun, map_name_words};
                 use lycoris_engine::message::window_camp::MapNameSource;
                 let mut notes = Vec::new();
-                // USA CNameWindowPrimitive::Disp 2F6554..2F65A0: SetTextSimple
-                // for a packet, SetTextCharaName for a talk's speaker. Only a
-                // script's plate names a packet of the map's own messages.
+                // The name window shows a packet as simple text and a talk's
+                // speaker as a character name. Only a script's plate names a
+                // packet of the map's own messages.
                 let talk = plate.text.source == MapNameSource::Talk;
                 let raw = if talk {
                     None
@@ -5480,11 +5474,11 @@ pub fn compose_presented_with_name_asset(
     }
 
     crate::camp_dynamic_draw::widen_plane_items(&mut out.items[squeeze_from..], mode);
-    // The shared CCampDtlCmtWinBase applies its own source bit27 squeeze and
-    // Kods aliases, just as the same card does in Camp equipment.
-    // CEvItemGet_MyItemList's Square detail is the same CPresentDtlCmtWindow.
+    // The shared detail-comment window applies its own source bit 27 squeeze
+    // and Kods aliases, just as the same card does in Camp equipment. The
+    // event item list's Square detail is the same present-detail window.
     // Every detail window still in the manager draws: the open one and up
-    // to two closing ones (the lists' Square guard, USA395330 / 396340).
+    // to two closing ones (the lists' Square guard).
     let event_details = snapshot
         .windows
         .event_item_replacement
@@ -5518,7 +5512,7 @@ pub fn compose_presented_with_name_asset(
         }
     }
     // Every live detail element draws: the open one and up to two playing
-    // their exit (CShopItemList::OnPush 2F8B48..2F8BA0 counts them).
+    // their exit (the shop list's push handler counts them).
     let item_select_details: Vec<_> = snapshot
         .windows
         .item_select
@@ -5542,8 +5536,8 @@ pub fn compose_presented_with_name_asset(
         .collect();
     let mut detail_sequence = 0x1c000;
     for (window, (detail, serial)) in item_select_details {
-        // CPresentDtlCmtWindow::Update 399360 / CShopDtlCmtWindow::Update
-        // 2F76A0's objects 3 and 5 as the engine's text pool left them.
+        // The present/shop detail windows' objects 3 and 5 as the engine's
+        // text pool left them.
         let pooled = {
             use lycoris_engine::message::window_manager::field_text::FieldWindowKey;
             let key = FieldWindowKey::ItemDetail(serial);

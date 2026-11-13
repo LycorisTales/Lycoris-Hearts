@@ -82,8 +82,8 @@ fn trigger_type_5_holds_the_script_for_the_whole_camera_move() -> io::Result<()>
     Ok(())
 }
 
-/// The same script with a selector-3 source no live character answers:
-/// Command_54 returns -1 before MoveCameraEtc (USA 2D6BE8), so nothing is
+/// The same script with a selector-3 source no live character answers: the
+/// source lookup returns -1 before the camera move starts, so nothing is
 /// armed and the type-5 wait does not hold.
 #[test]
 fn an_unresolved_source_arms_no_move_and_no_hold() -> io::Result<()> {

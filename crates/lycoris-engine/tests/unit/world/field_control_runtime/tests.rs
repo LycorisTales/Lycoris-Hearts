@@ -49,7 +49,7 @@ fn field_world() -> io::Result<(World, crate::actors::ActorId, Interpreter)> {
 }
 
 #[test]
-fn native_triangle_and_r1_enter_distinct_camp_modes_before_movement() -> io::Result<()> {
+fn triangle_and_r1_enter_distinct_camp_modes_before_movement() -> io::Result<()> {
     for (button, mode) in [(crate::pad::TRIANGLE, 3), (crate::pad::R1, 4)] {
         let (mut world, _, mut interpreter) = field_world()?;
         world.field_active = true;
@@ -152,7 +152,7 @@ fn feather_earring_rate_requests_ground_smoke_every_base_minus_speed_frames() ->
         ground_effect: true,
         ..Default::default()
     });
-    // |xz| = 10 against the <160 base 24: the request fires once +2C reaches 14.
+    // |xz| = 10 against the <160 base 24: the request fires once the timer reaches 14.
     actor.floor.previous_velocity = [6.0, -3.0, 8.0, 0.0];
     for _ in 0..20 {
         world.run_hero_speed_smoke(1.0, &interpreter)?;
@@ -174,8 +174,8 @@ fn feather_earring_rate_requests_ground_smoke_every_base_minus_speed_frames() ->
     Ok(())
 }
 
-/// CGame::CharacterControlByJoyPad USA387FCC..387FE0: a newly pressed Circle
-/// removes Cross from the new-press word, so the kick test (3889E4) fails.
+/// A newly pressed Circle removes Cross from the field control's new-press
+/// word, so the kick test fails.
 #[test]
 fn a_new_circle_press_takes_cross_out_of_the_kick_test() -> io::Result<()> {
     struct KickAssets;
@@ -254,8 +254,7 @@ fn triangle() -> Ps2PadState {
     }
 }
 
-/// CharacterControlByJoyPad 387F78..388010: a move class whose +0x1E4 (the
-/// fall control section, ChangeSection 2B24F4) is nonzero blocks the camp
+/// A move class whose fall control section is nonzero blocks the camp
 /// buttons.
 #[test]
 fn a_falling_hero_cannot_open_the_camp() -> io::Result<()> {
@@ -269,9 +268,9 @@ fn a_falling_hero_cannot_open_the_camp() -> io::Result<()> {
     Ok(())
 }
 
-/// 3880BC..388150 play the SE and call ChangeGameMode 2C2E50 with no gate of
-/// their own; a refusal (here Radi+0x174 bits 2-3, 2C2F18) stores config
-/// flag 0 = 0 (2C2F38) and the Run ends with CGame in Step5 state 1.
+/// The camp buttons play the SE and request the game mode change with no gate
+/// of their own; a refusal (here the game's mode-lock bits 2-3) stores config
+/// flag 0 = 0 and the frame ends with the game in step 5 state 1.
 #[test]
 fn a_refused_camp_request_still_plays_the_se_and_returns() -> io::Result<()> {
     let (mut world, _, mut interpreter) = camp_ready_world()?;
@@ -287,16 +286,15 @@ fn a_refused_camp_request_still_plays_the_se_and_returns() -> io::Result<()> {
     Ok(())
 }
 
-/// 3883D0..388424: fmodf(3pi/2 - atan2f(z, x), 2pi). Looking down +x gives
+/// The base yaw is fmodf(3pi/2 - atan2f(z, x), 2pi). Looking down +x gives
 /// atan2f(0, 1) = 0, so the yaw is 3pi/2 itself.
 #[test]
 fn field_camera_yaw_is_three_half_pi_minus_the_look_heading() {
     assert_eq!(field_camera_yaw(1.0, 0.0).to_bits(), 0x4096_cbe4);
 }
 
-/// CGame::Step5 383A90..383B54: once Radi+0x1AC no longer holds the camp
-/// mode, Radi+0x176 bit5 is set and CGame returns to Step2; that Run runs no
-/// field control.
+/// Once the game mode no longer holds the camp mode, the camp-return bit is
+/// set and the game returns to step 2; that frame runs no field control.
 #[test]
 fn step5_returns_to_step2_after_the_camp_mode() -> io::Result<()> {
     let (mut world, _, mut interpreter) = camp_ready_world()?;
@@ -309,8 +307,8 @@ fn step5_returns_to_step2_after_the_camp_mode() -> io::Result<()> {
     Ok(())
 }
 
-/// CharacterControlByJoyPad 387F24..387F2C: CGame+0x34 bit0 (the port's
-/// `talk_action_running`) returns before any test, the camp buttons included.
+/// The talk lock (`talk_action_running`) returns before any field control
+/// test, the camp buttons included.
 #[test]
 fn the_talk_lock_returns_before_the_camp_buttons() -> io::Result<()> {
     let (mut world, _, mut interpreter) = camp_ready_world()?;
@@ -322,8 +320,8 @@ fn the_talk_lock_returns_before_the_camp_buttons() -> io::Result<()> {
     Ok(())
 }
 
-/// 3889A0..3889B0 and 388A38..388A48: CGame+0x28 blocks CheckAround and
-/// +0x24 the kick start; both count down by the sync each Run (3888E8).
+/// One countdown blocks the look-around check and another the kick start;
+/// both count down by the sync each frame.
 #[test]
 fn lockout_timers_block_the_kick_start() -> io::Result<()> {
     let (mut world, id, mut interpreter) = field_world()?;
@@ -371,8 +369,8 @@ impl EventAssets for ExitAssets {
 }
 
 /// The hero standing on exit 3 (land atari byte 2, attribute 0x10) under
-/// ordinary field control: CharacterControlByJoyPad reaches its tail ChangeMap
-/// 388C10, so the exit consumer runs the exit's map script.
+/// ordinary field control: the field control reaches its final map change, so
+/// the exit consumer runs the exit's map script.
 fn walk_into_exit(talk_lock: bool) -> io::Result<Vec<super::super::PendingScriptStart>> {
     let (mut world, id, mut interpreter) = field_world()?;
     world.map.displayed = Some(5);
@@ -404,8 +402,8 @@ fn walking_into_an_exit_under_field_control_starts_it() -> io::Result<()> {
     Ok(())
 }
 
-/// 387F24..387F2C: with CGame+0x34 bit0 (the talk lock) field control returns
-/// before either ChangeMap call, so the exit is not taken.
+/// With the talk lock set, field control returns before either map change, so
+/// the exit is not taken.
 #[test]
 fn the_talk_lock_keeps_the_hero_out_of_exits() -> io::Result<()> {
     let starts = walk_into_exit(true)?;
@@ -413,9 +411,8 @@ fn the_talk_lock_keeps_the_hero_out_of_exits() -> io::Result<()> {
     Ok(())
 }
 
-/// CGame::Step5 383AC0..383B54 → PreLoad_PartyEquipment(true) 3833E0 →
-/// PreLoad_PartyWeapons 296490: the Run after Camp rebuilds the party weapon
-/// preload slots from the current party.
+/// Leaving Camp preloads the party's equipment and weapons: the frame after
+/// Camp rebuilds the party weapon preload slots from the current party.
 #[test]
 fn step5_reloads_the_party_weapon_preloads() -> io::Result<()> {
     use crate::game_state::{ITEM_PARAMETER_BYTES, SessionSeed};
@@ -441,9 +438,9 @@ fn step5_reloads_the_party_weapon_preloads() -> io::Result<()> {
     Ok(())
 }
 
-/// GetCameraLookAt 1B47C0 reads column 2 of the camera matrix: the normalized
-/// eye-to-target direction, not the raw difference. A roll (MakeLookAtMatrix
-/// 1E8980 turns only columns 0 and 1) leaves it unchanged.
+/// The camera look-at reads column 2 of the camera matrix: the normalized
+/// eye-to-target direction, not the raw difference. A roll (the look-at matrix
+/// turns only columns 0 and 1) leaves it unchanged.
 #[test]
 fn camera_look_is_the_matrix_forward_column() -> io::Result<()> {
     let (eye, target) = ([10.0, -50.0, 7.0], [-122.0, -69.0, 329.0]);

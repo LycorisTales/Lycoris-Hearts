@@ -63,7 +63,7 @@ fn screen_lock_wins_over_every_transparency_branch() -> io::Result<()> {
 fn sorted_bucket_set_matches_the_five_quicksort_calls() -> io::Result<()> {
     let sorted: Vec<u8> = (0..BUCKET_COUNT).filter(|&b| is_sorted(b)).collect();
     assert_eq!(sorted, vec![2, 3, 5, 7, 10]);
-    // Manager array base +0x43A8 + 4*bucket, the five addresses observed.
+    // One list-head word per bucket from 0x43A8: the five observed heads.
     for (bucket, address) in SORTED_BUCKETS
         .into_iter()
         .zip([0x43b0u32, 0x43b4, 0x43bc, 0x43c4, 0x43d0])

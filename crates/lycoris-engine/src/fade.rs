@@ -197,10 +197,9 @@ impl FadeEffect for ColorFade {
     }
 }
 
-/// Vertex delays in debug fDelayTable35BBD0 (11 sixteen-byte rows). Curves
-/// 11..14 read on into USA 32E1E0..32E21C (pfnParamTbl, pszBuff, @14984):
-/// every word there has a zero exponent, which the EE FPU's mul.s at
-/// 2B121C reads as zero, so those rows delay nothing. Curve 15 is
+/// Vertex delays (11 sixteen-byte rows). Curves 11..14 read on into the words
+/// after the table: every word there has a zero exponent, which the EE FPU's
+/// mul.s reads as zero, so those rows delay nothing. Curve 15 is
 /// [`CURVE_15_WORDS`].
 const DELAYS: [[f32; 4]; 15] = [
     [0., 0., 0., 0.],
@@ -220,15 +219,13 @@ const DELAYS: [[f32; 4]; 15] = [
     [0., 0., 0., 0.],
 ];
 
-/// Curve 15's row, USA 32E220..32E22C: a constant PMF initializer (only
-/// CBattleMain::State_Start 2B68C4 reads it; nothing writes it).
+/// Curve 15's row: a constant initializer read only at battle start; nothing writes it.
 const CURVE_15_WORDS: [u32; 4] = [0, 0xffff_ffff, 0x003d_2b90, 0];
 
-/// SetParam 2B121C `mul.s` on one raw delay word. The EE has no NaN or
-/// infinity: exponent 255 is a normal value past 2^128 and an overflow
-/// clamps to the largest magnitude, which every later reader (c.lt.s at
-/// 2B1224, cvt.w.s at 2B0F44) sees like `f32::MAX`. A zero exponent reads
-/// as zero.
+/// `mul.s` on one raw delay word. The EE has no NaN or infinity: exponent 255
+/// is a normal value past 2^128 and an overflow clamps to the largest
+/// magnitude, which every later reader (c.lt.s, cvt.w.s) sees like
+/// `f32::MAX`. A zero exponent reads as zero.
 fn ee_delay(duration: f32, word: u32) -> f32 {
     let negative = (word >> 31 != 0) != duration.is_sign_negative();
     let exponent = (word >> 23) & 0xff;
@@ -316,7 +313,7 @@ impl ColorFade {
         })
     }
 
-    /// Get-current-color used by Command67 reads endpoint18, not interpolation.
+    /// The current colour command 0x67 reads: the target endpoint, not the interpolation.
     pub fn target_color(&self) -> u32 {
         self.end
     }
@@ -333,9 +330,9 @@ impl ColorFade {
         }
     }
 
-    /// ColorFade::Run output in engine vertex order. Draw uses elapsed before
+    /// The colour fade's output in engine vertex order. Draw uses elapsed before
     /// increment; an unheld completed fade releases on the following call.
-    /// `half_alpha` supplies the global render-mode bit tested at2CA608.
+    /// `half_alpha` supplies the global render-mode bit.
     pub fn run(&mut self, delta: f32, half_alpha: bool) -> io::Result<Option<[u32; 4]>> {
         if !self.active {
             return Ok(None);
@@ -402,14 +399,12 @@ pub enum FadeRequest {
     },
 }
 
-/// None is the engine's no-call path for modes3..15. Current color is read
-/// lazily only for presetF. An absent current fade supplies RGB zero; the
-/// caller must distinguish absence from unknown state before supplying it.
-/// `step_register` is the handler's int parameter (a1), read only by presets
-/// 2..14, which leave it unchanged as the colour word (USA2D7E08 -> 2D7E50).
-/// StepProcess2C5A18 passes its own int: the slot index from Run2C57A0,
-/// SetScriptNumber2C668C and Command04 2CD874, or -1 from StopScript2C5E30
-/// and AnimationSeqProc28BE04.
+/// Runs event command 0x67 (fade). None is the engine's no-call path for modes
+/// 3..15. Current color is read lazily only for preset F. An absent current
+/// fade supplies RGB zero; the caller must distinguish absence from unknown
+/// state before supplying it. `step_register` is the handler's int parameter,
+/// read only by presets 2..14, which keep it as the colour word: a script
+/// step passes its slot index, a stopping script -1.
 pub fn command_67(
     command: &Instruction<'_>,
     step_register: impl FnOnce() -> io::Result<u32>,
@@ -435,10 +430,10 @@ pub fn command_67(
                 let rgb = match control >> 12 {
                     0 => 0,
                     1 => 0xe8e8e8,
-                    // USA2D7E28..2D7E4C: gpFade slot0 endpoint +18, low 24 bits.
+                    // The current fade's slot 0 endpoint, low 24 bits.
                     15 => current_color()? & 0xffffff,
-                    // USA2D7E08: a1 is not reassigned; its whole word is the
-                    // colour before the alpha OR at 2D7E70.
+                    // The int parameter is not reassigned; its whole word is the
+                    // colour before the alpha OR.
                     _ => step_register()?,
                 };
                 (rgb, 0x80000000)

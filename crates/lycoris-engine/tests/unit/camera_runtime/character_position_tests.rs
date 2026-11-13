@@ -43,12 +43,12 @@ fn near(actual: [f32; 3], expected: [f32; 3], what: &str) -> io::Result<()> {
     }
 }
 
-/// CameraProcess_CharaPos 278960: the camera takes the capture's +0x10
-/// (source translation plus the unrotated offset) and FromMatrix of its +0x50
-/// source matrix, with +0x210 and +0x208 zeroed. A quarter turn about y is
-/// the quaternion (0, -sin 45, 0, cos 45), whose +z column is (1, 0, 0), so
-/// the view looks one unit along +x from the eye. The second Run has no rate
-/// to run down: the camera is on the new capture at once.
+/// The character-position camera takes the capture's position (source
+/// translation plus the unrotated offset) and the posture of its source
+/// matrix, with both rates zeroed. A quarter turn about y is the quaternion
+/// (0, -sin 45, 0, cos 45), whose +z column is (1, 0, 0), so the view looks
+/// one unit along +x from the eye. The second frame has no rate to run down:
+/// the camera is on the new capture at once.
 #[test]
 fn chara_pos_puts_the_camera_on_the_capture_with_its_matrix_posture() -> io::Result<()> {
     let mut system = CameraSystem::new();
@@ -91,8 +91,8 @@ fn chara_pos_puts_the_camera_on_the_capture_with_its_matrix_posture() -> io::Res
     Ok(())
 }
 
-/// Capture 291904 returns before Capture_sub once +0x0C has run out, leaving
-/// +0x10 and +0x50 as they were; CharaPos still reads both every Run.
+/// The capture stops copying once its life has run out, leaving the position
+/// and matrix as they were; the camera still reads both every frame.
 #[test]
 fn chara_pos_holds_the_last_capture_once_its_life_ran_out() -> io::Result<()> {
     let mut system = CameraSystem::new();
@@ -108,9 +108,9 @@ fn chara_pos_holds_the_last_capture_once_its_life_ran_out() -> io::Result<()> {
     Ok(())
 }
 
-/// Command_55's Initialize 291A40 and SetTargetCharacter 2911BC make +0x50
-/// the unit matrix and leave +0x10; with no position enabled Calculate
-/// 29161C skips +0x10, while Capture_sub still copies the matrix.
+/// Command 0x55's initialization and target selection make the matrix the
+/// unit matrix and leave the position; with no position enabled the
+/// calculation skips the position, while the capture still copies the matrix.
 #[test]
 fn rearming_the_capture_keeps_its_position_and_takes_the_new_matrix() -> io::Result<()> {
     let mut system = CameraSystem::new();
@@ -128,11 +128,11 @@ fn rearming_the_capture_keeps_its_position_and_takes_the_new_matrix() -> io::Res
     Ok(())
 }
 
-/// Capture 2919C0..2919DC: when Capture_sub finds no character (returns -1)
-/// +0x50 becomes the unit matrix and +0x10/+0x30 are zeroed (+0x3C = 1.0);
-/// Calculate 291600 then still adds the offset lanes to the unit matrix's
-/// zero translation, and the life still counts down (2919E8..291A08).
-/// CharaPos therefore puts the camera on the bare offset with a unit posture.
+/// When the capture finds no character the matrix becomes the unit matrix and
+/// the position and translation are zeroed (w = 1.0); the calculation then
+/// still adds the offset lanes to the unit matrix's zero translation, and the
+/// life still counts down. The camera therefore stands on the bare offset with
+/// a unit posture.
 #[test]
 fn chara_pos_without_a_character_stands_on_the_bare_offset() -> io::Result<()> {
     let mut system = CameraSystem::new();

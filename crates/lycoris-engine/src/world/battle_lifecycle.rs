@@ -1,4 +1,4 @@
-//! CRadiScene/BattleMain effects applied to the existing World owners.
+//! Scene and battle effects applied to the existing World owners.
 use super::*;
 use crate::{
     combat::{
@@ -8,11 +8,11 @@ use crate::{
     interpreter::Interpreter,
 };
 
-/// Native stand stores truncate to a signed word (`cvt.w.s`, which saturates
-/// rather than refusing), then retain its low16 bits. The field saver does
-/// not clamp positions to the signed-halfword range. GameModeChangeProc_Battle
-/// 2C3B28..2C3B88: atan2f(look.x, look.z), look.y in place of a zero z, then
-/// `mul.s` 4096, `div.s` 0x40C90FDA, `cvt.w.s`.
+/// Stand stores truncate to a signed word (`cvt.w.s`, which saturates rather
+/// than refusing), then keep its low 16 bits. The field saver does not clamp
+/// positions to the signed-halfword range. The angle is atan2f(look.x,
+/// look.z), with look.y in place of a zero z, then `mul.s` 4096, `div.s`
+/// 0x40C90FDA, `cvt.w.s`.
 fn saved_field_stand(position: [f32; 3], look: [f32; 3]) -> io::Result<[i16; 4]> {
     use crate::fall_control::ee;
     let halfword = |value: f32| -> io::Result<i16> { Ok(ee::cvt_w_s(value) as i16) };
@@ -129,8 +129,8 @@ impl World {
                 });
                 self.battle.scene_environment_colour = self.map.environment_colour;
                 self.battle.scene_time_flag = self.system_parameters.app_flags_177() & 0x20;
-                // PushRadiTimeEnable(1) clears cfg+3 bit4; it does not select
-                // another clock or discard its fractional/native counters.
+                // Enabling the clock clears cfg+3 bit 4; it does not select
+                // another clock or discard its fractional counters.
                 seed.state.config.update_application_flag_byte(3, 0x10, 0)?;
                 self.map.world_clock.enabled = false;
                 self.map.animation.set_halt(8, 8);
@@ -150,10 +150,9 @@ impl World {
     fn battle_pop_environment(&mut self, kind: SaveEnvironment) {
         let halts = match kind {
             SaveEnvironment::Scene => {
-                // USA2C41C0..424C and 2C44AC..451C pass true to every Pop.
-                // That argument discards the saved allocation: PopRadiTime,
-                // Ambient, CharacterHalt, CameraHalt and MapAnimation skip
-                // their restoring stores when a1 != 0. The newly installed
+                // Every restore here is told to discard the saved state: the
+                // clock, ambient, character halt, camera halt and map
+                // animation skip their restoring stores. The newly installed
                 // map and field task own the live values at this point.
                 self.battle.scene_environment = None;
                 self.battle.scene_environment_colour = None;
@@ -189,14 +188,14 @@ impl World {
             let posture = hero.rotate.target_euler_for_save();
             saved_posture = [posture[0], posture[1], posture[2], 0.0];
         }
-        // USA2C3938 clears both vectors if the controlled class is absent;
-        // absence must not retain the position of an earlier field entry.
+        // Both vectors are cleared if the controlled class is absent; absence
+        // must not keep the position of an earlier field entry.
         seed.state.config.set_hero_position(saved_position);
         seed.state.config.set_hero_posture(saved_posture);
         let map = self.map.data_map().unwrap_or(0) as u16;
         seed.state.config.set_field_map_and_stand(map, 0);
-        // USA2C3990..3B88: physical character slots, instance word exactly0,
-        // and a nonzero persistent schedule-list halfword qualify the stand.
+        // Physical character slots, instance word exactly 0, and a nonzero
+        // persistent schedule-list halfword qualify the stand.
         for actor in self
             .actors
             .iter()
@@ -212,7 +211,7 @@ impl World {
                 let local = actor.local_posture();
                 let [x, y, z, w] =
                     crate::dynamics::root_quaternion([local.pitch, local.yaw, local.roll]);
-                // CQuaternion::GetLookAtVector1E9720, preserving the native
+                // The quaternion's look-at vector, keeping the EE
                 // multiply/add order rather than decomposing a world yaw.
                 (
                     actor.placement.position.as_array(),
@@ -235,8 +234,8 @@ impl World {
     }
 
     fn battle_initialize_character_algorithms(&mut self) {
-        // InitializeCharaAlgorithmData2AB1A0 walks every node, adds it to the
-        // deletion owner, then clears DataCenter+40 regardless of refcounts.
+        // Character data teardown walks every node, adds it to the deletion
+        // owner, then clears the data centre's list regardless of refcounts.
         let files = self
             .character_files
             .nodes()
@@ -254,9 +253,9 @@ impl World {
 
     fn battle_background_camera_byte(&mut self, offset: u16, value: u8) -> io::Result<()> {
         match offset {
-            // USA PushCameraHalt2C1F88..1FAC and LoadMapWait3D2B5C
-            // address the same BG+1514->byte1. Keep its session scheduling
-            // alias in sync so clearing the scene hold resumes camera Run.
+            // The camera halt and the map load wait address the same
+            // background byte. Keep its session scheduling alias in sync so
+            // clearing the scene hold resumes the camera Run.
             1 => {
                 self.camera_system.system.set_suspended(value != 0);
                 self.clock_environment.camera_halted = value != 0;
@@ -274,8 +273,8 @@ impl World {
 
     fn battle_background_flags(&mut self, clear: u16, set: u16) {
         self.battle.background_flags = (self.battle.background_flags & !clear) | set;
-        // BackGround+1502 bit1 bypasses map-object collision hiding at
-        // USA271430..4468. Reuse its live owner rather than a battle mirror.
+        // Background flag bit 1 bypasses map-object collision hiding. Reuse
+        // its live owner rather than a battle mirror.
         if clear & 2 != 0 {
             self.map.object_display.force_visible = false;
         }
@@ -301,19 +300,19 @@ impl World {
         assets: &mut dyn EventAssets,
         interpreter: &mut Interpreter,
     ) -> io::Result<()> {
-        // TaskEnd3D3120 invokes the conversation destructor, whose first call
-        // is DeleteAllRequest3BE7B4. Its script/portrait cleanup must run while
-        // the shared interpreter and prepared scene sources still exist.
+        // Ending the task destroys the conversation, which first deletes all
+        // requests. Its script/portrait cleanup must run while the shared
+        // interpreter and prepared scene sources still exist.
         self.battle_clear_banter(assets, Some(&mut *interpreter))?;
         self.battle.conversation = Default::default();
-        // AttackParamManager384B70 releases the tactics sets, item array and
-        // dummy sets. Acquisition3836E0 drops its result/learning arrays.
+        // The attack parameter manager releases the tactics sets, item array
+        // and dummy sets; acquisition drops its result/learning arrays.
         self.battle.progression.tactics_attacks.clear();
         self.battle.progression.item_attacks.clear();
         self.battle.progression.reward_participants.clear();
         self.battle.acquisition = Default::default();
-        // Both native cursor destructors387700 delete a surviving owned field
-        // class. Usually DeleteAllCharacter already removed it; retain the
+        // Both cursor destructors delete a surviving owned field class.
+        // Usually deleting all characters already removed it; keep the
         // source lookup so partial allocation/teardown paths also retire it.
         if let Some(cursors) = self.battle.presentation.cursors.take() {
             for cursor in cursors {
@@ -334,9 +333,9 @@ impl World {
         mut interpreter: Option<&mut Interpreter>,
         task: u32,
     ) -> io::Result<()> {
-        // StopWindowProcessByTaskNumber301380 sends message2 before unlinking
+        // Stopping windows by task number sends message 2 before unlinking
         // and destroying each matching process. Resident and field windows
-        // survive; the class table carries the same native task numbers.
+        // survive; the class table carries the same task numbers.
         for class in crate::message::window::CLASSES
             .iter()
             .filter(|class| u32::from(class.overlay.argument()) == task)
@@ -447,16 +446,16 @@ impl World {
                 Ok(())
             }
             Err(error) => {
-                // Effects earlier in this native call may have run scripts. Like
-                // the actor manager, a failed call cannot be retried as a new Run.
+                // Effects earlier in this call may have run scripts. Like the
+                // actor manager, a failed call cannot be retried as a new Run.
                 self.battle.failed = Some(error.to_string());
                 Err(error)
             }
         }
     }
 
-    /// The application watcher survives scene pause and finishes native task
-    /// retirement before starting a newly admitted task4.
+    /// The application watcher survives scene pause and finishes task
+    /// retirement before starting a newly admitted task 4.
     pub(crate) fn run_battle_task_watcher(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -464,10 +463,10 @@ impl World {
     ) -> io::Result<()> {
         let Some(mut runtime) = self.battle.runtime.clone() else {
             // Camp belongs to the ordinary application watcher. A field-only
-            // session has no BattleRuntime, but still finishes TaskEnd9. That
-            // includes the field itself when a field event's GameMode 5 has
-            // Reset release every task (USA2B51A8, CGame::TaskEnd 385550).
-            // Only task4's TaskEnd needs the battle runtime.
+            // session has no BattleRuntime, but still finishes task 9's end.
+            // That includes the field itself when a field event's game mode 5
+            // has the reset release every task. Only task 4's end needs the
+            // battle runtime.
             for index in 0..self.application.records.len() {
                 let row = self.application.records[index];
                 if row.number != 4 && row.status == 9 {
@@ -481,8 +480,8 @@ impl World {
                     } else if row.number == 3 {
                         self.retire_camp_application_task()?;
                     } else if row.number == 1 {
-                        // CTitle::TaskEnd 3842D0 returns 0 in the same call.
-                        // IsOverlayRunning 302150 is ProcessTaskReady()==4.
+                        // The title's task end returns 0 in the same call. An
+                        // overlay counts as running when its task is ready (4).
                         self.messages
                             .windows
                             .set_overlay_running(crate::message::window::Overlay::Title, false);
@@ -491,12 +490,12 @@ impl World {
                     self.application.records[index].task_present = false;
                     self.application.records[index].task_ready_byte = 0;
                 }
-                // GameModeChangeProc_Field 2C4550's RunProcessTask(2,0) on a
-                // field row SetProcessTask could reload (none was live) lets
-                // the watcher start CGame (TaskStart 385580) once its overlay
-                // group is free. Step0 384ED0 routes on Radi+182 in
+                // The field game mode's run of process task 2 on a field row
+                // that could be reloaded (none was live) lets the watcher
+                // start the game task once its overlay group is free. Its
+                // first step routes on the world's entry mode in
                 // run_battle_field_return: new game, load, battle return or
-                // the repeating state1.
+                // the repeating state 1.
                 if row.number == 2
                     && (3..=6).contains(&row.status)
                     && row.flags & 3 == 0
@@ -507,8 +506,8 @@ impl World {
             }
             return Ok(());
         };
-        // Like USA2B4DA0, each row is observed when its physical turn arrives.
-        // A group admission may issue a later row's release in this same Run.
+        // Each row is observed when its physical turn arrives. A group
+        // admission may issue a later row's release in this same Run.
         for index in 0..self.application.records.len() {
             let row = self.application.records[index];
             if row.number == 5
@@ -516,18 +515,18 @@ impl World {
                 && self.application.artifacts[index].is_some()
                 && self.battle_admit_task_group(assets, Some(interpreter), 5)?
             {
-                // The loaded step2_01 header has no task constructor. The
-                // ordinary watcher keeps a held overlay at status6, then
-                // reaches status7 with a null task when hold bit1 is released.
-                // ProcessTask::readiness maps that native null task to four.
+                // The loaded battle overlay header has no task constructor.
+                // The ordinary watcher keeps a held overlay at status 6, then
+                // reaches status 7 with a null task when hold bit 1 is
+                // released. ProcessTask::readiness maps that null task to four.
                 let task = &mut self.application.records[index];
                 task.status = if row.flags & 2 != 0 { 6 } else { 7 };
                 task.task_present = false;
                 task.task_ready_byte = 0;
             }
             if row.status == 9 {
-                // USA2B51A8: a removed task finishes TaskEnd before the
-                // retained overlay changes to status8/readiness6.
+                // A removed task finishes its end before the retained overlay
+                // changes to status 8/readiness 6.
                 self.battle_stop_windows_for_task_with_scripts(
                     assets,
                     Some(interpreter),
@@ -554,8 +553,8 @@ impl World {
                 self.application.records[index].task_present = false;
                 self.application.records[index].task_ready_byte = 0;
             }
-            // The source watcher table372880 routes raw8 to its no-op tail.
-            // Its file remains owned until group eviction or ResetParameter.
+            // The watcher table routes raw 8 to its no-op tail. Its file
+            // remains owned until group eviction or the parameter reset.
             if row.number == 4
                 && (3..=6).contains(&row.status)
                 && row.flags & 3 == 0
@@ -582,9 +581,9 @@ impl World {
         Ok(())
     }
 
-    /// USA2B4EB8 releases every other physical row in the new overlay's
-    /// source-qualified group. Only release==-1 permits destruction/file
-    /// release; issuing a release or waiting for TaskEnd holds admission.
+    /// Releases every other physical row in the new overlay's source-qualified
+    /// group. Only release == -1 permits destruction/file release; issuing a
+    /// release or waiting for the task end holds admission.
     fn battle_admit_task_group(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -611,7 +610,7 @@ impl World {
             }
             let released = self.application.release_process_task_slot(index);
             if released == -1 {
-                // TaskEnd has completed. This is the native file/destructor
+                // The task end has completed. This is the file/destructor
                 // boundary, not merely a readiness publication.
                 self.application.records[index] = application::ProcessTask::default();
                 self.application.artifacts[index] = None;
@@ -623,9 +622,9 @@ impl World {
     }
 }
 
-/// USA3CF39C..3CF3B0 searches the requesting number/instance, mode2 and
-/// attack event number together. Another actor's script15 cannot keep this
-/// Volty's outer character-halt save alive after its own event has retired.
+/// Searches the requesting number/instance, mode 2 and attack event number together.
+/// Another actor's script 15 cannot keep this Volty's outer character-halt save alive after its
+/// own event has retired.
 fn volty_script_live(interpreter: &Interpreter, pending: Option<&PendingVolty>) -> bool {
     pending.is_some_and(|pending| {
         pending.script.is_some_and(|script| {
@@ -776,10 +775,10 @@ impl BattleLifecycleHost for BattleHost<'_> {
             tactics_window_doing: world.battle_tactics_window_doing(),
             formation_pause_running: world.battle_formation_pause_running(),
             entry: Some(EntryEvidence {
-                // USA3D2BE8 reads Background+04, the primary slot's map ID.
-                // DeleteData clears it even while the last displayed scene
-                // is retained. Reading that scene here skips reloading an
-                // arena when an event starts another battle on the same map.
+                // The background's primary slot map ID, which deleting the
+                // data clears even while the last displayed scene is kept.
+                // Reading that scene here skips reloading an arena when an
+                // event starts another battle on the same map.
                 current_map: world.map.slots.slots()[0].map,
                 fallback_map: world.application.battle_fallback_map,
                 secondary_map: world
@@ -802,8 +801,8 @@ impl BattleLifecycleHost for BattleHost<'_> {
                     || world.tick < world.event_file_ready_tick,
                 background_loading,
                 background_busy: world.map.transition.is_some(),
-                // USA3D2764..277C asks SearchScriptSlot(0,0,3,0,-1):
-                // only initializer0 holds this wait, not every map script.
+                // A script slot search for type 3: only initializer 0 holds
+                // this wait, not every map script.
                 type3_script_live: self
                     .interpreter
                     .script_running(map_change::MAP_SCRIPT_MODE, map_change::MAP_SCRIPT_NUMBER),
@@ -941,8 +940,8 @@ impl BattleHost<'_> {
             E::PushEnvironment(kind) => self.world.battle_push_environment(*kind)?,
             E::PopEnvironment(kind) => self.world.battle_pop_environment(*kind),
             E::ReleaseTalkBustups => {
-                // GMCP_Battle2C37AC calls ReleaseAll(0,0), which invokes
-                // EraseStart on each live portrait immediately (2EE9F8).
+                // The battle game mode releases all portraits, which starts
+                // each live portrait's erase immediately.
                 for slot in 0..crate::message::bustup::SLOTS {
                     self.world.messages.bustup.erase_start(slot, 0.0, 0.0);
                 }
@@ -1005,13 +1004,13 @@ impl BattleHost<'_> {
             E::PlaySe { bank, number } => self.world.push_audio_request(audio::AudioRequestKind::SePlay { bank: *bank as i32, id: *number, packed: 0x5000_0000, positional: false, spatial: None, params: audio::SeParams { p5: 0, p6: 0x70, p7: 0x40, p8: 0 } }),
             E::FadeOutAllSe => self.world.push_audio_request(audio::AudioRequestKind::SeStop { key: 0, mask: 0, fade: 0 }),
             E::DeleteBackgroundData(slot) => {
-                // USA DetachData2753F4/275410/275500..275510: an attached
-                // primary map owns every mode3 script, including the debug
-                // tutorial launcher and ambient music. Retire them before
-                // releasing the map and before the scene resumes scripts.
-                // Secondary and already-detached data have no such owner.
+                // An attached primary map owns every mode 3 script, including
+                // the debug tutorial launcher and ambient music. Retire them
+                // before releasing the map and before the scene resumes
+                // scripts. Secondary and already-detached data have no such
+                // owner.
                 if *slot == 0 && self.world.map.slots.slots()[0].status & 0x40 != 0 {
-                    // 2754E0..2754F8 stops a kind-2 vibration before StopScript27550C.
+                    // A kind-2 vibration stops before the scripts do.
                     self.world.vibration.stop_source_kind(2)?;
                     self.world.pending_script_starts.retain(|start| start.mode != map_change::MAP_SCRIPT_MODE);
                     self.interpreter.stop_mode(&mut WorldHost { world: self.world, assets: self.assets }, map_change::MAP_SCRIPT_MODE)?;
@@ -1021,8 +1020,8 @@ impl BattleHost<'_> {
             E::SaveFieldState => self.world.battle_save_field_state()?,
             E::SetTask { number, flags } => { self.world.application.set_process_task(*number, *flags); }
             E::ReleaseTask(number) => {
-                // ReleaseProcessTaskNum stops matching windows immediately
-                // only for a started raw7 task, before Remove/status9.
+                // Releasing a task number stops matching windows immediately
+                // only for a started raw 7 task, before removal/status 9.
                 if self.world.application.records.iter().any(|row| row.number == *number && row.status == 7) {
                     self.world.battle_stop_windows_for_task_with_scripts(self.assets, Some(self.interpreter), *number)?;
                 }
@@ -1068,7 +1067,7 @@ impl BattleHost<'_> {
                     && i32::from(slot.mode()) == *mode && slot.script_number == *script as u32
                     && slot.defaults.character == 0 && slot.defaults.variant == 0)
                     && let Some(slot) = self.interpreter.slot_mut(index) {
-                    // USA3D1C18/+20 reads BtlData+0 only, not its instance+4.
+                    // Only the battle data's number is read, not its instance.
                     slot.values.local[0] = subject.map_or(0, |id| id.number);
                 }
             }
@@ -1111,7 +1110,7 @@ impl BattleHost<'_> {
             E::SelectCamera { kind, number, .. } => {
                 let mut source = AssetCameraScene { assets: self.assets, map: self.world.map.data_map(), frame: self.world.map.animation.frame, map_frame: self.world.map.animation.frame };
                 let mut scene = camera::CameraScene { source: &mut source, screen: camera::DEFAULT_SCREEN };
-                // Battle return's SelectCamera(0, 0) (27A180); see
+                // Battle return's camera select (0, 0); see
                 // `note_select_camera_outcome` for why nothing refuses it.
                 let outcome = self.world.camera_system.apply(crate::camera_runtime::CameraRequest::SelectCamera { selector: *kind, cut: *number }, &mut scene);
                 self.world.note_select_camera_outcome(outcome, "battle field return");
@@ -1119,8 +1118,8 @@ impl BattleHost<'_> {
             E::DeleteBackgroundCameras => self.world.battle_delete_background_cameras(),
             E::BackgroundCameraByte { offset, value } => self.world.battle_background_camera_byte(*offset, *value)?,
             E::BackgroundFlags { clear, set } => self.world.battle_background_flags(*clear, *set),
-            // SetBgDisp2742E0 forwards its byte to SetNoRenderFlag239020.
-            // Battle ChangeMapWait passes zero to expose the arena.
+            // The background display byte sets the map's no-render flag.
+            // The battle map wait passes zero to expose the arena.
             E::SetBackgroundDisplay { selector, value } => self.world.map.visibility.set_display(*selector as usize, *value == 0),
             E::HideLandscapeGroup { kind, count, .. } => for id in 0..*count { self.world.map.landscape_visibility.push(crate::background::LandscapeVisibilityRequest { slot: 0, kind: *kind as u8, id: id as u8, hidden: true }, 1024)?; },
             E::CreateBattleManagers => self.world.battle.managers_present = true,
@@ -1181,8 +1180,8 @@ impl BattleHost<'_> {
             .map(|actor| i32::from(actor.id.index))
             .max()
             .unwrap_or(-1);
-        // USA282600: descending physical slots, cost2 for mode!=0, loop while
-        // cost>=0. DeleteOne returns one plus its recursively deleted clones.
+        // Descending physical slots, cost 2 for mode != 0, loop while cost
+        // >= 0. Deleting one returns one plus its recursively deleted clones.
         let mut remaining = if mode != 0 { 2 } else { index };
         while index >= 0 && remaining >= 0 {
             if let Some(id) = self.world.actors.id_at_index(index as usize) {

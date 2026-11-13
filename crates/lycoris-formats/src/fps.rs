@@ -87,7 +87,7 @@ fn texture_name_in(
             let name_offset = match kind {
                 0 => at.checked_add(0x44),
                 1 => at.checked_add(8),
-                // Kind 4 is rewritten to kind 5 in native memory; its signed
+                // Kind 4 is rewritten to kind 5 once loaded; its signed
                 // relative pointer may cross the start of this FPS segment.
                 4 => at
                     .checked_add_signed(record.u32(0x28).map_err(invalid)? as i32 as isize)

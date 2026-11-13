@@ -1,4 +1,4 @@
-//! Equipment element model slots, USA297BC0 and297AB0.
+//! Equipment element model slots.
 use std::io;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -27,7 +27,7 @@ pub trait EquipmentModelOwner<T> {
     fn load_character(&mut self, character: &T) -> io::Result<()>;
 }
 
-/// Scene-owned removal operations for DeleteCharacterClass297820.
+/// Scene-owned removal operations for an equipment character.
 /// T is a character handle; the scene retains the character after slot release.
 pub trait EquipmentRemovalOwner<T> {
     type FadeContext;
@@ -42,8 +42,8 @@ pub trait EquipmentRemovalOwner<T> {
 
     fn play_fade(&mut self, context: &Self::FadeContext, duration: f32) -> io::Result<()>;
     /// Allocate/register RVTC type6 condition with flags10 and the character's ID/variant
-    /// (native fallback to life owner's ID/variant when either is zero).
-    /// Native condition allocation failure leaves the fade running, with no
+    /// (falling back to the life owner's ID/variant when either is zero).
+    /// A condition allocation failure leaves the fade running, with no
     /// immediate-delete fallback. Implementations must preserve that behavior.
     fn queue_delete(&mut self, context: &Self::FadeContext, character: &T) -> io::Result<()>;
 
@@ -76,8 +76,8 @@ impl<T> Default for EquipmentElement<T> {
 }
 
 impl<T> EquipmentElement<T> {
-    /// USA destructor297F70..298048. Explicit teardown is fallible, so it
-    /// cannot be a Rust Drop implementation. Consumes the detached element;
+    /// Explicit teardown is fallible, so it cannot be a Rust Drop
+    /// implementation. Consumes the detached element;
     /// errors require the session to halt, not retry already-released resources.
     pub fn destroy(
         mut self,
@@ -109,8 +109,8 @@ impl<T> EquipmentElement<T> {
             return Ok(());
         };
         slot.flags = (slot.flags & !3) | 2;
-        // Native c.eq.s against zero: negative durations and NaN also take
-        // the nonzero branch; input validation belongs to the global owner.
+        // An EE float compare against zero: negative durations and NaN also
+        // take the nonzero branch; input validation belongs to the global owner.
         if fade_duration != 0.0
             && let Some(context) = owner.prepare_fade(&character)?
         {
@@ -133,7 +133,7 @@ impl<T> EquipmentElement<T> {
             return Ok(());
         }
         slot.number = number as u16;
-        // Native stores first; a host failure must not roll this mutation back.
+        // The number is stored first; a host failure must not roll it back.
         owner.request_data(slot.number)
     }
 
@@ -165,9 +165,9 @@ impl<T> EquipmentElement<T> {
 
 pub trait EquipmentRunOwner<T> {
     fn is_loading(&mut self, child: &T, mask: u16) -> io::Result<i32>;
-    /// True when parent+58 is null, otherwise parent's +0A bit0.
+    /// True when the parent has no render data, otherwise its no-render bit.
     fn parent_no_render(&mut self, parent: &T) -> io::Result<bool>;
-    /// Native return value is ignored; an already-attached handler can refuse.
+    /// The return value is ignored; an already-attached handler can refuse.
     fn attach_data(&mut self, child: &T, no_render: bool) -> io::Result<()>;
 
     fn attach_parent(&mut self, child: &T, parent: &T, bone: &[u8; 9]) -> io::Result<bool>;
@@ -184,7 +184,7 @@ pub trait EquipmentRunOwner<T> {
 }
 
 impl<T: Clone + PartialEq> EquipmentElement<T> {
-    /// USA ReleaseCharacterByExternal2977C0, visits both slots.
+    /// Releases a character deleted from outside; visits both slots.
     pub fn release_external(&mut self, character: &T) {
         for slot in &mut self.models {
             if slot.character.as_ref() == Some(character) {
@@ -194,7 +194,7 @@ impl<T: Clone + PartialEq> EquipmentElement<T> {
         }
     }
 
-    /// USA297C30..297F6C. Completion bits8 remain eligible on later Runs.
+    /// Advances both slots. Completion bit 8 remains eligible on later Runs.
     /// A host error is terminal for this Run; callers must not silently retry
     /// callbacks which already mutated state.
     pub fn run(

@@ -51,7 +51,7 @@ fn instructions_and_markers_preserve_raw_fields() -> std::io::Result<()> {
     }
     assert!(!script.instruction(20)?.keep_going());
     assert!(script.instruction(13).is_err());
-    // StepProcess 2C59D0 decodes header words too: word 2 (the marker-table
+    // The interpreter's step decodes header words too: word 2 (the marker-table
     // offset, 8) is opcode 8 with no operands; "EVD\x01" is opcode 0x45 with
     // 0x56 operand words, which run past this 44-byte buffer.
     let header = script.instruction(8)?;

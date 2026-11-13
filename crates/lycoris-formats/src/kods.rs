@@ -82,15 +82,12 @@ impl<'a> Kods<'a> {
     fn sentinel(&self) -> u32 {
         if self.width == 2 { 0xffff } else { u32::MAX }
     }
-    /// `GetKodsAddress` (USA `0x304DD0`): the table end plus `raw << shift`
-    /// (`0x304E80`..`0x304E90`, `0x304EE0`..`0x304EF0`), with no bound of any
-    /// kind on the pointer it returns. `None` is the sentinel slot, and a slot
-    /// number at or past the count: `0x304DFC`..`0x304E10` compares the number
-    /// with the count and answers -1, the sentinel's answer, without reading
-    /// the table. A packer that leaves trailing sentinel slots out of the count
-    /// (ReMiX's datacenter groups 3 and 4 end eight and two slots short) leaves
-    /// those slots absent; the bytes after the table are payload, never more
-    /// pointers.
+    /// A slot's address: the table end plus `raw << shift`, with no bound of
+    /// any kind on the pointer. `None` is the sentinel slot, and a slot number
+    /// at or past the count, which answers -1 like the sentinel without
+    /// reading the table. A packer that leaves trailing sentinel slots out of the count
+    /// leaves those slots absent; the bytes after the table are payload, never
+    /// more pointers.
     fn unbounded_address(&self, index: usize) -> io::Result<Option<u64>> {
         if index >= self.count {
             return Ok(None);
@@ -107,13 +104,13 @@ impl<'a> Kods<'a> {
             .ok_or_else(|| invalid("Kods offset overflow"))
     }
 
-    /// One internal slot's byte offset. `GetKodsAddress` never bounds the
-    /// pointer, so the buffer's own end is a valid answer: an empty member
-    /// with nothing behind it, which is what a packer writes for a trailing
-    /// empty slot. A pointer past the end addresses bytes this buffer does not
-    /// hold; reading them is undefined on the console too, so the slot that
-    /// asks for one is refused. Other slots are never affected. A slot number
-    /// at or past the count is absent, like a sentinel slot.
+    /// One internal slot's byte offset. The address is never bounded, so the
+    /// buffer's own end is a valid answer: an empty member with nothing behind
+    /// it, which is what a packer writes for a trailing empty slot. A pointer
+    /// past the end addresses bytes this buffer does not hold and reading them
+    /// is undefined, so the slot that asks for one is refused. Other slots are
+    /// never affected. A slot number at or past the count is absent, like a
+    /// sentinel slot.
     pub fn internal_address(&self, index: usize) -> io::Result<Option<usize>> {
         let Some(address) = self.unbounded_address(index)? else {
             return Ok(None);
@@ -129,20 +126,15 @@ impl<'a> Kods<'a> {
     }
     /// Internal slots sized to the next *distinct* live offset, in slot order.
     ///
-    /// Sizing a slot from the next live slot in *slot* order gives the lower
-    /// slot of an aliased run a zero size, and every `if size` caller then
-    /// drops it. `GetKodsAddress` answers with a pointer and no size, so every
-    /// number of the run is a valid address for one payload; sizing to the next
-    /// distinct offset hands that payload to all of them. Slots are never
-    /// renumbered and no slot that addresses this buffer is removed, because
-    /// the number is the address.
-    /// `canonical` is the run's highest slot, which is the number the rest of
-    /// the shipped data uses for it.
-    ///
-    /// A slot whose pointer lies past the buffer has no bytes here and is left
-    /// out, and it does not size anyone else: `GetKodsAddress` resolves only
-    /// the slot it is asked for, so one damaged entry (a modded archive's,
-    /// say) never takes its neighbours down with it.
+    /// Sizing from the next live slot in *slot* order would give the lower
+    /// slot of an aliased run a zero size; an address carries no size, so every
+    /// number of the run is a valid address for one payload and all of them get
+    /// it. Slots are never renumbered and no slot that addresses this buffer is
+    /// removed, because the number is the address. `canonical` is the run's
+    /// highest slot, the number the rest of the shipped data uses for it. A
+    /// slot whose pointer lies past the buffer has no bytes here and is left
+    /// out without sizing anyone else, so one damaged entry (a modded
+    /// archive's, say) never takes its neighbours down with it.
     pub fn internal_slices(&self) -> io::Result<Vec<Slice>> {
         let mut live = Vec::new();
         live.try_reserve(self.count).map_err(io::Error::other)?;
@@ -212,7 +204,7 @@ impl<'a> Kods<'a> {
         let start = u64::from(value) << self.shift;
         let end = u64::from(next) << self.shift;
         if end > region_bytes {
-            // `GetKodsDataOffset` sizes slot i from slot i+1 unconditionally
+            // The data offsets size slot i from slot i+1 unconditionally
             // and the regions it describes tile their container exactly, so an
             // end past the container is a wrong container, not a long entry.
             // The bound stays; the message names the numbers that broke it.
@@ -402,14 +394,11 @@ fn pad_member(member: &[u8], original: u64, granule: u64) -> io::Result<Vec<u8>>
 ///
 /// A member is a live slot's bytes up to the next distinct live offset (or
 /// the end), as [`Kods::internal_slices`] sizes it, so an aliased run is one
-/// member and replacing it replaces it for every slot of the run. Untouched
-/// members keep their bytes exactly, and so do any gap bytes stored between
-/// them (they belong to the member before). A changed member is zero-padded so
-/// every member after it keeps a representable offset (`value << shift`) and
-/// the alignment all member offsets share, up to 64 bytes. A slot pointing past the
-/// buffer keeps pointing past it; sentinel slots and the second table are
-/// kept. Replacing an absent slot is refused: adding members is not a
-/// replacement.
+/// member. Untouched members keep their bytes exactly, gap bytes included. A
+/// changed member is zero-padded so every later member keeps a representable
+/// offset (`value << shift`) and the shared alignment, up to 64 bytes. A slot
+/// pointing past the buffer keeps pointing past it; sentinel slots and the
+/// second table are kept. Replacing an absent slot is refused.
 pub fn replace_members(bytes: &[u8], replacements: &[(usize, Vec<u8>)]) -> io::Result<Vec<u8>> {
     let (splices, contents) = replace_members_splices(bytes, replacements)?;
     let contents: Vec<&[u8]> = contents.iter().map(Vec::as_slice).collect();
@@ -445,7 +434,7 @@ pub fn replace_members_splices(
     if edits.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
-    // `GetKodsAddress` can only address `value << shift`, so the table's unit
+    // An address can only be `value << shift`, so the table's unit
     // is the one hard rule. Beyond it, moved members keep the alignment every
     // stored member offset shares (a power of two, at most 64).
     let unit = 1u64 << table.shift();

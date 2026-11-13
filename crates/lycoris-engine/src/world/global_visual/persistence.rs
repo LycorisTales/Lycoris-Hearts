@@ -1,22 +1,20 @@
-//! USA CPersistence stores (2D7A64) and packet arithmetic (207420).
-//! Pixels and native97 initialization belong to the accepted Draw consumer.
+//! The persistence (trail) effect's script stores and packet arithmetic.
+//! Pixels and history initialization belong to the draw consumer.
 use std::io;
 
 pub const HISTORY_WIDTH: u16 = 128;
 pub const HISTORY_HEIGHT: u16 = 256;
 pub const MAX_LAYERS: usize = 8;
-/// USA2D7B64 stores the four-bit count unclamped and 2D7B98..2D7CF0 writes
-/// rows +B8/+DC/+FC with no bound. The ninth and tenth rows still land
-/// inside the object, on +D8/+FC/+11C and +DC/+100/+120;
-/// PrepareForRendering207420 reads them back the same way.
+/// The four-bit layer count is stored unclamped and layer rows are written
+/// with no bound. The ninth and tenth layers still land on the state's own
+/// words (row words 8/17/25 and 9/18/26); rendering reads them back the same
+/// way.
 pub const DRAWN_LAYERS: usize = MAX_LAYERS + 2;
-/// The tenth to thirteenth rows store their y on +120..+12C, the last words
-/// of the 0x130-byte object (new at CObjectManager ctor 1F561C). A
-/// fourteenth row reaches +130, heap memory past the object.
+/// The tenth to thirteenth layers store their y on the tail words, the last
+/// words of the state. A fourteenth layer would write past it.
 pub const STORED_LAYERS: usize = 13;
-/// +120 DMA quadword count (Request207394), +124 history VRAM base
-/// (Init208C04), +128 CDB (InitializePersist2B5A88, ResetDB1F0598) and
-/// +12C CPrimitive (constructor208E40).
+/// The words after the rows: the DMA quadword count, the history's VRAM base,
+/// the draw buffer and the primitive buffer.
 pub const TAIL_WORDS: usize = 4;
 pub const STATE_WORDS: usize = 38;
 pub const ALPHA_CAP: f32 = f32::from_bits(0x3f7e_353f);
@@ -27,7 +25,7 @@ pub struct PersistenceState {
     pub image: bool,
     pub capture: bool,
     pub warp: bool,
-    /// Independent global37F130; Command68 never changes this byte.
+    /// An independent global setting; command 0x68 never changes it.
     pub alpha_cap_enabled: bool,
     pub layer_count: u8,
     pub image_coefficient_bits: u32,
@@ -37,20 +35,20 @@ pub struct PersistenceState {
     pub image_rgba: u32,
     pub layer_rgba: [u32; MAX_LAYERS],
     pub layer_offsets: [[u32; 2]; MAX_LAYERS],
-    /// +120..+12C ([`TAIL_WORDS`]) holding a y row's raw script word
-    /// (2D7CFC); `None` is the native value. PrepareForRendering208B48
-    /// rewrites only +120, with its packet size, on every painted frame.
+    /// The tail words ([`TAIL_WORDS`]) holding a y row's raw script word;
+    /// `None` is the untouched value. Rendering rewrites only the first, with
+    /// its packet size, on every painted frame.
     pub tail_rows: [Option<u32>; TAIL_WORDS],
-    /// InitializePersist (USA 2B5A40) runs after the MainLoop's first only
-    /// from InitializeDB (2B5E08); each clears +97 (2B5ADC), so the next
-    /// painted frame initialises the history again (207680). +97 belongs to
-    /// the Draw consumer, which follows this count of later restarts.
+    /// The persistence setup reruns after the first main loop only from a
+    /// draw-buffer reinitialisation; each clears the history's initialized
+    /// flag, so the next painted frame initialises it again. That flag
+    /// belongs to the draw consumer, which follows this count of restarts.
     pub restarts: u32,
 }
 
 impl Default for PersistenceState {
     fn default() -> Self {
-        // Constructor208D50. Init208BA0 supplies 7/8 texture powers.
+        // The initial state; setup supplies the 7/8 texture powers.
         Self {
             enabled: false,
             image: true,
@@ -72,7 +70,7 @@ impl Default for PersistenceState {
 }
 
 impl PersistenceState {
-    /// Exact ordinary MainLoop setup2B5A40, after Init(7,8).
+    /// The ordinary main-loop setup, after init with texture powers 7 and 8.
     pub fn ordinary_main_loop() -> Self {
         Self {
             enabled: true,
@@ -86,20 +84,20 @@ impl PersistenceState {
     }
 
     /// Read the control and only its selected words. `words` starts at the
-    /// CPersistence cursor, after AA's unconditional two-word advance.
-    /// USA2D7A64..2D7D74 stores raw words with no domain check; only rows
-    /// past the thirteenth, which write past the object, refuse.
+    /// persistence command's cursor, after its unconditional two-word advance.
+    /// Raw words are stored with no domain check; only rows past the
+    /// thirteenth, which would write past the state, refuse.
     pub fn command(&mut self, words: &[u32]) -> io::Result<bool> {
         let control = *words
             .first()
-            .ok_or_else(|| invalid("CPersistence control is missing"))?;
+            .ok_or_else(|| invalid("persistence control is missing"))?;
         let mut candidate = *self;
         let mut cursor = 1;
         let mut read = || -> io::Result<u32> {
             let value = words
                 .get(cursor)
                 .copied()
-                .ok_or_else(|| invalid("CPersistence selected operand is missing"))?;
+                .ok_or_else(|| invalid("persistence selected operand is missing"))?;
             cursor += 1;
             Ok(value)
         };
@@ -124,17 +122,16 @@ impl PersistenceState {
         let count = (control >> 28) as u8;
         if count != 0 {
             if usize::from(count) > STORED_LAYERS {
-                // Row 13's y lands on +130 and row 14's on +134, past the
-                // 0x130-byte object (operator new at 1F561C): heap memory
-                // outside any object.
+                // The y of rows 13 and 14 would land past the end of the
+                // state, in memory outside any object.
                 return Err(unsupported(
-                    "CPersistence rows past thirteen write past the 0x130-byte object",
+                    "persistence rows past thirteen write past the 0x130-byte object",
                 ));
             }
             candidate.layer_count = count;
-            // USA2D7B98..2D7CF0: per row RGBA, x, y in that order; later
-            // rows overwrite fields earlier selectors stored. Rows 9..12
-            // store their y on +120..+12C.
+            // Per row RGBA, x, y in that order; later rows overwrite fields
+            // earlier selectors stored. Rows 9..12 store their y on the tail
+            // words.
             for index in 0..usize::from(count) {
                 for row in [index, 9 + index, 17 + index] {
                     let value = read()?;
@@ -161,10 +158,9 @@ impl PersistenceState {
         Ok(changed)
     }
 
-    /// The word at CPersistence+B8+4*index: RGBA rows end at +D8 (image
-    /// coefficient), x rows run +DC..+F8, y rows +FC..+118, then +11C
-    /// (capture coefficient) and the +120..+12C tail. Constructor208D50
-    /// lays them out contiguously.
+    /// The row word at `index`: RGBA rows end at word 8 (image coefficient),
+    /// x rows run 9..16, y rows 17..24, then word 25 (capture coefficient)
+    /// and the tail words. The rows are contiguous.
     fn row_mut(&mut self, index: usize) -> Option<&mut u32> {
         match index {
             0..=7 => self.layer_rgba.get_mut(index),
@@ -190,7 +186,7 @@ impl PersistenceState {
         *self
             .tail_rows
             .get_mut(index.wrapping_sub(26))
-            .ok_or_else(|| invalid("CPersistence row is outside its object"))? = Some(value);
+            .ok_or_else(|| invalid("persistence row is outside its object"))? = Some(value);
         Ok(())
     }
 
@@ -199,41 +195,41 @@ impl PersistenceState {
             return Ok(*word);
         }
         match (index, self.tail_rows.get(index.wrapping_sub(26))) {
-            // +120 between paints holds the last packet's quadword count
-            // (208B48, at most CPrimitive::Alloc's 0x400): an exponent-zero
-            // word, which the EE reads as +0.0 like this zero.
+            // Between paints the first tail word holds the last packet's
+            // quadword count (at most 0x400): an exponent-zero word, which
+            // the EE reads as +0.0 like this zero.
             (26, Some(None)) => Ok(0),
             (_, Some(Some(word))) => Ok(*word),
-            _ => Err(invalid("CPersistence row is outside its drawn object")),
+            _ => Err(invalid("persistence row is outside its drawn object")),
         }
     }
 
-    /// MakePaintingListSub1F1C08 paints CPersistence on every MainLoop whose
-    /// +96 is set, and PrepareForRendering208B48 then replaces +120 with its
-    /// packet size after reading the rows. Call once per completed MainLoop.
+    /// The effect paints on every main loop while it is enabled, then
+    /// replaces the first tail word with its packet size after reading the
+    /// rows. Call once per completed main loop.
     pub fn painted(&mut self) {
         if self.enabled {
             self.tail_rows[0] = None;
         }
     }
 
-    /// PrepareForRendering's first uses of the tail, in order: 207458
-    /// dereferences +12C (CPrimitive), 2074B0 reads CDB+3C6C through +128,
-    /// and 2075F4 builds FRAME/TEX0 from +124. A script word in any of them
-    /// is a garbage pointer, or a VRAM base outside the 128x256 history.
+    /// Rendering's first uses of the tail, in order: the primitive buffer, the
+    /// draw buffer's width and the history's VRAM base for FRAME/TEX0. A
+    /// script word in any of them is a garbage pointer, or a VRAM base
+    /// outside the 128x256 history.
     fn check_painted_tail(self) -> io::Result<()> {
         for (word, message) in [
             (
                 3,
-                "CPersistence+12C holds a script word that PrepareForRendering dereferences as its CPrimitive",
+                "the persistence primitive-buffer word holds a script value that rendering dereferences as a pointer",
             ),
             (
                 2,
-                "CPersistence+128 holds a script word that PrepareForRendering dereferences as its CDB",
+                "the persistence draw-buffer word holds a script value that rendering dereferences as a pointer",
             ),
             (
                 1,
-                "CPersistence+124 holds a script word that places the history on GS memory outside its 128x256 allocation",
+                "the persistence history base holds a script value that places the history on GS memory outside its 128x256 allocation",
             ),
         ] {
             if self.tail_rows[word].is_some() {
@@ -244,12 +240,12 @@ impl PersistenceState {
     }
 
     /// Compile the actual inherited TEX1_1 supplied by the preceding scene
-    /// records. Camera construction writes0x61; CPPersistence does not write it.
+    /// records. Camera construction writes 0x61; the effect does not write it.
     pub fn compile(self, initialized: bool, tex1: u64) -> io::Result<PersistencePlan> {
         if usize::from(self.layer_count) > STORED_LAYERS || self.layer_count == 0 {
-            return Err(invalid("CPersistence has an invalid retained layer count"));
+            return Err(invalid("persistence has an invalid retained layer count"));
         }
-        // 207450 returns before any packet or sprite while +96 is clear.
+        // Nothing is drawn while the effect is disabled.
         let sampling = if self.enabled {
             self.check_painted_tail()?;
             SpriteSampling::from_tex1(tex1)?
@@ -257,7 +253,7 @@ impl PersistenceState {
             SpriteSampling::default()
         };
         if self.enabled && usize::from(self.layer_count) > DRAWN_LAYERS {
-            return Err(invalid("CPersistence rows past ten have no stored tail"));
+            return Err(invalid("persistence rows past ten have no stored tail"));
         }
         let mut plan = PersistencePlan {
             enabled: self.enabled,
@@ -276,24 +272,24 @@ impl PersistenceState {
         if !self.enabled {
             return Ok(plan);
         }
-        // 2083E4..208418: FIX keeps the low byte of cvt.w.s(128 * +11C).
+        // FIX keeps the low byte of cvt.w.s(128 * capture coefficient).
         plan.capture_alpha = ee_word(ee_mul(128.0, ee_value(self.capture_coefficient_bits))) as u8;
         for (out, bits) in plan.warp_xy.iter_mut().zip(self.warp_bits) {
             *out = fixed_coordinate(bits);
         }
-        // 207AF8..207B08: the warp sprite needs +97, +9A and +98.
+        // The warp sprite needs an initialized history, capture and warp.
         if !plan.initialize && plan.capture && plan.warp {
             let [x0, y0, x1, y1] = plan.warp_xy;
-            // 207FD4..2080A0: corners (0,0) and the history's 128x256.
+            // Corners (0,0) and the history's 128x256.
             packed_coordinate(ORIGIN[0], x0)?;
             packed_coordinate(ORIGIN[1], y0)?;
             packed_coordinate(ORIGIN[0] + i32::from(HISTORY_WIDTH) * 16, x1)?;
             packed_coordinate(ORIGIN[1] + i32::from(HISTORY_HEIGHT) * 16, y1)?;
         }
-        // 208720..2087D4: first layer's coefficient is obtained by dividing
-        // d8/count by (1-f6) count-1 times. Each later layer multiplies by
-        // (1-d8/count). The intermediate operations retain f32 precision;
-        // any +D8 bit pattern is used as the EE reads it, with no domain.
+        // The first layer's coefficient is image/count, divided count-1 times
+        // by (1 - itself). Each later layer multiplies by (1 - image/count).
+        // The intermediate operations retain f32 precision; any image
+        // coefficient bit pattern is used as the EE reads it, with no domain.
         let count = f32::from(self.layer_count);
         let divided = ee_div(ee_value(self.image_coefficient_bits), count);
         let mut alpha = divided;
@@ -301,21 +297,21 @@ impl PersistenceState {
             alpha = ee_div(alpha, ee_sub(1.0, alpha));
         }
         for index in 0..usize::from(self.layer_count) {
-            // 20885C..2088B8: unsigned conversion, then sll 24 keeps the low byte.
+            // Unsigned conversion, then a shift left by 24 keeps the low byte.
             let alpha_byte = ee_unsigned(ee_mul(128.0, alpha)) as u8;
             let offset_xy = [
                 fixed_coordinate(self.row(9 + index)?),
                 fixed_coordinate(self.row(17 + index)?),
             ];
-            // 208998..208A78: strip k spans X base+512k..base+512(k+1) and
+            // Strip k spans X base+512k..base+512(k+1) and
             // Y base..base+16*height; the extremes bound every vertex.
             packed_coordinate(ORIGIN[0], offset_xy[0])?;
             packed_coordinate(ORIGIN[0] + LAYER_EXTENT[0], offset_xy[0])?;
             packed_coordinate(ORIGIN[1], offset_xy[1])?;
             packed_coordinate(ORIGIN[1] + LAYER_EXTENT[1], offset_xy[1])?;
             plan.layers[index] = PersistenceLayer {
-                // Native ORs the authored alpha byte instead of replacing it.
-                // 208894/208970: rows +B8/+DC/+FC, aliased past row 8.
+                // The authored alpha byte is ORed, not replaced. Rows alias
+                // past layer 8.
                 rgba: self.row(index)? | (u32::from(alpha_byte) << 24),
                 offset_xy,
             };
@@ -375,7 +371,7 @@ impl PersistenceState {
             || words[..5].iter().any(|value| *value > 1)
             || !(1..=STORED_LAYERS as u32).contains(&words[5])
         {
-            return Err(invalid("CPersistence retained descriptor is malformed"));
+            return Err(invalid("persistence retained descriptor is malformed"));
         }
         let mut tail_rows = [None; TAIL_WORDS];
         for (row, pair) in tail_rows.iter_mut().zip(tail.chunks(2)) {
@@ -410,7 +406,7 @@ impl PersistenceState {
 }
 
 /// One filter serves the warp, image and layer sprites. All four are PRIM
-/// 0x156 (FST UV sprites: 207EFC, 208168, 2083F4, 208670) under the
+/// 0x156 (FST UV sprites) under the
 /// inherited TEX1_1, and the GS picks the filter from LOD, never from the
 /// sprite's size.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -419,9 +415,8 @@ pub struct SpriteSampling {
     pub linear: bool,
 }
 impl SpriteSampling {
-    /// MXL 0 ignores MMIN (PCSX2 GSVertexTrace::Update, tested on the
-    /// console). Otherwise LCM 1 fixes LOD at K (bits 32..43, signed 7.4):
-    /// MMAG at or below zero, MMIN above it.
+    /// MXL 0 ignores MMIN, as the hardware does. Otherwise LCM 1 fixes LOD at
+    /// K (bits 32..43, signed 7.4): MMAG at or below zero, MMIN above it.
     pub fn from_tex1(tex1: u64) -> io::Result<Self> {
         let magnify = Self {
             linear: tex1 & 0x20 != 0,
@@ -431,9 +426,9 @@ impl SpriteSampling {
         }
         if tex1 & 1 == 0 {
             // LCM 0 takes log2(1/|Q|) of a UV sprite whose A+D RGBAQ carries
-            // Q = 0.0 (2083B4, 2088C4); no GS reference fixes that LOD.
+            // Q = 0.0; no GS reference fixes that LOD.
             return Err(unsupported(
-                "CPersistence inherited TEX1 takes a UV sprite's LOD from its zero Q",
+                "persistence inherited TEX1 takes a UV sprite's LOD from its zero Q",
             ));
         }
         let k = ((tex1 >> 32) as u32 & 0xfff) << 20;
@@ -446,7 +441,7 @@ impl SpriteSampling {
             // Mipmapped minification reads levels through the inherited
             // MIPTBP1/2 bases, GS memory outside the 128x256 history.
             _ => Err(unsupported(
-                "CPersistence inherited TEX1 minifies through mip levels outside its history",
+                "persistence inherited TEX1 minifies through mip levels outside its history",
             )),
         }
     }
@@ -459,7 +454,7 @@ pub struct PersistenceLayer {
     pub offset_xy: [i32; 2],
 }
 
-/// Execute after buckets0..3, before4..12 (1F1BE8..1F1C30). History is
+/// Execute after buckets 0..3, before 4..12. History is
 /// PSMCT32 128x256; all XY values retain GS four-bit fractional precision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PersistencePlan {
@@ -477,8 +472,8 @@ pub struct PersistencePlan {
     pub sampling: SpriteSampling,
 }
 
-/// PrepareLight20CB58. Constructor copies global37F130 to bit1, so an
-/// absent runtime write retains the ordinary constructor's disabled cap.
+/// The alpha a renderer object paints with. Creation copies the global cap
+/// setting to bit 1, so an absent runtime write keeps the disabled cap.
 pub fn prepare_alpha(global_enabled: bool, flags_59d: Option<u8>, alpha: f32) -> f32 {
     if global_enabled && flags_59d.is_some_and(|flags| flags & 2 == 0) && alpha > ALPHA_CAP {
         ALPHA_CAP
@@ -487,26 +482,26 @@ pub fn prepare_alpha(global_enabled: bool, flags_59d: Option<u8>, alpha: f32) ->
     }
 }
 
-/// 208970..208984: cvt.w.s(16 * value).
+/// cvt.w.s(16 * value).
 fn fixed_coordinate(bits: u32) -> i32 {
     ee_word(ee_mul(16.0, ee_value(bits)))
 }
 
-/// XYOFFSET-relative sprite origin, (2048 - CDB+3C6C/2, 2048 - CDB+3C6E/2)
-/// in 12.4 (2074BC..207510).
+/// XYOFFSET-relative sprite origin, (2048 - width/2, 2048 - height/2) of the
+/// draw buffer, in 12.4.
 const ORIGIN: [i32; 2] = [
     (2048 - super::DRAW_WIDTH as i32 / 2) * 16,
     (2048 - super::DRAW_HEIGHT as i32 / 2) * 16,
 ];
-/// A layer's 32-pixel strips (CDB+3C6C / 32, 2087D8) and its full height.
+/// A layer's 32-pixel strips (draw buffer width / 32) and its full height.
 const LAYER_EXTENT: [i32; 2] = [
     super::DRAW_WIDTH as i32 / 32 * 512,
     super::DRAW_HEIGHT as i32 * 16,
 ];
 
 /// Each XYZ2 adds the offset to its base with a 32-bit addu, then ORs the
-/// sign-extended X into the whole word and Y << 16 into bits 16..63
-/// (207FD4..2080A0, 208998..208A78). Outside 0..=0xFFFF a coordinate
+/// sign-extended X into the whole word and Y << 16 into bits 16..63.
+/// Outside 0..=0xFFFF a coordinate
 /// spills into the Y or Z field or wraps, and the GS sorts those corners
 /// into another, possibly reversed sprite that this pass does not draw.
 fn packed_coordinate(base: i32, offset: i32) -> io::Result<()> {
@@ -514,7 +509,7 @@ fn packed_coordinate(base: i32, offset: i32) -> io::Result<()> {
         Ok(())
     } else {
         Err(unsupported(
-            "CPersistence XYZ2 coordinate spills past its 16-bit GS field",
+            "persistence XYZ2 coordinate spills past its 16-bit GS field",
         ))
     }
 }
@@ -557,7 +552,7 @@ fn ee_div(a: f32, b: f32) -> f32 {
 pub(super) fn ee_word(value: f32) -> i32 {
     value as i32
 }
-/// 208864..2088AC: values from 2^31 subtract it, convert and set bit 31.
+/// Values from 2^31 subtract it, convert and set bit 31.
 fn ee_unsigned(value: f32) -> u32 {
     const TWO_31: f32 = 2_147_483_648.0;
     if TWO_31 <= value {

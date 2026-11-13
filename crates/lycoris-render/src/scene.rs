@@ -49,8 +49,9 @@ pub struct BuildOptions {
     pub include_effects: bool,
 
     pub specified_camera: Option<bool>,
-    /// AttachData also writes renderer+20E bit0 for marked objects. Clones
-    /// inherit camera+80 but their constructor clears that bucket bit.
+    /// Attaching also sets the renderer's bucket bit 0 for marked objects.
+    /// Clones inherit the specified camera but are created with that bucket
+    /// bit clear.
     pub specified_camera_sets_bucket: bool,
 
     pub runtime_bucket: Option<u8>,
@@ -190,8 +191,8 @@ fn append_tree(
     } else {
         &stored
     };
-    // CRendererObject::Run219160..2191A8 refreshes hidden from the inherited
-    // value every frame, after animation may have raised a child locally.
+    // The renderer's run refreshes hidden from the inherited value every
+    // frame, after animation may have raised a child locally.
     let visibility = pose.inherited_visibilities(&tree)?;
     for (index, visibility) in visibility.into_iter().enumerate() {
         append_node(
@@ -254,9 +255,9 @@ fn rgba_modifiers(
 
 #[derive(Debug)]
 struct RgbaTint {
-    /// The mesh node owning the modifier. CreateControllers binds RGBA
+    /// The mesh node owning the modifier. Controller creation binds RGBA
     /// channels only on that object, so an attachment instance drawing the same
-    /// FPS reads the owner's lanes, never its own (USA 22B4E0, 222C78).
+    /// FPS reads the owner's lanes, never its own.
     owner: usize,
     initial: [f32; 4],
     selection: physique::RecordSelection,
@@ -332,8 +333,8 @@ fn append_node(
             scene.raised_by_pose.push((node_index, name.clone()));
         }
     } else if posed.hidden_6c_40 {
-        // Ungated: CSsfHandler2::SetVisibility 312B04/312838's bit 0x40 holds
-        // until another such call, whatever +0x200 does meanwhile.
+        // Ungated: the handler visibility setter's bit 0x40 holds until
+        // another such call, whatever the visibility does meanwhile.
         scene.hidden_at_spawn.push((node_index, name));
         return Ok(());
     }
@@ -348,7 +349,7 @@ fn append_node(
         options.limits,
     )?;
     let states = blend::mesh_states(segment.data, &records, options.unnamed_alpha)?;
-    // The record blend `_bind_draw_records` publishes: the bound draw record's
+    // The record blend the draw-record binding publishes: the bound draw record's
     // ALPHA when the geometry record's own GIFtag sets PRIM.ABE, otherwise
     // opaque. It is what a record that inherits all its state falls back to.
     let bound_blends = bound_blends(segment.data, &records, &draws, &bindings, options)?;
@@ -493,8 +494,8 @@ fn append_second_pass(
     // Both halves are required. The draw record's `+0x84` says the state
     // exists; the geometry header's bit 3 says this record goes through the
     // multi-texture polygonizer. Requiring both keeps a record that merely
-    // inherits a second-slot draw record from acquiring a pass the console
-    // never gives it.
+    // inherits a second-slot draw record from acquiring a pass it is never
+    // given.
     if record.flags & blend::offsets::GEOMETRY_SECOND_PASS == 0 {
         return Ok(());
     }
@@ -543,9 +544,8 @@ fn append_second_pass(
         .textured
         .then(|| local_binding(slot_b.texture, entries));
     item.zmsk = Some(slot_b.zmsk);
-    // `lit` stays pass A's: the second kick re-sends pass A's RGBAQ bit for bit
-    // (docs/wing_second_pass.md), so slot B's ALPHA FIX lane (always 0) selects
-    // no kernel. Jarvis's blush (1226 MorphObject) was drawn unlit, full bright.
+    // `lit` stays pass A's: the second kick re-sends pass A's RGBAQ bit for
+    // bit, so slot B's ALPHA FIX lane (always 0) selects no kernel.
     item.second_pass = true;
     item.sphere_map = sphere_map;
     // Slot B's state is programmed for this draw and superseded by the next
@@ -610,7 +610,7 @@ fn bound_shading_models(
     Ok(output)
 }
 
-/// `_bind_draw_records`' per-record blend: the bound draw record's ALPHA when
+/// The draw-record binding's per-record blend: the bound draw record's ALPHA when
 /// the geometry record's own GIFtag sets PRIM.ABE, otherwise opaque, carried
 /// across records that bind nothing.
 fn bound_blends(

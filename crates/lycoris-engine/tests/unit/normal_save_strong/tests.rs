@@ -2,7 +2,7 @@ use super::*;
 use crate::inventory::ItemInfo;
 use lycoris_core::GameBuild;
 #[test]
-fn strong_carryover_retains_only_native_domains_and_routes_items() -> io::Result<()> {
+fn strong_carryover_retains_only_carried_domains_and_routes_items() -> io::Result<()> {
     let mut fresh = PersistentGameState::blank()?;
     fresh.config.set_startup_script(500, 1);
     fresh.config.set_current_character(1);
@@ -78,7 +78,7 @@ fn strong_carryover_retains_only_native_domains_and_routes_items() -> io::Result
     Ok(())
 }
 #[test]
-fn strong_requires_native_identity_but_zero_crc_is_valid() -> io::Result<()> {
+fn strong_requires_a_save_header_crc_but_zero_is_valid() -> io::Result<()> {
     let fresh = PersistentGameState::blank()?;
     let mut saved = SaveGame {
         build: GameBuild::Usa,

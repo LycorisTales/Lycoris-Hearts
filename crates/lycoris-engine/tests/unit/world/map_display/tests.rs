@@ -55,7 +55,7 @@ fn fixture() -> State {
     });
     state
 }
-/// WhereIsHeroMain: only channel-0x40 nodes answer, the first hit in
+/// Where the hero is: only channel-0x40 nodes answer, the first hit in
 /// array order wins, and `atoi` reads the name from byte 6.
 #[test]
 fn where_is_hero_reads_the_first_channel_40_area_name() {
@@ -146,8 +146,8 @@ fn running_fade_finishes_before_retarget_and_clone_resumes_identically() {
     );
 }
 
-/// 0x1502 bit0 (camera cut): the next capture replays a running fade at 0
-/// frames and clears the bit (USA 271314..27133C).
+/// The background's camera-cut bit: the next capture replays a running fade at
+/// 0 frames and clears the bit.
 #[test]
 fn instant_bit_snaps_a_running_fade_once() {
     let mut state = fixture();
@@ -201,21 +201,21 @@ fn background_palette_morph_reads_and_writes_every_record_with_the_id() {
     };
     let mut state = State::default();
     state.attach(Arc::new(pack));
-    // GetPaletteMorphValue: the first record with the id; -1 when none.
+    // Reading a palette morph value: the first record with the id; -1 when none.
     assert_eq!(state.palette_value(0, 3), 0.25);
     assert_eq!(state.palette_value(0, 9), -1.0);
     assert!(state.palette_rows().is_empty());
     assert!(state.rates[0].play_palette_morph(0, 3, 0.0, Some(0.25), 1.0));
     state.run(None, &[], 1.0);
-    // SetPaletteMorphValue: both id-3 records, never id 4.
+    // Setting a palette morph value: both id-3 records, never id 4.
     let rows = state.palette_rows();
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row.id == 3 && row.value == 1.0));
 }
 
-/// CFlareCoverageInvestigator +0x420/+0x424/+0x42C (Run 1D93F0) in a saved
-/// state: the rows survive encode/decode, ride on the restored boundary's
-/// presentation, and the next Run's CreateTree pass drops them.
+/// Flare coverage investigator rows (window, coverage) in a saved state: the
+/// rows survive encode/decode, ride on the restored boundary's presentation,
+/// and the next Run's tree-building pass drops them.
 #[test]
 fn saved_lens_flare_coverage_rides_the_restored_boundary_only() {
     let id = crate::animation_colour::ColourObjectId {

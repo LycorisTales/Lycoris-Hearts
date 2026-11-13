@@ -19,7 +19,7 @@ fn fixture() -> io::Result<(World, Interpreter)> {
 }
 
 #[test]
-fn processing_field_step_obeys_native_visibility_and_precedes_pause() -> io::Result<()> {
+fn processing_field_step_obeys_the_debug_flags_and_precedes_pause() -> io::Result<()> {
     use crate::world::{
         field_transition_runtime::FieldTransition, system_parameters::SystemParameterState,
     };

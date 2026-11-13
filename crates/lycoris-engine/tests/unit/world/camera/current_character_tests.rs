@@ -42,8 +42,8 @@ fn run_script_capture(
         defaults.1,
         0.0,
     )?;
-    // USA State_ProvisionalStart3D1C18/+20 publishes the subject into
-    // battle-script1 local0; this is the prerequisite for its9953 operands.
+    // The provisional battle start publishes the subject into battle-script 1
+    // local 0; this is the prerequisite for its 9953 operands.
     interpreter
         .slot_mut(outcome.slot.unwrap())
         .unwrap()
@@ -65,7 +65,7 @@ fn authored_battle_capture_follows_the_local_subject_and_keeps_fighters_in_frame
     let CreateOutcome::Created(jack) = world.actors.create(1, 0, None, 0)? else {
         return Err(io::Error::other("camera fixture actor was not created"));
     };
-    // Native GetWorldMatrix requires the character's attached model. The
+    // The world-matrix query requires the character's attached model. The
     // root-only fixture has no node asset, but must represent a live model.
     world.actors.get_mut(jack).unwrap().data_attached = true;
     let jack_position = [587.0, 0.0, 79.0];
@@ -98,7 +98,7 @@ fn authored_battle_capture_follows_the_local_subject_and_keeps_fighters_in_frame
         (0, 0),
         1,
         &[
-            // Exact USA global8001/1+03CC SC55 and subsequent SC51/SC52.
+            // Exact global 8001/1 + 0x3CC SC55 and subsequent SC51/SC52.
             0x8001_0955,
             0x32,
             0xbf80_0000,

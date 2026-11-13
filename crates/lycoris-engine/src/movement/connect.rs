@@ -1,4 +1,4 @@
-//! USA CCharacterMove::ConnectProc (2982D0), independently of ordinary Move state.
+//! The character movement connection step, independently of ordinary Move state.
 use super::{ConnectParams, signed_arc, sin_cos};
 use crate::{actors::ActorId, dynamics::Matrix};
 use std::io;
@@ -17,7 +17,7 @@ pub struct CaptureSample {
 }
 
 /// The embedded capture and parameter block, not a second path/Move request.
-/// Clear299CD0 preserves these fields. Type0 clears only the type and priority delta.
+/// Clearing the movement preserves these fields. Type 0 clears only the type and priority delta.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MovementConnect {
     pub kind: u8,
@@ -55,7 +55,8 @@ impl Default for MovementConnect {
 pub struct ConnectFrame {
     pub sample: Option<CaptureSample>,
     pub self_position: [f32; 3],
-    /// Current Character+10, transformed by its handler quaternion when bit17 is set.
+    /// The character's current displacement, transformed by its handler quaternion when bit 17 is
+    /// set.
     pub incoming_differ: [f32; 3],
     pub sync: f32,
 }
@@ -68,7 +69,7 @@ pub enum ConnectOutcome {
 }
 
 impl MovementConnect {
-    /// SetConnectTarget*299030/298F80/298EE0 initializes BEFORE setting the capture.
+    /// Setting a connect target initializes BEFORE setting the capture.
     pub fn initialize(&mut self, kind: u8, target: CaptureTarget) {
         *self = Self {
             kind,
@@ -79,7 +80,7 @@ impl MovementConnect {
         };
     }
 
-    /// Capture2918D0 clears the cached character on every failed node/root lookup.
+    /// The capture clears the cached character on every failed node/root lookup.
     pub fn capture(&mut self, sample: Option<CaptureSample>) -> io::Result<bool> {
         if !self.capture_active {
             return Ok(false);
@@ -105,7 +106,7 @@ impl MovementConnect {
         Ok(sample.is_some())
     }
 
-    /// SetTargetObjectName298E40 retargets after capturing the old target.
+    /// Setting the target object name retargets after capturing the old target.
     pub fn retarget_name(&mut self, target: CaptureTarget, name: [u8; 16]) {
         self.target = Some(target);
         self.name = native_name(name);
@@ -127,7 +128,7 @@ impl MovementConnect {
         self.retained
     }
 
-    /// USA298320..3F0 has an asymmetric rate ramp: negative gaps snap immediately.
+    /// The rate ramp is asymmetric: negative gaps snap immediately.
     pub fn process(&mut self, frame: ConnectFrame) -> io::Result<ConnectOutcome> {
         if self.kind == 0 {
             return Ok(ConnectOutcome::Idle);
@@ -186,7 +187,7 @@ impl MovementConnect {
             radius = radius.min(length(std::array::from_fn(|lane| own[lane] - goal[lane])));
         }
         let mut desired = goal;
-        // USA298A70 skips both SCE sin/cos calls when the radius is exactly zero.
+        // Both sin/cos calls are skipped when the radius is exactly zero.
         if radius != 0.0 {
             let (pitch_sin, pitch_cos) = sin_cos(pitch);
             let (yaw_sin, yaw_cos) = sin_cos(wrap(super::CONNECT_ANGLE_LIMIT + yaw));
@@ -203,11 +204,11 @@ impl MovementConnect {
                 let drag = p.second[lane] * damping;
                 p.second[lane] += force - drag;
             }
-            // USA298CAC stores the force quad's W, not the damping quad's W.
+            // The force quad's W is stored, not the damping quad's W.
             p.second[3] = gain;
             std::array::from_fn(|lane| own[lane] + p.second[lane] * frame.sync)
         } else if self.kind == 4 {
-            // USA298D80..DE0 deliberately has no gfSync multiplication here.
+            // Deliberately no frame-sync multiplication here.
             std::array::from_fn(|lane| own[lane] + (desired[lane] - own[lane]) * p.rate_a)
         } else {
             desired
@@ -267,7 +268,7 @@ impl MovementConnect {
     }
 }
 
-/// USA280DD0 accepts exactly -100..=100; the requested delta is still retained.
+/// Accepts exactly -100..=100; the requested delta is still kept.
 pub fn set_priority(current: i8, value: i32, relative: bool) -> i8 {
     let value = if relative {
         i32::from(current) + value

@@ -72,8 +72,8 @@ fn apply(
     }
 }
 
-/// Mid-cutscene `zoom_base` is 0.8 (`camera-runtime.md` §2), which is what the
-/// `500_13 Fade in` savestate carries in `+0x254` and `+0x258`.
+/// Mid-cutscene `zoom_base` is 0.8, which is what the `500_13 Fade in`
+/// savestate carries in `scale_254` and `scale_258`.
 fn posed_session() -> SessionCamera {
     let mut session = SessionCamera::default();
     session.system.set_camera_position([0.0, 0.0, 0.0]);
@@ -81,8 +81,8 @@ fn posed_session() -> SessionCamera {
     session
 }
 
-/// The defect this file closes: without a bound lens the published `+0x260` is
-/// `SetDefaultCameraPara`'s 40 degrees and `+0x278` is 506.415.
+/// Without a bound lens the published angle is the default camera
+/// parameters' 40 degrees and the projection scale is 506.415.
 #[test]
 fn an_unresolved_camera_keeps_set_default_camera_paras_lens() -> io::Result<()> {
     let mut session = posed_session();
@@ -115,15 +115,15 @@ fn an_unresolved_camera_keeps_set_default_camera_paras_lens() -> io::Result<()> 
         .map_err(io::Error::other)?;
     if frame.angle_260.to_bits() != DEFAULT_CAMERA_ANGLE.to_bits() {
         return Err(io::Error::other(format!(
-            "expected the SetDefaultCameraPara fallback, got {:#010x}",
+            "expected the default camera parameter fallback, got {:#010x}",
             frame.angle_260.to_bits()
         )));
     }
     Ok(())
 }
 
-/// The fix: a resolved `AnimCam01` publishes the archive's `+0x260`, and the
-/// `+0x278`/`+0x298` the console's `6 - 500_13 Fade in` savestate carries.
+/// A resolved `AnimCam01` publishes the archive's angle, and the projection
+/// scale and near plane the `6 - 500_13 Fade in` savestate carries.
 #[test]
 fn select_camera_publishes_the_archives_authored_angle() -> io::Result<()> {
     let mut session = posed_session();
@@ -161,31 +161,30 @@ fn select_camera_publishes_the_archives_authored_angle() -> io::Result<()> {
         .map_err(io::Error::other)?;
     if frame.angle_260.to_bits() != MAP6_ANGLE_BITS {
         return Err(io::Error::other(format!(
-            "published +0x260 is {:#010x}, not the archive's {MAP6_ANGLE_BITS:#010x}",
+            "published angle is {:#010x}, not the archive's {MAP6_ANGLE_BITS:#010x}",
             frame.angle_260.to_bits()
         )));
     }
     // `tan(0.5829135775566101 / 2)` is 0.3, so
     // `sx = 288 / 0.3 * 0.8 * 0.8 = 614.4` and `near = sx / 16 = 38.4`
-    // (`+0x3DD` is set because `use_offsets` is 0). MakeCameraMatrix's chopped
-    // tanf kernel gives 0x3E999999 and `div.s` 1B501C rounds to nearest, so
-    // the word is the `516_01_4-3` dump's 0x4419999A exactly
-    // (ee-division-rounding.md case A); truncation would give 0x44199999.
+    // (`flag_3dd` is set because `use_offsets` is 0). The camera matrix's
+    // chopped tanf kernel gives 0x3E999999 and `div.s` rounds to nearest, so
+    // the word is 0x4419999A exactly; truncation would give 0x44199999.
     if frame.scale_x.to_bits() != 0x4419_999a {
         return Err(io::Error::other(format!(
-            "+0x278 is {:#010x}, not the console's 0x4419999a",
+            "x scale is {:#010x}, not 0x4419999a",
             frame.scale_x.to_bits()
         )));
     }
 
     if frame.near_z.to_bits() != 0x4219_999a {
         return Err(io::Error::other(format!(
-            "+0x298 is {:#010x}, not the console's 0x4219999a",
+            "near z is {:#010x}, not 0x4219999a",
             frame.near_z.to_bits()
         )));
     }
     if frame.field_274 != 0.5 || frame.flag_3dd != 1 {
-        return Err(io::Error::other("use_offsets 0 must leave +0x3DD set"));
+        return Err(io::Error::other("use_offsets 0 must leave flag_3dd set"));
     }
     Ok(())
 }
@@ -228,9 +227,9 @@ fn reselecting_live_camera_preserves_script_pose_until_scene_replacement() {
     assert_eq!(session.system.camera().position, [1502.0, -343.0, -2963.0]);
 }
 
-/// SelectCamera cut 0 and DetachData's SelectCamera(0, 0) make +0x100 active
-/// again with the object and lens a scene camera left it (USA 27A8F8,
-/// 275440); selecting it again keeps that lens.
+/// Selecting cut 0, as detaching the scene data does, makes the system's own
+/// camera active again with the object and lens a scene camera left it;
+/// selecting it again keeps that lens.
 #[test]
 fn cut_zero_returns_the_systems_own_camera_and_lens() {
     struct Node;
@@ -259,9 +258,9 @@ fn cut_zero_returns_the_systems_own_camera_and_lens() {
     assert_eq!(session.system.lens().angle_260, 0.7);
 }
 
-/// Command_54 source 0 cut 0 moves from GetCameraObject's own +0x100 (USA
-/// 27A8F8), which keeps its state while a scene camera holds +0x10; offset
-/// mode 2 dots the offset's unwritten +0xAC with the matrix translation.
+/// Command 0x54 source 0 cut 0 moves from the system's own camera, which keeps
+/// its state while a scene camera is current; offset mode 2 dots the offset's
+/// unwritten fourth lane with the matrix translation.
 #[test]
 fn a_cut_zero_move_source_is_the_systems_own_camera() {
     struct Node;
@@ -295,9 +294,9 @@ fn a_cut_zero_move_source_is_the_systems_own_camera() {
     }
 }
 
-/// A scene camera selected again is the node it was left as: SelectCamera
-/// 27A1AC..27A1E8 only clears the outgoing node's pivot and parent, and
-/// GetCameraObject 27A850 finds the same object by name later.
+/// A scene camera selected again is the node it was left as: selection only
+/// clears the outgoing node's pivot and parent, and the camera lookup finds
+/// the same object by name later.
 #[test]
 fn a_reselected_scene_camera_keeps_what_was_done_to_it() {
     struct Nodes;
@@ -329,10 +328,9 @@ fn a_reselected_scene_camera_keeps_what_was_done_to_it() {
     assert_eq!(session.system.camera().position, [100.0, 0.0, 0.0]);
 }
 
-/// SelectCamera never writes the incoming camera's CTargetObject +0x210
-/// (USA 27A180): a camera selected again without SetCameraTarget looks at
-/// the target it was left with, until SetCameraTarget (27A0F8) points it
-/// at +0x14 again.
+/// Selection never writes the incoming camera's target object: a camera
+/// selected again without a target command looks at the target it was left
+/// with, until a target command points it at the system's target again.
 #[test]
 fn a_camera_selected_without_a_target_looks_at_its_own() -> io::Result<()> {
     struct Pairs;
@@ -370,10 +368,10 @@ fn a_camera_selected_without_a_target_looks_at_its_own() -> io::Result<()> {
     Ok(())
 }
 
-/// CCamera's constructor leaves +0x210 at 0 (1B5364) and InitBgCamera never
-/// sets +0x100's, so the first view is the camera's own posture; a first
-/// SelectCamera keeps the record's own target node (CreateTree 23BD08..
-/// 23BD10), or 0 for a record without one, until SetCameraTarget.
+/// A new camera's target object starts at 0 and the background camera setup
+/// never sets the system camera's, so the first view is the camera's own
+/// posture; a first selection keeps the record's own target node, or 0 for a
+/// record without one, until a target command.
 #[test]
 fn a_first_selection_looks_at_the_records_own_target() -> io::Result<()> {
     use lycoris_engine::world::camera::AuthoredLook;

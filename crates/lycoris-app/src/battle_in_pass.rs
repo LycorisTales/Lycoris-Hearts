@@ -1,16 +1,12 @@
-//! USA CrossFaderBase (0x27C920, 0x27CE00, 0x27E8D0). The outgoing
-//! capture, previous completed picture, and working blit targets are distinct.
-//! ucMaskSif supplies the fan's texels; CalcClut supplies its black-alpha CLUT.
+//! The battle-entry cross-fade. The outgoing capture, previous completed
+//! picture, and working blit targets are distinct. A built-in mask supplies
+//! the fan's texels, drawn through a black-alpha CLUT.
 //!
-//! Fit to window (plan `fit-to-window-plan.md` §2.3): the target is the
-//! canvas around the composed 576x416 frame. The effect keeps its native
-//! geometry in the composed frame's draw-buffer pixels and continues it over
-//! the canvas by the same rules: the zoom and the per-frame shift about the
-//! same centre, the 64-pixel strips continued past both edges, the fan sized
-//! by the canvas's diagonal (retail sizes it by its draw buffer's) with the
-//! mask at its native density, and the stored images at CStoreImage's
-//! 640x224 density over the composed frame. Without a canvas every bit is
-//! the native one.
+//! Under Fit to window the target is the canvas around the composed 576x416
+//! frame: the zoom, per-frame shift and 64-pixel strips continue past both
+//! edges by the same rules, the fan is sized by the canvas's diagonal with the
+//! mask at its native density, and the stored images keep their 640x224
+//! density over the composed frame. Without a canvas every bit is the native one.
 use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use lycoris_engine::combat::presentation::BattleInFrame;
@@ -19,16 +15,16 @@ use std::io;
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 224;
-/// CStoreImage's own size, and the size lycostate media keep in every mode.
+/// The stored image's own size, and the size lycostate media keep in every mode.
 const RETAIL: [u32; 2] = [WIDTH, HEIGHT];
 pub(crate) const IMAGE_BYTES: usize = WIDTH as usize * HEIGHT as usize * 4;
 pub(crate) const FRAME_WORDS: usize = 15;
-/// CStoreImage::SetParam(640, 224) 0x303C50 scales 640 by the AA magnitude
-/// (draw width / 640, never above one) and rounds up to 64-pixel strips.
+/// The 640x224 store scales 640 by the AA magnitude (draw width / 640, never
+/// above one) and rounds up to 64-pixel strips.
 const MAX_STRIPS: u64 = 10;
 
-/// CurrFrmBlt's strip count, CStoreImage+0x5C (CrossFaderBase+0x19C): the
-/// draw width rounded up to 64 pixels. 576 gives nine.
+/// The frame blit's strip count: the draw width rounded up to 64 pixels.
+/// 576 gives nine.
 fn strip_count(width: u16) -> Option<u64> {
     let strips = u64::from(width).div_ceil(64);
     (1..=MAX_STRIPS).contains(&strips).then_some(strips)
@@ -40,7 +36,7 @@ fn canvas_window(display: [f32; 2], canvas: CanvasExtent) -> [f32; 4] {
     canvas.extend_window([0.0, 0.0, display[0], display[1]])
 }
 
-/// CurrFrmBlt's strips over the canvas `window`: strip i spans
+/// The frame blit's strips over the canvas `window`: strip i spans
 /// i/n..(i+1)/n of the draw `width`, continued past both edges at the same
 /// spacing, the outermost cut at the canvas's edges. A window of exactly the
 /// draw width gives the native `strips`, bit for bit.
@@ -60,7 +56,7 @@ fn canvas_strips(width: f32, strips: u64, window: [f32; 4]) -> Vec<[f32; 2]> {
         .collect()
 }
 
-/// The stored images' size: CStoreImage's 640x224 over the composed frame,
+/// The stored images' size: 640x224 over the composed frame,
 /// so a canvas stores proportionally more texels and the per-frame shift and
 /// filtering stay native. Exactly 640x224 without a canvas.
 fn image_size(canvas: CanvasExtent) -> [u32; 2] {
@@ -83,13 +79,12 @@ fn uniform_buffer(device: &wgpu::Device, slots: u64) -> wgpu::Buffer {
 /// The resident mask is prepared with the overlay sources, never during Draw.
 pub(crate) struct BattleInArtwork {
     dimensions: [u32; 2],
-    /// Original palette alpha for each decoded texel, before CalcClut.
+    /// Source palette alpha for each decoded texel, before the CLUT is built.
     alpha: Vec<u8>,
 }
 impl BattleInArtwork {
-    /// SetParam 0x27EF88 addresses ucMaskSif, a 128x128 PSMT8 page, at
-    /// 0x3294E0 in step0_00; the built-in copy holds its texels' palette
-    /// alpha. USA and Japan carry the same mask.
+    /// The mask is a 128x128 PSMT8 page; the built-in copy holds its texels'
+    /// palette alpha. USA and Japan carry the same mask.
     pub(crate) fn load(build: lycoris_core::GameBuild) -> io::Result<Self> {
         if !matches!(
             build,
@@ -97,7 +92,7 @@ impl BattleInArtwork {
         ) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                "battle-entry mask is qualified for USA and Japan retail",
+                "battle-entry mask is only available for the USA and Japan releases",
             ));
         }
         Ok(Self {
@@ -300,7 +295,7 @@ impl BattleInPass {
         artwork: &BattleInArtwork,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("USA battle-entry blur"),
+            label: Some("battle-entry blur"),
             source: wgpu::ShaderSource::Wgsl(include_str!("battle_in_pass.wgsl").into()),
         });
         let make = |entry: &'static str, fan: bool, blend| {
@@ -360,7 +355,7 @@ impl BattleInPass {
         let previous = make("previous_frame", false, None);
         let current = make("current_frame", false, None);
         // ALPHA=0x148: black Cs*As/128+Cd preserves RGB; the fan writes
-        // the textured alpha that CaptureImgBlt/ResumePop use as Ad.
+        // the textured alpha that the capture and restore blits use as Ad.
         let fan = make(
             "fan_mask",
             true,
@@ -377,7 +372,7 @@ impl BattleInPass {
         let [capture, feedback, work_a, work_b] = Self::images(device, RETAIL);
         let work = [work_a, work_b];
         let mask = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("USA ucMaskSif original palette alpha"),
+            label: Some("battle-entry mask palette alpha"),
             size: wgpu::Extent3d {
                 width: artwork.dimensions[0],
                 height: artwork.dimensions[1],
@@ -722,7 +717,7 @@ impl BattleInPass {
             return Err("invalid native battle fade geometry".into());
         }
         let strips = strip_count(frame.display_size[0])
-            .ok_or("battle fade draw width exceeds CStoreImage's strips")?;
+            .ok_or("battle fade draw width exceeds the fade's strip count")?;
         let words = frame_words(frame);
         if let Some(sequence) = self.sequence {
             if frame.sequence < sequence {
@@ -755,8 +750,7 @@ impl BattleInPass {
         let extent = [window[2] - window[0], window[3] - window[1]];
         let columns = canvas_strips(width, strips, window);
         self.reserve_strips(device, columns.len() as u64);
-        // CurrFrmBlt 27D018/27CFF8: strip i spans i/n..(i+1)/n of the
-        // zoomed draw extent.
+        // Strip i spans i/n..(i+1)/n of the zoomed draw extent.
         for (slot, &[left, right]) in columns.iter().enumerate() {
             let values = [
                 extent[0],
@@ -786,7 +780,7 @@ impl BattleInPass {
                 .collect::<Vec<_>>();
             queue.write_buffer(&self.uniforms, slot as u64 * 256, &bytes);
         }
-        // CalcFan sizes the fan by the draw buffer's diagonal; a canvas uses
+        // The fan is sized by the draw buffer's diagonal; a canvas uses
         // its own, so fan scale 0.5 still reaches the corners it shows. The
         // UV radius still divides by the composed height: native mask density.
         let fan = if canvas.is_none() {
@@ -814,7 +808,7 @@ impl BattleInPass {
             .collect::<Vec<_>>();
         queue.write_buffer(&self.vertices, 0, &vertex_bytes);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("USA battle-entry blur chain"),
+            label: Some("battle-entry blur chain"),
         });
         let previous_bind = self.image_bind(device, &self.previous, &self.feedback.view, 0);
         Self::render(
@@ -823,7 +817,7 @@ impl BattleInPass {
             &self.previous,
             &previous_bind,
         );
-        // Native emits strips in source order, rather than one zoomed quad.
+        // Strips are emitted in source order, rather than one zoomed quad.
         // Preserve the already written strips as the next source image; the
         // two bounded working targets make that read/write ownership explicit.
         for slot in 0..columns.len() {

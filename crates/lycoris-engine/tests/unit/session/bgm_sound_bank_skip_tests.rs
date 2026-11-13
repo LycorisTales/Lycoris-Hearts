@@ -69,7 +69,7 @@ impl NativeSoundWork for SilentSoundWork {
     }
 }
 
-/// The provider fails the bank the way the ReMiX index did before the fix.
+/// The provider fails the bank, as a modded sound index can.
 struct Assets(Arc<BgmService>);
 impl EventAssets for Assets {
     fn bgm_service_port(&mut self) -> io::Result<Option<Arc<dyn BgmServicePort>>> {

@@ -396,7 +396,7 @@ fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
 }
 
 /// The complete picture fixture has no RBAD/SAF; its attached primary owner
-/// nevertheless publishes the direct native clock inputs for the empty scene.
+/// nevertheless publishes the direct clock inputs for the empty scene.
 fn empty_map_phase_owner(
     map: u32,
     clock: lycoris_engine::world::clock::WorldClock,
@@ -791,9 +791,9 @@ fn predecode_reclaim_evicts_unreferenced_materials_least_recently_used_first() -
 }
 
 /// The cache key is map id and structural preparation revision. The live
-/// day frame stays out because BackGroundProcess0x00287870 applies it to
-/// the retained controller through SetValues0x002879E8 and
-/// SetOneValue0x00287E00. Eviction never takes an entry a picture holds.
+/// day frame stays out because the background step applies it to the
+/// retained controller each frame. Eviction never takes an entry a picture
+/// holds.
 #[test]
 fn the_map_cache_is_keyed_by_map_and_revision_and_evicts_only_what_no_picture_holds()
 -> Result<(), String> {

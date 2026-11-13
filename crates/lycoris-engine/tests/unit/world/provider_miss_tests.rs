@@ -2,7 +2,7 @@ use super::*;
 use crate::actors::ModelFacts;
 
 /// A provider with no face facts and no scene objects; `names` is what
-/// SearchCamera/SearchName answer for every name it is asked about.
+/// the camera and name searches answer for every name they are asked about.
 #[derive(Default)]
 struct Provider {
     names: Option<bool>,
@@ -46,8 +46,8 @@ fn attached(world: &mut World, number: u32, face_morph: bool) -> io::Result<Acto
     Ok(id)
 }
 
-/// CExpressionControl::Initialize (USA 2AF5F0..2AF5FC) builds nothing for a
-/// package whose RCAD+0x09 bit 7 is clear, so an object's empty answer is the
+/// The expression control builds nothing for a package whose RCAD+0x09 bit 7
+/// is clear, so an object's empty answer is the
 /// engine's own outcome rather than a provider miss.
 #[test]
 fn a_package_without_a_chrfm_table_builds_no_face_and_is_not_a_miss() -> io::Result<()> {
@@ -83,7 +83,7 @@ fn facts_of_another_model_are_no_answer() -> io::Result<()> {
     Ok(())
 }
 
-/// Command_50 operand 0x00010001, argument 0: AnimCam01 and AnimCam01Target.
+/// Command 0x50 operand 0x00010001, argument 0: AnimCam01 and AnimCam01Target.
 fn select_cut_one(world: &mut World, provider: &mut Provider) -> io::Result<()> {
     world.camera_command(
         provider,
@@ -105,8 +105,8 @@ fn select_cut_one(world: &mut World, provider: &mut Provider) -> io::Result<()> 
     )
 }
 
-/// SearchCamera/SearchName finding nothing is GetCameraObject's own +0x100
-/// and GetCameraTargetObject's +0x104 (USA 27A8F8/27A830).
+/// A camera or target search finding nothing selects the camera system's own
+/// camera and target objects.
 #[test]
 fn a_cut_the_displayed_scene_does_not_name_takes_the_system_objects() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
@@ -133,7 +133,7 @@ fn a_named_node_left_unplaced_or_an_unsearchable_scene_is_noted() -> io::Result<
     Ok(())
 }
 
-/// With no background data attached the handler is null (27A88C..27A8AC):
+/// With no background data attached the handler is null:
 /// the same system objects, and nothing a provider could have answered.
 #[test]
 fn a_cut_with_no_map_attached_is_the_no_data_arm() -> io::Result<()> {

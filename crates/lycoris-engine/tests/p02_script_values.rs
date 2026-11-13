@@ -103,7 +103,7 @@ fn random_event_value_uses_old_number_and_refreshes_shared_rng_exactly_once() ->
 }
 
 #[test]
-fn all_character_land_condition_preserves_native_rng_order_and_inversion() -> io::Result<()> {
+fn all_character_land_condition_preserves_rng_order_and_inversion() -> io::Result<()> {
     use lycoris_engine::actors::CreateOutcome;
     for (id, lands, expected) in [
         (0x0b, vec![3, 7], true),

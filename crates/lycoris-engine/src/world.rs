@@ -228,14 +228,12 @@ pub struct PolicyKnob {
     pub default: crate::snapshot::StaticName,
 }
 
-/// The `PlayerConfig` successor, kept deliberately separate from every engine
+/// Playback policy, kept deliberately separate from every engine
 /// structure.
 ///
-/// `event-playback-audit.md` finding 5 records that the legacy player mixed
-/// these into its runtime and that the source labels each as policy rather than
-/// engine behaviour. A correctness gate pins this struct; changing a field
-/// changes what the simulation does, so a report that quotes simulation results
-/// must quote the policy that produced them.
+/// These are policy rather than engine behaviour. A correctness gate pins this
+/// struct; changing a field changes what the simulation does, so a report that
+/// quotes simulation results must quote the policy that produced them.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlaybackPolicy {
     /// Strict stops known unsupported work; Preview explicitly permits continuation.
@@ -271,19 +269,13 @@ pub struct PlaybackPolicy {
     /// Start an event the map's own trigger launches **on that map**, settled,
     /// with the player standing where the entrance put him.
     ///
-    /// A map/NPC field script can launch an event after the console has already
-    /// attached, settled and populated that map. With this set, an event named by
+    /// With this set, an event named by
     /// `crates/lycoris-session-assets/data/trigger_maps.tsv` enters its
-    /// launching map before tick 1 through the same
-    /// [`map_change::setting_map`] the port already uses, at the **field**
-    /// argument [`map_change::FIELD_ENTRY_SETTING_MAP_ARGUMENT`] rather than
-    /// the battle-return argument [`map_change::ENTRY_SETTING_MAP_ARGUMENT`],
-    /// and the row's stand pose, launch-gate flags and — where the chain fixes
-    /// one — world clock are applied.
-    ///
-    /// It is a **session-entry** stand-in: the state it reproduces predates the
-    /// event body, exactly like [`Self::slot_zero_load_enters_settled`]. A body
-    /// may then load another map. Clearing it restores the cold start.
+    /// launching map before tick 1 through [`map_change::setting_map`] at the
+    /// **field** argument [`map_change::FIELD_ENTRY_SETTING_MAP_ARGUMENT`], and
+    /// the row's stand pose, launch-gate flags and (where the chain fixes one)
+    /// world clock are applied. Like [`Self::slot_zero_load_enters_settled`]
+    /// it is a session-entry stand-in: a body may then load another map.
     pub preload_trigger_map: bool,
     /// Optional user-selected map for a direct map/NPC-triggered event.
     ///
@@ -311,7 +303,7 @@ pub struct PlaybackPolicy {
     /// A headless session owns no loading service. With this set, a background
     /// slot that has started a load reports itself complete on the next Run so
     /// a map wait can release; with it clear the application must call
-    /// [`World::complete_map_load`]. Neither is engine behaviour: the console
+    /// [`World::complete_map_load`]. Neither is engine behaviour: the game
     /// always has a loader.
     pub map_load_completes_immediately: bool,
 
@@ -382,12 +374,12 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "current_character",
-                reason: "[cfg+0x830], read by get abstraction character number for 0x26AC; saved-world input seeded to Jack (1) by reset parameter",
+                reason: "the configured current character, which the character-number lookup reads for 0x26AC; saved-world input seeded to Jack (1) by the parameter reset",
                 default: "1 (Jack)",
             },
             PolicyKnob {
                 name: "unowned_condition_handler_result",
-                reason: "zero/nonzero predicate v0 assumed before the invert fold when a condition handler's engine state is unavailable; not a recovered console answer",
+                reason: "zero/nonzero predicate v0 assumed before the invert fold when a condition handler's engine state is unavailable; not a recovered answer",
                 default: "false (v0 = 0)",
             },
             PolicyKnob {
@@ -397,7 +389,7 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "loading_wait_runs",
-                reason: "Runs an unowned script/storage-file readiness question is held before it reads idle. Every arm of check loading (table) asks whether an optical read finished — get load status, is loading data, is mod loading, is anm loading, is act loading, is loading scd list data, is empty — and change map process state 9 asks script runtime's selected file row. Unlike the type-1 countdown these waits have no authored length, so their duration is a session input. 0 is a host reading a local file; 757/2's savestate counters (background+0x718 470.0 against clips started at script tick 110 reading 10.0) put about 198 Runs inside the console's own two waits. unowned_loading_bits_hold supersedes type-2 waits",
+                reason: "Runs an unowned script/storage-file readiness question is held before it reads idle. Every loading check asks whether an optical read has finished, and the map change's state 9 asks for the script runtime's selected file row. Unlike the type-1 countdown these waits have no authored length, so their duration is a session input. 0 is a host reading a local file; a disc read takes about 198 Runs over the two waits. unowned_loading_bits_hold supersedes type-2 waits",
                 default: "0",
             },
             PolicyKnob {
@@ -407,12 +399,12 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "message_auto_advance",
-                reason: "presses the pad confirm bit the console's player would press, and only on a page that would otherwise never end (a 0F 20 duration word of 0xFFFF, FLT_MAX); every other dwell finishes on its own and a press there takes +0x11C bit 0's early-out on the dwell's first tick",
+                reason: "presses the pad confirm bit a player would press, and only on a page that would otherwise never end (a 0F 20 duration word of 0xFFFF, FLT_MAX); every other dwell finishes on its own and a press there takes the dwell's early-out on its first tick",
                 default: "false",
             },
             PolicyKnob {
                 name: "window_auto_confirm",
-                reason: "message box window run stage 3 waits on controller forever and the console's player is not part of the engine; Some(n) supplies the confirm bit n Runs after the window's own stage machine reaches that stage, None waits for a real session input",
+                reason: "the message box window's stage 3 waits on the controller forever and no player is part of the engine; Some(n) supplies the confirm bit n Runs after the window's own stage machine reaches that stage, None waits for a real session input",
                 default: "Some(0)",
             },
             PolicyKnob {
@@ -445,12 +437,12 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "slot_zero_load_enters_settled",
-                reason: "opcode 0x40 into slot 0 takes load data's own early-out and leaves the record alone, so the console reached it with the map already attached (0x40) and settled (0x1000); no script command calls setting map on slot 0, so the state the session entered on is reproduced here. The counter restarts at zero: detach data zeroed it before the session began",
+                reason: "opcode 0x40 into slot 0 takes the map load's early-out and leaves the record alone, so the map was already attached (0x40) and settled (0x1000) when the event reached it; no script command sets up a map on slot 0, so the state the session entered on is reproduced here. The counter restarts at zero: detaching the data zeroed it before the session began",
                 default: "true",
             },
             PolicyKnob {
                 name: "preload_trigger_map",
-                reason: "a retained map/NPC field origin proves that the console had already entered and settled its source map before the event body; change map had already settled that map and placed the player before the event's first command — change map process state 7 calls setting map(flags >> 4) with the field flags 0x33, whose bit 0 places the player at stand [cfg+0x84A]>>10 (, get stand position) and whose bit 1 starts the map script that launches the event. No script command reaches that state, so the session entry reproduces it for the events crates/lycoris-session-assets/data/trigger_maps.tsv names. A later map command in the event body does not erase this earlier source state",
+                reason: "a retained map/NPC field origin means the source map had already been entered and settled before the event body: the map change's state 7 settled that map and placed the player before the event's first command, with the field flags 0x33, whose bit 0 places the player at the configured stand and whose bit 1 starts the map script that launches the event. No script command reaches that state, so the session entry reproduces it for the events crates/lycoris-session-assets/data/trigger_maps.tsv names. A later map command in the event body does not erase this earlier source state",
                 default: "true",
             },
             PolicyKnob {
@@ -460,12 +452,12 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "hero_loaded_at_entry",
-                reason: "no script command creates the current character: hero loading (debug, overlay 0028 - step1_01) does, from step0 at boot and from step3 states 2 and 3 at every map change (, change map being state 1), and change map process state 3 keeps id<1000 variant 0 alive across maps. So the console reached every event with [cfg+0x830] already created, its modelling data loaded from character data+0x77, animation slot 0 holding kind 1 | that selector, the package attached and character+0x0A bits 1 and 2 set. The session entry reproduces that state; clearing it restores the cold start",
+                reason: "no script command creates the current character: hero loading does, at boot and on every map change, and the map change keeps id<1000 variant 0 alive across maps. So every event began with the current character already created, its modelling data loaded from personal record byte 0x77, animation slot 0 holding kind 1 | that selector, the package attached and the character's flag bits 1 and 2 set. The session entry reproduces that state; clearing it restores the cold start",
                 default: "true",
             },
             PolicyKnob {
                 name: "default_armour_modeling_type",
-                reason: "character data+0x77 save state, not engine behaviour",
+                reason: "the saved armour modelling type (personal record byte 0x77): save state, not engine behaviour",
                 default: "1",
             },
             PolicyKnob {
@@ -475,12 +467,12 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "world_clock_start_ticks",
-                reason: "[cfg+0x08] as a session enters; no writer of the power-on value lives in                          step0_00, so the starting counter is an input and unstated means zero",
+                reason: "the world clock counter as a session enters; nothing writes a power-on value, so the starting counter is an input and unstated means zero",
                 default: "none (0 ticks, day frame 0.0)",
             },
             PolicyKnob {
                 name: "world_clock_running",
-                reason: "[cfg+0x00] bit 30; world clock enable check's other six gates are application state this session does not hold, and eight of the eleven savestates were captured with the bit clear",
+                reason: "the world clock's enable bit (config bit 30); its other six gates are application state this session does not hold",
                 default: "false",
             },
             PolicyKnob {
@@ -495,12 +487,12 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "map_particle_visibility",
-                reason: "Apply set visibility and set no render flag to non-together particle engines (debug / USA); paint admission tests engine flags (debug / USA), hiding existing particles immediately while rates, matrices, pools and RNG continue. False explicitly ignores map visibility writes",
+                reason: "Apply set visibility and set no render flag to non-together particle engines; paint admission tests engine flags, hiding existing particles immediately while rates, matrices, pools and RNG continue. False explicitly ignores map visibility writes",
                 default: "true",
             },
             PolicyKnob {
                 name: "widescreen",
-                reason: "user config bit [0x003B2664] & 2; both savestates are 4:3",
+                reason: "user config widescreen bit (value 2); both savestates are 4:3",
                 default: "false",
             },
             PolicyKnob {
@@ -515,17 +507,17 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "dual_voice_wait",
-                reason: "dual-language recording: a second voice lane is armed from a second asset source and a voiced page holds until both clips have ended. No console address: page wait asks is playing se once about one SPU2. Off restores the console's single-lane predicate exactly",
+                reason: "dual-language recording: a second voice lane is armed from a second asset source and a voiced page holds until both clips have ended. The page wait otherwise asks about one voice; off restores that single-lane wait exactly",
                 default: "false",
             },
             PolicyKnob {
                 name: "voice_slot_release_runs",
-                reason: "Runs the prepared playback slot remains allocated after its body; se is checking frees the console record from an IOP reply, while this port has the whole voice prepared before Play and starts audio at the request, so no disc-read pre-roll separates audio from get lip sync. The measured total surplus is retained as the release tail; 0 restores the body-only hold",
+                reason: "Runs the prepared playback slot remains allocated after its body; the slot is freed on an IOP reply, while this port has the whole voice prepared before Play and starts audio at the request, so no disc-read pre-roll separates audio from the lip sync. The measured total surplus is retained as the release tail; 0 restores the body-only hold",
                 default: "12",
             },
             PolicyKnob {
                 name: "map_load_completes_immediately",
-                reason: "a headless session owns no loading service; the console always has one",
+                reason: "a headless session owns no loading service; the game always has one",
                 default: "true",
             },
             PolicyKnob {
@@ -554,7 +546,7 @@ pub struct LookFacts {
     pub interaction_bounds: Option<crate::actors::InteractionBounds>,
 
     pub landscape_follow: bool,
-    /// `RCAD+0x60` → `[col+0x04]`, the live collision attribute.
+    /// `RCAD+0x60`, the live collision attribute.
     pub collision_attribute: u32,
 
     pub bustup: Option<crate::message::bustup::BustupOffsets>,
@@ -574,8 +566,8 @@ pub struct PackageFacts {
 pub struct SoundBankAdmission {
     pub content_digest: [u8; 32],
     pub bytes: u64,
-    /// USA2DDE30/2DE860: (SEQW+0x24 - 4)/4, retained by the EE
-    /// selector before PlaySe can allocate an administration record.
+    /// (SEQW+0x24 - 4)/4, retained by the EE selector before an SE play can
+    /// allocate an administration record.
     pub sequence_count: u32,
 }
 
@@ -601,7 +593,7 @@ pub struct ParticleCacheStats {
     pub evictable_bytes: u64,
 }
 
-/// Prepared native algorithm files, keyed by character and authored selector.
+/// Prepared battle algorithm files, keyed by character and authored selector.
 pub type PreparedBattleAlgorithms =
     std::collections::BTreeMap<(u16, u16), Arc<lycoris_formats::bcb::BcbFile>>;
 
@@ -623,7 +615,7 @@ pub trait EventAssets {
     ) -> io::Result<Option<Arc<[u8]>>> {
         Ok(None)
     }
-    /// Validate the native disc205 face archive outside the simulation Run.
+    /// Validate the disc205 face archive outside the simulation Run.
     fn prepare_battle_face_icons(&mut self) -> io::Result<Option<[u8; 32]>> {
         Ok(None)
     }
@@ -645,7 +637,7 @@ pub trait EventAssets {
     }
 
     /// Host-side admission of selected combat model chains and their RCAD
-    /// facts, before native model development/attachment executes in Run.
+    /// facts, before model development/attachment executes in Run.
     fn prepare_battle_character_models(&mut self, _models: &[(u16, u8)]) -> io::Result<()> {
         Ok(())
     }
@@ -667,7 +659,7 @@ pub trait EventAssets {
     }
 
     /// Prepare every authored algorithm list for the requested character
-    /// archives, including selector zero and its possible BctChoice targets.
+    /// archives, including selector zero and its possible choice targets.
     fn prepare_battle_algorithms(
         &mut self,
         _characters: &[u16],
@@ -682,8 +674,8 @@ pub trait EventAssets {
     ) -> io::Result<Option<vibration::PreparedVibMember>> {
         Ok(None)
     }
-    /// Command80's GetVibrationFileDatas2A9A90 answer from the resident
-    /// DataIndex member 8; None means provider has no datacenter owner.
+    /// The vibration file data for command 0x80, from the resident data index
+    /// member 8; None means the provider has no data-center owner.
     fn global_vibration_lookup(
         &mut self,
         _number: u16,
@@ -735,7 +727,7 @@ pub trait EventAssets {
     fn prepare_script_resource_metadata(&mut self) -> io::Result<()> {
         Ok(())
     }
-    /// Native category-7/8 metadata is prepared before Run; bytes complete at the host boundary.
+    /// Category-7/8 metadata is prepared before Run; bytes complete at the host boundary.
     fn character_file_source_owned(&self) -> bool {
         false
     }
@@ -818,8 +810,8 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// One Camp message file's packets (`GetPacketAddress` per packet), as
-    /// the Camp's `CCampMsgObject` setters read them. `Ok(None)`: the
+    /// One Camp message file's packets (one address per packet), as the Camp's
+    /// message objects read them. `Ok(None)`: the
     /// provider has no such file, which the Camp treats as not loaded.
     fn camp_message_packets(
         &mut self,
@@ -828,8 +820,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Item names (`CRadiDataCenter::GetCharaParameterData(6)`, the words
-    /// `SetItemMsg2` reads), for the Camp text pool.
+    /// Item names (character parameter data kind 6), for the Camp text pool.
     fn camp_item_name_words(&mut self, _item: u16) -> io::Result<Option<Vec<u16>>> {
         Ok(None)
     }
@@ -880,13 +871,13 @@ pub trait EventAssets {
     ) -> io::Result<Option<application::TaskArtifact>> {
         Ok(None)
     }
-    /// Immutable exact USA Main/step0 source receipt, prepared before Run.
-    /// It grants CPU CPersistence bootstrap only; no AA/video configuration.
+    /// Immutable exact main-program source receipt, prepared before Run. It
+    /// grants the persistence bootstrap only; no AA/video configuration.
     fn persistence_main_loop_identity(&self) -> Option<[u8; 32]> {
         None
     }
-    /// Exact USA Main/step0 receipt for InitializeDB/MainLoop. Native
-    /// application startup installs the host AA owner and CPersistence.
+    /// Exact main-program receipt for the main loop's startup, which installs
+    /// the host AA owner and the persistence layer.
     fn host_aa_main_loop_identity(&self) -> Option<[u8; 32]> {
         None
     }
@@ -936,7 +927,7 @@ pub trait EventAssets {
     /// and must never take the fixture provider's immediate-completion policy.
     /// `wait` rehydrates an already-ready owner or a recorded replay boundary;
     /// it may hold host time, never execute an extra Run.
-    /// The displayed map's host data while no slot holds it: DeleteData
+    /// The displayed map's host data while no slot holds it: deleting the data
     /// emptied its slot, and the picture and the per-map answers keyed on the
     /// displayed map still name it until the next swap. A live session still
     /// holds that data; a restored one prepares it here, before the Run.
@@ -1020,7 +1011,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// OtherData6: 350 characters, 99 levels, five growth bytes per row.
+    /// Other-data block 6: 350 characters, 99 levels, five growth bytes per row.
     fn experience_growth(&mut self, character: u16, level: u8) -> io::Result<Option<[u8; 5]>> {
         let _ = (character, level);
         Ok(None)
@@ -1133,7 +1124,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Full native query write for Collision's shared Background+1433 owner.
+    /// The full ground-height query write for Collision's shared background owner.
     /// None is an unowned provider, never a fabricated initialized payload.
     fn native_ground_height(
         &mut self,
@@ -1178,13 +1169,13 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// The same `_get_act_data` lookup after the caller has recovered the
-    /// live character record's action-data id (`[index+0x26]`).
+    /// The same action-data lookup after the caller has recovered the live
+    /// character record's action-data id.
     ///
-    /// Existing fixture providers implement [`Self::person_act_script`] and
-    /// need not model the live load record: the default preserves that answer.
-    /// The source provider overrides this method because the id is the missing
-    /// input needed to address datacenter kind 7 exactly.
+    /// Fixture providers implement [`Self::person_act_script`] and need not
+    /// model the live load record: the default preserves that answer. The
+    /// source provider overrides this method because the id is the input needed
+    /// to address data-center kind 7 exactly.
     fn person_act_script_for_action(
         &mut self,
         character: u16,
@@ -1246,7 +1237,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Odd KODS member paired with the even FAS member (USA 0x28C4C0).
+    /// Odd KODS member paired with the even FAS member.
     fn animation_script(
         &mut self,
         _address: crate::animation_driver::ClipAddress,
@@ -1254,10 +1245,10 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Exact decoded KODS set backing native precreated controller source pointers.
+    /// Exact decoded KODS set backing the precreated controller source pointers.
     /// Retain the returned allocation in the eventual slot owner; do not infer
     /// member count by probing clips or treat None as an empty allocated table.
-    /// Source availability alone does not establish counted native residency.
+    /// Source availability alone does not establish counted residency.
     fn animation_set_source(&mut self, disk: DiskIndex, set: u32) -> io::Result<Option<Arc<[u8]>>> {
         let _ = (disk, set);
         Ok(None)
@@ -1371,8 +1362,8 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Raw HFAS +0x10/+0x11. Native normalizes these into controller
-    /// +0x6F (sampling path) and +0x70 (clone recreation path).
+    /// Raw HFAS +0x10/+0x11, which the controller normalizes into its sampling
+    /// flag and its clone-recreation flag.
     fn animation_controller_flags(&mut self, address: ClipAddress) -> io::Result<Option<[u8; 2]>> {
         let _ = address;
         Ok(None)
@@ -1427,9 +1418,9 @@ pub trait EventAssets {
     }
 
     /// The background SAF controllers bound to one scene camera or target
-    /// object, as each one's GetAllFrameNumber (last key time less the first,
-    /// 0 below two keys; USA 1D4160). Empty is no bound controller; `None`
-    /// means the provider cannot answer.
+    /// object, as each one's whole frame count (last key time less the first,
+    /// 0 below two keys). Empty is no bound controller; `None` means the
+    /// provider cannot answer.
     fn camera_animation_spans(
         &mut self,
         _map: u32,
@@ -1438,12 +1429,11 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// CSafController::SetOneValue (USA 220290) on one scene camera or
-    /// target object at `frame`: what the background SAF entries bound to it
-    /// store, without the once-only entries (CreateControllers 22B154..
-    /// 22B174 +3 bit 0x20), which +0x6A skips by then. Cut 0 names the
-    /// system's own object, which binds no entry. `None` means the provider
-    /// cannot answer, or the background has no SAF (278B40 returns).
+    /// One SAF value pass on one scene camera or target object at `frame`:
+    /// what the background SAF entries bound to it store, without the
+    /// once-only entries (header +3 bit 0x20), which are skipped by then. Cut 0
+    /// names the system's own object, which binds no entry. `None` means the
+    /// provider cannot answer, or the background has no SAF.
     /// `controller` is the SAF controller's own fields before the call;
     /// the answer carries them after it.
     fn camera_animation_values(
@@ -1456,9 +1446,9 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// SelectCamera's or SetCameraTarget's SetOneValue (27A354/27A154) on one
-    /// scene camera or target object at `frame`, right after both clear the
-    /// SAF's +0x6A (27A348/27A148): every bound entry, once-only ones too.
+    /// The value pass camera selection or target selection runs on one scene
+    /// camera or target object at `frame`, right after both clear the SAF's
+    /// once-only marks: every bound entry, once-only ones too.
     fn camera_selection_values(
         &mut self,
         _map: u32,
@@ -1469,14 +1459,14 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// BackGroundProcess's SetValues (2721F8) on one scene camera or target
+    /// The background update's value pass on one scene camera or target
     /// object at the map frame: as [`Self::camera_animation_values`], but a
-    /// track with the script-only flag or halted by SettingMap stores
-    /// nothing (SetValues 2201BC), and every other entry of the pass still
-    /// reaches the controller's own fields and the other live objects. Cut
-    /// 0 answers the pass alone.
-    /// `parent_208` is the object's +0x208 before the pass, which type 26
-    /// compares (220E00); `None` is the tree parent CreateTree left.
+    /// track with the script-only flag or halted by map setting stores
+    /// nothing, and every other entry of the pass still reaches the
+    /// controller's own fields and the other live objects. Cut 0 answers the
+    /// pass alone.
+    /// `parent_208` is the object's parent matrix link before the pass, which
+    /// type 26 compares; `None` is the tree parent tree building left.
     fn camera_background_values(
         &mut self,
         _map: u32,
@@ -1488,9 +1478,9 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// One scene camera's authored CTargetObject +0x210 (its record's target
-    /// node, CreateTree 23BD08..23BD10), with that node's object at the map
-    /// `frame`. `None` means the provider cannot answer.
+    /// One scene camera's authored target (its record's target node), with
+    /// that node's object at the map `frame`. `None` means the provider cannot
+    /// answer.
     fn camera_scene_authored_look(
         &mut self,
         _map: Option<u32>,
@@ -1509,9 +1499,9 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Cache-only full AmbientColor output at the native selected phase.
-    /// None leaves the existing Picture sampler active and SaveEnv partial;
-    /// it does not mean the native controller is absent.
+    /// Cache-only full ambient-colour output at the game's selected phase.
+    /// None leaves the existing Picture sampler active and the saved environment
+    /// partial; it does not mean the controller is absent.
     fn sample_background_ambient_quad(
         &mut self,
         _map: u32,
@@ -1524,15 +1514,14 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// CBackGround::AttachData_Main 275A80..275A98: false when the map's
-    /// slot-4 SAF creates no controllers (CSafController::CreateControllers
-    /// 22AAF0 needs an `HFAS` segment of version 9), so the attach fails and
-    /// the caller deletes the slot. A map without slot 4 attaches.
+    /// False when the map's slot-4 SAF creates no controllers (that needs an
+    /// `HFAS` segment of version 9), so the attach fails and the caller deletes
+    /// the slot. A map without slot 4 attaches.
     fn map_animation_attaches(&mut self, _map: u32) -> io::Result<bool> {
         Ok(true)
     }
 
-    /// None is unprepared; PreparedRbad::Absent proves native raw-pointer absence.
+    /// None is unprepared; PreparedRbad::Absent proves the raw pointer is absent.
     fn prepared_background_rbad(
         &mut self,
         _map: u32,
@@ -1600,7 +1589,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Native SelectCamera/SetCameraTarget detach the selected node. This
+    /// Camera and target selection detach the selected node. This
     /// supplies its current local basis and pivot, rather than a world-space
     /// translation with the former parent already baked into it.
     fn camera_scene_local_object(
@@ -1615,11 +1604,10 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Whether the map's slot-3 tree names the node GetCameraObject's
-    /// SearchCamera (USA 27A8E8) or GetCameraTargetObject's SearchName
-    /// (27A820) looks for. `Some(false)` is that search coming back null, so
-    /// both answer the system's own +0x100/+0x104 (27A8F8/27A830); `None`
-    /// means the provider holds no tree for the map and cannot say.
+    /// Whether the map's slot-3 tree names the node the camera or camera-target
+    /// search looks for. `Some(false)` is that search coming back null, so both
+    /// answer the system's own camera and target; `None` means the provider
+    /// holds no tree for the map and cannot say.
     fn camera_scene_names(
         &mut self,
         _map: u32,
@@ -1655,11 +1643,10 @@ pub trait EventAssets {
             .map(crate::message::MessageAsset::packet_only))
     }
 
-    /// The whole RMF `AttachMessageData` 2C7B80 hands CTalk::AttachData for
-    /// modes 2/3, independent of any packet: the script's KODS member 1
-    /// (2C7C48) or the background's map messages (2C7C7C). The same `Arc`
-    /// answers repeated requests, which is the pointer identity AttachData
-    /// compares. `None` is the native NULL data.
+    /// The whole RMF the talk attaches for modes 2/3, independent of any
+    /// packet: the script's KODS member 1 or the background's map messages.
+    /// The same `Arc` answers repeated requests, which is the pointer identity
+    /// the attach compares. `None` is null data.
     fn message_resource(
         &mut self,
         mode: crate::message::AttachMode,
@@ -1714,7 +1701,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Prepared native SearchName("Root") result, including the allocation's
+    /// The prepared "Root" name search result, including the allocation's
     /// actual hierarchy node identity. None is unavailable source qualification.
     fn background_root_position_target(
         &mut self,
@@ -1760,7 +1747,7 @@ pub trait EventAssets {
         self.ground_cross_line(map, group, from, to)
     }
 
-    /// RADILANDSCAPEHEAD+2 (the id GetGroupHeader 2B3D30 matches) of the
+    /// The landscape group header's id byte (+2, the id group lookup matches) of the
     /// `group`th header in `map`'s RLF2 landscape; `None` when the map has
     /// no landscape or no such group. A provider without the RLF2 bytes
     /// refuses rather than answering zero.
@@ -1786,15 +1773,13 @@ pub trait EventAssets {
     /// The connect-dynamics rig of one entity package: the FSS parent tree the
     /// `Skeleton` is built from and the `NDNC` tables bound to it.
     ///
-    /// `dynamics.md`'s integration contract: "Per character: build a
-    /// `Skeleton` from the FSS channels and parents (or `rig_from_tree`), then
-    /// `Rig::new`." Both halves live in the *package*, which this crate does
-    /// not read, so the provider builds the rig with
+    /// The rig is built from the package's FSS channels and parents, which this
+    /// crate does not read, so the provider builds it with
     /// [`crate::dynamics::rig_from_tree`] and the session drives it. `actor`
     /// is passed so a provider may key per-actor state; `disk` is the entity
     /// package [`EventAssets::package_facts`] already answers for.
     ///
-    /// `Ok(None)` is "this provider owns no rig for that package" — which the
+    /// `Ok(None)` is "this provider owns no rig for that package", which the
     /// Dynamics stage turns into a named diagnostic, never into a substituted
     /// cloth simulation.
     fn dynamics_rig(&mut self, actor: ActorId, disk: DiskIndex) -> io::Result<Option<DynamicsRig>> {
@@ -1889,7 +1874,7 @@ pub trait EventAssets {
         reason = "Camera Run adds factual camera and live-emitter inputs to the existing native SetValues boundary."
     )]
     /// `day` is the displayed map's day clock; `None` for a staged tree,
-    /// whose SAF BackGroundProcess (272080) never runs SetValues on.
+    /// whose SAF the background update never runs a value pass on.
     fn sample_map_particles_with_camera(
         &mut self,
         pack: &MapParticlePack,
@@ -1943,8 +1928,8 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// SearchName 239960's first background object of this name: its tree
-    /// entry's +0x0E category and +0x0F type. None is no prepared answer.
+    /// The first background object of this name: its tree entry's +0x0E
+    /// category and +0x0F type. None is no prepared answer.
     fn background_node_class(
         &mut self,
         _map: u32,
@@ -1953,9 +1938,8 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// The same object's local +0x20 translation, +0x30 rotation and +0x40
-    /// scale after the sampling `background_node_matrix` does. None is no
-    /// prepared answer.
+    /// The same object's local translation, rotation and scale after the
+    /// sampling `background_node_matrix` does. None is no prepared answer.
     fn background_node_locals(
         &mut self,
         _map: u32,
@@ -2030,14 +2014,14 @@ pub trait EventAssets {
     }
 
     /// The map's scene tree package (archive attachment 3), whose FSS
-    /// type-0x1F nodes CreateTree turns into occluders. None: this provider
+    /// type-0x1F nodes tree building turns into occluders. None: this provider
     /// has no map bytes, so no occluder is attached.
     fn map_scene_package(&mut self, map: u32) -> io::Result<Option<Arc<Vec<u8>>>> {
         let _ = map;
         Ok(None)
     }
 
-    /// MakeClipOutList's mesh objects and their authored spheres for the
+    /// The clip-out list's mesh objects and their authored spheres for the
     /// selected model allocation. None means this provider has no model
     /// bytes, so no clip-out record is built.
     fn actor_clip_out_model(
@@ -2049,7 +2033,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// CAutoFocus's depth query (`auto_focus::depth`): the drawn mesh
+    /// The auto-focus depth query (`auto_focus::depth`): the drawn mesh
     /// triangles of a map's scene tree package or a character's model
     /// package. None: no model bytes, so nothing of it is in the query.
     fn depth_model(
@@ -2086,7 +2070,7 @@ pub trait EventAssets {
     }
 
     /// Immutable selected-model texture handlers. Preparing this layout does
-    /// not register it: native AttachOnly supplies the live creation order.
+    /// not register it: the attach supplies the live creation order.
     fn actor_texture_database_layout(
         &mut self,
         _disk: DiskIndex,
@@ -2146,7 +2130,7 @@ pub trait EventAssets {
         Ok(None)
     }
 
-    /// Native handler entry order and name selection for character AutoRate.
+    /// Handler entry order and name selection for character AutoRate.
     fn actor_auto_rate_layout(
         &mut self,
         disk: DiskIndex,
@@ -2158,7 +2142,7 @@ pub trait EventAssets {
 
     fn glyph_metrics(&mut self) -> io::Result<crate::message::FontMetrics> {
         Ok(crate::message::FontMetrics::Unavailable(
-            "this provider answers no basic font (disc file 26), so put text's spacing arm has no table and every advance is the engine's own (mes+0x10 << 5) >> 12"
+            "this provider answers no basic font (disc file 26), so text has no spacing table and every advance is the fixed pitch (glyph width << 5) >> 12"
                 .to_owned(),
         ))
     }
@@ -2278,8 +2262,8 @@ impl DynamicsRig {
         }
     }
 
-    /// Apply SAF id323 after name binding and before the dynamics Run. The
-    /// handler stores one scalar at the bound `+0x214`; this solver represents
+    /// Apply SAF id 323 after name binding and before the dynamics Run. The
+    /// handler stores one scalar in the bound object; this solver represents
     /// that word in every matching collider or point-constraint table row.
     pub(crate) fn apply_friction_controls(&mut self, pose: &ActorPose) {
         for (track, node) in self.track_nodes.iter().enumerate() {
@@ -2324,7 +2308,7 @@ mod dynamics_binding_tests;
 pub struct ParticleEmitterSpec {
     pub parameters: crate::particles::parameters::EmitterParameters,
     /// The `FISP` element's sprite records for render pass 0, and its loop
-    /// mode (`ANIMHEADER_PSIF+0x03`). An emitter whose texture reference does
+    /// mode (PSIF header +0x03). An emitter whose texture reference does
     /// not resolve offline gets an empty sequence and steps no frames, which is
     /// what [`crate::particles::ParticleWorld::add_emitter`] documents.
     pub sequence: Vec<lycoris_formats::fisp::SpriteRecord>,
@@ -2541,8 +2525,7 @@ pub struct ActorParticleOwner {
     pub particle_pose_sample: u64,
     /// What this Run's pose wrote into each tree slot's emitter, parallel to
     /// `emitters`. It is a **record of the write**, not the emitter's state:
-    /// the emitter keeps `+0x3EC` after the channel stops driving it, exactly
-    /// as the console's field does.
+    /// the emitter keeps its rate after the channel stops driving it.
     pub drives: Vec<EmitterDrive>,
 }
 
@@ -2579,9 +2562,9 @@ impl AttachNodeGraph {
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct EmitterDrive {
-    /// `emitter+0x3EC`, particles per second.
+    /// The emitter's particles per second.
     pub rate: Option<f32>,
-    /// `emitter+0x3F0`, the rate-randomness percent.
+    /// The emitter's rate-randomness percent.
     pub percent: Option<f32>,
 }
 
@@ -2607,18 +2590,13 @@ impl ActorParticleOwner {
 
 /// The host ablation switch for the attached-character placement law:
 /// `LYCORIS_ATTACH_FOLD=off` skips [`World::attached_placement_stage`], so one
-/// build produces both halves of a before/after pair — exactly the way
-/// `LYCORIS_PARTICLE_DRAW` produces the particle wave's.
+/// build produces both halves of a before/after pair.
 ///
 /// It does **not** touch [`World::attach_graph`]'s own zeroed-scale
-/// correction, nor the runtime-root rule
-/// [`crate::dynamics::Skeleton::new`] applies; that one has its own switch,
-/// [`crate::dynamics::runtime_root_rule_enabled`]
-/// (`LYCORIS_DYNAMICS_ROOT=off`), so the two laws are ablated separately.
-///
-/// It is read once per process and never enters a Run's state, a report or a
-/// digest. Any value other than the literal `off` leaves the law on, which is
-/// the default and the only supported playback behaviour.
+/// correction, nor the runtime-root rule (switched by
+/// [`crate::dynamics::runtime_root_rule_enabled`]). It is read once per
+/// process and never enters a Run's state, a report or a digest. Any value
+/// other than the literal `off` leaves the law on, the default.
 pub fn attach_fold_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ENABLED.get_or_init(|| !std::env::var_os("LYCORIS_ATTACH_FOLD").is_some_and(|v| v == "off"))
@@ -2655,10 +2633,10 @@ impl EventAssets for NoAssets {}
 struct AssetCameraScene<'a> {
     assets: &'a mut dyn EventAssets,
     map: Option<u32>,
-    /// The frame the request hands SetOneValue: 0.0 for Command_50's
-    /// SelectCamera and SetCameraTarget (2D7794/2D77C0).
+    /// The frame the request hands the value pass: 0.0 for command 0x50's
+    /// camera and target selection.
     frame: f32,
-    /// The map frame BackGroundProcess's SetValues stores at (2721EC).
+    /// The map frame the background update's value pass stores at.
     map_frame: f32,
 }
 
@@ -2712,8 +2690,7 @@ impl camera::CameraSceneSource for AssetCameraScene<'_> {
         let Some(map) = self.map else {
             return Ok(None);
         };
-        // A kept node lost its +0x208 when it was last selected (SelectCamera
-        // 27A1E8/27A200, SetCameraTarget 27A0EC).
+        // A kept node lost its parent matrix link when it was last selected.
         self.assets.camera_background_values(
             map,
             name,
@@ -2767,22 +2744,19 @@ pub struct MapState {
     pub displayed: Option<u32>,
 
     pub transition: Option<MapTransition>,
-    /// `[cfg+0x08]`/`[cfg+0x0C]` and the three `[cfg+0x00]` bits that steer
-    /// them — the world clock, in **ticks** (1/60 in-game second).
-    ///
-    /// This replaces `world_clock_minutes`, which was never written and whose
-    /// name disagreed with its only reader:
+    /// The world clock's two config words and the three config bits that
+    /// steer them, in **ticks** (1/60 in-game second).
     /// [`crate::commands::flow::clock_index`] reduces modulo
-    /// [`clock::DAY_TICKS`] and divides by 60, both frame counts. See
-    /// [`clock`] for every writer and reader.
+    /// [`clock::DAY_TICKS`] and divides by 60. See [`clock`] for every writer
+    /// and reader.
     pub world_clock: clock::WorldClock,
 
     pub visibility: background::BackgroundVisibility,
 
     pub landscape_visibility: background::LandscapeVisibility,
-    /// At most the four native resource owners; never part of a passive bundle.
+    /// At most the four resource owners; never part of a passive bundle.
     pub landscape_runtimes: std::collections::BTreeMap<u64, field_landscape::Runtime>,
-    /// Raw member1 and native +98 state follow actual resource serials.
+    /// Each RBAD runtime and phase offset, keyed by actual resource serial.
     pub background_globals:
         std::collections::BTreeMap<u64, background_global::BackgroundGlobalOwner>,
 
@@ -2792,7 +2766,7 @@ pub struct MapState {
     pub environment: background_environment::BackgroundEnvironment,
 
     pub animation: map_animation::MapAnimationClock,
-    /// Native SSlot+09 for slots1..3. Slot0 is `animation.halt`.
+    /// The halt bytes of secondary slots 1..3; slot 0's is `animation.halt`.
     pub secondary_animation_halts: [u8; 3],
     pub object_animation: map_object_animation::State,
     pub object_display: map_display::State,
@@ -2815,9 +2789,9 @@ impl MapState {
         let map = self.data_map()?;
         let primary = &self.slots.slots()[0];
         // A repeated map number does not make a new raw load the retained
-        // scene. SwapBgData (USA274D20) can install status4 before the event
-        // calls SettingMap/AttachData_Main; only attached/decoded data owns
-        // landscape and RBAD state. Keep the displayed picture independent.
+        // scene. A background swap can install status 4 before the event sets
+        // up the map; only attached/decoded data owns landscape and RBAD state.
+        // Keep the displayed picture independent.
         primary
             .resource
             .filter(|_| primary.status & 0x2040 != 0)
@@ -2828,7 +2802,7 @@ impl MapState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MapTransition {
     pub from_slot: usize,
-    /// `[gpBackGround+0x14E9]`.
+    /// The background's target slot.
     pub to_slot: usize,
     pub map: u32,
     pub started_tick: u64,
@@ -2839,7 +2813,7 @@ pub struct MapTransition {
     pub flags: u16,
 
     pub script_file_wait_remaining: u32,
-    /// USA Background+14E8 bit7: previous DataCenter fast bit.
+    /// The previous data-center fast bit.
     pub saved_model_fast: bool,
 }
 
@@ -3019,8 +2993,7 @@ pub enum SessionEvent {
 // The world
 // ---------------------------------------------------------------------------
 
-/// Bounds the world puts on its own diagnostic and event memory. Plan section
-/// 6: "Every long runner ... bounds diagnostic memory."
+/// Bounds the world puts on its own diagnostic and event memory.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct WorldLimits {
     pub diagnostics: usize,
@@ -3163,8 +3136,8 @@ pub fn family_index(family: CommandFamily) -> usize {
 #[serde(default)]
 pub struct WorldStats {
     pub requests_seen: u64,
-    /// Requests acknowledged by a consumer. Partial work and native no-ops may
-    /// acknowledge a request: this is never a native-completeness score.
+    /// Requests acknowledged by a consumer. Partial work and the game's no-ops may
+    /// acknowledge a request: this is never a completeness score.
     pub requests_executed: u64,
     pub requests_diagnosed: u64,
     pub actors_created: u64,
@@ -3181,7 +3154,7 @@ pub struct WorldStats {
     /// Per-[`CommandFamily`] request totals, indexed by [`family_index`]. The
     /// three arrays always sum to the three scalars above, so a report can
     /// state "acknowledged versus diagnosed per family" without a second pass.
-    /// Neither count establishes native completion.
+    /// Neither count establishes completion.
     pub family_seen: [u64; 15],
     pub family_executed: [u64; 15],
     pub family_diagnosed: [u64; 15],
@@ -3258,9 +3231,9 @@ pub struct World {
     pub application: application::ApplicationTasks,
     pub game_mode: game_mode::GameMode,
     pub(crate) camp_cursor_layout: Option<Arc<camp_cursor_layout::CampCursorLayout>>,
-    /// OtherData 1 member 9 (CCampOtherData::GetItemSortData 31BC30), the
-    /// per-item u16 key the Items list's Select sort orders by. Immutable
-    /// source data, admitted with the camp's PAF5 geometry.
+    /// Other-data block 1 member 9: the per-item u16 key the Items list's
+    /// Select sort orders by. Immutable source data, admitted with the camp's
+    /// PAF5 geometry.
     pub(crate) camp_item_sort_keys: Option<Arc<[u16]>>,
     pub(crate) card_cursor_layout: Option<Arc<card_cursor_layout::CardCursorLayout>>,
     /// Immutable source Tec costs keyed by (character, style, weapon class),
@@ -3288,7 +3261,7 @@ pub struct World {
     immutable_digest_cache: RefCell<crate::immutable_digest::ImmutableDigestCache>,
     pub limits: WorldLimits,
     pub actors: ActorStore,
-    /// Native live effect manager; None means no installed owner, not flag-derived effects.
+    /// The live effect manager; None means no installed owner, not flag-derived effects.
     pub special_effects: Option<special_effects::SpecialEffectCollection>,
 
     pub(crate) event_leave: crate::event_leave::EventLeaveManager,
@@ -3318,10 +3291,10 @@ pub struct World {
     pub debug_text: crate::debug_text::DebugTextState,
 
     pub pad: pad::PadState,
-    /// Calibrated left-stick words retained for the native warp free cursor.
+    /// Calibrated left-stick words retained for the warp window's free cursor.
     pub warp_axis: [i16; 2],
-    /// The right-stick words CRadiPad::ReadPad stores beside them (USA
-    /// 2BE214/2BE220, Radi+0x534/+0x538), for system codes 9 and 10.
+    /// The right-stick words the pad read stores beside them, for system codes
+    /// 9 and 10.
     pub right_stick_axis: [i16; 2],
 
     pub run_input: Option<crate::message::WindowInput>,
@@ -3330,8 +3303,8 @@ pub struct World {
 
     pub faces: crate::face::FaceWorld,
     /// Every emitter, engine and pool of this session, and the two generators
-    /// they share (`particles.md` §1). Both seeds are explicit session inputs
-    /// (D009) and arrive through [`PlaybackPolicy`].
+    /// they share. Both seeds are explicit session inputs and arrive through
+    /// [`PlaybackPolicy`].
     pub particles: crate::particles::ParticleWorld,
 
     pub particle_owners: Vec<ParticleOwner>,
@@ -3358,7 +3331,7 @@ pub struct World {
     pub audio: AudioState,
     pub vibration: crate::vibration::VibrationRuntime,
     pub vibration_sources: vibration::VibrationSources,
-    /// Full immutable export of the accepted/staged native work cut. External
+    /// Full immutable export of the accepted/staged work cut. External
     /// service handles and endpoints are excluded from World and checkpoints.
     pub bgm_work: Option<crate::bgm_service::BgmFrozenCut>,
     /// The typed audio requests this Run executed, in submission order,
@@ -3368,8 +3341,7 @@ pub struct World {
     pub(crate) audio_camp_settings_opening_order: Option<usize>,
     /// The session generation the requests of this Run belong to. The session
     /// writes it before the Run; a batch carrying a retired generation is what
-    /// a playback service refuses after a seek
-    /// (`audio-playback-service.md` §3).
+    /// a playback service refuses after a seek.
     pub audio_generation: u64,
     /// Typed notes the voice channel raised inside the message phase, folded
     /// into diagnostics after the borrow ends.
@@ -3386,12 +3358,12 @@ pub struct World {
 
     pub script_sprites: crate::script_sprites::State,
 
-    /// Command68 CDB stores and compiled ordinary copy descriptors, consumed
-    /// by the host AA picture, plus the CPersistence MainLoop stores.
+    /// Command 0x68's CDB stores and compiled ordinary copy descriptors,
+    /// consumed by the host AA picture, plus the persistence main-loop stores.
     pub global_visual: global_visual::GlobalVisualState,
 
     pub background_query: fall_ground::BackgroundQueryState,
-    /// CChrCollisionManager+0x20 (CHeroDoorHit): the map's EVA_DOOR rows and
+    /// The hero door-hit check: the map's EVA_DOOR rows and
     /// the hero's last pushed X/Z.
     pub(crate) hero_door_hit: hero_door_hit::HeroDoorHit,
 
@@ -3426,7 +3398,7 @@ pub struct World {
     pub experience: crate::experience::State,
 
     pub(crate) talk_action_running: bool,
-    /// CGame+2C, HeroProcess's speed-up smoke accumulator (TaskStart zeroes it).
+    /// The hero's speed-up smoke accumulator (the field task start zeroes it).
     pub(crate) hero_speed_smoke_timer: f32,
 
     pub pending_rail_arm: bool,
@@ -3460,7 +3432,8 @@ pub struct World {
 }
 
 enum AttachNode {
-    /// The node was found; this is the matrix `[obj+0x208]` would fold under.
+    /// The node was found; this is the matrix the object's parent link would
+    /// fold under.
     Resolved(crate::dynamics::Matrix),
 
     NameAbsent,
@@ -3512,7 +3485,7 @@ fn party_equipped_stat(
     Ok(0)
 }
 
-/// CCampCharaParam::GetItemParam 31A320's value for a record of `kind`:
+/// The item parameter value for a record of `kind`:
 /// a weapon's attack (word +0x18 bits 11..18) or armour's defense
 /// (halfword +0x1A bits 7..14).
 fn item_param_value(bytes: &[u8], kind: u8) -> i32 {
@@ -3526,7 +3499,7 @@ fn item_param_value(bytes: &[u8], kind: u8) -> i32 {
     i32::try_from(value).unwrap_or(0)
 }
 
-/// CShopChrParamWindow::Update 2F6EE0's inputs for the shop customer.
+/// The shop parameter window's inputs for the shop customer.
 fn shop_param_facts(
     person: &crate::personal::PersonalData,
     items: &lycoris_formats::item_parameters::ItemParameters<'_>,
@@ -3769,7 +3742,7 @@ impl World {
                 talk.runtime.config.build = build;
                 talk
             },
-            // `gdwFastRandomSeed` is one engine global. FaceWorld mirrors the
+            // The fast-random seed is one engine-wide word. FaceWorld mirrors the
             // canonical ParticleWorld word only between task phases; both
             // start from the one explicit playback input.
             faces: crate::face::FaceWorld::new(fast_seed, lip_envelope),
@@ -3859,7 +3832,7 @@ impl World {
         let widescreen = option.widescreen();
         let changed = self.camera_system.display_option.widescreen() != widescreen;
         self.camera_system.display_option = option;
-        // SetConfigWideDisplay 276F44..F60 writes bit 1 into the live config,
+        // Setting the wide display writes bit 1 into the live config,
         // which normal saves copy and the title reset reads back.
         if let Some(seed) = self.session_seed.as_mut() {
             seed.state.config.set_wide_display(widescreen);
@@ -3867,7 +3840,7 @@ impl World {
         // Windows created on this Run read the new bit, not the per-Run sync.
         self.messages.windows.set_display_mode(widescreen);
         if changed {
-            // CConfigSetWindowMode::Decide 4198E0..92C renews every open window.
+            // Changing the window mode renews every open window.
             self.renew_battle_windows_for_display(widescreen);
         }
     }
@@ -3879,7 +3852,7 @@ impl World {
     }
 
     pub fn install_session_seed(&mut self, mut seed: crate::game_state::ReadySessionSeed) {
-        // The live option owns config bit 1 (SetConfigWideDisplay 276F44).
+        // The live option owns config bit 1.
         let widescreen = self.camera_system.display_option.widescreen();
         seed.state.config.set_wide_display(widescreen);
         // Windows the first Run creates read it before the per-Run sync.
@@ -3925,9 +3898,9 @@ impl World {
         let mut ownership = lycoris_core::digest::Digest::new();
         ownership.update(b"lycoris-map-ownership-v57\0");
         ownership.update(snapshot_digest.as_bytes());
-        // TickSnapshot owns published draw state. Native combat decisions
+        // TickSnapshot owns published draw state. Combat decisions
         // remain in the battle owner even before they change a draw packet:
-        // private Action/motion state, targets, AI, FinishCheck and teardown.
+        // private Action/motion state, targets, AI, the finish check and teardown.
         ownership.update(b"native-battle-retained-state-v1\0");
         self.battle
             .fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
@@ -3970,19 +3943,19 @@ impl World {
             for value in &actor.script_character_array {
                 ownership.update(&value.to_le_bytes());
             }
-            // Command_3a's CFixObjects, once the first command allocates them.
+            // Command 0x3A's fix objects, once the first command allocates them.
             if let Some(objects) = &actor.fix_objects {
                 ownership.update(b"native-fix-objects-v1\0");
                 for object in objects.iter() {
                     object.fold_digest(&mut |word| ownership.update(&word.to_le_bytes()));
                 }
             }
-            // CCharacter+5C's retained +6C bits, once any was set.
+            // The root's retained draw flag bits, once any was set.
             if actor.root_draw_flags_6c != 0 {
                 ownership.update(b"native-root-draw-flags-v1\0");
                 ownership.update(&[actor.root_draw_flags_6c]);
             }
-            // Its retained +0x200, once it left the constructor's 1.0.
+            // Its retained root visibility, once it left the constructor's 1.0.
             if actor.root_visibility_200.to_bits() != 1.0f32.to_bits() {
                 ownership.update(b"native-root-visibility-v1\0");
                 ownership.update(&actor.root_visibility_200.to_bits().to_le_bytes());
@@ -4259,7 +4232,7 @@ impl World {
             base
         };
         // The manager caches its last Scale write, while the hierarchy owns
-        // the final +0x40 value. SAF can subsequently write that same object
+        // the final scale. SAF can subsequently write that same object
         // without changing the AutoRate row. Fold both retained owners.
         let base = if self
             .actors
@@ -4368,7 +4341,7 @@ impl World {
                     engine.life_param.to_bits() != emitter.parameters.life_param.to_bits()
                 })
         }) {
-            // SetValue90 mutates the pool's life threshold without changing
+            // SAF value type 90 mutates the pool's life threshold without changing
             // its constructing emitter. A checkpoint/restored world must
             // distinguish that latent death-test state before any element dies.
             let mut hasher = lycoris_core::digest::Digest::new();
@@ -4928,9 +4901,9 @@ impl World {
         } else {
             base
         };
-        // SetValue26 changes model topology and persists after its clip stops.
-        // Fold that live applied state for ordinary actors too: the old clone-only
-        // snapshot suffix does not run for the common one-controller case.
+        // SAF value type 26 changes model topology and persists after its clip
+        // stops. Fold that live applied state for ordinary actors too, not only
+        // for clones.
         let base = if self
             .actors
             .iter()
@@ -5476,7 +5449,7 @@ impl World {
         // interpreter's "no world effect applied" arm.
         actor_semantics::owns(opcode)
             || crate::script_sprites::State::handles(opcode)
-            // The raw global CDB and CPersistence writers have an owner;
+            // The raw global CDB and persistence writers have an owner;
             // an absent owner, rows past nine or out-of-field XY refuse.
             || opcode == 0x68
             // the world-clock family: 0x11 push/pop, 0x12 set/get, 0x13
@@ -5677,16 +5650,13 @@ impl World {
         Ok(())
     }
 
-    /// The level-11 CModifierManager tasks (Run 1EC910) of the displayed map
-    /// tree and every character model, in task-list order: each tree's
-    /// managers are appended when it is created (CTaskManager::Add 13A690 via
-    /// SetObject 1EE518) and MakeTaskList 13A258 walks them oldest first, so
-    /// the order is the trees' creation order (`task_serial`). The Run gates
-    /// (1EC998..1ECA1C): the hooked polygon object's `+0x704` (vtable `+0xAC`,
-    /// 209920) is set for every built mesh; `m_bDisableAllModifiers`
-    /// (0x37EF08) has no USA writer; mode `+0x88` is only ever 0 or 2
-    /// (CSsfHandler2::SetModifierStatus 311E50, from CreateClone 28A564 and
-    /// DetachData 28B584), and mode 2 runs a hidden (`+0x6C & 0x59`) object.
+    /// The level-11 modifier-manager tasks of the displayed map tree and every
+    /// character model, in task-list order: each tree's managers are appended
+    /// when it is created and the task list walks them oldest first, so the
+    /// order is the trees' creation order (`task_serial`). The run gates: the
+    /// hooked polygon object's modifier flag is set for every built mesh, the
+    /// global disable switch is never set, the mode is only ever 0 or 2, and
+    /// mode 2 runs a hidden (flags `& 0x59`) object.
     pub(crate) fn run_wave_modifiers(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -5698,7 +5668,7 @@ impl World {
             Some(map) => assets.map_display_pack(map)?,
             None => None,
         };
-        // CProjectorManager::Run (2175F0) is a level-9 task, ahead of the
+        // The projector manager is a level-9 task, ahead of the
         // level-11 modifier managers; a tree with no projector has none.
         if let (Some(map), Some(pack)) = (self.map.data_map(), &pack)
             && !pack.projectors.is_empty()
@@ -5746,7 +5716,7 @@ impl World {
                     }
                 }
                 Some(id) => {
-                    // CreateClone sets the source's modifier status 2 while
+                    // Cloning sets the source's modifier status 2 while
                     // a clone of it lives; a hidden model then still runs.
                     let cloned = self.actors.iter().any(|other| other.clone_of == Some(id));
                     let Some(actor) = self.actors.get_mut(id) else {
@@ -5768,7 +5738,7 @@ impl World {
     }
 
     /// A model whose tree the attach could not build with the shared Random
-    /// (no interpreter at hand) gets its CreateTree draws here, appended to
+    /// (no interpreter at hand) gets its tree-building draws here, appended to
     /// the task list at this point.
     fn create_actor_wave_runtimes(
         &mut self,
@@ -5803,9 +5773,9 @@ impl World {
         assets: &mut dyn EventAssets,
         sync: f32,
     ) -> io::Result<()> {
-        // The state belongs to the attached slot-0 tree: ChangeMap's state 6
-        // attaches (and CreateTree draws its flares) Runs before SettingMap
-        // makes it the displayed map, and that tree must not be rebuilt.
+        // The state belongs to the attached slot-0 tree: the map change's state
+        // 6 attaches it (and tree building draws its flares) Runs before map
+        // setting makes it the displayed map, and that tree must not be rebuilt.
         let attached = self.map.slots.slots()[0]
             .resource
             .map(|resource| resource.map);
@@ -5820,7 +5790,7 @@ impl World {
         }
         let source = self.map.object_display.config.and_then(|c| match c.target {
             map_display::Target::Camera => self.camera_system.frame.as_ref().map(|f| f.world),
-            // MapObjectDispCollisionProc 2712F0 captures the handler's +0x90.
+            // The map-object collision display captures the handler's slot.
             map_display::Target::Character(n, v) => self
                 .actors
                 .find(n, v)
@@ -5845,14 +5815,15 @@ impl World {
         Ok(())
     }
 
-    /// The fade phase. `delta` is the engine's `gfSyncCount` for this Run.
+    /// The fade phase. `delta` is the engine's frame sync count for this Run.
     pub fn run_fade(&mut self, delta: f32) -> io::Result<()> {
         self.run_fade_with_random(delta, None)
     }
 
-    /// CRadiFade::Run2B12F0 visits Color0, BattleIn1, Dissolve2 in that
-    /// order. Both SetBattleInFade and the scheduled fade stage use this
-    /// single pass; RandomFloat belongs to the calling interpreter.
+    /// The fade run visits the colour (0), battle-in (1) and dissolve (2)
+    /// fades in that order. Both the battle-in fade and the scheduled fade
+    /// stage use this single pass; the random draw belongs to the calling
+    /// interpreter.
     fn run_fade_with_random(
         &mut self,
         delta: f32,
@@ -5891,7 +5862,7 @@ impl World {
         if let Some(random) = random {
             self.battle.presentation.run_fade(delta, random)?;
         } else {
-            // Native BattleIn.Run returns before blur/time/RNG while its
+            // The battle entry's Run returns before blur/time/RNG while its
             // capture is pending, and an absent/stopped slot is inert.
             self.battle.presentation.set_sync(delta)?;
         }
@@ -5990,8 +5961,9 @@ impl World {
         )
     }
 
-    /// Shared native stage bodies. The debug StandPos callback invokes
-    /// AllAnimationProcess before FuncRun, then CharacterManager::Run after it.
+    /// Shared stage bodies. The debug stand-position callback runs the
+    /// animation process before the function run, then the character manager
+    /// after it.
     pub(crate) fn run_actor_stages(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -6139,7 +6111,7 @@ impl World {
                                                         & crate::complement::running_flags::RING_CLEARED != 0) {
                                                 phase.reread_marker_ring(&self.actors.get(id).unwrap().anim);
                                             }
-                                            // Native reads frame/ring bits after EVERY dispatch,
+                                            // The frame/ring bits are read after EVERY dispatch,
                                             // including a flag retained from the transition seek.
                                             if after != control
                                                 || (marker_dispatched
@@ -6191,8 +6163,9 @@ impl World {
                                                         id,
                                                         sync,
                                                     )?;
-                                                    // Seek callbacks can mutate the ring again; native
-                                                    // rereads it after clearing s1/s2, without testing bit5.
+                                                    // Seek callbacks can mutate the ring again; it
+                                                    // is reread after clearing s1/s2, without
+                                                    // testing bit5.
                                                     let seek_identity =
                                                         self.actors.get(id).map(|actor| {
                                                             (
@@ -6255,7 +6228,7 @@ impl World {
                                             .get(id)
                                             .is_some_and(|actor| actor.animation.clip.is_some())
                                     {
-                                        // USA28C1F0..1FC: old SCR_DATA cleanup
+                                        // Old script-data cleanup
                                         // runs before the new controller and its
                                         // private script are published. The
                                         // cleanup can mutate the live ring or
@@ -6347,7 +6320,7 @@ impl World {
                     if native_character_walk {
                         self.run_character_motion_walk(assets, sync, interpreter.as_deref_mut())?;
                     } else {
-                        // Native per-actor LoadCheck -> equipment boundary, with
+                        // The per-actor load check -> equipment boundary, with
                         // admission captured before load-check can attach a handler.
                         self.equipment_loadcheck_stage_timed(
                             assets,
@@ -6364,10 +6337,10 @@ impl World {
                             ) {
                                 auto_rate_colour::run(actor, sync, self.tick)?;
                             }
-                            // CAutoRate::Run 270E58 inverts the ancestor's +0xD0,
+                            // Auto-rate inverts the ancestor's slope matrix,
                             // which carries the handler's body slope.
-                            // CCharaCompBillBoardManager 0x6000B000 skips a
-                            // clipped-out character (283698..2836A4).
+                            // The billboard manager (0x6000B000) skips a
+                            // clipped-out character.
                             if !actor.clip_out_skips_managers() {
                                 let root_rotation = actor.world_quaternion();
                                 actor.billboards.compensate(root_rotation);
@@ -6439,7 +6412,7 @@ impl World {
                             None,
                         )?;
                         self.animation.reflect_differ(&mut self.actors);
-                        // CharacterRun 284A40, priority 0x9400.
+                        // The character run at priority 0x9400.
                         self.fix_object_stage(assets, sync)?;
                     }
 
@@ -6490,7 +6463,7 @@ impl World {
         Ok(())
     }
 
-    /// USA283608..283738 completes the ordered managers for one actor before
+    /// Completes the ordered managers for one actor before
     /// advancing the live priority-sorted list. That order owns shared terrain
     /// prediction/cache writes, immediate map scripts and the option RNG stream.
     fn run_character_motion_walk(
@@ -6504,12 +6477,12 @@ impl World {
         let mut face_weighted = false;
         let result = (|| -> io::Result<()> {
             while let Some(id) = self.actors.next_manager_actor()? {
-                // Native manager admission is captured before LoadCheck attaches
+                // Manager admission is captured before the load check attaches
                 // or destroys classes; the newly attached handler runs next time.
                 let admitted = self.actors.get(id).is_some_and(|actor| {
                     actor.data_attached && !actor.render.no_render && actor.halt_mask == 0
                 });
-                // Mask bit 0x20000000 (28368C..2836A4), captured with it: the
+                // Mask bit 0x20000000, captured with it: the
                 // 0x7000xxxx managers below skip a clipped-out character
                 // without a clone chain.
                 let clipped = self
@@ -6528,9 +6501,9 @@ impl World {
                     ));
                 }
                 if !admitted {
-                    // CBtlCharacterManager's GetPriority returns 0x10000800
-                    // (USA390B80). CharacterRun admission uses only its high
-                    // byte, so this callback requires Character+9 == 0 but
+                    // The battle character manager's priority is 0x10000800.
+                    // Character-run admission uses only its high byte, so this
+                    // callback requires the character's state byte to be zero but
                     // does not require model or animation attachment. Its
                     // loader must keep processing until attachment is ready.
                     if self
@@ -6540,8 +6513,8 @@ impl World {
                     {
                         self.battle_actor_run(assets, interpreter.as_deref_mut(), id, sync)?;
                     }
-                    // CCharaFixObjectManager's GetPriority 284980 returns
-                    // 0x70009400, so CharacterRun 284A40 needs the admission.
+                    // The fix-object manager's priority is 0x70009400, so the
+                    // character run needs the admission.
                     continue;
                 }
                 if self.character_life_run_timed(
@@ -6566,9 +6539,8 @@ impl World {
                     ));
                 };
                 auto_rate_colour::run(actor, sync, self.tick)?;
-                // CompensationBillBoard's rates belong to the billboard
-                // manager's CAutoRateManager (CCharaCompBillBoardManager
-                // AttachData 284EF0..284FA4), whose priority 0x6000B000
+                // Billboard compensation's rates belong to the billboard
+                // manager's auto-rate manager, whose priority 0x6000B000
                 // carries the clip-out bit.
                 if !clipped {
                     let root_rotation = actor.world_quaternion();
@@ -6581,11 +6553,11 @@ impl World {
                 self.move_stage_selected(assets, sync, Some(id))?;
                 self.rotation_capture_stage(assets, Some(id))?;
                 self.rotate_stage_selected(sync, Some(id));
-                // Native priorities: Rotate6000, GroundEffect6800,
-                // Option7000, Collision8000, SpeedFromDiffer8800, Reflect9000.
+                // Priorities: rotate 6000, ground effect 6800, option 7000,
+                // collision 8000, speed from differ 8800, reflect 9000.
                 // Ground effects consume this actor's pending differ before
                 // Collision replaces it and Reflect clears it. Priority
-                // 0x70006800 (GetPriority 294160) carries the clip-out bit.
+                // 0x70006800 carries the clip-out bit.
                 if !clipped {
                     self.ground_effects_stage_selected(
                         assets,
@@ -6595,7 +6567,7 @@ impl World {
                     )?;
                 }
                 self.head_look_stage_selected(assets, sync, Some(id))?;
-                // USA29CE50 applies IK before Face/Eye/Fall in this Option.
+                // IK applies before Face/Eye/Fall in this Option.
                 self.head_look_apply_stage_selected(Some(id));
                 face_weighted |= self.run_faces_selected(assets, sync, Some(id))?;
                 self.particles
@@ -6616,7 +6588,7 @@ impl World {
                     },
                     |scripts| scripts.flags.get(220),
                 );
-                // CHeroDoorHit::Run 2A1298..2A12C8 reads config event flags 0
+                // The hero door hit reads config event flags 0
                 // and 99 on the walk's first field Collision call.
                 collision.door_event = interpreter
                     .as_deref()
@@ -6640,14 +6612,14 @@ impl World {
                     }
                 }
                 self.animation.reflect_actor_differ(&mut self.actors, id);
-                // Fix object 0x70009400 follows Reflect 0x9000 (CharacterRun
-                // 284A40) and carries the clip-out bit.
+                // Fix object 0x70009400 follows Reflect 0x9000 and carries the
+                // clip-out bit.
                 if !clipped {
                     self.fix_object_run(assets, id, sync)?;
                 }
-                // Stairs check 0x70009800 (CharacterRun 381DC0) follows Fix
-                // object 0x9400 and carries the clip-out bit. Only the field
-                // task registers it (Step0 384F50; TaskEnd 385500 removes it).
+                // Stairs check 0x70009800 follows Fix object 0x9400 and
+                // carries the clip-out bit. Only the field task registers it
+                // (and removes it when it ends).
                 if !clipped
                     && self.field_active
                     && let Some(actor) = self.actors.get_mut(id)
@@ -6804,7 +6776,7 @@ impl World {
             self.note_once(
                 "session.eye.binding_gate",
                 format!(
-                    "eye control process ran for {bound} model-bound character(s): RCAD+0x0A bit 0 enabled option+0x331 and search name(MorphObject) supplied eye+0x24; polygon object+0x7D0/+0x7D4 receives the pair"
+                    "eye control ran for {bound} model-bound character(s): RCAD+0x0A bit 0 enabled it, the MorphObject node supplied the eye, and the face object's UV-shift pair receives it"
                 ),
                 Some(0x33),
             );
@@ -6816,12 +6788,12 @@ impl World {
                     format!("session.eye.random_unavailable:{kind}"),
                     "session.eye.random_unavailable",
                     format!(
-                        "actor slot {slot}'s eye move type {kind} (eye move type{}, {}) draws Random(int,int) from the global Knuth stream; this standalone call supplied no shared session RNG, so the eye holds",
-                        if kind == 1 { "Normal" } else { "Around" },
+                        "actor slot {slot}'s eye move type {kind} ({} eye move, {}) draws its targets from the global random stream; this standalone call supplied no shared session RNG, so the eye holds",
+                        if kind == 1 { "normal" } else { "around" },
                         if kind == 1 {
-                            "0x002C7E30"
+                            "an occasional small glance"
                         } else {
-                            "0x002C7D10"
+                            "a wide random look"
                         },
                     ),
                     Some(0x33),
@@ -6841,9 +6813,9 @@ impl World {
     }
 
     /// Report a map's file complete. The application's loading service calls
-    /// this at a tick boundary; it is never called from inside a Run, which is
-    /// the plan's rule that loading completion order must not change script
-    /// decisions or RNG consumption.
+    /// this at a tick boundary; it is never called from inside a Run, so
+    /// loading completion order cannot change script decisions or RNG
+    /// consumption.
     pub fn complete_map_load(&mut self, map: u32) -> bool {
         let resources: Vec<_> = self
             .map
@@ -6884,7 +6856,7 @@ impl World {
     /// Maps currently owned by the four background slots, in slot order. The
     /// host loading service uses this fixed-size view to
     /// reconstruct work after checkpoint restore: transient `SessionEvent`s
-    /// are intentionally absent from checkpoints, while the native slot
+    /// are intentionally absent from checkpoints, while the slot
     /// records are part of the restored simulation state.
     #[must_use]
     pub fn resident_maps(&self) -> [Option<u32>; 4] {
@@ -6980,7 +6952,7 @@ impl World {
                                 (Some(map), Some(name)) => {
                                     assets.background_node_exists(map, &name)?
                                 }
-                                // Cleared default-name bit selects a native global effect.
+                                // Cleared default-name bit selects a global effect.
                                 (_, None) if name_mode == 2 => Some(true),
                                 _ => None,
                             }
@@ -7048,9 +7020,9 @@ impl World {
                 percent_hundredths,
                 ..
             } => {
-                // USA2DD2C0..2DD338: mode 2 does nothing without submanager
-                // 0x11 (battle). Otherwise only the slot's +0x10 character,
-                // through 2A88F0 (which rewrites 9900..9911 only), selects
+                // Mode 2 does nothing without submanager 0x11 (battle).
+                // Otherwise only the slot's character, through the person
+                // lookup (which rewrites event values 9900..9911 only), selects
                 // the record below 0x131; the slot variant takes no part.
                 if !self.persons.retired {
                     let number = u32::from(character);
@@ -7107,8 +7079,7 @@ impl World {
                 if let Some(output) = output {
                     use crate::debug_text::Output;
                     use crate::message::text_pool::{DEBUG_TEXT_ID, TextPoolOp};
-                    // TextOutforSJIS (USA2B9E30) converts the bytes with
-                    // ConvetStringFromSJIS (2B9C30) before its TextOut.
+                    // SJIS debug text converts the bytes before printing them.
                     let tokens = crate::debug_text::DebugTextState::print_bytes(&output, value)
                         .map(|bytes| {
                             let font = self.talk.font();
@@ -7117,13 +7088,11 @@ impl World {
                             })
                         });
                     let pool = &mut self.talk.runtime.text_pool;
-                    // Command_8f (USA2D9520): sub-modes 0 and 1 print through
-                    // TextOutforSJIS (2D95C8, 2D960C), whose TextOut
-                    // (2B9E8C) takes a slot for id 0xFA or answers -1 and
-                    // makes nothing (2B9A08..2B9A14); with speed 0 every
-                    // glyph looks up its cell at once (2B9BC8..2B9BEC), and a
+                    // Command 0x8F: sub-modes 0 and 1 print SJIS text, which
+                    // takes a slot for id 0xFA or answers -1 and makes nothing;
+                    // with speed 0 every glyph looks up its cell at once, and a
                     // glyph with no cell has no sprite. Sub-mode 7 clears the
-                    // id's messages and cells (2D9624, 2D9634).
+                    // id's messages and cells.
                     let (printed, dropped) = match &output {
                         Output::Literal { .. } | Output::Number { .. } => {
                             let (slot, dropped) = pool.text_out_sjis(
@@ -7203,7 +7172,7 @@ impl World {
                 } else if let Some(write) = write
                     && self.pending_event_values.len() < crate::actors::ACTOR_SLOTS
                 {
-                    // Direct World probes have no SCR_DATA owner. Retain their
+                    // Direct World probes have no script-data owner. Retain their
                     // bounded pending fallback for the caller to observe.
                     self.pending_event_values.push(write);
                 }
@@ -7256,8 +7225,8 @@ impl World {
             EngineRequest::Effect(command) => {
                 let opcode = command.command.opcode;
                 if opcode == 0x68 {
-                    // USA2D7A00..2D7A54 makes the AA store before reading the
-                    // CPersistence control, so a refused remainder keeps it.
+                    // The AA store is made before reading the persistence
+                    // control, so a refused remainder keeps it.
                     let changed = match self
                         .global_visual
                         .command(&command.command, &mut self.application.flags_174)
@@ -7267,14 +7236,14 @@ impl World {
                             self.diagnosed();
                             let mut fault = crate::accuracy::UnsupportedBehavior::new(
                                 "CB10d",
-                                format!("Command68 CPersistence: {error}"),
+                                format!("command 0x68 persistence stores: {error}"),
                                 self.tick,
                             );
                             fault.opcode = Some(opcode);
                             fault.offset = Some(command.command.offset);
                             self.accuracy_limitation(
                                 fault,
-                                "keep the AA store and omit the CPersistence stores",
+                                "keep the AA store and omit the persistence stores",
                             )?;
                             false
                         }
@@ -7282,11 +7251,11 @@ impl World {
                     };
                     if changed {
                         let message = if command.command.argument & 1 == 0 {
-                            "Command68 retained its selected CPersistence stores for the source-qualified ordinary USA MainLoop owner"
+                            "command 0x68 kept its selected persistence stores for the main loop"
                         } else if self.global_visual.source_qualified_host_aa() {
-                            "Command68 retained its raw AA store and pending compiled MainLoop packet for the progressive host AA owner"
+                            "command 0x68 kept its raw AA store and the pending compiled main-loop packet for the progressive host AA"
                         } else {
-                            "Command68 retained its raw AA store and rebuild request; no host AA MainLoop owner is installed"
+                            "command 0x68 kept its raw AA store and rebuild request; no host AA main-loop owner is installed"
                         };
                         self.note_once(
                             "session.global-visual.raw-store",
@@ -7352,7 +7321,7 @@ impl World {
             EngineRequest::CharaPut(command) => {
                 // `0xE0`-`0xE2` are `actor_semantics::OPCODES` rows: the
                 // life-flag attach and file-182 group commands execute through
-                // the actor planner. E2 uses the interpreter's native RNG.
+                // the actor planner. E2 uses the interpreter's own RNG.
                 self.actor_semantics_command_with_values(
                     assets,
                     command.origin,
@@ -7611,8 +7580,9 @@ impl World {
         self.note(Severity::Warning, code, message, Some(opcode));
     }
 
-    /// Primary DetachData releases scene camera movement and initializes the
-    /// rail owner; empty/unattached and secondary deletion do neither.
+    /// Deleting the primary slot's data releases scene camera movement and
+    /// initializes the rail owner; empty/unattached and secondary deletion do
+    /// neither.
     pub(crate) fn delete_background_data(&mut self, index: usize) -> io::Result<bool> {
         let existed = self
             .map
@@ -7699,8 +7669,9 @@ impl World {
         self.background_load_with_entry_random(assets, origin, request, entry_argument, None)
     }
 
-    /// LoadData with the shared Random a slot-0 SettingMap's CreateTree
-    /// draws its flares from (`None` leaves them to the Modifiers phase).
+    /// Loads the data with the shared Random a slot-0 map setting's tree
+    /// building draws its flares from (`None` leaves them to the Modifiers
+    /// phase).
     fn background_load_with_entry_random(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -7720,8 +7691,8 @@ impl World {
         let result = self.map.slots.load_ordinary(
             request,
             |map| {
-                // LoadData 276298..2762B4: GetMapFileNumber answers 0 for an
-                // id >= 1000 and the load returns -1 before DeleteData.
+                // The map file number is 0 for an id >= 1000, and the load
+                // returns -1 before deleting the old data.
                 Ok((map < lycoris_formats::catalog::MAP_ID_LIMIT)
                     .then(|| Some(DiskIndex(lycoris_formats::catalog::MAP_BASE + map))))
             },
@@ -7892,7 +7863,7 @@ impl World {
         self.note_once(
             "session.map.slot_zero_entry",
             format!(
-                "opcode 0x40 named slot 0, the displayed slot, for map {map}: load data's own early-out leaves the record untouched, so on the console this map was already attached (status 0x40) and settled (0x1000) by the mode the session entered from, and back ground process's animation stage runs. This session has no such prior state, so PlaybackPolicy::slot_zero_load_enters_settled reproduces it with the counter at zero; the console's counter carries the ticks before this session and is not recoverable from the disc{}",
+                "opcode 0x40 named slot 0, the displayed slot, for map {map}: the map load's early-out leaves the record untouched, so this map was already attached (status 0x40) and settled (0x1000) by the mode the session entered from, and the background's animation stage runs. This session has no such prior state, so PlaybackPolicy::slot_zero_load_enters_settled reproduces it with the counter at zero; the real counter carries the ticks before this session and is not recoverable from the disc{}",
                 if already_resident {
                     " (this load was already resident)"
                 } else {
@@ -7926,7 +7897,7 @@ impl World {
             Severity::Info,
             "session.entry.trigger_map",
             format!(
-                "map {map} is entered before tick 1 using retained starting-map source {}; on the console the field transition had already staged it and change map process state 7 had settled the map and placed the player at stand {} ({}). This session resumes that boundary with setting map argument {entry_argument}; only a source-proven terminal init launcher omits the already-consumed map-script start. This session has no such prior state, so PlaybackPolicy::preload_trigger_map reproduces it; the map counter starts at zero for the reason slot_zero_load_enters_settled already names",
+                "map {map} is entered before tick 1 using retained starting-map source {}; the field transition would already have staged it, and the map change's state 7 settled the map and placed the player at stand {} ({}). This session resumes that boundary with map setting argument {entry_argument}; only a source-proven terminal init launcher omits the already-consumed map-script start. This session has no such prior state, so PlaybackPolicy::preload_trigger_map reproduces it; the map counter starts at zero for the reason slot_zero_load_enters_settled already names",
                 origin.selected_trigger,
                 origin.stand,
                 origin.stand_source.as_str(),
@@ -7947,7 +7918,7 @@ impl World {
                 Severity::Info,
                 "session.entry.authored_preview_pose",
                 format!(
-                    "authored-preview map {map} has no recovered retail stand position; its entry uses the event's first unconditional retail opcode 0x30 at payload offset {:#x}, which places the current character at {:?} with get height enabled. setting map reads it through stand 0's saved-vector arm",
+                    "authored-preview map {map} has no recovered stand position; its entry uses the event's first unconditional opcode 0x30 at payload offset {:#x}, which places the current character at {:?} with ground height enabled. Map setting reads it through stand 0's saved-vector arm",
                     pose.offset, pose.position,
                 ),
                 Some(0x30),
@@ -8047,22 +8018,21 @@ impl World {
         if let Some(map) = decoded.map {
             self.entry_context.set_map(map);
         }
-        // The quads a row that keeps its number at 1000 or more leaves in
-        // [sp+0x70]/[sp+0x60] (USA2CA5D8..2CA5E0).
+        // The quads a row that keeps its number at 1000 or more leaves in the
+        // caller's two saved vectors.
         let mut saved = (None, None);
         if let Some(stand) = decoded.stand {
             if decoded.abstraction {
-                // GetAbstractionStandPosNumber 2C7550 (table 372980), called at
-                // 2CA5BC: `Some(None)` when the row resolves below 1000,
-                // `Some(Some(quads))` when it keeps the number and copies the
-                // caller's vectors.
+                // The abstract stand number: `Some(None)` when the row resolves
+                // below 1000, `Some(Some(quads))` when it keeps the number and
+                // copies the caller's vectors.
                 let row = match stand {
                     1000..=1009 => script_values
                         .filter(|values| {
                             values.character_context().1.local[(stand - 1000) as usize] < 1000
                         })
                         .map(|_| None),
-                    // 2C75E8..2C7670: the default character's collision byte
+                    // The default character's collision byte
                     // replaces the number only when that class exists.
                     1010 => {
                         let (raw, variant) = self.slot_defaults;
@@ -8077,7 +8047,7 @@ impl World {
                             .is_some_and(|actor| actor.collision_present)
                             .then_some(None)
                     }
-                    // 2C76B8 / 2C7760: SCR_DATA+0x60/+0x70, swapped for 1013.
+                    // The script's position/rotation values, swapped for 1013.
                     1011 | 1013 => script_values.map(|values| {
                         let (float_slot, angle_slot) = values.stand_vectors();
                         Some(if stand == 1011 {
@@ -8086,11 +8056,10 @@ impl World {
                             (angle_slot, float_slot)
                         })
                     }),
-                    // 2C76D0..2C7750: with config flag 220 set, the caller's
-                    // battle character (step1 3B6DC0) names the stand whose
-                    // GetStandPosition 2735B0 writes both quads, except the
-                    // rotation's w (Command_1c sp+0x6C). Only an inline
-                    // rotation (2CA65C) leaves nothing unwritten.
+                    // With config flag 220 set, the caller's battle character
+                    // names the stand whose position lookup writes both quads,
+                    // except the rotation's w. Only an inline rotation leaves
+                    // nothing unwritten.
                     1012 if decoded.rotation.is_some() => script_values
                         .filter(|values| values.flags().get(220))
                         .and_then(|values| {
@@ -8112,16 +8081,16 @@ impl World {
                     _ => None,
                 };
                 match row {
-                    // 2CA5F0..2CA614 stores the original code's low six bits,
+                    // The original code's low six bits are stored,
                     // not the resolved stand.
                     Some(None) => self.entry_context.set_stand(stand),
                     Some(Some((position, rotation))) => {
                         self.entry_context.set_stand(0);
                         saved = (Some(position), Some(rotation));
                     }
-                    // 2CA5D8..2CA5E0 keeps stand 0 and points both saved quads
-                    // at stack the row left unwritten; inline position and
-                    // rotation (2CA624/2CA65C) replace both, which defines it.
+                    // Stand 0 is kept and both saved quads point at stack the
+                    // row left unwritten; inline position and rotation replace
+                    // both, which defines it.
                     None if decoded.position.is_some() && decoded.rotation.is_some() => {
                         self.entry_context.set_stand(0);
                     }
@@ -8129,7 +8098,7 @@ impl World {
                         format!("session.entry.stand_abstraction:{stand}"),
                         "session.entry.stand_abstraction",
                         format!(
-                            "opcode 0x1c named stand-position number {stand}, an abstraction row that keeps a number of 1000 or more without copying known vectors (1012 with no inline rotation, flag 220 clear or no battle match, codes above 1013, a 1000-1009 local of 1000 or more, a 1010 character with no collision class, or no calling script slot); retail then stores stand 0 and uninitialised stack quads, so [cfg+0x84A] keeps its value"
+                            "opcode 0x1c named stand-position number {stand}, an abstraction row that keeps a number of 1000 or more without copying known vectors (1012 with no inline rotation, flag 220 clear or no battle match, codes above 1013, a 1000-1009 local of 1000 or more, a 1010 character with no collision class, or no calling script slot); the lookup then stores stand 0 and uninitialised stack quads, so the configured stand word keeps its value"
                         ),
                         Some(0x1c),
                     ),
@@ -8139,7 +8108,7 @@ impl World {
             }
         }
 
-        // 2CA618..2CA6E4: inline quads replace the row's, and either one
+        // Inline quads replace the row's, and either one
         // present writes both saved quads (a missing one is zeroed).
         let position = decoded.position.or(saved.0);
         let rotation = decoded.rotation.or(saved.1);
@@ -8159,7 +8128,7 @@ impl World {
         if !self.entry_context.written {
             self.note_once(
                 "session.entry.context_unwritten",
-                "setting map's placement arm reads the stand from [cfg+0x84A], which nothing in this session has written: no opcode 0x1c has run and this event has no trigger-map entry. The console's own word came from the field's change map, which is outside the session, so the placement is reported and the current character keeps the position his own script gives him"
+                "map setting's placement step reads the stand from the configured stand word, which nothing in this session has written: no opcode 0x1c has run and this event has no trigger-map entry. That word normally comes from the field's map change, which is outside the session, so the placement is reported and the current character keeps the position his own script gives him"
                     .to_owned(),
                 Some(opcode),
             );
@@ -8275,7 +8244,7 @@ impl World {
         actor.placement.posture = posture;
 
         actor.rotate.set_chara_posture(posture);
-        // USA SettingMap274A48 follows SetCharaPosition/SetCharaPosture with
+        // Map setting follows character placement and posture with
         // InhibitionCharacter: the placed hero rests three ground Runs with
         // no foot history, so the old pose cannot sound a step here.
         ground_effect_audio::inhibition_character(actor);
@@ -8284,7 +8253,7 @@ impl World {
             Severity::Info,
             "session.entry.stand_applied",
             format!(
-                "character {} placed at map {} stand {} ({:?}, yaw {}) by setting map's placement arm (debug, USA), whose stand is [cfg+0x84A] >> 10; the Y is {}",
+                "character {} placed at map {} stand {} ({:?}, yaw {}) by the map setting's placement step, whose stand is the configured stand word >> 10; the Y is {}",
                 stand.character,
                 stand.map,
                 stand.stand,
@@ -8308,8 +8277,8 @@ impl World {
         mut script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
         let slot = usize::from(command.argument & 3);
-        // Command45/46/4B name mode 2 reads SCR_DATA+0x14 while status bit 7
-        // is set (USA 2D57F8, 2D5738, 2D5330).
+        // Commands 0x45/0x46/0x4B name mode 2 reads the script's name value
+        // while status bit 7 is set.
         let default_name = script_values.as_ref().and_then(|values| {
             let defaults = values.character_context().0;
             (defaults.status & 0x80 != 0).then_some(defaults.object_name)
@@ -8392,7 +8361,7 @@ impl World {
                 self.executed();
             }
             0x4d => {
-                // 2D4D58: argument bit 4 reads the rate from an event value.
+                // Argument bit 4 reads the rate from an event value.
                 let event_value = match script_values {
                     Some(values) if command.argument & 0x10 != 0 => {
                         let id = command.operands.get(1).copied().unwrap_or(0) & 0xffff;
@@ -8403,9 +8372,9 @@ impl World {
                 self.background_auto_rate(assets, command, default_name, event_value)?;
             }
             0x49 => {
-                // Command_49 2D5430: GetGroupHeader on the displayed
-                // landscape (none while gpBackGround+6 is 0x2000), then
-                // SetPosition; an unknown group is a no-op.
+                // Command 0x49: look up the group header on the displayed
+                // landscape (none while the background's status is 0x2000),
+                // then set its position; an unknown group is a no-op.
                 let request = background::command_49(command)?;
                 self.map
                     .landscape_visibility
@@ -8484,7 +8453,7 @@ impl World {
                                 if let Some(pack) = assets.map_display_pack(map)? {
                                     self.map.object_display.attach(pack);
                                     self.map.object_display.reset();
-                                    // Native setter takes a1/a2 as character and a3 as index.
+                                    // The setter takes a1/a2 as character and a3 as index.
                                     let number = u32::from(camera::resolve_capture_character(
                                         (packed & 0xffff) as u16,
                                         self.policy.current_character,
@@ -8526,7 +8495,7 @@ impl World {
             return Err(io::Error::other("Command4e missing operand"));
         };
         let selector = (word >> 16) & 0xff;
-        // 2D4960..2D49C4: name mode (arg >> 3) & 3 is 1 inline, 2 SCR_DATA+0x14
+        // Name mode (arg >> 3) & 3 is 1 inline, 2 the script's object name
         // under status bit 7; a null name searches "Root".
         let default_name = values.as_ref().and_then(|values| {
             let defaults = values.character_context().0;
@@ -8546,7 +8515,7 @@ impl World {
             (2, Some(default)) => name = default,
             _ => name[..4].copy_from_slice(b"Root"),
         }
-        // 2D49C8..2D4A3C: no background handler, or no such object, returns
+        // No background handler, or no such object, returns
         // -1 before any write.
         let Some(map) = self.map.data_map() else {
             return Ok(());
@@ -8556,7 +8525,7 @@ impl World {
             return Ok(());
         }
         let name_end = name.iter().position(|byte| *byte == 0).unwrap_or(16);
-        // Table 372C40: 0 visible bit, 1..3 world position, 4..6 local
+        // Selectors: 0 visible bit, 1..3 world position, 4..6 local
         // position, 7..9 world Euler, 10..12 local Euler, 13 frame,
         // 14 section; anything else reads 0.
         let unported = match selector {
@@ -8588,8 +8557,8 @@ impl World {
         };
         let property = match selector {
             0 => {
-                // 2D4A68..2D4A84: the object's +0x6C bit 0, which the slot's
-                // SetNoRenderFlag 239020 and ChangeBgZone 273D0C/273D68 write.
+                // The object's hide bit 0, which the slot's no-render flag and
+                // background zone changes write.
                 let Some((category, node_type)) = assets.background_node_class(map, &name)? else {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
@@ -8619,8 +8588,8 @@ impl World {
                     ));
                 };
                 if selector <= 6 {
-                    // 2D4AD8..2D4AF8: the +0x20 quad (w 1.0 from SetPosition
-                    // 1AD8CC) into SCR_DATA+0x60; the lane is cvt.w.s.
+                    // The local translation (w 1.0 from the position setter)
+                    // into the script's position value; the lane is cvt.w.s.
                     let position = [local.position[0], local.position[1], local.position[2], 1.0];
                     values.write_slot_field(
                         0x60,
@@ -8628,12 +8597,12 @@ impl World {
                     );
                     crate::camera_runtime::r5900::cvt_w_s(position[selector as usize - 4])
                 } else {
-                    // 2D4B70..2D4BC8: CQuaternion::ToEuler 1EA360 of +0x30 (the
-                    // matrix MakeMatrixUnit 1EA9E0 builds from the unnormalised
-                    // quaternion, then GetEuler's angles) into SCR_DATA+0x70;
-                    // the lane in degrees, cvt.w.s, plus 180. ToEuler's result
-                    // w is a stack word it never writes (1EA488); it stays
-                    // untouched here, as Command36's 2CFB94 keeps it.
+                    // The Euler angles of the local rotation (the matrix built
+                    // from the unnormalised quaternion, then its angles) into
+                    // the script's rotation value; the lane in degrees,
+                    // cvt.w.s, plus 180. The result's w is a stack word that is
+                    // never written; it stays untouched here, as command 0x36
+                    // keeps it.
                     let euler = crate::node_billboard::matrix_to_euler(
                         &crate::dynamics::quaternion_rows(local.rotation, [0.0; 3]),
                     );
@@ -8652,8 +8621,8 @@ impl World {
                 }
             }
             1..=3 => {
-                // 2D4A88..2D4AD0: MakeMatrix, then the +0x90 translation into
-                // SCR_DATA+0x60 with w 1.0; the selected lane is cvt.w.s.
+                // Build the matrix, then its translation into the script's
+                // position value with w 1.0; the selected lane is cvt.w.s.
                 let Some(matrix) = assets.background_node_matrix(
                     map,
                     &name,
@@ -8676,9 +8645,9 @@ impl World {
                 position[selector as usize - 1] as i32
             }
             7..=9 => {
-                // 2D4B00..2D4B68: MakeMatrix, CVector::GetEuler 1EAC50 of
-                // +0x90 into SCR_DATA+0x70 (w untouched), the lane in degrees
-                // (cvt.w.s) plus 180, as Command36's 2CFAF0 without the 180.
+                // Build the matrix, then the Euler angles of its rotation into
+                // the script's rotation value (w untouched), the lane in degrees
+                // (cvt.w.s) plus 180, as command 0x36 without the 180.
                 let Some(matrix) = assets.background_node_matrix(
                     map,
                     &name,
@@ -8705,8 +8674,8 @@ impl World {
                     .wrapping_add(180)
             }
             13 | 14 => {
-                // GetPlayingAnimationFrame 277C90: a playing slot's frame, else
-                // the global +0x718; the section is slot 10's value there.
+                // A playing slot's frame, else the global animation frame; the
+                // section is slot 10's value there.
                 let pack = assets.map_object_animation_pack(map)?;
                 if let Some(pack) = &pack {
                     self.map.object_animation.attach(pack.clone());
@@ -8736,7 +8705,7 @@ impl World {
             }
             _ => 0,
         };
-        // 2D4C28..2D4CCC (table 372C20): op = arg & 7 against the event value;
+        // op = arg & 7 against the event value;
         // division and remainder are skipped when that value is 0.
         // R5900 div does not trap: a zero divisor leaves LO -1 or 1 by the
         // dividend's sign and HI the dividend.
@@ -8773,7 +8742,8 @@ impl World {
     }
 
     /// Mode 1 names the object inline. Mode 2 names the calling script's
-    /// default object (SCR_DATA+0x14, e.g. a house door the map script set);
+    /// default object (the script's object name, e.g. a house door the map
+    /// script set);
     /// with that name cleared it passes null, the background-wide path mode 0
     /// takes, and carries no name words either way.
     fn background_object_animation(
@@ -8822,7 +8792,7 @@ impl World {
         let Some(pack) = assets.map_object_animation_pack(map)? else {
             self.note_once(
                 "session.background.animation_no_controller",
-                format!("map {map}: PlayAnimation0x0028E2B0 has no decoded map controller"),
+                format!("map {map}: the background animation has no decoded map controller"),
                 Some(command.opcode),
             );
             self.diagnosed();
@@ -8854,8 +8824,8 @@ impl World {
                 } else {
                     0.0
                 };
-                // USA2D5840: bit4 + flags8000 consumes a character reference,
-                // not a speed float. Without arg20 it reads SCR_DATA defaults.
+                // Bit 4 + flags 0x8000 consumes a character reference, not a
+                // speed float. Without arg 0x20 it reads the script defaults.
                 let synchronized = command.argument & 4 != 0 && flags & 0x8000 != 0;
                 let speed = if command.argument & 4 != 0 && !synchronized {
                     scalar()?
@@ -8969,7 +8939,7 @@ impl World {
             self.note(
                 Severity::Warning,
                 "session.background.play_animation_operands",
-                "opcode 0x45's argument bit 0 names a start-frame operand the instruction does not carry, so background+0x718 is left alone"
+                "opcode 0x45's argument bit 0 names a start-frame operand the instruction does not carry, so the background animation frame is left alone"
                     .to_owned(),
                 Some(0x45),
             );
@@ -9004,8 +8974,8 @@ impl World {
         default_name: Option<[u8; 16]>,
     ) -> io::Result<()> {
         let request = background::command_47(command, default_name.as_ref().map(|n| &n[..]))?;
-        // 2D5648..2D5660: mode 2 names SCR_DATA+0x14 while status bit 7 is
-        // set; otherwise its null name takes the unnamed SetBgDisp arm.
+        // Mode 2 names the script's object while status bit 7 is set;
+        // otherwise its null name takes the unnamed background display arm.
         let named = match request.target {
             background::VisibilityTarget::Named => true,
             background::VisibilityTarget::DefaultObject => default_name.is_some(),
@@ -9021,14 +8991,14 @@ impl World {
                 .set_display(usize::from(request.slot), request.value >= 0.5);
             self.note_once(
                 "session.background.visibility_whole",
-                "opcode 0x47 mode 0 took the unnamed arm: set bg disp(0, arg & 1) writes set no render flag and BGDATINFO+0x06 bit 0 for the whole displayed map. The flag is executed; the scene tree it suppresses is the presentation's"
+                "opcode 0x47 mode 0 took the unnamed arm: it sets the no-render flag and background status bit 0 for the whole displayed map. The flag is executed; the scene tree it suppresses is the presentation's"
                     .to_owned(),
                 Some(0x47),
             );
         }
         if let Some(value) = request.light_shadow_mode {
             // The unnamed arm passes a null name: every light changes. Mode 2
-            // passes the same name as its visibility half (2D56D4).
+            // passes the same name as its visibility half.
             let name_len = if named { request.name_len } else { 0 };
             self.map.visibility.push_light_shadow(
                 background::LightShadowRequest {
@@ -9039,10 +9009,10 @@ impl World {
                 self.limits.background_visibility,
             )?;
         }
-        // SetBgVisibility's tail (0x274250..0x2742C4) re-syncs each attached
-        // landscape group's bit 15 from its object's +0x6C & 0x41. The field
-        // terrain binding evaluates the same rule from these ops at every
-        // query (session-assets field_landscape.rs update_query_targets).
+        // Changing background visibility re-syncs each attached landscape
+        // group's bit 15 from its object's flags & 0x41. The field terrain
+        // binding evaluates the same rule from these ops at every query
+        // (session-assets field_landscape.rs update_query_targets).
         self.executed();
         Ok(())
     }
@@ -9055,7 +9025,7 @@ impl World {
         event_value: Option<u32>,
     ) -> io::Result<()> {
         let request = background::command_4d_with_event_value(command, event_value)?;
-        // 2D50B8: the stop arm passes no name to StopAnimElement, so a named
+        // The stop arm passes no name to the element stop, so a named
         // stop also stops the kind on every background element.
         if let Some(stop) = request.stop_elements {
             stop.apply(&mut self.map.auto_rate);
@@ -9065,9 +9035,9 @@ impl World {
             self.executed();
             return Ok(());
         }
-        // Command_4d 2D4D6C..2D4DBC: mode 1 names the inline words, mode 2
-        // SCR_DATA+0x14 while status bit 7 is set. Otherwise the name is NULL
-        // and each by-name overload walks the whole handler, which is the
+        // Command 0x4D: mode 1 names the inline words, mode 2 the script's
+        // object while status bit 7 is set. Otherwise the name is null and each
+        // by-name overload walks the whole handler, which is the
         // background-wide colour rate below.
         let name = match request.name_mode {
             1 => request.name,
@@ -9086,7 +9056,7 @@ impl World {
                 arm.to,
             );
         }
-        // The other NULL-name overloads (270380, 26F3E0, 26E6C0, 26ED10)
+        // The other null-name overloads
         // walk every renderer entry of the map handler without recursion.
         if request.unowned_elements != 0 {
             let others = background::BackgroundAutoRateRequest {
@@ -9099,15 +9069,12 @@ impl World {
         Ok(())
     }
 
-    /// Command_4d's by-name overloads on the background CAutoRateManager
-    /// (gpBackGround+0x14EC) over the map scene handler (gpBackGround+0x0C):
-    /// PlayColorRateAnim 26FB40, PlayTransparentAnim 270380, PlayScaleAnim
-    /// 26F3E0 and PlayVisibilityAnim 26ED10 match the name prefix (bit 26
-    /// inverts it), recurse into children under bit 25 and play one record
-    /// per renderer object through the One overloads (26F5D0, 26FD40,
-    /// 26EF10, 26E8D0). Those records sit on the map display's per-object
-    /// rates, the same manager MapObjectDispCollisionProc plays its
-    /// transparency on.
+    /// Command 0x4D's by-name overloads on the background auto-rate manager over
+    /// the map scene handler: colour rate, transparency, scale and visibility
+    /// match the name prefix (bit 26 inverts it), recurse into children under
+    /// bit 25 and play one record per renderer object. Those records sit on the
+    /// map display's per-object rates, the same manager the map-object
+    /// collision display plays its transparency on.
     fn background_named_auto_rate(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -9147,7 +9114,7 @@ impl World {
                     .map(|node| node as usize)
                     .filter(|&node| {
                         // Type 10's One target is its particle engine's
-                        // renderer (+0x3E4), which the map particle draw owns.
+                        // renderer, which the map particle draw owns.
                         let particle = layout.nodes[node].node_type == 10;
                         if particle {
                             gap.get_or_insert("background auto-rate particle-engine object");
@@ -9185,7 +9152,7 @@ impl World {
         }
         self.map.object_display.attach(Arc::clone(&pack));
         let duration = request.duration;
-        // PlayPaletteMorphAnimOne 26E270: a negative start reads the object's
+        // Palette morph: a negative start reads the object's
         // current value; no ramp (duration <= 0) writes the end at once.
         let palette = palette.map(|(arm, nodes)| {
             let starts: Vec<f32> = nodes
@@ -9201,7 +9168,7 @@ impl World {
             (arm, nodes, starts)
         });
         let rates = &mut self.map.object_display.rates;
-        // Native order: colour, transparency, scale, palette morph, visibility.
+        // The game's order: colour, transparency, scale, palette morph, visibility.
         if let Some((arm, nodes)) = colour {
             for node in nodes {
                 if let Some(rate) = rates.get_mut(node) {
@@ -9325,8 +9292,8 @@ impl World {
             )?;
         }
         let variant = u32::from(request.variant);
-        // Command_1a's GetCharacterClass2 (USA 2CB664/2CB6A4) resolves a 99xx
-        // number a local still holds after 2C7840.
+        // Command 0x1A's character lookup resolves a 99xx number a local
+        // still holds after script abstraction.
         let actor = self.find_character(character, variant);
 
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
@@ -9413,8 +9380,8 @@ impl World {
                     },
                     || Ok(false),
                 )?;
-                // SetItemEquipmentSpecialEffect 2DFA70 shares the global
-                // Random and the 2082 person forms with every Execute caller.
+                // The equipment special effect shares the global Random and
+                // the 2082 person forms with every Execute caller.
                 let mut host = equipment_effects::FieldEffectHost::new(
                     interpreter
                         .as_deref_mut()
@@ -9456,21 +9423,19 @@ impl World {
                 let written = host.written_form();
                 seed.state = state;
                 self.special_effects = effects;
-                // The person record is the same native +77 byte.
+                // The person record holds the same model byte.
                 if let Some(model) = written
                     && let Some(person) = self.persons.get_mut(45)
                 {
                     person.model = model;
                 }
             } else if request.update_inventory_equipment && character < 305 {
-                // Command_1a 2CB618 with item 0: SearchItemInfo 292920..2929E8
-                // ends each bank at its first zero id before the compare, so
-                // the index is -1 and SetEquipedItemByIndex is skipped
-                // (2CB624). ReflectArmorModelingType 2967DC..296814 then asks
-                // CharaParaCode_023 288710 (pfnParamTbl +0x114, getter): the
-                // first equipped entry (+3 bit 0, 2887C8) whose item record is
-                // kind 2 (2887FC..288808). The answer only gates: 296820
-                // still indexes record 0. No item table ends the call (2967D4).
+                // Command 0x1A with item 0: the item search ends each bank at
+                // its first zero id before the compare, so the index is -1 and
+                // equipping is skipped. The armour modeling refresh then asks
+                // for the first equipped entry (flag bit 0) whose item record is
+                // kind 2. The answer only gates: record 0 is still indexed. No
+                // item table ends the call.
                 let table = lycoris_formats::item_parameters::ItemParameters::parse(
                     &seed.resources.item_parameters,
                     1024,
@@ -9610,17 +9575,17 @@ impl World {
             count = resolve(count)?;
         }
 
-        // GetAbstractionItemNumber (USA 2CB880 → 2C74E0): a number above 9909
-        // stays the item (2C7538); Command_19 ignores the -1 return.
+        // Abstract item numbers: a number above 9909 stays the item;
+        // command 0x19 ignores the -1 return.
         if (9900..9910).contains(&item) {
             item = match values.as_deref_mut() {
                 Some(values) => values.get((item - 9900 + 1000) as i32)?,
                 None => 0,
             };
         }
-        // USA 2CB774 abstracts the word through the caller's SCR_DATA
-        // (2C7840); the personal lookup resolves a surviving 99xx number
-        // again (2CB7A0 → 2A88F0) before its 305 bound.
+        // The word is abstracted through the caller's script data; the
+        // personal lookup resolves a surviving 99xx number again before its
+        // 305 bound.
         let (character, _) =
             self.resolve_script_character_in(values.as_deref(), fields.character_word, 0)?;
         let character = self.resolve_inventory_character(character)?;
@@ -9665,15 +9630,15 @@ impl World {
         Ok(())
     }
 
-    /// Global GetAbstractionCharacterNumber (USA 2A88F0): 9900..9911 from the
-    /// config party and the talk speaker; every other number is unchanged.
-    /// GetCharacterClass2 (280EF0) and the personal lookups run it on any
-    /// number >= 9900 before they search.
+    /// Global abstract character numbers: 9900..9911 from the config party and
+    /// the talk speaker; every other number is unchanged. The character lookup
+    /// and the personal lookups run it on any number >= 9900 before they
+    /// search.
     fn resolve_inventory_character(&self, number: u32) -> io::Result<u32> {
         if number < 9900 {
             return Ok(number);
         }
-        // 2A89A8: gpTalk+0x190[+0x1B9]'s character, or 9906 itself.
+        // The talk's current speaker character, or 9906 itself.
         let talk = || -> io::Result<Option<u32>> {
             Ok(self
                 .talk
@@ -9698,11 +9663,11 @@ impl World {
         })
     }
 
-    /// CRadiScript::GetAbstractionCharacterNumber (USA 2C7840) against the
-    /// caller's SCR_DATA: 0 is the default character, 9900..9949 go through
-    /// 2A88F0, 9950..9952 and 9970..9971 are external references, 9953..9962
-    /// are packed locals, anything else is (0, 0). A local that still names
-    /// a 99xx code is resolved by the caller's lookup, as 280EF0 does.
+    /// Script abstract character numbers against the caller's script data: 0 is
+    /// the default character, 9900..9949 go through the global abstraction,
+    /// 9950..9952 and 9970..9971 are external references, 9953..9962 are
+    /// packed locals, anything else is (0, 0). A local that still names a 99xx
+    /// code is resolved by the caller's lookup.
     pub(crate) fn resolve_script_character(
         &self,
         number: u32,
@@ -9756,9 +9721,9 @@ impl World {
         self.resolve_script_character(number, variant, defaults, locals)
     }
 
-    /// GetCharacterClass2 (USA 280EB0): zero finds nothing, and a number >=
-    /// 9900 is resolved through 2A88F0 (280EF0..280EFC) before the slot
-    /// search. Every lookup of a script's character number goes through here.
+    /// Character lookup: zero finds nothing, and a number >= 9900 is resolved
+    /// through the global abstraction before the slot search. Every lookup of a
+    /// script's character number goes through here.
     pub(crate) fn find_character(&self, number: u32, variant: u32) -> Option<ActorId> {
         self.actors.find_resolving(number, variant, |code| {
             self.resolve_inventory_character(code)
@@ -9775,21 +9740,19 @@ impl World {
             format!("session.camera.diagnostic:{diagnostic:?}"),
             "session.camera.diagnostic",
             format!(
-                "camera_runtime reports {diagnostic:?}; camera-runtime.md §3 lists it as a value \
-                 this port states rather than guesses"
+                "camera_runtime reports {diagnostic:?}, a value this port states rather than \
+                 guesses"
             ),
             Some(opcode),
         );
     }
 
     /// A scene camera or target object a request named and the handler did
-    /// not place. GetCameraObject (USA 27A850) and GetCameraTargetObject
-    /// (27A790) answer the system's own +0x100/+0x104 when no background
-    /// data is attached (+0x06 == 0x2000 or a null +0x0C handler,
-    /// 27A88C..27A8AC) and when SearchCamera/SearchName finds no node of that
-    /// name (27A8F0..27A8F8, 27A828..27A830). The handler has already taken
-    /// that object, so neither is a gap; only a node the displayed tree does
-    /// name, or a tree the provider cannot search, is.
+    /// not place. The camera and target lookups answer the system's own camera
+    /// and target when no background data is attached (status 0x2000 or a null
+    /// handler) and when the name search finds no node. The handler has already
+    /// taken that object, so neither is a gap; only a node the displayed tree
+    /// does name, or a tree the provider cannot search, is.
     fn note_camera_scene_unresolved(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -9884,8 +9847,8 @@ impl World {
             .any(|r| matches!(r, crate::camera_runtime::CameraRequest::HardCut));
         if set_display_instant {
             self.camera_display_instant = crate::character_display::set_instant_mode();
-            // gpBackGround+0x1502 |= 1 beside SetInstantMode (USA 2D77FC,
-            // 2D772C, 2D7470): occluding map objects snap on the cut.
+            // The background's instant flag is set beside instant mode:
+            // occluding map objects snap on the cut.
             self.map.object_display.instant = true;
         }
         for diagnostic in decoded {
@@ -9912,7 +9875,7 @@ impl World {
                         .as_deref()
                         .map(|values| values.character_context()),
                 )?;
-                // 2D64D0: name mode 2 reads SCR_DATA+0x14 while status bit 7
+                // Name mode 2 reads the script's object name while status bit 7
                 // is set, else passes null (the character root).
                 if *node == crate::camera_runtime::MoveSourceNodeName::ScriptObjectName {
                     *node = script_values
@@ -9962,8 +9925,8 @@ impl World {
         {
             let map_frame = self.map.animation.frame;
             for request in requests {
-                // Command_50 hands SelectCamera and SetCameraTarget frame 0.0
-                // (2D7794/2D77C0) for their SetOneValue.
+                // Command 0x50 hands camera and target selection frame 0.0 for
+                // their value pass.
                 let selection = matches!(
                     request,
                     crate::camera_runtime::CameraRequest::SelectCamera { .. }
@@ -10032,11 +9995,11 @@ impl World {
         Ok(())
     }
 
-    /// CameraProcess_Animation's SetOneValue calls (278B50..278B8C): what
-    /// each live slot's object takes from the background SAF at that slot's
-    /// frame. Slot 0 is the selected target, slot 1 the selected camera. The
-    /// system's own object (+0x100/+0x104) binds no entry, so SetOneValue
-    /// returns 0 and stores nothing. `None` when the provider cannot answer.
+    /// The camera animation's value passes: what each live slot's object takes
+    /// from the background SAF at that slot's frame. Slot 0 is the selected
+    /// target, slot 1 the selected camera. The system's own camera and target
+    /// bind no entry, so the pass returns 0 and stores nothing. `None` when
+    /// the provider cannot answer.
     fn camera_animation_objects(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -10051,8 +10014,8 @@ impl World {
         ];
         let frames = self.camera_system.system.animation_frames();
         let mut objects = [crate::camera_runtime::AnimationValues::default(); 2];
-        // The target's SetOneValue, then the camera's, each from the SAF
-        // controller's fields as the one before left them (278B5C..278B88).
+        // The target's value pass, then the camera's, each from the SAF
+        // controller's fields as the one before left them.
         let mut controller = self.camera_system.saf_controller;
         for (index, frame) in frames.into_iter().enumerate() {
             let Some(frame) = frame else {
@@ -10073,9 +10036,9 @@ impl World {
         Ok(Some(objects))
     }
 
-    /// SetValue type 25/26's background nodes as the camera's and the
-    /// target's +0x208 parents: MakeMatrix 1CEAF0 multiplies each by its
-    /// node's +0xD0 as it is this Run.
+    /// SAF value types 25/26's background nodes as the camera's and the target's
+    /// parents: building each matrix multiplies it by its node's world matrix
+    /// as it is this Run.
     fn refresh_camera_node_parent(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         let Some(map) = self.map.displayed else {
             return Ok(());
@@ -10104,7 +10067,8 @@ impl World {
         Ok(())
     }
 
-    /// A background node's +0xD0 as it is this Run, as a hierarchy parent.
+    /// A background node's world matrix as it is this Run, as a hierarchy
+    /// parent.
     fn background_node_object(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -10131,10 +10095,10 @@ impl World {
         }))
     }
 
-    /// BackGroundProcess's SetValues (2721F8) on +0x14 and +0x10 when they
-    /// are scene nodes and the map clock ran this Run (bg+6 bit 0x1000 and
-    /// bg+9 clear, 272140..272154), at the frame it ran at (2721EC). A
-    /// refused entry is reported and leaves CameraProcess's objects.
+    /// The background update's value pass on the camera's and the target's
+    /// objects when they are scene nodes and the map clock ran this Run, at the
+    /// frame it ran at. A refused entry is reported and leaves the camera
+    /// animation's objects.
     fn camera_background_objects(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -10153,7 +10117,7 @@ impl World {
         };
         let selected = [self.camera_system.selected_target, camera];
         let mut objects = [crate::camera_runtime::AnimationValues::default(); 2];
-        // One SetValues pass: each answer folds the whole pass from the
+        // One value pass: each answer folds the whole pass from the
         // controller's fields before it, so either carries them after it.
         // With no scene node there, cut 0 answers the pass alone.
         let before = self.camera_system.saf_controller;
@@ -10168,7 +10132,7 @@ impl World {
         } else {
             selected
         };
-        // Each object's +0x208 as this pass's type 26 compares it (220E00).
+        // Each object's parent link as this pass's type 26 compares it.
         use crate::camera_runtime::ObjectParent;
         let camera_parent = match (
             self.camera_system.parent_node,
@@ -10222,9 +10186,9 @@ impl World {
         Some(objects)
     }
 
-    /// The active camera's +0x210 object when it is a scene node other than
-    /// +0x14: what BackGroundProcess's SetValues (2721F8) stored into it this
-    /// Run, which the next CameraProcess's MakeMatrix looks at.
+    /// The active camera's look object when it is a scene node other than the
+    /// target: what the background update's value pass stored into it this
+    /// Run, which the next camera update's matrix build looks at.
     fn refresh_camera_look(&mut self, assets: &mut dyn EventAssets) {
         use camera::{AuthoredLook, LookRef};
         let clock = &self.map.animation;
@@ -10409,7 +10373,7 @@ impl World {
                 cut: u32::from(facts.index),
                 target: false,
             };
-            // Process hands SelectCamera the rail frame (2BFF60..2BFF94).
+            // The camera selection gets the rail frame.
             let mut source = AssetCameraScene {
                 assets,
                 map,
@@ -10427,8 +10391,8 @@ impl World {
                 },
                 &mut scene,
             );
-            // 2BFFE8..2C000C: rail byte+5 bit 1 (MoveCameraRail's bool,
-            // StartRailCam 2C0224..2C0250) adds the pair's SetCameraTarget.
+            // Rail byte 5 bit 1 (the rail start's flag) adds the pair's target
+            // selection.
             if self.camera_system.rail_target {
                 let _ = self.camera_system.apply(
                     crate::camera_runtime::CameraRequest::SetCameraTarget {
@@ -10470,8 +10434,8 @@ impl World {
         Ok(Some(sample.pose))
     }
 
-    /// Speaker Settings (CRadiApp::SetConfigSpeakerAngle USA276E30): the
-    /// config angles Calc3DVolume pans between from the next positional SE on.
+    /// Speaker Settings: the config angles positional SE volume pans between,
+    /// from the next positional SE on.
     pub fn set_speaker_angles(&mut self, angles: [f32; 4]) {
         if let Some(seed) = self.session_seed.as_mut() {
             seed.state.config.set_speaker_angles(angles);
@@ -10481,15 +10445,16 @@ impl World {
     pub fn run_camera(&mut self, assets: &mut dyn EventAssets, sync: f32) -> io::Result<()> {
         // Only this Run's camera completes a talk start's camera side.
         let pending_camera_side = self.talk.pending_camera_side.take();
-        // A subsequent SetCameraTarget changes +14/+210, not the object
-        // retained at camera+208. Its original background task may still
-        // animate it; resolve that named object's prepared local channels.
+        // A later target selection changes the camera's target and look
+        // object, not the object retained as its parent. Its original
+        // background task may still animate it; resolve that named object's
+        // prepared local channels.
         if !self.camera_system.system.camera_parent_follows_target()
             && self.camera_system.system.camera_has_parent()
             && let Some(name) = self.camera_system.parent_target
         {
-            // That node is the object SetCameraTarget 27A0B4..27A0C8 left,
-            // with what BackGroundProcess's SetValues (2721F8) last stored.
+            // That node is the object target selection left, with what the
+            // background update's value pass last stored.
             let frame = self.map.animation.frame;
             let kept = match (
                 self.camera_system.scene_node(name),
@@ -10542,7 +10507,7 @@ impl World {
         use crate::camera_runtime::CameraMode;
 
         if std::mem::take(&mut self.pending_rail_arm) {
-            // SettingMap's MoveCameraRail(true, 0.0) (274C18/274C1C).
+            // Map setting moves the camera rail (true, 0.0).
             self.camera_system.system.move_camera_rail(0.0)?;
             self.camera_system.rail_target = true;
             self.camera_system.rail_current = None;
@@ -10562,7 +10527,7 @@ impl World {
         } else {
             None
         };
-        // A new Run: every fog store so far precedes this Run's SetWldFog,
+        // A new Run: every fog store so far precedes this Run's world fog,
         // the selections' ones of this Run last.
         // The fog stores are the active camera's own fields.
         let selected_fog = std::mem::take(&mut self.camera_system.pending_fog);
@@ -10582,10 +10547,10 @@ impl World {
             self.camera_system.stats.animation_poses =
                 self.camera_system.stats.animation_poses.saturating_add(1);
         }
-        // SetValue type 25's +0x208 (220D88): a selection's SetOneValue
-        // follows SelectCamera's parent clear (27A1E8 before 27A354), and
-        // CameraProcess_Animation's precedes this Run's MakeMatrix (27910C).
-        // The node's +0xD0 is resolved again every Run.
+        // SAF value type 25's parent: a selection's value pass follows the
+        // camera selection's parent clear, and the camera animation's precedes
+        // this Run's matrix build. The node's world matrix is resolved again
+        // every Run.
         if let Some(name) = self.camera_system.pending_parent_node.take() {
             self.camera_system.parent_target = None;
             self.camera_system.parent_node = Some(name);
@@ -10596,9 +10561,8 @@ impl World {
             self.camera_system.parent_target = None;
             self.camera_system.parent_node = Some(name);
         }
-        // The same on the target: SetCameraTarget's SetOneValue (27A154)
-        // follows its +0x208 clear (27A0EC), CameraProcess_Animation's
-        // precedes its MakeMatrix (279120).
+        // The same on the target: target selection's value pass follows its
+        // parent clear, and the camera animation's precedes its matrix build.
         if let Some(name) = self.camera_system.pending_target_parent_node.take() {
             self.camera_system.target_parent_node = Some(name);
         }
@@ -10614,16 +10578,16 @@ impl World {
                 self.camera_system
                     .capture_character
                     .and_then(|(character, variant)| {
-                        // GetCharacterClass2 resolves a 99xx capture again.
+                        // The character lookup resolves a 99xx capture again.
                         self.find_character(u32::from(character), u32::from(variant))
                     });
             if let Some(character) = character {
-                // Capture_sub291578..2915B0 rejects a missing model, then
-                // MakeMatrixEx copies +90 including the current parent hierarchy.
-                // Reuse the position-query owner rather than a display snapshot
-                // or a decomposed, possibly stale attachment placement.
-                // 2913E8..29144C: a named node is searched first; Command_55
-                // sets +5 bit5, so a miss falls back to the root (+0x5C).
+                // Capture rejects a missing model, then copies the world matrix
+                // including the current parent hierarchy. Reuse the
+                // position-query owner rather than a display snapshot or a
+                // decomposed, possibly stale attachment placement. A named node
+                // is searched first; command 0x55 sets the fallback bit, so a
+                // miss falls back to the root.
                 let node = self.camera_system.capture_node;
                 let named = if node[0] != 0 {
                     self.position_character_matrix(
@@ -10669,12 +10633,11 @@ impl World {
             .camera_system
             .tick_input_for_option(sync, option, capture, rail, animation);
         input.background = background;
-        // The stores into the other live objects, in retail order: the
-        // selections' SetOneValue, CameraProcess_Animation's (278B6C,
-        // 278B84), then BackGroundProcess's SetValues (2721F8). The active
-        // camera's fog splits around CameraProcess's SetWldFog (279128);
-        // gpLightManager's ambient all precedes BackGroundProcess's +0x1460
-        // copy (2726D0), which the light manager owner keeps.
+        // The stores into the other live objects, in order: the selections'
+        // value passes, the camera animation's, then the background update's.
+        // The active camera's fog splits around the camera update's world fog;
+        // the light manager's ambient all precedes the background update's
+        // ambient copy, which the light manager owner keeps.
         let selected_ambient =
             std::mem::replace(&mut self.camera_system.pending_ambient_310, [None; 4]);
         self.map.environment.store_saf_ambient(selected_ambient);
@@ -10693,8 +10656,8 @@ impl World {
                 .before_wld_fog
                 .merge(values.fog);
         }
-        // BackGroundProcess's type 25/26 on the camera or the target takes
-        // effect from the next MakeMatrix; this Run's view is already made.
+        // The background update's types 25/26 on the camera or the target take
+        // effect from the next matrix build; this Run's view is already made.
         let background_parent = background.and_then(|[_, camera]| camera.parent_208);
         let background_target_parent = background.and_then(|[target, _]| target.parent_208);
         for values in background.iter().flatten() {
@@ -10709,9 +10672,8 @@ impl World {
                 .after_wld_fog
                 .merge(values.fog);
         }
-        // CRLHCamera::Run USA2C0B48..2C0CCC reads the right stick
-        // (Radi+0x534/0x538) and the new-press word when its flag bit 31 is
-        // set; the orbit ignores both otherwise.
+        // The free camera reads the right stick and the new-press word when its
+        // flag bit 31 is set; the orbit ignores both otherwise.
         self.camera_system
             .system
             .orbit
@@ -10797,13 +10759,12 @@ impl World {
             }
         }
 
-        // CameraProcess_CharaPos USA278984..278990 zeroed the active camera's
-        // +0x210 and +0x208 in this Run's mode 5.
+        // The character-position camera mode 5 zeroed the active camera's look
+        // object and parent this Run.
         self.camera_system.settle_character_position();
         self.refresh_camera_look(assets);
-        // CCameraManager::Run creates and switches CAutoFocus on +0x3DF and
-        // +0x3E0 (1B5B30..1B5B94, 1B6028..1B6090); its Run (1B3270) refocuses
-        // +0x244 from a Z readback, here an engine depth query.
+        // The camera manager creates and switches auto focus on its two flags;
+        // auto focus refocuses from a Z readback, here an engine depth query.
         self.run_auto_focus(assets, sync);
         if let Some(name) = background_target_parent {
             self.camera_system.target_parent_node = Some(name);
@@ -10869,12 +10830,11 @@ impl World {
                 continue;
             }
             actor.camera_fade.value = actor.auto_rate.transparency(2);
-            // CCharacterManager::Run283500 dispatches CharacterRun292160 only
-            // when the character satisfies GetPriority291B50's 0x7000_A000 mask:
-            // data attached and drawn (+0x0A bit 0 clear), not clipped out
-            // (+0x0A bit 5) unless it has a clone chain (+0x54), and not
-            // halted (+0x09 zero). A no-render or clipped-out actor is never
-            // tested against the camera, so a camera passing through it
+            // The character manager runs a character only when it satisfies
+            // the 0x7000_A000 priority mask: data attached and drawn (display
+            // bit 0 clear), not clipped out (display bit 5) unless it has a
+            // clone chain, and not halted. A no-render or clipped-out actor is
+            // never tested against the camera, so a camera passing through it
             // starts no fade, and its instant bit stays pending.
             if !actor.display_manager_runs()
                 || actor.clip_out_skips_managers()
@@ -10930,8 +10890,8 @@ impl World {
             format!("session.message.diagnostic:{code}"),
             "session.message.diagnostic",
             format!(
-                "the message runtime reports {code}: {diagnostic:?}. message-runtime.md §7 lists \
-                 the records it decodes and refuses to simulate"
+                "the message runtime reports {code}: {diagnostic:?}, a record it decodes and \
+                 refuses to simulate"
             ),
             Some(0x89),
         );
@@ -11075,7 +11035,7 @@ impl World {
                         ),
                         "session.message.packet_unresolved",
                         format!(
-                            "AttachMessageData mode {:?} (0x002E5830) selected no RMF packet {}",
+                            "message attach mode {:?} selected no RMF packet {}",
                             request.attach_mode, request.packet
                         ),
                         Some(0x89),
@@ -11231,8 +11191,8 @@ impl World {
                 if let Some((character, variant)) = resolved_character {
                     request.character = crate::message::SpeakerEntry { character, variant };
                 }
-                // USA2D9764..2D9778: an absent character returns -1 before
-                // BustupDisp, so no bustup slot changes.
+                // An absent character returns -1 before the bust-up display, so
+                // no bust-up slot changes.
                 if self
                     .find_character(
                         u32::from(request.character.character),
@@ -11306,16 +11266,13 @@ impl World {
         }
     }
 
-    /// USA CWarpWindowManager::winInit 3A4780, which basestate_Init
-    /// (3178F0, manager vt+0x100) calls in the first Run of a window 18 that
-    /// is not suspended (3175F0..3176A4): GetCharaSlot(9900, variant 0)
-    /// 3A479C, CGame::WhereIsHeroMain on that hero 3A47F8, and only then
-    /// Radi+0x49C is read (3A4800). It saves Radi+0x176 bit 5 masked by
-    /// !Radi+0x177 bit 1 in +0x2A8 and clears the bit (3A499C..3A49E0;
-    /// CRadiApp::WhetherCanPause 2A8CC4 reads it). The world runs it just
-    /// before that window Run. Warp data a dispatch already built from the
-    /// old location is rebuilt from the new one, as winFrameIn (after
-    /// winInit) reads the fresh code.
+    /// The warp window's init, which runs in the first Run of a window 18 that
+    /// is not suspended: it looks up the hero (9900, variant 0) and where the
+    /// hero is, and only then reads the location code. It saves the pause
+    /// permission bit (masked by the pause-lock bit) and clears it. The world
+    /// runs it just before that window Run. Warp data a dispatch already built
+    /// from the old location is rebuilt from the new one, as the window's
+    /// frame-in reads the fresh code.
     fn run_warp_win_init(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         let due = self
             .messages
@@ -11353,11 +11310,11 @@ impl World {
         Ok(())
     }
 
-    /// The warp display's region data (OtherData 8 points and names, the
+    /// The warp display's region data (other-data block 8 points and names, the
     /// admitted ids and the town/castle base) for the current location code,
-    /// which CWarpWindowManager::winInit (USA3A4800) and winFrameIn
-    /// (3A41E0..3A448C) read. `strict_command` is the dispatch that asked for
-    /// it, whose Strict policy refuses a missing region.
+    /// which the warp window's init and frame-in read. `strict_command` is the
+    /// dispatch that asked for it, whose Strict policy refuses a missing
+    /// region.
     fn install_warp_region(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -11507,7 +11464,7 @@ impl World {
                 return Ok(());
             }
         };
-        // Command_1b abstracts its operands before any SendMessage, battle
+        // Command 0x1B abstracts its operands before any message is sent, battle
         // windows (4) included.
         self.resolve_window_parameter(&mut dispatch.param, script_values.as_deref());
         let native_countdown = dispatch.window == 0x0f;
@@ -11567,7 +11524,7 @@ impl World {
             return Ok(());
         }
         // Message 7 only reaches a class if its process exists. Keep the
-        // manager's native absent-window no-op, and qualify window 20's
+        // manager's absent-window no-op, and qualify window 20's
         // already-member/absent-member abort before refusing its missing work.
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
             let missing = match &dispatch.param {
@@ -11603,11 +11560,10 @@ impl World {
                 return Err(fault.into_error());
             }
         }
-        // USA Command_1b 2CA938 (windows 5/6, mode = control bits 4..6) and
-        // 2CAB84 (window 9, the whole halfword mode with character 0) attach
-        // their message data before any SendMessage. A failed
-        // AttachMessageData returns -1 and the window gets no START, SET or
-        // OPEN (2CA940/2CAB8C).
+        // Command 0x1B (windows 5/6, mode = control bits 4..6; window 9, the
+        // whole halfword mode with character 0) attaches its message data
+        // before any message is sent. A failed attach returns -1 and the
+        // window gets no START, SET or OPEN.
         let attach = match &dispatch.param {
             WindowParam::Name {
                 character,
@@ -11792,13 +11748,11 @@ impl World {
         Ok(())
     }
 
-    /// USA CRadiScript::AttachMessageData 2C7B80 for Command_1b: the CTalk
-    /// kind it attached, or `None` for its -1. Modes 4.. fail (2C7C88). Mode 0
-    /// needs the loaded fixed file in kind 1 (CTalk::AttachData 2EC7D0..2EC818);
-    /// modes 1/2/3 attach the act data, the script's RMF or the map messages
-    /// to kinds 0/2/3, where NULL data returns the kind without attaching
-    /// (2C7C9C) and new data fails on the kind the open talk window holds
-    /// (2EC878).
+    /// The message-data attach for command 0x1B: the talk kind it attached, or
+    /// `None` for its -1. Modes 4.. fail. Mode 0 needs the loaded fixed file in
+    /// kind 1; modes 1/2/3 attach the act data, the script's RMF or the map
+    /// messages to kinds 0/2/3, where null data returns the kind without
+    /// attaching and new data fails on the kind the open talk window holds.
     fn attach_message_data(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -11820,7 +11774,7 @@ impl World {
         }
         let (bytes, identity) = match attach {
             AttachMode::CharacterActData => {
-                // CCharacterManager::_get_act_data 283360 (2C7C14).
+                // The character manager's act data.
                 let actor = self
                     .actors
                     .find(u32::from(character.0), u32::from(character.1));
@@ -11869,8 +11823,8 @@ impl World {
             && !assets.character_file_source_owned()
             && self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
         {
-            // As Command_89: without the resident action owner the act-data
-            // pointer AttachData compares is not this port's identity.
+            // As command 0x89: without the resident action owner the act-data
+            // pointer the attach compares is not this port's identity.
             self.refuse_accuracy(
                 "WG13",
                 "active character-action RMF pointer identity after packing selection is unowned"
@@ -11898,8 +11852,8 @@ impl World {
                 Some(0x1b),
             );
         }
-        // Command_1b's AttachMessageData gate (2CAB8C) admits modes 0..3 only,
-        // so the halfword maps to its CTalk kind without masking.
+        // Command 0x1B's attach gate admits modes 0..3 only, so the halfword
+        // maps to its talk kind without masking.
         let mode = AttachMode::from_bits(param.message_data as u8);
         let packet = (param.field_08 & 0xFFFF) as u16;
         let defaults = talk::slot_speaker(self.slot_defaults);
@@ -11950,10 +11904,9 @@ impl World {
         )?;
         let text_origin = window::box_text_origin(self.build);
         let mut main_page = main_packet.simple_page_with_style(text_origin, style, metrics);
-        // CMessageBoxWindow::Run stage 1 makes the question's message with
-        // RmfStartSimple (USA2FE694) under id 0x16 (2FE5C0) and speed 0, so
-        // TextOut takes a slot and PutText looks up every glyph's cell at
-        // once (2B9BC8..2B9BEC). No slot: Run answers 1 (2FE69C..2FE6B0).
+        // The message box's stage 1 makes the question's message under id 0x16
+        // at speed 0, so the text takes a slot and every glyph looks up its
+        // cell at once. With no slot the stage answers 1.
         let text_due = self.messages.windows.message_box_text_due();
         if text_due.is_some() {
             use crate::message::text_pool::MESSAGE_BOX_TEXT_ID;
@@ -11988,9 +11941,9 @@ impl World {
                 crate::world::talk::MAX_PACKET_TOKENS,
             )?;
             option_page = parsed.simple_page_with_style(text_origin, style, metrics);
-            // USA2FEB64..2FEC9C: only the choice box (+0x7A == 2) makes the
-            // options' message, the next packet under the same id; no slot
-            // answers 1 as the question does (2FECA4..2FECB8).
+            // Only the choice box (type 2) makes the options' message, the
+            // next packet under the same id; no slot answers 1 as the question
+            // does.
             if text_due == Some(true) {
                 use crate::message::text_pool::MESSAGE_BOX_TEXT_ID;
                 let pool = &mut self.talk.runtime.text_pool;
@@ -12105,9 +12058,9 @@ impl World {
     /// Keep `MessageState::open_windows` in step with the manager, obi
     /// included.
     fn window_list_changed(&mut self) {
-        // USA CWarpWindowManager::winEnd 3A40B0, called by the window's
-        // destructor (317BB8): Radi+0x176 bit 5 is set unconditionally
-        // (3A40D8..3A40F4); the +0x2A8 copy winInit saved is not written back.
+        // The warp window's end, run by the window's destructor, sets the pause
+        // permission bit unconditionally; the copy its init saved is not
+        // written back.
         if self.messages.windows.take_warp_manager_ended() {
             self.application.flags_176 |= 0x20;
         }
@@ -12134,7 +12087,7 @@ impl World {
         if self.messages.obi.running {
             live.push(crate::message::OBI_WINDOW);
         }
-        // Preserve the shared native process-list order across the separate
+        // Preserve the shared process-list order across the separate
         // Obi and ordinary-window owners. New processes append at creation.
         self.messages.open_windows.retain(|id| live.contains(id));
         for id in live {
@@ -12223,14 +12176,12 @@ impl World {
             .collect();
         let table = crate::message::bustup::camera_side_table(camera_position, look, &worlds);
         self.talk.runtime.set_camera_side(table);
-        // USA `CTalk::CalcuCamSide` 0x2EB8B0 reads the eye once from the
-        // camera world matrix as it stands (0x2EB91C..0x2EB930), the previous
-        // picture's, but takes the look from `MakeCameraMatrix` 0x2EBA08 /
-        // `GetCameraLookAt` 0x2EBA14: the camera the script has just set.
-        // That camera exists here only after this Run's camera phase, which
-        // recomputes the table from the eye and positions kept now (ReMiX
-        // 500/19 packet 2 opens on a cut: left on console, right with the
-        // previous look). Until then, this table stands.
+        // The camera side reads the eye once from the camera world matrix as
+        // it stands (the previous picture's), but takes the look from the
+        // camera the script has just set. That camera exists here only after
+        // this Run's camera phase, which recomputes the table from the eye and
+        // positions kept now (a packet that opens on a cut can flip sides).
+        // Until then, this table stands.
         self.talk.pending_camera_side = Some(crate::world::talk::PendingCameraSide {
             eye: camera_position,
             speakers: worlds,
@@ -12259,7 +12210,7 @@ impl World {
             None => {
                 self.note_once(
                     "session.bustup.camera_side_missing",
-                    "create bustup's 0xFF parameter reads dialogue runtime+0x1D0 + index, which calcu cam side fills at rmf start. This speaker has no row — the packet's speaker table was empty when the dialogue opened — so the console's own negative default, slot 0, is used"
+                    "the bust-up's 0xFF parameter reads the speaker's camera side, which is filled when the message starts. This speaker has no row — the packet's speaker table was empty when the dialogue opened — so the negative default, slot 0, is used"
                         .to_owned(),
                     Some(opcode),
                 );
@@ -12310,7 +12261,7 @@ impl World {
             self.note_once(
                 "session.bustup.clone_refused",
                 format!(
-                    "create clone character refused a bust-up clone of character {}: {outcome:?}. A source with no attached model ([chara+0x58] == 0) and a source that is itself a clone are the console's own two refusals",
+                    "a bust-up clone of character {} was refused: {outcome:?}. A source with no attached model and a source that is itself a clone are the game's own two refusals",
                     character.character
                 ),
                 Some(0x8b),
@@ -12359,8 +12310,8 @@ impl World {
             actor.floor.landscape_follow = false;
         }
         self.configure_bustup_clone_tree(clone, slot, variant);
-        // CTalkBustup::Init USA2F0434..2F0454 reads the new clone's +0x0A bit
-        // 0 (its no-render flag) as it leaves CreateCloneCharacter.
+        // The bust-up init reads the new clone's no-render flag as clone
+        // creation leaves it.
         let no_render = self
             .actors
             .get(clone)
@@ -12439,9 +12390,9 @@ impl World {
 
     fn run_bustup(&mut self, sync: f32) {
         let (width, height) = crate::message::bustup::DISPLAY_BUFFER;
-        // SetBustupCameraParameter 2EE83C..2EE860 reads bit 1 of the live
-        // configuration byte ([Radi+0x164]), not the launch policy, so a
-        // 16:9 <-> 4:3 switch reaches the bust-up camera on the next Run.
+        // The bust-up camera reads bit 1 of the live configuration byte, not
+        // the launch policy, so a 16:9 <-> 4:3 switch reaches the bust-up
+        // camera on the next Run.
         let widescreen = self.camera_system.display_option.widescreen();
         self.messages
             .bustup
@@ -12479,8 +12430,8 @@ impl World {
         self.talk.snapshot.bustup = self.messages.bustup.publish();
     }
 
-    /// CTalkBustup::SetVisiblity 2EF814..2EF82C: each clone a visible call
-    /// reached takes SetVisibilityWithChild(0.0, "SHADOW", false, false).
+    /// Each bust-up clone a visible call reached hides its "SHADOW" node with
+    /// visibility 0.0 and its children.
     fn apply_bustup_shadow_hides(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         for clone in self.messages.bustup.take_shadow_hides() {
             self.character_set_visibility(assets, clone, 0.0, Some(b"SHADOW".as_slice()), false)?;
@@ -12488,8 +12439,8 @@ impl World {
         Ok(())
     }
 
-    /// _CbWaitSelect2 USA2F1D9C..2F1DD8: the hero's bust-up slot when its
-    /// +0x10 bit 0 is set, else 0, read inside PutText.
+    /// The hero's bust-up slot when its mirror bit 0 is set, else 0, read
+    /// while the text is put.
     fn arm_balloon_mirror(&mut self) {
         let mirror = self
             .messages
@@ -12509,9 +12460,8 @@ impl World {
         } else {
             None
         };
-        // _CbWaitSelect (USA2F23C4..2F23CC, 2F2420) and _CbWaitSelect2
-        // (2F1E90, 2F1EFC, 2F1F40) read the repeat word and the new-press
-        // latch themselves, so a direction and a button of one Run both act.
+        // The select waits read the repeat word and the new-press latch
+        // themselves, so a direction and a button of one Run both act.
         let (pressed, repeated) = if accepting {
             self.messages.windows.run_pad_words()
         } else {
@@ -12526,7 +12476,7 @@ impl World {
             .set_balloon_auto_row(self.policy.balloon_auto_row);
     }
 
-    /// The `PlaySe` calls a live choice made, through the same audio lane the
+    /// The SE plays a live choice made, through the same audio lane the
     /// window family uses.
     fn drain_balloon_sounds(&mut self) {
         let mut se = Vec::new();
@@ -12548,10 +12498,10 @@ impl World {
         }
     }
 
-    /// CGramophoneWindowManager::Decide USA398C50..398CB0, subtype 4 only:
-    /// SearchItemInfo 292910 (holder, item, 0) finds an entry whose count
-    /// byte +2 is 1, and the item's parameter halfword +0x18 equals event
-    /// value 26 (Radi+0x164 +0x478). Retail tests no item kind here.
+    /// The gramophone window's decision, subtype 4 only: the item search
+    /// (holder, item, 0) finds an entry whose count byte +2 is 1, and the
+    /// item's parameter halfword +0x18 equals event value 26. No item kind is
+    /// tested here.
     fn gramophone_take_out_stops(
         table: &lycoris_formats::item_parameters::ItemParameters<'_>,
         holder: &crate::inventory::PersonalInventory,
@@ -12567,14 +12517,12 @@ impl World {
         Ok(u32::from(table.record(u32::from(item))?.record_music()) == playing)
     }
 
-    /// The item move of CBookshelfWindowManager::Decide USA398610,
-    /// CLibraryWindowManager::Decide USA3982D0 and
-    /// CGramophoneWindowManager::Decide USA398BA0..398D74 (subtypes 4/5).
-    /// Item 0 or an absent holder does nothing. The holder loses the item
-    /// (DeletePossessionItem 292BC0 on the row's possession index when the
-    /// parameter byte +0x16 bit 4 is set, else SetPossessionItem 292CD0 with
-    /// -1), then the receiver gets SetPossessionItem(item, 1). Retail checks
-    /// neither result: a full receiver loses the item.
+    /// The item move of the bookshelf, library and gramophone windows'
+    /// decisions (subtypes 4/5). Item 0 or an absent holder does nothing. The
+    /// holder loses the item (deleted at the row's possession index when the
+    /// parameter byte +0x16 bit 4 is set, else set to -1), then the receiver
+    /// gets (item, 1). Neither result is checked: a full receiver loses the
+    /// item.
     fn transfer_window_item(
         seed: &mut crate::game_state::ReadySessionSeed,
         from: u16,
@@ -12607,7 +12555,7 @@ impl World {
         Ok(())
     }
 
-    /// One Run of every live window process, and the `PlaySe` calls it made.
+    /// One Run of every live window process, and the SE plays it made.
     fn run_windows(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -12629,7 +12577,7 @@ impl World {
         let mut input = self.run_input.take();
         // The world display (internal region 1) owns its free cursor: analog
         // integration, hover snap, L1/R1 and Cross/Circle. A free cursor
-        // whose floats no native write has placed (the default point
+        // whose floats no write has placed (the default point
         // excluded, so memory the constructors leave unwritten) stays outside
         // it. Town/castle displays run their own MapCamp base (cursor, snap,
         // L1 shortcut, castle floors) inside the window; without that base
@@ -12690,10 +12638,9 @@ impl World {
             }
         }
 
-        // Window 20's select arm builds the same CPartyChrParamWindow for the
-        // member under the list cursor and for the joiner (USA
-        // CEventChrInOutWindowManager::winFrameIn 3A0300..3A052C), whose
-        // Update 39DB10 reads any personal record +0xEC names.
+        // Window 20's select arm builds the same party parameter window for
+        // the member under the list cursor and for the joiner, whose update
+        // reads any personal record the window names.
         let event_joiner = self
             .messages
             .windows
@@ -12728,13 +12675,11 @@ impl World {
                         item_records,
                     )?;
                     roster.reserve(recruited.len());
-                    // CPartyChrParamWindow::Update 39DB10 fills from whatever
-                    // personal record +0xEC names (39DC38..39DCB8), and
-                    // CPartyNowListWindow::SwitchChrParam 39E700 names the
-                    // hovered slot's +0x1138 member. A member CreatePartyList
-                    // 3A1900 leaves off the friends list (no personal bit 4,
-                    // e.g. the hero) still shows its stats, so it gets a row
-                    // outside the list.
+                    // The party parameter window fills from whatever personal
+                    // record it names, and the party list names the hovered
+                    // slot's member. A member the party list leaves off the
+                    // friends list (no personal bit 4, e.g. the hero) still
+                    // shows its stats, so it gets a row outside the list.
                     let mut unlisted: Vec<u16> = Vec::new();
                     for member in configured_party[..crate::message::camp_windows::PARTY_SLOTS]
                         .iter()
@@ -12773,7 +12718,7 @@ impl World {
                             assets.party_experience_threshold(group, level)?
                         };
                         // The name order only keys the friends list's By Name
-                        // sort (SortPartySelectData 3A1230).
+                        // sort.
                         let name_sort = if listed {
                             assets.party_name_sort(recruited_character)?
                         } else {
@@ -12825,8 +12770,8 @@ impl World {
             let bytes = &seed.resources.item_parameters;
             let table =
                 lycoris_formats::item_parameters::ItemParameters::parse(bytes, bytes.len() / 28)?;
-            // Every native manager lists parameter A. Sell9 changes A's money;
-            // Buy8 changes B's money. No subtype parity swaps these parameters.
+            // Every manager lists parameter A. Selling (9) changes A's money;
+            // buying (8) changes B's money. No subtype parity swaps these parameters.
             let source = self.resolve_inventory_character(u32::from(characters[0]))?;
             let recipient = self.resolve_inventory_character(u32::from(characters[1]))?;
             let customer = if subtype == 9 { source } else { recipient };
@@ -12858,8 +12803,8 @@ impl World {
                 .transpose()?
                 .unwrap_or_default();
             if matches!(subtype, 8 | 9) {
-                // CShopWindowBase +0x2D4 (CreateShopWindow 2FB3B4): buy reads
-                // OtherData +0x3E, sell +0x3C, i.e. the customer.
+                // The shop window's stat preview is for the customer: the
+                // recipient when buying, the source when selling.
                 param_facts = seed
                     .state
                     .people
@@ -12998,15 +12943,13 @@ impl World {
                 },
                 |interpreter| interpreter.flags.get(0) || interpreter.flags.get(99),
             );
-        // Retail always holds a manager: CCharacterManager::Initialize 283AB0
-        // builds an empty one at 284308..2843B8 (+0x60) from Startup 2B6500
-        // and ResetParameter 2B4C94, and CRadiApp::AddParty 2774A4 refills
-        // it. Its readers answer a null and an empty one alike:
-        // CLotteryCard::Init 392128/3921D8 keeps four faces and
-        // CShopWindowBase::UpdateItemData 2FA8C8/2FA94C keeps 100, which is
-        // what `lottery_lucky_effect` and `shop_discount_percent` return for
-        // `None`. So after a native reset the values are retail's; the note
-        // is for a seed whose party equipment never installed a manager.
+        // The game always holds a manager: it builds an empty one at startup
+        // and parameter reset, and adding to the party refills it. Its readers
+        // answer a null and an empty one alike: the lottery card keeps four
+        // faces and the shop keeps 100, which is what `lottery_lucky_effect`
+        // and `shop_discount_percent` return for `None`. So after a reset the
+        // values are right; the note is for a seed whose party equipment never
+        // installed a manager.
         if self.special_effects.is_none()
             && (self.messages.windows.get(12).is_some()
                 || self
@@ -13027,7 +12970,7 @@ impl World {
         );
         // These battle-class processes have only the generic Opaque Run.
         // Stop when a process is live and about to do that work; an absent
-        // process and the manager's refused messages remain native no-ops.
+        // process and the manager's refused messages remain no-ops.
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
             && let Some(process) = self.messages.windows.processes().iter().find(|process| {
                 matches!(process.id, 3 | 4 | 8 | 14 | 15 | 16 | 21 | 27)
@@ -13190,11 +13133,10 @@ impl World {
                 } => {
                     let from = self.resolve_inventory_character(u32::from(from))? as u16;
                     let to = self.resolve_inventory_character(u32::from(to))? as u16;
-                    // CGramophoneWindowManager::Decide USA398C50..398CB0 runs
-                    // only for window subtype 4 (take a record out), and
-                    // before the item leaves the holder (398CB8 onward).
-                    // Event value 26 lives at Radi+0x164 +0x478; a write
-                    // queued this Run is the value retail would read.
+                    // The gramophone's decision runs only for window subtype 4
+                    // (take a record out), and before the item leaves the
+                    // holder. A write to event value 26 queued this Run is the
+                    // value the check reads.
                     let playing = self
                         .pending_event_values
                         .iter()
@@ -13295,7 +13237,7 @@ impl World {
                 }
             }
         }
-        // PlaySe requests are transferred from the window runtime here.
+        // SE play requests are transferred from the window runtime here.
         for (_, _, request) in self.messages.windows.take_sounds() {
             self.push_audio_request(audio::AudioRequestKind::SePlay {
                 bank: request.bank,
@@ -13512,8 +13454,8 @@ impl World {
             self.diagnosed();
             return Ok(());
         }
-        // USA2D8DE8/2D8E18: a class-3 0x76 stop resolves its character with
-        // GetAbstractionCharacterNumber against the caller's SCR_DATA.
+        // A class-3 0x76 stop resolves its character through the abstract
+        // character numbers against the caller's script data.
         let defaults = values.as_deref().map_or(self.slot_defaults, |values| {
             let defaults = values.character_context().0;
             (defaults.character, defaults.variant)
@@ -13546,8 +13488,8 @@ impl World {
                     } = kind
                         && self.audio.battle_bank_aliases[(slot - 1) as usize] == Some(alias)
                     {
-                        // LoadBattleVoiceFile returns before stopping or
-                        // loading an already resident alias (USA2DE788).
+                        // Loading a battle voice returns before stopping or
+                        // loading an already resident alias.
                         continue;
                     }
                     if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
@@ -13643,7 +13585,7 @@ impl World {
                     format!("session.audio.positional:{opcode:#04x}"),
                     "session.audio.positional",
                     format!(
-                        "opcode {opcode:#04x}: calc3 d volume's law is recovered and its inputs are not — the listener is a live hierarchical object, the four speaker angles and [+0x1398]/[+0x34C] are runtime fields no shipped constant supplies (D005, se-synthesis.md §5.1). The command is decoded and no level or pan is derived from it"
+                        "opcode {opcode:#04x}: the 3-D volume law is known and its inputs are not — the listener is a live hierarchical object, and the four speaker angles and two distance fields are runtime values no shipped constant supplies. The command is decoded and no level or pan is derived from it"
                     ),
                     Some(opcode),
                 );
@@ -13754,7 +13696,7 @@ impl World {
             AudioNote::VoiceBaseUnset { page_voice } => self.note_once(
                 "session.audio.voice_base_unset",
                 format!(
-                    "play sound asked for page voice {page_voice} before any opcode 0x74 selector 0x1F set [gpRadiSound+0x74], so PlaySe's kind-3 alias cannot be formed; the engine's get sound datas arm fails the same way and dialogue runtime+0x2B is not written"
+                    "play sound asked for page voice {page_voice} before any opcode 0x74 selector 0x1F set the voice base, so the kind-3 alias cannot be formed; the game's sound-data lookup fails the same way and the page's voice-hold byte is not written"
                 ),
                 Some(0x89),
             ),
@@ -13772,7 +13714,7 @@ impl World {
                 format!("session.audio.voice_length:{alias}"),
                 "session.audio.voice_length_unavailable",
                 format!(
-                    "no body length for kind-3 voice alias {alias}: the console ends a voiced page's hold from the IOP slot status is playing se reads, and this session's stand-in is the body's own length. Without one no hold is stated — PlaySe's failure arm is taken, dialogue runtime+0x2B stays 0 and the page's dwell is its own countdown"
+                    "no body length for kind-3 voice alias {alias}: the game ends a voiced page's hold when the IOP reports the slot stopped, and this session's stand-in is the body's own length. Without one no hold is stated — the play's failure path is taken, the voice-hold byte stays 0 and the page's dwell is its own countdown"
                 ),
                 Some(0x89),
             ),
@@ -13897,7 +13839,7 @@ impl World {
     ) -> io::Result<()> {
         self.talk.runtime.clear_proper_words();
         if let Some(bytes) = self.talk.packet_bytes.as_ref() {
-            // A Jump into a record walks from its target (USA 2F1728).
+            // A Jump into a record walks from its target.
             let packet = crate::message::MessagePacket::parse_stream(
                 usize::from(self.talk.stream_packet_index),
                 bytes,
@@ -13986,9 +13928,8 @@ impl World {
     ) -> io::Result<()> {
         let auto = self.policy.message_auto_advance;
 
-        // CTalk::Process USA2EB310..2EB314 latches Radi+0x54E and tests Cross
-        // on that copy (2EB354, _CbWaitTime 2F2750): no direction or shoulder
-        // of the same Run takes the press away.
+        // The talk latches the pad's new-press word and tests Cross on that
+        // copy: no direction or shoulder of the same Run takes the press away.
         let session_confirm =
             talk::session_trigger(self.run_input, self.messages.windows.run_pad_words().0);
         let tick = self.tick;
@@ -13999,7 +13940,7 @@ impl World {
             self.note_once(
                 "session.message.spacing_table_unavailable",
                 format!(
-                    "{reason}; put text's spacing arm needs the table attach font stores at text message+0xA40 + page*8 + half*4, so this session lays every page fixed pitch at (mes+0x10 << 5) >> 12"
+                    "{reason}; text spacing needs the table the font attach stores per page and half, so this session lays every page fixed pitch at (glyph width << 5) >> 12"
                 ),
                 Some(0x89),
             );
@@ -14007,7 +13948,7 @@ impl World {
         self.resolve_talk_proper(assets, event_values)?;
 
         self.arm_balloon();
-        // The voice channel plays on regardless of `gfSyncCount`: one Run is
+        // The voice channel plays on regardless of the frame sync count: one Run is
         // one NTSC field of the IOP's own clock.
         self.audio.advance_voice();
         let persisted_message_speed = self
@@ -14016,14 +13957,14 @@ impl World {
             .map_or(self.talk.runtime.config.message_speed, |seed| {
                 (seed.state.config.bytes()[0] >> 4) & 3
             });
-        // CRadiSceneAfter::Run USA2C4CE0..2C4D68: the window list (the obi
-        // and every other window process) runs before CTalk::Process
-        // (2C4D80), the bust-ups' Process (2C4D98) and PutText (2C4DDC). A
+        // The after-scene run: the window list (the obi and every other window
+        // process) runs before the talk, the bust-ups and the text put. A
         // message the talk sends a window this Run is first acted on by that
-        // window's next Run; one a script sent (earlier in the frame,
-        // 2C4C1C) is acted on by this Run's.
+        // window's next Run; one a script sent (earlier in the frame) is acted
+        // on by this Run's.
         self.run_obi(sync);
-        // Party windows can install/finish SpeedUp. cfg+4E0 aliases global52;
+        // Party windows can install/finish the speed-up. Its config word
+        // aliases global 52;
         // transfer at the window boundary.
         if let (Some(interpreter), Some(seed)) =
             (interpreter.as_deref_mut(), self.session_seed.as_mut())
@@ -14045,24 +13986,23 @@ impl World {
             }
         }
         // What the window list released from the shared text pool (a message
-        // box's Delete, a name plate's Clear 2F65D0) happened inside the list,
-        // ahead of the talk's TextOut calls below.
+        // box's Delete, a name plate's Clear) happened inside the list, ahead
+        // of the talk's text output below.
         self.apply_window_text();
         // The field camp-style windows' Updates and deletes (their
-        // CCampMsgObject text, inside the same window list).
+        // message-object text, inside the same window list).
         self.apply_field_window_text(assets);
-        // CTalk::Process USA2EB460..2EB48C: an ended talk (+0x28 == 1) sends
-        // window 0x19 message 5 and reads the result it published before
-        // RmfExit.
+        // An ended talk sends window 0x19 message 5 and reads the result it
+        // published before the talk exits.
         if self.talk.runtime.window_state() == crate::message::WindowState::Ended {
             self.obi_send(crate::message::obi::message::PUBLISH_RESULT);
             let result = self.messages.obi_window_result;
             self.talk.runtime.set_exit_obi_result(result);
         }
-        // CTalk::Process USA2EB2F0..2EB4BC: the pad latch, the text skip,
-        // the lip request and RmfExit. What RmfExit sends (the obi's 0x0C,
-        // ReleaseBustup at 2EBF30) reaches the bust-ups' Process below in
-        // this Run and the windows in the next.
+        // The talk's run: the pad latch, the text skip, the lip request and
+        // the exit. What the exit sends (the obi's 0x0C, the bust-up release)
+        // reaches the bust-ups' update below in this Run and the windows in the
+        // next.
         let put_text = {
             let speaker_pans = self.voice_speaker_pans();
             let Self {
@@ -14100,29 +14040,26 @@ impl World {
         for diagnostic in diagnostics {
             self.note_message(diagnostic);
         }
-        // CTalkBustupTotalControl::Process USA2EEFB0 (2C4D98), between
-        // CTalk::Process and PutText: a bust-up a talk callback creates or
-        // releases this Run is first counted down by the next Run's. Each
-        // CTalkBustup::Process (2EFCC0) counts its erase bits first
-        // (2EFCE0..2EFD1C) and only then, unless the erase delay holds it
-        // (2EFD28..2EFD80), takes SetPosition (2EFDE8). The SetPosition calls
-        // are applied in call order after it, behind any a script's 0x8B
-        // Create made earlier in the frame (SetDefaultCloneParam 2F0378).
-        // The attached children are folded afterwards: MakeMatrix 1CEB4C
-        // builds them from the anchor when they are drawn.
+        // The bust-up update runs between the talk and the text put: a bust-up
+        // a talk callback creates or releases this Run is first counted down by
+        // the next Run's. Each bust-up counts its erase bits first and only
+        // then, unless the erase delay holds it, takes its position. The
+        // position calls are applied in call order after it, behind any a
+        // script's 0x8B Create made earlier in the frame. The attached children
+        // are folded afterwards, built from the anchor when they are drawn.
         self.run_bustup(sync);
         self.apply_bustup_set_positions(assets)?;
         self.fold_bustup_children(assets)?;
         self.apply_bustup_shadow_hides(assets)?;
-        // _CbWaitSelect2 USA2F1D9C..2F1DD8 reads the hero's bust-up (+0x10
-        // bit 0 and slot) inside PutText, after that Process.
+        // The select wait reads the hero's bust-up (mirror bit 0 and slot)
+        // inside the text put, after that update.
         self.arm_balloon_mirror();
         let mut resume_target: Option<Option<u32>> = None;
         let mut jump_count = 0usize;
-        // A bust-up Create callback yields PutText (TalkRuntime's clone
+        // A bust-up Create callback yields the text put (TalkRuntime's clone
         // yield) so the clone is made, drawing its flares from the shared
         // stream, before the callbacks after it run: one stream, in the
-        // order the console's callbacks draw from it.
+        // order the callbacks draw from it.
         let mut continue_clone = false;
         loop {
             if let Some(Some(target)) = resume_target {
@@ -14178,17 +14115,13 @@ impl World {
             }
 
             self.drain_message_events_with(Some(&mut *random));
-            // CTalkBustup::SetDefaultCloneParam USA2F0378: a bust-up a
-            // callback created (Init 2F048C) or moved to the other slot
-            // (Create 2EED8C -> ReInit 2EFFCC) takes SetPosition inside that
-            // callback, not at the next Process.
+            // A bust-up a callback created or moved to the other slot takes
+            // its position inside that callback, not at the next update.
             if self.apply_bustup_set_positions(assets)? {
                 self.fold_bustup_children(assets)?;
             }
-            // CTalk::_CbWaitSelect / _CbWaitSelect2 store Radi+0x580 here in
-            // the Run (USA2F2360, 2F248C, 2F1E18, 2F1FE4), after this Run's
-            // windows (CRadiSceneAfter::Run 2C4CF8..2C4D44), which read the
-            // byte on the next Run.
+            // The select waits store the choice byte here in the Run, after
+            // this Run's windows, which read the byte on the next Run.
             self.messages
                 .windows
                 .push_stick_dpad_stores(self.talk.runtime.take_stick_dpad_stores());
@@ -14247,9 +14180,9 @@ impl World {
         }
         self.apply_bustup_shadow_hides(assets)?;
 
-        // The window text work the talk's messages to the windows made
-        // (_CbNameWindow 2F27C0 runs inside PutText, between the talk's own
-        // TextOut calls).
+        // The window text work the talk's messages to the windows made (the
+        // name window runs inside the text put, between the talk's own text
+        // output calls).
         self.apply_window_text();
 
         // The talk step rebuilt its snapshot after the window list and the
@@ -14260,9 +14193,8 @@ impl World {
         self.talk.snapshot.windows = self.messages.windows.publish();
         self.talk.snapshot.bustup = self.messages.bustup.publish();
 
-        // CRadiSceneAfter::Run's last text step: RefreshCache (USA2C4F20),
-        // after every window, the talk and PutText for slots 1..0xFF
-        // (2C4DC8..2C4DF4) ran this frame.
+        // The after-scene's last text step: the cache refresh, after every
+        // window, the talk and the text put for slots 1..0xFF ran this frame.
         self.talk.runtime.text_pool.refresh_cache();
 
         self.particles
@@ -14273,7 +14205,7 @@ impl World {
 
     /// The windows' work on the shared text pool since the last call, in the
     /// order it was made: their own releases (a message box's Delete), then
-    /// window 6's name plates, Clear's releases (2F65D0) and Disp's SetText*
+    /// window 6's name plates, Clear's releases and Disp's text sets
     /// (TextPool::name_plate_text).
     fn apply_window_text(&mut self) {
         for op in self.messages.windows.take_text_ops() {
@@ -14308,11 +14240,10 @@ impl World {
     }
 
     /// The field windows' text step (`message::window_manager::field_text`):
-    /// the message files they read are loaded first (the console's
-    /// `CCampWindowManager::CheckAndLoadMsgData` has them loaded before the
-    /// windows run; a file the provider cannot give stays not loaded and
-    /// `RmfStartSimple` answers -1 for it), then each window's Update and
-    /// each deleted window's or manager's releases reach the shared pool.
+    /// the message files they read are loaded first (a file the provider
+    /// cannot give stays not loaded and starting its message answers -1), then
+    /// each window's Update and each deleted window's or manager's releases
+    /// reach the shared pool.
     fn apply_field_window_text(&mut self, assets: &mut dyn EventAssets) {
         let (sources, items) = self.messages.windows.field_text_wanted();
         for source in sources {
@@ -14345,8 +14276,8 @@ impl World {
                 }
             }
         }
-        // ChangeQuestions' `？` (SJIS 0x8148) and NumberToWideText's
-        // full-width digits (0x824F + digit) as the font's glyph words.
+        // The question mark `？` (SJIS 0x8148) and the full-width digits
+        // (0x824F + digit) as the font's glyph words.
         let font = self.talk.font();
         let question = font.and_then(|font| font.glyph_for_shift_jis(0x4881));
         let mut digits = [None; 10];
@@ -14367,8 +14298,8 @@ impl World {
 
     /// [`Self::drain_message_events`] for the message phase, which holds the
     /// shared stream: a bust-up the talk creates draws its clone's flares
-    /// from it (CTalkBustup::Init USA2F03F0 calls CreateCloneCharacter inside
-    /// the PutText callback).
+    /// from it (the bust-up init creates the clone character inside the text
+    /// put callback).
     fn drain_message_events_with(&mut self, mut random: Option<&mut crate::rng::EngineRandom>) {
         let events = std::mem::take(&mut self.talk.events);
         for event in &events {
@@ -14407,12 +14338,11 @@ impl World {
                 continue;
             };
             let selector = actor.modelling_selector;
-            // CExpressionControl::Initialize (USA 2AF5A0) calls
-            // CFaceMorphTotalControl::Init only when the RCAD's +0x09 bit 7
-            // names a CHRFM table (2AF5F0..2AF5FC). Objects, weapons, effects
-            // and the faceless characters carry none and build nothing, which
-            // having no control already is; only a package whose RCAD names
-            // the table, or one never resolved, is a provider miss.
+            // Expression control initializes the face morph control only when
+            // the RCAD's +0x09 bit 7 names a CHRFM table. Objects, weapons,
+            // effects and the faceless characters carry none and build nothing,
+            // which having no control already is; only a package whose RCAD
+            // names the table, or one never resolved, is a provider miss.
             let faceless = actor.model_facts.matches(selector)
                 && actor.attributes.is_some_and(|facts| !facts.face_morph);
             match assets.face_facts(disk, selector)? {
@@ -14483,8 +14413,8 @@ impl World {
         self.faces.publication()
     }
 
-    /// Route one drained [`crate::message::MessageEvent`] to the subsystem
-    /// `message-runtime.md` §5 names for it.
+    /// Route one drained [`crate::message::MessageEvent`] to the subsystem that
+    /// owns it.
     fn route_message_event(&mut self, event: &crate::message::MessageEvent) {
         self.route_message_event_with(event, None);
     }
@@ -14501,19 +14431,18 @@ impl World {
         };
         match event {
             Event::RmfSpeakerInitialised { entry } => {
-                // RmfStart 2EC354 finds each speaker through GetCharacterClass2,
-                // whose 2A88F0 pass also resolves 9901..9911; the events below
-                // reach the same CCharacter.
+                // Starting the RMF finds each speaker through the character
+                // lookup, whose abstraction also resolves 9901..9911; the
+                // events below reach the same character.
                 let target =
                     self.find_character(u32::from(entry.character), u32::from(entry.variant));
                 if let Some(target) = target {
                     self.faces.rmf_start_speaking_cycle(target);
                 }
             }
-            // USA _CbNameWindow 2F27C0: SearchBustup runs when the command
+            // The name window callback: the bust-up search runs when the command
             // does, after the page's earlier bust-up commands; window 6 then
-            // gets START, its parameter and OPEN (2F29A0..2F29E4), CLOSE
-            // (2F29F0), or nothing (2F2920).
+            // gets START, its parameter and OPEN, CLOSE, or nothing.
             Event::NameWindow(window) => {
                 let entry = window
                     .speaker
@@ -14533,15 +14462,15 @@ impl World {
                     self.talk.snapshot.name_window = self.talk.runtime.refuse_flipped_name_window();
                 }
             }
-            // USA _CbEnd 2F31E4: the dialogue's end hides the name plate.
+            // The dialogue's end hides the name plate.
             Event::MessageEnded => {
                 self.window_send(6, crate::message::window::message::CLOSE, None);
             }
             Event::WindowClosed => {
-                // USA CTalk::RmfExit 2EBE20 sends window 6 nothing itself: its
-                // _CbEnd call (2EBE60) hides the plate only when the stream
-                // never reached its end (+0x28, 2F313C), and the port's
-                // `rmf_exit` raises that as `MessageEnded` above.
+                // Exiting the talk sends window 6 nothing itself: its end
+                // callback hides the plate only when the stream never reached
+                // its end, and the port's `rmf_exit` raises that as
+                // `MessageEnded` above.
                 let speakers: Vec<crate::message::SpeakerEntry> = self.talk.speakers.clone();
                 for (index, character) in speakers.into_iter().enumerate() {
                     let delay = self
@@ -14569,12 +14498,10 @@ impl World {
                 lip,
                 ..
             } => {
-                // USA CTalk::_CbPlaySe 2F14E4..2F156C: a voice (channel -1)
-                // sets the speaker's face voice-driven (+0x2C8 bit 5) with
-                // its handle (+0x2E4), unless the speaker's mode byte +0x1DA
-                // carries bit 2 (2F14F8..2F1504). A speaker whose mouth the
-                // script poses (a held scream) is left out, so the voice
-                // starts no flaps on it.
+                // The talk's SE play: a voice (channel -1) sets the speaker's
+                // face voice-driven with its handle, unless the speaker's mode
+                // byte carries bit 2. A speaker whose mouth the script poses (a
+                // held scream) is left out, so the voice starts no flaps on it.
                 if *channel == crate::message::talk::VOICE_CHANNEL && *lip {
                     let handle = self.audio.voice.alias.unwrap_or(0);
                     let target = speaker(*index, &self.talk).and_then(|(character, variant)| {
@@ -14616,8 +14543,8 @@ impl World {
                     }
                     1 => {
                         self.faces.blink_control(target, *value, 0.0);
-                        // The blink draws from the one FastRandom word
-                        // (USA0037EDE0); the particle copy must see it.
+                        // The blink draws from the one fast-random word; the
+                        // particle copy must see it.
                         self.particles
                             .random_mut()
                             .set_fast_state(self.faces.fast_random_state());
@@ -14824,7 +14751,7 @@ impl World {
                     format!("session.message.selection:{dispatch}"),
                     "session.message.selection",
                     format!(
-                        "choice cursor / choice balloon (dispatch {dispatch}) at packet offset {offset} stops the stream; the option table past cmd+6 and where the choice reaches the script are untraced (message-runtime.md open item 1)"
+                        "choice cursor / choice balloon (dispatch {dispatch}) at packet offset {offset} stops the stream; the option table past cmd+6 and where the choice reaches the script are untraced"
                     ),
                     Some(0x89),
                 );
@@ -14984,7 +14911,7 @@ impl World {
         if let Some(actor) = self.actors.get_mut(id) {
             actor.animation.motion_active_slot = resolution.slot;
         }
-        // GetNext observes a row only when its motion byte is nonzero.
+        // The next-row read observes a row only when its motion byte is nonzero.
         // Both authored field and battle Ez tables contain no-request rows.
         if resolution.motion == 0 {
             if let Some(actor) = self.actors.get_mut(id) {
@@ -15018,7 +14945,7 @@ impl World {
             self.executed();
             return Ok(());
         }
-        // Native Ez rows outside the bounded processor tables are retained as
+        // Ez rows outside the bounded processor tables are retained as
         // an explicit unsupported form; never turn them into a direct clip.
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
             return Err(crate::accuracy::UnsupportedBehavior::new(
@@ -15082,8 +15009,8 @@ impl World {
         Ok(())
     }
 
-    /// USA 28B97C creates the tree with the model handler, before animation
-    /// and equipment attachment callbacks can query or emit its particles.
+    /// The tree is created with the model handler, before animation and
+    /// equipment attachment callbacks can query or emit its particles.
     fn ensure_actor_particle_tree(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -15114,7 +15041,7 @@ impl World {
         Ok(())
     }
 
-    /// USA 28B5D0 destroys the handler and its own effect tree synchronously.
+    /// Destroys the handler and its own effect tree synchronously.
     fn retire_actor_particle_tree(&mut self, actor: ActorId) -> io::Result<()> {
         while let Some(index) = self
             .actor_particle_owners
@@ -15359,7 +15286,7 @@ impl World {
                 .ok_or_else(|| io::Error::other("particle teardown lost an emitter owner"))
         };
         self.particles.remove_tree(emitters)?;
-        // Command38 tags belong to the destroyed emitter. Only surviving
+        // Command 0x38 tags belong to the destroyed emitter. Only surviving
         // tags participate in the compaction of actor and map tree indices.
         self.particle_owners
             .retain(|owner| !emitters.contains(&owner.emitter));
@@ -15441,7 +15368,7 @@ impl World {
                         format!("session.placement.attach_cycle:{}", id.index),
                         "session.placement.attach_cycle",
                         format!(
-                            "actor slot {} is in a opcode 0x26 parent cycle; make matrix would recurse through [obj+0x208] forever, so the fold leaves the character at its own local placement",
+                            "actor slot {} is in an opcode 0x26 parent cycle; the matrix build would recurse through the parent link forever, so the fold leaves the character at its own local placement",
                             id.index
                         ),
                         Some(0x26),
@@ -15464,10 +15391,10 @@ impl World {
             return;
         };
         for actor in self.actors.iter_mut() {
-            // CCharaCompBillBoardManager's GetPriority 284FF0 returns
-            // 0x6000B000: CharacterRun 285190 needs the handler attached and
-            // drawn (mask 0x40000000) and the character not clipped out
-            // unless it has a clone chain (0x20000000). It runs halted.
+            // The billboard manager's priority is 0x6000B000: the character
+            // run needs the handler attached and drawn (mask 0x40000000) and
+            // the character not clipped out unless it has a clone chain
+            // (0x20000000). It runs halted.
             if actor.render.drawn(actor.data_attached)
                 && !actor.clip_out_skips_managers()
                 && actor.specified_camera.is_none()
@@ -15570,10 +15497,11 @@ impl World {
         let mut keep_world = transform.keep_world;
         let rebased = keep_world && !transform.resolved;
         if rebased {
-            // AttachParent28A9A4 rebases the initial local pose through
-            // target+90. Later inheritance still uses target+D0 above.
-            // Its MakeMatrix 28A994 runs on the target itself: a bare handler
-            // remakes its dirty PRS, a named node keeps what was last made.
+            // Attaching to a parent rebases the initial local pose through the
+            // target's own matrix. Later inheritance still uses its world
+            // matrix above. The matrix build runs on the target itself: a bare
+            // handler remakes its dirty PRS, a named node keeps what was last
+            // made.
             let named = bone.iter().any(|byte| *byte != 0);
             let render_node =
                 match self.attach_node_matrix_with_pivot(assets, parent, &bone, true, named)? {
@@ -15603,9 +15531,9 @@ impl World {
                     keep_world,
                 },
             });
-            // AttachParent writes the rebased rotation straight into the
-            // handler (vtable+38); an idle rotate class must not replace it
-            // with the posture it held before the attach (502/17 Ridley).
+            // Attaching to a parent writes the rebased rotation straight into
+            // the handler; an idle rotate class must not replace it with the
+            // posture it held before the attach.
             if rebased {
                 actor.rotate.set_chara_posture(local.posture);
             }
@@ -15630,28 +15558,23 @@ impl World {
         parent: ActorId,
         bone: &[u8; 16],
     ) -> io::Result<AttachNode> {
-        // CHierarchicalObject::MakeMatrix1CEB4C reads parent+D0, while
-        // camera/node world readers retain the named object's own pivot+90.
+        // A hierarchy matrix build reads the parent's world matrix, while
+        // camera/node world readers keep the named object's own pivot matrix.
         self.attach_node_matrix_with_pivot(assets, parent, bone, false, true)
     }
 
-    /// The handler +0xD0 a plain MakeMatrix reader finds on a parent that no
-    /// manager remakes this Run, or `None` when one does. MakeMatrix 1CEAF0
-    /// remakes a parent only while its +0x61 is clear. Every
-    /// CCharacterManager::Run 283500 dispatch mask needs bit 30, which
-    /// 283644..283674 sets only for a model (+0x58) without no-render
-    /// (+0x0A bit 0), and bit 28 (+0x09 halt clear). So a model-less,
-    /// no-render or halted parent keeps what it last made, while
-    /// SetCharaPosition 28AE34 only dirties its PRS. A model-less handler is
-    /// made once, by the first child MakeMatrix that finds +0x61 clear
-    /// (1CEB0C..1CEB20), from the PRS it has then.
+    /// The handler world matrix a plain matrix-build reader finds on a parent
+    /// that no manager remakes this Run, or `None` when one does. A parent is
+    /// remade only while its made flag is clear. Every character-manager
+    /// dispatch mask needs bit 30, set only for a model without no-render, and
+    /// bit 28 (halt clear). So a model-less, no-render or halted parent keeps
+    /// what it last made, while character placement only dirties its PRS. A
+    /// model-less handler is made once, by the first child matrix build that
+    /// finds the made flag clear, from the PRS it has then.
     ///
-    /// The 757/2 console dump shows both: hidden 1142's handler has PRS
-    /// (-9636, 0, 1331) with +0x50 set and +0x90 still identity, so the
-    /// visible 4089 on its HandBox_R sits at (47.3, -73.0, -1.3); and the
-    /// model-less 1062 v1 / 1064 v0 / 1064 v1 are made (+0x61 set) only
-    /// because 4001 v1-v3 hang from them, at identity x (0, -100, 0), while
-    /// the model-less characters with no child keep +0x61 clear.
+    /// So a hidden, dirty handler still at identity carries a visible child on
+    /// its hand node at the identity offset, and model-less characters are made
+    /// only when a child hangs from them.
     fn made_parent_root(&mut self, parent: ActorId) -> Option<crate::dynamics::Matrix> {
         let actor = self.actors.get(parent)?;
         if actor.display_manager_runs() {
@@ -15662,7 +15585,7 @@ impl World {
         }
         let made = if actor.data_attached {
             // A model gets its make when it attaches; one set up without
-            // that keeps the handler +0x90 `display_world` holds.
+            // that keeps the handler matrix `display_world` holds.
             actor.hierarchy_root()
         } else {
             actor.world_matrix()
@@ -15679,13 +15602,13 @@ impl World {
         include_pivot: bool,
         made: bool,
     ) -> io::Result<AttachNode> {
-        // MakeMatrixEx2A8BD0 refreshes dirty ancestors before reading the
-        // node, even before this Run's later attached-placement fold.
-        // SetCharaPosition28AE34 writes model PRS while hidden, too;
-        // MakeMatrixEx2A8BD0 follows those dirty ancestors, not display_world.
-        // A plain MakeMatrix reader (`made`) takes what a model-less or
-        // no-render parent last made instead. A model-less parent has no
-        // SSF to search (AttachParent 28A950), so only its bare handler links.
+        // The extended matrix build refreshes dirty ancestors before reading
+        // the node, even before this Run's later attached-placement fold.
+        // Character placement writes model PRS while hidden, too; the
+        // extended build follows those dirty ancestors, not display_world. A
+        // plain matrix-build reader (`made`) takes what a model-less or
+        // no-render parent last made instead. A model-less parent has no SSF
+        // to search, so only its bare handler links.
         let named = bone.iter().any(|byte| *byte != 0);
         let model_less = self
             .actors
@@ -15781,11 +15704,10 @@ impl World {
         Ok(answer.map_or(AttachNode::NotSearchable, AttachNode::Resolved))
     }
 
-    /// Command_54's script-dependent sources: the source-3 identity
-    /// (GetAbstractionCharacterNumber 2D6AA0) and default node name (2D6AF8),
-    /// the source-4 background object (2D6BF0..2D6D44) and the source-5
-    /// stand (2D6D48..2D6DF4). A source-4 miss leaves `destination` unset, the
-    /// handler's -1 before MoveCameraEtc.
+    /// Command 0x54's script-dependent sources: the source-3 identity (an
+    /// abstract character number) and default node name, the source-4
+    /// background object and the source-5 stand. A source-4 miss leaves
+    /// `destination` unset, the handler's -1 before the camera move.
     fn resolve_camera_move_source(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -15804,7 +15726,8 @@ impl World {
         else {
             return Ok(());
         };
-        // Name mode 2 reads SCR_DATA+0x14 while status bit 7 is set, else null.
+        // Name mode 2 reads the script's object name while status bit 7 is
+        // set, else null.
         let default_name = script_values.as_deref().and_then(|values| {
             let defaults = values.character_context().0;
             (defaults.status & 0x80 != 0).then_some(defaults.object_name)
@@ -15817,7 +15740,7 @@ impl World {
                 );
             }
         };
-        // 2D69A0..2D69F8 and the two copies below: offset mode 2 rotates the
+        // Here and in the two copies below: offset mode 2 rotates the
         // offset by the source's matrix rows.
         let rotate = |offset: &mut Option<[f32; 3]>, matrix: &crate::dynamics::Matrix| {
             if let Some(values) = offset.as_mut() {
@@ -15846,7 +15769,7 @@ impl World {
                     MoveSourceNodeName::Operand(bytes) => search = bytes,
                     _ => search[..4].copy_from_slice(b"Root"),
                 }
-                // No attached background handler answers null (2D6C48..2D6C6C).
+                // No attached background handler answers null.
                 let Some(map) = self.map.data_map() else {
                     return Ok(());
                 };
@@ -15879,12 +15802,12 @@ impl World {
             Some(MoveSourceObject::Stand(code)) => {
                 let code = *code;
                 let pose = self.stand_pose(assets, code, 0x54, script_values.as_deref_mut())?;
-                // 2D6D64: a refused lookup zeroes both the position and the
+                // A refused lookup zeroes both the position and the
                 // rotation, and the move still runs.
                 let (position, rotation) =
                     pose.map_or(([0.0; 3], [0.0; 3]), |pose| (pose.authored, pose.rotation));
                 if *offset_mode == 2 {
-                    // CQuaternion::Euler 1EA830, then micro 0xE4's rows.
+                    // Quaternion from Euler, then the matrix rows.
                     let quaternion = crate::particles::frame::euler_quaternion(rotation)?;
                     rotate(
                         offset,
@@ -15940,14 +15863,14 @@ impl World {
         let bone = match node.name {
             MoveSourceNodeName::Operand(bytes) => bytes,
             MoveSourceNodeName::CharacterRoot => [0u8; 16],
-            // Command_54 2D6AF8..2D6B0C: name mode 2 is SCR_DATA+0x14 while
-            // SCR_DATA+0x00 bit 7 is set, else null (the root, +0x5C).
+            // Command 0x54: name mode 2 is the script's object name while the
+            // script status bit 7 is set, else null (the root).
             // `resolve_camera_move_source` makes that choice for every script
             // request, so only a caller that skipped it arrives here.
             MoveSourceNodeName::ScriptObjectName => {
                 self.note_once(
                     "session.camera.move_source_script_name",
-                    "opcode 0x54 source selector 3 with (flags >> 1) & 3 == 2 takes the node name from script state+0x14 under script state+0x00 bit 7; resolve camera move source reads it for a script request, and this request reached resolve camera node without that step, so the node is not searched"
+                    "opcode 0x54 source selector 3 with (flags >> 1) & 3 == 2 takes the node name from the script's object-name field when its flag bit 7 is set; resolve_camera_move_source reads it for a script request, and this request reached resolve_camera_node without that step, so the node is not searched"
                         .to_owned(),
                     Some(0x54),
                 );
@@ -16211,12 +16134,12 @@ impl World {
         Ok(())
     }
 
-    /// CCharacterOption::InverseKinematics (USA 29C6E0) writes the turned
-    /// LOOK chain into the character's hierarchy, so a character hung below
-    /// it, a sword in the hand, follows the turned body. The renderer turns
-    /// the drawn body the same way (`published.rs`); this is that solve on
-    /// the attach graph's pose. The head-look stage reads its own chain from
-    /// the unturned pose, so the caller re-poses the graph for later readers.
+    /// Inverse kinematics writes the turned LOOK chain into the character's
+    /// hierarchy, so a character hung below it, a sword in the hand, follows
+    /// the turned body. The renderer turns the drawn body the same way
+    /// (`published.rs`); this is that solve on the attach graph's pose. The
+    /// head-look stage reads its own chain from the unturned pose, so the
+    /// caller re-poses the graph for later readers.
     fn turn_attach_graph_head(&mut self, index: usize) {
         use crate::head_look::{ChainJoint, HeadLookOutput, MAX_JOINTS};
         let Some(graph) = self.attach_graphs.get_mut(index) else {
@@ -16294,7 +16217,7 @@ impl World {
         actor: ActorId,
         name: &[u8; crate::animation_driver::TRACK_NAME_BYTES],
     ) -> io::Result<Option<(usize, usize, crate::dynamics::Matrix)>> {
-        // Capture_sub 291588 reads the handler's +0x90, body slope included.
+        // Capture reads the handler's own matrix, body slope included.
         let Some(root) = self.actors.get(actor).map(|entry| {
             entry
                 .animation
@@ -16314,7 +16237,7 @@ impl World {
         }) else {
             return Ok(None);
         };
-        // Its MakeMatrixEx 2A8BD0 remakes a handler no manager runs, too.
+        // Its extended matrix build remakes a handler no manager runs, too.
         if let Some(entry) = self.actors.get_mut(actor)
             && !entry.display_manager_runs()
         {
@@ -16391,7 +16314,8 @@ impl World {
         let Some(entry) = self.actors.get(actor) else {
             return;
         };
-        // Node emitters hang under the handler, whose +0x90 carries the slope.
+        // Node emitters hang under the handler, whose own matrix carries the
+        // slope.
         let root = entry
             .animation
             .applied
@@ -16523,7 +16447,7 @@ impl World {
                 } else {
                     Some(node.engine_matrix)
                 };
-                // Emit 1FA828 refreshes the volume-11 object's own matrix.
+                // Emitting refreshes the volume-11 object's own matrix.
                 let mesh = node
                     .mesh
                     .as_ref()
@@ -16608,7 +16532,7 @@ impl World {
                 self.subsystems.particle_requests_unrouted.saturating_add(1);
             self.note_once(
                 "session.particles.actor_tree_absent",
-                "opcode 0x38 reached an actor whose package has not been asked for its own create tree effect tree ; search particle searches character+0x58's object array and there is none to search, so nothing is emitted and nothing is created"
+                "opcode 0x38 reached an actor whose package has not been asked for its own effect tree; the particle search walks the character's object array and there is none to search, so nothing is emitted and nothing is created"
                     .to_owned(),
                 Some(0x38),
             );
@@ -16694,7 +16618,7 @@ impl World {
                 Some(0x38),
             );
         }
-        // Script face commands and Command38 share the independent native LCG
+        // Script face commands and command 0x38 share the independent LCG
         // too. Publish the advanced word back before the actor phase reads it.
         self.particles
             .random_mut()
@@ -16743,11 +16667,11 @@ impl World {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CharaPutRecord {
-    /// The low twenty-four bits of `+0x00`.
+    /// The character number, the low twenty-four bits of the record's `+0x00`.
     pub character: u16,
-    /// `+0x03`.
+    /// The variant, the record's `+0x03`.
     pub variant: u8,
-    /// `+0x04`, a config event flag number.
+    /// The record's `+0x04`, a config event flag number.
     pub flag: u16,
 }
 
@@ -16759,18 +16683,18 @@ pub struct WorldHost<'a> {
 }
 
 impl WorldHost<'_> {
-    /// GetCharacterClass2 resolves the native common-number range once more,
+    /// The character lookup resolves the common-number range once more,
     /// including defaults/locals which script abstraction leaves untouched.
     fn native_character_number(&self, number: u32) -> Option<u32> {
-        // USA 2A8924..2A8928 leaves other numbers literal. An absent
-        // character then follows the normal null-pointer return.
+        // Other numbers stay literal. An absent character then follows the
+        // normal null-pointer return.
         self.world.resolve_inventory_character(number).ok()
     }
 
     fn character_state_trigger(&mut self, record: TriggerRecord) -> Option<bool> {
-        // USA 2F3974..3988 passes the stored identity to GetCharacterClass2.
-        // That lookup resolves common codes again at280EF0..280F00: a
-        // Command15 default may still be9900 after script abstraction.
+        // The stored identity goes through the character lookup, which
+        // resolves common codes again: a command 0x15 default may still be
+        // 9900 after script abstraction.
         let (character, variant) = record.character();
         let character = self.native_character_number(u32::from(character))?;
         let record = TriggerRecord {
@@ -16784,7 +16708,7 @@ impl WorldHost<'_> {
                 "character wait has unresolved selected predicates {:#06x} for {character}/{variant}", record.flags));
             if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Preview {
                 // Preserve the declared reduced-wait fallback only when the
-                // complete native predicate cannot be answered.
+                // complete predicate cannot be answered.
                 return self.character_state_trigger_owned(record);
             }
         }
@@ -16915,7 +16839,7 @@ impl WorldHost<'_> {
                     format!("session.trigger.move_stalled:{}", id.index),
                     "session.trigger.move_stalled",
                     format!(
-                        "trigger type 6 flag 0x0002 on actor slot {} waits on [move+0x14] while the walk's switch motion ez lasting resolved no clip, so no root motion reaches point move and the arrival test can never pass; the move half of this wait is reported unresolved rather than held",
+                        "trigger type 6 flag 0x0002 on actor slot {} waits on the move's arrival while the walk's motion switch resolved no clip, so no root motion reaches the point move and the arrival test can never pass; the move half of this wait is reported unresolved rather than held",
                         id.index
                     ),
                     Some(0x03),
@@ -16937,9 +16861,9 @@ impl WorldHost<'_> {
         if actor.anim.next_parked().is_some() {
             return Some(true);
         }
-        // `beqz a1` — the running clip word's low 24 bits. Nothing running, or
-        // a clip that has reached its end with nothing parked (`+0xC6` bit 6),
-        // is settled.
+        // `beqz a1`: the running clip word's low 24 bits. Nothing running, or
+        // a clip that has reached its end with nothing parked (its finished
+        // bit), is settled.
         let Some(running) = actor
             .anim
             .running()
@@ -17019,8 +16943,9 @@ impl ScriptHost for WorldHost<'_> {
         if self.world.session_seed.is_none() && matches!(code, 9901..=9905 | 9907..=9911) {
             return None;
         }
-        // 2C7840 hands 9900..9949 to the global 2A88F0: current character,
-        // party slots, talk speaker and party ranking; others stay literal.
+        // Script abstraction hands 9900..9949 to the global abstraction:
+        // current character, party slots, talk speaker and party ranking;
+        // others stay literal.
         self.world
             .resolve_inventory_character(code)
             .ok()
@@ -17046,15 +16971,15 @@ impl ScriptHost for WorldHost<'_> {
                 payload
             }
             3 => match self.world.map.data_map() {
-                // The arm guards on gpBackGround+0x06 != 0x2000 ("no map")
-                // before it reads the nested Kods at +0xB4.
+                // The arm guards on the background's status != 0x2000
+                // ("no map") before it reads the nested Kods.
                 Some(map) => self.assets.map_script(map, script)?,
                 None => {
                     self.world.note(
                         Severity::Warning,
                         "session.start.no_map",
                         format!(
-                            "get script address mode 3 reads the attached map's nested Kods (background state+0xB4, USA); no map data is attached, which is the +0x06 == 0x2000 case that returns -1. Script {script} did not start."
+                            "script lookup mode 3 reads the attached map's nested Kods; no map data is attached (background status 0x2000), so the lookup returns -1. Script {script} did not start."
                         ),
                         None,
                     );
@@ -17063,8 +16988,8 @@ impl ScriptHost for WorldHost<'_> {
             },
 
             2 | 4 | 0x0c | 0x0d => {
-                // _get_act_data 299994..29A30: field person actions are
-                // unavailable until the actor load stage has reached 2.
+                // Field person actions are unavailable until the actor load
+                // stage has reached 2.
                 if self.world.field_active
                     && variant == 0
                     && self
@@ -17156,7 +17081,7 @@ impl ScriptHost for WorldHost<'_> {
             return Ok(());
         }
         // Preview still owns the same selection/replacement boundary. Its
-        // retained-byte loading policy does not bypass native slot retirement.
+        // retained-byte loading policy does not bypass slot retirement.
         // A literal zero cancels the queued load; the retained row is unchanged.
         self.world.event_file_ready_tick = if id == 0 { 0 } else { self.world.tick + 1 };
         Ok(())
@@ -17221,7 +17146,7 @@ impl ScriptHost for WorldHost<'_> {
         self.world.map.world_clock.current()
     }
 
-    /// USA2D7E28..2D7E44: gpFade->[0] +18 (SetParam2B1260), zero when absent.
+    /// The fade's end colour parameter, zero when absent.
     fn fade_end_color(&self) -> Option<u32> {
         Some(self.world.fade.get(0).map_or(0, ColorFade::target_color))
     }
@@ -17432,7 +17357,7 @@ impl ScriptHost for WorldHost<'_> {
             return Ok(false);
         };
         let c = &request.command;
-        // Without submanager 0x11 (USA2DB088) the ordinary path's no-op runs.
+        // Without submanager 0x11 the ordinary path's no-op runs.
         if c.opcode != 0xc0 || self.world.persons.retired {
             return Ok(false);
         }
@@ -17467,7 +17392,7 @@ impl ScriptHost for WorldHost<'_> {
             number,
         )?;
         self.world.slot_defaults = defaults;
-        // Native checks priority once before the authored cleanup.
+        // Priority is checked once before the authored cleanup.
         self.world.person_command_preaccepted(
             self.assets,
             request.origin,
@@ -17504,8 +17429,8 @@ impl ScriptHost for WorldHost<'_> {
         store: Option<u32>,
     ) -> Option<u32> {
         if matches!(code, 10 | 11 | 70 | 71) {
-            // USA2894F0/2893F0/286690/2864D0: these are live battle
-            // virtuals, including script-owned counters, not personal data.
+            // These are live battle virtuals, including script-owned counters,
+            // not personal data.
             if self.world.application.task_readiness(4) != 4 {
                 return Some(0);
             }
@@ -17516,9 +17441,9 @@ impl ScriptHost for WorldHost<'_> {
             );
         }
         if matches!(code, 0 | 1 | 12) {
-            // USA289F10/289C50/289280 dispatch selected battle Param virtuals
-            // at readiness4; other task states use direct personal life.
-            // Code12 reads raw ailment; the field level getter is code67.
+            // Selected battle parameter virtuals dispatch at readiness 4; other
+            // task states use direct personal life. Code 12 reads raw ailment;
+            // the field level getter is code 67.
             let character = if self.world.application.task_readiness(4) == 4
                 && !(store.is_some() && code != 0)
             {
@@ -17532,11 +17457,11 @@ impl ScriptHost for WorldHost<'_> {
                 .ok();
         }
         if code == 43 {
-            // USA287A20 tests the supplied number <305 before abstraction;
-            // every accepted number is therefore already a literal personal
-            // record. Variant, physical actors and task4 are not consulted.
-            // GetSpecialItemNum292B80 + GetNormalItemNum292B40 count each
-            // bank's occupied prefix, independently of quantity or flags.
+            // The supplied number is tested < 305 before abstraction; every
+            // accepted number is therefore already a literal personal record.
+            // Variant, physical actors and task 4 are not consulted. The
+            // special and normal item counts count each bank's occupied
+            // prefix, independently of quantity or flags.
             return Some(if store.is_none() && character < 305 {
                 self.world
                     .session_seed
@@ -17550,8 +17475,8 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         if code == 26 {
-            // USA2885C0 packs the supplied identity without a character lookup
-            // or task gate. Script abstraction has already resolved its caller.
+            // The supplied identity is packed without a character lookup or
+            // task gate. Script abstraction has already resolved its caller.
             return Some(if store.is_none() {
                 character | (variant << 16)
             } else {
@@ -17559,8 +17484,8 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         if code == 62 {
-            // USA286D50: ready task4, getter mode, SieveByNumberID, then
-            // battle-character byte12 &1F. This is the enemy status variant;
+            // Ready task 4, getter mode, a search by number id, then the battle
+            // character's status byte & 0x1F. This is the enemy status variant;
             // neither the declared instance nor the model selector is read.
             if store.is_some() || self.world.application.task_readiness(4) != 4 {
                 return Some(0);
@@ -17576,9 +17501,9 @@ impl ScriptHost for WorldHost<'_> {
             );
         }
         if code == 66 {
-            // USA startup374BEC copies PMF32DF20 into37F778 (code66*12).
-            // Its286A00 getter calls active Param.vt1A0: Standard3AE4C0
-            // reads the first theft record+BC; Base/Shot3AC9B0 return0.
+            // Code 66's getter asks the active battle parameter: the standard
+            // parameter reads the first theft record; the base and shot
+            // parameters return 0.
             if store.is_some() || self.world.application.task_readiness(4) != 4 {
                 return Some(0);
             }
@@ -17610,8 +17535,8 @@ impl ScriptHost for WorldHost<'_> {
             );
         }
         if matches!(code, 51..=53) {
-            // USA287560 checks task4 before the battle search. The two
-            // parked-animation getters use GetCharacterClass2 instead.
+            // Task 4 is checked before the battle search. The two
+            // parked-animation getters use the character lookup instead.
             if store.is_some() || (code == 51 && self.world.application.task_readiness(4) != 4) {
                 return Some(0);
             }
@@ -17622,8 +17547,8 @@ impl ScriptHost for WorldHost<'_> {
                 .ok();
         }
         if matches!(code, 8 | 50 | 55 | 58) {
-            // The field fallback for50 ignores the requested identity. Other
-            // arms use native GetCharacterClass2/common-number resolution.
+            // The field fallback for code 50 ignores the requested identity.
+            // Other arms use the character lookup's common-number resolution.
             let character = if code == 50 && self.world.application.task_readiness(4) != 4 {
                 character
             } else {
@@ -17635,10 +17560,10 @@ impl ScriptHost for WorldHost<'_> {
                 .ok();
         }
         if code == 54 {
-            // USA287350 returns1 for a getter while task4 is not ready.
-            // Otherwise SieveByNumberID calls the active Action.vt108, not
-            // Param: Base39F410 returns0; Standard39ED70 reads magic level
-            // only while charge+2D2 is nonzero and prayer+2D3 is zero.
+            // A getter returns 1 while task 4 is not ready. Otherwise the
+            // search asks the active action, not the parameter: the base action
+            // returns 0; the standard action reads magic level only while its
+            // charge byte is nonzero and its prayer byte is zero.
             if store.is_some() {
                 return Some(0);
             }
@@ -17664,8 +17589,8 @@ impl ScriptHost for WorldHost<'_> {
             );
         }
         if code == 64 {
-            // USA286B40 uses GetCharacterClass2(maskFF) then reads byte8.
-            // Its constructor/actual-clear value is0; model selection owns
+            // The character lookup (mask 0xFF), then its model selection byte.
+            // Its constructor/actual-clear value is 0; model selection owns
             // this retained byte without a task, attachment or render gate.
             return Some(if store.is_none() {
                 let character = self.native_character_number(character)?;
@@ -17679,8 +17604,8 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         if code == 57 {
-            // USA287070: only a ready battle task and the getter arm enter
-            // the native battle search; stores and other task states return0.
+            // Only a ready battle task and the getter arm enter the battle
+            // search; stores and other task states return 0.
             if store.is_some() || self.world.application.task_readiness(4) != 4 {
                 return Some(0);
             }
@@ -17688,9 +17613,9 @@ impl ScriptHost for WorldHost<'_> {
             return Some(self.world.battle_using_item_number(character, variant));
         }
         if code == 59 {
-            // CharaParaCode059286EF0 first requires task4 readiness4.
-            // Getter mode1 then calls active Action.vt80 IsFakeDeath39EB30,
-            // a separate byte from HP==0 and the dying-process status.
+            // Code 59 first requires task 4 readiness 4. Getter mode 1 then
+            // asks the active action whether it is faking death, a separate
+            // byte from HP==0 and the dying-process status.
             // Store mode and an absent battle character return zero.
             return Some(
                 if store.is_none() && self.world.application.task_readiness(4) == 4 {
@@ -17719,12 +17644,11 @@ impl ScriptHost for WorldHost<'_> {
             );
         }
         if (36..=41).contains(&code) {
-            // USA CharaParaCode_036..041 (287D90/287D20/287CB0/287C40/
-            // 287BD0/287B60): GetCharacterClass2(mask FF), then a getter reads
-            // one collision byte: +10..+12 of the 0x1430 terrain word, or
-            // +14..+16 of the land-event word (CheckCondition_11 2C89E0/2C89F0
-            // read the same bytes as its indices 0..5). Stores and absent
-            // character/collision pointers return zero.
+            // Codes 36..41: the character lookup (mask 0xFF), then a getter
+            // reads one collision byte: bytes 0..2 of the terrain word, or bytes
+            // 0..2 of the land-event word (condition 11 reads the same bytes as
+            // its indices 0..5). Stores and absent character/collision pointers
+            // return zero.
             return Some(if store.is_none() {
                 let character = self.native_character_number(character)?;
                 self.world
@@ -17746,11 +17670,10 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         if code == 33 {
-            // USA CharaParaCode_033 287FC0: numbers 1..=304 at variant 0, the
-            // person sub-manager 0x11 (enabled by CGame::Step0 384FAC, removed
-            // by TaskEnd 385550, i.e. the field task) and getter mode; then
-            // CCharacterPerson::GetSchedulePercent 389B50 (0..10000) / 100.0
-            // truncated by cvt.w.s. Everything else returns zero.
+            // Code 33: numbers 1..=304 at variant 0, the person sub-manager
+            // 0x11 (present during the field task) and getter mode; then the
+            // person's schedule percent (0..10000) / 100.0 truncated by
+            // cvt.w.s. Everything else returns zero.
             return Some(
                 if store.is_none()
                     && (1..305).contains(&character)
@@ -17767,11 +17690,10 @@ impl ScriptHost for WorldHost<'_> {
             );
         }
         if code == 56 {
-            // USA CharaParaCode_056 287140: a literal number <305 selects the
-            // person record (gpCharaManager+54, created by Initialize 284160)
-            // and its personal data at +0C; bit 0 of data+10, the neighbour of
-            // code 13's bit 4 (289190). The variant is not read and a store
-            // returns zero. Without a personal record (no seed) answer zero.
+            // Code 56: a literal number < 305 selects the person record and its
+            // personal data; bit 0 of its flag word, the neighbour of code 13's
+            // bit 4. The variant is not read and a store returns zero. Without
+            // a personal record (no seed) answer zero.
             if character >= 305 {
                 return Some(0);
             }
@@ -17796,12 +17718,11 @@ impl ScriptHost for WorldHost<'_> {
             return Some(0);
         }
         if code == 14 {
-            // USA CharaParaCode_014 2890A0: GetCharacterClass2(mask FF), then
-            // in getter mode its collision byte +13 (the ground group,
-            // land_normal >> 24) indexes slot0's CRadiLandscape (Background+18:
-            // set by AttachData_Main 276098, cleared by DetachData 275494;
-            // status 2000 reads none): count at RLF2 +4, header table +34, and
-            // the header's byte 2. Every absent link returns zero.
+            // Code 14: the character lookup (mask 0xFF), then in getter mode
+            // its collision ground group (land_normal >> 24) indexes slot 0's
+            // landscape (none while the background status is 0x2000): count at
+            // RLF2 +4, header table +34, and the header's byte 2. Every absent
+            // link returns zero.
             if store.is_some() {
                 return Some(0);
             }
@@ -17830,8 +17751,8 @@ impl ScriptHost for WorldHost<'_> {
                 .map(|id| id.map_or(0, u32::from));
         }
         if code == 31 {
-            // USA 288150: read the character's own main motion +C0, not
-            // its rendered clip or parked request. Stores are inert.
+            // Read the character's own main motion, not its rendered clip or
+            // parked request. Stores are inert.
             return Some(if store.is_none() {
                 self.world
                     .actors
@@ -17844,9 +17765,9 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         if code == 32 {
-            // USA 2880D0: the same main motion's slot byte +C3 (<8) selects
-            // the animation-set halfword at +18+slot*16; the getter returns
-            // its kind (>>10). Missing anim/slot and stores return zero.
+            // The same main motion's slot byte (< 8) selects the animation-set
+            // halfword at +18+slot*16; the getter returns its kind (>> 10).
+            // Missing anim/slot and stores return zero.
             return Some(if store.is_none() {
                 self.world
                     .actors
@@ -17864,11 +17785,10 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         if code == 61 {
-            // Startup32DED0 ->37F73C binds USA286E10. Getter mode calls
-            // GetCharacterClass2(maskFF), GetCharacterMoveClass282FD0,
-            // then29A860 and cvt.w.s; neither task4 nor data attachment
-            // gates this field Move-class query. Compatibility movement
-            // storage alone does not establish native class presence.
+            // Getter mode: the character lookup (mask 0xFF), its move class,
+            // then cvt.w.s; neither task 4 nor data attachment gates this field
+            // Move-class query. Compatibility movement storage alone does not
+            // establish class presence.
             return Some(if store.is_none() {
                 let character = self.native_character_number(character)?;
                 self.world
@@ -17884,14 +17804,13 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         if matches!(code, 4 | 5 | 73) {
-            // pfnParamTbl rows 4, 5 and 73 bind USA 28A140 (`return 0`):
-            // getter and store both answer zero.
+            // Rows 4, 5 and 73 return 0: getter and store both answer zero.
             return Some(0);
         }
         if code == 42 {
-            // USA CharaParaCode_042 287AF0: GetCharacterClass2(mask FF), then
-            // the getter reads the whole collision word +18 (codes 36..41
-            // read the +10/+14 bytes). Stores and absent links return zero.
+            // Code 42: the character lookup (mask 0xFF), then the getter reads
+            // the whole collision attribute word (codes 36..41 read single
+            // bytes). Stores and absent links return zero.
             return Some(if store.is_none() {
                 let character = self.native_character_number(character)?;
                 self.world
@@ -17905,9 +17824,9 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         if code == 44 {
-            // USA CharaParaCode_044 287950: a number <305 at variant 0 selects
-            // the person record, whose +332 bit 7 the getter reads (code 35
-            // owns bit 6). Stores return zero.
+            // Code 44: a number < 305 at variant 0 selects the person record,
+            // whose flag bit 7 the getter reads (code 35 owns bit 6). Stores
+            // return zero.
             return Some(if store.is_none() && character < 305 && variant == 0 {
                 self.world
                     .persons
@@ -17918,9 +17837,8 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         if code == 65 {
-            // USA CharaParaCode_065 286AD0: the getter asks the field's
-            // event-leave sub-manager (0x13, step1_01) CheckLeave 382780.
-            // Stores and an absent manager return zero.
+            // Code 65: the getter asks the field's event-leave sub-manager
+            // (0x13). Stores and an absent manager return zero.
             return Some(if store.is_none() && self.world.field_active {
                 u32::from(self.world.event_leave.check_leave(character, variant))
             } else {
@@ -17928,9 +17846,9 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         if code == 69 {
-            // USA 286770 (pfnParamTbl row 69): GetCharacterClass2(mask FF),
-            // then the getter truncates the main motion's frame +98 with
-            // cvt.w.s. Stores and absent links return zero.
+            // Row 69: the character lookup (mask 0xFF), then the getter
+            // truncates the main motion's frame with cvt.w.s. Stores and absent
+            // links return zero.
             return Some(if store.is_none() {
                 let character = self.native_character_number(character)?;
                 self.world
@@ -17943,8 +17861,8 @@ impl ScriptHost for WorldHost<'_> {
             });
         }
         if code == 60 {
-            // USA 286E80: getter reads collision+68 bit 1; stores and an
-            // absent character/collision object return zero.
+            // The getter reads the collision flags' bit 1; stores and an absent
+            // character/collision object return zero.
             return Some(if store.is_none() {
                 self.world
                     .actors
@@ -17967,7 +17885,7 @@ impl ScriptHost for WorldHost<'_> {
             };
             let bytes = &seed.resources.item_parameters;
             let mut equipped = person.inventory.entries().filter(|entry| entry.equipped());
-            // Native code does not touch the table until an equipped entry.
+            // The table is not touched until an equipped entry.
             let Some(first) = equipped.next() else {
                 return Some(0);
             };
@@ -18056,8 +17974,8 @@ impl ScriptHost for WorldHost<'_> {
                     (u32::from(actor.kick_contact) << 2)
                         | (u32::from(actor.event_leave_hold) << 3)
                         | (u32::from(actor.reaction_disabled) << 4)
-                        // CharaParaCode_0242886D4 reads Character+0C.
-                        // Escape's bit11 gates item8's authored4099 effect.
+                        // Code 24 reads the character's fall bits. Escape's
+                        // bit 11 gates item 8's authored 4099 effect.
                         | (actor.fall_character_bits & 0x800)
                 });
             return Some(status);
@@ -18078,7 +17996,7 @@ impl ScriptHost for WorldHost<'_> {
                         .stats
                         .character_parameter_writes
                         .saturating_add(1);
-                    0 // native store arm leaves its return accumulator zero
+                    0 // the store arm leaves its return accumulator zero
                 }
             });
         }
@@ -18095,8 +18013,8 @@ impl ScriptHost for WorldHost<'_> {
             return None;
         }
         if code == 17 {
-            // Native initializes the return value to zero and skips both
-            // reads and writes when no personal record exists. Map-owned
+            // The return value starts at zero, and both reads and writes are
+            // skipped when no personal record exists. Map-owned
             // actors use this getter in their conditional dialogue endings.
             let Some(record) = self
                 .world
@@ -18109,7 +18027,7 @@ impl ScriptHost for WorldHost<'_> {
             let Some(value) = store else {
                 return Some(u32::from(record.prefix()[0x7e]));
             };
-            // USA 288D10 compares the raw request BEFORE the signed <256 branch.
+            // The raw request is compared BEFORE the signed <256 branch.
             if u32::from(record.prefix()[0x7e]) != value
                 && self.world.persons.initialized
                 && let Some(person) = self
@@ -18142,10 +18060,10 @@ impl ScriptHost for WorldHost<'_> {
             return Some(0);
         }
         if let (15 | 16, Some(value)) = (code, store) {
-            // USA CharaParaCode_015/016 (288F80/288E60): a nonzero request
-            // into an unset byte stores one more (0 means never set, so the
-            // first count lands on 2), then takes the signed <256 low-byte
-            // store or saturates at 255. The store arm returns zero.
+            // Codes 15/16: a nonzero request into an unset byte stores one more
+            // (0 means never set, so the first count lands on 2), then takes the
+            // signed <256 low-byte store or saturates at 255. The store arm
+            // returns zero.
             let Some(record) = self
                 .world
                 .session_seed
@@ -18174,9 +18092,9 @@ impl ScriptHost for WorldHost<'_> {
                 Some(crate::profile::read_personal_field(record, spec) as u32)
             }
             Some(value) => {
-                // A code whose engine arm has no store body writes nothing
-                // and returns zero: code 67's USA 286930 skips to its zero
-                // return at 2869CC when the mode word is a store.
+                // A code whose engine arm has no store body writes nothing and
+                // returns zero: code 67 skips to its zero return when the mode
+                // word is a store.
                 if spec.read_only {
                     return Some(0);
                 }
@@ -18208,10 +18126,10 @@ impl ScriptHost for WorldHost<'_> {
                     self.world.set_wide_display(value != 0);
                     Some(0)
                 }
-                // SystemParaCode_001 276D3C..276D94: SetProgressiveMode and
-                // InitializeDB(true), then SetConfigWideDisplay re-applies
-                // config byte 0 bit1 to the new CDB. The host consumes the
-                // rebuilt packet from the published state.
+                // System code 1: set progressive mode and rebuild the display
+                // database, then the wide display setting re-applies config
+                // byte 0 bit 1. The host consumes the rebuilt packet from the
+                // published state.
                 1 => {
                     self.world.global_visual.initialize_db(value != 0).ok()?;
                     let wide = self.world.display_option().widescreen();
@@ -18224,8 +18142,7 @@ impl ScriptHost for WorldHost<'_> {
         }
         match code {
             0 => return Some(u32::from(self.world.display_option().widescreen())),
-            // USA SystemParaCode_001 276DA0..276DB0: the getter reads the
-            // CBios progressive byte SetProgressive124150 writes.
+            // System code 1's getter reads the BIOS progressive byte.
             1 => {
                 return self
                     .world
@@ -18235,11 +18152,10 @@ impl ScriptHost for WorldHost<'_> {
             }
             2 => return Some(305),
             4 => return self.world.playtime.map(|clock| clock.seconds()),
-            // pfnParamTbl 3293F0..329430: codes 7..10 (276BE0/276BB0/276B80/
-            // 276B50) read CRadiPad pad0's words Radi+0x52C..0x538 while its
-            // analog byte Radi+0x582 is set, else zero. ReadPad 2BDEC8/2BDED0
-            // writes both every frame from GetAnalogPosition, which zeroes the
-            // axes it answers false for, so the stored words carry the gate.
+            // Codes 7..10 read pad 0's analog words while its analog byte is
+            // set, else zero. The pad read writes both every frame from the
+            // analog position, which zeroes the axes it answers false for, so
+            // the stored words carry the gate.
             7 => return Some(self.world.warp_axis[0] as i32 as u32),
             8 => return Some(self.world.warp_axis[1] as i32 as u32),
             9 => return Some(self.world.right_stick_axis[0] as i32 as u32),
@@ -18292,21 +18208,21 @@ impl ScriptHost for WorldHost<'_> {
     }
 
     fn chara_put_life_flag(&mut self, character: u32, variant: u32) -> Option<Option<u32>> {
-        // Command_14 2CC36C abstracts the number once more; the field
-        // CharaPut manager (sub-manager 2) answers -1 without a record.
+        // Command 0x14 abstracts the number once more; the field character
+        // placement manager (sub-manager 2) answers -1 without a record.
         let character = self.native_character_number(character)?;
         let flag = self.world.chara_put_life_flag(character, variant);
         Some((flag != -1).then_some(u32::from(flag as u16)))
     }
 
     fn stand_position(&mut self, stand: u32, exit_of: Option<(u16, u16)>) -> Option<[f32; 3]> {
-        // GetStandPosition 2735B0 reads the attached background's stand
-        // table; without map data it answers -1.
+        // The stand position reads the attached background's stand table;
+        // without map data it answers -1.
         let map = self.world.map.data_map()?;
         let stand = match exit_of {
             Some((character, variant)) => {
-                // 2C761C..2C76A0: GetCharacterClass2 and its collision class,
-                // whose +10 byte 2 is the land exit; stand exit+250 first.
+                // The character lookup and its collision class, whose byte 2 is
+                // the land exit; stand exit + 250 first.
                 let character = self.native_character_number(u32::from(character))?;
                 let exit = self
                     .world

@@ -1,9 +1,9 @@
-// CLightGlare composite (USA 0x1E34B0..0x1E3A2C) and CLightGlarePrepare
-// (0x1E3E20). The composite is N sequential ALPHA44 sprites,
-// Cd' = ((Cs - Cd) * As >> 7) + Cd with As up to 255, so it is evaluated in
-// one fragment from a destination snapshot instead of N hardware blends.
+// Light-glare composite and its prepare pass. The composite is N sequential
+// ALPHA44 sprites, Cd' = ((Cs - Cd) * As >> 7) + Cd with As up to 255, so it is
+// evaluated in one fragment from a destination snapshot instead of N hardware
+// blends.
 struct GlareParams {
-    // Picture rectangle origin and size (the CDB WxH the packet stretches to).
+    // Picture rectangle origin and size (the size the packet stretches to).
     origin: vec2<f32>,
     size: vec2<f32>,
     // A8 RGB bytes: the composite's RGBAQ colour.
@@ -79,7 +79,7 @@ fn sample_level(level: u32, size: vec2<f32>, pixel: vec2<f32>) -> vec4<i32> {
     return vec4(vec3<f32>(cd), f32(ad)) / 255.0;
 }
 
-// CLightGlarePrepare: FRAME FBMSK 0x00FFFFFF, RGBAQ 0 — alpha only to zero.
+// Prepare pass: FRAME FBMSK 0x00FFFFFF, RGBAQ 0 — alpha only to zero.
 @fragment fn prepare() -> @location(0) vec4<f32> {
     return vec4(0.0);
 }

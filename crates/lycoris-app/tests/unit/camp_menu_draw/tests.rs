@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn camp_clock_dial_follows_native_init_and_update() {
+fn camp_clock_dial_follows_init_and_update() {
     let at = |hour: i32, minute: i32| hour * 216_000 + minute * 3_600;
     let tau = f32::from_bits(0x40C9_0FDB);
     // Object 6 (index 5) hidden by day, object 5 (index 4) otherwise; the
@@ -21,7 +21,7 @@ fn camp_clock_dial_follows_native_init_and_update() {
     assert_eq!(clock_dial(at(3, 0) + 5_184_000).1, three);
 }
 #[test]
-fn camp_back_tint_follows_native_time_of_day() {
+fn camp_back_tint_follows_the_time_of_day() {
     let at = |hour: i32, minute: i32| hour * 216_000 + minute * 3_600;
     assert_eq!(back_tint(at(5, 59)), 0x5A38_1000);
     assert_eq!(back_tint(at(6, 0)), 0x5A3C_3A06);
@@ -276,7 +276,7 @@ fn held_layers_stretch_their_edges_out_to_the_canvas() {
     assert_eq!(side(500.0), Some([LIT; 4]));
 }
 
-/// The parchment's turned pair: right first, as retail draws it, and neither
+/// The parchment's turned pair: right first, and neither
 /// panel's edge drawn hard: each piece's alpha is whole outside the overlap
 /// (-2..4) and the overlap is always covered by one whole panel.
 #[test]
@@ -434,7 +434,7 @@ fn book_view_draws_window_text_and_arrow_inside_the_picture() -> io::Result<()> 
                     }
                     OverlayKind::Glyph => {
                         let [x, y, w, h] = item.rect;
-                        // English glyph boxes at the USA camp text scale: twice
+                        // English glyph boxes at the English camp text scale: twice
                         // as tall as wide, once the frame's squeeze is undone.
                         let squeeze = if mode == view::DisplayMode::SixteenNine {
                             0.75

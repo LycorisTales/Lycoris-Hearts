@@ -21,14 +21,14 @@ pub const VOICE_SEQUENCE_ID: u32 = 0;
 pub const VOICE_BASE_MULTIPLIER: u32 = 1000;
 pub const VOICE_OPERATION_LIMIT: usize = 4096;
 /// One source per sequence or residual hardware voice; this is a port resource
-/// bound, not a claim that MA08's shared native allocator has been delivered.
+/// bound, not the game's own shared voice allocator.
 pub const VOICE_SOURCE_LIMIT: usize = SEQUENCE_SLOTS + VOICE_COUNT;
 pub const VOICE_SOURCE_BYTE_LIMIT: usize = 128 * 1024 * 1024;
 
 /// The kind-3 alias a page voice resolves to: `base * 1000 + page`.
 ///
 /// Event 500 script 13 sets `word0 = 10101`, so its RMF pages 1..10 are aliases
-/// `10101001`..`10101010`; the 757/2 trace sets `word0 = 340201`.
+/// `10101001`..`10101010`.
 pub fn voice_alias(base_word: u32, page_voice: u32) -> Option<u32> {
     base_word
         .checked_mul(VOICE_BASE_MULTIPLIER)?
@@ -308,7 +308,7 @@ impl VoiceSchedule {
             fold_usize(word, pending.producer.order);
             // The ordered list already records serial tie-breaking. Epoch and
             // serial values survive snapshots/inspection, but do not change
-            // native PCM when a cold replay attaches to a different epoch.
+            // the rendered PCM when a cold replay attaches to a different epoch.
             match pending.operation {
                 VoiceOperation::Play(request) => {
                     word(0);
@@ -467,7 +467,7 @@ pub enum VoiceRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct VoiceStarted {
     pub alias: u32,
-    /// The `Csd_` sequence slot it took.
+    /// The sequence slot it took.
     pub slot: usize,
     /// Sequence-record tempo, for a report that wants the note's own timing.
     pub tempo: u8,
@@ -483,7 +483,7 @@ pub struct VoiceSource {
     pub identity: [u8; 32],
 }
 
-/// Bounded, device-free inspection of sources, native admissions and tails.
+/// Bounded, device-free inspection of sources, admissions and tails.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceStreamInspection {
     pub sources: Vec<VoiceSource>,
@@ -493,13 +493,12 @@ pub struct VoiceStreamInspection {
     pub source_index_capacity: usize,
 }
 
-/// The dialogue-voice channel: one `Csd_`/`Csm_` driver and one 48-voice SPU2
+/// The dialogue-voice channel: one sequence/voice driver and one 48-voice SPU2
 /// pool, fed one kind-3 container at a time.
 ///
-/// **Deviation, stated.** The console has one SPU2 and one `Csm_` free-voice
-/// ring shared by SE and streamed voices; this port gives the voice channel its
-/// own [`Synth`] and [`Mixer`] so per-source diagnostics and per-source RMS
-/// exist at all. The two agree while the combined voice count stays inside 48;
+/// The channel has its own [`Synth`] and [`Mixer`], apart from SE, so
+/// per-source diagnostics and RMS exist. This matches one shared voice ring
+/// while the combined voice count stays inside 48;
 /// [`crate::timeline::AudioTimeline`] reports
 /// `audio.voice_pool.combined_over_capacity` when it does not.
 #[derive(Debug)]

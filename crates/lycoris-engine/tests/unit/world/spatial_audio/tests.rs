@@ -52,9 +52,9 @@ fn positional_foot_source_uses_the_existing_listener_and_survives_checkpoint() -
     Ok(())
 }
 
-/// USA Command79 2D8A40: modes 6/7 keep the listener but still store the 0x20
-/// offset/radius (2D8C28); a 0x40 map-object listener captures for one Run
-/// (2DE8DC..2DE918, Capture2919E8) and then holds that pose.
+/// Command 0x79: modes 6/7 keep the listener but still store the 0x20
+/// offset/radius; a 0x40 map-object listener captures for one Run and then
+/// holds that pose.
 #[test]
 fn listener_modes_keep_or_capture_like_command79() -> io::Result<()> {
     use crate::world::PlaybackPolicy;

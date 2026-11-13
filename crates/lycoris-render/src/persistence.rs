@@ -1,4 +1,4 @@
-//! Pixel reference for USA CPersistence207420. The accepted Draw owner
+//! Pixel reference for the persistence (trail) effect. The draw owner
 //! supplies the actual preceding colour target and inherited TEX1_1.
 use lycoris_engine::world::global_visual::persistence::{
     HISTORY_HEIGHT, HISTORY_WIDTH, PersistencePlan, PersistenceState,
@@ -11,7 +11,8 @@ pub const HISTORY_BYTES: usize = HISTORY_WIDTH as usize * HISTORY_HEIGHT as usiz
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersistencePixels {
     pub scene: Vec<u8>,
-    /// None retains native97=false; an all-zero image is an initialized image.
+    /// None keeps the history uninitialized; an all-zero image is an
+    /// initialized image.
     pub history: Option<Vec<u8>>,
 }
 
@@ -24,7 +25,7 @@ pub fn draw_pixels(
     if scene.len() != SCENE_BYTES || history.is_some_and(|pixels| pixels.len() != HISTORY_BYTES) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "CPersistence requires exact576x416 and128x256 RGBA images",
+            "persistence requires exact 576x416 and 128x256 RGBA images",
         ));
     }
     let plan = state.compile(history.is_some(), tex1)?;

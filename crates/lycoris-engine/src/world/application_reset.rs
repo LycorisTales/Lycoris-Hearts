@@ -1,5 +1,5 @@
-//! USA CRadiScene::GameModeChangeProc_Title and CRadiApp::ResetParameter.
-//! Reset is a MainLoop tail operation, after the ordinary task watcher. The
+//! The title game-mode change and the application parameter reset.
+//! Reset is a main-loop tail operation, after the ordinary task watcher. The
 //! loaded overlays are released before characters; title is registered only
 //! after the last character has actually been deleted.
 use super::*;
@@ -10,20 +10,20 @@ pub struct TitleResetReceipt {
     pub reason: u32,
     pub requested_tick: u64,
     pub tick: u64,
-    /// Radi+182 survives Scene.Initialize and ResetParameter. TitleTaskStart
-    /// selects its native startup route from this value.
+    /// The game-mode tag survives scene initialisation and the parameter
+    /// reset. The title task picks its startup route from this value.
     pub game_mode_tag: u16,
     pub settings: [u8; 6],
     pub primitive_horizontal_scale_bits: u32,
 }
 
 impl TitleResetReceipt {
-    /// CTitle::TaskStart 3843D0 routes on Radi+0x182: 5 and 6 go straight to
-    /// MemoryCardLoadField (state 0x48), 0 to the power-on checks (0x11) and
-    /// every other tag to EnixLogoInit (0x21). Field Step0 leaves 3 and a
-    /// battle 4, so an event's or a game over's Reset1 both take the logo.
-    /// This port's power-on also starts at the logo, so only the load-field
-    /// route has no continuation here.
+    /// The title task routes on the game-mode tag: 5 and 6 go straight to the
+    /// memory-card field load (state 0x48), 0 to the power-on checks (0x11)
+    /// and every other tag to the publisher logo (0x21). The field leaves 3
+    /// and a battle 4, so an event's or a game over's reset 1 both take the
+    /// logo. This port's power-on also starts at the logo, so only the
+    /// load-field route has no continuation here.
     pub fn continues_through_logo(&self) -> bool {
         self.reason == 1 && !matches!(self.game_mode_tag, 5 | 6)
     }
@@ -33,9 +33,9 @@ impl TitleResetReceipt {
 pub struct ApplicationReset {
     pub reason: u32,
     pub requested_tick: u64,
-    /// Radi+174 bits5..7: 1 release tasks, 2 delete characters, 3 initialize.
+    /// The reset stage: 1 release tasks, 2 delete characters, 3 initialize.
     pub stage: u8,
-    /// CDB.SetDispMask(false,false), issued by Reset before any teardown.
+    /// The display mask, set by the reset before any teardown.
     pub display_masked: bool,
     pub receipt: Option<TitleResetReceipt>,
     /// Host admission of the real title task/script after its logo phase.
@@ -72,7 +72,7 @@ impl ApplicationReset {
     }
 }
 
-/// ResetAllConfig2B47A0 preserves exactly config+0..1 and +4..7. Personal
+/// Clears the config, preserving exactly config bytes 0..1 and 4..7. Personal
 /// records live in a different allocation and are not cleared by this call.
 pub fn reset_all_config(config: &ConfigState) -> io::Result<(ConfigState, [u8; 6])> {
     let old = config.bytes();
@@ -82,10 +82,10 @@ pub fn reset_all_config(config: &ConfigState) -> io::Result<(ConfigState, [u8; 6
     bytes[..2].copy_from_slice(&settings[..2]);
     bytes[4..8].copy_from_slice(&settings[2..]);
     let mut config = ConfigState::from_bytes(&bytes)?;
-    // 2B4820 SetConfigSpeakerAngle(-1) writes the sound manager's live angles
-    // back: the defaults, or what Speaker Settings chose.
+    // The sound manager's live speaker angles are written back: the defaults,
+    // or what Speaker Settings chose.
     config.set_speaker_angles(speakers.unwrap_or(crate::game_state::DEFAULT_SPEAKER_ANGLES));
-    config.set_current_character(1); // ResetParameter2B4CF8, after ResetAllConfig.
+    config.set_current_character(1); // The parameter reset, after the config reset.
     Ok((config, settings))
 }
 
@@ -104,13 +104,14 @@ impl World {
             );
             return true;
         }
-        // ChangeGameMode2C2E50 refuses a pending scene, a busy background or
-        // application transition; the caller still observes flag0=false.
+        // A game-mode change is refused with a pending scene, a busy
+        // background or application transition; the caller still observes
+        // flag 0 = false.
         let accepted = self.game_mode.pending == 0
             && self.battle.scene_mode == 0
             && self.background_mode_low6() == 0
             && self.application.flags_174 & 0x0c == 0;
-        // Command_0a 2CD4F8 adds flag 99 after an accepted change.
+        // Command 0x0A adds flag 99 after an accepted change.
         self.publish_game_mode_flags(accepted);
         if accepted {
             self.game_mode.pending = 5;
@@ -138,9 +139,9 @@ impl World {
             .is_some_and(|reset| reset.receipt.is_none())
     }
 
-    /// GameModeChangeProc USA2C45E4..2C4670 with scene+2C zero: the
-    /// CRadiSceneSaveEnv pushes (RadiTimeEnable 1, MapAnimation/CameraHalt/
-    /// CharacterHalt 8,8), gpCScript+2A41 bit3, then +2C becomes 1.
+    /// The game-mode change's common prelude: push the scene environment
+    /// (world clock enable 1, map animation, camera and character halts 8,8),
+    /// halt the scripts, then mark the prelude done.
     fn push_scene_change_environment(&mut self) {
         self.map.world_clock.push_environment(1);
         self.map.animation.set_halt(8, 8);
@@ -151,12 +152,11 @@ impl World {
         self.game_mode.stage = 1;
     }
 
-    /// Scene task: the common stage0 prelude and TitleProc stage1 execute in
-    /// the same Run. Reset itself only sets the application tail request.
+    /// Scene task: the common stage 0 prelude and the title's stage 1 execute
+    /// in the same Run. Reset itself only sets the application tail request.
     pub(crate) fn run_title_mode(&mut self) -> io::Result<()> {
-        // GameModeChangeProc 2C45CC..2C4670 runs the common prelude for any
-        // pending mode; table 372900 has no arm past 6 (2C467C), so modes
-        // 7..63 keep +28/+2C=1 and the halts for good.
+        // The common prelude runs for any pending mode, but no mode past 6 has
+        // an arm, so modes 7..63 keep the prelude state and the halts for good.
         if self.game_mode.pending >= 7 {
             if self.game_mode.stage == 0 {
                 self.push_scene_change_environment();
@@ -194,11 +194,11 @@ impl World {
         Ok(())
     }
 
-    /// GameModeChangeProc_Field USA2C42C0, the table arm for an admitted mode 1
-    /// outside a live battle. Stage 0 is the common prelude (2C45E4..2C4670)
-    /// and runs stage 1 in the same Run; every later stage is its own Run.
-    /// A field row that was live is still releasing when stage 1 asks for it
-    /// again, so SetProcessTask refuses (2B4640) and no CGame follows.
+    /// The field game-mode change, for an admitted mode 1 outside a live
+    /// battle. Stage 0 is the common prelude and runs stage 1 in the same Run;
+    /// every later stage is its own Run. A field row that was live is still
+    /// releasing when stage 1 asks for it again, so the task request is
+    /// refused and no game task follows.
     pub(crate) fn run_field_mode(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -212,8 +212,8 @@ impl World {
         }
         match self.game_mode.stage {
             1 => {
-                // 2C4310..2C4344: IsWorkingFade(-1) asks every fade; only an
-                // idle screen starts the 60-frame black fade (a3=1 holds it).
+                // Only an idle screen (no fade working) starts the 60-frame
+                // black fade, which holds at the end.
                 let fading = (0..3)
                     .any(|slot| self.fade.get(slot).is_some_and(|fade| fade.working() != 0))
                     || self
@@ -225,8 +225,8 @@ impl World {
                     self.fade
                         .replace(0, ColorFade::new(0, 0x8000_0000, 60.0, 1, 0)?)?;
                 }
-                // 2C4350..2C4368 ReleaseProcessTask(0..7); ReleaseProcessTaskNum
-                // 2B44D0 stops a started task's windows before CTask::Remove.
+                // Release tasks 0..7; a started task's windows stop before the
+                // task is removed.
                 for number in 0..8u32 {
                     if self
                         .application
@@ -242,27 +242,27 @@ impl World {
                     }
                     self.application.publish_releasing(number as u8);
                 }
-                // 2C4378 SetProcessTask(2,3).
+                // Request field task 2 in mode 3.
                 let _ = self.application.set_process_task(2, 3);
                 self.game_mode.stage = 2;
             }
             2 => {
-                // 2C4390..2C43BC: fade slot0 working, or ProcessTaskReady(2)
-                // below 2, waits for a later Run.
+                // Fade slot 0 still working, or task 2 not ready, waits for a
+                // later Run.
                 if self.fade.get(0).is_some_and(|fade| fade.working() & 3 == 1)
                     || self.application.task_readiness(2) < 2
                 {
                     return Ok(());
                 }
-                // 2C43C4..2C43DC StopFade(1), StopFade(2).
+                // Stop fades 1 and 2.
                 self.fade.stop(1);
                 self.battle.presentation.stop_battle_in();
                 self.fade.stop(2);
                 self.game_mode.stage = 3;
             }
             3 => {
-                // 2C43F8 DeleteAllCharacter(1) 282600: descending physical
-                // slots at cost two; a nonzero return retries next Run.
+                // Delete every character: descending physical slots at cost
+                // two per Run; anything left retries next Run.
                 let mut index = self
                     .actors
                     .iter()
@@ -290,8 +290,8 @@ impl World {
                 if index >= 0 {
                     return Ok(());
                 }
-                // 2C440C DeleteData(0): DetachData 2754E0..27550C stops an
-                // attached primary map's kind-2 vibration and mode3 scripts.
+                // Deleting background data 0 stops an attached primary map's
+                // kind-2 vibration and mode-3 scripts.
                 if self.map.slots.slots()[0].status & 0x40 != 0 {
                     self.vibration.stop_source_kind(2)?;
                     self.pending_script_starts
@@ -305,7 +305,7 @@ impl World {
                     )?;
                 }
                 self.delete_background_data(0)?;
-                // 2C4428 SelectCamera(BG+1514, 0, 0, 0.0).
+                // Select the background's camera 0, cut 0, frame 0.0.
                 {
                     let mut source = AssetCameraScene {
                         assets: &mut *assets,
@@ -326,19 +326,18 @@ impl World {
                     );
                     self.note_select_camera_outcome(outcome, "application reset");
                 }
-                // 2C443C..2C4478: camera system +0/+2 cleared, both scene
+                // The camera system's selection is cleared and both scene
                 // objects released.
                 self.battle_delete_background_cameras();
                 self.game_mode.stage = 4;
             }
             4 => {
-                // 2C4490..2C44A4 clears gpCScript+2A41 bit3. Every Pop at
-                // 2C44AC..2C451C passes true, which skips its restoring store
-                // (PopRadiTimeEnable 2C2A90), so the saved clock is dropped.
+                // The scripts resume. Every environment pop skips its
+                // restoring store, so the saved clock is dropped.
                 self.clock_environment.scripts_halted = false;
                 self.map.world_clock.saved = None;
-                // 2C4550 RunProcessTask(2,0) 2B43E0 writes only the first field
-                // row's flags; a released row stays at status8.
+                // Running task 2 writes only the first field row's flags; a
+                // released row stays at status 8.
                 if let Some(row) = self
                     .application
                     .records
@@ -348,7 +347,7 @@ impl World {
                 {
                     row.flags = 0;
                 }
-                // 2C4568..2C4594: config flag 0 clear, scene+28/+2C zero.
+                // Config flag 0 is cleared and the mode change ends.
                 interpreter.flags.set(0, false);
                 if let Some(seed) = self.session_seed.as_mut() {
                     seed.state.set_config_event_flag(0, false);
@@ -361,8 +360,8 @@ impl World {
         Ok(())
     }
 
-    /// Native MainLoop tail2B5534. One switch arm runs per outer iteration;
-    /// native task/deletion returns determine progress, never a countdown.
+    /// The main-loop tail. One stage runs per outer iteration; task and
+    /// deletion results determine progress, never a countdown.
     pub(crate) fn run_application_reset(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -458,7 +457,7 @@ impl World {
                     self.script_files = Default::default();
                     self.event_file = None;
                     self.pending_script_starts.clear();
-                    // The native background is initialized, while this port's
+                    // The background is initialized, while this port's
                     // resource-incarnation serial must never alias an earlier
                     // admission in the same retained replay journal.
                     let next_load_serial = self.map.next_load_serial;
@@ -470,8 +469,9 @@ impl World {
                     self.staged_particle_owners.clear();
                     self.map_wind = Default::default();
                     self.particle_observed_map = None;
-                    // ResetAllConfig2B47A0 preserves config+0..1, including
-                    // widescreen bit1. Display configuration survives scene teardown.
+                    // The config reset preserves config bytes 0..1, including
+                    // widescreen bit 1. Display configuration survives scene
+                    // teardown.
                     self.camera_system = SessionCamera {
                         display_option: self.camera_system.display_option,
                         ..SessionCamera::default()
@@ -488,8 +488,8 @@ impl World {
                 }
             }
             2 => {
-                // DeleteAllCharacter(1)282600: descending physical slots,
-                // cost starts2 and the loop includes cost==0. Clone deletion
+                // Delete every character: descending physical slots, cost
+                // starts at 2 and the loop includes cost == 0. Clone deletion
                 // consumes its genuine recursive cardinality.
                 let mut index = self
                     .actors
@@ -535,8 +535,8 @@ impl World {
                 self.policy.current_character = 1;
                 self.map.world_clock = seed.state.config.world_clock();
                 self.actors.reset_empty_manager()?;
-                // ResetParameter2B4CA0 calls DataCenter.Initialize2AD3A0,
-                // whose InitializeVaibrationData2AA660 releases file+58.
+                // The parameter reset reinitialises the data centre, which
+                // releases the global vibration file.
                 self.vibration_sources.global_file_status = 0;
                 self.character_files = Default::default();
                 self.model_resources = Default::default();
@@ -550,9 +550,8 @@ impl World {
                 self.battle_transition = Default::default();
                 self.application.flags_174 = 0;
                 self.application.flags_176 = 0;
-                // ResetParameter 2B49F4/2B4A00 -> CRadiPad::ResetPadInfo
-                // 2BE37C..2BE384 zeroes each pad's 0x5C bytes: Radi+0x580 and
-                // the held words go with them.
+                // The parameter reset zeroes each pad's state: the stick-as-
+                // D-pad setting and the held words go with it.
                 *self.stick_as_dpad_mut() = 0;
                 self.pad.stick_directions = 0;
                 self.system_parameters.reset_parameter();
@@ -583,14 +582,12 @@ impl World {
         Ok(sound_step)
     }
 
-    /// SelectCamera 27A180 has no refusing arm. GetCameraObject 27A850
-    /// answers the system's own +0x100 when no background is attached
-    /// (BG+0x06 == 0x2000 or a null +0x0C, 27A88C..27A8A0), for cut 0
-    /// (27A8A4) and when SearchCamera finds no node (27A8F0..27A8F8), and
-    /// 27A1EC..27A2A8 then select it. The session handler takes the same
-    /// object in each of those cases, so `Applied` is the console's result;
-    /// a named node the session could not place, or a request the handler
-    /// did not apply, is the port's own path and is stated here.
+    /// Camera selection never refuses: with no background attached, for cut
+    /// 0, and when no camera node is found, the camera system's own camera is
+    /// selected. The session handler takes the same object in each of those
+    /// cases, so `Applied` is the expected result; a named node the session
+    /// could not place, or a request the handler did not apply, is the port's
+    /// own path and is stated here.
     pub(super) fn note_select_camera_outcome(
         &mut self,
         outcome: camera::CameraOutcome,
@@ -599,14 +596,14 @@ impl World {
         let message = match outcome {
             camera::CameraOutcome::Applied => return,
             camera::CameraOutcome::SceneUnresolved(name) => format!(
-                "{caller} select camera selector {} cut {} names a scene node the session could not place; the system's +0x100 was selected as get camera object's no-node arm does",
+                "{caller} select camera selector {} cut {} names a scene node the session could not place; the system's own camera was selected, as the camera lookup does when no node matches",
                 name.selector, name.cut
             ),
             camera::CameraOutcome::Reported(diagnostic) => format!(
-                "{caller} select camera was not applied ({diagnostic:?}); select camera 27A180 has no such refusal"
+                "{caller} select camera was not applied ({diagnostic:?}); the game's select camera never refuses"
             ),
             camera::CameraOutcome::Unowned(reason) => format!(
-                "{caller} select camera was not applied: {reason}; select camera 27A180 has no such refusal"
+                "{caller} select camera was not applied: {reason}; the game's select camera never refuses"
             ),
         };
         self.note_once_dynamic(

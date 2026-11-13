@@ -530,9 +530,9 @@ pub(crate) struct TouchBarArt {
     badge: AilmentBadge,
 }
 
-/// The battle results' ailment badge, CBtlQueerIcon: PAF4 0xFA after 0xFC on
-/// the page the battle loads into slot 24 (LoadTextureFile 6/1), its icon
-/// from the battle's own table ([`ailment_icon`]).
+/// The battle results' ailment badge: PAF4 0xFA after 0xFC on the page the
+/// battle loads into slot 24 (texture file 6/1), its icon from the battle's own
+/// table ([`ailment_icon`]).
 ///
 /// [`ailment_icon`]: lycoris_engine::combat::tactics_presentation::ailment_icon
 struct AilmentBadge {
@@ -580,7 +580,7 @@ impl AilmentBadge {
 
     /// The badge for `ailment` over a face whose top left is `face`, in front
     /// of every quad `drawn` already holds in `area`; none for no ailment or
-    /// 10, as on the results card (Update 3FAC40).
+    /// 10, as on the results card.
     fn draw(
         &self,
         drawn: &mut Drawn,
@@ -617,7 +617,7 @@ impl AilmentBadge {
                 rgba.dimensions
             }
         };
-        // SetQueerIcon: object 2 takes the table's icon and colour under its
+        // The status icon: object 2 takes the table's icon and colour under its
         // own alpha, or stays hidden.
         let mut overrides =
             vec![paf_draw::PrimitiveOverride::default(); evaluated.primitives.len()];

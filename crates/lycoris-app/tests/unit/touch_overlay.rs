@@ -42,7 +42,8 @@ impl Rig {
         );
     }
 
-    /// Show `facts` long enough for the context to settle (§7 debounce).
+    /// Show `facts` long enough for the context to settle (the context
+    /// debounce).
     fn enter(&mut self, ms: u64, tick: u64, facts: TouchFacts, input_context: InputContext) {
         self.at(ms, tick, facts, input_context);
         self.at(ms + 100, tick, facts, input_context);
@@ -246,7 +247,7 @@ fn a_camera_drag_settles_on_the_fingers_goal() {
     let degree = std::f32::consts::PI / 180.0;
     let step = f32::from_bits(0x3c0e_fa35);
     // The engine's own orbit, driven as the battle's Orbit effect drives it,
-    // at the 60 Hz step and at the console's 30 Hz one.
+    // at the 60 Hz step and at the 30 Hz battle one.
     for sync in [1.0, 0.5] {
         for turn in [40.0, -25.0, 3.0, 170.0] {
             let mut orbit = OrbitCamera::default();
@@ -329,9 +330,9 @@ fn fit_to_window_taps_map_through_the_composed_frame() {
     assert!(overlay.screen.stick_origin().y > picture.bottom());
 }
 
-/// The paused Orders window offers Items (L1 again) exactly while the game's
-/// L1 would switch to it, and Camp is a plain menu: the D-pad stick, OK,
-/// Back, Detail, L1/R1 and Close (user, 2026-11-08).
+/// The paused Orders window offers Items (L1 again) exactly while the game's L1
+/// would switch to it, and Camp is a plain menu: the D-pad stick, OK, Back,
+/// Detail, L1/R1 and Close.
 #[test]
 fn paused_orders_reach_items_and_camp_is_a_plain_menu() {
     use crate::touch_context::BattleTouch;

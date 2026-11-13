@@ -59,7 +59,7 @@ fn both_packet_tables_and_the_local_name_tile_are_retained() -> io::Result<()> {
     for (layout, build) in [
         (TableBase::English, GameBuild::Usa),
         (TableBase::Japanese, GameBuild::Japan),
-        // The documented 57-file USA map exception: build-first +0x18 fails,
+        // The 57-file USA map exception: build-first +0x18 fails,
         // then the structurally valid +0x14 table wins.
         (TableBase::Japanese, GameBuild::Usa),
     ] {

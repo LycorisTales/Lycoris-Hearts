@@ -1,6 +1,6 @@
-//! `CLensFlare::PrepareForRendering` USA 1DBBE0 and its elements' `Render`
-//! (CCircleGhost 1DB150, CRingGhost 1DAA20, CIrisGhost 1DA350, CFlare
-//! 1D97F0), reduced from GIF packets to the triangles the GS rasterises.
+//! The lens flare's per-frame preparation and its elements' rendering (circle,
+//! ring and iris ghosts and the flare streaks), reduced from GIF packets to the
+//! triangles the GS rasterises.
 //!
 //! The packet sets `ALPHA_1 = 0x48` (`Cs*As/128 + Cd`), `ZBUF` ZMSK and
 //! `TEST = 0x30000`: additive, Gouraud, untextured, with no depth test or
@@ -19,38 +19,37 @@ const TWO_PI: u32 = 0x40c9_0fdb;
 const HALF_PI: u32 = 0x3fc9_0fdb;
 /// 4095.9375, the largest 12.4 coordinate every element culls against.
 const GS_EDGE: u32 = 0x457f_f000;
-/// 0.004 per GS pixel outside the window (1DC0D0); the canvas under Fit to
+/// 0.004 per GS pixel outside the window; the canvas under Fit to
 /// window ([`FlareCamera::canvas`]).
 const EDGE_FADE: u32 = 0x3b83_126f;
 
-/// The `CCamera` fields PrepareForRendering reads.
+/// The camera fields the preparation reads.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FlareCamera {
-    /// The VU0 slot-0 matrix: `+0x300 * +0x2C0`, screen times view.
+    /// The VU0 slot-0 matrix: screen times view.
     pub projection: MatrixRows,
-    /// World translation of `+0x90`.
+    /// World translation of the camera's world matrix.
     pub position: [f32; 3],
-    /// `InverseRotateMatrix(+0x90)` applied to `(0, 0, +0x244)`: the view
-    /// axis out to the camera's target distance.
+    /// The inverse world rotation applied to `(0, 0, target distance)`: the
+    /// view axis out to the camera's target distance.
     pub axis: [f32; 3],
-    /// `+0x290`, `+0x294`, `+0x2A0`, `+0x2A4`: the retail lens. The
-    /// elements' per-axis scale reads it, so a flare keeps its retail size.
+    /// The unstretched lens window (left, top, right, bottom). The elements'
+    /// per-axis scale reads it, so a flare keeps its authored size.
     pub window: [f32; 4],
     /// The picture the frame shows, `[x0, y0, x1, y1]` in GS pixels:
     /// `window`, or the wider Fit to window canvas ([`GameCamera::canvas`]).
     /// The edge fade, the coverage query and the GS-to-target mapping read
     /// it, so a flare dims only as its light leaves what is visible.
     pub canvas: [f32; 4],
-    /// `+0x278`.
+    /// The camera's lens scale.
     pub scale_278: f32,
-    /// `-(+0x280)`: PrepareCameraForRendering 1B4BC0 stores the negated
-    /// Euler z of the camera posture there.
+    /// The negated Euler z of the camera posture.
     pub roll: f32,
-    /// `CDB+0x3C6C/+0x3C6E`, the screen the wash covers ([`wash_screen`]).
+    /// The draw buffer size, the screen the wash covers ([`wash_screen`]).
     pub screen: [i32; 2],
 }
 
-/// The screen the wash covers: the retail `CDB` W×H (the window's size), or
+/// The screen the wash covers: the draw buffer's W×H (the window's size), or
 /// under Fit to window the smallest screen about GS 2048 that covers the
 /// whole canvas, its width a whole number of the wash's 64-pixel strips.
 #[must_use]
@@ -109,8 +108,8 @@ impl FlareCamera {
     }
 }
 
-/// What PrepareForRendering hands `CFlareCoverageInvestigator`
-/// (`+0x420/+0x424/+0x428`): window-relative pixel and the light's GS Z.
+/// What the preparation hands the coverage investigator: window-relative pixel
+/// and the light's GS Z.
 /// Under Fit to window the pixel is relative to [`FlareCamera::canvas`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CoverageQuery {
@@ -142,14 +141,14 @@ pub struct FlareFrame {
 pub struct FlareLight {
     /// The flare's world translation.
     pub position: [f32; 3],
-    /// `+0x230`.
+    /// The flare colour.
     pub colour: u32,
-    /// `+0x22C`.
+    /// The flare intensity.
     pub intensity: f32,
 }
 
-/// 1DBC98..1DBD94: `+0x230 = RGB(255 * light+0x220..+0x228)`, each lane an
-/// unsigned conversion and the three ORed in without masking.
+/// `colour = RGB(255 * light colour)`, each lane an unsigned conversion and the
+/// three ORed in without masking.
 #[must_use]
 pub fn light_colour(colour: [f32; 3]) -> u32 {
     let lane = |value: f32| unsigned_trunc(mul(255.0, value));
@@ -201,7 +200,7 @@ impl Pen<'_> {
     }
 }
 
-/// The arguments every element's `Render` receives (vtable +0xC).
+/// The arguments every element's render receives.
 #[derive(Debug, Clone, Copy)]
 struct Placement {
     x: f32,
@@ -259,14 +258,14 @@ impl Placement {
     }
 }
 
-/// precious_sincosf 1E8D30, lanes z and w; an angle the port refuses (only
-/// one large enough to overflow the reduction) draws nothing rather than
-/// inventing a direction.
+/// The precise sine/cosine, lanes z and w; an angle the port refuses (only one
+/// large enough to overflow the reduction) draws nothing rather than inventing
+/// a direction.
 fn sincos(angle: f32) -> io::Result<[f32; 2]> {
     lycoris_engine::head_look::precious_sincos(angle)
 }
 
-/// CCircleGhost::Render 1DB150.
+/// The circle ghost.
 fn circle(
     pen: &mut Pen<'_>,
     at: Placement,
@@ -293,7 +292,7 @@ fn circle(
     let mut fan = vec![at.centre(centre)];
     fan.extend(directions.iter().map(|&d| at.at(d, rim, rim_colour)));
     pen.fan(&fan);
-    // 1DB750: the first band sends the authored words, not the modulated ones.
+    // The first band sends the authored words, not the modulated ones.
     let mut band = Vec::with_capacity(directions.len() * 2);
     for &d in &directions {
         band.push(at.at(d, rim, colours[1] | a));
@@ -311,8 +310,8 @@ fn circle(
     Ok(())
 }
 
-/// CRingGhost::Render 1DAA20: four bands outward from the hole, the
-/// innermost and outermost edges at alpha zero.
+/// The ring ghost: four bands outward from the hole, the innermost and
+/// outermost edges at alpha zero.
 fn ring(
     pen: &mut Pen<'_>,
     at: Placement,
@@ -349,7 +348,7 @@ fn ring(
                 rgba,
             };
             band.push(point(inner, inside));
-            // 1DB088: the outer edge scales the direction by the radius first.
+            // The outer edge scales the direction by the radius first.
             band.push(FlareVertex {
                 x: coordinate(add(at.x, mul(at.scale, mul(d[0], rim)))),
                 y: coordinate(add(at.y, mul(at.scale, mul(d[1], rim)))),
@@ -362,8 +361,8 @@ fn ring(
     Ok(())
 }
 
-/// CIrisGhost::Render 1DA350: a `sides`-gon from pi/2 plus the roll, then a
-/// soft edge out to alpha zero.
+/// The iris ghost: a `sides`-gon from pi/2 plus the roll, then a soft edge out
+/// to alpha zero.
 fn iris(
     pen: &mut Pen<'_>,
     at: Placement,
@@ -401,13 +400,13 @@ fn iris(
     Ok(())
 }
 
-/// CFlare::Render 1D97F0.
+/// The flare streaks.
 ///
 /// Each ray is the REGLIST loop `RGBAQ, XYZ3, RGBAQ, XYZ3, XYZ2, RGBAQ,
 /// XYZ2`: centre and the ray's first side point queue without a kick, the
 /// second side point draws the centre triangle and the tip the spike. The
 /// tag's NLOOP is the streak count although every streak sends one loop per
-/// ray (GetPrimSize 1DCA80 sizes for all of them), so with more than one ray
+/// ray (the primitive size counts all of them), so with more than one ray
 /// the GS takes only the first `streaks` loops and parses the rest as tags.
 /// Those loops are dropped here rather than guessed at.
 fn streaks(
@@ -471,17 +470,17 @@ fn streaks(
     Ok(())
 }
 
-/// One frame of PrepareForRendering for one lens flare.
+/// One frame of preparation for one lens flare.
 ///
-/// `coverage` is the investigator's `+0x42C`, or `None` when the flare has
-/// none (CreateTree always makes one; only a failed allocation leaves it out).
+/// `coverage` is the investigator's coverage, or `None` when the flare has none
+/// (tree creation always makes one; only a failed allocation leaves it out).
 pub fn prepare(
     camera: &FlareCamera,
     light: FlareLight,
     flare: &LensFlarePresentation,
     coverage: Option<f32>,
 ) -> io::Result<FlareFrame> {
-    // The elements scale with the retail window; the fade and the query
+    // The elements scale with the unstretched window; the fade and the query
     // measure against the visible canvas (the same window outside Fit).
     let xs = div(sub(camera.window[2], camera.window[0]), 640.0);
     let ys = div(sub(camera.window[3], camera.window[1]), 448.0);
@@ -614,8 +613,8 @@ pub fn prepare(
     Ok(frame)
 }
 
-/// CVector::Normalize3 1EB6A0: `adda.s`/`madd.s` (x*x + y*y) + z*z, then
-/// `rsqrt.s` 1EB6C8 (truncating root and divide) and `mul.s` each lane.
+/// `adda.s`/`madd.s` (x*x + y*y) + z*z, then `rsqrt.s` (truncating root and
+/// divide) and `mul.s` each lane.
 fn normalize(vector: [f32; 3]) -> [f32; 3] {
     let square = add(
         add(mul(vector[0], vector[0]), mul(vector[1], vector[1])),
@@ -625,7 +624,7 @@ fn normalize(vector: [f32; 3]) -> [f32; 3] {
     vector.map(|value| mul(value, inverse))
 }
 
-/// 1DC2C0..1DC4DC: `W/64` untextured sprites (PRIM 0x46), each 64 pixels
+/// `W/64` untextured sprites (PRIM 0x46), each 64 pixels
 /// wide and the screen's height, centred on GS 2048. `screen` is
 /// [`FlareCamera::screen`], the canvas under Fit to window.
 fn screen_wash(pen: &mut Pen<'_>, screen: [i32; 2], rgba: u32) {
@@ -659,16 +658,16 @@ fn screen_wash(pen: &mut Pen<'_>, screen: [i32; 2], rgba: u32) {
     }
 }
 
-/// CFlareCoverageInvestigator (0x440 bytes): a CTask whose Run 1D93F0
-/// requests a 16x16 Z readback around the last query and counts what the
-/// previous request returned.
+/// The flare coverage investigator: a task that each update requests a 16x16 Z
+/// readback around the last query and counts what the previous request
+/// returned.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoverageInvestigator {
-    /// `+0x1C`, set by the constructor 1D97D0.
+    /// Set by the constructor.
     first: bool,
-    /// `+0x420..+0x428`, written by the owner's PrepareForRendering.
+    /// Written by the owner's preparation.
     pub query: CoverageQuery,
-    /// `+0x42C`.
+    /// The coverage the last readback counted.
     pub coverage: f32,
 }
 
@@ -683,7 +682,7 @@ impl Default for CoverageInvestigator {
 }
 
 impl CoverageInvestigator {
-    /// The window SetDefStoreImage reads: `max(0, query - 8)`, 16 pixels
+    /// The readback window: `max(0, query - 8)`, 16 pixels
     /// square. There is no clamp at the right or bottom edge.
     #[must_use]
     pub fn window(&self) -> [i32; 2] {

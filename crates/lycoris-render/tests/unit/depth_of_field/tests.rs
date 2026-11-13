@@ -29,7 +29,7 @@ fn fade_in_savestate_filter_fields_are_reproduced() {
 
 /// The kernel is `exp(-1.625 i^2 / r^2)` normalised over `1 + 2*sum`.
 #[test]
-fn gaussian_weights_are_the_console_s_kernel() {
+fn gaussian_weights_are_the_normalised_kernel() {
     let weights = gaussian_weights(2.0);
     assert!(weights.len() > 2);
     let total = weights[0] + 2.0 * weights[1..].iter().sum::<f32>();

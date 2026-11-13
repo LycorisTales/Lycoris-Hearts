@@ -55,7 +55,7 @@ fn run(
 }
 
 #[test]
-fn every_native_character_arm_holds_or_releases_the_record() {
+fn every_character_wait_arm_holds_or_releases_the_record() {
     let arms = [
         0x0001, 0x0002, 0x0004, 0x0008, 0x0010, 0x0020, 0x0040, 0x0080, 0x0100,
     ];

@@ -146,9 +146,9 @@ fn circle_rejects_an_actor_behind_the_hero() -> io::Result<()> {
     Ok(())
 }
 
-/// CharacterControlByJoyPad 3889A0..3889B0: CGame+0x28 must be 0 for
-/// CheckAround; the dissolve (fade slot 2) does not block it, IsWorkingFade(0)
-/// asks slot 0 only.
+/// Pad control: the game's pending mode change must be 0 to check around; the
+/// dissolve (fade slot 2) does not block it, since the working-fade check asks
+/// slot 0 only.
 #[test]
 fn talk_lockout_blocks_check_around_and_a_dissolve_does_not() -> io::Result<()> {
     let circle = Ps2PadState {
@@ -172,9 +172,9 @@ fn talk_lockout_blocks_check_around_and_a_dissolve_does_not() -> io::Result<()> 
     Ok(())
 }
 
-/// CheckAround 387A60/387CD4: a strict `distance < best` in slot order, so a
-/// tie keeps the lower slot; 387D98: only the winner is tried, and a number
-/// of 0x8CB or more starts nothing (no fall-through to the next candidate).
+/// Checking around uses a strict `distance < best` in slot order, so a tie
+/// keeps the lower slot; only the winner is tried, and a number of 0x8CB or
+/// more starts nothing (no fall-through to the next candidate).
 #[test]
 fn check_around_keeps_one_winner_by_strict_distance() -> io::Result<()> {
     let place = |world: &mut World, number: u32, variant: u32, z: f32| -> io::Result<ActorId> {

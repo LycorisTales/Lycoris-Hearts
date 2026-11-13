@@ -6,8 +6,7 @@ use std::{io, time::Instant};
 /// exposes as a toggle: `LYCORIS_DEPTH_OF_FIELD=off` (also `0`/`false`)
 /// leaves every frame exactly as the colour pass resolved it.
 ///
-/// It exists so `--console-compare` can measure the same build with and
-/// without the filter, which is what the wave's before/after numbers are;
+/// It exists so `--console-compare` can measure the same build with and without the filter;
 /// anything else leaves enhanced depth of field enabled.
 #[must_use]
 pub fn enabled_by_environment() -> bool {
@@ -38,9 +37,9 @@ fn coalesce_submit_value(value: Option<&std::ffi::OsStr>) -> bool {
 /// that frame's projection.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FrameFocus {
-    /// `filter+0x5EC`, the focal length in the filter's units.
+    /// The focal length in the filter's units.
     pub focal: f32,
-    /// `L * (1 + filter+0x5F4)`, the focus plane's image distance.
+    /// `L * (1 + reciprocal)`, the focus plane's image distance.
     pub focused: f32,
 
     pub gain: f32,
@@ -48,7 +47,7 @@ pub(crate) struct FrameFocus {
     pub screen_offset: f32,
 
     pub screen_scale: f32,
-    /// True only when FrameRequest supplies the native GameCamera projection.
+    /// True only when FrameRequest supplies the game camera's GS projection.
     /// Generic inspection perspective keeps its own inverse-depth law.
     pub native_gs_depth: bool,
 
@@ -63,7 +62,7 @@ pub(crate) struct FrameFocus {
     pub far_z: f32,
 
     pub console_frame: (u32, u32),
-    /// Console rows (of `console_frame.1`) the black bars cover at the top
+    /// Native rows (of `console_frame.1`) the black bars cover at the top
     /// and at the bottom of the picture; zero when they are hidden or down.
     /// Under Fit to window they are rows of the composed frame.
     pub covered_rows: f32,
@@ -106,9 +105,8 @@ impl FrameFocus {
         if ![optics.focal, focused, gain].iter().all(|v| v.is_finite()) {
             return None;
         }
-        // `filter+0x4B0` and the shift ladder, from the console's own z: the
-        // camera's +0x3CC/+0x3D0 ScreenMatrix and its +0x3D8 ceiling, which
-        // CCameraManager::Run hands the filter as +0x5FC (1B5EC8..1B5EF4).
+        // The focus value and the shift ladder, from the native z: the camera's screen-matrix scale
+        // and offset and its z ceiling.
         let focus_scaled = (console_offset + console_scale / focus_distance) / 65536.0;
         if !focus_scaled.is_finite() || focus_scaled <= 0.0 {
             return None;
@@ -186,7 +184,7 @@ fn screen_transfer_terms(clip: &lycoris_assets::skin::MatrixRows) -> Option<(f32
     let offset = numerator / denominator;
     let scale = clip[2][3] - offset * clip[3][3];
     // The identity must hold on every lane, not just the one it was solved
-    // on; otherwise the projection is not the form the console inverts.
+    // on; otherwise the projection is not the form the native depth path inverts.
     for (top, bottom) in clip[2].iter().zip(clip[3]).take(3) {
         let predicted = offset * bottom;
         if (predicted - top).abs() > 1e-3 * top.abs().max(1.0) {

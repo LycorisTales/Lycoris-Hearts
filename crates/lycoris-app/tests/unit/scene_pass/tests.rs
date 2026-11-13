@@ -473,7 +473,7 @@ fn named_blends_select_integer_feedback_or_hardware_contributions() {
 /// between them, every receiver submission is in the first span and every
 /// caster submission in the second, and the two spans partition the order.
 #[test]
-fn the_colour_pass_splits_where_the_console_inserts_the_volume() -> io::Result<()> {
+fn the_colour_pass_splits_where_the_volume_is_inserted() -> io::Result<()> {
     let mut list = PaintList::default();
     for (model, node) in [(0u32, 0u32), (0, 1), (1, 0), (1, 1)] {
         let mut source = item();
@@ -900,8 +900,8 @@ fn an_unpreparable_package_is_left_out_of_a_valid_picture() {
 }
 
 /// Unported engine behaviour leaves out what raised it, like any other
-/// preparation error, and is kept for the accuracy report. It used to refuse
-/// the whole picture, which the picture worker then emptied.
+/// preparation error, and is kept for the accuracy report; the rest of the
+/// picture still draws.
 #[test]
 fn unported_behaviour_is_left_out_and_kept_for_the_accuracy_report() {
     let fault = lycoris_engine::accuracy::UnsupportedBehavior::new("RP01", "picture draw", 4);
@@ -1385,9 +1385,9 @@ fn destination_alpha_node(category: u8, node_type: u8, attributes: u32) -> [u8; 
 
 #[test]
 fn node_flag_0x400_reaches_only_mesh_draws() {
-    // CSsfHandler::CreateTree tests node +0x1C bit 0x400 in its type 1 and
-    // type 8 lanes only (USA 23B2AC, 23B724). Map 512's `shadow04` is the
-    // one shipped mesh node; seven type-10 particle nodes carry 0x404.
+    // An SSF node's +0x1C bit 0x400 counts for type 1 and type 8 nodes
+    // only. Map 512's `shadow04` is the one shipped mesh node; seven
+    // type-10 particle nodes carry 0x404.
     let cases = [
         ((0, 1, 0x400), true),
         ((2, 1, 0x400), true),

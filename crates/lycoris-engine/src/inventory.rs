@@ -148,10 +148,10 @@ impl PersonalInventory {
             .sum())
     }
 
-    /// CPersonalData::SwapItemInfo 2927C0 over the combined index. An index
-    /// below the occupied special prefix is special; a pair across the two
-    /// banks (or past the end) is refused (-1) and nothing moves. Otherwise
-    /// the two whole four-byte entries trade places (0).
+    /// Swaps two possessions over the combined index. An index below the occupied
+    /// special prefix is special; a pair across the two banks (or past the end) is
+    /// refused (-1) and nothing moves. Otherwise the two whole four-byte entries
+    /// trade places (0).
     pub fn swap_item_info(&mut self, a: u32, b: u32) -> bool {
         let special = self.special_count();
         let normal = self.normal_count();
@@ -175,11 +175,10 @@ impl PersonalInventory {
         true
     }
 
-    /// CItemDataSort::ItemSort 3F6FA0 / ShellSortUpper 3F7060: every
-    /// possession (special then normal) takes its item's u16 key from
-    /// OtherData 1 member 9, then a gap-halving shell sort swaps each pair
-    /// whose later key is lower. A refused cross-bank swap leaves the keys
-    /// unswapped and the inner walk continues, exactly as the source does.
+    /// Sorts the possessions: every possession (special then normal) takes its
+    /// item's u16 key from other-data 1 member 9, then a gap-halving shell sort
+    /// swaps each pair whose later key is lower. A refused cross-bank swap leaves
+    /// the keys unswapped and the inner walk continues.
     pub fn item_data_sort(&mut self, keys: &[u16]) -> io::Result<()> {
         let mut sort: Vec<u32> = self
             .entries()
@@ -230,8 +229,7 @@ impl PersonalInventory {
             while slot < capacity && bank[slot].item() != 0 {
                 if remaining == 0 {
                     // The engine shifts every later entry down one and always
-                    // clears the bank's last entry (`sh zero, 0xA8(a0)` /
-                    // `sh zero, 0x238(a0)`), whether or not the shift ran.
+                    // clears the bank's last entry, whether or not the shift ran.
                     for index in slot..capacity - 1 {
                         bank[index] = bank[index + 1];
                     }

@@ -112,7 +112,7 @@ fn partial_selection_scans_from_each_draw_and_full_counts_do_not_draw() {
 }
 
 #[test]
-fn revival_obeys_full_u8_selector_and_only_native_modes_one_and_two() {
+fn revival_obeys_full_u8_selector_and_only_modes_one_and_two() {
     let groups = [
         group(0, 0x80, &[10]),
         group(1, 0x81, &[11, 12]),
@@ -246,7 +246,7 @@ fn capture_battle_life_flag(world: &mut World, character: u16, variant: u16) -> 
 }
 
 #[test]
-fn native_binding_image_and_task_lifetime_survive_checkpoint_without_retaining_stale_rows()
+fn binding_image_and_task_lifetime_survive_checkpoint_without_retaining_stale_rows()
 -> io::Result<()> {
     let mut world = registered_world()?;
     assert!(world.attach_life_flag_record(261, 3, 700));

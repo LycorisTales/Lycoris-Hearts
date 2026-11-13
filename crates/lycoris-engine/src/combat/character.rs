@@ -1,6 +1,6 @@
-//! Owned USA battle-character parameter state (0x38A8E0, 0x3AEFD0).
+//! Owned battle-character parameter state.
 //! Field actors retain geometry and animation ownership; these snapshots retain
-//! battle decisions and native parameter writes across checkpoints.
+//! battle decisions and parameter writes across checkpoints.
 use super::{
     action::{
         ActionAnimationEvent, ActionEffect, ActionFrameFacts, ActionParameters, ActionSource,
@@ -28,7 +28,7 @@ impl VoltyGauge {
         self.carry = 0.0;
     }
     /// Positive additions retain fractional carry even at the gauge cap.
-    /// Non-positive additions leave that carry untouched (USA 0x3ADED0).
+    /// Non-positive additions leave that carry untouched.
     pub fn add(&mut self, value: f32) -> io::Result<()> {
         if !value.is_finite() || !self.carry.is_finite() {
             return Err(io::Error::new(
@@ -42,9 +42,9 @@ impl VoltyGauge {
         } else {
             value
         };
-        // CVT.W.S saturates before ADDU32 at 3ADEF4..3ADF00. A large
-        // positive gain can therefore wrap the signed sum before the gauge
-        // clamp. The same sequence is used for nonpositive input at 3ADF54.
+        // CVT.W.S saturates before the 32-bit add. A large positive gain
+        // can therefore wrap the signed sum before the gauge clamp. The
+        // same sequence is used for nonpositive input.
         let whole = volty_integer(value)?;
         self.value = i32::from(self.value).wrapping_add(whole).clamp(0, 100) as u8;
         if positive {
@@ -61,9 +61,9 @@ impl VoltyGauge {
     }
 }
 
-/// EE CVT.W.S in the qualified Volty arithmetic chain (39D384/39D43C,
-/// 3ADEF4/3ADF54). Finite overflow saturates to the signed endpoint. Host
-/// nonfinite values still indicate an unsupported upstream arithmetic path.
+/// EE CVT.W.S in the Volty arithmetic chain. Finite overflow saturates to the
+/// signed endpoint. Host nonfinite values still indicate an unsupported
+/// upstream arithmetic path.
 pub(super) fn volty_integer(value: f32) -> io::Result<i32> {
     if !value.is_finite() {
         return Err(io::Error::new(
@@ -74,7 +74,7 @@ pub(super) fn volty_integer(value: f32) -> io::Result<i32> {
     Ok(value as i32)
 }
 
-/// EE CVT.S.W at 39D38C/39D444/3ADF40 discards low significand bits.
+/// EE CVT.S.W discards low significand bits.
 /// In particular INT_MAX becomes 0x4EFFFFFF, not the host cast's 2^31.
 pub(super) fn volty_float(word: i32) -> f32 {
     let converted = word as f32;
@@ -86,7 +86,7 @@ pub(super) fn volty_float(word: i32) -> f32 {
 }
 
 /// Resolved person/enemy/shot parameters. The loader, not combat, chooses the
-/// native record and equipment. Enemy and person levels must remain explicit.
+/// record and equipment. Enemy and person levels must remain explicit.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CharacterParameters {
@@ -112,7 +112,7 @@ pub struct LastHit {
     pub time: f32,
     pub extra: i32,
     pub damage: u32,
-    /// Native: 1 guard, 2 guard break, 3 plain, 4 reaction, 5 KO.
+    /// 1 guard, 2 guard break, 3 plain, 4 reaction, 5 KO.
     pub kind: u8,
 }
 
@@ -141,25 +141,25 @@ pub struct BattleCharacter {
     pub delete_requested: bool,
     pub hp: u32,
     pub hp_max: u32,
-    /// Only ParamStandard owns HP mutations. Base/Shot expose constant1
-    /// HP/max/live virtuals and their SetHp/SetDamage/SetCure are stubs.
+    /// Only the standard parameter set owns HP mutations. Base and shot sets
+    /// expose constant 1 HP/max/live getters, and their HP setters are stubs.
     pub hp_writable: bool,
     pub damage_stats: DamageStats,
-    /// Shot Param+1C captures its creator's canonical StatusParameter.
-    /// None identifies this actor's own Standard status (or Base dummy).
+    /// A shot captures its creator's canonical status parameter. None identifies
+    /// this actor's own standard status (or the base dummy).
     pub status_reference: Option<ActorId>,
     pub volty: VoltyGauge,
     /// Active Param401/402 virtuals expose a gauge; base Param400 returns zero.
     pub volty_enabled: bool,
-    /// Own StatusParameter+8C gauge, retained even while +90 borrows a leader.
+    /// Own Volty gauge, retained even while the gauge reference borrows a leader's.
     pub owned_volty: VoltyGauge,
-    /// Canonical StatusParameter key. None means this character's own +8C.
+    /// Canonical status-parameter key. None means this character's own gauge.
     pub volty_reference: Option<ActorId>,
     pub ailment: u8,
     pub ailment_elapsed: f32,
     pub revisions: EffectRevisions,
-    /// Exact SE keys. A type query searches the low twelve bits, as the native
-    /// IsEffectiveSpecialEffect overload without a category does.
+    /// Exact special-effect keys. A type query searches the low twelve bits, as
+    /// the uncategorised effectiveness check does.
     pub active_effects: BTreeSet<u32>,
     pub action: ActionState,
     pub current_attack: Option<RuntimeAttack>,
@@ -170,13 +170,13 @@ pub struct BattleCharacter {
     pub held_by: Option<ActorId>,
     pub escaped: bool,
     pub investigator: Option<BattleInvestigator>,
-    /// Native +B4 is a separate one-byte allocation from finish +B0.
+    /// A one-byte flag kept apart from the finish flags.
     pub tactics_breach: Option<bool>,
     pub additional_hitmark: u8,
     pub summon_invincible: bool,
-    /// Native battle-character+AE bit4, set by Arrow formation.
+    /// Set by the Arrow formation.
     pub rushing: bool,
-    /// Native +AE bit3 suppresses contact with members of the same non-F team.
+    /// Suppresses contact with members of the same non-F team.
     pub teammate_collision_disabled: bool,
     pub attack_hit_times: u32,
     pub attack_guard_times: u32,
@@ -299,7 +299,7 @@ impl BattleCharacter {
         }
     }
 
-    /// SetHp refuses dead characters and a literal zero (USA 0x3ADB00).
+    /// Setting HP refuses dead characters and a literal zero.
     pub fn set_hp(&mut self, hp: i32) {
         if self.hp_writable && self.live() && hp != 0 {
             self.hp = hp.max(0) as u32;
@@ -308,7 +308,7 @@ impl BattleCharacter {
     }
 
     /// Caller publishes the damage-number/voice/effect events from this result.
-    /// Survival checks consume their native RNG draw only after lethal damage.
+    /// Survival checks consume their RNG draw only after lethal damage.
     pub fn set_damage(
         &mut self,
         amount: u32,
@@ -337,9 +337,9 @@ impl BattleCharacter {
         {
             investigator.finish.flags |= 1;
         }
-        // USA SetDamage 3AF0B8..3AF16C: `negu` then signed `addu` (wrapping),
-        // above the maximum stores the maximum, below zero stores zero. Only a
-        // forced amount can exceed 9999, so a huge one wraps back upward.
+        // `negu` then signed `addu` (wrapping): above the maximum stores
+        // the maximum, below zero stores zero. Only a forced amount can
+        // exceed 9999, so a huge one wraps back upward.
         let next = (self.hp as i32).wrapping_sub(actual as i32);
         self.hp = if (self.hp_max as i32) < next {
             self.hp_max
@@ -423,9 +423,8 @@ impl BattleCharacter {
                     self.attack_started_at = self.clock;
                     self.attack_serial = self.attack_serial.saturating_add(1);
                     if let Some(i) = self.investigator.as_mut() {
-                        // ChangeStatus USA 0x396F70..0x396FAC: a special
-                        // (+0x29D != 0) sets byte0 0x10; only a normal
-                        // attack sets word+8 bit `+0x284`.
+                        // A special attack sets flag 0x10; only a normal attack
+                        // sets its index bit in the used-attack mask.
                         if special {
                             i.finish.flags |= 0x10;
                         } else {
@@ -618,8 +617,8 @@ pub(crate) fn fold_actor(actor: Option<ActorId>, fold: &mut impl FnMut(u32)) {
     }
 }
 
-/// AddVolty mutates the referenced StatusParameter immediately. Mirroring the
-/// aliases after each write preserves carry when both ends of one hit share
+/// Adding Volty mutates the referenced status parameter immediately. Mirroring
+/// the aliases after each write preserves carry when both ends of one hit share
 /// the same team gauge. A retired owner retains its gauge in alias snapshots;
 /// the World commits that key to its retained status object after the hit.
 pub fn add_shared_volty(
@@ -660,7 +659,7 @@ pub fn add_shared_volty(
     Ok(())
 }
 
-/// Native owner walk: the first creator whose order id is below2000.
+/// The owner walk: the first creator whose order id is below 2000.
 /// Stale links stop the walk; cycles are refused rather than looping forever.
 pub fn damage_owner_index(
     characters: &[BattleCharacter],

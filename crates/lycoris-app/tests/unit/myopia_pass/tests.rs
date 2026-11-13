@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn usa_manager_append_order_interleaves_retained_mosaics_with_later_bucket8_objects() {
+fn manager_append_order_interleaves_retained_mosaics_with_later_bucket8_objects() {
     use crate::wave_filter_pass::{Command, Order, registered_order};
     let mut frame = MyopiaFrame::single(0.5);
     frame.registration = 5;

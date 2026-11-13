@@ -209,17 +209,14 @@ fn to_clip(vertex: &[f32; 3], rows: &lycoris_assets::skin::MatrixRows) -> [f32; 
 /// The projected extent of the volume **after** the near plane has cut it.
 ///
 /// `ndc_bounds`' straight-line projection is undefined once a vertex reaches
-/// `w <= 0`, so it used to give up and keep the whole target. The rasteriser
-/// does not draw those parts either: it clips every triangle against the clip
-/// volume, and the near plane `z >= 0` is the one that removes the geometry
-/// behind the eye. Clipping each triangle against that same plane in clip space
-/// and projecting what survives therefore gives a rectangle that **contains**
-/// every sample the counter draw can touch, which is all a scissor has to do.
+/// `w <= 0`. The rasteriser clips every triangle against the near plane
+/// `z >= 0`, so clipping each triangle against that plane in clip space and
+/// projecting what survives gives a rectangle that **contains** every sample
+/// the counter draw can touch, which is all a scissor has to do.
 ///
-/// `None` — the whole target — is still the answer when the input is not a
-/// triangle list, when a surviving vertex is still not in front of the camera,
-/// or when the arithmetic is not finite. Being conservative is never wrong here;
-/// being too small would drop coverage the counter needs.
+/// `None` — the whole target — is the answer when the input is not a triangle
+/// list, when a surviving vertex is still not in front of the camera, or when
+/// the arithmetic is not finite. Too large is safe; too small drops coverage.
 fn near_clipped_bounds(
     vertices: &[[f32; 3]],
     world_to_clip: &lycoris_assets::skin::MatrixRows,
@@ -366,8 +363,8 @@ impl ShadowVolume {
     /// from the camera. No RGB, alpha or depth writes; stencil counts only.
     ///
     /// `samples` is the attachment sample count the counter pass will run
-    /// against — 4 for the 1280x720 gate configuration, 1 for the console draw
-    /// target, which is the GS's own rasteriser rather than a reduction. The
+    /// against — 4 for the 1280x720 gate configuration, 1 for the native draw
+    /// target, which matches the GS's own rasteriser rather than a reduction. The
     /// counter's stencil state is the same either way: increment/decrement wrap
     /// happen per sample, so a one-sample target simply counts once per pixel.
     pub fn new(device: &wgpu::Device, samples: u32) -> Self {
@@ -694,8 +691,9 @@ impl ShadowVolume {
         self.record_draw_stats(stats);
     }
 
-    /// Internal coverage for native alpha writes. The same triangles and strict
-    /// receiver depth test mark bit4, without changing the low counter nibble.
+    /// Internal coverage for the shadow's alpha writes. The same triangles and
+    /// strict receiver depth test mark bit 4, without changing the low counter
+    /// nibble.
     /// This preserves untouched low alpha bits when a grouped primary omits
     /// its prime, including triangles whose increment/decrement cancel.
     pub fn mark_alpha_writes(
@@ -776,23 +774,15 @@ fn pack_vertices(vertices: &[[f32; 3]], size: usize) -> io::Result<Vec<u8>> {
 
 /// One caster volume's identity inside one uploaded scene.
 ///
-/// `caster` is the volume's **placement identity**: the index of the retained
-/// caster in `ScenePass::shadows`, which is the composed scene's placement
-/// order and is stable for as long as that scene is uploaded. `light` is the
-/// manager light index the volume was projected for, so a caster's several
+/// `caster` is the index of the retained caster in `ScenePass::shadows` (the
+/// scene's placement order, stable while that scene is uploaded). `light` is
+/// the manager light index the volume was projected for, so a caster's several
 /// selected lights keep separate buffers.
 ///
-/// `repeat` distinguishes prepared draws that a plan gave the **same** pair.
-/// `crate::shadow_pass::SceneShadowDraw::caster` is stated by whoever called
-/// `prepare_scene_shadows`, and a caller that prepares one caster at a time —
-/// `map_view::prepare_shadows` does, because the sideways branch's
-/// `SidewaysDistance` is per object — hands every call a one-element slice and
-/// therefore gets caster index 0 for every draw in the plan. Without `repeat`
-/// all of those volumes collapse onto one key: one buffer, rewritten once per
-/// draw, and every batch drawing whichever volume was written last. `repeat` is
-/// the draw's ordinal among the ones sharing its pair, in plan order, so a plan
-/// whose pairs are already distinct keys exactly as before (`repeat` 0
-/// throughout) and one whose pairs collide keeps a buffer per volume.
+/// `repeat` is the draw's ordinal among the draws a plan gave the **same**
+/// pair, in plan order. A caller that prepares one caster at a time (as
+/// `map_view::prepare_shadows` does) gets caster index 0 for every draw;
+/// `repeat` keeps one buffer per volume there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct VolumeKey {
     pub caster: usize,

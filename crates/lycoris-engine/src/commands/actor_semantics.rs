@@ -30,11 +30,11 @@ pub struct DecodedArgs<'a> {
     pub operand_count: u8,
     /// The operand words in stream order, the header word already consumed.
     pub operands: &'a [u32],
-    /// `SCR_DATA+0x10`.
+    /// The script slot's default character number.
     pub default_character: u16,
-    /// `SCR_DATA+0x12`.
+    /// The script slot's default variant.
     pub default_variant: u16,
-    /// `SCR_DATA+0x14`, present only when `SCR_DATA+0x00` bit 7 is set.
+    /// The script slot's object name, present only when its name flag is set.
     pub object_name: Option<[u8; 16]>,
 }
 
@@ -81,8 +81,8 @@ impl DecodedArgs<'_> {
         Ok((((word & 0xFFFF), (word >> 16) & 0xFF), index + 1))
     }
 
-    /// Command_2d's secondary character keeps `word >> 16` unmasked
-    /// (USA2D1A2C rotate, 2D20B4 option) before GetAbstractionCharacterNumber.
+    /// Command 0x2D's secondary character keeps `word >> 16` unmasked (rotate
+    /// and option forms) before the abstract character number is resolved.
     fn second_character_id_unmasked(
         &self,
         index: usize,
@@ -155,9 +155,9 @@ pub struct WorldView<'a> {
     pub background: BackgroundView,
     /// Abstraction rows; see [`AbstractionEntry`].
     pub abstraction: &'a [AbstractionEntry],
-    /// Calling SCR_DATA, required for number zero, local character handles
+    /// The calling script slot, required for number zero, local character handles
     /// 9953..9962, and variant-byte references 200..239. The pure handler
-    /// resolves each character operand at its native call point.
+    /// resolves each character operand at the game's call point.
     pub script_characters: Option<(
         &'a crate::defaults::ScriptDefaults,
         &'a crate::event_values::ScriptValues,
@@ -167,17 +167,15 @@ pub struct WorldView<'a> {
 
     pub armour_type: Option<u8>,
 
-    /// `[gpCharaManager+0x54]`: the person records, present once the person
-    /// manager is initialized.
+    /// The person records, present once the person manager is initialized.
     pub persons: Option<&'a crate::person::PersonManager>,
-    /// `CRadiApp::ProcessTaskReady(4) == 4`: the battle task is running.
+    /// The battle task is running.
     pub battle: bool,
 }
 
 impl WorldView<'_> {
-    /// Command20 USA2D4334..2D43EC: outside battle, a person (number below
-    /// 0x131, variant 0) whose record names a schedule list (`+0x7C`) keeps
-    /// its own action set.
+    /// Command 0x20: outside battle, a person (number below 0x131, variant 0)
+    /// whose record names a schedule list keeps its own action set.
     fn person_schedule_owns_action(&self, number: u32, variant: u32) -> bool {
         number < 0x131
             && variant == 0
@@ -188,8 +186,8 @@ impl WorldView<'_> {
                 .is_some_and(|person| person.list != 0)
     }
 
-    /// CCharacterManager::GetEmptyCharaID 280FB0 over the live slots: the
-    /// first variant at or above `initial` that no live `number` holds.
+    /// Over the live slots: the first variant at or above `initial` that no
+    /// live `number` holds.
     fn empty_variant(&self, number: u32, initial: u32) -> u32 {
         let mut slots = Vec::new();
         for actor in self.actors {
@@ -209,7 +207,7 @@ impl WorldView<'_> {
     }
 
     pub fn resolve(&self, number: u32, variant: u32) -> io::Result<(u32, u32)> {
-        // Equipment rows are owned results, including native misses (0,0).
+        // Equipment rows are owned results, including the game's misses (0,0).
         // An absent row is an unresolved/failed lookup, never a raw actor ID.
         // This check runs only where a handler actually decodes a character
         // operand, not for unrelated words that happen to contain 9950.
@@ -258,10 +256,9 @@ impl WorldView<'_> {
         if number == 0 {
             return None;
         }
-        // GetCharacterClass2 USA 280EF0..280EFC: a number of 9900 or more
-        // (signed) goes through the global GetAbstractionCharacterNumber
-        // 2A88F0 again before the search; 2A88F0 maps 9900..9911 only and
-        // leaves every other number as it is.
+        // A number of 9900 or more (signed) is resolved as an abstract
+        // character number again before the search; that maps 9900..9911
+        // only and leaves every other number as it is.
         let number = match number as i32 {
             0x26AC => u32::from(self.current_character),
             9901..=9911 => self
@@ -301,7 +298,7 @@ pub enum NodeName {
     None,
     /// Selector 1: sixteen bytes inline in the operand stream.
     Inline([u8; 16]),
-    /// Selector 2 with `SCR_DATA+0x00` bit 7 set: `SCR_DATA+0x14`.
+    /// Selector 2 with the script slot's name flag set: its object name.
     Default([u8; 16]),
 }
 
@@ -389,7 +386,8 @@ pub enum Target {
     EventLeaveManager,
 
     ScriptSlot,
-    /// The application bytes at `Radi+offset`; Command20 writes +0x175 bit 0.
+    /// The application's user-config bytes; command 0x20 writes the hero
+    /// reload bit.
     UserConfig,
 }
 
@@ -450,34 +448,34 @@ pub enum DataCentrePriority {
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SubAnimationRequest {
-    /// `+0x00` low 24 bits.
+    /// The animation index, the low 24 bits of its word.
     pub index: u32,
-    /// `+0x03`, the animation-set slot, already decremented by one.
+    /// The animation-set slot, already decremented by one.
     pub slot: u8,
-    /// `+0x04 & 0xFFFF`.
+    /// The low 16 bits of the behaviour word.
     pub behaviour: u16,
-    /// `+0x08`.
+    /// Repeat count.
     pub repeats: i32,
-    /// `+0x0C`.
+    /// First frame.
     pub start_frame: f32,
-    /// `+0x10`.
+    /// Last frame.
     pub end_frame: f32,
-    /// `+0x14`.
+    /// Playback speed.
     pub play_speed: f32,
-    /// `+0x18`.
+    /// Blend time.
     pub blend: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AnimDatCopies {
-    /// Bit 1 **and** `SCR_DATA+0x00` bit 7: `strncpy(block+0x44,
-    /// SCR_DATA+0x14, 16)`.
+    /// Bit 1 **and** the script slot's name flag: the slot's object name (16
+    /// bytes) is copied into the clip.
     pub object_name: bool,
-    /// Bit 2: `memcpy(block+0x1C, SCR_DATA+0x34, 40)` — the ten slot locals,
-    /// event values 1000-1009, become the clip's event floats.
+    /// Bit 2: the ten slot locals, event values 1000-1009, become the clip's
+    /// event floats.
     pub event_floats: bool,
-    /// Bit 3: the two quads `SCR_DATA+0x60`/`+0x70` into `block+0x60`/`+0x70`.
+    /// Bit 3: the slot's two quads are copied into the clip.
     pub slot_quads: bool,
 }
 
@@ -709,12 +707,13 @@ pub enum Call {
         actor: ActorRef,
         speed: f32,
     },
-    /// Command24 sets98 immediately and C6 bit0 for the next admitted Main.
+    /// Command 0x24 sets the frame immediately and flags it for the next
+    /// admitted main update.
     AnimationFrame {
         actor: ActorRef,
         frame: f32,
     },
-    /// Command24 rewrites both C4 differ bits, using91 for selector0.
+    /// Command 0x24 rewrites both differ bits, using 91 for selector 0.
     AnimationDiffer {
         actor: ActorRef,
         position: u8,
@@ -752,13 +751,12 @@ pub enum Call {
         flags: u32,
     },
 
-    /// The collision-record tail keyed on the handler's hierarchy parent
-    /// (`[[chr+0x5C]+0x208]`) as the attach or detach left it. `attached`:
-    /// Command_26 USA2D3708..2D3760 stashes `+4` into `+8`, clears attribute
-    /// bits 0xDF (`SetCollisionAttribute(0xDF, 0)`, a mask and a value) and
-    /// sets `+0x68` bit 2 when a parent exists and bit 2 is clear;
-    /// otherwise Command_27 USA2D33C0..2D3454 restores `+8` into `+4` and
-    /// clears bit 2 once no parent is left and bit 2 is set.
+    /// The collision-record tail keyed on the handler's hierarchy parent as
+    /// the attach or detach left it. `attached`: command 0x26 stashes the
+    /// collision attribute, clears attribute bits 0xDF and sets the override
+    /// bit when a parent exists and the bit is clear; otherwise command 0x27
+    /// restores the stashed attribute and clears the bit once no parent is
+    /// left.
     ParentCollisionOverride {
         actor: ActorRef,
         attached: bool,
@@ -785,13 +783,14 @@ pub enum Call {
     },
 
     /// One ordered call owns the retained controller and any conditional
-    /// A0 flag220/plugin tail. Typed requests are provenance, not a second run.
+    /// command 0xA0 battle/plugin tail. Typed requests are records, not a
+    /// second run.
     FallControl {
         actor: ActorRef,
         request: FallControl,
     },
 
-    /// Ordered Command2A/mode4 capture and connection mutation.
+    /// Ordered command 0x2A mode 4 capture and connection mutation.
     MoveConnect {
         request: MoveConnect,
     },
@@ -856,9 +855,9 @@ pub enum Call {
         request: RotateRequest,
     },
 
-    /// CCharacterRotate::SetSpeedLimit 29DCB0 `(speed, frames)`. Command_2d
-    /// 2D1F08 calls it last, after SetMovePosture (which clears +0x0C), so
-    /// a timed posture move still turns at the limited speed.
+    /// The rotation speed limit `(speed, frames)`. Command 0x2D sets it last,
+    /// after the move posture (which clears it), so a timed posture move
+    /// still turns at the limited speed.
     RotateSpeedLimit {
         actor: ActorRef,
         speed: f32,
@@ -962,23 +961,23 @@ pub enum Call {
         value_id: u16,
     },
 
-    /// Command_a0's flag220 arms on the battle character's plugins (USA
-    /// 2DA060, 2DA480, 2DA500), for a caller with no session interpreter.
+    /// Command 0xA0's battle-only arms on the battle character's plugins, for
+    /// a caller with no session interpreter.
     BattleMotion {
         actor: ActorRef,
         request: BattleMotion,
     },
 }
 
-/// What a Command_a0 battle arm asks of the subject's battle character.
+/// What a command 0xA0 battle arm asks of the subject's battle character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BattleMotion {
-    /// Mode 11 without bit 26 (2DA110..2DA320): 0xFF detaches, any other
-    /// value is the Param plugin's attack parameter id.
+    /// Mode 11 without bit 26: 0xFF detaches, any other value is the
+    /// parameter plugin's attack parameter id.
     AttackParameter { value: u8 },
-    /// Mode 12 (2DA4E4..2DA4F4): Action::SetStsInvincible(arg >> 7 != 0).
+    /// Mode 12: the action's invincible status becomes `arg >> 7 != 0`.
     StatusInvincible { set: bool },
-    /// Mode 13 (2DA564..2DA570): Action::MagicChargeCountDownStart().
+    /// Mode 13: the action starts its magic charge countdown.
     MagicCountdownStart,
 }
 
@@ -1058,7 +1057,7 @@ pub enum Effect {
     /// that is evidence and never silently runs the part that is not.
     Unimplemented(Unimplemented),
     /// The handler tests the preceding call's result and returns -1 without
-    /// a `SetError` when it failed; nothing after this point runs.
+    /// raising an error when it failed; nothing after this point runs.
     ReturnOnFailure,
 }
 
@@ -1071,7 +1070,7 @@ pub struct WorldMutation {
     pub effects: Vec<Effect>,
     /// Typed request provenance in handler order. Owned Fall and Connect requests
     /// have corresponding ordered calls; unowned callees instead
-    /// retain their [`Effect::Unimplemented`] at the native call point.
+    /// retain their [`Effect::Unimplemented`] at the game's call point.
     pub requests: Vec<ActorRequest>,
     /// Operand words the handler consumed, the character selector included.
     pub words_consumed: usize,
@@ -1159,7 +1158,7 @@ impl WorldMutation {
         self.requests.iter()
     }
 
-    /// The `SetError` the handler raised, when it raised one.
+    /// The error the handler raised, when it raised one.
     pub fn failure(&self) -> Option<EngineFail> {
         self.effects.iter().find_map(|effect| match effect {
             Effect::Fail(fail) => Some(*fail),
@@ -1274,8 +1273,8 @@ fn resolve_target(
     Ok((view.find(number, variant), args.first_word()))
 }
 
-/// The standard "character not live" failure: `SetError(line, …, 0x8000)`,
-/// `RadiCheckError(0x2718, 4)`, `return -1`.
+/// The standard "character not live" failure: an error with code 0x2718,
+/// then -1.
 const CHARACTER_ERROR: u32 = 10008;
 
 // ---------------------------------------------------------------------------
@@ -1355,12 +1354,12 @@ fn command_20_inner(args: &DecodedArgs<'_>, view: &WorldView<'_>) -> io::Result<
 
     let existing = view.find(number, variant);
     let mut actor = existing;
-    // `[sp+0x88]`: the resolved variant, replaced by the one created.
+    // The resolved variant, replaced by the one created.
     let mut slot_variant = variant;
     if existing.is_none() || path != 0 {
         let create_variant = if raw_variant >= 200 { 10 } else { variant };
-        // USA2D4188..2D4190: GetEmptyCharaID picks the first free variant
-        // from there; the create, event value 17 and the slot byte all use it.
+        // The first free variant from there; the create, event value 17 and
+        // the slot byte all use it.
         let create_variant = view.empty_variant(number, create_variant);
         slot_variant = create_variant;
         mutation.call(Call::CreateCharacter {
@@ -1368,7 +1367,7 @@ fn command_20_inner(args: &DecodedArgs<'_>, view: &WorldView<'_>) -> io::Result<
             variant: create_variant,
             mask: 0xFF,
         });
-        // USA2D41AC..2D41B8: a null CreateCharacter returns -1 at once.
+        // A failed character creation returns -1 at once.
         mutation.return_on_failure();
         let created = ActorRef {
             index: existing.map_or(u16::MAX, |actor| actor.index),
@@ -1413,10 +1412,10 @@ fn command_20_inner(args: &DecodedArgs<'_>, view: &WorldView<'_>) -> io::Result<
 
             attach: false,
         });
-        // USA2D42E0: a failed modelling load returns -1.
+        // A failed modelling load returns -1.
         mutation.return_on_failure();
-        // USA2D42F0..2D4320: the current character's reload sets only
-        // Radi+0x175 bit 0 (DEBUG also clears bit 1; USA leaves it).
+        // The current character's reload sets only the hero reload bit and
+        // leaves bit 1.
         if number == u32::from(view.current_character) {
             mutation.write(
                 Target::UserConfig,
@@ -1429,8 +1428,8 @@ fn command_20_inner(args: &DecodedArgs<'_>, view: &WorldView<'_>) -> io::Result<
         let word = args.word(cursor)?;
         cursor += 1;
 
-        // USA2D4334..2D4418: the schedule-owned person refusal returns -1
-        // with no SetError, before the action and every animation load.
+        // The schedule-owned person refusal returns -1 with no error, before
+        // the action and every animation load.
         if view.person_schedule_owns_action(number, slot_variant) {
             mutation.words_consumed = cursor;
             return Ok(mutation);
@@ -1439,7 +1438,7 @@ fn command_20_inner(args: &DecodedArgs<'_>, view: &WorldView<'_>) -> io::Result<
             actor,
             action: (word & 0xFFFF) as u16,
         });
-        // USA2D440C: a failed action load returns -1.
+        // A failed action load returns -1.
         mutation.return_on_failure();
     }
     for slot in 0..8u32 {
@@ -1453,7 +1452,7 @@ fn command_20_inner(args: &DecodedArgs<'_>, view: &WorldView<'_>) -> io::Result<
             slot: slot as u8,
             set: (word & 0xFFFF) as u16,
         });
-        // USA2D4458: a failed animation load returns -1.
+        // A failed animation load returns -1.
         mutation.return_on_failure();
     }
     mutation.words_consumed = cursor;
@@ -1467,7 +1466,7 @@ pub struct HeroState {
     pub handler: bool,
 
     pub reload_model: bool,
-    /// `[[chara+0x74] + 0x18] >> 10`, the packed kind of animation slot 0.
+    /// The packed kind of animation slot 0.
     pub slot_zero_kind: Option<u32>,
 }
 
@@ -1498,9 +1497,9 @@ pub fn hero_loading(state: HeroState, number: u32, selector: u8) -> WorldMutatio
             });
             created
         }
-        // step1_01 382FD4..383038: Radi+0x175 bit 0 reloads a handled hero
-        // through DetachData_Main(0x20D) and LoadModelingData; a hero with no
-        // handler takes neither this nor the animation arm.
+        // The hero reload bit reloads a handled hero by detaching (0x20D) and
+        // loading its modelling data; a hero with no handler takes neither
+        // this nor the animation arm.
         Some(actor) if state.reload_model => {
             if state.handler {
                 mutation.call(Call::DetachData { actor, mode: 0x20D });
@@ -1603,8 +1602,8 @@ pub fn command_22(
     let attached = view.actor(actor).is_some_and(|actor| actor.handler);
     if !attached {
         mutation.call(Call::AttachData { actor, no_render });
-        // USA2D3E84..2D3E90: a failed AttachData returns -1 before
-        // InhibitionCharacter and every flag write.
+        // A failed attach returns -1 before the character inhibition and
+        // every flag write.
         mutation.return_on_failure();
     } else if with_child {
         mutation.call(Call::SetNoRenderFlagWithChild {
@@ -1703,8 +1702,8 @@ pub fn command_23(
     };
     mutation.words_consumed = at;
     let (blend, start, end, speed) = decoded.floats();
-    // USA2D3C0C..2D3C10: selector 0 always takes the Ez arm; argument
-    // bits 6-7 are read only for a nonzero selector (2D3C70).
+    // Selector 0 always takes the direct arm; argument bits 6-7 are read only
+    // for a nonzero selector.
     if decoded.is_direct() && args.argument >> 6 != 0 {
         let selector = (animation_word >> 24) as u8;
         mutation.call(Call::SubAnimation {
@@ -1864,8 +1863,8 @@ pub fn command_26(
     cursor = next;
     mutation.words_consumed = cursor;
 
-    // USA2D35E8..2D3660: the collision record `[mgr+0x44]+0x1C0+idx*4`; an
-    // override an earlier attach left is restored before this one.
+    // The child's collision record; an override an earlier attach left is
+    // restored before this one.
     let record = view.actor(child).is_some_and(|actor| actor.collision_class);
     if record
         && view
@@ -1887,8 +1886,8 @@ pub fn command_26(
             flags: args.argument >> 5,
         }),
         None => {
-            // With no scene the node is null and CBackGround::AttachParent
-            // returns -1 at once (273988..2739C4), so the call is a no-op.
+            // With no scene the node is null and the background attach
+            // returns -1 at once, so the call is a no-op.
             if view.background.kind != 0x2000 && view.background.scene {
                 mutation.call(Call::AttachBackgroundParent {
                     child,
@@ -1898,8 +1897,8 @@ pub fn command_26(
             }
         }
     }
-    // USA2D3708..2D3760: any attach that leaves a hierarchy parent, bone or
-    // background, first or repeated, gets the 0xDF collision override.
+    // Any attach that leaves a hierarchy parent, bone or background, first or
+    // repeated, gets the 0xDF collision override.
     if record {
         mutation.call(Call::ParentCollisionOverride {
             actor: child,
@@ -1926,9 +1925,8 @@ pub fn command_27(
     let Some(view_actor) = view.actor(actor) else {
         return Ok(mutation);
     };
-    // USA2D336C..2D33BC: the path follows chr+0x34, the parent character
-    // pointer only a bone attach sets; a background parent takes the
-    // CBackGround arm.
+    // The path follows the parent character, which only a bone attach sets;
+    // a background parent takes the background arm.
     if view_actor.parent_node {
         mutation.call(Call::DetachParent {
             actor,
@@ -1940,8 +1938,8 @@ pub fn command_27(
             flags: u32::from((args.argument >> 4) & 1),
         });
     }
-    // USA2D3378, 2D33C0..2D3454: an actor that had any hierarchy parent and
-    // has none after the detach gets its stashed collision attribute back.
+    // An actor that had any hierarchy parent and has none after the detach
+    // gets its stashed collision attribute back.
     if view_actor.parent && view_actor.collision_class {
         mutation.call(Call::ParentCollisionOverride {
             actor,
@@ -1968,8 +1966,8 @@ pub fn command_28(
     if !view.actor(actor).is_some_and(|actor| actor.move_class) {
         return Ok(mutation);
     }
-    // USA 2D31BC: fewer than three words size AllocBuffer(0), which returns
-    // -1 before Clear (29BA50); no point follows, so nothing changes.
+    // Fewer than three words allocate an empty buffer, which fails before the
+    // clear; no point follows, so nothing changes.
     if args.operand_count < 3 {
         return Ok(mutation);
     }
@@ -2549,7 +2547,7 @@ pub fn command_2d(
             mutation.write(Target::Rotate(actor), 0x0C, FieldValue::Zero);
         }
     }
-    // 2D1F08: SetSpeedLimit follows every post-process.
+    // The speed limit follows every post-process.
     if let Some((speed, frames)) = speed_limit {
         mutation.call(Call::RotateSpeedLimit {
             actor,
@@ -2657,8 +2655,7 @@ fn command_2d_rotate_target(
 }
 
 /// The option capture's stored target name: `None` for the null pointer,
-/// otherwise `strncpy(capture+0x90, name, 15)` over the zeroed field
-/// (CCharacterCapture 291180 / 2910DC after Initialize 291A8C).
+/// otherwise up to 15 bytes of the name over a zeroed field.
 fn capture_name(name: NodeName) -> Option<[u8; 16]> {
     let (NodeName::Inline(bytes) | NodeName::Default(bytes)) = name else {
         return None;
@@ -2694,8 +2691,8 @@ fn command_2d_option(
             value: u32::from(mode),
         },
     };
-    // USA2D1F30..2D1F60 (DEBUG 2F06B0/2F06E0): a null Option class returns
-    // 0 first; attribute 3 is set only once the class exists.
+    // A missing option class returns 0 first; attribute 3 is set only once
+    // the class exists.
     if !view.actor(actor).is_some_and(|actor| actor.option_class) {
         mutation.words_consumed = cursor;
         return Ok(mutation);
@@ -2738,8 +2735,8 @@ fn command_2d_option(
                 } else {
                     [0., 0., 0.]
                 },
-                // USA2D2108..2D211C, 2D21C4..2D21D8: the flag is bit 11 of the
-                // saved argument byte ([sp+0xC8], 2D162C), so it is always 0.
+                // The flag is bit 11 of the saved argument byte, so it is
+                // always 0.
                 local: (u32::from(args.argument) >> 11) & 1 != 0,
             };
             let name = capture_name(name);
@@ -2749,7 +2746,7 @@ fn command_2d_option(
                     .map_err(|_| unimplemented)?;
                 at = next;
                 let (number, variant) = view.resolve(number, variant).map_err(|_| unimplemented)?;
-                // USA2D2100: the decoded node name reaches SetTargetCharacter.
+                // The decoded node name becomes the target character's.
                 LookTarget::Character {
                     character: (number & 0xFFFF) as u16,
                     variant: (variant & 0xFFFF) as u16,
@@ -2757,7 +2754,7 @@ fn command_2d_option(
                     offset,
                 }
             } else {
-                // USA2D21BC: SetTargetMapObject takes the same name.
+                // A map-object target takes the same name.
                 LookTarget::MapObject { name, offset }
             };
             HeadLookRequest::Capture {
@@ -3013,8 +3010,8 @@ pub fn command_31(
             .is_some_and(|actor| actor.collision_class)
             .then_some(WalkCollisionOverride {
                 radius,
-                // USA2D1238..2D1244: record +10 and +14, the half extents
-                // SetupCollisionData copies from the volume (2A2298/2A22A0).
+                // The record's half extents, which the collision setup copies
+                // from the volume.
                 half_x: hundredths(first & 0xFFFF),
                 half_z: hundredths(first >> 16),
                 resetup: radius == 0.0,
@@ -3030,7 +3027,7 @@ pub fn command_31(
         writes,
         walk,
     };
-    // USA2D0EC8..2D1244: every flag form writes the RCAD and the walk record.
+    // Every flag form writes the RCAD and the walk record.
     mutation
         .requests
         .push(ActorRequest::AttributeSetup(setup.clone()));
@@ -3049,7 +3046,8 @@ pub fn command_32(
     command_32_with_duration(args, view, None)
 }
 
-/// The World supplies an indirect duration read from the originating SCR_DATA.
+/// The World supplies an indirect duration read from the originating script
+/// slot.
 /// Keeping that read outside the pure decoder preserves its shared RNG owner.
 pub(crate) fn command_32_with_duration(
     args: &DecodedArgs<'_>,
@@ -3069,7 +3067,7 @@ pub(crate) fn command_32_with_duration(
     let word0 = args.word(cursor).map_err(|_| unimplemented)?;
     let word1 = args.word(cursor + 1).map_err(|_| unimplemented)?;
     mutation.words_consumed = cursor + 2;
-    // USA2D07FC..2D0814 reads the duration before the name and manager record.
+    // The duration is read before the name and manager record.
     let duration = if args.argument & 0x10 != 0 {
         let Some(duration) = indirect_duration else {
             mutation.call(Call::GetEventValue { id: word1 & 0xFFFF });
@@ -3472,8 +3470,8 @@ pub fn command_36(
         7..=9 => NodeQuery::WorldEuler(selector - 7),
         10..=12 => NodeQuery::LocalEuler(selector - 10),
         14 => NodeQuery::AnimationSignal,
-        // USA2CFA38 / table entry 13 -> 2CFBE8: the result stays 0 and is
-        // still combined and written.
+        // Table entry 13: the result stays 0 and is still combined and
+        // written.
         _ => NodeQuery::None,
     };
     let combine = match (args.argument >> 2) & 7 {
@@ -3487,8 +3485,8 @@ pub fn command_36(
         _ => QueryCombine::Replace,
     };
     let value_id = (word0 & 0xFFFF) as u16;
-    // USA2CFBFC reads the destination once, after the node query; the
-    // QueryNode consumer performs that read.
+    // The destination is read once, after the node query; the QueryNode
+    // consumer performs that read.
     mutation.call(Call::QueryNode {
         actor,
         name,
@@ -3597,8 +3595,8 @@ pub fn command_37(
                     at += 1;
                     Some(word1)
                 }
-                // USA2CEFF0 -> 2CF310: any other sub applies the settings
-                // from `word0` itself, with the cursor still on word 1.
+                // Any other sub applies the settings from `word0` itself,
+                // with the cursor still on word 1.
                 _ => Some(word0),
             };
             if let Some(word) = settings_word {
@@ -3624,8 +3622,8 @@ pub fn command_37(
                     }
                     let word1 = args.word(at).map_err(|_| unimplemented)?;
                     at += 1;
-                    // USA2CF51C..2CF534: a zero level byte is taken as 1, so
-                    // the filter is created with shape 0.
+                    // A zero level byte is taken as 1, so the filter is
+                    // created with shape 0.
                     let low = (word1 & 0xFF) as u8;
                     actions.push(ChrEffect::CreateMosaic {
                         id,
@@ -3685,8 +3683,8 @@ pub fn command_37(
     }
     mutation.words_consumed = at;
     if !actions.is_empty() {
-        // Families 1 (tail), 2 (mosaic, 2CF450) and 0xFF all reach the
-        // character's CChrEffectManager.
+        // Families 1 (tail), 2 (mosaic) and 0xFF all reach the character's
+        // effect manager.
         mutation.requests.push(ActorRequest::ChrEffect {
             actor,
             actions: actions.clone(),
@@ -3862,8 +3860,8 @@ pub fn command_3a(
             index,
             node,
             offset,
-            // 2CE940/2CEA08: the rotate and alternate-product bits are
-            // cleared when their offset or posture is absent.
+            // The rotate and alternate-product bits are cleared when their
+            // offset or posture is absent.
             offset_flag: word0 & 0x0018_0000 == 0x0018_0000,
             posture,
             posture_flag: word0 & 0x0060_0000 == 0x0060_0000,
@@ -3931,8 +3929,8 @@ pub fn command_a0(
     match mode {
         1 => {
             if move_class {
-                // USA FallStart 0x2B2B1C..30 skips operand0 and prepends the
-                // live animation counter to these four source endpoints.
+                // The fall start skips operand 0 and prepends the live
+                // animation counter to these four source endpoints.
                 let mut params = [0.0f32; 4];
                 for (lane, slot) in params.iter_mut().enumerate() {
                     *slot = f32::from_bits(args.word(lane + 1).map_err(|_| unimplemented)?);
@@ -3942,8 +3940,8 @@ pub fn command_a0(
             }
         }
         4 => {
-            // Collision clear precedes optional Move Change10, then the real
-            // flag220 predicate. The grouped call retains that whole order.
+            // Collision clear precedes the optional move change 10, then the
+            // real battle predicate. The grouped call retains that whole order.
             mutation.fall_call(actor, FallControl::Land);
         }
         5 => {
@@ -3962,11 +3960,10 @@ pub fn command_a0(
             });
         }
         3 => {
-            // 2D9D28..2D9DD8: CheckComboBranch(word0 & 0xFF), the Control
-            // plugin's ComboBranchCallback, SetComboBranch. The callback and
-            // the branch's motion start draw on the session interpreter and
-            // its Random, which this planner's caller does not hold; a
-            // session script runs the arm in
+            // The combo branch check (`word0 & 0xFF`), the control plugin's
+            // callback and the branch set draw on the session interpreter and
+            // its Random, which this planner's caller does not hold; a session
+            // script runs the arm in
             // World::battle_motion_script_command_with_interpreter.
             mutation.words_consumed = 1;
             mutation.effects.push(Effect::Unimplemented(Unimplemented {
@@ -3980,9 +3977,8 @@ pub fn command_a0(
             mutation.words_consumed = 1
                 + usize::from(word0 & 0x0100_0000 != 0)
                 + usize::from(word0 & 0x0600_0000 == 0x0600_0000);
-            // 2DA064..2DA0DC: bit 24 names the subject in the next word
-            // (number, variant byte). One that is not live returns -1 before
-            // the flag220 test.
+            // Bit 24 names the subject in the next word (number, variant
+            // byte). One that is not live returns -1 before the battle test.
             let mut subject = actor;
             if word0 & 0x0100_0000 != 0 {
                 let word = args.word(1).map_err(|_| unimplemented)?;
@@ -3995,8 +3991,8 @@ pub fn command_a0(
                 subject = found;
             }
             if word0 & 0x0400_0000 != 0 {
-                // 2DA328..2DA470: DoDamageForVolty and its event value 0x11
-                // result, which also need the session interpreter.
+                // Volty damage and its event value 0x11 result, which also
+                // need the session interpreter.
                 mutation.effects.push(Effect::Unimplemented(Unimplemented {
                     opcode: 0xa0,
                     mode: sub_mode,
@@ -4011,7 +4007,7 @@ pub fn command_a0(
             }
         }
         12 => {
-            // 2DA4F4: `sltu a1, zero, s1` with s1 = arg >> 7 (2D9CB0).
+            // The flag is `arg >> 7 != 0`.
             mutation.call(Call::BattleMotion {
                 actor,
                 request: BattleMotion::StatusInvincible { set: flag },

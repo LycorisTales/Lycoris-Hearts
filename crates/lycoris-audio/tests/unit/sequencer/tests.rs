@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn native_headphone_and_mono_pan_laws_change_live_voice_registers() {
+fn headphone_and_mono_pan_laws_change_live_voice_registers() {
     let mut synth = Synth::new();
     synth.voices[0] = VoiceRecord {
         track: 0,

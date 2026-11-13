@@ -153,7 +153,7 @@ fn fresh_r1_has_the_proved_jack_title_state() -> io::Result<()> {
             .ok_or_else(|| io::Error::other("missing person zero"))?
             .to_bytes(),
         [0; PERSONAL_BYTES],
-        "AtFirstProcMain 0x003B60D0..0x003B637C copies ids 1..304, not id 0"
+        "the first-run setup copies ids 1..304, not id 0"
     );
     let jack = ready
         .state
@@ -179,7 +179,7 @@ fn fresh_r1_has_the_proved_jack_title_state() -> io::Result<()> {
             (584, 1, 1),
             (586, 1, 1),
         ],
-        "event 800/2 offsets 0x14..0x8C and SetEquipedItemByIndex 0x002ADC00"
+        "event 800/2 offsets 0x14..0x8C and the equipped-item setter"
     );
     assert_eq!(ready.state.config.current_character(), 1);
     assert_eq!(ready.state.config.party(), [1, 0, 0, 0, 0]);

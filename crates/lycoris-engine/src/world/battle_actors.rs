@@ -85,20 +85,20 @@ impl World {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattlePlugins {
     pub ids: [u16; 6],
-    /// Native instantiated plugin list, in insertion order, excluding nulls.
+    /// Instantiated plugin list, in insertion order, excluding nulls.
     pub cached_ids: [Vec<u16>; 6],
     pub activation_locked: bool,
-    /// Native AE bit0; independent of the attachment state machine.
+    /// The character's attached bit; independent of the attachment state machine.
     pub attached: bool,
-    /// Native AE bit1, requested by D0 and consumed by the actor owner.
+    /// The attach-request bit, set by a request and consumed by the actor owner.
     pub attach_pending: bool,
     pub attachment: i16,
     pub attack_parameter: i32,
     pub attack_slot: u16,
     pub attack_keys: [u8; 3],
-    /// Shot Param+28 captures the creator's resolved animation/set number.
+    /// The shot parameter's capture of the creator's resolved animation/set number.
     pub shot_attack_motion: u8,
-    /// Standard Param+A4/A5 remaps an authored animation to another APC set.
+    /// The standard parameter's remap of an authored animation to another APC set.
     pub attack_bypass: [u8; 2],
     pub catalog: ActionCatalog,
     pub pad: Option<PadControl>,
@@ -112,7 +112,7 @@ pub struct BattlePlugins {
     pub modes: [u32; 6],
     pub control_halt_masks: BTreeMap<u16, u8>,
     pub loader_started: bool,
-    /// Native Loader+20 reload task; independent of halted character Process.
+    /// The loader's reload task; independent of halted character Process.
     pub loader_reload_pending: bool,
     pub loader_status: u8,
     pub loader_animation_type: u8,
@@ -123,9 +123,9 @@ pub struct BattlePlugins {
     pub motion_attributes_ready: bool,
     pub parameter_status: u8,
     pub action_status: u8,
-    /// CollisionStandard/ForShot +38; Base exposes ready4.
+    /// The standard/shot collision status; the base collision reports ready (4).
     pub collision_status: u8,
-    /// CollisionStandard +39, set by the selected ModelingChanged hook.
+    /// Set by the selected collision's model-changed hook.
     pub collision_model_changed: bool,
     pub parameter_alias: Option<ActorId>,
     /// Param401/402 return zero from Deactivate and retain separate objects.
@@ -144,12 +144,12 @@ pub struct BattlePlugins {
     pub animation_counter_valid: bool,
     pub battle_start_hooked: bool,
     pub motion_kinds: BTreeMap<u8, u8>,
-    /// Motion-controller+08 defaults to root position and rotation reflection.
+    /// The motion controller's flags; default root position and rotation reflection.
     pub motion_flags: u16,
-    /// MotionController+0C, independent of the slot selected by script Ez calls.
+    /// The motion controller's slot, independent of the slot script Ez calls select.
     pub motion_slot: u8,
-    /// MotionController+2C/+2D/+30/+34. SetMotionRequest only stores this
-    /// request; Process consumes it before publishing the ordinary idle row.
+    /// The motion controller's stored group request. Setting it only stores
+    /// the request; Process consumes it before publishing the ordinary idle row.
     pub pending_motion_group: Option<MotionGroupRequest>,
     pub observed_motion_serial: u64,
     pub observed_direct_count: u32,
@@ -159,8 +159,8 @@ pub struct BattlePlugins {
     pub native_motion_kind: u8,
     pub grab_connection: Option<BattleGrabConnection>,
     pub grab_restore_follow: bool,
-    /// ActionStandard+27C owns the native sign-aura class until its
-    /// eligibility ends or the action plugin is destroyed.
+    /// The standard action owns the sign-aura class until its eligibility
+    /// ends or the action plugin is destroyed.
     pub full_volty_aura: Option<ActorId>,
 }
 
@@ -243,8 +243,8 @@ impl Default for BattlePlugins {
 }
 
 impl BattlePlugins {
-    /// Selected Move.IsMoving; inactive request caches cannot override the
-    /// native Base500 virtual (3AC550), which always returns1.
+    /// Whether the selected move plugin is moving; inactive request caches
+    /// cannot override the base move plugin (0x500), which always answers yes.
     pub(super) fn selected_move_is_moving(&self) -> io::Result<bool> {
         match self.ids[4] {
             0x500 => Ok(true),
@@ -255,10 +255,10 @@ impl BattlePlugins {
             )),
         }
     }
-    /// Action.Process queries the selected Move virtuals in this order:
-    /// IsMoving first, then GetStopStatus only after movement has stopped.
-    /// MoveStart/MoveStop preserve the result word, so that word alone does
-    /// not describe an active request (USA3987A8/3989E8).
+    /// The action process queries the selected move plugin in this order:
+    /// moving first, then the stop status only after movement has stopped.
+    /// Move start/stop preserve the result word, so that word alone does not
+    /// describe an active request.
     fn action_approach_status(&self) -> io::Result<ApproachStatus> {
         if self.selected_move_is_moving()? {
             return Ok(ApproachStatus::Moving);
@@ -270,9 +270,9 @@ impl BattlePlugins {
             ApproachStatus::Failed
         })
     }
-    /// ParamStandard::GetAttackParam 3AEB60 reads set +A5 for animation +A4,
-    /// so DoPray's (14, id) bypass 39A578 also redirects the action's own
-    /// motion-14 reads, e.g. the cast script at USA398BC8.
+    /// The standard parameter's attack lookup reads the bypass set for the
+    /// bypassed animation, so a prayer's (14, id) bypass also redirects the
+    /// action's own motion-14 reads, e.g. the cast script.
     fn action_catalog(&self) -> ActionCatalog {
         let mut catalog = self.catalog.clone();
         let [motion, set] = self.attack_bypass;
@@ -284,11 +284,11 @@ impl BattlePlugins {
         }
         catalog
     }
-    /// USA398754/398994 tests GetAvertStatus bit0, for character avoidance.
+    /// The action tests the avert status's bit 0, for character avoidance.
     /// Landscape-only avoidance sets bit1 and resets the abandonment timer.
     fn action_detouring(&self) -> io::Result<bool> {
         match self.ids[4] {
-            // Base GetAvertStatus3AC530 returns0, irrespective of caches.
+            // The base move plugin's avert status is 0, irrespective of caches.
             0x500 => Ok(false),
             0x501 | 0x502 => Ok(self.movement.detour_count & 1 != 0),
             _ => Err(io::Error::new(
@@ -506,9 +506,8 @@ fn absent(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-/// DeleteBtlCharacter 390DE8..390E14: CharacterDeleted goes to every other
-/// slot of the character array (manager+20), ascending; `beq s2, s5` skips
-/// the deleted slot.
+/// Deleting a battle character notifies every other slot of the character
+/// array, ascending, skipping the deleted slot.
 fn deletion_notification_order(characters: &[BattleCharacter], deleted: ActorId) -> Vec<ActorId> {
     let mut others: Vec<ActorId> = characters
         .iter()
@@ -533,8 +532,8 @@ fn deletion_stream<'a>(
         .map(|interpreter| &mut interpreter.random)
 }
 
-/// SuckStart 3949D4..394A1C: atan2f of the own - target deltas,
-/// fast_sincosf 1E8E60, and (0, _, radius) turned by `mula.s`/`madd.s`.
+/// The grab start's goal: atan2f of the own - target deltas, the fast
+/// sine/cosine, and (0, _, radius) turned by `mula.s`/`madd.s`.
 fn suck_goal_plane(start: [f32; 3], radius: f32) -> [f32; 3] {
     use crate::fall_control::ee;
     let yaw = crate::world::fall_ground::atan2f(start[0], start[2]);
@@ -639,7 +638,7 @@ impl World {
         self.battle.plugins.insert(
             id,
             BattlePlugins {
-                // USA3A19AC passes character+0A to ComThink::_LoadStart.
+                // The order's placement word is the AI loader's attachment.
                 attachment: order.placement_a,
                 ..BattlePlugins::default()
             },
@@ -724,8 +723,8 @@ impl World {
             character.volty_reference = None;
             character.ailment = parameters.ailment();
             self.battle.parameters.insert(id, parameters);
-            // USA3B0918 skips +88 only for teamF; every other fresh
-            // ParamStandard owns an empty TacticsUser before reaching status2.
+            // Only team 0xF skips this; every other fresh standard parameter
+            // owns an empty tactics user before reaching status 2.
             if order.flags.team() != 0xf {
                 self.battle
                     .progression
@@ -775,8 +774,8 @@ impl World {
                     .ids[index] = 0x400;
                 return Ok(-1);
             };
-            // Native +1C retains the creator's StatusParameter; the shot owns
-            // no separate pointer to persistent personal data.
+            // The shot retains the creator's status parameter and owns no
+            // separate pointer to persistent personal data.
             parameters.persistent_person = None;
             let source = self
                 .battle
@@ -839,8 +838,8 @@ impl World {
                 .plugins
                 .get_mut(&id)
                 .ok_or_else(|| absent("ComThink actor absent"))?;
-            // Capture the authored selector at activation, as USA3A1990
-            // does. -2 has no engine; -1 has no loader (3DFDFC).
+            // Capture the authored selector at activation. -2 has no engine;
+            // -1 has no loader.
             destination.ai_aux.algorithm = u16::try_from(destination.attachment).ok();
             destination.ai_aux.stage = if destination.ai_aux.algorithm.is_some() {
                 1
@@ -848,7 +847,7 @@ impl World {
                 4
             };
         } else if plugin == 0x301 && fresh {
-            // IsCanInterrupt3918D0 queries the active Loader's GetAnimType.
+            // The interrupt test queries the active loader's animation type.
             // A script may recreate Action while its loader is already ready.
             let animation_type = self
                 .battle
@@ -863,7 +862,7 @@ impl World {
             let untargetable = character.action.untargetable;
             character.action =
                 ActionState::new(character.controlled_hero, [0xff; 5], animation_type);
-            // ParamStandard+CA belongs to the retained parameter object.
+            // The untargetable byte belongs to the retained parameter object.
             character.action.untargetable = untargetable;
             let destination = self
                 .battle
@@ -883,8 +882,8 @@ impl World {
             destination.loader_reload_pending = false;
             destination.loader_status = 1;
         } else if plugin == 0x101 {
-            // Pad Initialize3A44D0 clears its own lock and calls
-            // AttackTarget SetLock(false, true).
+            // Pad control init clears its own lock and releases the attack
+            // target lock (without easing, with the announce).
             if fresh {
                 self.battle_release_attack_lock(assets, true)?;
             }
@@ -907,8 +906,9 @@ impl World {
                 .ok_or_else(|| absent("battle plugin actor absent"))?
                 .escape
                 .get_or_insert_with(EscapeControl::default);
-            // USA Escape::Activate3A10FC..3A1120 sets Character+0C bit11.
-            // Jack item8 reads it through CharaPara24 before its follow-up.
+            // Activating Escape sets the character's bit 11 (0x800). Jack's
+            // item 8 reads it through character parameter 24 before its
+            // follow-up.
             self.actors
                 .get_mut(id)
                 .ok_or_else(|| absent("escape field actor absent"))?
@@ -928,10 +928,10 @@ impl World {
             destination.collision_status = 2;
             destination.collision_model_changed = false;
         } else if matches!(plugin, 0x501 | 0x502) {
-            // MoveStandard3AA440 / MoveFly3A8800 construct distinct objects:
-            // Fly owns avert350, flying speed10, height200, height speed10.
-            // The port retains one Move slot, so a selection whose class
-            // differs from the retained state is a fresh construction.
+            // Standard and flying movement are distinct objects: flying owns
+            // avert 350, flying speed 10, height 200, height speed 10. One
+            // Move slot is retained, so a selection whose class differs from
+            // the retained state is a fresh construction.
             let kind = if plugin == 0x502 {
                 MovementKind::Flying
             } else {
@@ -973,8 +973,8 @@ impl World {
         self.battle_set_plugin_mode(id, index, mode)?;
         if group == 4 {
             self.battle_sync_shared_volty()?;
-            // SE hooks query the newly selected parameter's native B0
-            // pointer immediately, including cached Standard/Shot objects.
+            // SE hooks query the newly selected parameter's effect revisions
+            // immediately, including cached Standard/Shot objects.
             self.battle_stage_effect_revisions()?;
             self.battle_refresh_current_attack(id)?;
         }
@@ -996,8 +996,8 @@ impl World {
         }
         let clear_confusion = index == 3 && plugin.ids[index] == 0x402 && matches!(mode, 1 | 2);
         if clear_confusion {
-            // USA3AD590 releases the retained APC pointer and clears the
-            // shot's local confusion byte before publishing the new mode.
+            // The retained APC pointer is released and the shot's local
+            // confusion byte cleared before the new mode is published.
             plugin.attack_slot = 0;
             plugin.attack_keys = [0; 3];
             plugin.runtime_set_flags.clear();
@@ -1021,18 +1021,18 @@ impl World {
     ) -> io::Result<()> {
         let index = usize::from(plugin >> 8) - 1;
         if plugin == 0x102 {
-            // USA3A1820 calls ClearComThink2(false) before returning0.
-            // The engine remains cached; its native exit requests use the
-            // same script/random owner as this activation.
+            // Deactivating clears the AI (without a full reset) before
+            // answering 0. The engine remains cached; its exit requests use
+            // the same script/random owner as this activation.
             self.battle_ai_function_halt(assets, id, interpreter.as_deref_mut(), None)?;
         }
         if matches!(plugin, 0x401 | 0x402) {
             self.battle_retain_parameter(id, plugin)?;
         }
         if plugin == 0x101 {
-            // Pad Deactivate3A4410: AttackTarget SetLock(false, false), ease
-            // an active hit-camera scale (+5C) back over 24 frames, then
-            // retire the tactics announce (window 0x15, message 0x3ED).
+            // Pad control deactivation: release the attack target lock, ease
+            // an active hit-camera scale back over 24 frames, then retire the
+            // tactics announce (window 0x15, message 0x3ED).
             let hit_camera = self
                 .battle
                 .plugins
@@ -1053,15 +1053,15 @@ impl World {
             self.battle_window_message(0x15, 0x3ED)?;
         }
         if plugin == 0x103 {
-            // USA Escape::Deactivate3A10A4..3A10C8 clears only this bit;
-            // the Escape object itself remains in the plugin cache.
+            // Deactivating Escape clears only this bit; the Escape object
+            // itself remains in the plugin cache.
             self.actors
                 .get_mut(id)
                 .ok_or_else(|| absent("escape field actor absent"))?
                 .fall_character_bits &= !0x800;
         }
-        // Base38AE00, Pad3A44B4, Move3AC740/Fly3A67D0 and both
-        // Collision3A0BA0/39F840 return1. ComThink/Escape and Params return0.
+        // Deactivating the base, pad, move, flying and both collision
+        // plugins answers 1 (deleted); ComThink/Escape and parameters answer 0.
         let deleted = plugin & 255 != 0 && !matches!(plugin, 0x102 | 0x103 | 0x401 | 0x402);
         if plugin == 0x301 && deleted {
             let formation = self
@@ -1154,7 +1154,7 @@ impl World {
             character.action.untargetable = untargetable;
             self.battle.presentation.colour_controllers.remove(&id);
         }
-        // A null parameter exposes its native zero/default virtual results,
+        // A null parameter exposes its zero/default results,
         // while the private status object remains alive for existing aliases.
         if index == 3 {
             self.battle_clear_parameter_view(id)?;
@@ -1173,7 +1173,7 @@ impl World {
             .plugins
             .get(&id)
             .ok_or_else(|| absent("battle plugin actor absent"))?;
-        // GetAttachStatus3A5100 exposes the reload sentinel FF as status1.
+        // The attach status exposes the reload sentinel 0xFF as status 1.
         let loader_status = if plugin.loader_status == 0xff {
             1
         } else {
@@ -1199,8 +1199,8 @@ impl World {
         self.battle_attach_attack_parameters_with_flags(id, flags.as_ref())
     }
 
-    /// Camp Exit2 calls Action virtual128 only when Loader::Reload returns1
-    /// (USA38A224..40). Base/Shot Action::ResetAction is empty (USA38A280).
+    /// The camp exit resets the action only when the loader's reload answers
+    /// 1. The base/shot action's reset is empty.
     pub(crate) fn battle_reset_action(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1243,7 +1243,7 @@ impl World {
                     )
                 })
             });
-        // Character+5C's runtime hierarchy root uses the retained character
+        // The character model's runtime hierarchy root uses the retained character
         // quaternion. Copy it directly so its sign is not lost through Euler.
         let quaternion = if has_root {
             actor.rotate.current_quaternion()
@@ -1279,8 +1279,8 @@ impl World {
         self.battle_sync_actor_facts(id)
     }
 
-    /// USA403738..4037BC refreshes the selected current hero, instance0,
-    /// after the Tec list closes. Missing battle characters are a native no-op.
+    /// Refreshes the selected current hero, instance 0, after the technique
+    /// list closes. Missing battle characters are a no-op.
     pub(crate) fn battle_camp_reflect_hero_combo(
         &mut self,
         selected: u16,
@@ -1311,8 +1311,8 @@ impl World {
         Ok(())
     }
 
-    /// ParamStandard::ReflectHeroComboChain3AEB00 changes only its shared
-    /// group's five chain bytes. SelectInfo and runtime attack state survive.
+    /// Reflecting the hero's combo chain changes only the shared group's five
+    /// chain bytes. Attack-select info and runtime attack state survive.
     pub(crate) fn battle_reflect_hero_combo_with_flags(
         &mut self,
         id: ActorId,
@@ -1324,7 +1324,7 @@ impl World {
             .get(&id)
             .ok_or_else(|| absent("combo reflection plugin absent"))?;
         if plugin.ids[3] != 0x401 || !matches!(plugin.attack_slot, 1 | 0x108) {
-            return Ok(()); // Base/Shot3AC910 and nonhero3851F4 are empty.
+            return Ok(()); // Base, shot and non-hero parameters do nothing.
         }
         let (slot, keys) = (plugin.attack_slot, plugin.attack_keys);
         let tables = self
@@ -1333,7 +1333,7 @@ impl World {
             .as_ref()
             .ok_or_else(|| absent("combo reflection has no prepared APC tables"))?;
         let Some(group) = tables.attack(slot, keys) else {
-            return Ok(()); // Native Param+9C is NULL when MakeAttackParam failed.
+            return Ok(()); // No attack group when building it failed.
         };
         let combo = crate::combat::action::reflect_hero_combo(
             slot,
@@ -1358,8 +1358,8 @@ impl World {
         {
             return Err(absent("shared APC group user has no battle character"));
         }
-        // SearchAttackParam384660 compares the full zero-initialized native
-        // tag; Make384838 increments the reference count of matching groups.
+        // The group search compares the full zero-initialized tag; building
+        // one increments the reference count of matching groups.
         for plugin in self.battle.plugins.values_mut() {
             if plugin.ids[3] == 0x401 && plugin.attack_slot == slot && plugin.attack_keys == keys {
                 plugin.catalog.compensation_frames = frames.clone();
@@ -1517,9 +1517,9 @@ impl World {
             .ok_or_else(|| absent("item attack plugin absent"))?;
         plugin.item_attacks = Some(attacks);
         plugin.item_target = target;
-        // USA ParamForShot::SetAttackParamItemID3AD2C0 replaces the copied
-        // set at +30 without writing the parameter index at +2C. Authored
-        // item scripts select that index before installing the copy.
+        // The shot parameter's item attack replaces the copied set without
+        // writing the parameter index. Authored item scripts select that
+        // index before installing the copy.
         self.battle
             .character_mut(id)
             .ok_or_else(|| absent("battle character absent"))?
@@ -1567,7 +1567,7 @@ impl World {
         } else {
             motion
         };
-        // Both concrete getters narrow the resolved index to the native byte.
+        // Both concrete getters narrow the resolved index to a byte.
         let index = usize::from(parameter as u8);
         if plugin.ids[3] == 0x402 && plugin.modes[3] == 1 {
             return Ok(plugin
@@ -1595,7 +1595,7 @@ impl World {
             .and_then(|group| group.set(u16::from(motion)))
             .and_then(|set| set.parameter(index).map(|parameter| (set, parameter)))
         else {
-            // Missing native data returns the global dummy AP and its owning
+            // Missing data returns the global dummy AP and its owning
             // dummy set. It never inherits an authored set's runtime flag.
             return Ok(RuntimeAttack::native_dummy());
         };
@@ -1621,8 +1621,8 @@ impl World {
         self.battle_attack_for_motion(id, motion, parameter)
     }
 
-    /// ParamStandard::GetAnimationNumberForAttackParam3AE570 and the shot's
-    /// captured +28 getter. It is a set ID, independent of the shot's motion.
+    /// The animation number for the attack parameter, or the shot's captured
+    /// one. It is a set ID, independent of the shot's motion.
     fn battle_animation_for_attack(&self, id: ActorId) -> io::Result<u8> {
         let plugin = self
             .battle
@@ -1657,7 +1657,7 @@ impl World {
         Ok(())
     }
 
-    /// IsAnimOn reads the live selected animation owner. Slot3 can finish
+    /// The animation test reads the live selected animation owner. Slot 3 can finish
     /// loading after the main action catalog was built; read its prepared
     /// bytes here without issuing file I/O or substituting the main set.
     fn battle_action_catalog_snapshot(&self, id: ActorId) -> io::Result<ActionCatalog> {
@@ -1712,7 +1712,7 @@ impl World {
         let mut staged_random = random.clone();
         let effects = match operation(&mut staged, &catalog, &mut staged_random) {
             Ok(effects) => effects,
-            // Native action refusal still publishes prior latch/flag writes.
+            // An action refusal still publishes prior latch/flag writes.
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 self.battle_publish_runtime_set_write(id, &mut staged)?;
                 *self
@@ -1793,8 +1793,8 @@ impl World {
         self.apply_battle_action_effects_with_scripts(assets, id, &effects, interpreter)
     }
 
-    /// RDC_LD_ORDER pins are admitted before Run, without applying them to a
-    /// live actor. Every source selector retains its native packing rule.
+    /// Character load-order pins are admitted before Run, without applying
+    /// them to a live actor. Every source selector retains its packing rule.
     pub(crate) fn battle_prepare_character_orders(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1810,8 +1810,8 @@ impl World {
         Ok(())
     }
 
-    /// One RDC_LD_ORDER row of LoadCharacterDatas2AD1F0: permanent model,
-    /// animation and action references, all or nothing.
+    /// One character load-order row: permanent model, animation and action
+    /// references, all or nothing.
     pub(crate) fn admit_character_order(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1908,9 +1908,9 @@ impl World {
                 .actors
                 .get(id)
                 .and_then(|actor| actor.modelling_selector);
-            // Loader::_LoadStart3A5E0C passes t1=0. The separate t0=1 is
-            // the resource request, not automatic hidden handler attachment.
-            // _Attach3A5A24 later attaches the visible model at status2.
+            // The loader's load start asks for no handler attachment; its
+            // separate flag is the resource request, not automatic hidden
+            // handler attachment. Attaching later shows the model at status 2.
             if self.load_shared_actor_model_with_scripts(
                 assets,
                 interpreter.as_deref_mut(),
@@ -1963,8 +1963,8 @@ impl World {
                     }
                 }
             }
-            // Reload retains its existing action-script controller. Native
-            // _LoadStart3A6424 starts action20 only from controller state0.
+            // Reload retains its existing action-script controller. The load
+            // start runs action 20 only from controller state 0.
             let action_present =
                 !reload && assets.character_file_span(character, 7, 0x14)?.is_some();
             if action_present && !self.load_actor_action(assets, id, 0x14)? {
@@ -1985,11 +1985,11 @@ impl World {
             }
             plugin.loader_status = 1;
             if reload && changed & 1 != 0 {
-                // Process3A5698 notifies selected plugins only after a
-                // body change, before replacing the attack parameters.
+                // The loader notifies selected plugins only after a body
+                // change, before replacing the attack parameters.
                 self.battle_collision_modeling_changed(id)?;
             }
-            // Process3A56A0..C4 replaces APC only when model/animations changed.
+            // APC is replaced only when the model/animations changed.
             // A no-change camp exit preserves runtime set bytes and AI state.
             if !reload || changed & 3 != 0 {
                 self.battle_attach_attack_parameters_with_flags(
@@ -1998,7 +1998,7 @@ impl World {
                 )?;
             }
             if reload {
-                // Native Process's FF arm returns after LoadStart/APC hooks.
+                // The loader's reload arm returns after the load-start/APC hooks.
                 self.battle_update_attach_status(id)?;
                 return Ok(());
             }
@@ -2097,7 +2097,7 @@ impl World {
             .actors
             .get(id)
             .ok_or_else(|| absent("motion source actor absent"))?;
-        // IsAnimExist39131C and SetMotionDirect2391480 use Controller+0C,
+        // The animation test and direct motion use the controller's slot,
         // even while a scripted Ez request temporarily selects a field slot.
         let slot = usize::from(self.battle.plugins[&id].motion_slot);
         let source = actor
@@ -2214,8 +2214,8 @@ impl World {
                         } else {
                             speed
                         };
-                    // SetMove supplies speed to SetMotionRequest's +30. It
-                    // must not change the currently running direct motion.
+                    // The move supplies speed to the motion request. It must
+                    // not change the currently running direct motion.
                     if let Some(request) = self
                         .battle
                         .plugins
@@ -2349,7 +2349,7 @@ impl World {
         Ok(())
     }
 
-    /// SetIdleForce392ED0 invokes the real animation Stop before zeroing the
+    /// Forcing idle invokes the real animation Stop before zeroing the
     /// controller's direct counter, bend timer and request/kind latches.
     fn battle_force_idle_motion_reset(
         &mut self,
@@ -2523,7 +2523,7 @@ impl World {
     }
 
     /// Preserve the setter's actual direct arguments. Pose, provoke and the
-    /// suck loop differ from ordinary SetAttack's negative blend/once play.
+    /// grab loop differ from an ordinary attack's negative blend/once play.
     fn battle_direct_motion_request(
         &mut self,
         id: ActorId,
@@ -2614,9 +2614,9 @@ impl World {
                 end_frame: request.end_frame,
                 ..AnimationRequest::default()
             };
-            // SetMotionDirect2 391498..3914B0: SwitchMotionDirect's refusal
-            // (SetAnimation's IsAnimOn, dedupe or full ring) returns -1 to the
-            // setter before any of the 3914B8..3914DC writes below.
+            // The direct motion switch's refusal (animation absent, dedupe or
+            // full ring) returns -1 to the setter before any of the writes
+            // below.
             if !self.animation.park_direct(&mut self.actors, id, native) {
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
@@ -2624,7 +2624,7 @@ impl World {
                 ));
             }
         }
-        // 3914B8..3914DC also performs these writes for a suppressed duplicate.
+        // These writes also happen for a suppressed duplicate.
         let plugin = self
             .battle
             .plugins
@@ -2654,7 +2654,7 @@ impl World {
         Ok(())
     }
 
-    /// MotionController.Process391AE8 restarts a held bend exactly once when
+    /// The motion controller restarts a held bend exactly once when
     /// t0+t1 crosses zero. The remaining once-play clip reaches queued idle.
     fn battle_process_bend_timer(
         &mut self,
@@ -2701,11 +2701,10 @@ impl World {
             ..AnimationRequest::default()
         };
         if !self.animation.park_direct(&mut self.actors, id, request) {
-            // Process391B64..391B78: SetMotionDirect2's -1 (IsAnimOn, dedupe
-            // or full ring refused the replay) calls the motion switch's
-            // StopAnimation 29B6D0 through vtable +0x18, which stops the held
-            // clip and clears +0x354/+0x35C/+0x364/+0x36C/+0x371. Process then
-            // goes on; the spent timer never asks again.
+            // A refused replay (animation absent, dedupe or full ring) stops
+            // the motion switch's animation, which stops the held clip and
+            // clears its script state. Process then goes on; the spent timer
+            // never asks again.
             if let Some(interpreter) = interpreter {
                 crate::animation_script::stop_current(self, assets, interpreter, id)?;
                 return Ok(());
@@ -2819,9 +2818,9 @@ impl World {
         Ok(())
     }
 
-    /// ActionStandard::SetDamageInvincibleDisable39E9E0 removes the first
-    /// matching subject from its native re-hit lock list. Base action is a
-    /// no-op, so the retained Standard state is untouched while inactive.
+    /// The standard action removes the first matching subject from its re-hit
+    /// lock list. The base action does nothing, so the retained standard state
+    /// is untouched while inactive.
     pub(crate) fn battle_damage_invincibility_disable(
         &mut self,
         victim: ActorId,
@@ -2931,8 +2930,8 @@ impl World {
             return Ok(-1);
         };
         match message {
-            // SendMessage calls the selected action's virtual74. Base300's
-            // setter39E360 is empty; Standard301's39EAA0 owns byte2CF.
+            // Messages go to the selected action. The base action (0x300)
+            // ignores this one; the standard action (0x301) stores it.
             2 if standard => character.action.prohibit_conversation = payload as u8,
             2 => {}
             3 => character.action.use_fb_request = payload != 0,
@@ -3031,9 +3030,9 @@ impl World {
             })?;
             self.battle_ai_attach(assets, id, live)?;
         }
-        // Character::Attach38A708..76C visits each plugin below phase3.
-        // Collision attaches at aggregate2; waiting for aggregate4 here
-        // would deadlock on its own newly initialized phase2.
+        // Attaching a character visits each plugin below status 3. Collision
+        // attaches at aggregate 2; waiting for aggregate 4 here would
+        // deadlock on its own newly initialized status 2.
         self.battle_collision_attach(id)?;
         if !self.battle.plugins[&id].battle_start_hooked && self.battle.parameters.contains_key(&id)
         {
@@ -3043,9 +3042,9 @@ impl World {
                     "battle-start effects need shared random owner",
                 )
             })?;
-            // Attach38A808..810 calls each element's BtlStart with no flag;
-            // QueerState's silent onset comes from task4's state alone
-            // (2E9B90..2E9D34), so a mid-battle attach is not "setup".
+            // Attaching calls each element's battle start with no flag; the
+            // ailment's silent onset comes from task 4's state alone, so a
+            // mid-battle attach is not "setup".
             self.battle_character_battle_start_effects(assets, id, &mut live.random, false)?;
             self.battle
                 .plugins
@@ -3096,8 +3095,8 @@ impl World {
             }
             self.battle_set_ailment(assets, id, ailment, -1.0)?;
             if ailment != 0 && ailment == snapshot.ailment && snapshot.team == 0 && !rebirth {
-                // Carried field ailments use the ParamStandard+74 constructor
-                // path and suppress the battle-onset line. Avoid a duplicate
+                // Carried field ailments use the standard parameter's
+                // constructor path and suppress the battle-onset line. Avoid a duplicate
                 // queued initializer when the retained ailment already matches.
                 self.battle.progression.pending_effects.retain(|effect|!matches!(effect,crate::combat::effects::EffectCommand::SetAilment{actor,..}if *actor==id));
                 let live = interpreter.as_deref_mut().ok_or_else(|| {
@@ -3171,10 +3170,10 @@ impl World {
             number as u32
         };
         if stand != 0 {
-            // USA2735C8..2735EC reads the primary landscape, returning -1
-            // while it is absent or detached (status2000). A staged raw map
-            // is not a stand owner, and displayed may still name the old map.
-            // SetToStandPos3A5894..58B0 uses zero position/posture on failure.
+            // The stand lookup reads the primary landscape, returning -1
+            // while it is absent or detached (status 0x2000). A staged raw
+            // map is not a stand owner, and displayed may still name the old
+            // map. Placing at the stand uses zero position/posture on failure.
             let primary = &self.map.slots.slots()[0];
             let map = primary
                 .resource
@@ -3239,8 +3238,8 @@ impl World {
         Ok(())
     }
 
-    /// Process391BD8..391C88 consumes the stored group request at priority3.
-    /// A lower-priority refusal still clears the native latch; it does not
+    /// Process consumes the stored group request at priority 3.
+    /// A lower-priority refusal still clears the latch; it does not
     /// cancel the action-kind callback that follows the request.
     fn battle_consume_motion_group(&mut self, id: ActorId, kind: u8) -> io::Result<()> {
         let actor = self
@@ -3308,9 +3307,8 @@ impl World {
         if let Some((_, row)) = actor.animation.field_immediate.as_mut() {
             row.pending_blend = Some(if blend == 0.0 { f32::MAX } else { blend });
         }
-        // USA391C7C/391D8C: only an admitted group request with UseFbRequest
-        // selects type1. A missing field package leaves the slot unchanged
-        // (SetMSActiveSlotByType2BB938..2BB958).
+        // Only an admitted group request that uses the field request selects
+        // type 1. A missing field package leaves the slot unchanged.
         if use_field
             && let Some((slot, _)) =
                 crate::animation_request_scheduler::ez_active_slot(&actor.animation_sets, 1)
@@ -3326,16 +3324,16 @@ impl World {
         id: ActorId,
         interpreter: &mut Interpreter,
     ) -> io::Result<()> {
-        // USA391AD8..391AE0 restores Controller+0C to MotionSwitch+370 on
-        // every Process. Scripted Ez idle/walk may have selected a field
-        // package while ActionBase owned the character between lessons.
+        // Every Process restores the motion switch's active slot from the
+        // controller. Scripted Ez idle/walk may have selected a field package
+        // while the base action owned the character between lessons.
         self.actors
             .get_mut(id)
             .ok_or_else(|| absent("motion actor absent"))?
             .animation
             .motion_active_slot = self.battle.plugins[&id].motion_slot;
-        // Process391AE4 clears the one-frame interrupt lock (+29), while
-        // OnFreeze's independent +13 mask remains owned by its release path.
+        // Process clears the one-frame interrupt lock, while the freeze's
+        // independent mask remains owned by its release path.
         self.battle
             .character_mut(id)
             .ok_or_else(|| absent("motion character absent"))?
@@ -3431,7 +3429,7 @@ impl World {
             action.unfreeze_requested = false;
             action.priority_floor = None;
         }
-        // Process391CD8..391D3C supplies idle even without literal clip1;
+        // Process supplies idle even without literal clip 1;
         // the active motion processor owns missing-clip handling.
         if self.battle.character(id).is_some_and(|character| {
             character.action.initial_idle_request
@@ -3482,14 +3480,14 @@ impl World {
                 .motion_kinds
                 .insert(1, 1);
         }
-        // Process391D98 consumes the constructor latch after the idle
+        // Process consumes the constructor latch after the idle
         // fallback, including when the animation switch refuses priority.
         self.battle
             .character_mut(id)
             .ok_or_else(|| absent("battle character absent"))?
             .action
             .initial_idle_request = false;
-        // ActionStandard calls SetIdle(-1) immediately after Process. It is
+        // The standard action sets idle (-1) immediately after Process. It is
         // a queued request; it does not end the active attack or down clip.
         if self
             .battle
@@ -3511,7 +3509,7 @@ impl World {
                 0
             };
             let motion = 1 + 50 * variant;
-            // _SetIdle392FC8 falls back to variant0 after the requested
+            // Setting idle falls back to variant 0 after the requested
             // variant misses; it submits that request without a second test.
             self.battle
                 .character_mut(id)
@@ -3523,7 +3521,7 @@ impl World {
         Ok(())
     }
 
-    /// Native CBtlCharacter::Process visits the six active plugin groups in
+    /// The battle character's Process visits the six active plugin groups in
     /// this exact order. Field Move/Rotate/FAS still advance in their own stage.
     pub(crate) fn battle_actor_run(
         &mut self,
@@ -3622,8 +3620,8 @@ impl World {
                 approach: plugin.action_approach_status()?,
                 detouring: plugin.action_detouring()?,
                 direction_difference: plugin.direction_difference,
-                // Process398820 and the charge/item/backstep gates query
-                // the action's retained +288 target, not Param.GetTarget().
+                // The action process and the charge/item/backstep gates query
+                // the action's retained target, not the parameter's target.
                 target_holding: character
                     .action
                     .attack_target
@@ -3662,9 +3660,8 @@ impl World {
                 grabbed_victim_struggle: victim
                     .and_then(|victim| self.battle.plugins.get(&victim.actor))
                     .map_or(0.0, |plugin| plugin.struggle),
-                // USA 0x398A88: GetProcessTask(4)+0x1C; the port's battle
-                // managers (CreateBattleManagers) include the conversation
-                // manager.
+                // The battle task's conversation manager; the battle managers
+                // include it.
                 conversation_manager: self.battle.managers_present,
             };
             let catalog = plugin.action_catalog();
@@ -3912,12 +3909,12 @@ impl World {
             } else {
                 [0.0; 3]
             };
-            // USA394ABC..394AE8 is OWN minus TARGET. Both knots are
+            // The start is OWN minus TARGET. Both knots are
             // directions in the target handler's frame, not world positions.
             use crate::fall_control::ee;
             let start: [f32; 3] = std::array::from_fn(|lane| ee::sub(own[lane], destination[lane]));
-            // SuckStart 3949B8..394A1C: `add.s` radii, atan2f of the `sub.s`
-            // deltas, fast_sincosf 1E8E60, and (0, y, radius) turned by
+            // The grab start: `add.s` radii, atan2f of the `sub.s` deltas,
+            // the fast sine/cosine, and (0, y, radius) turned by
             // `mula.s`/`madd.s`.
             let radius = ee::add(
                 actor.camera_walk.map_or(0.0, |walk| walk.radius),
@@ -3940,8 +3937,8 @@ impl World {
                     [start, goal],
                 )?;
             }
-            // USA394934 uses the common Move connection, with no extra
-            // SetTargetObjectName call. Its priority delta has one owner.
+            // The grab uses the common Move connection, with no extra target
+            // object name. Its priority delta has one owner.
             self.movement_connect_character(id, 1, identity.0, identity.1);
             let params = &mut self
                 .actors
@@ -3957,7 +3954,7 @@ impl World {
             params.offset = [offset[0], offset[1], offset[2], 1.0];
             (controller, offset)
         } else {
-            // The native NULL Move branch skips Hermite and connection setup.
+            // The NULL Move branch skips Hermite and connection setup.
             (None, [0.0; 3])
         };
         if let Some(previous) = self
@@ -3997,7 +3994,7 @@ impl World {
         self.battle_clear_ailment(assets, id, true)?;
         self.battle_sync_actor_facts(id)?;
         // Source setup keeps the connection even if its grab-loop attack
-        // refuses. The ordinary native -1 is therefore a quiet refusal.
+        // refuses. The ordinary -1 is therefore a quiet refusal.
         match self.dispatch_battle_action(assets, id, random, |character, catalog, _| {
             character.action.do_attack(
                 crate::combat::action::AttackRequest::GrabLoop,
@@ -4041,7 +4038,7 @@ impl World {
                     .progression
                     .hermite
                     .sample(controller, connection.time)?;
-                // Process394488..394494 changes ONLY the radial quad. A
+                // The grab process changes ONLY the radial quad. A
                 // scripted reconnect retains its current type/target/limits.
                 self.actors
                     .get_mut(id)
@@ -4101,8 +4098,8 @@ impl World {
         if let Some(controller) = connection.controller {
             self.battle.progression.hermite.release(controller)?;
         }
-        // USA3945B4 restores whichever shared connection is current now,
-        // including one replaced by Command2A during this grab.
+        // Restore whichever shared connection is current now, including one
+        // replaced by command 0x2A during this grab.
         self.movement_connect_stop(id);
         let actor = self
             .actors
@@ -4138,7 +4135,7 @@ impl World {
                 .placement
                 .position
                 .as_array();
-            // SuckEnd 3947B0..3947C8: atan2f of the `sub.s` deltas own - target.
+            // The grab end: atan2f of the `sub.s` deltas own - target.
             let yaw = crate::world::fall_ground::atan2f(
                 crate::fall_control::ee::sub(own[0], target[0]),
                 crate::fall_control::ee::sub(own[2], target[2]),
@@ -4335,7 +4332,7 @@ impl World {
         })
     }
 
-    /// Standard InitCollisionFlag3A08A0 writes the selected field class only.
+    /// The standard collision's flag init writes the selected field class only.
     fn battle_collision_init_flags(&mut self, id: ActorId) -> io::Result<()> {
         let actor = self
             .actors
@@ -4358,8 +4355,8 @@ impl World {
             return Ok(());
         }
         if plugin.ids[5] == 0x601 {
-            // Standard Attach3A08DC..3A090C initializes flags and authored
-            // attack spheres before publishing phase4. Shot39FE60 only sets4.
+            // The standard collision's attach initializes flags and authored
+            // attack spheres before publishing status 4; the shot's only sets 4.
             self.battle_collision_init_flags(id)?;
             self.battle_set_collision_area(id, 350.0, f32::from_bits(0x4006_0a92))?;
         }
@@ -4373,8 +4370,8 @@ impl World {
             .plugins
             .get_mut(&id)
             .ok_or_else(|| absent("collision model-change plugin absent"))?;
-        // Character38A2A0 calls the selected virtual+20. Standard3A0B70
-        // sets+39; Shot retains Base38A310's no-op.
+        // The character calls the selected collision's model-changed hook.
+        // The standard collision sets its flag; the shot keeps the base no-op.
         if plugin.ids[5] == 0x601 {
             plugin.collision_model_changed = true;
         }
@@ -4388,7 +4385,7 @@ impl World {
             .get(&id)
             .ok_or_else(|| absent("collision process plugin absent"))?;
         let reinitialize = plugin.ids[5] == 0x601 && plugin.collision_model_changed;
-        // Process3A06E8..3A0714 defers only flag reset to aggregate ready4.
+        // Process defers only the flag reset to aggregate ready (4).
         // Ordinary collision eligibility below uses its own phase, even if a
         // different plugin is temporarily loading during an equipment reload.
         if reinitialize && self.battle_update_attach_status(id)? == 4 {
@@ -4412,9 +4409,9 @@ impl World {
         if !self.battle_collision_process_ready(id)? {
             return Ok(());
         }
-        // Standard.Process3A07A8..3A081C publishes Action.IsNoDown to the
-        // field Collision+68 bit4 before DoProcess's attack-window filter.
-        // ForShot does not write it; the base Action virtual returns false.
+        // The standard collision publishes the action's no-down state to the
+        // field collision's bit 4 before the attack-window filter. The shot
+        // collision does not write it; the base action answers false.
         if self.battle.plugins[&id].ids[5] == 0x601
             && self
                 .actors
@@ -4455,9 +4452,9 @@ impl World {
         };
         let candidates = collect_candidates(&self.battle.characters, source, &mut geometry)?;
         for candidate in candidates {
-            // DoProcess3A0638..3A0658 calls the victim Action's vtC0
-            // SetIntersectedPoint and vt190 DoDamage. Base Action's are
-            // no-ops (39F360, 39F5B0 returns -1): only Standard is damaged.
+            // The hit sets the victim action's intersected point and deals
+            // damage. The base action's are no-ops (damage answers -1): only
+            // the standard action is damaged.
             if !self.battle_victim_takes_damage(candidate.victim) {
                 continue;
             }
@@ -4575,8 +4572,8 @@ impl World {
             item_table: &items,
         };
         let outcome = resolve_hit(&mut characters, &request, facts, &mut random, &mut host)?;
-        // ForShot borrows attack stats/revisions, while its HP mutation
-        // virtuals are native stubs. A hit cannot write through its +1C.
+        // The shot parameter borrows attack stats/revisions, while its HP
+        // mutations are stubs. A hit cannot write through its captured status.
         self.battle.characters = characters;
         self.battle.effects = effects;
         self.battle.parameters = parameters;
@@ -4584,7 +4581,7 @@ impl World {
         self.battle.progression = progression;
         self.session_seed = seed;
         // A hit may create an owner without the World Execute wrapper. Record
-        // its native tail before any ensuing animation/script callback can
+        // its owner-order tail before any ensuing animation/script callback can
         // create another field or combat owner.
         self.battle_sync_effect_owner_order()?;
         self.battle_commit_effect_revisions(&revision_stage)?;
@@ -4620,8 +4617,8 @@ impl World {
             .is_some_and(|plugin| plugin.ids[2] == 0x301)
     }
 
-    /// USA39F040: the selected victim's action owns the direct damage call.
-    /// _DoDamage selects attacker APC set12 and the supplied parameter index.
+    /// The selected victim's action owns the direct damage call, which
+    /// selects attacker APC set 12 and the supplied parameter index.
     pub(crate) fn battle_do_damage_for_volty(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -4630,7 +4627,7 @@ impl World {
         victim: ActorId,
         parameter: u8,
     ) -> io::Result<i32> {
-        // Base Action's DoDamageForVolty39F5C0 returns -1 without effect.
+        // The base action's Volty damage answers -1 without effect.
         if attacker == victim
             || self.battle.character(attacker).is_none()
             || self.battle.character(victim).is_none()
@@ -4740,7 +4737,7 @@ impl World {
                         false,
                         &mut interpreter.random,
                     )?;
-                    // SetDamage3AF370..3AF3B0: queer onset, field emotion,
+                    // Setting damage: ailment onset, field emotion,
                     // then withdraw only the waiting low-HP conversation.
                     self.battle_add_emotion(victim, -25)?;
                     self.battle_delete_waiting_conversation(
@@ -4846,13 +4843,13 @@ impl World {
         if item.target_type == 4 && item.revive_identity.is_none() {
             return Err(absent("revive item target has no native identity"));
         }
-        // USA DoUseItem39AA38 retains the recipient in Action+288 only.
-        // The user's Param target remains the combat target, including when
-        // the recipient is self or the action refuses the item request.
+        // Using an item retains the recipient as the action's target only.
+        // The user's parameter target remains the combat target, including
+        // when the recipient is self or the action refuses the item request.
         match self.dispatch_battle_action(assets, id, random, |character, _, _| {
-            // USA39A908 reads Action+45 = MotionController+29, written by
-            // ResetMotion393080. Camp Exit2 deliberately sets this latch
-            // before BtlItemUse, bypassing the ordinary interrupt query.
+            // The action reads the motion controller's interrupt lock, set on
+            // motion reset. The camp exit deliberately sets this latch before
+            // the battle item use, bypassing the ordinary interrupt query.
             character
                 .action
                 .do_use_item(item, character.action.motion_locked)
@@ -4863,8 +4860,8 @@ impl World {
         }
     }
 
-    /// Manager390DA0 performs notifications before the slot is retired. Field
-    /// CharacterRelease passes keep_field=true to this same path.
+    /// The manager performs notifications before the slot is retired. Field
+    /// character release passes keep_field=true to this same path.
     pub(crate) fn battle_delete_character(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -4922,13 +4919,12 @@ impl World {
             ));
         }
         self.battle_sync_parameter_aliases()?;
-        // USA DeleteBtlCharacter 390DA0, in its order:
-        // (A) 390DE8..390E14: CBtlCharacter::CharacterDeleted 38A320 on every
-        //     other slot, ascending; each runs plugin groups 1..6 (vt+1C),
-        //     then relinks its creator (+A8).
+        // Deleting a battle character, in order:
+        // (A) Every other slot, ascending, is told of the deletion; each runs
+        //     plugin groups 1..6, then relinks its creator.
         for other in deletion_notification_order(&self.battle.characters, id) {
-            // Group 1, control: ComThink 3A1530 (may draw Random) and its
-            // Sefaid navigator; Formation104's navigator callback 3A21A0.
+            // Group 1, control: ComThink (may draw Random) and its Sefaid
+            // navigator; the formation control's navigator callback.
             // Effect retirement needs this even without an RNG owner.
             let stream = deletion_stream(&mut random, &mut interpreter);
             self.battle_ai_character_deleted_for(assets, other, id, stream)?;
@@ -4941,9 +4937,8 @@ impl World {
             {
                 navigation.character_deleted(id);
             }
-            // Group 3, ActionStandard::CharacterDeleted 399AA0: SuckEnd(true)
-            // when this slot holds the deleted one (399AF0..399AFC), then its
-            // formation manager's CharacterDeleted (399B78..399B94).
+            // Group 3, the standard action: end the grab when this slot holds
+            // the deleted one, then tell its formation manager.
             if needs_random {
                 let holds = self
                     .battle
@@ -4962,21 +4957,19 @@ impl World {
             if let Some(character_other) = self.battle.character_mut(other) {
                 character_other.character_deleted(id, character.owner);
             }
-            // Group 4, Shot CharacterDeleted 3ACE20 only clears its target
-            // (+54). Its captured status (+1C) and Volty reference (+20)
-            // remain alive by reference count after the creating actor
-            // retires.
+            // Group 4, the shot parameter, only clears its target. Its
+            // captured status and Volty reference remain alive by reference
+            // count after the creating actor retires.
             if let Some(plugin) = self.battle.plugins.get_mut(&other)
                 && plugin.item_target == Some(id)
             {
                 plugin.item_target = None;
             }
         }
-        // (B) 390E34: CBtlConversationManager::CharacterDeleted 3BE140.
+        // (B) The conversation manager is told.
         self.battle_conversation_character_deleted(assets, interpreter.as_deref_mut(), id)?;
-        // (C) 390E5C: CBtlAcquisition::CharacterDeleted 3830B0 (drop roll).
-        // Retail runs the effects of (A) at once; the port's queued ones
-        // are flushed before the roll.
+        // (C) The acquisition is told (the drop roll). The effects of (A)
+        // take effect at once, so the queued ones are flushed before the roll.
         if needs_random {
             let stream = deletion_stream(&mut random, &mut interpreter)
                 .ok_or_else(missing_deletion_stream)?;
@@ -4985,18 +4978,18 @@ impl World {
                 self.battle_collect_deleted_reward(id, stream)?;
             }
         }
-        // (D) 390E68..390E9C: +330[team] counts up unless team 15 or -1.
+        // (D) The team's defeat count goes up unless team 15 or -1.
         if character.team != 0xf
             && self.battle.deleted_by_team[usize::from(character.team)] != u32::MAX
         {
             self.battle.deleted_by_team[usize::from(character.team)] =
                 self.battle.deleted_by_team[usize::from(character.team)].wrapping_add(1);
         }
-        // (E) 390EA8 clears the array slot. The port keeps the row until
-        // the end because the destructor below still reads its own state.
-        // (F) 390ECC: the destructor 38AA90 returns every plugin group to
-        // its base plugin (38AAE0..38AB28), even when activation was locked.
-        // Group 1 first: release Escape's Character+0C flag before
+        // (E) The array slot is cleared. The row is kept here until the end
+        // because the destructor below still reads its own state.
+        // (F) The destructor returns every plugin group to its base plugin,
+        // even when activation was locked.
+        // Group 1 first: release Escape's character flag before
         // retaining the field actor after a successful battle.
         if self
             .battle
@@ -5006,9 +4999,8 @@ impl World {
         {
             self.battle_deactivate_plugin(assets, interpreter.as_deref_mut(), id, 0x103)?;
         }
-        // Group 3, ActionStandard destructor: 39DD08 its manager
-        // DeleteThis(true), 39DD28 the sign aura, then 39DD48 the suck
-        // controller.
+        // Group 3, the standard action's destructor: its manager, the sign
+        // aura, then the grab controller.
         if owns_formation {
             if let Some(live) = interpreter.as_deref_mut() {
                 self.battle_end_formation_with_scripts(assets, id, true, live)?;
@@ -5019,8 +5011,8 @@ impl World {
         }
         self.battle_end_full_volty_aura_with_scripts(assets, interpreter.as_deref_mut(), id)?;
         self.battle_release_deleted_grab(id)?;
-        // The other plugin destructors (tactics, Param lists, 3AFEE0 on the
-        // other slots' lists) are port bookkeeping here; this runs after the
+        // The other plugin destructors (tactics, parameter lists, the other
+        // slots' lists) are bookkeeping here; this runs after the
         // destructor so state it re-creates for the deleted one is dropped,
         // and its effect flush covers what the destructor queued.
         if needs_random {
@@ -5028,8 +5020,8 @@ impl World {
                 .ok_or_else(missing_deletion_stream)?;
             self.battle_progression_character_deleted(assets, id, stream)?;
         }
-        // Group 4, ~CBtlCharaPluginParamStandard 3B0A70: PopParams 3BB0D0
-        // (3B0AC4), then its queer control (+98, 3B0B58).
+        // Group 4, the standard parameter's destructor: pop the parameters,
+        // then its ailment control.
         let owns_standard = self.battle.plugins.get(&id).is_some_and(|plugin| {
             plugin.ids[3] == 0x401 || plugin.retained_parameters.contains_key(&0x401)
         });
@@ -5040,7 +5032,7 @@ impl World {
                     .and_then(|seed| seed.state.people.get_mut(u32::from(number)))
             });
             let restored_emotion = parameter.finish(person);
-            // PopParams3BB234 writes field PMF entry9 by the declared
+            // Popping the parameters writes field PMF entry 9 by the declared
             // character, including private nonzero-instance life copies.
             if let Some(restored) = restored_emotion
                 && let Some(person) = self
@@ -5061,8 +5053,8 @@ impl World {
                 .ok_or_else(|| absent("battle own status parameters absent"))? = parameter;
         }
         self.battle_delete_ailment_control(assets, id)?;
-        // 38AB30..38AB4C: AbortSpecialEffectForBtlFinish after every
-        // plugin group has been returned to its base.
+        // Abort the battle-finish special effects after every plugin group
+        // has been returned to its base.
         self.battle_finish_deleted_effects(assets, id)?;
         self.battle_publish_effect_parameters();
         self.battle_retire_referenced_status(id)?;
@@ -5076,10 +5068,10 @@ impl World {
         Ok(())
     }
 
-    /// ~CBtlCharaSuckController 394EE0 for a deleted holder: no SuckEnd, only
-    /// its +0C CVectorHermiteController's Release (vt+5C, 1D1E70: back to
-    /// the pool, or deleted when not pooled). The holder's posture,
-    /// collision and special effects are left as they are.
+    /// The grab controller's destructor for a deleted holder: no grab end,
+    /// only the release of its Hermite controller (back to the pool, or
+    /// deleted when not pooled). The holder's posture, collision and special
+    /// effects are left as they are.
     pub(crate) fn battle_release_deleted_grab(&mut self, id: ActorId) -> io::Result<()> {
         let Some(connection) = self
             .battle
@@ -5232,10 +5224,9 @@ impl World {
                         .investigator
                         .as_mut()
                 {
-                    // `bit` is a bit index: State_VoltyBreakStart sets byte0
-                    // mask 0x08 on the user (USA 0x3CF63C..0x3CF650) and 0x20
-                    // on its target (0x3CF678..0x3CF68C). HeroActionCheck
-                    // cases 1/7 test exactly those masks.
+                    // `bit` is a bit index: a Volty Break start sets byte-0
+                    // mask 0x08 on the user and 0x20 on its target. The hero
+                    // action check's cases 1/7 test exactly those masks.
                     investigator.finish.flags |= 1 << bit;
                 }
                 BattleReply::Done
@@ -5283,7 +5274,7 @@ impl World {
                         id,
                         live,
                         |character, catalog, _| {
-                            // State_BattleEnd passes force = 1 (USA 003CFEF8).
+                            // The battle end passes force = 1.
                             character.action.do_pose(
                                 pose,
                                 true,

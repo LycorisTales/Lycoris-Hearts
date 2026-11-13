@@ -1,9 +1,8 @@
 use super::*;
 
-/// Every model and particle packet copies the camera's `TEST_1`
-/// (`ChangeParameter` USA 20E89C, particle `PrepareForRendering` USA 201E74),
-/// so an ordered scene declares no alpha-test reduction, and the particle rows
-/// name what is left: the `ZBUF_1.ZMSK` source and two runtime bucket inputs.
+/// Every model and particle packet copies the camera's `TEST_1`, so an ordered
+/// scene declares no alpha-test reduction, and the particle rows name what is
+/// left: the `ZBUF_1.ZMSK` source and two runtime bucket inputs.
 #[test]
 fn an_ordered_particle_scene_declares_no_alpha_test_reduction() {
     let scene = SceneFacts {
@@ -22,6 +21,6 @@ fn an_ordered_particle_scene_declares_no_alpha_test_reduction() {
     let state = find("particles.state-unread");
     assert!(state.is_some_and(|entry| entry.detail.contains("ZMSK")));
     let row = find("particles.bucket-overrides-unevaluated");
-    assert!(row.is_some_and(|entry| entry.detail.contains("+0x59D")));
+    assert!(row.is_some_and(|entry| entry.detail.contains("bucket-10")));
     assert!(find("particles.sort-sphere-partial").is_none());
 }

@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn a_book_fades_out_loads_reads_and_returns_through_the_retail_stages() -> std::io::Result<()> {
+fn a_book_fades_out_loads_reads_and_returns_through_its_stages() -> std::io::Result<()> {
     assert!(
         CampBook::open(0x2A1, 3, true).is_none(),
         "only kind 4 reads"
@@ -84,15 +84,14 @@ fn the_book_holds_its_fade_to_black_until_the_next_fade() -> std::io::Result<()>
         fade.run(1.0, false)?;
     }
     // Finished but still drawn black, so the book's stages move on (they
-    // wait only for `IsWorkingFade` 1) without a frame of the scene.
+    // wait only for the fade's working state 1) without a frame of the scene.
     assert_eq!(FadeEffect::working(&fade), 3);
     assert!(fade.run(1.0, false)?.is_some());
     Ok(())
 }
 
-// CCampBookViewWindow::state_Loading USA3F76E4..3F7774 stores the packet
-// count without a test: a book with none still opens; Update shows no arrow
-// (3F7854, 3F78F4), R1 never turns (3F75AC..3F75BC) and Circle closes.
+// The book view stores the packet count without a test: a book with none
+// still opens, shows no arrow, R1 never turns and Circle closes.
 #[test]
 fn a_book_with_no_rmf_packets_opens_and_closes() -> std::io::Result<()> {
     let (mut book, _) = CampBook::open(0x2A1, 4, true).unwrap_or_else(|| unreachable!());
@@ -118,9 +117,9 @@ fn a_book_with_no_rmf_packets_opens_and_closes() -> std::io::Result<()> {
     Ok(())
 }
 
-// CTalk::GetRmfPacketNumber USA2EBD70 returns the attached data's word +0x10,
-// and the data starts at the RMF magic (AttachData 2EC790). The declared
-// count is taken as is; no data reads as -1, which shows no pages.
+// The packet count is the attached RMF data's word +0x10, and the data starts
+// at the RMF magic. The declared count is taken as is; no data reads as -1,
+// which shows no pages.
 #[test]
 fn book_page_count_is_the_word_after_the_rmf_magic() {
     let mut container = vec![0xAA; 3];

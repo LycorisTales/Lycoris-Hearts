@@ -131,7 +131,7 @@ fn reaction_actions_use_physical_kick8_hit9_then_rewrite_lasting_idle() -> io::R
         assert_eq!(
             actor.animation.field_lasting.unwrap().resolution.motion,
             1,
-            "USA 002BCF08..34 rewrites the lasting request from table byte6"
+            "the lasting request is rewritten from table byte 6"
         );
         let switches = actor.animation.switches;
         session.advance(30)?;
@@ -216,7 +216,7 @@ fn person_recovery_forces_ten_frame_blend_then_finite_walk_halves() -> io::Resul
     assert_eq!(
         actor.anim.blend(),
         10.0,
-        "ActRun USA 0038BF34..38 explicitly sets pending blend10"
+        "the act run explicitly sets the pending blend to 10"
     );
     let saved = world.actors.clone();
     let mut seen = std::collections::BTreeSet::new();

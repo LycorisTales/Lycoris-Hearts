@@ -43,19 +43,19 @@ pub mod running_flags {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnimationRequest {
     pub index: u32,
-    /// `+0x03`: the animation-set slot.
+    /// The animation-set slot.
     pub slot: u8,
-    /// `+0x04 & 0xFFFF`.
+    /// The [`behaviour`] bits.
     pub behaviour: u16,
-    /// `+0x08`: 0 plays once, -1 loops for ever, N wraps N times.
+    /// 0 plays once, -1 loops for ever, N wraps N times.
     pub repeats: i32,
 
     pub start_frame: f32,
 
     pub end_frame: f32,
-    /// `+0x14`: the play speed, default 1.0.
+    /// The play speed, default 1.0.
     pub play_speed: f32,
-    /// `+0x18`: the blend `T`. Positive blends with root-velocity integration,
+    /// The blend `T`. Positive blends with root-velocity integration,
     /// negative blends without it, zero is a hard cut.
     pub blend: f32,
     /// Command23's zero-initialized tail, retained with this exact ring entry.
@@ -165,7 +165,7 @@ pub struct EzRequest {
     pub request: u8,
 
     pub flags: u8,
-    /// `[msd+0x374]`, when the script overrode the 10-frame default.
+    /// The script's pending blend, when it overrode the 10-frame default.
     pub pending_blend: Option<f32>,
     pub play_speed: f32,
 }
@@ -236,8 +236,8 @@ pub struct ClipFacts {
 pub enum SwitchArm {
     NothingRunning,
     /// A successor supplied by the finish path after the no-successor
-    /// decision; f24 carries into its counter (2A3D40..54,2A40F4). An already
-    /// parked ordinary successor uses arm2 instead, even for a finite clip.
+    /// decision; the overshoot carries into its counter. An already parked
+    /// ordinary successor uses `ForcedReplace` instead, even for a finite clip.
     NaturalSuccession,
 
     ForcedReplace,
@@ -289,7 +289,7 @@ impl VelocityRamp {
     pub fn new() -> Self {
         Self::default()
     }
-    /// `ResetControlPoint`: the count goes to zero, the buffer is not cleared.
+    /// The count goes to zero; the buffer is not cleared.
     pub fn reset(&mut self) {
         self.count = 0;
     }
@@ -319,7 +319,7 @@ impl VelocityRamp {
                 let (v0, t0) = self.points[0];
                 let (v1, t1) = self.points[1];
                 if self.duration == 0.0 || !self.duration.is_finite() {
-                    // `NormalizeFrameNumber` would divide by zero and the loop
+                    // Frame normalization would divide by zero and the loop
                     // count is whatever `cvt.w.s` makes of the result; UNKNOWN,
                     // so the ramp answers its first point rather than guessing.
                     return v0;
@@ -353,9 +353,9 @@ impl VelocityRamp {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct RunningBlock {
     request: AnimationRequest,
-    /// `+0xD0` after the clamp against the controller length.
+    /// The end frame after the clamp against the controller length.
     end_frame: f32,
-    /// `+0xC8`, decremented per lap.
+    /// Laps left, decremented per lap.
     remaining: i32,
 }
 
@@ -368,7 +368,7 @@ pub struct CharacterAnim {
     running: Option<RunningBlock>,
     counter: f32,
     previous_counter: f32,
-    /// `+0x9C`, the second speed multiplier.
+    /// The second speed multiplier.
     speed_multiplier: f32,
 
     play_speed: f32,
@@ -376,11 +376,11 @@ pub struct CharacterAnim {
     differ_defaults: u8,
 
     data_attached: bool,
-    /// `+0xD8` magnitude.
+    /// The blend magnitude.
     blend: f32,
     flags: u8,
     velocity: VelocityRamp,
-    /// `+0x1A0`, the last tick's root displacement.
+    /// The last tick's root displacement.
     root_delta: [f32; 3],
     /// One serial per switch that armed a complement point, so the caller's
     /// render layer knows when to re-stamp its snapshot.
@@ -405,7 +405,7 @@ impl CharacterAnim {
     pub(crate) fn consume_frame_request(&mut self) {
         self.flags &= !running_flags::FRAME_SET;
     }
-    /// Main's scalar store, without creating or consuming a script frame request.
+    /// The tick's scalar store, without creating or consuming a script frame request.
     pub(crate) fn set_phase_counter(&mut self, frame: f32) {
         self.counter = frame;
     }
@@ -501,13 +501,13 @@ impl CharacterAnim {
     pub fn cursors(&self) -> (usize, usize) {
         (self.read_cursor, self.write_cursor)
     }
-    /// Mutable current-block +C8, used by the virtual finish repeat gate.
+    /// The running block's laps left, used by the virtual finish repeat gate.
     pub(crate) fn remaining_repeats(&self) -> Option<i32> {
         self.running.map(|running| running.remaining)
     }
 
     /// The counter as it stood before the last [`CharacterAnim::advance`] —
-    /// `$f22`, the previous counter the blend trapezoid reads.
+    /// the previous counter the blend trapezoid reads.
     pub fn previous_counter(&self) -> f32 {
         self.previous_counter
     }
@@ -532,7 +532,7 @@ impl CharacterAnim {
         self.play_speed
     }
 
-    /// Effective native clock rate: D4 times the independent9C multiplier.
+    /// Effective clock rate: the play speed times the independent multiplier.
     pub fn map_animation_rate(&self) -> f32 {
         self.play_speed * self.speed_multiplier
     }
@@ -556,8 +556,8 @@ impl CharacterAnim {
     pub(crate) fn clear_clone_differ_defaults(&mut self) {
         self.differ_defaults = 0;
     }
-    /// CBtlMotionCtrl::SetMoveReflect (USA3931F0) updates native91 and all
-    /// eight queued FAS blocks as well as the currently running block.
+    /// Move reflection updates the differ defaults and all eight queued FAS
+    /// blocks as well as the currently running block.
     pub(crate) fn set_move_reflect(&mut self, enabled: bool) {
         self.differ_defaults = (self.differ_defaults & !3) | u8::from(enabled) | 2;
         let bits = if enabled {
@@ -572,7 +572,8 @@ impl CharacterAnim {
             block.request.behaviour = (block.request.behaviour & !6) | bits;
         }
     }
-    /// Command24 at2F23A0..2420: selector0 uses91, otherwise (selector-1)&1.
+    /// Command 0x24: selector 0 uses the differ defaults, otherwise
+    /// `(selector - 1) & 1`.
     /// No clip number means no write; unrelated behaviour bits are preserved.
     pub(crate) fn set_differ_modes(&mut self, position: u8, rotation: u8) -> bool {
         let Some(block) = self.running.as_mut() else {
@@ -601,7 +602,7 @@ impl CharacterAnim {
         if block.request.index & 0x00FF_FFFF == 0 {
             return false;
         }
-        // Both stores are `sb`, so only the low byte of `+0xC4` moves.
+        // Both stores are byte stores, so only the behaviour's low byte moves.
         let low = (block.request.behaviour & 0xFF & !behaviour::POSITION_DIFFER)
             | behaviour::ROTATION_DIFFER;
         block.request.behaviour = (block.request.behaviour & !0xFF) | low;
@@ -618,10 +619,10 @@ impl CharacterAnim {
         let request = request.park_rule();
         let same =
             |other: &AnimationRequest| other.index == request.index && other.slot == request.slot;
-        // SetAnimation 28E0FC..28E144 compares word 0 with the queued blocks
-        // first: only while the read cursor is below the write cursor (a
-        // wrapped or full ring is not scanned), and the walk stops at the
-        // first empty entry. 28E148..28E154 then compares the running block.
+        // The request is compared with the queued blocks first: only while
+        // the read cursor is below the write cursor (a wrapped or full ring is
+        // not scanned), and the walk stops at the first empty entry. The
+        // running block is compared next.
         let queued = self.read_cursor < self.write_cursor
             && self.ring[self.read_cursor..self.write_cursor]
                 .iter()
@@ -716,7 +717,7 @@ impl CharacterAnim {
     }
 
     /// Provisional ring/end decision, without consuming a lap or finish flag.
-    /// Native callbacks can change frame/ring state before the eventual commit.
+    /// Script callbacks can change frame/ring state before the eventual commit.
     pub(crate) fn transition_state(&self) -> TickState {
         let Some(block) = self.running else {
             return if self.peek().is_some() {
@@ -732,7 +733,7 @@ impl CharacterAnim {
             return TickState::Playing;
         }
         let repeats_left = block.remaining != 0;
-        // Retail28CD20..28CD40: only -1 or0 may yield to an ordinary
+        // Only -1 or 0 may yield to an ordinary
         // queued successor. Positive repeats take the loop arm instead.
         if self.peek().is_some() && matches!(block.remaining, -1 | 0) {
             return TickState::Switch(SwitchArm::ForcedReplace);
@@ -744,8 +745,9 @@ impl CharacterAnim {
         }
     }
 
-    /// Controller-only decision/commit adapter. Interpreter-aware Main retains
-    /// its provisional arm and f24 while callbacks run, then commits explicitly.
+    /// Controller-only decision/commit adapter. The interpreter-aware tick
+    /// keeps its provisional arm and overshoot while callbacks run, then
+    /// commits explicitly.
     pub(crate) fn resolve_boundary(&mut self) -> TickState {
         let state = self.transition_state();
         let overshoot = self.end_frame().map_or(0.0, |end| self.counter - end);
@@ -761,8 +763,8 @@ impl CharacterAnim {
                     }
 
                     self.counter = running.request.start_frame + overshoot;
-                    // Main2A412C resets f22 before re-entering at2A43B0.
-                    // Marker/complement bounds now belong to the new lap.
+                    // The previous counter restarts too, so marker/complement
+                    // bounds now belong to the new lap.
                     self.previous_counter = running.request.start_frame;
                 }
             }
@@ -977,9 +979,9 @@ pub enum SubParkError {
 impl SubParkError {
     pub fn message(self) -> &'static str {
         match self {
-            Self::NoHandler => "no animation data is attached (0x002A4E74)",
-            Self::SlotOutOfRange => "animation-set slot 9 or above (0x002A4EA4)",
-            Self::ZeroIndex => "animation number zero (0x002A4EC4)",
+            Self::NoHandler => "no animation data is attached",
+            Self::SlotOutOfRange => "animation-set slot 9 or above",
+            Self::ZeroIndex => "animation number zero",
         }
     }
 }
@@ -1017,7 +1019,7 @@ pub const SUB_WRAP_LIMIT: usize = 1024;
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SubAnimation {
     running: Option<SubAnimationData>,
-    /// `+0x308`.
+    /// The live counter.
     counter: f32,
 
     speed_multiplier: f32,
@@ -1040,11 +1042,11 @@ impl SubAnimation {
     pub fn new() -> Self {
         Self::default()
     }
-    /// The block running, or `None` when `+0x304` is null.
+    /// The block running, or `None` when nothing is armed.
     pub fn running(&self) -> Option<SubAnimationData> {
         self.running
     }
-    /// `+0x308`, the live counter — one step ahead of the sampled pose.
+    /// The live counter, one step ahead of the sampled pose.
     pub fn counter(&self) -> f32 {
         self.counter
     }
@@ -1054,7 +1056,7 @@ impl SubAnimation {
     pub fn serial(&self) -> u64 {
         self.serial
     }
-    /// `+0x310`, the clip word, or `None` when nothing is armed.
+    /// The clip word, or `None` when nothing is armed.
     pub fn clip_word(&self) -> Option<u32> {
         self.running.map(SubAnimationData::clip_word)
     }
@@ -1226,7 +1228,7 @@ pub fn field_locomotion_plan(
 }
 
 /// `same_slot`: the running clip plays from the request's slot. Only then
-/// does an unchanged real index keep it (SetAnimationToMotionSwitch2BCC78).
+/// does an unchanged real index keep it.
 #[allow(clippy::too_many_arguments)]
 pub fn field_locomotion_plan_on_slot(
     now: u8,
@@ -1253,12 +1255,11 @@ pub fn field_locomotion_plan_on_slot(
     )
 }
 
-/// [`field_locomotion_plan_on_slot`] with the script's pending blend
-/// (`msd+0x374`, as [`pending_blend_flags`] reads it). StartingProcess
-/// 2BD4C8..2BD5B0 ORs its sign bit into the row's flags and replaces the
-/// frames before SetAnimationToMotionSwitch 2BCBC8 runs CheckNoMotion_Move
-/// and CheckNoMotion_MoveStop, so it survives unless one of them rewrites
-/// the row's blend (a missing start or stop). Ignored for a finished clip.
+/// [`field_locomotion_plan_on_slot`] with the script's pending blend (as
+/// [`pending_blend_flags`] reads it). Its sign bit is ORed into the row's
+/// flags and its frames replace the row's before the missing-start and
+/// missing-stop checks run, so it survives unless one of them rewrites the
+/// row's blend. Ignored for a finished clip.
 #[allow(clippy::too_many_arguments)]
 pub fn field_locomotion_plan_pending(
     now: u8,
@@ -1275,7 +1276,7 @@ pub fn field_locomotion_plan_pending(
     if finished {
         return field_finished_plan(now, now_group, next_presence);
     }
-    // MakeNext2BD290..2BD2D8 selects row zero for a forced request before
+    // Row zero is selected for a forced request before
     // indexing the field table. A completed direct clip can have a motion
     // number outside that table while still returning to a valid field idle.
     let table_now = if flags & 1 != 0 { 0 } else { now };
@@ -1322,8 +1323,8 @@ pub fn field_locomotion_plan_pending(
     Some(FieldMotionPlan { row, group })
 }
 
-/// USA MotionFinished2BCFAC..2BCFD0 releases the held transition before
-/// CheckNoMotion_MoveStop selects the stop from the live field presence byte.
+/// A finished motion releases the held transition before the stop is
+/// selected from the live field presence byte.
 pub fn field_stop_finished_plan(
     mut plan: FieldMotionPlan,
     now_group: u8,
@@ -1349,7 +1350,7 @@ fn field_stop_presence_plan(
                 };
                 plan.group = 0;
             }
-            // 2BCA30..2BCA60 stores the 2 left in v1 by the case tests.
+            // The blend flags take the 2 the case tests leave behind.
             1 => {
                 *row = TransitionRow {
                     start_motion: 5,

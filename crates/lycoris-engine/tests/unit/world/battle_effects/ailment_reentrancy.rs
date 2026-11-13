@@ -16,7 +16,7 @@ impl EventAssets for CleanupAssets {
 
 fn cleanup_script(commands: &[u32]) -> Arc<[u8]> {
     // Frame0 yields. Stop must execute the real kind7 private cleanup marker;
-    // the embedded D5 commands use the actor's actual private SCR_DATA context.
+    // the embedded D5 commands use the actor's actual private script context.
     let mut words = vec![0x0144_5645, 0, 0, 0xb000_00f0, 0x1000_00f0, 0x7000_00f0];
     words.extend_from_slice(commands);
     words.push(0);

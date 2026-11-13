@@ -2,20 +2,11 @@
 //!
 //! # Debug and release
 //!
-//! The research tooling — the inspector, the diagnostics drawer, the
-//! per-picture placement/triangle/actor read-outs around the cutscene and the
-//! research-only command-line flags — is behind one compile-time predicate,
-//! `any(debug_assertions, feature = "debug-ui")`. It is therefore **on** for
-//! the `debug` profile, **off** for `release`, and back on for a release build
-//! asked for with `--features debug-ui`. There is no runtime flag: the panels
-//! are absent from a release binary rather than hidden in it.
-//!
-//! Compiling those panels out leaves their supporting helpers — the audio
-//! counters the Audio inspector prints, the movie inspector,
-//! `Presenter::label` — referenced by nothing
-//! in a release build. They are retained rather than duplicated behind a second
-//! `cfg`, so both builds share one source; this is the only place that is
-//! declared.
+//! The research tooling (inspector, diagnostics drawer, cutscene read-outs and
+//! research-only flags) is behind `any(debug_assertions, feature = "debug-ui")`:
+//! on for `debug`, off for `release` unless built with `--features debug-ui`.
+//! Its helpers are left unused in release builds rather than gated twice, which
+//! is why dead code is allowed there.
 #![cfg_attr(not(any(debug_assertions, feature = "debug-ui")), allow(dead_code))]
 pub mod accuracy_log;
 pub mod audio_assets;

@@ -31,7 +31,7 @@ fn le(words: &[u32]) -> Vec<u8> {
     words.iter().flat_map(|word| word.to_le_bytes()).collect()
 }
 
-/// ReMiX `186#751/15~0/1`: the whole RMF member is sixteen bytes, so the
+/// A modded script whose whole RMF member is sixteen bytes, so the
 /// packet count at `+0x10` is read past the end of the script's decode
 /// buffer. Nothing is refused; no packet resolves.
 #[test]
@@ -64,7 +64,7 @@ fn a_payload_that_ends_inside_the_header_resolves_no_packet() -> io::Result<()> 
 
 /// A count whose table runs past the payload: the slots the payload holds are
 /// read and the rest are absent packets, one lookup at a time as
-/// `GetPacketAddress` makes them.
+/// the packet lookup makes them.
 #[test]
 fn table_slots_past_the_payload_are_absent_packets() -> io::Result<()> {
     let mut data = Vec::from(*b"RMF1");
@@ -87,7 +87,7 @@ fn table_slots_past_the_payload_are_absent_packets() -> io::Result<()> {
     Ok(())
 }
 
-/// ReMiX `186#999/3~0/1`: packets 1..7 start mid-stream, so `packet+4` reads
+/// A modded script whose packets 1..7 start mid-stream, so `packet+4` reads
 /// a record pair as the speaker count. The engine never compares it with the
 /// packet; the packet keeps no table and its stream lands outside it, and
 /// packet 0 still decodes.

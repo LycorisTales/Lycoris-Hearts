@@ -65,7 +65,7 @@ impl TrainingWindow {
         window
     }
     /// Stage the live weapon and progress flags before message 11 constructs
-    /// the native manager. A framed manager retains the values it initialized.
+    /// the manager. A framed manager keeps the values it initialized.
     pub fn set_session(&mut self, weapon: u8, states: [u8; LESSONS]) {
         if self.phase != TrainingPhase::Waiting {
             return;
@@ -146,23 +146,21 @@ impl TrainingWindow {
         self.run_with_pad(sync, input, (0, 0)).first().copied()
     }
 
-    /// What this Run's real pad words do. The list goes through
-    /// CCampCursor::Run (USA31EF3C/31EF4C: repeat and new-press;
-    /// 31EF60..31EF78: a new button in 0xFF0F drops the directions);
-    /// CTraningMenuList::OnPush tests new-press Cross (3A2F60) before Circle
-    /// (3A3060), and the cursor then moves on repeat Up, else Down
-    /// (31F368/31F3E8). L2/R2 stay with `pad` itself.
+    /// What this Run's real pad words do. The list cursor reads the repeat
+    /// and new-press words (a new button in 0xFF0F drops the directions); the
+    /// list's push tests new-press Cross before Circle, and the cursor then
+    /// moves on repeat Up, else Down. L2/R2 stay with `pad` itself.
     #[must_use]
     pub fn pad_input((pressed, repeated): (u16, u16)) -> Option<WindowInput> {
         crate::world::pad::window_input_from_words(pressed, repeated, None)
     }
 
-    /// `pad` is the Run's (new-press, repeat) pair, Radi+0x54E and +0x54C,
-    /// which the window reads itself and never consumes; L2/R2 page from it.
-    /// When the words are not both zero they alone decide, so the semantic
-    /// input the session derived from the same press cannot act a second
-    /// time; `input` is the queued or policy press, used only when the words
-    /// are idle. A warning Cross and a page in the same Run give two sounds.
+    /// `pad` is the Run's (new-press, repeat) pair, which the window reads
+    /// itself and never consumes; L2/R2 page from it. When the words are not
+    /// both zero they alone decide, so the semantic input the session derived
+    /// from the same press cannot act a second time; `input` is the queued or
+    /// policy press, used only when the words are idle. A warning Cross and a
+    /// page in the same Run give two sounds.
     pub fn run_with_pad(
         &mut self,
         sync: f32,
@@ -211,13 +209,11 @@ impl TrainingWindow {
                 self.idle_runs = self.idle_runs.saturating_add(1);
                 let previous = self.cursor;
                 let old_first = self.first;
-                // CTraningMenuList::OnPush USA3A2F20 is an else-if chain on
-                // the new press: Cross 3A2F60 and Circle 3A3060 return before
-                // the fits guard 3A30B0. Twenty lessons always exceed the ten
-                // shown, so SetCursorPoints binds the ICampScroll (3A3278) and
-                // CCampCursor::Run 31F1A0/31F238 pages on the repeat word after
-                // OnPush. Accept and Cancel stop the window (SetWorking(false));
-                // a warning Cross keeps the page.
+                // The list's push is an else-if chain on the new press: Cross
+                // and Circle return before the fits guard. Twenty lessons
+                // always exceed the ten shown, so the list binds a scroll and
+                // the cursor pages on the repeat word after the push. Accept
+                // and Cancel stop the window; a warning Cross keeps the page.
                 use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
                 let bound = LESSONS > VISIBLE_ROWS;
                 let slot = self.cursor.saturating_sub(self.first);
@@ -228,7 +224,7 @@ impl TrainingWindow {
                 };
                 let mut sounds = Vec::new();
                 let (pushed, kept) = match input {
-                    // A page takes the Run's directions (31F1C8).
+                    // A page takes the Run's directions.
                     Some(WindowInput::Up | WindowInput::Down) if page.is_some() => (false, true),
                     Some(WindowInput::Up) => {
                         if self.cursor == 0 {
@@ -295,7 +291,7 @@ impl TrainingWindow {
                     self.scroll_from = Some(old_first);
                     self.scroll_clock_bits = 0f32.to_bits();
                 }
-                // A true page plays the cursor sound (+14).
+                // A true page plays the cursor sound.
                 if paged || previous != self.cursor {
                     sounds.push(TrainingSound::Move);
                 }

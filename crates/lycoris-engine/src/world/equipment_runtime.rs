@@ -1,4 +1,4 @@
-//! USA296DD0/297280/297460/297590 equipment manager bridge.
+//! Equipment manager bridge.
 use super::equipment_run::EquipmentRunContext;
 use super::*;
 use crate::equipment_element::{
@@ -264,7 +264,7 @@ impl World {
         id: ActorId,
     ) -> io::Result<()> {
         self.equipment_detach_owned(assets, interpreter.as_deref_mut(), id, u32::MAX)?;
-        // Detach callbacks2800/3000 precede release callbacks2000/2800/3000.
+        // Detach callbacks 2800/3000 precede release callbacks 2000/2800/3000.
         self.equipment_fade_detach(id)?;
         self.equipment_fades.life.release(id)?;
         let index = usize::from(id.index);

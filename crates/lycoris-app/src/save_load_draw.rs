@@ -83,13 +83,13 @@ impl SaveLoadPage {
             prompt_overrides: BTreeMap::new(),
         })
     }
-    /// User-requested card/platform wording edits, supplied as source-font RMF
-    /// packets. Retains the original MessageData4 local glyph tile ownership.
+    /// Card/platform wording edits, supplied as source-font RMF packets. Keeps
+    /// message data 4's local glyph tile ownership.
     pub fn set_prompt_packet(&mut self, id: u16, packet: Vec<u8>) {
         self.prompt_overrides.insert(id, packet);
     }
-    /// Requested platform wording changes. Glyphs still come from the native
-    /// font and packets keep their original header, terminator and padding.
+    /// Platform wording changes. Glyphs still come from the game's font and
+    /// packets keep their header, terminator and padding.
     pub fn adapt_platform_text(&mut self, font: &Font) -> io::Result<()> {
         let replacements = crate::save_load_text::adapt_prompts(&self.menu, font)?;
         self.prompt_overrides.extend(replacements);
@@ -111,8 +111,8 @@ impl SaveLoadPage {
         ]
     }
 }
-/// The decoded RMF1 location names the field overlay step1_01 (disc file 28)
-/// keeps SLZ-compressed, built in per release.
+/// The decoded RMF1 location names the field overlay (disc file 28) keeps
+/// SLZ-compressed, built in per release.
 fn load_save_places(build: lycoris_core::GameBuild) -> io::Result<Vec<u8>> {
     let places: &[u8] = match build {
         lycoris_core::GameBuild::Usa => crate::embedded::SAVE_PLACES_USA,
@@ -438,7 +438,7 @@ fn compose_inner(
         camp_menu_draw::TileSeam::Turn,
         &mut sequence,
     );
-    // Native card-number object5 is removed by the requested no-card workflow.
+    // The card-number object 5 is removed by the no-card workflow.
     emit(
         items,
         images,
@@ -508,9 +508,9 @@ fn compose_inner(
                 None,
             ]);
         let mut skip: Vec<usize> = (6..=45).chain(51..=55).collect();
-        // USA UpdateMenuData3AFE68..3AFEAC explicitly writes hidden bit31
-        // from the completed flag. Setup inherits a hidden sprite seed; merely
-        // omitting the badge from `skip` cannot make the authored object visible.
+        // The menu data update explicitly writes hidden bit 31 from the
+        // completed flag. Setup inherits a hidden sprite seed; merely omitting
+        // the badge from `skip` cannot make the authored object visible.
         let mut shown = Vec::new();
         for row in 0..5 {
             if rows.iter().any(|r| {
@@ -945,7 +945,7 @@ impl SaveLoadVisualState {
     pub fn row_scroll_moving(&self) -> bool {
         self.scroll.is_some()
     }
-    /// Call only after the model accepted native Up/Down at a visible row edge.
+    /// Call only after the model accepted Up/Down at a visible row edge.
     pub fn begin_row_scroll(
         &mut self,
         previous_first: u8,
@@ -1052,7 +1052,7 @@ pub(crate) fn trace_tick(
         eprintln!("save-load.probe reached65536 rows; recording stopped");
     }
 }
-// A zero step is the host's phase-observation operation, not a native Run.
+// A zero step is the host's phase-observation operation, not a Run.
 // Paf::advance intentionally handles a real Run crossing either clock boundary;
 // calling that helper at (0,0) would incorrectly complete a newly started track.
 fn advance_visual_track(track: &paf::Paf, clock: f32, step: f32) -> paf::Advance {
@@ -1123,8 +1123,8 @@ fn approach(value: f32, target: f32, step: f32) -> f32 {
         (value - step).max(target)
     }
 }
-/// Native cursor six-frame zero-tangent Hermite; scrollbar SetNowItemIndex31E480
-/// and Work31DFC0. `window_settled` includes actual PAF/state-transition completion.
+/// The cursor's six-frame zero-tangent Hermite, and the scrollbar's index and
+/// work steps. `window_settled` includes actual PAF/state-transition completion.
 #[allow(clippy::too_many_arguments)]
 pub fn advance_visual_state(
     state: &mut SaveLoadVisualState,
@@ -1210,8 +1210,8 @@ pub fn advance_visual_state(
         if *slide == hidden {
             state.scroll_current = target;
         }
-        // USA SetNowItemIndex31E638..31E67C: the first index starts state2;
-        // each accepted selection arms +120 and unpauses the retained track.
+        // Setting the index: the first index starts state 2; each accepted
+        // selection arms the latch and unpauses the kept track.
         if state.scroll_index.is_none() {
             state.scroll_anim = 62;
             state.scroll_clock = 0.0;
@@ -1231,9 +1231,9 @@ pub fn advance_visual_state(
     if !shown || window_settled {
         *slide = approach(*slide, if shown { 0.0 } else { hidden }, 4.0 * step);
     }
-    // USA Work31E1D8..E278 selects base60+2 while moving down,
-    // base60+0 while moving up, and base60+4 at a settled end. SetState
-    // 31E420 does not restart a track while its state is unchanged.
+    // The work step selects member 60+2 while moving down, 60+0 while moving
+    // up, and 60+4 at a settled end. Setting the state does not restart a
+    // track while its state is unchanged.
     let animation = if state.scroll_current < state.scroll_target {
         Some(62)
     } else if state.scroll_current > state.scroll_target {
@@ -1261,8 +1261,8 @@ pub fn advance_visual_state(
     if state.scroll_current == state.scroll_target {
         state.scroll_rate = 0.0;
     }
-    // Work31E280..31E2A4 consumes the latch or pauses. Motion of +EC does
-    // not keep the PAF running. A zero-step host observation is not a Run.
+    // The work step consumes the latch or pauses. Motion of the scroll position
+    // does not keep the PAF running. A zero-step host observation is not a Run.
     if step > 0.0 {
         if !state.scroll_changed {
             state.scroll_paused = true;
@@ -1372,8 +1372,8 @@ fn apply_selected_row_colours(plate: &mut paf::Paf, selected: u8) -> io::Result<
     });
     Ok(())
 }
-// The native controllers write sprite+14/+16 after the PAF has run;
-// a missing position command is therefore valid source data, not a zero origin.
+// The controllers write the sprite position after the PAF has run; a missing
+// position command is therefore valid source data, not a zero origin.
 fn with_controller_position(
     plate: &paf::Paf,
     index: usize,
@@ -1383,8 +1383,8 @@ fn with_controller_position(
         return Err(io::Error::other("Save/Load controller position invalid"));
     }
     let mut positioned = plate.clone();
-    // Native cursor31EF90/9C and scrollbar31E2C0/D4 use cvt.w.s,
-    // then store the signed halfword. Truncation shifts moving decorations.
+    // The cursor and the scrollbar use cvt.w.s, then store the signed halfword.
+    // Truncation shifts moving decorations.
     let operand = position
         .into_iter()
         .flat_map(|v| (v.round_ties_even() as i32 as i16).to_le_bytes())

@@ -95,11 +95,11 @@ pub struct GlyphQuad {
     pub slot: GlyphSlot,
     /// The glyph id, as the stream carries it.
     pub word: u16,
-    /// `_MES_DATA+0x00`, the sprite's vertex colour on the MODULATE 128 scale.
+    /// The message's colour, the sprite's vertex colour on the MODULATE 128 scale.
     pub colour: u32,
-    /// `_MES_DATA+0x04` at this glyph, the shadow sprite's vertex colour.
+    /// The message's shadow colour at this glyph, the shadow sprite's vertex colour.
     pub shadow: u32,
-    /// `_MES_DATA+0x0C` at this glyph.
+    /// The message's font page at this glyph.
     pub font_page: u8,
     pub texture: TextureRef,
     /// The page's drawn-token index, so a caller can key a cache on the reveal.
@@ -163,14 +163,12 @@ pub fn page_quads_in_bank(
 }
 
 impl GlyphQuad {
-    /// `PutText`'s shadow sprite for this glyph, when it draws one.
+    /// The text layout's shadow sprite for this glyph, when it draws one.
     ///
-    /// The pass is gated on `[mes+0x04] != 0`, the shadow helper `[mes+0x3C]`
-    /// that `TextOut` creates beside the text's own (USA 0x002B9B18) and
-    /// `[mes+0x0C] != 0` (0x002B96E0-0x002B96FC). Its sprite is the same tile,
-    /// box and blend at `x + 3`, `y + 3` (0x002B9708/0x002B971C), one priority
-    /// behind (`[mes+0x08] + 1`, 0x002B9724-0x002B9730), in `[mes+0x04]`
-    /// (0x002B9734), created just before the glyph's own (0x002B9740).
+    /// The pass needs a nonzero shadow colour, the shadow helper made beside
+    /// the text's own, and a nonzero font page. Its sprite is the same tile,
+    /// box and blend at `x + 3`, `y + 3`, one priority behind the text, in the
+    /// shadow colour, created just before the glyph's own.
     #[must_use]
     pub fn shadow_rect(&self) -> Option<PlaneRect> {
         (self.shadow != 0 && self.font_page != 0).then_some(PlaneRect {
@@ -181,8 +179,7 @@ impl GlyphQuad {
     }
 }
 
-/// `PutText`'s shadow sprite offset, `x + 3` and `y + 3` (USA 0x002B9708,
-/// 0x002B971C).
+/// The shadow sprite offset, `x + 3` and `y + 3`.
 pub const SHADOW_OFFSET: [i32; 2] = [3, 3];
 
 /// The glyph quads as overlay items, at `priority::DIALOGUE_TEXT`.
@@ -216,7 +213,7 @@ pub const TALK_CURSOR_SIZE: [i32; 2] = [24, 24];
 pub const TALK_CURSOR_TEXEL: [u32; 2] = [472, 128];
 
 pub const TALK_CURSOR_COLOUR: u32 = 0x8080_8080;
-/// PAF file slot 3 alias 2: `duration 30`, loop for ever (`seq+0x34 = -1`).
+/// PAF file slot 3 alias 2: `duration 30`, looping for ever.
 pub const TALK_CURSOR_CYCLE: f32 = 30.0;
 
 pub const TALK_CURSOR_KEYFRAMES: [(f32, i32); 7] = [
@@ -330,8 +327,7 @@ pub struct DialogueFurniture {
 ///
 /// Items are created box, portrait, glyphs, cursor and then sorted by
 /// [`overlay::submission_order`], so within priority 50 the cursor's higher
-/// creation index puts it last — on top of the text, which is what the console
-/// shows.
+/// creation index puts it last — on top of the text.
 pub fn dialogue_items(
     quads: &[GlyphQuad],
     furniture: &DialogueFurniture,

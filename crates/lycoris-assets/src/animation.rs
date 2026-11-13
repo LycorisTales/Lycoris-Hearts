@@ -62,7 +62,7 @@ pub enum Refusal {
 
     ComplementSquadZeroTangent,
     /// Reserved for a low-compressed rotation complement refusal from a
-    /// provider that cannot evaluate its native signed-24 segment.
+    /// provider that cannot evaluate its signed-24 segment.
     ComplementLowCompRot,
 
     ComplementEulerStamp,
@@ -345,9 +345,9 @@ fn normalize_frame_number(
     (remainder, cycles)
 }
 
-/// CController::GetLoopCount (USA 1D5330) after GetValue at `frame`: the
-/// cycle count NormalizeFrameNumber (1D8920) stores at +0x10. GetValue only
-/// normalises with two or more control points, so a single point keeps 0.
+/// The controller's loop count after sampling at `frame`: the cycle count
+/// frame normalisation stores. Sampling only normalises with two or more
+/// control points, so a single point keeps 0.
 pub fn loop_count(channel: &Channel<'_>, frame: f32) -> i32 {
     if channel.keys.len() < 2 {
         return 0;
@@ -503,8 +503,7 @@ fn normalise(q: [f32; 4]) -> [f32; 4] {
 /// after which it settles on zero or leaves the finite range.
 const QUATERNION_OFFSET_SQUARINGS: u32 = 4096;
 
-/// CQuaternion::Inverse (USA 1EABD0): the conjugate over
-/// `(z*z + (x*x + y*y)) + w*w`.
+/// The quaternion inverse: the conjugate over `(z*z + (x*x + y*y)) + w*w`.
 fn quaternion_inverse(q: [f32; 4]) -> [f32; 4] {
     let norm = ((q[2] * q[2]) + ((q[0] * q[0]) + (q[1] * q[1]))) + (q[3] * q[3]);
     let reciprocal = 1.0 / norm;
@@ -527,9 +526,9 @@ fn quaternion_product_cop1(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// The VU0 macro quaternion product `a * b` CQuaternionHermiteController
-/// inlines: `vopmula`/`vopmsub` cross product, `vmulaw`/`vmaddaw` and
-/// `vmaddw` for x, y, z; `vmul`, `vsubaz`, `vmsubay`, `vmsubx` for w.
+/// The VU0 macro quaternion product `a * b` the Hermite quaternion controller
+/// inlines: `vopmula`/`vopmsub` cross product, `vmulaw`/`vmaddaw` and `vmaddw`
+/// for x, y, z; `vmul`, `vsubaz`, `vmsubay`, `vmsubx` for w.
 fn quaternion_product_vu0(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let cross = [
         (a[1] * b[2]) - (b[1] * a[2]),
@@ -545,19 +544,16 @@ fn quaternion_product_vu0(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// Out-of-range nibble 5 on a `Q` channel: CQuaternionLinearController::
-/// GetValue (USA 21E820..21F23C) and CQuaternionHermiteController::GetValue
-/// (21CD90..21D47C). The delta is the last key times the first key's
-/// inverse, inverted for a negative cycle count; the loop then squares its
-/// accumulator once per cycle (it multiplies the accumulator by itself, not
-/// by the delta), and the sampled value is multiplied by the result and
-/// normalised. A full turn (last = -first) makes the delta the identity, so
-/// such a loop is seamless. The controller's cache (+0xA0/+0xB0, hermite
-/// +0x70/+0x58) only resumes the same squarings, so a frame costs it one
-/// squaring; this sampler keeps no state, so it stops once the accumulator
-/// stops changing, and after [`QUATERNION_OFFSET_SQUARINGS`] at most. One
-/// that leaves the finite range leaves the value unrotated rather than
-/// drawing nothing.
+/// Out-of-range nibble 5 on a `Q` channel (linear and Hermite quaternion
+/// controllers). The delta is the last key times the first key's inverse,
+/// inverted for a negative cycle count; the loop then squares its accumulator
+/// once per cycle (it multiplies the accumulator by itself, not by the delta),
+/// and the sampled value is multiplied by the result and normalised. A full
+/// turn (last = -first) makes the delta the identity, so such a loop is
+/// seamless. The controller's cache only resumes the same squarings; this
+/// sampler keeps no state, so it stops once the accumulator stops changing,
+/// and after [`QUATERNION_OFFSET_SQUARINGS`] at most. One that leaves the
+/// finite range leaves the value unrotated rather than drawing nothing.
 fn quaternion_offset(
     value: [f32; 4],
     first: [f32; 4],
@@ -764,8 +760,7 @@ mod fog_profile {
     /// `add.s`, mirroring `lycoris_engine::camera_runtime::r5900::add`: the
     /// operand with the smaller exponent keeps one guard bit (its `d - 1`
     /// lowest word bits cleared, a signed zero at `d >= 25`; PCSX2's
-    /// `FPU_ADD_SUB`, which the dumps follow, ee-division-rounding.md "Screen
-    /// matrix check"), then the sum, exact in `f64`, is chopped.
+    /// `FPU_ADD_SUB`), then the sum, exact in `f64`, is chopped.
     pub(super) fn add(a: f32, b: f32) -> f32 {
         let (mut a_bits, mut b_bits) = (a.to_bits(), b.to_bits());
         let difference = ((a_bits >> 23) & 0xff) as i32 - ((b_bits >> 23) & 0xff) as i32;
@@ -892,11 +887,11 @@ fn fog_profile_vector_place(
     })
 }
 
-/// Sample one finite FAS vector controller with the instruction rounding in
-/// the supplied PCSX2 day-driven `FogColor` evidence.
+/// Sample one finite FAS vector controller with the EE instruction rounding of
+/// the day-driven `FogColor` controllers.
 ///
 /// This is deliberately finite in scope: only `v` and `V` controllers are
-/// accepted. All supported wrap modes use the same native arithmetic through
+/// accepted. All supported wrap modes use the same EE arithmetic through
 /// normalisation, interpolation and offset application. A complement request
 /// still returns the established runtime-point refusal; there is no host
 /// arithmetic fallback.
@@ -1033,15 +1028,14 @@ pub fn sample_vector_channel_fog_profile(
     Ok(value)
 }
 
-/// Full native quad for the finite day-driven vector-Hermite ambient reader
-/// with clamp or cycle out-of-range modes. GetValueDirect21E4B8..21E4C4
-/// operates on XYZW: the key's W is its time and each tangent contributes its
-/// authored fourth lane. A clamped side returns its boundary key's whole quad
-/// (CHermiteController::GetValue 1D2368/1D23B0 `lq 0(key)`), so W is that
-/// key's time; inside the keys clamp takes the same AdjustNowRegion segment,
-/// and only a cycle side substitutes key 0 at the far end (1D2450..1D24C8).
-/// RGB follows the existing source-qualified fog arithmetic profile. Other
-/// controller/wrap/domain combinations remain explicitly unqualified here.
+/// The full quad for the finite day-driven vector-Hermite ambient reader with
+/// clamp or cycle out-of-range modes. Sampling operates on XYZW: the key's W
+/// is its time and each tangent contributes its authored fourth lane. A
+/// clamped side returns its boundary key's whole quad, so W is that key's
+/// time; inside the keys clamp takes the same segment, and only a cycle side
+/// substitutes key 0 at the far end. RGB follows the existing fog arithmetic
+/// profile. Other controller/wrap/domain combinations remain explicitly
+/// unqualified here.
 pub fn sample_vector_channel_ambient_quad_profile(
     channel: &Channel<'_>,
     frame: f32,
@@ -1398,7 +1392,7 @@ fn sample_squad_keys(
     value
 }
 
-/// Read only values the original interpolation consumes. Key conversion and
+/// Read only values the interpolation consumes. Key conversion and
 /// floating-point operand order are unchanged; unused keys have no side effects.
 fn sample_compressed_endpoints(
     keys: &Keys<'_>,
@@ -2014,7 +2008,8 @@ fn clamp_ambient(value: [f32; 3]) -> [f32; 3] {
 /// What a map's slot-4 ambient channels say at one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct AmbientSample {
-    /// Type 0x4F: all three lanes of `gpLightManager+0x310`, clamped at zero.
+    /// Type 0x4F: all three lanes of the light manager's ambient colour,
+    /// clamped at zero.
     pub colour: Option<[f32; 3]>,
     /// Types 0x50/0x51: one lane each, clamped at zero. A lane the package does
     /// not drive stays `None` — the engine patches the manager's current value,

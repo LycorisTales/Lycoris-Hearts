@@ -24,7 +24,7 @@ pub enum SeedSource {
     FreshR1,
     DebugR2,
     Imported,
-    /// Ordinary retail title selection, before any debug FF map shortcut.
+    /// Ordinary title selection, before any debug FF map shortcut.
     NewGame,
     /// Ordinary host Continue; reconstruct transient equipment ownership.
     NormalSave,
@@ -96,7 +96,7 @@ pub struct SeedEntry {
     pub hero_posture: [u32; 4],
 }
 
-/// The native Voices setting in config byte0 bits4..5.
+/// The Voices setting in config byte 0 bits 4..5.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DialogueMode {
     #[default]
@@ -136,7 +136,7 @@ impl DialogueMode {
         }
     }
 
-    /// USA menu tables: Voice+Text=0, TextOnly=1, VoiceOnly=2.
+    /// The menu tables' order: Voice+Text=0, TextOnly=1, VoiceOnly=2.
     #[must_use]
     pub const fn native_bits(self) -> u8 {
         match self {
@@ -157,8 +157,7 @@ impl DialogueMode {
 }
 
 const SPEAKER_ANGLES_AT: usize = 0x854;
-/// CSoundManager::SetDefaultSpeakerAngle USA12DE10 (.data 146A20): 45, 135,
-/// 220 and 320 degrees.
+/// The default speaker angles: 45, 135, 220 and 320 degrees.
 pub const DEFAULT_SPEAKER_ANGLES: [f32; 4] = [
     f32::from_bits(0x3f49_0fdb),
     f32::from_bits(0x4016_cbe4),
@@ -197,7 +196,7 @@ impl ConfigState {
         &self.bytes
     }
 
-    /// Native application flag bytes at the start of the party configuration.
+    /// Application flag bytes at the start of the party configuration.
     pub(crate) fn update_application_flag_byte(
         &mut self,
         offset: u16,
@@ -215,7 +214,7 @@ impl ConfigState {
         Ok(())
     }
 
-    /// Native config byte0 bit0; every other configuration bit is retained.
+    /// Config byte 0 bit 0; every other configuration bit is retained.
     pub fn vibration_enabled(&self) -> bool {
         self.bytes[0] & 1 != 0
     }
@@ -223,8 +222,7 @@ impl ConfigState {
         self.bytes[0] = (self.bytes[0] & !1) | u8::from(enabled);
     }
 
-    /// CRadiApp::SetConfigWideDisplay USA276F44..F60 retains 16:9 in config
-    /// byte0 bit1 (`[Radi+0x164]`); the other option bits are independent.
+    /// Config byte 0 bit 1 retains 16:9; the other option bits are independent.
     pub fn wide_display(&self) -> bool {
         self.bytes[0] & 2 != 0
     }
@@ -232,8 +230,8 @@ impl ConfigState {
         self.bytes[0] = (self.bytes[0] & !2) | (u8::from(on) << 1);
     }
 
-    /// CRadiApp::SetConfigSoundOutput USA276EE0 retains the selected output in
-    /// config byte0 bits2..3. The surrounding option bits are independent.
+    /// Config byte 0 bits 2..3 retain the selected sound output. The
+    /// surrounding option bits are independent.
     pub fn sound_output(&self) -> u8 {
         (self.bytes[0] >> 2) & 3
     }
@@ -241,10 +239,10 @@ impl ConfigState {
         self.bytes[0] = (self.bytes[0] & !0x0c) | ((mode & 3) << 2);
     }
 
-    /// CRadiApp::SetConfigSpeakerAngle USA276E30 keeps the four speaker
-    /// angles CSoundManager::Calc3DVolume pans between at config+854..+863
-    /// (front right, front left, rear left, rear right, as atan2(z, x)).
-    /// All zero is a config the port reset before retail's default write.
+    /// The four speaker angles 3D volume pans between, at config bytes
+    /// 0x854..0x863 (front right, front left, rear left, rear right, as
+    /// atan2(z, x)). All zero means the config was reset before the default
+    /// angles were written.
     pub fn speaker_angles(&self) -> Option<[f32; 4]> {
         let angles: [f32; 4] = std::array::from_fn(|index| {
             let at = SPEAKER_ANGLES_AT + 4 * index;
@@ -259,11 +257,11 @@ impl ConfigState {
         }
     }
 
-    /// CConfigSetBtlCamTypeMode418ED0/418F00 owns byte0 bits6..7.
+    /// Config byte 0 bits 6..7 hold the battle camera mode.
     pub fn battle_camera_mode(&self) -> u8 {
         self.bytes[0] >> 6
     }
-    /// The native UI offers Manual0 and Homing2; existing1/3 read as Homing.
+    /// The game's UI offers Manual (0) and Homing (2); existing 1/3 read as Homing.
     pub fn set_battle_camera_homing(&mut self, homing: bool) {
         self.bytes[0] = (self.bytes[0] & 0x3f) | (u8::from(homing) << 7);
     }
@@ -386,7 +384,8 @@ impl ConfigState {
         }
     }
 
-    /// Command18 mode3 changes bit0 in exactly four flag bytes, not record5.
+    /// Script command 0x18 mode 3 changes bit 0 in exactly four flag bytes, not
+    /// record 5.
     pub fn set_active_party_member(&mut self, character: u32) {
         for (index, word) in self.party_words()[..4].iter().copied().enumerate() {
             let active = u32::from(u32::from(word as u16) == character) << 16;
@@ -534,7 +533,7 @@ impl ConfigState {
         ]
     }
 
-    /// `[cfg+0x49C]` selects one of the three native warp map routes.
+    /// Config word 0x49C selects one of the three warp map routes.
     pub fn warp_location_code(&self) -> u32 {
         self.u32(0x49c)
     }
@@ -543,8 +542,8 @@ impl ConfigState {
         self.put_u32(0x49c, value);
     }
 
-    /// Config +0x84A packs the current map in low ten bits and stand in
-    /// upper six bits. Retail field Step0 routes 2/4 use this for scene load.
+    /// Config halfword 0x84A packs the current map in the low ten bits and the
+    /// stand in the upper six. Field routes 2/4 use it for the scene load.
     pub fn field_map_and_stand(&self) -> (u16, u8) {
         let packed = self.u16(0x84a);
         (packed & 0x03ff, (packed >> 10) as u8)
@@ -663,15 +662,16 @@ impl PersistentGameState {
         self.config.set_world_clock(clock);
     }
 
-    /// USA cfg+4E0 is also script global52 (global array starts at+410).
-    /// Keep both persistent views coherent; the live interpreter is updated
-    /// by the calling equipment/party boundary before its next instruction.
+    /// Config word 0x4E0 is also script global 52 (the global array starts at
+    /// 0x410). Keep both persistent views coherent; the live interpreter is
+    /// updated by the calling equipment/party boundary before its next
+    /// instruction.
     pub fn set_hero_speed_setting(&mut self, value: i32) {
         self.config.set_hero_speed_setting(value);
         self.global_values[52] = value as u32;
     }
 
-    /// Liquidate381AF4..381B14 writes globals21+class at cfg+0x468..0x474.
+    /// Settlement writes global 21+class at config 0x468..0x474.
     /// Keep both persistent views coherent; settlement publishes the same
     /// value to the live interpreter before the next session synchronization.
     pub fn set_weapon_skill_points(&mut self, class: u8, value: u32) {
@@ -681,7 +681,7 @@ impl PersistentGameState {
         }
     }
 
-    /// Keep the persistent config bytes and flag view coherent at native
+    /// Keep the persistent config bytes and flag view coherent at
     /// effect boundaries; the caller publishes to the live interpreter.
     pub fn set_config_event_flag(&mut self, id: u32, value: bool) {
         self.flags.set(id, value);
@@ -694,9 +694,9 @@ impl PersistentGameState {
         self.set_config_event_flag(0, event_mode);
     }
 
-    /// USA MakeUserData38C9D0/3B1EE0 clears transient additions in the saved
-    /// copy. The final HP store restores original HP after an intermediate
-    /// clamp. Idempotent normalization also handles older host-save payloads.
+    /// Saving clears transient additions in the saved copy. The final HP store
+    /// restores original HP after an intermediate clamp. Idempotent
+    /// normalization also handles older host-save payloads.
     pub fn normalize_normal_save(&mut self) {
         self.set_hero_speed_setting(0);
         for character in 1..PERSONAL_COUNT as u32 {
@@ -882,7 +882,8 @@ impl SessionSeed {
     }
 
     /// Build a live Continue seed from a validated ordinary host save. The
-    /// current scene comes from cfg+84A; cfg+7F8 is a separate return point.
+    /// current scene comes from config 0x84A; config 0x7F8 is a separate return
+    /// point.
     pub fn from_normal_save(
         build: GameBuild,
         source_revision: String,

@@ -1,7 +1,7 @@
 //! Rebuilding EVD event scripts: a script decoded into commands whose jumps
 //! and marker-table entries name commands rather than offsets, so commands
 //! can be inserted and the script laid out again with every offset worked
-//! out (`docs/evd_format.md` §2, §3 and §8).
+//! out.
 //!
 //! - The container is `EVD\x01`, the header flags, the marker table's word
 //!   offset (0 for none), then the command region from byte 12.

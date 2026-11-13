@@ -37,11 +37,11 @@ fn shown_window(param: NameDispParam) -> NameDispWindow {
     window
 }
 
-/// USA Show 2F44A0 -> Disp 2F64D0 -> Appear 2F54D0, then Process 2F4A70 at
-/// gfSyncCount 1: the sprite widens by 0x41AAAAAB a unit to 256 in 12 Runs
-/// while the corner alphas climb to 0x78 and 0x78 - 8 * 12; the text ramp
-/// starts at -8 and ends at 24, so the glyphs stay clear for 8 Runs and
-/// reach 128 on the 32nd, which is the Run the state word becomes 3.
+/// Show, display and appear, then updates at sync count 1: the sprite widens
+/// by 0x41AAAAAB a unit to 256 in 12 runs while the corner alphas climb to
+/// 0x78 and 0x78 - 8 * 12; the text ramp starts at -8 and ends at 24, so the
+/// glyphs stay clear for 8 runs and reach 128 on the 32nd, which is the run
+/// the state word becomes 3.
 #[test]
 fn name_plate_appear_wipes_in_twelve_runs_and_text_settles_on_the_thirty_second() {
     let mut window = NameDispWindow::default();
@@ -79,7 +79,7 @@ fn name_plate_appear_wipes_in_twelve_runs_and_text_settles_on_the_thirty_second(
     assert_eq!(row(&window, 1), (256, [120, 24], 128, 51, state::SHOWN));
 }
 
-/// USA Init 2F61E8: the mirrored plate hangs from x 300 with base alpha 0x18
+/// The mirrored plate hangs from x 300 with base alpha 0x18
 /// and slope +8, so the gradient runs the other way.
 #[test]
 fn name_plate_mirrored_side_reverses_the_gradient() {
@@ -98,10 +98,10 @@ fn name_plate_mirrored_side_reverses_the_gradient() {
     assert_eq!(seen[11], (256, [24, 120], 21, 8, state::APPEAR));
 }
 
-/// USA Hide 2F4470 -> Disappear 2F54A0 (`+0x198 = 4`): three Process calls
-/// do nothing, the fourth arms the exit ramps at `+0x1A0` = 3 and takes the
-/// first step, the sixth reaches alpha 0 and the seventh Clears the record;
-/// Run 2F43C0 answers 1 on that Run and forgets the shown name.
+/// Hide, then disappear (state 4): three updates do nothing, the fourth arms
+/// the exit ramps at 3 and takes the first step, the sixth reaches alpha 0
+/// and the seventh clears the record; the run answers 1 on that run and
+/// forgets the shown name.
 #[test]
 fn name_plate_hide_waits_then_fades_in_three_and_closes_on_the_seventh_run() {
     let mut window = shown_window(roster_param(3, false));
@@ -127,14 +127,14 @@ fn name_plate_hide_waits_then_fades_in_three_and_closes_on_the_seventh_run() {
     assert_eq!(window.shown_param.character, 0xFFFF);
     assert_eq!(window.shown_param.simple_packet, 0xFFFF);
 
-    // The same name is new again after the close (2F4428, 2F442C).
+    // The same name is new again after the close.
     window.show();
     assert_eq!(window.record, 0);
     assert_eq!(window.plates[0].state, state::APPEAR);
     assert!(!window.finished);
 }
 
-/// USA Show 2F4510..2F4558: the same name on the same spot leaves the plate
+/// Show: the same name on the same spot leaves the plate
 /// alone; another name sends the live record out and draws on the other one,
 /// so both are published until the old one Clears.
 #[test]
@@ -161,7 +161,7 @@ fn name_plate_same_name_holds_and_a_new_name_swaps_records() {
     assert_eq!(published.plates[1], None);
     assert_eq!(published.plates[0].map(|plate| plate.width), Some(149));
 
-    // The same name moved (2F4620..2F4638) is redrawn on the other record.
+    // The same name moved is redrawn on the other record.
     let mut moved = roster_param(4, false);
     moved.y = 0xB8;
     window.set_parameter(moved);
@@ -171,8 +171,8 @@ fn name_plate_same_name_holds_and_a_new_name_swaps_records() {
     assert_eq!(window.plates[0].state, state::DISAPPEAR);
 }
 
-/// USA Appear 2F5528: a plate called back after its exit ramp started
-/// returns whole; the next Process settles both ramps and shows it.
+/// Appear: a plate called back after its exit ramp started returns whole;
+/// the next update settles both ramps and shows it.
 #[test]
 fn name_plate_returns_whole_when_shown_again_while_leaving() {
     let mut window = shown_window(roster_param(3, false));
@@ -188,9 +188,9 @@ fn name_plate_returns_whole_when_shown_again_while_leaving() {
     assert_eq!(row(&window, 1), (256, [120, 24], 128, 51, state::SHOWN));
 }
 
-/// USA Command_1b 2CA8FC..2CA928 and Show 2F44B8..2F4508: the script's two
-/// words carry x/y and packet/frames, the sentinels take Show's defaults,
-/// and Process 2F52B0 counts a non-zero hold down before Disappear.
+/// Command 0x1B and show: the script's two words carry x/y and
+/// packet/frames, the sentinels take the show defaults, and the update
+/// counts a non-zero hold down before disappearing.
 #[test]
 fn name_plate_script_parameter_resolves_sentinels_and_holds_for_its_frames() {
     let script = |words| WindowParam::Name {
@@ -233,9 +233,9 @@ fn name_plate_script_parameter_resolves_sentinels_and_holds_for_its_frames() {
     assert_eq!(closed, [false, false, false, false, false, false, true]);
 }
 
-/// USA SendMessage 2F4780: 3 and 4 are SetShow on the live record, 8 and 9
-/// the suspend byte Run tests first, 6 and 10 answer 0; OnGetWindowStatus
-/// 2F4280 publishes the shown bit and the suspend byte.
+/// Window messages: 3 and 4 set the show state on the live record, 8 and 9
+/// the suspend byte the run tests first, 6 and 10 answer 0; the window
+/// status publishes the shown bit and the suspend byte.
 #[test]
 fn name_plate_messages_show_hide_and_suspend() {
     let mut window = shown_window(roster_param(3, false));
@@ -260,7 +260,7 @@ fn name_plate_messages_show_hide_and_suspend() {
     assert_eq!(closed, [false, false, false, false, false, false, true]);
 }
 
-/// USA _CbNameWindow 2F27C0: the side flag is `slot != 1`, inverted by the
+/// The talk's name-window callback: the side flag is `slot != 1`, inverted by the
 /// Voice Only modes; source 1 names the character, the others a packet of
 /// the talk's own file.
 #[test]
@@ -299,7 +299,7 @@ fn talk_name_parameter_follows_the_bustup_side_and_the_source() {
     assert_eq!(param.character, 0);
 }
 
-/// The manager form of USA _CbNameWindow 2F29A0..2F2A04: START, the
+/// The manager form of the name-window callback: START, the
 /// parameter and OPEN reach window 6, whose Run then publishes the plate;
 /// source 0 sends CLOSE, and a Voice Only command with no bust-up sends
 /// nothing.
@@ -355,8 +355,7 @@ fn talk_name_command_drives_window_6_through_the_manager() {
     manager.run(10, 1.0, None, None);
     assert_eq!(manager.publish().name_disp, None);
     assert!(manager.publish().name_disp_routed);
-    // Run answered 1 (2F4444), so the list deleted the window that Run
-    // (USA CRadiSceneAfter::Run 2C4D10..2C4D44).
+    // The run answered 1, so the list deleted the window that run.
     assert!(manager.get(6).is_none());
     assert_eq!(manager.closed, 1);
 

@@ -1,12 +1,12 @@
-//! USA `Csm_` track LFO, voice state and independent two-halfword random source.
+//! Sequencer track LFO, voice state and independent two-halfword random source.
 //!
-//! Controllers 1..4 store depth, note-on delay, phase step and depth fade at
-//! track +22/+20/+23/+24. Voice Run1950 follows the ordinary dirty writes.
+//! Controllers 1..4 store the track's depth, note-on delay, phase step and
+//! depth fade. The voice update follows the ordinary dirty writes.
 
 use super::PITCH_TABLE;
 
-/// Module BSS +6A4C/+6A4E, not the gameplay random stream. 50F0 uses a signed
-/// i16 remainder; a zero limit returns without advancing either halfword.
+/// The sound driver's own random source, not the gameplay stream. A draw uses
+/// a signed i16 remainder; a zero limit returns without advancing either halfword.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct CsmRandom {
@@ -29,8 +29,8 @@ impl CsmRandom {
     }
 }
 
-/// Voice +06/+08 retain the latest ordinary pitch and folded table index;
-/// +0C/+0E/+12 retain LFO phase, remaining delay and depth fade progress.
+/// A voice keeps the latest ordinary pitch and folded table index, plus the
+/// LFO phase, remaining delay and depth fade progress.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct LfoState {
@@ -42,7 +42,7 @@ pub(super) struct LfoState {
 }
 
 impl LfoState {
-    /// The allocation memset3064 clears phase and fade; 31C0 copies delay.
+    /// Voice allocation clears phase and fade and copies the delay.
     pub(super) fn new(delay: u16) -> Self {
         Self {
             delay,
@@ -50,8 +50,8 @@ impl LfoState {
         }
     }
 
-    /// E64 stores the folded note before the portamento calculation, then
-    /// stores the resulting ordinary pitch at1220. The LFO does not overwrite it.
+    /// Note-on stores the folded note before the portamento calculation, then
+    /// stores the resulting ordinary pitch. The LFO does not overwrite it.
     pub(super) fn set_pitch(&mut self, pitch: u16, note: u8) {
         self.base_pitch = pitch;
         self.pitch_note = note;
@@ -92,7 +92,7 @@ impl LfoState {
         } else {
             (((difference * wave) >> 7) * amplitude) >> 12
         };
-        // Unlike pitch's fine-tune divisions, these two MIPS SRA operations
+        // Unlike pitch's fine-tune divisions, these two arithmetic shifts
         // do not add a negative bias. Preserve the low halfword and upper clamp.
         Some((i32::from(self.base_pitch) + displacement).min(0x3fff) as u16)
     }
@@ -110,7 +110,7 @@ impl LfoState {
     }
 }
 
-/// `Csm_515C` masks to a 512-step cycle and mirrors the original quarter wave.
+/// Masks to a 512-step cycle and mirrors the quarter-wave table.
 pub(super) fn sine(phase: u16) -> i16 {
     let phase = usize::from(phase & 0x1ff);
     match phase {
@@ -121,7 +121,7 @@ pub(super) fn sine(phase: u16) -> i16 {
     }
 }
 
-// Filled from actual USA Csm_ .rodata5B24..5C26 by the artifact staging script.
+// The sound driver's quarter sine wave, 129 entries.
 const SINE_QUARTER: [i16; 129] = [
     0, 50, 101, 151, 201, 251, 301, 351, 401, 451, 501, 551, 601, 651, 700, 750, 799, 848, 897,
     946, 995, 1044, 1092, 1141, 1189, 1237, 1285, 1332, 1380, 1427, 1474, 1521, 1567, 1614, 1660,

@@ -31,8 +31,8 @@ impl<T> BackgroundSlots<T> {
             slot.status = 4;
         }
     }
-    /// USA AttachData_Main275680/275EE0/276070: loaded raw or retained decoded
-    /// data is attachable; ordinary status2 is not.
+    /// Attaching the main data: loaded raw or retained decoded data is
+    /// attachable; ordinary status 2 is not.
     pub fn attach_main(&mut self, index: usize) -> bool {
         let Some(slot) = self.slots.get_mut(index) else {
             return false;
@@ -46,7 +46,7 @@ impl<T> BackgroundSlots<T> {
         slot.status = (slot.status & !0x2004) | 0x40;
         true
     }
-    /// USA SwapBgData274DC8..274EBC. A busy owner makes this call a no-op.
+    /// Swaps the background data. A busy owner makes this call a no-op.
     pub fn swap_bg_data(&mut self, selected: usize, delete_current: bool) -> bool {
         if selected == 0
             || selected >= self.slots.len()
@@ -293,12 +293,10 @@ pub fn command_47(
     })
 }
 
-/// Command_47 0x2D56B8..0x2D56D8: bits 4..5 call
-/// `CBackGround::SetLightShadowEnable(mode - 1, name)` 0x274070 with the same
-/// name as the visibility half. It writes `CLight+0x28C`, the shadow-casting
-/// byte `CSsfHandler::CreateTree` 0x23BAD4 seeded from TGIL `+0x39`. A name
-/// selects the first light `SearchLight` 0x239C60 finds (`StrnCmp` over 16
-/// bytes); no name walks every light through `SearchNext` 0x239340.
+/// Command 0x47 bits 4..5 set a light's shadow casting to `mode - 1`, with the
+/// same name as the visibility half. It writes the light's shadow-casting
+/// byte, which the scene tree seeds from TGIL `+0x39`. A name selects the
+/// first light whose name matches over 16 bytes; no name walks every light.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LightShadowRequest {
     pub value: u8,
@@ -312,7 +310,7 @@ impl LightShadowRequest {
         &self.name[..self.name_len]
     }
 
-    /// `StrnCmp(name, light, 16)`: equal through the first NUL or 16 bytes.
+    /// A bounded name compare: equal through the first NUL or 16 bytes.
     #[must_use]
     pub fn names(&self, light_name: &[u8]) -> bool {
         let light = &light_name[..light_name.len().min(VISIBILITY_NAME_BYTES)];
@@ -344,19 +342,19 @@ pub struct BackgroundVisibility {
     light_shadows: Vec<LightShadowRequest>,
 
     display: [Option<bool>; 4],
-    /// The `applied` count of each slot's last handler-wide SetNoRenderFlag
-    /// 239020 (AttachData_Main 275920, SetBgDisp 274328).
+    /// The `applied` count of each slot's last handler-wide no-render write
+    /// (from attaching the data or setting the background display).
     display_order: [u64; 4],
-    /// Each slot's last ChangeBgZone 273BE0: the zone it stored at slot +8
-    /// (DeleteData 2752A0 clears it) and its `applied` count.
+    /// Each slot's last zone change: the zone it stored in the slot (deleting
+    /// the data clears it) and its `applied` count.
     zones: [Option<(u8, u64)>; 4],
     applied: u64,
     dropped: u64,
 }
 
-/// ChangeBgZone 273C74..273CF0: the name starts "Zone" (strncmp 4) and one
-/// character after it, before '_' or byte 16, minus '0' as a signed byte
-/// equals the zone. GetName 2391E0 pads with NULs, which never match.
+/// A zone object's name starts "Zone" (4 bytes compared) and one character
+/// after it, before '_' or byte 16, minus '0' as a signed byte equals the
+/// zone. Names are padded with NULs, which never match.
 #[must_use]
 pub fn zone_object(name: &[u8]) -> Option<&[u8]> {
     let name = &name[..name.len().min(16)];
@@ -386,7 +384,7 @@ impl BackgroundVisibility {
             + self.light_shadows.capacity() * std::mem::size_of::<LightShadowRequest>()
     }
 
-    /// Record one executed SetLightShadowEnable, in order, under `limit`.
+    /// Record one executed light shadow-casting request, in order, under `limit`.
     pub fn push_light_shadow(
         &mut self,
         request: LightShadowRequest,
@@ -442,10 +440,9 @@ impl BackgroundVisibility {
         }
     }
 
-    /// ChangeBgZone 273BE0 as CharacterControlByJoyPad 388BC8 calls it, with
-    /// alpha 0.0: every "Zone" object of the slot shows when it names `zone`
-    /// and otherwise takes no-render (273D00..273D18), and slot +8 takes
-    /// `zone` (273DB8).
+    /// The zone change as field control requests it, with alpha 0.0: every
+    /// "Zone" object of the slot shows when it names `zone` and otherwise
+    /// takes no-render, and the slot stores `zone`.
     pub fn change_zone(&mut self, slot: usize, zone: u8) {
         self.applied = self.applied.saturating_add(1);
         if let Some(entry) = self.zones.get_mut(slot) {
@@ -453,7 +450,8 @@ impl BackgroundVisibility {
         }
     }
 
-    /// Slot +8, the zone ChangeBgZone last stored (0 from DeleteData).
+    /// The zone the slot's last zone change stored (0 once the data is
+    /// deleted).
     #[must_use]
     pub fn zone(&self, slot: usize) -> u8 {
         self.zones
@@ -463,10 +461,10 @@ impl BackgroundVisibility {
             .map_or(0, |(zone, _)| zone)
     }
 
-    /// Bit 0 of one slot object's `+0x6C`. SetNoRenderFlag 239020 writes it
-    /// on categories 0/2/3 except type 0x17, sending type 0x0A to its +0x3E4
-    /// engine instead; ChangeBgZone writes every "Zone" object. Each writes
-    /// its whole set, so the later of the two holds; CreateTree leaves 0.
+    /// Bit 0 of one slot object's flags. The no-render write sets it on
+    /// categories 0/2/3 except type 0x17, sending type 0x0A to its engine
+    /// instead; the zone change writes every "Zone" object. Each writes its
+    /// whole set, so the later of the two holds; a new tree leaves 0.
     #[must_use]
     pub fn object_no_render(&self, slot: usize, name: &[u8], category: u8, node_type: u8) -> bool {
         let displayed = matches!(category, 0 | 2 | 3) && !matches!(node_type, 0x17 | 0x0a);
@@ -478,8 +476,8 @@ impl BackgroundVisibility {
         displayed && self.display(slot) == Some(false)
     }
 
-    /// A "Zone" object's bit 0 from the slot's last ChangeBgZone, when that
-    /// call is later than the slot's last SetNoRenderFlag (the renderer's
+    /// A "Zone" object's bit 0 from the slot's last zone change, when that
+    /// call is later than the slot's last no-render write (the renderer's
     /// whole-map display path answers the rest).
     #[must_use]
     pub fn zone_hidden(&self, slot: usize, name: &[u8]) -> Option<bool> {
@@ -487,7 +485,7 @@ impl BackgroundVisibility {
             .filter(|_| self.zone_after_display(slot))
     }
 
-    /// The slot's display write hid every object, and a later ChangeBgZone
+    /// The slot's display write hid every object, and a later zone change
     /// rewrote the "Zone" objects' bit 0: the slot no longer draws or hides
     /// as a whole, but per object.
     #[must_use]
@@ -495,8 +493,8 @@ impl BackgroundVisibility {
         self.display(slot) == Some(false) && self.zone_after_display(slot)
     }
 
-    /// The slot's last ChangeBgZone zone and whether it follows the slot's
-    /// last SetNoRenderFlag, for state digests.
+    /// The slot's last zone change and whether it follows the slot's last
+    /// no-render write, for state digests.
     #[must_use]
     pub fn zone_state(&self, slot: usize) -> Option<(u8, bool)> {
         let (zone, _) = self.zones.get(slot).copied().flatten()?;
@@ -586,10 +584,9 @@ pub fn command_48(
     })
 }
 
-/// Command_49 (USA 2D5430): `CRadiLandscape::SetPosition` (2B3C40) writes
-/// the displayed landscape's group header +8..+0x10, the origin GetHeight
-/// and SearchCrossLine subtract (an attached group's query overwrites it
-/// from its object).
+/// Command 0x49 sets the displayed landscape group's position, the origin
+/// the height and crossing queries subtract (an attached group's query
+/// overwrites it from its object).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LandscapePositionRequest {
     pub slot: u8,
@@ -606,7 +603,7 @@ impl LandscapePositionRequest {
 }
 
 /// Word 0 byte 0 is the group id, words 1..3 the position; the kind is the
-/// argument's low two bits (GetGroupHeader 2B3D30).
+/// argument's low two bits.
 pub fn command_49(
     command: &crate::commands::DecodedCommand,
 ) -> io::Result<LandscapePositionRequest> {
@@ -636,7 +633,7 @@ pub fn command_49(
 #[serde(default)]
 pub struct LandscapeVisibility {
     ops: Vec<LandscapeVisibilityRequest>,
-    /// Command_49 header origins, last writer per group; they live with the
+    /// Command 0x49 header origins, last writer per group; they live with the
     /// landscape object and go with it on a map change, as the hidden bits do.
     positions: Vec<LandscapePositionRequest>,
 }
@@ -700,7 +697,7 @@ impl LandscapeVisibility {
     }
 }
 
-/// Command40 masks the authored operand before optional event-value lookup.
+/// Command 0x40 masks the authored operand before optional event-value lookup.
 /// The resolved value is passed at full width, including signed value bits.
 pub fn command_40(
     command: &Instruction<'_>,
@@ -753,8 +750,8 @@ pub mod auto_rate_element {
     pub const VISIBILITY_HAS_START: u8 = 0x01;
 }
 
-/// A transparency, palette-morph or visibility arm. An absent start is the
-/// native -1.0, which the One overloads read as "from the object's value".
+/// A transparency, palette-morph or visibility arm. An absent start is
+/// -1.0, which the single-object setters read as "from the object's value".
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BackgroundScalarRateArm {
     pub flags: u32,
@@ -794,8 +791,8 @@ pub struct BackgroundAutoRateRequest {
     pub name: Option<[u8; 16]>,
     /// The colour-rate arm, when byte 0 bit 1 is set.
     pub colour: Option<BackgroundColourRateArm>,
-    /// The other four arms, in the order 2D4EB0..2D50A8 reads them. The stop
-    /// arm (2D50B8) reads no element operand, so they are `None` for a stop.
+    /// The other four arms, in the order they are read. The stop arm reads no
+    /// element operand, so they are `None` for a stop.
     pub transparency: Option<BackgroundScalarRateArm>,
     pub scale: Option<BackgroundScaleRateArm>,
     pub palette_morph: Option<BackgroundScalarRateArm>,
@@ -805,15 +802,14 @@ pub struct BackgroundAutoRateRequest {
     /// b1 & SCALE, b1 & PALETTE_MORPH, b2 & VISIBILITY)` as one mask in that
     /// order (bits 0..3).
     pub unowned_elements: u8,
-    /// The stop arm's selections (2D50B8..2D5218), when the rate is negative.
+    /// The stop arm's selections, when the rate is negative.
     pub stop_elements: Option<BackgroundAutoRateStop>,
 }
 
-/// Command_4d's stop arm: each selected kind calls
-/// `CAutoRateManager::StopAnimElement(kind, mask, NULL)` (26DA60) on the
-/// background manager, which deletes every element of that kind (and of
-/// that index, when one is given) whatever object it plays on. The selectors
-/// are the play form's "has start" bits.
+/// Command 0x4D's stop arm: each selected kind stops that animation element
+/// on the background's auto-rate manager, which deletes every element of
+/// that kind (and of that index, when one is given) whatever object it plays
+/// on. The selectors are the play form's "has start" bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BackgroundAutoRateStop {
@@ -869,8 +865,8 @@ pub fn command_4d(
     command_4d_with_event_value(command, None)
 }
 
-/// [`command_4d`] with `GetEventValueForScript(word1 & 0xFFFF)` (2D4D58)
-/// already resolved for an argument-bit-4 command.
+/// [`command_4d`] with the event value for `word1 & 0xFFFF` already resolved
+/// for an argument-bit-4 command.
 pub fn command_4d_with_event_value(
     command: &crate::commands::DecodedCommand,
     event_value: Option<u32>,
@@ -904,10 +900,10 @@ pub fn command_4d_with_event_value(
     // `cvt.s.w`: the word is a signed integer count of frames.
     #[expect(
         clippy::cast_precision_loss,
-        reason = "cvt.s.w is exactly this conversion (0x002F3A24)"
+        reason = "cvt.s.w is exactly this conversion"
     )]
     let duration = rate as i32 as f32;
-    // 2D4DDC: a negative rate branches to the stop arm before any element.
+    // A negative rate branches to the stop arm before any element.
     let stop = duration < 0.;
     let name_mode = (command.argument >> 1) & 3;
 
@@ -932,7 +928,7 @@ pub fn command_4d_with_event_value(
     let vector_at = |index: usize| -> io::Result<[f32; 3]> {
         Ok([float_at(index)?, float_at(index + 1)?, float_at(index + 2)?])
     };
-    // 2D4D98: name mode 1 points at the four words after the rate.
+    // Name mode 1 points at the four words after the rate.
     let name = if name_mode == 1 {
         let words = command.operands.get(2..6).ok_or_else(|| {
             io::Error::new(
@@ -948,7 +944,7 @@ pub fn command_4d_with_event_value(
     } else {
         None
     };
-    // 2D4DC0..2D4E00: arg bit 3 -> 0x04000000, byte 3 bit 6 -> 0x02000000,
+    // Arg bit 3 -> 0x04000000, byte 3 bit 6 -> 0x02000000,
     // byte 3 bit 4 -> 0x40, shared by every element's flags.
     let shared_flags = (u32::from((command.argument >> 3) & 1) << 26)
         | (u32::from((b3 >> 6) & 1) << 25)
@@ -995,7 +991,7 @@ pub fn command_4d_with_event_value(
             *cursor += 1;
             Ok(Some((from, float_at(*cursor - 1)?)))
         };
-    // 2D4EB0: PlayTransparentAnim(flags | b0 bit 7, b1 & 3, ...).
+    // Transparency: (flags | b0 bit 7, index b1 & 3, ...).
     let transparency = scalar(
         &mut cursor,
         b0 & auto_rate_element::TRANSPARENT != 0,
@@ -1007,7 +1003,7 @@ pub fn command_4d_with_event_value(
         from,
         to,
     });
-    // 2D4F28: PlayScaleAnim(flags | b1 bit 4 | 0xE, start?, target).
+    // Scale: (flags | b1 bit 4 | 0xE, start?, target).
     let mut scale = None;
     if b1 & auto_rate_element::SCALE != 0 && !stop {
         let from = if b1 & auto_rate_element::SCALE_HAS_START != 0 {
@@ -1023,7 +1019,7 @@ pub fn command_4d_with_event_value(
             to: vector_at(cursor - 3)?,
         });
     }
-    // 2D4FD8: PlayPaletteMorphAnim(flags | b1 bit 7, word after target, ...).
+    // Palette morph: (flags | b1 bit 7, word after target, ...).
     let palette_morph = match scalar(
         &mut cursor,
         b1 & auto_rate_element::PALETTE_MORPH != 0,
@@ -1046,7 +1042,7 @@ pub fn command_4d_with_event_value(
         }
         None => None,
     };
-    // 2D5048: PlayVisibilityAnim(flags | b2 bit 2, start?, target).
+    // Visibility: (flags | b2 bit 2, start?, target).
     let visibility = scalar(
         &mut cursor,
         b2 & auto_rate_element::VISIBILITY != 0,

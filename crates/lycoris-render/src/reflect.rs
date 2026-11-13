@@ -6,9 +6,9 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-/// Which `CStModifier` produced a block. Both share PrepareModifier and the
-/// ApplyModifier walk; only their VU0 program-1 routine differs (Reflect
-/// `vcallms 0x76`, Refract `vcallms 0xb6` with vf29.x = the coefficient).
+/// Which modifier produced a block. Reflect and refract share preparation and
+/// the apply walk; only their VU0 routine differs (refract takes vf29.x = the
+/// coefficient).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum CameraUvKind {
     Reflect,
@@ -19,7 +19,7 @@ pub enum CameraUvKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CameraUvBlock {
     pub kind: CameraUvKind,
-    /// Payload `+0x0C`: PrepareModifier multiplies the basis by `m_mPoleMatrix`.
+    /// Payload `+0x0C`: preparation multiplies the basis by the pole matrix.
     pub pole: bool,
     pub pairs: Vec<[u8; 2]>,
 }
@@ -163,16 +163,16 @@ fn transform(matrix: &MatrixRows, value: [f32; 3], position: bool) -> [f32; 3] {
     })
 }
 
-/// ENG VU0 slot 0x5a, 3275F8..327918. This deliberately does not pivot:
-/// each diagonal is clamped to +/-1e-5 (upload at 328168), then eliminated.
-/// A cofactor inverse has different results near zero native pivots.
+/// The VU0 matrix inverse. This deliberately does not pivot: each diagonal is
+/// clamped to +/-1e-5, then eliminated. A cofactor inverse has different
+/// results near zero pivots.
 fn native_inverse(matrix: &MatrixRows) -> io::Result<MatrixRows> {
     let mut out = *matrix;
     if !out.iter().flatten().all(|v| v.is_finite()) {
         return Err(invalid("nonfinite Reflect object matrix"));
     }
-    // The renderer supplies affine object matrices. Native's negative fourth
-    // pivot arm reads vf29.x rather than vf30.x; it is unreachable here.
+    // The renderer supplies affine object matrices. The negative fourth pivot
+    // branch reads vf29.x rather than vf30.x; it is unreachable here.
     if out[3] != [0., 0., 0., 1.] {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -207,12 +207,11 @@ fn native_inverse(matrix: &MatrixRows) -> io::Result<MatrixRows> {
     Ok(out)
 }
 
-/// `m_mPoleMatrix` (constructors 2187B0/218EA0): identity with row 1 =
-/// (0, 0, -1) and row 2 = (0, 1, 0).
+/// The pole matrix: identity with row 1 = (0, 0, -1) and row 2 = (0, 1, 0).
 const POLE: [[f32; 3]; 3] = [[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]];
 
-/// PrepareModifier 218D18: `basis.MulMatrix(m_mPoleMatrix)` (VU0 0x4a),
-/// before the transpose that Apply's column walk undoes.
+/// Preparation multiplies the basis by the pole matrix (VU0), before the
+/// transpose that the apply's column walk undoes.
 fn pole_basis(basis: &MatrixRows) -> MatrixRows {
     let mut out = *basis;
     for row in 0..3 {
@@ -281,7 +280,7 @@ fn camera_uv(
     let dot = d.iter().zip(normal).map(|(a, b)| a * b).sum::<f32>();
     let (x, y, z) = match kind {
         CameraUvKind::Reflect => {
-            // ENG3285A8..3285B0: (-D) + N * (2 dot(N,D)).
+            // (-D) + N * (2 dot(N,D)).
             let r = std::array::from_fn::<_, 3, _>(|i| (2.0 * dot * normal[i] - d[i]) / length);
             let [x, y, z] = transform(basis, r, false);
             (x, y, z)
@@ -347,7 +346,7 @@ fn seam_u(raw_u: f32, group: u8, last_group: &mut u8, last_u: &mut f32, carry: &
     raw_u + *carry
 }
 
-/// Apply the native index/group order, including the ±1 seam carry and reset.
+/// Apply the modifier's index/group order, including the ±1 seam carry and reset.
 /// `positions` and `normals` are the already posed world streams uploaded by
 /// the scene pass; the same instance world recovers their local-frame inputs.
 pub fn apply_record(

@@ -9,7 +9,7 @@ struct NoSamples;
 impl EventAssets for NoSamples {}
 
 #[test]
-fn native_character_run_admission_gates_only_auto_rate_progress() -> io::Result<()> {
+fn character_run_admission_gates_only_auto_rate_progress() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let file = crate::placement::character_file(1141, GameBuild::Usa);
     let CreateOutcome::Created(id) = world.actors.create(1141, 0, file, 0)? else {

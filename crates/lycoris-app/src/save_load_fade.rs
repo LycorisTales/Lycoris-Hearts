@@ -1,12 +1,12 @@
-//! The common USA memory-card manager's opening and final fades, and the
-//! host paint transition.
+//! The common memory-card manager's opening and final fades, and the host
+//! paint transition.
 use lycoris_engine::fade::ColorFade;
 use std::io;
 
-/// The last act of both memory-card managers' `winLoading` (field USA
-/// 0x3AE720..0x3AE734, title 0x38912C..0x389144): `SetColorFade(0x80000000,
-/// 0, 12, 0x11)`, the screen fading in from black as the windows come in.
-/// It replaces the caller's held black, so the first frame is black.
+/// The last act of both memory-card managers' loading step (field and title):
+/// a colour fade (0x80000000, 0, 12, 0x11), the screen fading in from black
+/// as the windows come in. It replaces the caller's held black, so the first
+/// frame is black.
 pub struct OpenFade {
     fade: ColorFade,
     corners: Option<[u32; 4]>,
@@ -66,9 +66,10 @@ impl CloseFade {
             return Err(io::Error::other("invalid close-fade delta"));
         }
         while delta > 0.0 && !self.exit_ready {
-            // state_exit388650 /3ADC80 tests working before SceneAfter and
-            // selects state_exit2 for the next Run. ColorFade draws elapsed
-            // before increment (2B1068..10A4); post-Run testing loses black.
+            // The exit state tests `working` before the scene's after-step and
+            // selects the second exit state for the next frame. The fade draws
+            // its elapsed count before incrementing; testing after the run
+            // would lose the black frame.
             self.exit_ready = self.fade.working() != 1;
             let step = delta.min(1.0);
             self.corners = self.fade.run(step, false)?;

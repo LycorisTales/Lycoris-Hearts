@@ -20,10 +20,10 @@ impl State {
         if delta as i32 <= 0 {
             return;
         }
-        // CharaParaCode068 passes noWindow=true (USA2868F4).
+        // The script's EXP parameter request opens no window.
         self.request_amount(character, delta, true);
     }
-    /// Native SetParameter accepts zero EXP and rejects duplicate elements,
+    /// A request accepts zero EXP and rejects duplicate elements,
     /// including completed elements retained for the results window.
     pub fn request_amount(&mut self, character: u32, delta: u32, no_window: bool) -> bool {
         if self.requests.iter().any(|r| r.0 == character)
@@ -40,11 +40,11 @@ impl State {
         }
         true
     }
-    /// USA2AD800 tests the element's done byte, independently of cooldown.
+    /// Tests the element's done byte, independently of cooldown.
     pub fn is_waiting(&self, character: u32) -> bool {
         self.requests.iter().any(|request| request.0 == character)
     }
-    /// USA2AD850 only exposes completed records in stage3. Acquisition passes
+    /// Completed records are exposed only in stage 3. Acquisition passes
     /// consume=true and owns the copied records before the manager cools down.
     pub fn take_parameter(&mut self, character: u32) -> Option<ReflectionRecord> {
         if self.stage != 3 {
@@ -90,7 +90,7 @@ fn i32_at(bytes: &[u8], at: usize) -> i32 {
 fn set_i32(bytes: &mut [u8], at: usize, value: i32) {
     bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
 }
-/// Native growth adds five unsigned source bytes, with signed stat clamps.
+/// Growth adds five unsigned source bytes, with signed stat clamps.
 pub fn grow(record: &mut PersonalData, growth: [u8; 5]) {
     let b = record.prefix_mut();
     let cap = i32_at(b, 0x0c);
@@ -163,7 +163,7 @@ impl World {
     ) -> io::Result<()> {
         match self.experience.stage {
             1 => {
-                // OtherData5 and6 requests. Host assets are synchronous, but
+                // Threshold and growth table requests. Host assets are synchronous, but
                 // the manager's request/wait/reflect stages remain separate.
                 if assets.party_experience_threshold(0, 0)?.is_none()
                     || assets.experience_growth(0, 1)?.is_none()

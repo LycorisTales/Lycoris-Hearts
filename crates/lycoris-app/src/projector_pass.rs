@@ -1,28 +1,20 @@
-//! The projector pass of a receiving mesh: CPolygonObject::SpecialTextureProcess
-//! (USA 20E430) choosing a projector, and the extra draw `_$Vu1ProjectionShader`
-//! (DEBUG `.vudata` 39C348) and `_$Vu1MultiTextureMain` (39B840) make over the
-//! same primitives.
+//! The projector pass of a receiving mesh: choosing a projector, and the extra draw the projection
+//! and multi-texture microprograms make over the same primitives.
 //!
-//! Everything here works on the scene pass's world-space vertices, so the
-//! receiver block is built with an identity mesh world: `+0x270 * world *
-//! local` is `+0x270 * world_point`, and the facing product is taken in world
-//! space (the same sign as the shader's mesh-space product for a rigid or
-//! uniformly scaled world).
+//! Everything here works on the scene pass's world-space vertices, so the receiver block is built
+//! with an identity mesh world and the facing product is taken in world space (the same sign as the
+//! shader's mesh-space product for a rigid or uniformly scaled world).
 //!
-//! The standard polygonizer (DEBUG 39AA40..39AC90) reads vertex quad 1 back
-//! with `itof12` and multiplies it by `Q = 1/w` before the GS divides S and T
-//! by Q: the texel is `(s/q, t/q)` of the 12-bit-fraction values, walked
-//! linearly in screen space after the `1/w` multiply. Quad 2 is the RGBAQ
-//! colour it sends unchanged, so the pass keeps the base pass's lit RGB and
-//! the shader's alpha lands in A (GIF PACKED keeps the word's low byte).
+//! The polygonizer multiplies vertex quad 1 (read back with `itof12`) by `Q = 1/w` before the GS
+//! divides S and T by Q, so texels are walked linearly in screen space. Quad 2 is the RGBAQ colour
+//! sent unchanged: the pass keeps the base pass's lit RGB and the shader's alpha lands in A.
 
 use lycoris_engine::projector::{ProjectorPresentation, projected_vertex, receiver};
 use lycoris_formats::chain::Segment;
 use lycoris_render::projector_draw::{ProjectionPassState, projection_pass_state};
 use std::collections::HashMap;
 
-/// FPS header `+0x54` bit 1 (SpecialTextureProcess 20E4E0..20E4E8): the
-/// mesh asks GetProjector for a projector every picture.
+/// FPS header `+0x54` bit 1: the mesh asks for a projector every picture.
 #[must_use]
 pub fn receives_projection(segment: &Segment<'_>) -> bool {
     lycoris_formats::fps::transparency_header(segment).is_ok_and(|header| {
@@ -30,7 +22,7 @@ pub fn receives_projection(segment: &Segment<'_>) -> bool {
     })
 }
 
-/// Each receiving mesh's `+0x780`, the projector GetProjector tries first,
+/// Each receiving mesh's preferred projector, the one the lookup tries first,
 /// by (tree ordinal, node).
 #[derive(Debug, Default, Clone)]
 pub struct ReceiverMemory {
@@ -50,16 +42,16 @@ pub struct ProjectorPass {
     /// Index of the chosen projector in the presentation's manager.
     pub projector: usize,
     pub state: ProjectionPassState,
-    /// The receiving object's `+0x796` (1 clamp, 2 repeat), which also sets
+    /// The receiving object's address mode (1 clamp, 2 repeat), which also sets
     /// the mesh's own CLAMP_1 (`materials::address_mode_with_projector`).
     pub address_796: u8,
     pub vertices: Vec<PassVertex>,
 }
 
-/// SpecialTextureProcess for one receiving mesh: GetProjector with its node
-/// `+0x10` mask (`+0x590`) and world sphere (`+0x7B0`), then the pass's
-/// vertices. `Ok(None)` when no projector lights it (20E758: the pass is
-/// off). An `Err` is a fault the caller reports, leaving the pass out.
+/// The projector pass for one receiving mesh: the projector lookup with its
+/// node mask and world sphere, then the pass's vertices. `Ok(None)` when no
+/// projector lights it (the pass is off). An `Err` is a fault the caller
+/// reports, leaving the pass out.
 #[allow(clippy::too_many_arguments)]
 pub fn build_pass(
     presentation: &mut ProjectorPresentation,

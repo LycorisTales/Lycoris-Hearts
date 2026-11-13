@@ -50,7 +50,7 @@ fn fixture_cursor(synth: &mut Synth, slot: usize) -> io::Result<&mut TrackCursor
 }
 
 #[test]
-fn usa_lfo_frame_uses_the_new_dirty_base_pitch_then_emits_its_modulated_write() -> io::Result<()> {
+fn lfo_frame_uses_the_new_dirty_base_pitch_then_emits_its_modulated_write() -> io::Result<()> {
     let (mut synth, banks, slot) = admitted_lfo_sequence()?;
     let voice = allocated_voice(&mut synth, &banks, slot)?;
     let record = synth.voices[voice].track;
@@ -102,7 +102,7 @@ fn usa_lfo_frame_uses_the_new_dirty_base_pitch_then_emits_its_modulated_write() 
 }
 
 #[test]
-fn usa_lfo_fade_and_negative_half_cycle_keep_native_arithmetic_shifts() {
+fn lfo_fade_and_negative_half_cycle_keep_arithmetic_shifts() {
     let mut state = lfo::LfoState::new(0);
     state.set_pitch(4286, 60);
     let mut random = lfo::CsmRandom::default();
@@ -125,7 +125,7 @@ fn usa_lfo_fade_and_negative_half_cycle_keep_native_arithmetic_shifts() {
 }
 
 #[test]
-fn usa_lfo_speed_zero_uses_signed_csm_remainders_and_retained_replay() -> io::Result<()> {
+fn lfo_speed_zero_uses_signed_csm_remainders_and_retained_replay() -> io::Result<()> {
     let mut state = lfo::LfoState::new(0);
     state.set_pitch(4286, 60);
     let mut random = lfo::CsmRandom::default();
@@ -160,7 +160,7 @@ fn usa_lfo_speed_zero_uses_signed_csm_remainders_and_retained_replay() -> io::Re
 }
 
 #[test]
-fn usa_random_note_variation_runs_velocity_then_fine_for_each_allocated_wet_and_dry_voice()
+fn random_note_variation_runs_velocity_then_fine_for_each_allocated_wet_and_dry_voice()
 -> io::Result<()> {
     let mut bytes = crate::voice_schedule::tests::looping_container([0x77, 0x25, 0xb3]);
     // Both allocations are selected with the original127 velocity. The second
@@ -211,7 +211,7 @@ fn usa_random_note_variation_runs_velocity_then_fine_for_each_allocated_wet_and_
 }
 
 #[test]
-fn usa_gate_humanise_preserves_signed_thresholds_and_reverses_retained_drift() -> io::Result<()> {
+fn gate_humanise_preserves_signed_thresholds_and_reverses_retained_drift() -> io::Result<()> {
     let (mut synth, _, slot) = admitted_lfo_sequence()?;
     synth.sequencer_control(slot, 0, Sequencer::GateHumanise, 100);
     for (wait, gate) in [(5, 10), (10, 5), (0x8000_0000, 10), (10, 0x8000_0000)] {

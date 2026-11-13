@@ -112,7 +112,7 @@ impl AnimationDriver {
                     .map_err(io::Error::other)?
             } else {
                 0.0
-            }; // Native null entry+0x0C stamps zero.
+            }; // An entry with a null target stamps zero.
             snapshot.set_capture_stamp(
                 entry.track,
                 entry.channel,

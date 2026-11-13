@@ -1,6 +1,6 @@
 use super::*;
 
-/// CharacterControlByJoyPad 3888E8..388944: a nonzero timer loses the sync
+/// Pad control: a nonzero timer loses the sync
 /// and stops at 0; a zero timer stays 0.
 #[test]
 fn lockout_timers_count_down_to_zero() {

@@ -87,7 +87,7 @@ fn option_glyphs_count_in_the_packet_and_their_page() -> io::Result<()> {
 fn dead_bytes_after_an_end_record_and_extra_padding_stay_exact() -> io::Result<()> {
     let codec = english()?;
     // One page, an end record, a dead page, the real end, then four zero
-    // bytes more than the padding needs. The +0x00 word counts both pages.
+    // bytes more than the padding needs. The first word counts both pages.
     let mut stream = vec![0x0f, 0x25, 0, 0, 2, 0];
     stream.extend_from_slice(&words("Ab", &codec));
     stream.extend_from_slice(&[0, 0, 0x0f, 0x25, 0, 0, 3, 0]);

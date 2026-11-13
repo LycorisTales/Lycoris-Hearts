@@ -2,7 +2,7 @@ use super::*;
 use lycoris_core::digest::Digest;
 
 const WORK_COUNTS: [u32; 10] = [2, 1240, 1000, 2312, 3580, 5564, 7896, 12296, 12296, 1920];
-// Numerical source facts from the actual USA libsd row4C14/parameters4C18.
+// The hall preset's row of the sound library's reverb table.
 // Production profiles parse the embedded tables; this is only a fixture.
 const HALL: [u16; 32] = [
     0x01a5, 0x0139, 0x6000, 0x5000, 0x4c00, 0xb800, 0xbc00, 0xc000, 0x6000, 0x5c00, 0x15ba, 0x11bb,
@@ -78,7 +78,7 @@ fn embedded_usa_libsd_tables_parse_with_the_irx_identity() {
 }
 
 #[test]
-fn usa_libsd_e40_f5c_echo_attributes_keep_raw_words_and_wrap_parameters() {
+fn libsd_echo_attributes_keep_raw_words_and_wrap_parameters() {
     let mut core = ReverbCore::new(profile(), 1).unwrap();
     core.apply(EffectWrite::SetEffectAttr {
         mode: 0x207,
@@ -122,7 +122,7 @@ fn usa_libsd_e40_f5c_echo_attributes_keep_raw_words_and_wrap_parameters() {
 }
 
 #[test]
-fn native_clear_end_alignment_and_effect_enable_preserve_overlapping_ram() {
+fn clear_end_alignment_and_effect_enable_preserve_overlapping_ram() {
     let mut core = hall();
     core.memory.fill(71);
     core.samples = 93;
@@ -283,7 +283,7 @@ fn scalar_filter_has_39_past_samples_ring_wrap_and_q15_floor() {
 }
 
 #[test]
-fn input_bus_clamps_before_filter_and_native_cold_or_invalid_state_is_explicit() {
+fn input_bus_clamps_before_filter_and_cold_or_invalid_state_is_explicit() {
     let profile = profile();
     assert!(ReverbCore::new(profile.clone(), 2).is_err());
     let mut core = ReverbCore::new(profile, 0).unwrap();
@@ -317,12 +317,10 @@ fn input_bus_clamps_before_filter_and_native_cold_or_invalid_state_is_explicit()
 }
 
 #[test]
-fn usa_hall_scalar_impulse_matches_independent_48000_sample_integer_oracle() {
-    // artifacts/combat_reverb_integer_oracle.py reads the actual4C18 row,
-    // uses chronological39-sample lists and separate network equations.
-    // This qualifies our scalar law; it is not a measured-console waveform.
-    // The oracle's SHA-256 of these samples is 840178122d32554d...; the pin
-    // below is the project digest of the same samples.
+fn hall_scalar_impulse_matches_independent_48000_sample_integer_oracle() {
+    // artifacts/combat_reverb_integer_oracle.py computes the same row with
+    // separate network equations; this checks the scalar law, not a measured
+    // waveform. The pin below is the project digest of the oracle's samples.
     let mut core = hall();
     let mut hash = Digest::new();
     let mut first = None;

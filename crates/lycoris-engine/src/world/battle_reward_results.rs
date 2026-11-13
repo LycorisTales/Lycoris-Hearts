@@ -1,4 +1,4 @@
-//! Persistent inventory calls made by the native battle-results lists.
+//! Persistent inventory calls made by the battle-results lists.
 use super::*;
 use crate::{
     combat::reward_results::{ResultInventoryRow, replace_inventory_item, result_inventory_rows},
@@ -7,9 +7,9 @@ use crate::{
 use lycoris_formats::item_parameters::ItemParameters;
 
 impl World {
-    /// Instance-zero StatusParameter+60 borrows PersonalData directly, even
-    /// when its Standard parameter object is currently cached behind Base/Shot.
-    /// Native reflection therefore changes these getters in the same Run.
+    /// The instance-zero status parameter borrows the personal data directly,
+    /// even when its Standard parameter object is currently cached behind
+    /// Base/Shot. Reflection therefore changes these getters in the same frame.
     pub(crate) fn battle_reflect_personal_growth(&mut self, character: u32) -> io::Result<()> {
         let prefix = self
             .session_seed
@@ -96,12 +96,12 @@ impl World {
         }
         Ok(())
     }
-    /// CLevelUpWindow::RecoveryStatus USA3FADF0. A living Standard parameter
-    /// clears its ailment and restores the HP max shown by this panel. Base and
-    /// Shot IsLive virtuals return one and their setters are empty. The dead
-    /// configured hero running Standard alone uses
-    /// the persistent HP-max fallback. Its aliased HP getters see that write,
-    /// while the knockout and action state remain unchanged.
+    /// The level-up window's recovery. A living Standard parameter clears its
+    /// ailment and restores the HP max shown by this panel. Base and Shot
+    /// parameters always count as alive and their setters are empty. The dead
+    /// configured hero running Standard alone uses the persistent HP-max
+    /// fallback. Its aliased HP getters see that write, while the knockout and
+    /// action state remain unchanged.
     pub(crate) fn battle_results_recover_character(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -116,7 +116,7 @@ impl World {
             .map(|actor| actor.actor)
         else {
             // The source panel retains an actual character pointer; a missing
-            // pointer has no recovery target (USA3FAE08).
+            // pointer has no recovery target.
             return Ok(());
         };
         let standard = self
@@ -125,8 +125,8 @@ impl World {
             .get(&actor)
             .is_some_and(|plugin| plugin.ids[3] == 0x401);
         if !standard {
-            // USA383410 IsLive=1; the following SetQueerState and SetHp
-            // virtuals are no-ops for Base400 and Shot402. Their borrowed raw
+            // These always count as alive; the following ailment and HP
+            // setters are no-ops for plugin classes 0x400 and 0x402. Their borrowed raw
             // status is not the HP view this panel is allowed to restore.
             return Ok(());
         }
@@ -193,7 +193,7 @@ impl World {
         let maximum = value(4).wrapping_add(value(8)).max(0).min(value(12));
         bytes[..4].copy_from_slice(&maximum.to_le_bytes());
         let hp_status: [u8; 16] = std::array::from_fn(|index| bytes[index]);
-        // StatusParameter+60 points directly at instance-zero PersonalData.
+        // The status parameter points directly at instance-zero personal data.
         // Mirror that external write into cached Standard objects as well as
         // active getter snapshots, so a later publisher cannot undo it.
         let owners = self
@@ -257,8 +257,8 @@ impl World {
         result_inventory_rows(&person.inventory, &table)
     }
 
-    /// CMyItemListWindow::SetSelectItem USA3FE2DC writes immediately on a
-    /// successful selection. The UI exchanges its two retained rows only after
+    /// The item list writes immediately on a successful selection. The UI
+    /// exchanges its two retained rows only after
     /// this method succeeds; closing a screen does not add the leftovers again.
     pub(crate) fn battle_results_swap_inventory(
         &mut self,

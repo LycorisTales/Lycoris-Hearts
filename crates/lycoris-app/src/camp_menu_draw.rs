@@ -234,7 +234,7 @@ impl CampMenuPage {
             (10, read_texture_page(source, 0, 31)?),
             (11, read_texture_page(source, 0, 35)?),
             (12, read_texture_page(source, 0, 36)?),
-            // CCampBookViewWindow::Init 0x3F79D8..0x3F7A08: files 0x2B..0x2D.
+            // The book view window's pages: files 0x2B..0x2D.
             (13, read_texture_page(source, 0, 0x2B)?),
             (14, read_texture_page(source, 0, 0x2C)?),
             (15, read_texture_page(source, 0, 0x2D)?),
@@ -347,14 +347,12 @@ pub(crate) fn emit_source_member_at(
 }
 
 /// The attribute seed a camp PAF member's frames merge over. Item Use's
-/// OrderGet (460) and Warning (758) windows take the camp window wide seed
-/// too (console 16:9 shows both squeezed), and so do PlayUseEffect's
-/// CCampPlayPafAnim windows (456 grow, 458 recovery): SetEffect 40D520 places
-/// them on a squeezed window object, and their own masks (0xD0000000) leave
-/// bit 27 to the seed. Unsqueezed, the 16:9 sparkle sat off the screen edge.
-/// The discard Count window (370, CItemCountWindowBase) masks 0xF7FFFFFF, so
-/// its plate and number take bit 27 from CCampWindow::Setup 321020, which
-/// sets it on every window sprite in 16:9.
+/// order (460) and warning (758) windows take the wide camp window seed too
+/// (16:9 shows both squeezed), and so do the use-effect animations (456 grow,
+/// 458 recovery), which sit on a squeezed window object and whose masks
+/// (0xD0000000) leave bit 27 to the seed. The discard count window (370)
+/// masks 0xF7FFFFFF, so its plate and number take bit 27 from the window
+/// setup, which sets it on every window sprite in 16:9.
 pub(crate) fn camp_window_seed(id: u16) -> u32 {
     paf::SEED_ATTRIBUTE
         | if (20..=30).contains(&id) || matches!(id, 2 | 350 | 370 | 456 | 458 | 460 | 758) {
@@ -364,7 +362,7 @@ pub(crate) fn camp_window_seed(id: u16) -> u32 {
         }
 }
 
-/// [`emit_source_member_at`] with owner `SetRotation` angles per object index.
+/// [`emit_source_member_at`] with owner-set rotation angles per object index.
 #[allow(clippy::too_many_arguments)]
 fn emit_source_member_rotated(
     items: &mut Vec<OverlayItem>,
@@ -949,7 +947,7 @@ fn draw_pages(
             match (page.dynamic.as_ref(), page.page(11)) {
                 (Some(dynamic), Some(page11)) => {
                     // The card window's messages as the engine's text pool
-                    // left them (CCampCharaStatusWindow::Update USA40D810).
+                    // left them after the status window's update.
                     let text = {
                         use lycoris_engine::world::game_mode::{
                             CARD_NAME_TEXT, CARD_SKILL_TEXT, CampWindowKey,
@@ -990,9 +988,9 @@ fn draw_pages(
         }
     }
     if matches!(menu.page, CampPage::Top | CampPage::Dictionary) {
-        // The controller's PAF514 watermark (Init: Setup(514), PAF284) is
+        // The controller's PAF514 watermark (set up at init, with PAF284) is
         // live on Top whichever tag the cursor is on, and through the
-        // Dictionary fade until the wrapper's post-fade Clear(true).
+        // Dictionary fade until the wrapper's post-fade clear.
         let mut controller = page.status_ctrl.clone();
         replay_paf_animation(&mut controller, &page.status_enter, menu.party_back_clock());
         emit_source_member(
@@ -1222,9 +1220,8 @@ pub(crate) enum TileSeam {
     Turn,
     /// No copies: the layer's outermost texels are stretched out to the
     /// canvas, so a wash that darkens toward its edges (the camp back's
-    /// night tint) stays at its edge's shade beyond them. Repeating it put a
-    /// copy of its lit middle at each side of a wide window (user,
-    /// 2026-11-12: "left and right edges should not have the center glow").
+    /// night tint) stays at its edge's shade beyond them instead of repeating
+    /// its lit middle at each side of a wide window.
     Hold,
 }
 
@@ -1260,23 +1257,13 @@ const FEATHER_SLICES: u32 = 4;
 ///
 /// The layer draws unscissored ([`Reach::World`]) and gains copies outside
 /// it: across, the layer repeated; above and below, the whole layer by
-/// `seam`, so a row of copies keeps the layer's own centre join. A canvas
-/// only ever extends one axis, so no copy is made off the corners, and only
-/// copies that reach the largest canvas are made. Copies are
-/// [`Reach::Side`]: they draw only while the canvas extends along their axis,
-/// so 4:3, 16:9 and Fit in a 16:9 window are unchanged, fade bands included.
-///
-/// A [`TileSeam::Turn`] copy overlaps what it continues by [`TILE_FEATHER`]
-/// and fades in across that band by vertex alpha, so only for a layer that
-/// blends by it; any other keeps hard edges. The band is cut into slices that
-/// sample through their source's window, so the cuts don't show.
-///
-/// Every piece keeps its source's priority and takes the next free
-/// `sequence` (the overlay pass refuses two items with one submission key),
-/// so copies draw after the layer, nearer ones first. Its corners take the
-/// layer's colour at their own x, held at the layer's edges, so a shaded edge
-/// (the back's darker left side) continues instead of repeating. A layer
-/// with any other kind of item is left as authored.
+/// `seam`. Copies are [`Reach::Side`], drawn only while the canvas extends
+/// along their axis. A [`TileSeam::Turn`] copy overlaps what it continues by
+/// [`TILE_FEATHER`] and fades in across that band by vertex alpha. Every
+/// piece keeps its source's priority and takes the next free `sequence`;
+/// corners take the layer's colour at their own x, held at its edges, so a
+/// shaded edge continues. A layer with any other kind of item is left as
+/// authored.
 pub(crate) fn tile_full_screen(
     items: &mut Vec<OverlayItem>,
     start: usize,
@@ -1435,26 +1422,17 @@ fn hold_pieces(
 }
 
 /// The parchment's two panels, `items[start..]`: the camp back's (archive 5
-/// member 18, objects 0 and 1) and the Settings background's, which repeats
-/// their geometry (member 0x1B0, objects 0 and 3). They are one texel window
-/// turned 180° against each other, at the same depth, and overlap across the
-/// middle by about six units (-2..4).
+/// member 18, objects 0 and 1) and the Settings background's (member 0x1B0,
+/// objects 0 and 3). They are one texel window turned 180° against each
+/// other, at the same depth, overlapping across the middle by about six
+/// units (-2..4).
 ///
-/// Retail draws the left panel over the right: in a PCSX2 capture of the
-/// Settings menu (`references/game/Camp - Settings Menu.p2s`) the one edge
-/// in the middle is the left panel's right edge (x 324 of 640). At the
-/// console's 640 pixels that edge is a pixel wide and reads as seamless;
-/// magnified it shows as a line down the middle (user, 2026-11-12). So the
-/// right panel draws first, as on the console, and neither edge draws hard:
-/// the panels are translucent, so even the covered right edge would show.
-/// The right panel fades in over the overlap's first quarter, where the left
-/// one is still whole, and the left fades out over the rest, where the right
-/// one is whole. One panel is always whole there, so the overlap never thins
-/// out (two half-faded panels let the base through as a dark band).
-///
-/// A layer whose panels don't blend by vertex alpha only takes retail's
-/// order; any other layer is left as it is. Must run before
-/// [`tile_full_screen`], so the copies repeat the join.
+/// The left panel draws over the right, and neither edge draws hard (the
+/// panels are translucent): the right fades in over the overlap's first
+/// quarter and the left fades out over the rest, so one panel is always
+/// whole there. A layer whose panels don't blend by vertex alpha only takes
+/// the draw order. Must run before [`tile_full_screen`], so the copies repeat
+/// the join.
 pub(crate) fn join_turned_panels(items: &mut Vec<OverlayItem>, start: usize, sequence: &mut u32) {
     let Some(layer) = items.get(start..) else {
         return;

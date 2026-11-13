@@ -1,5 +1,5 @@
-//! Native CRadiDebug text and rectangles. CText uses disc-file4's original
-//! small ASCII atlas; menu labels use the shipped TextMessage font, page1.
+//! The game's debug-menu text and rectangles. Debug text uses disc file 4's small
+//! ASCII atlas; menu labels use the shipped message font, page 1.
 use crate::live_message::{BankedSlot, MAX_OVERLAY_ASSET_BYTES, MAX_PAGE_BYTES, MAX_PAGE_TEXELS};
 use lycoris_core::DiskIndex;
 use lycoris_engine::debug_menu::{DebugMenuFrame, DebugProcessingStatus};
@@ -25,8 +25,8 @@ const FIRST_SEQUENCE: u32 = 16384;
 const WHITE: u32 = 0x80ff_ffff;
 const NORMAL: u32 = 0x8080_8080;
 
-// CText::m_ucFontDatabase, debug step0_00 0x37EF90. Each printable byte
-//33..126 owns an eight-texel cell coordinate and its proportional width.
+// The debug font's metrics: each printable byte 33..126 owns an eight-texel
+// cell coordinate and its proportional width.
 const ASCII_METRICS: [u8; 190] = [
     0x00, 0x04, 0x01, 0x06, 0x02, 0x09, 0x04, 0x09, 0x06, 0x0e, 0x08, 0x09, 0x0a, 0x02, 0x0b, 0x05,
     0x0c, 0x05, 0x0d, 0x06, 0x0e, 0x0a, 0x10, 0x04, 0x11, 0x04, 0x12, 0x03, 0x13, 0x07, 0x14, 0x09,
@@ -50,7 +50,7 @@ impl DebugFont {
         &self.image
     }
     pub(crate) fn load(source: &dyn AssetSource) -> io::Result<Self> {
-        // LoadFont33C4C0 reads file4, decompresses, then LoadTexture(...,31).
+        // The font is disc file 4, decompressed and loaded as one page.
         let index = DiskIndex(4);
         let size = source.size(index)?;
         if size > MAX_OVERLAY_ASSET_BYTES as u64 {
@@ -66,8 +66,8 @@ impl DebugFont {
             raw
         };
         let page = paf::TexturePageImage::new(bytes, 0, MAX_PAGE_BYTES)?;
-        // Reset33BD94 and the supplied live CText packet agree: PSMT4,
-        // TCC1, TFX0, first sixteen-colour CLUT; TEX1=0x61, ALPHA=0x44.
+        // PSMT4, TCC1, TFX0, first sixteen-colour CLUT; TEX1=0x61,
+        // ALPHA=0x44.
         let binding = paf::TexturePage::from_word(0x0001_141f).binding(0x14);
         let rgba = page.rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
         Ok(Self {
@@ -94,8 +94,8 @@ impl DebugFont {
         color: u32,
         shadow: Option<u32>,
     ) {
-        // Locate scales against CDB's576x416 draw target. Reset truncates
-        // 16.01*0.9 and16.01*0.5*1.85 to14/14 fixed-point size units.
+        // Positions scale against the 576x416 draw target. Reset truncates
+        // 16.01*0.9 and 16.01*0.5*1.85 to 14/14 fixed-point size units.
         let origin = [
             f64::from(x) - 320.0,
             f64::from(y) * (f64::from(f32::from_bits(0x4109_a269)) * 1.85 / 16.0) * 480.0 / 416.0
@@ -110,8 +110,8 @@ impl DebugFont {
                 continue;
             }
             if byte == b' ' {
-                // CText::Print 33C070 MOVZ selects4 for ordinary text;
-                //15 is reserved for its separately enabled fixed-width mode.
+                // A space advances 4 for ordinary text; 15 is reserved for
+                // the separately enabled fixed-width mode.
                 pen[0] += 4.0 * scale[0];
                 continue;
             }
@@ -230,8 +230,8 @@ fn game_text_codes(
     dimension: [u16; 2],
     color: u32,
 ) {
-    // ConvetStringFromSJIS emits command01 for an ideographic space.
-    // PutText's command advance is7 at the menu's0A00 width, not20.
+    // An ideographic space becomes text command 01, whose advance is 7 at
+    // the menu's 0x0A00 width, not 20.
     let space = SpacingTable::new(font).space_advance(dimension[0]).units;
     let words = codes.filter_map(|code| {
         if code == font::SJIS_IDEOGRAPHIC_SPACE {
@@ -310,7 +310,7 @@ fn rectangle(
         width,
         height,
     } = rect;
-    // CreateBoxlF4 emits x + width and y + height as the line-strip
+    // The box outline uses x + width and y + height as the line-strip
     // endpoints. Thin quads keep those authored edges; half-open quad
     // coverage does not justify moving the right or bottom edge inward.
     for r in [
@@ -390,9 +390,9 @@ fn processing(font: &DebugFont, out: &mut Vec<OverlayItem>, p: &DebugProcessingS
             true,
         );
     }
-    // PrintPerformance starts at(16,8) and writes three preceding newlines;
-    // CText advances each by its current14-pixel glyph height, not Locate's
-    // y scale. Preserve that native position while omitting the other fields.
+    // The performance line starts at (16,8) after three newlines, each
+    // advancing by the 14-pixel glyph height rather than the y scale. Keep
+    // that position while omitting the other fields.
     let mut time_items = Vec::new();
     font.ascii(
         &mut time_items,
@@ -633,7 +633,7 @@ pub(crate) fn compose(
         let (atlases, atlas_images) =
             crate::live_message::build_atlases(font, None, &slots, MENU_FIRST_KEY, None)?;
         for g in glyphs {
-            // A tile the console's glyph path cannot read draws nothing
+            // A tile the glyph path cannot read draws nothing
             // (`live_message::build_atlases`); only that glyph is left out.
             let Some(atlas) = atlases.find_in_bank(g.slot, font::DIALOGUE_BANK) else {
                 continue;

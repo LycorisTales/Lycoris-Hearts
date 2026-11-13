@@ -60,7 +60,7 @@ fn kamikaze_effect_deletion_notifies_running_and_paused_members_without_rng() ->
             .insert(member, navigation);
     }
 
-    // Manager390DA0 broadcasts deletion even for a lightweight effect with
+    // The battle manager broadcasts deletion even for a lightweight effect with
     // no parameter/AI/RNG owner, and even when a receiving control is paused.
     for (deleted_slot, effect) in explosions.iter().copied().enumerate() {
         world.battle_delete_character(&mut NoAssets, None, effect, true)?;
@@ -96,8 +96,8 @@ fn kamikaze_effect_deletion_notifies_running_and_paused_members_without_rng() ->
 }
 
 #[test]
-fn native_battle_manager_runs_unattached_and_hidden_actors_but_respects_character_halt()
--> io::Result<()> {
+fn battle_manager_runs_unattached_and_hidden_actors_but_respects_character_halt() -> io::Result<()>
+{
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let loading = shell(&mut world, 1)?;
     let hidden = shell(&mut world, 2)?;
@@ -131,7 +131,7 @@ fn prayer_bypass_redirects_the_action_cast_script() {
     assert_eq!(cast(&plugin), Some(props(10)));
     plugin.ids[3] = 0x401;
     assert_eq!(cast(&plugin), Some(props(11)));
-    // DoPray(14) stores (0, 14): motion 14 reads its own set again.
+    // Praying with motion 14 stores (0, 14): motion 14 reads its own set again.
     plugin.attack_bypass = [0, 14];
     assert_eq!(cast(&plugin), Some(props(10)));
 }
@@ -317,8 +317,8 @@ fn a_refused_bend_replay_stops_the_held_clip_without_failing_the_run() -> io::Re
     );
     let request = world.actors.get(id).unwrap().anim.next_parked().unwrap();
     play_fixture_motion(&mut world, id, request)?;
-    // Slot 0's set now holds members 0 and 1 only: IsAnimOn 28D760 refuses
-    // the replay's member 48, so SetMotionDirect2 answers -1 to Process.
+    // Slot 0's set now holds members 0 and 1 only: the animation check refuses
+    // the replay's member 48, so the direct motion set answers -1.
     let mut set = b"Kods".to_vec();
     set.extend_from_slice(&2u32.to_le_bytes());
     for offset in [0u32, u32::MAX] {
@@ -449,7 +449,7 @@ fn camp_combo_fixture() -> io::Result<(World, ActorId, crate::flags::EventFlags)
     ];
     set_combo_flags(&mut ready.state.flags, presets[0], [0, 1, 2, 15, 15]);
     let flags = ready.state.flags.clone();
-    // A native wildcard style group must use the requested tag's style when
+    // A wildcard style group must use the requested tag's style when
     // reflecting its five combo bytes, rather than the authored wildcard0.
     let group_len = 12 + 12 + 3 * (16 + 0x3c);
     let mut bytes = vec![0; 0x40 + group_len];
@@ -1002,8 +1002,8 @@ fn equipment_reload_fixture() -> io::Result<(World, ActorId, Interpreter)> {
     actor.data_attached = true;
     actor.shared_model_load = Some(0);
     actor.set_animation_slot(0, 0xc01);
-    // A settled battle slot owns its source. Native local detach keeps
-    // a pending source-null selector; that is a different lifecycle.
+    // A settled battle slot owns its source. A local detach keeps a pending
+    // source-null selector; that is a different lifecycle.
     actor.anim.set_data_attached();
     actor.animation.loaded_sources[0] = Some(std::sync::Arc::from(&b"Kods\0\0\0\0"[..]));
     actor.halt_mask = 1;
@@ -1261,7 +1261,7 @@ fn standard_collision_publishes_stationary_super_armour_before_attack_filter() -
     assert!(actor.floor.battle.contact);
     assert_eq!(held.differ, [0.0; 3]);
 
-    // This is the native near-stationary gate, not general collision immunity:
+    // This is the near-stationary gate, not general collision immunity:
     // appreciable incoming motion still takes the ordinary push correction.
     let moving = crate::movement::FloorInput {
         differ: [1.0, 0.0, 0.0],
@@ -1347,13 +1347,13 @@ fn item_recipient_does_not_replace_the_users_combat_target() -> io::Result<()> {
 }
 
 #[test]
-fn fresh_base_parameter_uses_constant_native_damage_getters() -> io::Result<()> {
+fn fresh_base_parameter_uses_constant_damage_getters() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let actor = shell(&mut world, 4256)?;
     assert_eq!(world.battle.plugins[&actor].ids[3], 0x400);
     let character = world.battle.character(actor).unwrap();
-    // Raw USA base virtuals return1 for all six numeric stats; the two
-    // element getters return0. This is independent of source model data.
+    // The base character's getters return 1 for all six numeric stats; the two
+    // element getters return 0. This is independent of source model data.
     assert_eq!(
         character.damage_stats,
         DamageStats {
@@ -1375,8 +1375,8 @@ fn fresh_base_parameter_uses_constant_native_damage_getters() -> io::Result<()> 
 
 #[test]
 fn deletion_notifies_every_other_slot_in_ascending_order() -> io::Result<()> {
-    // DeleteBtlCharacter 390DE8..390E14 walks manager+20 from slot 0 and
-    // skips the deleted slot (`beq s2, s5`).
+    // Deleting a battle character walks the manager's slots from slot 0 and
+    // skips the deleted slot.
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let first = shell(&mut world, 1)?;
     let second = shell(&mut world, 2)?;
@@ -1392,7 +1392,7 @@ fn deletion_notifies_every_other_slot_in_ascending_order() -> io::Result<()> {
 
 #[test]
 fn suck_goal_turns_the_radius_by_fast_sincos_of_the_libm_bearing() {
-    // SuckStart 3949D8 atan2f, 3949EC fast_sincosf (not precious_sincosf).
+    // The suck start bears with atan2f and turns with the fast sincos, not the precise one.
     let [cos, sin] =
         crate::particles::math::fast_sincos(crate::world::fall_ground::atan2f(3.0, 4.0));
     let goal = suck_goal_plane([3.0, 1.0, 4.0], 30.0);
@@ -1408,7 +1408,7 @@ fn suck_goal_turns_the_radius_by_fast_sincos_of_the_libm_bearing() {
 
 #[test]
 fn deleted_holder_only_releases_its_hermite_controller() -> io::Result<()> {
-    // ~CBtlCharaSuckController 394EE0: +0C vt+5C (Release 1D1E70), no SuckEnd.
+    // Deleting the holder only releases its Hermite controller; the suck is not ended.
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let holder = shell(&mut world, 1)?;
     let victim = shell(&mut world, 2)?;

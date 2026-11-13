@@ -1,4 +1,4 @@
-//! Portable retained picture media shared by host AA and CPersistence saves.
+//! Portable retained picture media shared by host AA and persistence-filter saves.
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -10,11 +10,11 @@ pub(crate) struct PreparedStamp {
 /// No GPU addresses, epochs, host window sizes or adapter objects cross a save.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub(crate) struct PersistenceMediaState {
-    /// None retains CPersistence+97's uninitialized state. An initialized
-    /// history is always the native128x256 PSMCT32 image, even when disabled.
+    /// None keeps the persistence filter's uninitialised state. An initialised
+    /// history is always the 128x256 PSMCT32 image, even when disabled.
     pub history: Option<Vec<u8>>,
-    /// The CPersistence restart count this +97 state belongs to; a later
-    /// InitializePersist (USA 2B5A40) makes the next Draw initialise.
+    /// The persistence filter's restart count this state belongs to; a later
+    /// restart makes the next draw initialise.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub restarts: u32,
 }
@@ -49,8 +49,8 @@ impl PersistenceMediaState {
     }
 }
 
-/// CPersistence belongs to the ordinary presentation path. The stamp
-/// identifies the already completed Draw: restoring that picture composites
+/// The persistence filter belongs to the ordinary presentation path. The stamp
+/// identifies the already completed draw: restoring that picture composites
 /// without another capture.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PersistenceDrawMediaState {

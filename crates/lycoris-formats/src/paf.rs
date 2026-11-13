@@ -17,27 +17,26 @@ pub const BLOCK_HEADER_BYTES: usize = 12;
 pub const RECORD_HEADER_BYTES: usize = 8;
 /// Command slots the mask carries, two bits each.
 pub const MASK_SLOTS: usize = 16;
-/// Slots with a handler (`sltiu at, s1, 0xd`); 13-15 consume nothing.
+/// Slots with a handler; 13-15 consume nothing.
 pub const HANDLED_SLOTS: usize = 13;
 
 pub const PAF_DISC_FILE: u32 = 203;
-/// Data-centre index slot the PAF external table sits at: `[index+0x30]` is
-/// table entry `(0x30 - 8) / 4` of disc file 5's own `Kods`.
+/// The `Kods` table entry of disc file 5 that holds the PAF external table.
 pub const PAF_INDEX_SLOT: usize = 10;
 
 pub const TALK_PAF_SLOT: u32 = 3;
 
 pub const TALK_PAF_ID: u32 = 2;
 
-/// Operand bytes per command slot, indexed by slot. Slots 13-15 are absent from
-/// the jump table and consume nothing.
+/// Operand bytes per command slot, indexed by slot. Slots 13-15 have no
+/// handler and consume nothing.
 pub const OPERAND_BYTES: [usize; HANDLED_SLOTS] = [8, 4, 4, 4, 4, 4, 8, 4, 4, 4, 16, 4, 4];
 
-/// A command slot's presence, exactly as `andi v0, v0, 3` reads it.
+/// A command slot's presence: the slot's two mask bits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CommandKind {
-    /// The operand replaces the field (`beq v0, 1`).
+    /// The operand replaces the field (mask value 1).
     Absolute,
     /// The operand is added to it — mask value 2 or 3, which no handler
     /// distinguishes, so the raw value is kept.
@@ -58,39 +57,39 @@ impl CommandKind {
 }
 
 /// The destination of one command slot, named from the field the handler
-/// writes. `Unhandled` is a slot the mask can set that the jump table has no
-/// entry for; it can never appear, because the walk skips 13-15 before
-/// dispatch, and exists so `Command::field` is total.
+/// writes. `Unhandled` is a slot the mask can set that has no handler; it
+/// can never appear, because the walk skips 13-15 before dispatch, and
+/// exists so `Command::field` is total.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Field {
-    /// `prim+0x0C`, a value/mask merge.
+    /// The sprite's attribute word, a value/mask merge.
     MaskedWord,
-    /// `prim+0x10` — the sprite's Z.
+    /// The sprite's Z.
     Depth,
 
     Position,
-    /// `prim+0x18`/`+0x1A`, u16.
+    /// The source UV, u16 pair.
     SourceUv,
-    /// `prim+0x1C`/`+0x1E`, u16.
+    /// The origin, u16 pair.
     Origin,
-    /// `prim+0x20`/`+0x22`, u16.
+    /// The size, u16 pair.
     Size,
-    /// `prim+0x24`/`+0x28`, f32.
+    /// The scale, f32 pair.
     Scale,
     /// One colour written to all four corners.
     Colour,
     /// The texture page word.
     TexturePage,
-    /// The f32 the sprite's vtable `+0x3C`/`+0x40` takes.
+    /// The sprite's rotation angle, an f32.
     Angle,
     /// Four colours, one per corner.
     CornerColours,
-    /// The byte pair the vtable `+0x48` takes.
+    /// A byte pair the sprite takes.
     BytePair,
-    /// The bit pair the vtable `+0x4C` takes.
+    /// A bit pair the sprite takes.
     BitPair,
-    /// A slot with no jump-table entry.
+    /// A slot with no handler.
     Unhandled,
 }
 impl Field {
@@ -155,9 +154,9 @@ impl Command {
 pub struct Record {
     /// File offset of the record header, for reporting.
     pub offset: usize,
-    /// `+0x00`, bounds-checked by `Run` against the primitive count.
+    /// `+0x00`, bounds-checked against the primitive count when played.
     pub primitive: u16,
-    /// `+0x02`, never read on this build and preserved.
+    /// `+0x02`, never read and preserved.
     pub unknown: u16,
     /// `+0x04`, the raw mask.
     pub mask: u32,
@@ -244,7 +243,7 @@ pub struct Paf {
     pub offset: usize,
 
     pub attribute: u16,
-    /// `+0x06`, never read on this build and preserved.
+    /// `+0x06`, never read and preserved.
     pub unknown: u16,
     /// `+0x08`, in frames.
     pub duration: u16,
@@ -372,8 +371,8 @@ impl Paf {
             let Some(kind) = CommandKind::from_bits(bits) else {
                 continue;
             };
-            // `sltiu at, s1, 0xd`: slots 13-15 dispatch nowhere and consume no
-            // operand, so a mask that sets them is legal and inert.
+            // Slots 13-15 dispatch nowhere and consume no operand, so a mask
+            // that sets them is legal and inert.
             let Some(&length) = OPERAND_BYTES.get(slot) else {
                 continue;
             };
@@ -407,8 +406,8 @@ impl Paf {
     }
 
     /// Whether `+0x0C` names the final block of the forward walk. Every shipped
-    /// block this workspace has read satisfies it; a file that does not is
-    /// reported, not refused, because `Run` never reads `+0x0C` forwards.
+    /// block read so far satisfies it; a file that does not is reported, not
+    /// refused, because playback never reads `+0x0C` forwards.
     pub fn last_block_agrees(&self) -> bool {
         match (self.last_block(), self.blocks.last()) {
             (Some(named), Some(final_block)) => named.offset == final_block.offset,
@@ -433,8 +432,9 @@ impl Paf {
             .all(|pair| matches!(pair, [a, b] if a.timestamp <= b.timestamp))
     }
 
-    /// Whether every record names a primitive the pool has. `Run` tolerates the
-    /// rest by writing a scratch primitive, so this is a report, not a refusal.
+    /// Whether every record names a primitive the pool has. Playback tolerates
+    /// the rest by writing a scratch primitive, so this is a report, not a
+    /// refusal.
     pub fn primitive_indices_in_range(&self) -> bool {
         self.blocks
             .iter()
@@ -442,9 +442,9 @@ impl Paf {
             .all(|r| r.primitive < self.primitive_count)
     }
 
-    /// Blocks whose timestamp `clock` has reached, in forward order — exactly
-    /// the ones `Run` has applied when it leaves `+0x40` on the first block it
-    /// has not.
+    /// Blocks whose timestamp `clock` has reached, in forward order: exactly
+    /// the ones playback has applied when it stops on the first block it has
+    /// not.
     pub fn blocks_through(&self, clock: f32) -> impl Iterator<Item = &FrameBlock> {
         self.blocks
             .iter()
@@ -467,11 +467,11 @@ impl Paf {
     }
 
     /// Compose reached animation commands over a setup pool for evaluation at
-    /// clock zero. Native sequences edit the existing primitive pool; pending
-    /// setup keys are not a second running sequence. Remove those future keys
-    /// before appending, or the ordered evaluator stops before the appended
-    /// commands (for example USA Camp count entry370, which is also its setup).
-    /// Previously composed commands have timestamp zero and retain their order.
+    /// clock zero. Sequences edit the existing primitive pool; pending setup
+    /// keys are not a second running sequence. Remove those future keys before
+    /// appending, or the ordered evaluator stops before the appended commands
+    /// (for example the Camp count entry 370, which is also its setup).
+    /// Previously composed commands have timestamp zero and keep their order.
     pub fn compose_animation(&mut self, animation: &Self, clock: f32) {
         self.blocks.retain(|block| block.timestamp == 0);
         self.blocks
@@ -538,9 +538,9 @@ impl Paf {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Advance {
     pub clock: f32,
-    /// Whether the direction bit `+0x13` bit 5 flipped.
+    /// Whether the direction bit flipped.
     pub reversed: bool,
-    /// Whether `+0x11` bit 5, the finished bit, was raised.
+    /// Whether the finished bit was raised.
     pub finished: bool,
 }
 
@@ -549,25 +549,25 @@ pub struct Advance {
 /// from "the file sets it to zero".
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, serde::Deserialize)]
 pub struct Primitive {
-    /// `prim+0x0C` after every value/mask merge.
+    /// The attribute word after every value/mask merge.
     pub masked_word: u32,
     /// Whether any slot-0 command touched it.
     pub masked_word_written: bool,
 
     pub attribute_mask: u32,
-    /// `prim+0x10`.
+    /// The sprite's Z.
     pub depth: Option<u32>,
-    /// `prim+0x14`/`+0x16`, with the sequence offset already applied.
+    /// The position, with the sequence offset already applied.
     pub position: Option<[i16; 2]>,
-    /// `prim+0x18`/`+0x1A`.
+    /// The source UV.
     pub source_uv: Option<[u16; 2]>,
-    /// `prim+0x1C`/`+0x1E`.
+    /// The origin.
     pub origin: Option<[u16; 2]>,
-    /// `prim+0x20`/`+0x22`.
+    /// The size.
     pub size: Option<[u16; 2]>,
-    /// `prim+0x24`/`+0x28`.
+    /// The scale.
     pub scale: Option<[f32; 2]>,
-    /// The four corner colours, in the order the vtable index names them.
+    /// The four corner colours, in the sprite's corner order.
     pub colours: Option<[u32; 4]>,
     /// The slot-8 word, kept whole.
     pub texture_page: Option<u32>,
@@ -613,8 +613,8 @@ pub struct Sequence {
 
     pub offset: [i16; 2],
     pub primitives: Vec<Primitive>,
-    /// Records whose primitive index the pool does not have. `Run` writes them
-    /// to a stack scratch primitive, so they are counted and dropped.
+    /// Records whose primitive index the pool does not have. Playback writes
+    /// them to a scratch primitive, so they are counted and dropped.
     pub scratch_records: usize,
 }
 impl Sequence {
@@ -880,7 +880,7 @@ pub struct PafArchive {
     pub id: u32,
     /// Byte span in disc file 203, as the index's own shifted sector values.
     pub span: std::ops::Range<u64>,
-    /// The decoded archive; `[fileobj+0x14]` points at exactly these bytes.
+    /// The decoded archive bytes.
     pub bytes: Vec<u8>,
 }
 impl PafArchive {
@@ -897,9 +897,8 @@ impl PafArchive {
     }
 }
 
-/// The data centre's PAF external table, as [`read_archives`] resolves it:
-/// `[[gpDataCenter+8]+0x30]` is table entry [`PAF_INDEX_SLOT`] of disc file 5,
-/// whose external spans address disc file [`PAF_DISC_FILE`].
+/// The data centre's PAF external table, as [`read_archives`] resolves it: table entry
+/// [`PAF_INDEX_SLOT`] of disc file 5, whose external spans address disc file [`PAF_DISC_FILE`].
 fn paf_table(
     source: &dyn crate::source::AssetSource,
     budget: usize,
@@ -982,9 +981,8 @@ pub fn read_archive(
     decode_archive(source, id, span, budget).map(Some)
 }
 
-/// Read the data centre's PAF index: `[[gpDataCenter+8]+0x30]` is table entry
-/// [`PAF_INDEX_SLOT`] of disc file 5, whose external spans address disc file
-/// 203. `budget` bounds every decode.
+/// Read the data centre's PAF index: table entry [`PAF_INDEX_SLOT`] of disc file 5, whose
+/// external spans address disc file 203. `budget` bounds every decode.
 pub fn read_archives(
     source: &dyn crate::source::AssetSource,
     budget: usize,
@@ -1009,9 +1007,8 @@ pub fn read_archives(
 pub const TEXTURE_DISC_FILE_BASE: u32 = 189;
 
 pub const TEXTURE_INDEX_COUNT: u32 = 13;
-/// Disc file 5's `Kods` slot holding 2-D texture index 0. The PAF index is
-/// `[[gpDataCenter+8]+0x30]` = slot [`PAF_INDEX_SLOT`]; the texture table
-/// starts one word later at `+0x34`.
+/// Disc file 5's `Kods` slot holding 2-D texture index 0: the texture table starts one entry
+/// after the PAF index slot [`PAF_INDEX_SLOT`].
 pub const TEXTURE_INDEX_SLOT_BASE: usize = PAF_INDEX_SLOT + 1;
 
 pub const SYSTEM_TEXTURE_SLOT: u16 = 0;
@@ -1113,8 +1110,8 @@ impl TexturePage {
             None => current,
         }
     }
-    /// The `TEX0` fields, given the PSM the slot's own record carries at
-    /// `+0x17A` for the `-1` case.
+    /// The `TEX0` fields, given the PSM the slot's own record carries for the
+    /// `-1` case.
     #[must_use]
     pub const fn binding(&self, slot_psm: u8) -> PageBinding {
         let psm = match self.psm {
@@ -1197,9 +1194,9 @@ impl Primitive {
     pub fn page(&self) -> Option<TexturePage> {
         self.texture_page.map(TexturePage::from_word)
     }
-    /// `prim+0x0C` as the console holds it: the caller's seed under this
-    /// frame's masked merge. A PAF frame writes only the bits its own mask
-    /// names, so the seed is half the answer and is never guessed here.
+    /// The attribute word: the caller's seed under this frame's masked merge.
+    /// A PAF frame writes only the bits its own mask names, so the seed is half
+    /// the answer and is never guessed here.
     #[must_use]
     pub const fn attribute(&self, seed: u32) -> u32 {
         (seed & !self.attribute_mask) | self.masked_word
@@ -1354,8 +1351,8 @@ impl TexturePageImage {
     }
     /// The page as RGBA, read the way `binding` declares.
     ///
-    /// Alpha stays [`crate::fis::AlphaScale::GsStored`]: `0x80` is the
-    /// console's 1.0 and the overlay pass's `>> 7` needs it unexpanded.
+    /// Alpha stays [`crate::fis::AlphaScale::GsStored`]: `0x80` is 1.0 and
+    /// the overlay pass's `>> 7` needs it unexpanded.
     pub fn rgba(
         &self,
         binding: &PageBinding,
@@ -1389,10 +1386,9 @@ impl TexturePageImage {
     }
 }
 
-/// `ucSystemTextureDat` - 2-D texture slot [`SYSTEM_TEXTURE_SLOT`], the page
-/// the message window's cursor and the script sprites sample - from the
-/// built-in copy. The game keeps it in decompressed disc file 2 at
-/// [`crate::font::ui_page0_offset`].
+/// The system texture, 2-D texture slot [`SYSTEM_TEXTURE_SLOT`], the page the message window's
+/// cursor and the script sprites sample, from the built-in copy. The game keeps it in
+/// decompressed disc file 2 at [`crate::font::ui_page0_offset`].
 pub fn read_system_page(
     build: lycoris_core::GameBuild,
     budget: usize,

@@ -1,4 +1,4 @@
-//! USA CbtlLandscape::CalcNearestPoint (0x3CE120 -> 0x3CE180).
+//! The battle landscape's nearest point to a position.
 use crate::combat::movement::LandscapeLine;
 use crate::{fall_control::ee, vu0};
 use std::io;
@@ -11,15 +11,14 @@ pub struct AiLandscapePoint {
     pub line_index: usize,
 }
 
-/// The line vertex y lane the battle line snapshot does not carry: in
-/// CalcNearestPoint it only meets zero lanes (the normal's and the flattened
-/// tangent's), so it changes nothing but zero signs. The w lanes come from the
-/// snapshot (`LandscapeLine::w`).
+/// The line vertex y lane the battle line snapshot does not carry: in the
+/// nearest-point search it only meets zero lanes (the normal's and the
+/// flattened tangent's), so it changes nothing but zero signs. The w lanes
+/// come from the snapshot (`LandscapeLine::w`).
 const VERTEX_Y: f32 = 0.0;
 
-/// The COP1 four-lane dot CalcNearestPoint forms everywhere (`mula.s`/
-/// `madd.s`/`adda.s` or `mul.s`/`add.s`): ((z*z') + ((x*x') + (y*y'))) +
-/// (w*w').
+/// The COP1 four-lane dot the search forms everywhere (`mula.s`/`madd.s`/
+/// `adda.s` or `mul.s`/`add.s`): ((z*z') + ((x*x') + (y*y'))) + (w*w').
 fn dot4(a: [f32; 4], b: [f32; 4]) -> f32 {
     ee::add(
         ee::add(
@@ -30,20 +29,16 @@ fn dot4(a: [f32; 4], b: [f32; 4]) -> f32 {
     )
 }
 
-/// CalcNearestPoint 3CE180..3CE8C0, on the iterator's lines in order (the
-/// attribute exclusions of 3CE230..3CE280). Per line, D = end - start (VU0
-/// `vsub`), the inward normal D x (0, 1, 0) (VU0 outer product) scaled by
-/// `div.s` 1 / `sqrt.s` of its COP1 square (VU0 `vmulx`), the plane
-/// (n, -n.start). A signed distance below 0 (`c.lt.s`) or above the best
-/// (`c.le.s`) skips the line. The flattened D (y = 0) is normalised over
-/// four lanes into T; the end planes are (T, -T.start) and (-T, -(-T).end)
-/// (`vminix`/`vsub` negation). Behind the start plane the candidate is the
-/// start with the point's y, behind the end plane the end, each at the
-/// four-lane `sqrt.s` distance; otherwise the point minus n * signed (VU0)
-/// at the signed distance. A strictly smaller distance (`c.lt.s`) replaces
-/// the best (from 0x7F7FFFFF); a result needs the best below 0x7EFFFFFF.
-/// A zero-length edge is not skipped: its normal is 0 * +Fmax = 0, so it
-/// measures 0 and yields the point itself.
+/// The nearest point over the lines in order, skipping excluded attributes.
+/// Per line, D = end - start (VU0), the inward normal D x (0, 1, 0) scaled by
+/// `div.s` 1 / `sqrt.s` of its COP1 square, the plane (n, -n.start). A signed
+/// distance below 0 or above the best skips the line. The flattened D is
+/// normalised over four lanes into T, giving end planes (T, -T.start) and
+/// (-T, -(-T).end). Behind an end plane the candidate is that end with the
+/// point's y, at the four-lane `sqrt.s` distance; otherwise the point minus
+/// n * signed. A strictly smaller distance replaces the best (from
+/// 0x7F7FFFFF); a result needs the best below 0x7EFFFFFF. A zero-length edge
+/// is not skipped: its normal is 0 * +Fmax = 0, so it yields the point itself.
 pub fn nearest_landscape_point(
     lines: &[LandscapeLine],
     point: [f32; 3],
@@ -52,7 +47,7 @@ pub fn nearest_landscape_point(
     let mut best = f32::MAX;
     let mut nearest: Option<AiLandscapePoint> = None;
     for (line_index, line) in lines.iter().enumerate() {
-        // 3CE230 skips the remainder of an excluded native group.
+        // An excluded attribute skips the line.
         if line
             .attribute
             .is_some_and(|bytes| u16::from_le_bytes(bytes) & 0x8007 != 0)
@@ -61,7 +56,7 @@ pub fn nearest_landscape_point(
         }
         let start = [line.start[0], VERTEX_Y, line.start[1], line.w[0]];
         let end = [line.end[0], VERTEX_Y, line.end[1], line.w[1]];
-        // 3CE294..3CE360: D, D x up, its unit.
+        // D, D x up, its unit.
         let d: [f32; 4] = std::array::from_fn(|lane| vu0::sub(end[lane], start[lane]));
         let across = [
             vu0::msub(vu0::mul(d[1], 0.0), 1.0, d[2]),
@@ -76,18 +71,18 @@ pub fn nearest_landscape_point(
             )),
         );
         let normal = across.map(|lane| vu0::mul(lane, inverse));
-        // 3CE3A4..3CE43C: plane (n, -n.start) with n's w lane cleared.
+        // Plane (n, -n.start) with n's w lane cleared.
         let n4 = [normal[0], normal[1], normal[2], 0.0];
         let plane = [normal[0], normal[1], normal[2], ee::neg(dot4(n4, start))];
         let signed = dot4(plane, p);
         if ee::lt(signed, 0.0) || !ee::le(signed, best) {
             continue;
         }
-        // 3CE450..3CE4D8: T = flattened D over its four-lane length.
+        // T = flattened D over its four-lane length.
         let flat = [d[0], 0.0, d[2], d[3]];
         let inverse = ee::div(1.0, ee::sqrt(dot4(flat, flat)));
         let tangent = flat.map(|lane| vu0::mul(lane, inverse));
-        // 3CE4F4..3CE650: -T, the start and end planes and the point's sides.
+        // -T, the start and end planes and the point's sides.
         let reverse = tangent.map(|lane| vu0::sub(0.0, lane));
         let start_plane = [
             tangent[0],
@@ -109,18 +104,18 @@ pub fn nearest_landscape_point(
             (candidate, ee::sqrt(dot4(delta, delta)))
         };
         let (candidate, distance) = if ee::lt(start_side, 0.0) {
-            // 3CE654..3CE6E4.
+            // Behind the start plane.
             endpoint(start)
         } else if ee::lt(end_side, 0.0) {
-            // 3CE6F0..3CE790.
+            // Behind the end plane.
             endpoint(end)
         } else {
-            // 3CE7A0..3CE808: point - (n, 0) * signed.
+            // point - (n, 0) * signed.
             let candidate: [f32; 4] =
                 std::array::from_fn(|lane| vu0::sub(p[lane], vu0::mul(n4[lane], signed)));
             (candidate, signed)
         };
-        // 3CE810..3CE880.
+        // A strictly smaller distance replaces the best.
         if ee::lt(distance, best) {
             best = distance;
             nearest = Some(AiLandscapePoint {
@@ -131,7 +126,7 @@ pub fn nearest_landscape_point(
             });
         }
     }
-    // 3CE8AC..3CE8C0.
+    // A result needs the best below 0x7EFFFFFF.
     if !ee::lt(best, f32::from_bits(0x7eff_ffff)) {
         return Ok(None);
     }

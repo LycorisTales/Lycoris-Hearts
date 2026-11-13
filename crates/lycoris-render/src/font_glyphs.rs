@@ -154,21 +154,17 @@ pub fn decode_distance(byte: u8) -> f32 {
 pub enum CellFormat {
     #[default]
     Colour,
-    /// The signed distance to the **fill's** own edge, in cell units, in the
-    /// red channel ([`encode_distance`]); the other three channels are zero.
+    /// The signed distance to the **fill's** own edge, in cell units, in the red channel
+    /// ([`encode_distance`]); the other three channels are zero.
     ///
-    /// Only cells the outline font actually draws are fields — a character it
-    /// has no glyph for keeps the shipped tile, in colour, in the same atlas —
-    /// so the builder returns a [`CellSource`] per cell and the consumer
-    /// carries it as `overlay::SdfAtlas::field`.
+    /// Only cells the outline font actually draws are fields — a character it has no glyph for
+    /// keeps the shipped tile, in colour, in the same atlas — so the builder returns a
+    /// [`CellSource`] per cell and the consumer carries it as `overlay::SdfAtlas::field`.
     ///
-    /// **Nothing about the geometry changes.** The field is the same exact
-    /// Euclidean transform of the same outline at the same
-    /// [`RASTER_SCALE`] internal grid the colour raster thresholds; only the
-    /// two thresholds and the box filter move out of the atlas and into the
-    /// fragment shader, where the ramp is a pixel wide instead of a texel wide.
-    /// The field is in *cell* units, so the cell's 2:1 on-screen stretch gives
-    /// the measured 1.46 x 2.92 plane-unit ring anisotropy with no constant.
+    /// The geometry is unchanged: the field is the same exact Euclidean transform of the same
+    /// outline at the same [`RASTER_SCALE`] grid; only the thresholds and the box filter move into
+    /// the fragment shader, where the ramp is a pixel wide instead of a texel wide. Being in *cell*
+    /// units, the field takes the cell's 2:1 on-screen stretch with no constant.
     SignedDistance,
 }
 /// Cap on a font file this will read.
@@ -419,8 +415,7 @@ impl TektonCut {
         Self::Regular,
     ];
 
-    /// This cut's row of [`TEKTON_CUTS`], which is in [`Self::ALL`]'s order —
-    /// asserted by `the_cut_table_is_complete_and_in_order`.
+    /// This cut's row of [`TEKTON_CUTS`], which is in [`Self::ALL`]'s order.
     #[must_use]
     pub fn fit(self) -> &'static CutFit {
         &TEKTON_CUTS[self as usize]
@@ -1067,7 +1062,7 @@ pub fn glyph_char(word: u16) -> Option<char> {
 
 /// The character the tile at `(page, half, index)` draws.
 ///
-/// Only page 1 half 0 — source 0, `mes+0x0C` = 1, the dialogue's own page —
+/// Only page 1 half 0 — source 0, font page 1, the dialogue's own page —
 /// is mapped. Half 1 is the kanji half and pages 0/2 are pictures.
 #[must_use]
 pub fn slot_char(page: u8, half: u8, index: usize) -> Option<char> {

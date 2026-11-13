@@ -339,7 +339,7 @@ fn hp_objectives_require_field_lookup_and_link_then_use_strict_percent_compariso
 }
 
 #[test]
-fn reset_clears_native_latches_and_recreates_setup_writes_deterministically() {
+fn reset_clears_latches_and_recreates_setup_writes_deterministically() {
     let mut characters = roster();
     characters[0].escaped = true;
     characters[1].escaped = true;

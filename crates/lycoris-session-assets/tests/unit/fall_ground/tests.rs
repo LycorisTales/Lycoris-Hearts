@@ -270,11 +270,11 @@ fn prepared_queries_share_geometry_but_keep_groups_private_until_runtime_import(
     Ok(())
 }
 
-/// CBackGround::GetHeight 273000 runs on EE words: an exponent-255 group
-/// origin is a value past every bound, and an exponent-255 query Y with no
-/// normal hit within 250 comes back as the height word over a reset payload.
+/// The background height query runs on EE words: an exponent-255 group origin
+/// is a value past every bound, and an exponent-255 query Y with no normal
+/// hit within 250 comes back as the height word over a reset payload.
 #[test]
-fn exponent_255_words_take_the_console_answer() -> io::Result<()> {
+fn exponent_255_words_take_the_ee_answer() -> io::Result<()> {
     let mut assets = assets()?;
     install_geometry(&mut assets, 7)?;
     let cache = assets.landscapes.get_mut(&7).unwrap().as_mut().unwrap();

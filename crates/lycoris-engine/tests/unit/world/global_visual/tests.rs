@@ -18,7 +18,7 @@ fn source_command(offset: usize, raw: [u8; 12]) -> DecodedCommand {
 }
 
 fn tenth() -> DecodedCommand {
-    // Actual USA event500/script3 byteF5C; EVD identity is verified by the
+    // Event 500/script 3 at byte 0xF5C; EVD identity is verified by the
     // separate source test, not by this 12-byte handler fixture.
     source_command(
         0xf5c,
@@ -38,7 +38,7 @@ fn one() -> DecodedCommand {
 fn old_packet_is_queued_before_rebuild_and_pending_writes_remain_distinct() -> io::Result<()> {
     let mut owner = GlobalVisualState::default();
     owner.install_config(CopyConfig::ordinary(true))?;
-    let mut flags = 1; // Concurrent native map wait.
+    let mut flags = 1; // Concurrent map wait.
     owner.command(&tenth(), &mut flags)?;
     let first = owner.begin_main_loop(&mut flags)?;
     let old = first.swap_plan.unwrap();
@@ -73,7 +73,7 @@ fn old_packet_is_queued_before_rebuild_and_pending_writes_remain_distinct() -> i
 
 #[test]
 fn aa_store_precedes_a_refused_persistence_remainder() {
-    // USA2D7A00..2D7A54 stores AA before 2D7A64 reads the CPersistence control.
+    // The AA store comes before the persistence control is read.
     let mut owner = GlobalVisualState::default();
     let mut command = tenth();
     command.argument = 3;
@@ -89,7 +89,7 @@ fn aa_store_precedes_a_refused_persistence_remainder() {
 }
 
 #[test]
-fn zero_reset_and_refused_main_loop_obey_native_request_lifecycle() -> io::Result<()> {
+fn zero_reset_and_refused_main_loop_obey_the_request_lifecycle() -> io::Result<()> {
     for bits in [0, 0x8000_0000] {
         let mut owner = GlobalVisualState::default();
         owner.install_config(CopyConfig::ordinary(true))?;
@@ -218,7 +218,7 @@ fn world_preview_checkpoint_and_digest_keep_raw_pending_active_and_queued_state(
 }
 
 #[test]
-fn native_startup_qualifies_host_aa_and_reuses_the_same_owner() -> io::Result<()> {
+fn startup_qualifies_host_aa_and_reuses_the_same_owner() -> io::Result<()> {
     struct Assets;
     impl EventAssets for Assets {
         fn host_aa_main_loop_identity(&self) -> Option<[u8; 32]> {
@@ -233,7 +233,7 @@ fn native_startup_qualifies_host_aa_and_reuses_the_same_owner() -> io::Result<()
     assert!(world.global_visual.source_qualified_host_aa());
     assert!(world.global_visual.source_qualified_persistence());
     let mut prior_coefficient = 0;
-    // USA e247#4.1/3 +148,+208,+230 and e301#4.1/3 +2A4.
+    // From e247#4.1/3 +148, +208, +230 and e301#4.1/3 +2A4.
     for (bits, coefficient) in [
         (0x3ecc_cccd, 51),
         (0x3f4c_cccd, 102),
@@ -318,8 +318,8 @@ fn startup_rejects_an_invalid_host_aa_receipt_without_partially_installing_persi
 
 #[test]
 fn system_code_one_rebuilds_cdb_in_the_stored_video_mode() -> io::Result<()> {
-    // SystemParaCode_001 276D20: SetProgressiveMode, then InitializeDB(true)
-    // builds a fresh bank 0 whose zeroed AA enable (12A3EC) does not blend.
+    // System parameter code 1 sets progressive mode, then the display buffer
+    // rebuild makes a fresh bank 0 whose zeroed AA enable does not blend.
     let mut state = GlobalVisualState::default();
     state.install_host_aa(ORDINARY_USA_HOST_AA)?;
     let mut flags_174 = 0;
@@ -337,8 +337,8 @@ fn system_code_one_rebuilds_cdb_in_the_stored_video_mode() -> io::Result<()> {
     );
     assert!(state.plans[0].is_some_and(|plan| !plan.enabled && plan.generation == build + 1));
     assert!(state.plans[1].is_none());
-    // The host AA owner stays qualified in the new mode, and
-    // InitializePersist 2B5ADC clears +97 for the next paint.
+    // The host AA owner stays qualified in the new mode, and the persistence
+    // restart clears its flag for the next paint.
     assert!(state.source_qualified_host_aa());
     assert_eq!(state.persistence.map(|state| state.restarts), Some(1));
     Ok(())

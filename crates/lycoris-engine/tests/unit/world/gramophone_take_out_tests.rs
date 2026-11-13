@@ -2,9 +2,9 @@ use super::World;
 use crate::inventory::{ItemInfo, PersonalInventory};
 use lycoris_formats::item_parameters::ItemParameters;
 
-/// CGramophoneWindowManager::Decide USA398C50..398CB0: only the last copy
-/// (SearchItemInfo entry count byte +2 == 1) of the record whose parameter
-/// +0x18 music equals event value 26 stops the BGM.
+/// Taking a record out of the gramophone: only the last copy (the held
+/// entry's count byte is 1) of the record whose parameter +0x18 music equals
+/// event value 26 stops the BGM.
 #[test]
 fn gramophone_take_out_stops_only_the_last_copy_of_the_playing_record() {
     let mut bytes = vec![0u8; 28 * 4];
@@ -24,7 +24,7 @@ fn gramophone_take_out_stops_only_the_last_copy_of_the_playing_record() {
     // Two copies: the count byte is 2.
     holder.second[0] = ItemInfo([3, 0, 2, 0]);
     assert!(!World::gramophone_take_out_stops(&table, &holder, 3, 7).unwrap());
-    // Not held at all: SearchItemInfo returns null.
+    // Not held at all: the item search finds nothing.
     holder.second[0] = ItemInfo([0; 4]);
     assert!(!World::gramophone_take_out_stops(&table, &holder, 3, 7).unwrap());
 }

@@ -132,7 +132,7 @@ impl OutOfRange {
 pub struct VectorKey {
     pub value: [f32; 3],
     pub time: f32,
-    /// Whole authored quads. Native vector interpolation evaluates XYZW;
+    /// Whole authored quads. Vector interpolation evaluates XYZW;
     /// full-quad consumers such as background ambient preserve the fourth lane.
     pub tangent_in: Option<[f32; 4]>,
     pub tangent_out: Option<[f32; 4]>,
@@ -277,7 +277,7 @@ pub struct Channel<'a> {
     pub slot: u8,
     /// `+0x04`, signed halfword. Indexes the 337-entry controller-class table.
     pub type_id: i16,
-    /// `+0x06`, signed halfword, handed to `AttachControlPoints` as the count.
+    /// `+0x06`, signed halfword: the controller's key count.
     pub key_count: i16,
 
     pub size: u32,
@@ -354,7 +354,7 @@ pub struct Animation<'a> {
     pub header_offset: usize,
 
     pub track_count: u32,
-    /// Payload `+0x04`, copied to `+0x38`; sizes the runtime control list.
+    /// Payload `+0x04`; sizes the runtime control list.
     pub controller_count: u32,
     /// Payload `+0x08`; must be [`HFAS_VERSION`].
     pub version: u32,
@@ -419,10 +419,9 @@ pub fn find_header<'a, 'b>(segments: &'b [Segment<'a>]) -> Option<&'b Segment<'a
     segments.iter().find(|segment| &segment.magic == b"HFAS")
 }
 
-/// CSafController::CreateControllers (USA 22AAF0..22ABA0): a SAF creates
-/// controllers only when its chain holds an `HFAS` segment whose version word
-/// is [`HFAS_VERSION`]. Otherwise it returns 0 and creates nothing; for a
-/// map's slot 4 that fails the attach (CBackGround::AttachData_Main 275A94).
+/// A SAF creates controllers only when its chain holds an `HFAS` segment whose
+/// version word is [`HFAS_VERSION`]. Otherwise it creates nothing; for a map's
+/// slot 4 that fails the map attach.
 pub fn creates_controllers(package: &[u8], segment_limit: usize) -> io::Result<bool> {
     let segments = crate::chain::segments(package, segment_limit)?;
     Ok(find_header(&segments).is_some_and(|header| {

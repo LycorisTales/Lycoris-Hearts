@@ -272,8 +272,8 @@ fn field_factory_publishes_pending_request_and_rejects_old_window_reply() {
 }
 #[test]
 fn memory_card_reads_the_words_and_leaves_the_press_for_a_later_window() -> io::Result<()> {
-    // Field_McWindow::CMemoryCardWindowManager::winRun USA3AEA60..3AEAD4
-    // copies the pad words and clears none, so the mission list opened after
+    // The field memory card window manager's run copies the pad words and
+    // clears none, so the mission list opened after
     // it acts on the same press. Each Run also passes the semantic input the
     // session derives from those words.
     use crate::message::mission_window::MissionRow;
@@ -314,8 +314,8 @@ fn memory_card_reads_the_words_and_leaves_the_press_for_a_later_window() -> io::
     manager.run(3, 1.0, Some(WindowInput::Down), None);
     assert_eq!(slot(&manager), 3);
     assert_eq!(mission_cursor(&manager).0, 2);
-    // (b) A new Cross drops the same-Run Down in both (UpdatePadData
-    // 31F7D8, CCampCursor::Run 31EF60..31EF78).
+    // (b) A new Cross drops the same-run Down in both (the pad update and
+    // the cursor's run).
     settle(&mut manager)?;
     manager.set_save_load_pad(CROSS | DOWN, CROSS | DOWN);
     manager.run(4, 1.0, Some(WindowInput::Confirm), None);

@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::io;
 
 pub const COMMAND_10_DEBUG: u32 = 0x002e_aeb0;
-/// The USA retail copy, byte-identical but for `Radi` and the `jal` target.
+/// The same command in the USA executable, identical but for its global base
+/// and its call target.
 pub const COMMAND_10_USA: u32 = 0x002c_cfe0;
 
 pub const GET_FLAG_DEBUG: u32 = 0x0028_c860;

@@ -8,7 +8,7 @@ pub struct CameraRecord {
     pub offset_298: f32,
     pub offset_2a8: f32,
     pub field_274: f32,
-    /// Nonzero installs the two offsets and clears camera +0x3DD.
+    /// Nonzero installs the two offsets and clears the camera's `flag_3dd`.
     pub use_offsets: u32,
 }
 

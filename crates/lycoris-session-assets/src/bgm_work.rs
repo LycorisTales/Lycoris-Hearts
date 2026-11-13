@@ -1,12 +1,11 @@
-//! Immutable, revision-bracketed preparation for the native BGM service.
+//! Immutable, revision-bracketed preparation for the BGM service.
 //!
-//! Source I/O and catalog/table validation happen here, outside Run. The BGM
-//! catalog and room table are built into the code (boot ELF 0x146740 and
-//! 0x146960), and the catalog binding/setter/Init code the port implements
-//! (0x124c08, 0x1312b0, 0x131308) is a constant identity. USA and Japan share
-//! all of these bytes, so neither the boot executable nor its product code is
-//! read: a modified disc keeps working. The engine service owns the mutable
-//! work chain; this cache contains no decoder history.
+//! Source I/O and catalog/table validation happen here, outside the run. The
+//! BGM catalog and room table are built into the code, and the catalog
+//! binding is a constant identity. USA and Japan share all of these bytes, so
+//! the boot executable is not read: a modified disc keeps working. The engine
+//! service owns the mutable work chain; this cache contains no decoder
+//! history.
 use lycoris_core::{DiskIndex, GameBuild};
 use lycoris_engine::{
     bgm_control::QualifiedBgmInit,
@@ -27,8 +26,8 @@ pub(crate) struct BgmSourceFactory {
     cache: BTreeMap<u32, BgmPreparedAdmission>,
 }
 impl BgmSourceFactory {
-    /// The BGM service (and the native SE service it owns) for a retail
-    /// release, USA or Japan, including modified discs of either.
+    /// The BGM service (and the SE service it owns) for the USA or
+    /// Japan release, including modified discs of either.
     pub(crate) fn for_game(build: GameBuild) -> Option<Self> {
         matches!(build, GameBuild::Usa | GameBuild::Japan).then(|| Self {
             build,

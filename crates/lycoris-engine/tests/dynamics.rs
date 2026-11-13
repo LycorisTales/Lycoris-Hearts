@@ -34,7 +34,7 @@ fn node_at(position: [f32; 3]) -> NodeChannels {
     }
 }
 
-/// The legacy `tree_fixture`: a root at the origin and one child ten units out.
+/// A root at the origin and one child ten units out.
 fn two_bone_skeleton() -> io::Result<Skeleton> {
     let nodes = [node_at([0., 0., 0.]), node_at([10., 0., 0.])];
     Skeleton::new(&nodes, &[None, Some(0)], dynamics::IDENTITY)
@@ -101,8 +101,8 @@ fn string_link(source: u32, target: u32) -> LinkSpec {
     }
 }
 
-/// The legacy `spec_fixture`: one string link between a fixed root and a free
-/// tip, no colliders and no constraints.
+/// One string link between a fixed root and a free tip, no colliders and no
+/// constraints.
 fn two_bone_manager(fixed: [bool; 2]) -> ManagerSpec {
     ManagerSpec {
         node: 0,
@@ -134,9 +134,8 @@ fn joint_velocity(rig: &Rig, manager: usize, joint: usize) -> io::Result<[f32; 3
 mod engine_derived {
     use super::*;
 
-    /// The whole chain in order. Restates the legacy
-    /// `test_external_force_is_y_gravity_and_drag_then_velocity`: drag 0.5,
-    /// velocity `(6, 0, 0)`, one 60 Hz tick, gravity and drag flags only.
+    /// The whole chain in order: drag 0.5, velocity `(6, 0, 0)`, one 60 Hz
+    /// tick, gravity and drag flags only.
     #[test]
     fn external_force_is_gravity_then_force_then_drag_then_velocity() -> io::Result<()> {
         let dt = 1.0f32 / 60.0;
@@ -144,8 +143,8 @@ mod engine_derived {
         let moved = dynamics::external_force([0.; 3], [6., 0., 0.], [0.; 3], 0.5, dt, flags);
         close3(moved, [0.05, 980.0 / 3600.0, 0.0], 1e-6, "external force");
 
-        // CJoint::ExternalForce 1BB238..1BB298 on VU0: ACC = 0 + 0, `vmsubax`
-        // ACC - 6 * (0.5 * dt), `vmaddx` ACC + 6 * dt.
+        // The external force on VU0: ACC = 0 + 0, `vmsubax` ACC - 6 * (0.5 *
+        // dt), `vmaddx` ACC + 6 * dt.
         use lycoris_engine::vu0;
         let drag = vu0::mul(0.5, dt);
         let expected_x = vu0::madd(vu0::msub(vu0::add(0.0, 0.0), 6.0, drag), 6.0, dt);
@@ -173,7 +172,7 @@ mod engine_derived {
         let position = joint_position(&rig, 0, 1)?;
         let length = (position[0] * position[0] + position[1] * position[1]).sqrt();
         close(length, 10.0, 1e-3, "the string keeps its rest length");
-        // `gvDt.y` is +980, so the engine's gravity pulls towards +Y; the live
+        // The gravity vector's y is +980, so the engine's gravity pulls towards +Y; the live
         // hair tips of `500_13_jackanimation` likewise sit at greater Y than
         // their roots.
         assert!(position[1] > 0.0, "the tip fell: {position:?}");
@@ -198,7 +197,7 @@ mod engine_derived {
         )
         .ok_or_else(|| invalid("no correction"))?;
         assert_eq!(moved.0, [0., 0., 0.], "the fixed source did not move");
-        // InternalForceString 1BB040 stepped on the VU0 model: VSQRT 400 =
+        // The string force stepped on the VU0 model: VSQRT 400 =
         // 20, VDIV 1 / 20 = 0x3D4CCCCC (truncated), unit x = 20 * that =
         // 0x3F7FFFFF; share = div.s 10 / (1 + 0) = 10; target x = 20 * 1 -
         // unit * 10, where the product chops to 0x411FFFFF and 20 - it is
@@ -219,8 +218,7 @@ mod engine_derived {
         Ok(())
     }
 
-    /// Legacy `test_repeated_picture_cannot_advance_simulation_or_mutate_lease_pose`:
-    /// presenting the same tick returns the same overrides and never steps.
+    /// Presenting the same tick returns the same overrides and never steps.
     #[test]
     fn presenting_the_same_tick_never_advances_the_solver() -> io::Result<()> {
         let mut skeleton = two_bone_skeleton()?;
@@ -301,10 +299,9 @@ mod engine_derived {
         // The contact pushed the tip away from the sphere centre, downward.
         let position = joint_position(&rig, 0, 1)?;
         assert!(position[1] < 0.0, "pushed off the sphere: {position:?}");
-        // And the velocity carries the friction scale exactly. Run USA
-        // 1BB98C `div.s` 1 / dt, then 1BCE78..1BCF04 on VU0: ACC = position *
-        // 1/dt (`vmulax`), ACC - previous * 1/dt (`vmsubx`), times `sub.s`
-        // 1 - `min.s`(1.9, friction) (`vmulx`).
+        // And the velocity carries the friction scale exactly: `div.s` 1 / dt,
+        // then on VU0: ACC = position * 1/dt (`vmulax`), ACC - previous * 1/dt
+        // (`vmsubx`), times `sub.s` 1 - `min.s`(1.9, friction) (`vmulx`).
         use lycoris_engine::{camera_runtime::r5900, vu0};
         let dt = 1.0f32 / 60.0;
         let inverse = r5900::div(1.0, dt);
@@ -322,10 +319,10 @@ mod engine_derived {
         Ok(())
     }
 
-    /// USA 1BBF9C..1BC388 with CCdcSphere::TestIntersectionLocal 1BA8E0: the
-    /// centre enters the source node's frame and each lane is multiplied by
-    /// `(rl + rc) / divisor`, where the divisor is `sx*rl + rc`, `sy*rl` and
-    /// `sz*rl + delta.z` (the GPR lanes Run's earlier `lq` left behind).
+    /// A local-space sphere test: the centre enters the source node's frame
+    /// and each lane is multiplied by `(rl + rc) / divisor`, where the divisor
+    /// is `sx*rl + rc`, `sy*rl` and `sz*rl + delta.z` (the register lanes an
+    /// earlier load left behind).
     #[test]
     fn a_local_space_link_scales_the_sphere_centre_per_lane() -> io::Result<()> {
         let channels = [
@@ -430,7 +427,7 @@ mod engine_derived {
     }
 
     /// A hierarchy whose parent chain closes is rejected before it is walked,
-    /// the ordering `lycoris_dynamics_create` uses.
+    /// the ordering dynamics creation uses.
     #[test]
     fn a_parent_cycle_is_rejected_before_any_chain_is_followed() -> io::Result<()> {
         let channels = [node_at([0.; 3]), node_at([1., 0., 0.])];
@@ -650,13 +647,13 @@ fn move_all_joints_carries_every_joint_point() -> io::Result<()> {
 #[test]
 fn segment_squared_distance_follows_csegment_regions() {
     use lycoris_engine::dynamics::segment_squared_distance;
-    // CSegment::SquaredDistance 1E6ED0 region 0 (1E7004..1E7054): crossing
-    // segments, det 16, s = t = 8 / 16, distance c + (s * -2 + t * -2) = 1.
+    // Region 0: crossing segments, det 16, s = t = 8 / 16, distance
+    // c + (s * -2 + t * -2) = 1.
     assert_eq!(
         segment_squared_distance([0.0; 3], [2.0, 0.0, 0.0], [1.0, -1.0, 1.0], [0.0, 2.0, 0.0]),
         (1.0, 0.5, 0.5)
     );
-    // Parallel (det 0 < 0x3727C5AC), a01 <= 0 and -b0 >= a00 (1E7690..1E76BC):
+    // Parallel (det 0 < 0x3727C5AC), a01 <= 0 and -b0 >= a00:
     // s = 1, t = 0, c + (a00 + 2 b0) = 10 + (1 - 6).
     assert_eq!(
         segment_squared_distance([0.0; 3], [1.0, 0.0, 0.0], [3.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
@@ -667,7 +664,7 @@ fn segment_squared_distance_follows_csegment_regions() {
 #[test]
 fn standard_ik_turn_follows_the_vu0_sequence() {
     use lycoris_engine::vu0;
-    // StandardIK 1BB570..1BB620: unit (1,0,0) and (0,1,0), dot 0, cross
+    // The IK turn: unit (1,0,0) and (0,1,0), dot 0, cross
     // d x c = (0, 0, -1), s = 2 + 0 * 2, VSQRT, VDIV 1 / w, w * 0.5.
     let turn = dynamics::ik_turn([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]).expect("turns");
     let w = vu0::mul(1.0, vu0::sqrt(2.0));
@@ -683,7 +680,7 @@ fn standard_ik_turn_follows_the_vu0_sequence() {
 #[test]
 fn internal_force_keeps_a_zero_length_link_and_uses_vu0_lanes() {
     use lycoris_engine::vu0;
-    // InternalForceString 1BB040: VDIV 1 / 0 is +Fmax, the zero delta keeps
+    // The string force: VDIV 1 / 0 is +Fmax, the zero delta keeps
     // both ends in place instead of skipping the link.
     let p = [1.0, 2.0, 3.0];
     assert_eq!(
@@ -708,8 +705,8 @@ fn internal_force_keeps_a_zero_length_link_and_uses_vu0_lanes() {
 #[test]
 fn fast_slerp_blends_on_vu0_with_the_micro_sines() {
     use lycoris_engine::vu0;
-    // FastSlerp 1E9EF0: identical unit quaternions take the 0.01 arm
-    // (fast_acosf(1) is below it): ACC = b t, + a (1 - t), micro 0xCE.
+    // Identical unit quaternions take the 0.01 arm (acos(1) is below it):
+    // ACC = b t, + a (1 - t), then the micro normalise.
     let a = [0.0, 0.0, 0.0, 1.0];
     let out = dynamics::fast_slerp(a, a, 0.25);
     let w = vu0::madd(vu0::mul(1.0, 0.25), 1.0, 0.75);

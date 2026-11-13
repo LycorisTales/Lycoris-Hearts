@@ -101,7 +101,7 @@ impl InitializerAssets {
         self.title_script.as_ref()
     }
 
-    /// The Fresh profile the console actually reaches: file 18 copied into all
+    /// The Fresh profile the game actually reaches: file 18 copied into all
     /// 305 records, then event 800/2 **executed** through the personal-data and
     /// equipment owners. Prefer this over [`Self::fresh_r1`], which applies
     /// only the proved subset of the script's writes.
@@ -216,7 +216,9 @@ impl InitializerAssets {
             .ok_or_else(|| io::Error::other("New Game initializer did not produce state"))?;
         ready.state =
             lycoris_engine::normal_save_strong::apply(&ready.state, save, &self.item_parameters)?;
-        ready.initializer.note = "USA mode6 Strong From Start: source New Game initialization and native selective carryover".into();
+        ready.initializer.note =
+            "mode6 Strong From Start: source New Game initialization and selective carryover"
+                .into();
         Ok(seed)
     }
 
@@ -234,7 +236,7 @@ impl InitializerAssets {
         }
         let mut reflected = save.state.clone();
         if let Some(crc) = save.native_header_crc {
-            // USA385B58 joins3865B0: Continue skips Strong's clock reset.
+            // Continue skips the strong save's clock reset.
             reflected.global_values[64] = crc;
             for flag in 1..98 {
                 reflected.flags.set(flag, false);
@@ -261,11 +263,9 @@ impl InitializerAssets {
 ///
 /// `budget` bounds the decode; it is **not** a required length. Which lengths
 /// are meaningful is the caller's business, because that is where the record
-/// geometry is known — a disc that carries a shorter or longer table than the
-/// retail one is a disc whose own table says so, and the port reads the count
-/// from it rather than from a constant. Every refusal names the disc file and
-/// the two byte counts, so a source that cannot initialise says which file
-/// and why.
+/// geometry is known; a disc with a shorter or longer table says so in its own
+/// table, and the count is read from it rather than from a constant. Every
+/// refusal names the disc file and the two byte counts.
 pub(crate) fn decode_parameter_file(
     source: &dyn AssetSource,
     disk: DiskIndex,
@@ -342,7 +342,8 @@ fn canonical_roster_records(bytes: &[u8], disc_stride: usize) -> io::Result<Vec<
         return Ok(out);
     }
     // Only the name field may be narrower, so the shortfall is at most the
-    // USA field's own 0x20 bytes, and the banks must still fit behind it.
+    // 0x20 bytes of the USA layout's name field, and the banks must still fit
+    // behind it.
     let shortfall = PERSONAL_BYTES.saturating_sub(disc_stride);
     if disc_stride > PERSONAL_BYTES
         || shortfall > 0x20

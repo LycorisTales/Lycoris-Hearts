@@ -45,9 +45,8 @@ impl Ps2PadState {
         self.native_stick_pair(0)
     }
 
-    /// The right stick through the same CRadiPad::ReadPad pair (USA
-    /// 2BDFD8..2BDFF8, words +0xC/+0x10): ResetParameter 2B4A20 gives all
-    /// four axes SetAnalogMax 90.
+    /// The right stick through the same pad-read pair; all four axes share the
+    /// analog maximum 90.
     #[must_use]
     pub fn native_right_stick_position(self) -> [f32; 2] {
         self.native_stick_pair(2)
@@ -63,9 +62,9 @@ impl Ps2PadState {
             i32::from((value.abs() - 32).clamp(0, 90) * value.signum())
         };
         let [x, y] = [axis(self.sticks[first]), axis(self.sticks[first + 1])];
-        // CRadiPad::ReadPad 2BDF24..2BE000, on every read: the integer
-        // x*x + y*y through cvt.s.w, rsqrt.s 1/sqrt of it, sqrt.s clamped to
-        // 90 (`c.lt.s` else 90), and each cvt.s.w axis mul.s by inverse * root.
+        // On every read: the integer x*x + y*y through cvt.s.w, rsqrt.s 1/sqrt
+        // of it, sqrt.s clamped to 90 (`c.lt.s` else 90), and each cvt.s.w axis
+        // mul.s by inverse * root.
         let squared = ee::cvt_s_w(x * x + y * y);
         let inverse = ee::rsqrt(1.0, squared);
         let root = ee::sqrt(squared);
@@ -77,11 +76,9 @@ impl Ps2PadState {
         ]
     }
 
-    /// CRadiPad::ReadPad USA2BDEE0..2BDF20, before it normalizes: an axis whose
-    /// GetAnalogPosition word has the other sign bit from the nonzero word the
-    /// previous ReadPad stored (+0x14..+0x20, copied from +4..+10 at
-    /// 2BDE60..2BDE7C) reads zero for this ReadPad. `previous` is that stored
-    /// left X/Y, right X/Y (pad 0: Radi+0x52C..+0x538).
+    /// Before normalizing, an axis whose analog word has the other sign bit
+    /// from the nonzero word the previous read stored reads zero for this read.
+    /// `previous` is that stored left X/Y, right X/Y.
     pub fn zero_sign_flips(&mut self, previous: [i32; 4]) {
         if !self.connected {
             return;
@@ -95,7 +92,7 @@ impl Ps2PadState {
         }
     }
 
-    /// The words ReadPad stores at 2BE1F0..2BE220 (cvt.w.s): left X/Y, right X/Y.
+    /// The words a pad read stores (cvt.w.s): left X/Y, right X/Y.
     #[must_use]
     pub fn native_analog_words(self) -> [i32; 4] {
         let [lx, ly] = self.native_stick_position();
@@ -108,7 +105,7 @@ impl Ps2PadState {
         Self::direction_bits_of(self.native_stick_position())
     }
 
-    /// ReadPad 2BE0F8..2BE188's stick directions for one left-stick pair; the
+    /// The stick directions for one left-stick pair; the
     /// stored truncated words give the same bits as the floats.
     #[must_use]
     pub fn direction_bits_of([x, y]: [f32; 2]) -> u16 {
@@ -155,7 +152,7 @@ impl Ps2PadState {
 mod tests;
 
 /// The simulation's current modal input owner. Device bindings live in the app;
-/// scripts continue receiving the same native pad bits.
+/// scripts continue receiving the same game pad bits.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InputContext {
     Overworld,

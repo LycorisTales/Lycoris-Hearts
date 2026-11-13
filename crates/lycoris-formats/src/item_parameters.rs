@@ -271,10 +271,8 @@ impl ItemField {
 }
 
 /// What an item's last word (`+0x18`) holds, which follows the item's kind
-/// (`+0x14 >> 4`). The meanings come from the port's readers
-/// (`lycoris-engine` `combat/parameters.rs`, `camp_item_use.rs`,
-/// `item_select_data.rs`) and the ReMiX analysis
-/// (`docs/remix/brief/params.md`).
+/// (`+0x14 >> 4`). The meanings come from the port's readers (`lycoris-engine`
+/// `combat/parameters.rs`, `camp_item_use.rs`, `item_select_data.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WordLayout {
     /// Kind 1: attack element, technique capacity, weapon class, attack,
@@ -478,7 +476,7 @@ pub const RECORD_FIELDS: [RecordField; 30] = [
 ];
 
 /// Element names by number: a weapon's attack element and an armour's
-/// defence element (the analysis window's strings, USA `0x3F3CC8`).
+/// defence element (the analysis window's strings).
 pub const ELEMENTS: [&str; 5] = ["none", "earth", "water", "fire", "wind"];
 /// Reach names by number: -20, 0 and +20 on the approach range (3 is 0
 /// too).

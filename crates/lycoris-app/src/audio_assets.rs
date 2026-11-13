@@ -38,11 +38,10 @@ const LOADER_POLL: Duration = Duration::from_millis(25);
 
 /// One voiced page, as the **session** held it.
 ///
-/// `playback-session.md` §14: the hold ends when the body's own length has
-/// played, `EventAssets::voice_length` converted to Runs at 60 per second. The
+/// The hold ends when the body's own length has played,
+/// `EventAssets::voice_length` converted to Runs at 60 per second. The
 /// service plays the same body; `VoiceComparison` is where the two meet. The
-/// figure now comes from the live publication that asked for the voice rather
-/// than from a replay of it.
+/// figure comes from the live publication that asked for the voice.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VoiceRequestFact {
     pub tick: u64,
@@ -656,7 +655,7 @@ fn record_loaded(report: &Mutex<LoaderReport>, event: &AssetEvent, seconds: f64)
 
 /// Whether `demand` is read whole from the primary speech source.
 ///
-/// Native LIP/VSC census confirms every kind1/2 entry is a character vocal
+/// A census of the disc's LIP/VSC entries shows every kind 1/2 entry is a character vocal
 /// clip (one live sample/one-note sequence), not an ordinary SE bank.
 fn spoken(demand: &AssetDemand) -> bool {
     matches!(
@@ -795,7 +794,7 @@ fn load_one_with_primary(
             }
         }
         AssetKey::FileSe { bank, alias } => {
-            // PlaySe2FE578..2FE5CC: -2 -> kind1, -3 -> kind2; no voice base.
+            // Bank -2 -> kind 1, -3 -> kind 2; no voice base.
             let kind = match bank {
                 -2 => 1,
                 -3 => 2,

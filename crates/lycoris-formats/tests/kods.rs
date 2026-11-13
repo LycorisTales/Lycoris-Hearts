@@ -23,16 +23,15 @@ fn internal_sparse_aliases_and_second_table() -> std::io::Result<()> {
     assert_eq!(k.internal_address(2)?, Some(27));
     assert_eq!(k.internal_address(3)?, Some(31));
     assert_eq!(k.raw(3, true)?, 10);
-    // Past the count is absent, as `GetKodsAddress` answers (see below).
+    // Past the count is absent, as the lookup answers (see below).
     assert_eq!(k.internal_address(4)?, None);
     assert!(k.raw(4, false).is_err());
     Ok(())
 }
-/// `GetKodsAddress` (USA 0x304DFC..0x304E10) compares the slot number with the
-/// count and answers -1, a sentinel's answer, without reading the table. A
-/// packer that drops trailing sentinel slots from the count (ReMiX's group 3
-/// stops at entity 3186's second slot) leaves the rest absent, not unreadable:
-/// what follows the table is payload, here another table's magic.
+/// The lookup compares the slot number with the count and answers -1, a
+/// sentinel's answer, without reading the table. A packer that drops trailing
+/// sentinel slots from the count leaves the rest absent, not unreadable: what
+/// follows the table is payload, here another table's magic.
 #[test]
 fn slots_past_the_count_are_absent_like_sentinels() -> std::io::Result<()> {
     let mut bytes = table(0x0012_0002, &[0, 1]);
@@ -96,7 +95,7 @@ fn expect(slices: &[Slice]) -> Vec<(usize, usize, usize, usize)> {
         .map(|slice| (slice.slot, slice.offset, slice.bytes, slice.canonical))
         .collect()
 }
-/// `GetKodsAddress` (USA 0x304DD0) resolves the one slot it is asked for and
+/// The lookup resolves the one slot it is asked for and
 /// bounds nothing. The buffer's end is an empty member; a pointer past it
 /// refuses only its own slot and neither hides nor resizes the others.
 #[test]
@@ -119,7 +118,7 @@ fn past_the_end_slots_fail_alone_and_the_end_is_an_empty_member() -> std::io::Re
 #[test]
 fn aliased_runs_share_one_payload_and_name_their_highest_slot() -> std::io::Result<()> {
     // Two runs of two. Sizing in slot order would give slots 0 and 2 zero bytes
-    // and every `if size` caller would drop them (audit finding 2).
+    // and every `if size` caller would drop them.
     let two = slices(4, &[0, 0, 4, 4], 8)?;
     assert_eq!(
         expect(&two),

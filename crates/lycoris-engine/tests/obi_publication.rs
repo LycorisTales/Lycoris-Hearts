@@ -15,9 +15,9 @@ impl EventAssets for Scripts {
     }
 }
 
-/// The obi's Run comes before the talk step (CRadiSceneAfter::Run
-/// USA2C4CE0..2C4D80), and the talk step rebuilds its snapshot. The bars a
-/// script raised must still be published on a Run with no talk.
+/// The obi's Run comes before the talk step, and the talk step rebuilds its
+/// snapshot. The bars a script raised must still be published on a Run with
+/// no talk.
 #[test]
 fn script_raised_bars_stay_published_on_runs_with_no_talk() -> io::Result<()> {
     let mut words = vec![0, 0];

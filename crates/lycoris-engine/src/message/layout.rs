@@ -1,7 +1,7 @@
 use super::tokens::Token;
 use lycoris_formats::font::{Font, default_advance};
 
-/// `mes+0x10` / `mes+0x12`, the `03 20` record's two full halfwords.
+/// The `03 20` record's two full halfwords.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Dimensions {
     pub width: u16,
@@ -52,7 +52,7 @@ pub struct Advance {
 }
 
 pub trait GlyphMetrics {
-    /// One glyph's advance at the live `mes+0x10` and `mes+0x0C`.
+    /// One glyph's advance at the live dimension width and font page.
     fn glyph_advance(&self, dimension_width: u16, word: u16, font_page: u8) -> Advance;
     /// The `01` space built-in's advance.
     fn space_advance(&self, dimension_width: u16) -> Advance;
@@ -239,16 +239,16 @@ pub struct PlacedGlyph {
     pub dimensions: Dimensions,
     pub font_page: u8,
     pub colour: u32,
-    /// `_MES_DATA+0x04` when the token is reached: `PutText` reads it per glyph
-    /// for its shadow sprite (USA 0x002B96E0), so a `02 21` mid-page changes
-    /// only the glyphs after it.
+    /// The shadow colour when the token is reached: it is read per glyph for
+    /// the shadow sprite, so a `02 21` mid-page changes only the glyphs after
+    /// it.
     pub shadow: u32,
     /// Advance charged after drawing.
     pub advance: i32,
     /// Position in the page's drawn-token order, counting glyphs and spaces.
     pub draw_index: usize,
-    /// `PutText` found no glyph cell for it (USA2B9408 -> 2B9850): no
-    /// sprite, and the pen moved one glyph box (`advance` is that box).
+    /// The text pool found no glyph cell for it: no sprite, and the pen moved
+    /// one glyph box (`advance` is that box).
     #[serde(default)]
     pub dropped: bool,
 }
@@ -330,7 +330,7 @@ impl LaidPage {
     }
     /// Every placed glyph in draw order, ruby included, up to `revealed` drawn
     /// tokens. `usize::MAX` reveals the whole page. A glyph the text pool
-    /// dropped has no sprite on the console and is left out.
+    /// dropped has no sprite and is left out.
     pub fn revealed_glyphs(&self, revealed: usize) -> impl Iterator<Item = &PlacedGlyph> {
         self.lines
             .iter()
@@ -363,10 +363,9 @@ pub fn layout_page(
     )
 }
 
-/// [`layout_page`] with the glyphs at `dropped` draw indices laid as
-/// `PutText` lays a glyph that found no cell (USA2B9340 zeroes the spacing
-/// pointer before the cell search, so 2B9850..2B9860 advance the pen by the
-/// glyph box `$fp`, `(mes+0x10 << 5) >> 12`, instead of the spacing byte).
+/// [`layout_page`] with the glyphs at `dropped` draw indices laid as a glyph
+/// that found no cell: the pen advances by the glyph box,
+/// `(dimension << 5) >> 12`, instead of the spacing byte.
 pub fn layout_page_dropping(
     tokens: &[Token<'_>],
     style: PageStyle,

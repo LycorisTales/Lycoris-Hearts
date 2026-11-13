@@ -4,8 +4,8 @@
 //! This module also owns [`prepare_scene_shadows`], the caller side of
 //! `shadow::prepare_shadow_submissions`: for each caster the scene retained it
 //! runs the manager walk, the selection-with-cap, the per-survivor colour rate
-//! and the closed-volume extrusion, in the engine's order
-//! (`render-evidence-decisions.md` §2, cap before rejection).
+//! and the closed-volume extrusion, in the engine's order (the cap applies
+//! before rejection).
 use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 #[path = "shadow_projected.rs"]
@@ -13,9 +13,9 @@ mod projected;
 use projected::prepare_projected_shadow;
 
 /// `CounterSetup` as a scene shadow pass declares it: no destination alpha
-/// test, and `LYCORIS_SHADOW_PRIME = draw` primes seven
-/// (`render-evidence-decisions.md` §3). The offscreen `--map-scene` path states
-/// the same pair, so the console draw target and the 1280x720 capture prime the
+/// test, and `LYCORIS_SHADOW_PRIME = draw` primes seven. The offscreen
+/// `--map-scene` path states the same pair, so the game's draw target and the
+/// 1280x720 capture prime the
 /// counter identically and only the sample count differs.
 pub const SCENE_COUNTER_SETUP: lycoris_assets::shadow::CounterSetup =
     lycoris_assets::shadow::CounterSetup {
@@ -31,8 +31,9 @@ pub struct SceneBatch<'a> {
     pub phase: ShadowPhase,
 }
 
-/// Native MakeTag ownership: child+838 writes only the alpha counter, while
-/// its primary also emits the colour resolve and restores its own FBA_1 bit.
+/// What a shadow phase emits: a child phase writes only the alpha counter,
+/// while its primary also emits the colour resolve and restores its own FBA_1
+/// bit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShadowPhase {
     pub resolve_colour: bool,
@@ -97,20 +98,12 @@ impl Ablation {
 
 /// The shadow pass's measurement switches, read once.
 ///
-/// Like [`shadows_suppressed`], these exist so a before/after pair comes out of
-/// **one** build. `LYCORIS_SHADOW_PROBE` restores the pass as it stood before
-/// this work, in two **independent** halves, because the two changes are not
-/// the same kind of thing and a report must not present them as one:
-///
-/// * `legacy-copy` — the whole-target clear and whole-target sample-frequency
-///   copy every batch used to do, instead of the carry rectangle. This is a
-///   cost change only: the carried copy draws the same picture, and the switch
-///   is what measures that claim rather than asserting it.
-/// * `legacy-keys` — one retained volume buffer per `(caster, light)` pair
-///   instead of one per prepared draw. This **does** change the picture wherever
-///   a plan repeats a pair, which is every map frame `map_view` prepares, so a
-///   capture pair across this switch states how much.
-///
+/// Like [`shadows_suppressed`], these let a before/after pair come out of one
+/// build. `LYCORIS_SHADOW_PROBE` selects two independent legacy halves:
+/// `legacy-copy`, a whole-target clear and copy per batch instead of the carry
+/// rectangle (a cost change only, the picture is the same), and `legacy-keys`,
+/// one retained volume buffer per `(caster, light)` pair instead of one per
+/// prepared draw (which changes the picture wherever a plan repeats a pair).
 /// `legacy` selects both, `full` neither, and the tokens combine with commas.
 /// `LYCORIS_SHADOW_ABLATE` then removes one component of whatever is selected.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -319,16 +312,11 @@ pub fn encode_scene(
 /// Immutable source-colour bindings kept across frames.
 ///
 /// [`crate::shadow_resolve::ShadowResolve::bind`] mints a uniform buffer and a
-/// bind group per batch, and a frame with forty-one batches mints eighty-two GPU
-/// objects that differ only in which of the two colour slots they read and in
-/// the batch's own RGB and alpha. Those are a tiny set — one entry per
-/// (slot, colour) pair a scene actually uses — so they are kept instead.
-///
-/// The cache is only valid while `slot` still names the **same** texture view it
-/// was filled against, which is why [`Self::for_views`] holds the two views it
-/// was filled for and clears the cache when either is a different view. A caller
-/// with per-frame views therefore gets correctness, not a stale binding, at the
-/// cost of the mints it was doing anyway.
+/// bind group per batch that differ only in the colour slot they read and the
+/// batch's RGB and alpha, so one entry per (slot, colour) pair is kept instead.
+/// The cache is only valid while `slot` still names the same texture view:
+/// [`Self::for_views`] holds the two views it was filled for and clears the
+/// cache when either changes.
 #[derive(Default)]
 pub struct SceneBindCache {
     views: Option<[wgpu::TextureView; 2]>,
@@ -522,19 +510,13 @@ pub fn encode_scene_slots(
 /// The part of batch `index`'s output slot whose colour is out of date.
 ///
 /// A batch copies the previous colour into the slot it writes, because it reads
-/// that colour as a texture and cannot also write it. **The whole target does
-/// not need copying.** Batch `k` writes the slot batch `k-1` read, which holds
-/// the colour as of batch `k-2`; the copy is an exact `Rgba8Unorm` round trip,
-/// so the only pixels that moved since are the ones batch `k-1`'s resolve wrote.
-/// Copying `written` — that resolve's own scissor — therefore leaves the slot
-/// bit-for-bit what a whole-target copy would have left, and the invariant
-/// "after batch `k` its output slot is correct everywhere" carries forward.
-///
-/// Two batches copy the whole target instead. The **first** does, because its
-/// output slot holds nothing from this frame at all; and a batch writing the
-/// resolved single-sample target (`slot == None`, the last batch of a one-sample
-/// pass) does, because that texture is outside the ping-pong pair and is not
-/// correct anywhere.
+/// that colour as a texture and cannot also write it. Batch `k` writes the slot
+/// batch `k-1` read, which holds the colour as of batch `k-2`; the copy is an
+/// exact `Rgba8Unorm` round trip, so only the pixels batch `k-1`'s resolve wrote
+/// have moved, and copying that resolve's scissor (`written`) is bit-for-bit a
+/// whole-target copy. The first batch copies the whole target (its slot holds
+/// nothing from this frame), and so does a batch writing the resolved
+/// single-sample target (`slot == None`), which is outside the ping-pong pair.
 #[must_use]
 pub fn carry_rect(
     index: usize,
@@ -584,21 +566,14 @@ pub struct Attachments<'a> {
 /// The alpha a batch leaves outside its own volumes, when it is one value.
 ///
 /// A batch whose prime is a constant clears the stencil to `16 | prime`
-/// everywhere, its counter draws change it only inside their scissors, and
-/// the sixteen publishing draws then write `prime << 4` as alpha wherever it
-/// is still the clear. Its resolve stays inside the same scissors when the
-/// prime is below eight. So within `limit` and outside `counted` its output
-/// alpha is `prime << 4`, whatever it was before.
-///
-/// Behind such a batch every pixel outside `counted` primes the same, so the
-/// next batch's prime is known there before it is drawn: the stencil clear
-/// writes it, and only `counted` needs the per-alpha prime draws. When that
-/// known value is one the publish leaves as `alpha` (or rewrites to it) and
-/// the resolve rejects, the next batch changes nothing outside its own
-/// volumes and `counted`, so its publish and resolve stay inside the two and
-/// it leaves `alpha` settled outside them in turn. Shadowed scenes run one
-/// batch per overlapping volume, and the whole-target prime and publish are
-/// forty-eight fullscreen draws per batch.
+/// everywhere, its counter draws change it only inside their scissors, and the
+/// publishing draws then write `prime << 4` as alpha wherever it is still the
+/// clear; with a prime below eight its resolve stays inside the same scissors.
+/// So within `limit` and outside `counted` its output alpha is `prime << 4`,
+/// and the next batch's prime is known there: the stencil clear writes it and
+/// only `counted` needs per-alpha prime draws. When the publish leaves that
+/// value as `alpha` and the resolve rejects, the next batch stays inside its
+/// own volumes and `counted` too, and leaves `alpha` settled in turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Settled {
     /// The alpha byte outside `counted`.
@@ -1218,7 +1193,7 @@ pub fn empty_rect(rect: [u32; 4]) -> bool {
 
 /// Whether two counter geometry rectangles have disjoint sample coverage.
 ///
-/// This tests geometry alone. It does not prove that native phases can share
+/// This tests geometry alone. It does not prove that production phases can share
 /// a batch: their full-camera primes and raw framebuffer alpha writes remain
 /// observable even when their triangles are disjoint.
 #[must_use]
@@ -1240,21 +1215,15 @@ pub fn volumes_are_disjoint(first: Option<[u32; 4]>, second: Option<[u32; 4]>) -
 /// Pack research counter geometry using RGB-only commutation assumptions.
 ///
 /// Returns one index list per batch, in the order the batches must be encoded.
-/// Production native shadow phases do not use this helper. The source primes
-/// and writes framebuffer alpha per phase, so this grouping cannot preserve
-/// their complete RGBA result. Under the research assumption that only RGB
-/// resolves matter, two rules constrain grouping:
-///
-/// * **Within a batch, every pair is disjoint.** Overlapping volumes accumulate
-///   into one stencil and would resolve once instead of twice, so they never
-///   share a batch. Where a scene's volumes all overlap this degenerates to the
-///   per-volume batching it replaces, and the count is reported.
-/// * **Across batches, order is preserved wherever it matters.** Two volumes
-///   commute when they are disjoint, and also when they carry the same colour
-///   and alpha, because then the two resolves are the same function and
-///   applying it twice does not depend on which came first. A volume is
-///   therefore placed no earlier than one batch after any preceding volume it
-///   does **not** commute with.
+/// Production shadow phases do not use this helper: they prime and write
+/// framebuffer alpha per phase, which this grouping cannot preserve. Assuming
+/// only RGB resolves matter, two rules constrain grouping:
+/// * Within a batch, every pair is disjoint: overlapping volumes would share
+///   one stencil and resolve once instead of twice.
+/// * Across batches, order is kept wherever it matters. Volumes commute when
+///   disjoint or when they carry the same colour and alpha, so a volume is
+///   placed no earlier than one batch after any preceding volume it does not
+///   commute with.
 pub fn group_volumes(candidates: &[BatchCandidate]) -> std::io::Result<Vec<Vec<usize>>> {
     let same_colour = |a: &BatchCandidate, b: &BatchCandidate| a.rgb == b.rgb && a.alpha == b.alpha;
     let mut groups: Vec<Vec<usize>> = Vec::new();
@@ -1307,7 +1276,7 @@ pub fn group_volumes(candidates: &[BatchCandidate]) -> std::io::Result<Vec<Vec<u
 ///
 /// A volume scissored to a rectangle with no area covers no sample:
 /// [`crate::shadow_volume::ShadowVolume::draw_batch`] already refuses its draw.
-/// Production native phases remain scheduled even when every triangle is
+/// Production shadow phases remain scheduled even when every triangle is
 /// clipped, because their primes still write framebuffer alpha. This helper
 /// is only for research batches where those writes are not part of the result.
 ///
@@ -1442,8 +1411,8 @@ fn volume_identity(caster: u64, flatten: &lycoris_assets::skin::MatrixRows) -> u
 pub struct SceneShadowDraw {
     pub setup: lycoris_assets::shadow::CounterSetup,
     pub phase: ShadowPhase,
-    /// Rank in the caster's descending-weight light selection. Native paints
-    /// secondary slots2/1/0 before the original rank0 (22EB48..22EC40).
+    /// Rank in the caster's descending-weight light selection. Secondary slots
+    /// 2, 1 and 0 paint before the primary's rank 0.
     pub light_rank: usize,
     /// Closed prism triangle-list vertices in world space.
     pub vertices: Vec<[f32; 3]>,
@@ -1488,8 +1457,8 @@ pub struct SceneShadowPlan {
     pub preserved: usize,
 }
 
-/// USA projected class110 loads its terrain sample parameters from
-/// SSF+AC/B0/B4 (23AC58..23AC6C), which are not volume parameters.
+/// A projected class-110 shadow loads its terrain sample parameters from SSF
+/// `+0xAC`, `+0xB0` and `+0xB4`, which are not volume parameters.
 #[derive(Debug, Clone, Copy)]
 pub struct ProjectedShadowParameters {
     pub force_alpha: bool,
@@ -1774,8 +1743,8 @@ pub fn prepare_scene_shadows(
     )
 }
 
-/// Group children keep their own sorted rows/planes, but USA22FC2C/22FDCC
-/// supplies the primary's f20 after its negative-weight accumulation.
+/// Group children keep their own sorted rows/planes, but take the primary's
+/// colour rate after its negative-weight accumulation.
 pub(crate) fn prepare_scene_shadows_with_shared(
     casters: &[crate::scene_pass::RetainedShadow],
     lights: &crate::materials::LightBindings,
@@ -1815,7 +1784,7 @@ pub(crate) fn prepare_scene_shadows_with_shared(
             .parameters
             .is_some_and(|parameters| parameters.caster_node < 0)
         {
-            continue; // Native owner pointer staysNULL when FSS parent is negative.
+            continue; // No owner when the FSS parent is negative.
         }
         if caster.native.class == lycoris_engine::animation_shadow::ShadowClass::Projected {
             prepare_projected_shadow(

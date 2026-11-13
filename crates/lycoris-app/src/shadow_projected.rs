@@ -1,4 +1,4 @@
-//! USA projected-shadow class110 preparation, 216390..216A90.
+//! Projected-shadow preparation.
 use super::*;
 use lycoris_assets::shadow::{self, Light};
 use std::io;
@@ -60,7 +60,7 @@ fn projected_plane(
                     delta.map(|value| value / length)
                 }
             };
-            // 216690..21672C chooses a perpendicular third sample, with the
+            // Choose a perpendicular third sample, with the
             // explicit vertical-light branch using +X rather than normalizing.
             let mut third = if direction[0].abs() < 1.0e-6 && direction[2].abs() < 1.0e-6 {
                 [first[0] + parameters.sample_spacing, 0.0, first[2]]
@@ -100,7 +100,7 @@ fn projected_plane(
             }
             Ok(plane)
         }
-        _ => Ok(loaded.plane), // Native switch retains the object's loaded plane.
+        _ => Ok(loaded.plane), // Other modes keep the object's loaded plane.
     }
 }
 

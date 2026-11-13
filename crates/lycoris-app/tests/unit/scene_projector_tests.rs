@@ -69,11 +69,9 @@ fn the_projector_flag_is_free_and_an_empty_block_appends_nothing() {
     assert_eq!(stats, SceneStats::default());
 }
 
-/// SpecialTextureProcess USA 20E430 through `_$Vu1ProjectionShader` and
-/// `_$Vu1MultiTextureMain`: one receiving record with a projector 10 units
-/// behind it gets a second submission over the same triangles, sampling the
-/// projector material with the pass blend (InitProjectorTexture entry 0x44),
-/// its lit RGB with the pass alpha, its own position and UV lanes, and the
+/// One receiving record with a projector 10 units behind it gets a second
+/// submission over the same triangles, sampling the projector material with
+/// the pass blend (0x44), its lit RGB with the pass alpha, its own position and UV lanes, and the
 /// shader's (s, t, q) in the normal lanes.
 #[test]
 fn a_receiving_record_gets_a_projector_submission_over_its_triangles() {

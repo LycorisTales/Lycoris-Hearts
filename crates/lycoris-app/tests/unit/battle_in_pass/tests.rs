@@ -40,7 +40,7 @@ fn centre(rgba: &[u8]) -> [u8; 4] {
 }
 
 #[test]
-fn native_black_fan_writes_destination_alpha_and_restores_live_scene()
+fn black_fan_writes_destination_alpha_and_restores_live_scene()
 -> Result<(), Box<dyn std::error::Error>> {
     let (device, queue) = device()?;
     let mask = BattleInArtwork {
@@ -113,7 +113,7 @@ fn fit_canvas_continues_native_strips_to_its_edges() {
 }
 
 #[test]
-fn native_frame_signature_preserves_raw_float_bits_and_complete_geometry() {
+fn frame_signature_preserves_raw_float_bits_and_complete_geometry() {
     let mut frame = frame();
     let original = frame_words(frame);
     assert_eq!(original.len(), FRAME_WORDS);

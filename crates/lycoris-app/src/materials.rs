@@ -102,9 +102,8 @@ pub enum TextureFiltering {
 
 /// The scene shader's `camera.fog.w`: 1 draws alpha-tested cut-outs (hair,
 /// crowns, fences) with smooth, anti-aliased edges at the host resolution
-/// instead of the console's per-native-pixel test (0). Always smooth: the
-/// Cut-out Edges setting that chose between them is gone (user, 2026-11-10).
-/// A presentation matter; nothing in the engine reads it.
+/// instead of a per-native-pixel test (0). Always smooth. A presentation
+/// matter; nothing in the engine reads it.
 #[must_use]
 pub fn cutout_word() -> f32 {
     1.0
@@ -244,10 +243,8 @@ impl TextureFiltering {
 /// Which of a library's two samplers a bind takes.
 ///
 /// The two exist so that adding a mip chain to ordinary map and actor images
-/// does not silently change the particle images that share this library:
-/// `resolve_particle` binds `SamplerKind::Console` in every mode, because the
-/// reference frame shows the aliasing on a foreshortened *mesh* surface and no
-/// equivalent was measured on the camera-facing particle quads.
+/// does not change the particle images that share this library:
+/// `resolve_particle` binds the GS-exact sampler in every mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum SamplerKind {
     /// The GS's own sampling, whatever the selected mode is.
@@ -279,23 +276,19 @@ impl AddressMode {
 
 /// The addressing one FPS mesh's records draw with.
 ///
-/// `CPolygonObject::MakeTag` writes `CLAMP_1` CLAMP when `this[0x796]` (other
-/// than 2), `this[0x797] & 0x20` or the mesh header's `+0x54` bit 0 is set
-/// (USA 20C364..20C3C0), REPEAT otherwise. `+0x797` bit 5 comes from the
-/// attached SSF node's `+0x1C` bit 9 ([`ssf::Node::clamps_texture`]); the
-/// header bit is `fps::transparency_header`'s `flags_54`. `+0x796` is written
-/// only by SpecialTextureProcess (20E6F8/20E704) for a mesh a projector
-/// lights, and the constructor clears it (20F400); see
+/// `CLAMP_1` is CLAMP when the attached SSF node's `+0x1C` bit 9
+/// ([`ssf::Node::clamps_texture`]) or the mesh header's `+0x54` bit 0
+/// (`fps::transparency_header`'s `flags_54`) is set, REPEAT otherwise. A
+/// projector lighting the mesh can override this; see
 /// [`address_mode_with_projector`].
 pub fn address_mode(segment: &Segment<'_>, node: Option<&ssf::Node<'_>>) -> AddressMode {
     address_mode_with_projector(segment, node, 0)
 }
 
-/// [`address_mode`] with the object's `+0x796`: MakeTag (USA 20C368..20C3A0)
-/// writes REPEAT (`..FFF0`) when it is 2 and CLAMP (`..FFF5`) for any other
-/// non-zero value, before the `+0x797` bit 5 and header bit 0 tests. It is
-/// the whole object's CLAMP_1, so a projector's `+0x2C6` reaches the mesh's
-/// own records too.
+/// [`address_mode`] with the object's projector addressing: 2 selects REPEAT
+/// (`..FFF0`) and any other non-zero value CLAMP (`..FFF5`), ahead of the node
+/// and header bit tests. It is the whole object's CLAMP_1, so a projector's
+/// addressing reaches the mesh's own records too.
 pub fn address_mode_with_projector(
     segment: &Segment<'_>,
     node: Option<&ssf::Node<'_>>,
@@ -317,19 +310,12 @@ pub fn address_mode_with_projector(
 
 /// Which loaded package a cached image or palette-morph list belongs to.
 ///
-/// **Why it exists.** A chain segment index is only unique inside one package:
-/// a scene of a map plus four live characters has an FPS at segment 3 in every
-/// one of them. Keying a decode cache by that index alone makes the second
-/// package's first texture reference hit the first package's image.
-///
-/// **Why it is generational and not the address.** Two `ScenePackage`s can name
-/// the same VFS address, and an address is a *name*: a cache keyed by one would
-/// still conflate two loads whose bytes differ, and would silently share state
-/// between them. [`MaterialLibrary::register_package`] therefore mints one id
-/// per registration, in order, and never derives it from the address or from
-/// the content. The address and the content digest are kept beside it in
-/// [`PackageIdentity`] so a report can *say* which package an id is, without
-/// either of them ever being the key.
+/// A chain segment index is only unique inside one package, so decode caches
+/// key by this id too. It is generational rather than the VFS address, since
+/// two `ScenePackage`s can name the same address with different bytes:
+/// [`MaterialLibrary::register_package`] mints one id per registration, in
+/// order. The address and content digest are kept beside it in
+/// [`PackageIdentity`] for reports, never as the key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PackageId(u32);
 
@@ -497,7 +483,8 @@ pub struct SlotRequest<'a, 'data> {
     pub address: AddressMode,
 
     pub palette_morph: palette_morph::LiveParameters,
-    /// Live +0x5C values for exact SPF records in this object's FPS segment.
+    /// Live palette-morph parameters for exact SPF records in this object's
+    /// FPS segment.
     pub palette_records: &'a [palette_morph::RecordLiveValue],
 }
 
@@ -613,7 +600,7 @@ pub struct MaterialLibrary {
     /// whole library for every animated plan it stages, and owned images made
     /// that clone copy every decoded texture of the scene each time.
     palette_pixels: BTreeMap<usize, Arc<Vec<[u8; 4]>>>,
-    /// Camera-mode SetTag writes this binding's texels again for each active view.
+    /// Camera-mode texture tags write this binding's texels again for each active view.
     camera_scroll: std::cell::RefCell<BTreeMap<usize, CameraScrollSurface>>,
     /// The upload routine returns a bind index; this is its matching GPU image.
     last_uploaded_texture: Option<wgpu::Texture>,
@@ -623,15 +610,13 @@ pub struct MaterialLibrary {
     morph: BTreeMap<(PackageId, usize), Vec<palette_morph::Record>>,
 
     particle_cache: BTreeMap<(String, usize, u8, TextureFiltering), usize>,
-    /// Projector pictures (CProjector `+0x260`, a TPFC `+0x10` or a FISA
-    /// frame) by owning package, pointer, CSA and addressing. Empty unless a
-    /// projector lights a mesh.
+    /// Projector pictures (a TPFC `+0x10` or a FISA frame) by owning package,
+    /// pointer, CSA and addressing. Empty unless a projector lights a mesh.
     projector_cache: BTreeMap<(PackageId, usize, u8, AddressMode, TextureFiltering), usize>,
 
     multipass_targets: BTreeMap<(u32, AddressMode), usize>,
-    /// USA SearchTexture 0x269E40 resolves the name FilterTexture to
-    /// CFilterTexture's own texture (gpObjectManager+0x4464, +0xA8). One bind
-    /// slot stands for it; the frame owner points it at its pre-bucket-8 copy.
+    /// A texture named FilterTexture resolves to the filter-texture pass's own
+    /// capture. One bind slot stands for it; the frame owner points it at its pre-bucket-8 copy.
     filter_texture: Option<usize>,
     /// Whether that slot holds the frame owner's capture yet.
     filter_texture_registered: bool,
@@ -700,8 +685,8 @@ impl MaterialLibrary {
         });
         let mut samplers = BTreeMap::new();
         for mode in [AddressMode::Repeat, AddressMode::Clamp] {
-            // The console sampler is the GS's own state and is built the same
-            // way in every mode: `TEX1` `MXL = 0`, so no mip chain and no LOD.
+            // The GS-exact sampler reproduces the GS state and is built the
+            // same way in every mode: `TEX1` `MXL = 0`, so no mip chain and no LOD.
             samplers.insert(
                 (mode, SamplerKind::Console),
                 device.create_sampler(&wgpu::SamplerDescriptor {
@@ -715,9 +700,8 @@ impl MaterialLibrary {
                     ..Default::default()
                 }),
             );
-            // Under `TextureFiltering::Console` this descriptor is field-for-
-            // field the console one, which is what makes the default
-            // byte-identical to the behaviour before the option existed.
+            // Under the default `TextureFiltering::Console` this descriptor
+            // matches the GS-exact one field for field.
             samplers.insert(
                 (mode, SamplerKind::Filtered),
                 device.create_sampler(&wgpu::SamplerDescriptor {
@@ -925,8 +909,8 @@ impl MaterialLibrary {
     }
 
     /// The bind of a registered multipass target with this addressing, for a
-    /// projector whose `+0x2C2` names it (MakeProjectorTag 209A78 skips the
-    /// texture upload then: the picture is the target itself).
+    /// projector whose multipass index names it (no texture is uploaded then:
+    /// the picture is the target itself).
     pub(crate) fn multipass_bind(
         &self,
         one_based_index: u32,
@@ -937,11 +921,10 @@ impl MaterialLibrary {
             .copied()
     }
 
-    /// A projector's picture: CProjector `+0x260` (AttachTexture 217D24 sets
-    /// it to the TPFC `+0x10`; SetTexture 26A4D0 to a FISA frame), which is
-    /// what an SPFTEXTURE `+0x28` holds, so the FIS chain starts 16 bytes
-    /// before it. `csa` is `+0x2C1` (InitProjectorTexture 20A040..20A06C).
-    /// Decoded once per (package, pointer, CSA, addressing).
+    /// A projector's picture: a TPFC `+0x10` or a FISA frame, which is what an
+    /// SPFTEXTURE `+0x28` holds, so the FIS chain starts 16 bytes before it.
+    /// `csa` is the projector's CLUT offset. Decoded once per (package,
+    /// pointer, CSA, addressing).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn resolve_projector(
         &mut self,
@@ -1017,8 +1000,7 @@ impl MaterialLibrary {
     }
 
     /// The FilterTexture slot, reserved now if no record has named it yet:
-    /// renderer-5 particles bind CFilterTexture's capture without a record
-    /// (CParticleEngine::InitFilterTexturePage USA 1FFAA0).
+    /// renderer-5 particles bind the filter-texture capture without a record.
     pub(crate) fn filter_texture_material(&mut self) -> io::Result<usize> {
         self.filter_texture_slot()
     }
@@ -1045,7 +1027,7 @@ impl MaterialLibrary {
             .get(&(AddressMode::Clamp, SamplerKind::Filtered))
             .ok_or_else(|| io::Error::other("filter texture sampler is missing"))?;
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("FilterTexture material"),
+            label: Some("filter texture material"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -1130,17 +1112,11 @@ impl MaterialLibrary {
     /// Cloning the library first makes layout preparation transactional: old
     /// GPU handles stay alive until the replacement successfully commits.
     ///
-    /// **A particle image's slot is live too.** [`Self::particle_cache`] is a
-    /// second index into the same `binds`, keyed by the source's own digest
-    /// rather than by a [`PackageId`], so a liveness set built from
-    /// [`Self::cache`] alone frees a slot that cache still names, and the next
-    /// [`Self::upload`] takes that hole, leaving `resolve_particle`'s cache hit
-    /// pointing at another image. The particle draw then samples whatever
-    /// landed there: the same quads, the same vertices, the same paint order,
-    /// different pixels, and which image it is depends on how many textures the
-    /// replacement decoded first. Their own retirement
-    /// is [`Self::retain_particle_sources`], which the same replacement calls
-    /// with the sources the incoming picture actually draws.
+    /// Particle slots are not freed here: [`Self::particle_cache`] is a second
+    /// index into the same `binds`, keyed by source digest, and freeing its
+    /// slots would let the next [`Self::upload`] hand particles another image.
+    /// They retire through [`Self::retain_particle_sources`], which the same
+    /// replacement calls with the sources the incoming picture draws.
     pub fn retain_packages(&mut self, owners: &std::collections::BTreeSet<PackageId>) {
         self.packages.retain(|id, _| owners.contains(id));
         self.cache.retain(|(id, ..), _| owners.contains(id));
@@ -1298,7 +1274,7 @@ impl MaterialLibrary {
                     .checked_sub(image.pixels.len())
                     .ok_or_else(|| io::Error::other("decoded texture pixel budget exceeded"))?;
                 let started = self.timing.map(|_| Instant::now());
-                // Particle images keep the console sampler in every mode.
+                // Particle images keep the GS-exact sampler in every mode.
                 let index = self.upload_console(device, queue, &image, address)?;
                 if let (Some(timing), Some(started)) = (&mut self.timing, started) {
                     timing.upload += started.elapsed();
@@ -1324,7 +1300,7 @@ impl MaterialLibrary {
         Ok(index)
     }
 
-    /// A native Tail material is an admitted FIS. Decode faults must retain
+    /// A Tail material is an admitted FIS. Decode faults must retain
     /// that failure instead of replacing the authored strip with a neutral
     /// texture (the inspection particle path's separate reporting policy).
     pub fn resolve_tail(
@@ -1755,9 +1731,9 @@ impl MaterialLibrary {
         // Borrow immutable prepared pixels; every live owner still receives its
         // own texture/bind and is charged its own original GPU pixel allowance.
         let cold;
-        // Loader preparation decodes at the authored `+0x0C` parameter, which is
-        // the right image only while nothing has written `anim+0x5C`; a live set
-        // decodes here instead. `PreparedMaterials` is never re-prepared, so the
+        // Loader preparation decodes at the authored morph parameter, which is
+        // the right image only while nothing has changed the live one; a live
+        // set decodes here instead. `PreparedMaterials` is never re-prepared, so the
         // test is on the request and not on the cache.
         // Only an indexed image whose slot opens a morph record decodes
         // differently under a live set; any other texture of the same actor
@@ -2013,7 +1989,7 @@ impl MaterialLibrary {
         Ok(image)
     }
     /// Upload one decoded image as `Rgba8Unorm`. Never an `窶ｦSrgb` format: the
-    /// framebuffer arithmetic is integer PS2 space and a transfer function
+    /// framebuffer arithmetic is integer GS space and a transfer function
     /// would silently move every measured ratio.
     ///
     /// Crate-visible because `scene_pass`'s colour-arithmetic check uploads a
@@ -2029,7 +2005,7 @@ impl MaterialLibrary {
         self.upload_kind(device, queue, image, address, SamplerKind::Filtered)
     }
 
-    /// Upload one image that keeps the console's sampling whatever the selected
+    /// Upload one image that keeps the GS-exact sampling whatever the selected
     /// mode is: the neutral bind, and every particle element's image.
     pub(crate) fn upload_console(
         &mut self,
@@ -2402,11 +2378,11 @@ pub struct SceneLight {
     pub base: lycoris_assets::lights::BaseParameters,
 }
 
-/// One CLensFlare (FSS 0x1E) of a tree this manager list was built from.
+/// One lens-flare node (FSS 0x1E) of a tree this manager list was built from.
 #[derive(Debug, Clone)]
 pub struct SceneLensFlare {
     /// The tree's owner, as the light notes name it; with the tree offset
-    /// and node it keys the flare's coverage investigator.
+    /// and node it keys the flare's coverage state.
     pub owner: String,
     pub tree_offset: usize,
     pub node_index: usize,
@@ -2414,13 +2390,13 @@ pub struct SceneLensFlare {
     pub position: [f32; 3],
     /// Index into [`LightBindings::lights`] when the FSS parent is a light.
     pub parent_light: Option<usize>,
-    /// That light's `+0x220..+0x228` colour and `+0x22C` intensity as this
-    /// tick holds them; PrepareForRendering 1DBC6C copies both every frame.
+    /// That light's colour and intensity as this tick holds them; both are
+    /// copied every frame.
     pub parent: Option<([f32; 3], f32)>,
     pub definition: std::sync::Arc<lycoris_formats::lens_flare::LensFlare>,
-    /// MakeFlare's streak layouts, from the engine's CreateTree state.
+    /// The flare's streak layouts, from the engine's tree-building state.
     pub streaks: Option<std::sync::Arc<[Option<lycoris_engine::lens_flare::FlareLayout>]>>,
-    /// The investigator state a loaded state restored for this flare
+    /// The coverage state a loaded state restored for this flare
     /// (`LensFlarePresentation::coverage`); only a restored boundary has one.
     pub coverage: Option<lycoris_engine::lens_flare::FlareCoverage>,
     /// The character slot whose model this tree is, `None` for the map.
@@ -2501,7 +2477,7 @@ fn has_lens_flare(tree: &lycoris_formats::ssf::Tree<'_>) -> bool {
         .any(|node| node.node_type() == lycoris_formats::lens_flare::NODE_LENS_FLARE)
 }
 
-/// CreateTree's hemisphere node type (23A9F4..23A9F8).
+/// The FSS node type of a hemisphere light.
 pub const NODE_HEMISPHERE: u8 = 0x21;
 
 fn has_hemisphere(tree: &lycoris_formats::ssf::Tree<'_>) -> bool {
@@ -2510,22 +2486,20 @@ fn has_hemisphere(tree: &lycoris_formats::ssf::Tree<'_>) -> bool {
         .any(|node| node.node_type() == NODE_HEMISPHERE)
 }
 
-/// What CreateTree's hemisphere node (23DF20..23E06C) leaves in
-/// gpLightManager.
+/// What a tree's hemisphere node leaves in the light manager.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HemisphereNode {
-    /// `+0x360`: the node object's world +y column, GetWorldMatrix lanes
-    /// +0x04/+0x14/+0x24 (23DF98..23DFB4), the column a light's direction is.
+    /// The node's world +y column, which is the light's direction.
     pub direction: [f32; 3],
-    /// `+0x3D7`: set by a node whose payload's first byte is nonzero
-    /// (23E040..23E06C); nothing but the constructor (1E680C) clears it.
+    /// Set by a node whose payload's first byte is nonzero; a later node never
+    /// clears it.
     pub enabled: bool,
-    /// `+0x370` from payload +0x04..+0x0C, `+0x380` from +0x10..+0x18.
+    /// Sky colour from payload +0x04..+0x0C, ground colour from +0x10..+0x18.
     pub colours: lycoris_render::lighting::HemisphereColours,
 }
 
-/// The tree's hemisphere nodes in node order, each overwriting `+0x360`,
-/// `+0x370` and `+0x380` (23E010..23E02C) after the one before.
+/// The tree's hemisphere nodes in node order, each overwriting the direction
+/// and colours the one before left.
 fn tree_hemisphere(
     tree: &lycoris_formats::ssf::Tree<'_>,
     segments: &[Segment<'_>],
@@ -2536,8 +2510,8 @@ fn tree_hemisphere(
         if node.node_type() != NODE_HEMISPHERE {
             continue;
         }
-        // A node without its data block makes nothing (23DF64 tests the
-        // object CreateObject returned; the payload is the segment's).
+        // A node without its data block makes nothing; the payload is the
+        // segment's.
         let Some(target) = node.referenced_segment(segments)? else {
             continue;
         };
@@ -2587,14 +2561,14 @@ pub struct LightBindings {
     /// value, because a decoded seed of RGB zero and the constructor's own zero
     /// are different facts.
     pub ambient_source: lycoris_render::ambient::AmbientSource,
-    /// `gpLightManager+0x3D7`'s hemisphere row: the trees' hemisphere node
-    /// with `+0x3D7` set, its `+0x3A0` from [`Self::hemisphere_node`].
+    /// The hemisphere row: the trees' enabled hemisphere node, its coefficient
+    /// from [`Self::hemisphere_node`].
     pub hemisphere: Option<lycoris_render::lighting::Hemisphere>,
-    /// The last hemisphere node CreateTree installed from these trees.
+    /// The last hemisphere node installed from these trees.
     pub hemisphere_node: Option<HemisphereNode>,
 
     pub renderer_580: [f32; 4],
-    /// `gpLightManager+0x340`, the manager's global colour rate. One likewise.
+    /// The light manager's global colour rate. One likewise.
     pub manager_340: [f32; 4],
 
     pub limit_alpha: bool,
@@ -2603,7 +2577,7 @@ pub struct LightBindings {
     pub camera_colour_rate: [f32; 3],
 
     pub live: Option<lycoris_render::lighting::LiveLightRates>,
-    /// The trees' CLensFlare nodes, in tree and node order.
+    /// The trees' lens-flare nodes, in tree and node order.
     pub lens_flares: Vec<SceneLensFlare>,
     /// The picture these bindings were prepared for, set by the picture
     /// worker; the lens flare pass seeds and reports coverage through it.
@@ -2611,8 +2585,8 @@ pub struct LightBindings {
 }
 
 /// The picture a lens flare pass is preparing: its host epoch and tick, the
-/// map tree's owner name, and where the pass reports its
-/// CFlareCoverageInvestigator rows for a `.lycostate` capture.
+/// map tree's owner name, and where the pass reports its flare coverage rows
+/// for a `.lycostate` capture.
 #[derive(Debug, Clone)]
 pub struct LensFlarePicture {
     pub epoch: u64,
@@ -2766,8 +2740,8 @@ impl LightBindings {
         }
     }
 
-    /// Install a hemisphere node: `+0x3D7` selects its row, whose colour is
-    /// CalcHemisphereCoefficient's `+0x3A0` (23E028).
+    /// Install a hemisphere node: an enabled node selects its row, whose colour
+    /// is the node's hemisphere coefficient.
     pub fn install_hemisphere(&mut self, node: Option<HemisphereNode>) {
         self.hemisphere_node = node;
         self.hemisphere =
@@ -2778,10 +2752,9 @@ impl LightBindings {
                 });
     }
 
-    /// SetValue types 332/333 and 334/335 (228F10, 228FF0) on `+0x370` /
-    /// `+0x380`, each followed by CalcHemisphereCoefficient (228F0C..
-    /// 22905C). Only `+0x3D7` makes a reader of them, so a tree without a
-    /// hemisphere node shows nothing of the store.
+    /// Stored value types 332/333 and 334/335 replace the sky and ground
+    /// colours, each recomputing the coefficients. Only an enabled node reads
+    /// them, so a tree without a hemisphere node shows nothing of the store.
     pub fn store_hemisphere(&mut self, stored: [Option<[f32; 3]>; 2]) {
         let Some(mut node) = self.hemisphere_node else {
             return;
@@ -2795,9 +2768,9 @@ impl LightBindings {
         self.install_hemisphere(Some(node));
     }
 
-    /// The ambient the shading takes while `+0x3D7` is set: CalcHemisphere
-    /// Coefficient's `+0x390` in place of `+0x310`. 1E4840 writes x..z only
-    /// and no shading lane reads w, so `manager_310`'s w stands.
+    /// The ambient the shading takes while a hemisphere node is enabled: the
+    /// hemisphere ambient in place of the manager's. Only x..z are replaced and
+    /// no shading lane reads w, so `manager_310`'s w stands.
     #[must_use]
     pub fn hemisphere_390(&self, manager_310: [f32; 4]) -> Option<[f32; 4]> {
         self.hemisphere?;
@@ -3003,7 +2976,7 @@ impl LightBindings {
     }
 
     /// Hand each of `owner`'s lens flares the streak layouts the engine's
-    /// CreateTree state drew for the same tree node, and any investigator
+    /// tree-building state drew for the same tree node, and any coverage
     /// state a loaded state restored for it.
     pub fn attach_lens_flare_streaks(
         &mut self,
@@ -3041,9 +3014,9 @@ impl LightBindings {
         }
     }
 
-    /// This tick's lens flares as the pass draws them: `+0x23D` takes the
+    /// This tick's lens flares as the pass draws them: a flare takes the
     /// parent light's colour and intensity when the parent is a light.
-    /// A flare with a CFlare element whose layout never arrived is left out.
+    /// A flare with an element whose layout never arrived is left out.
     #[must_use]
     pub fn lens_flare_sources(&self) -> Vec<LensFlareSource> {
         self.lens_flares
@@ -3130,7 +3103,7 @@ impl LightBindings {
     }
 
     /// Reseed every light's shadow flag from its TGIL record, then replay the
-    /// event's SetLightShadowEnable writes in order (`background.rs`).
+    /// event's light-shadow enable writes in order (`background.rs`).
     pub fn apply_light_shadows(
         &mut self,
         requests: &[lycoris_engine::background::LightShadowRequest],
@@ -3215,7 +3188,7 @@ impl LightBindings {
                 if intensity.to_bits() != prepared.intensity.to_bits() {
                     notes.try_reserve(1).map_err(io::Error::other)?;
                     notes.push(format!(
-                        "lighting: {name} intensity light+0x22C {} -> {intensity} from its {} channel at frame {} (authored seed {})",
+                        "lighting: {name} intensity {} -> {intensity} from its {} channel at frame {} (authored seed {})",
                         prepared.intensity,
                         row.clock.name(),
                         row.frame,
@@ -3262,7 +3235,7 @@ impl LightBindings {
             if modulated.map(f32::to_bits) != shading.colour.map(f32::to_bits) {
                 notes.try_reserve(1).map_err(io::Error::other)?;
                 notes.push(format!(
-                    "lighting: {name} colour light+0x230 {:?} -> {modulated:?} at frame {}",
+                    "lighting: {name} colour {:?} -> {modulated:?} at frame {}",
                     shading.colour, row.frame,
                 ));
             }
@@ -3291,8 +3264,8 @@ impl LightBindings {
         self.object_state_with_persistence(mask, position, renderer_580, false, None)
     }
 
-    /// PrepareLight20CB38..20CB78 caps the product's alpha before the
-    /// LIGHTSTATE is published. The node flag is independent of mesh colour.
+    /// The product's alpha is capped before the LIGHTSTATE is published. The
+    /// node flag is independent of mesh colour.
     pub fn object_state_with_persistence(
         &self,
         mask: u32,
@@ -3331,7 +3304,7 @@ impl LightBindings {
 
     /// The shadow-selection candidates one object's accepted rows produce.
     /// `shadow_world_y` is the shadow object's own height, which the above-light
-    /// gate compares against (`shadows.md`, engine light selection).
+    /// gate compares against.
     pub fn shadow_candidates(
         &self,
         rows: &[lycoris_assets::lights::SelectedLight],

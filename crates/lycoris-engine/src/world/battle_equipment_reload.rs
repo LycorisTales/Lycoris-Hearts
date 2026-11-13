@@ -1,4 +1,4 @@
-//! USA Loader::Reload3A53B0 and its independent task3A6710.
+//! The battle loader plugin's equipment reload and its independent task.
 use super::*;
 
 impl World {
@@ -6,8 +6,8 @@ impl World {
         let Some(actor) = self.actors.get(id) else {
             return false;
         };
-        // IsLoadingData281130 includes children carrying this person's
-        // packed owner identity. Equipment reads cannot be skipped at Exit2.
+        // The loading check includes children carrying this person's packed
+        // owner identity. Equipment reads cannot be skipped at Exit2.
         let pending = |entry: &crate::actors::Actor| {
             entry.model_load != crate::actors::ModelLoadState::Idle
                 || entry
@@ -47,8 +47,8 @@ impl World {
             &seed.resources.item_parameters,
             1024,
         )?;
-        // GetEquippedItem389720 reads PersonalData directly, independently of
-        // the selected parameter plugin and its not-yet-refreshed status.
+        // Equipped items come straight from the personal data, independently
+        // of the selected parameter plugin and its not-yet-refreshed status.
         for entry in person.inventory.entries().filter(|entry| entry.equipped()) {
             let item = items.record(u32::from(entry.item()))?;
             if item.kind() == 1 {
@@ -175,8 +175,8 @@ impl World {
         Ok((animation_type, [selected[0], selected[1]]))
     }
 
-    /// _LoadStart's dry-run bits: model=1, animation=2. Empty selections are
-    /// skipped by native3A620C; they do not remove an existing alternate slot.
+    /// The load start's dry-run bits: model=1, animation=2. Empty selections
+    /// are skipped; they do not remove an existing alternate slot.
     pub(super) fn battle_loader_selection_changed(
         &self,
         id: ActorId,
@@ -190,9 +190,9 @@ impl World {
             .ok_or_else(|| absent("battle loader selection actor absent"))?;
         let mut changed = u8::from(actor.modelling_selector != Some(model));
         if animation_type == 1 {
-            // _LoadStart3A639C skips only the load during a dry run. Both
-            // paths always set changed bit2 at3A63D8..3A63F4 for a found
-            // field-animation fallback, even when its selector is unchanged.
+            // A dry run skips only the load. Both paths always set changed
+            // bit 2 for a found field-animation fallback, even when its
+            // selector is unchanged.
             changed |= 2;
         } else {
             for (slot, list) in selected.into_iter().enumerate() {
@@ -206,8 +206,8 @@ impl World {
         Ok(changed)
     }
 
-    /// The three native _LoadStart calls3A649C/3A64B4/3A64CC use direct
-    /// display mode1. Nonpositive kind is unfiltered in DispEpuipment296DD0.
+    /// The load start's three equipment displays use direct display mode 1.
+    /// A nonpositive kind is unfiltered.
     pub(super) fn battle_loader_display_equipment(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -271,8 +271,8 @@ impl World {
         plugin.loader_started = false;
         plugin.loader_status = 0xff;
 
-        // Reload3A54B0 detaches model+linked animation only (0x201), then
-        //3A54DC detaches animation slot0 (4). Action20 and other slots survive.
+        // Reload detaches model+linked animation only (0x201), then
+        // animation slot 0 (4). Action 20 and other slots survive.
         if changed & 1 != 0 {
             self.detach_animation_data_with_scripts(
                 assets,
@@ -314,8 +314,8 @@ impl World {
         Ok(changed & 3 != 0)
     }
 
-    /// Native task3A6710 advances only its Loader while Character::Run is
-    /// halted by camp. It never replays Attach2's stand placement or ailments.
+    /// The reload task advances only its loader while the character's run is
+    /// halted by camp. It never replays attach 2's stand placement or ailments.
     pub(crate) fn battle_run_equipment_reload_tasks(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -337,8 +337,8 @@ impl World {
                     .loader_reload_pending = false;
                 continue;
             }
-            // Process3A5620 takes one status arm per call; a read finishing
-            // in status1 becomes2 now and attaches on the following task run.
+            // Each process call takes one status arm; a read finishing in
+            // status 1 becomes 2 now and attaches on the following task run.
             let attach_pending = self.battle.plugins[&id].loader_status == 2;
             self.battle_loader_run(assets, interpreter.as_deref_mut(), id)?;
             if attach_pending && self.battle.plugins[&id].loader_status == 2 {

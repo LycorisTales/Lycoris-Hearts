@@ -1,25 +1,23 @@
-//! CLightFlare (USA `PrepareForRendering` 0x1E0210), the full-screen bright-pass
-//! bloom drawn after the transparent list and before `CFilterTexture`
-//! (`MakePaintingListSub` 0x1F2A38); CLightGlare (0x1E2780), the alpha-masked
-//! blur; and CLightGlarePrepare (0x1E3E20), the masked mode's alpha clear.
-//! See `docs/research/light_glare_lens_flare.md`. Both filters share one set
-//! of mip textures, as retail shares VRAM cache key 0x4C694067.
+//! The light flare, a full-screen bright-pass bloom drawn after the transparent
+//! list and before the filter-texture pass; the light glare, an alpha-masked
+//! blur; and the glare prepare pass, the masked mode's alpha clear. Both
+//! filters share one set of mip textures.
 use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use lycoris_engine::world::background_environment::LightState;
 use lycoris_render::view::{CanvasExtent, FIT_EXTENSION_MAX};
 use std::io;
 
-/// Level k is (256 >> k)^2 (`RegisterTexture` 0x1E0300..0x1E0428).
+/// Level k is (256 >> k)^2.
 const LEVEL_SIZES: [u32; 5] = [256, 128, 64, 32, 16];
 
 /// The texel grid `[width, height]` level 0 spreads over the picture; level
-/// k is this shifted right by k. Retail squashes its 576x416 window into
-/// 256²; a Fit to window canvas `extent` times the composed frame gets
-/// 256 * extent texels on that axis, so a texel covers the same part of the
-/// picture and the glow keeps its retail shape and reach rather than
-/// stretching with the canvas. Whole 16-texel blocks keep the four halvings
-/// exact; held to [`level_room`]. 256x256 without a canvas.
+/// k is this shifted right by k. The 576x416 window squashes into 256²; a Fit
+/// to window canvas `extent` times the composed frame gets 256 * extent texels
+/// on that axis, so a texel covers the same part of the picture and the glow
+/// keeps its shape and reach rather than stretching with the canvas. Whole
+/// 16-texel blocks keep the four halvings exact; held to [`level_room`].
+/// 256x256 without a canvas.
 pub(crate) fn level_grid(canvas: CanvasExtent) -> [u32; 2] {
     let base = LEVEL_SIZES[0];
     let blocks = (level_room() / 16) as f32;
@@ -35,20 +33,21 @@ pub(crate) fn level_grid(canvas: CanvasExtent) -> [u32; 2] {
 
 /// Level 0's allocated side: the widest grid [`FIT_EXTENSION_MAX`] allows,
 /// in whole 16-texel blocks. Every pass draws and reads only the frame's
-/// [`level_grid`], so 4:3 and 16:9 see the retail 256² exactly.
+/// [`level_grid`], so 4:3 and 16:9 see exactly 256².
 fn level_room() -> u32 {
     let blocks = (LEVEL_SIZES[0] as f32 * FIT_EXTENSION_MAX.max(1.0) / 16.0).ceil();
     (blocks.min(256.0) as u32 * 16).max(LEVEL_SIZES[0])
 }
-/// Level count by preset N (0x328D70, read as `0x328D6F + N`).
+/// Level count by preset N.
 const LEVEL_COUNTS: [usize; 4] = [3, 4, 5, 5];
-/// Layer table by preset N (0x328D80, row `0x328D80 + 4N - 4`).
+/// Layer table by preset N.
 const LAYERS: [&[usize]; 4] = [&[2], &[2, 3], &[2, 3, 4], &[1, 2, 3, 4]];
 const PARAM_STRIDE: u64 = 256;
 const GLARE_UNIFORM_BYTES: usize = 128;
 const MAX_STAGES: u64 = 16;
 
-/// The live +0xA0..+0xAF fields, reduced to what the packet uses.
+/// The live light settings (strength, falloff, colour and the four control
+/// bytes), reduced to what the packet uses.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct FlareSettings {
     strength: f32,
@@ -59,7 +58,7 @@ pub(crate) struct FlareSettings {
 }
 
 impl FlareSettings {
-    /// `PrepareForRendering` returns at once when +0xAF is clear (0x1E023C).
+    /// Nothing draws while the enable byte is clear.
     /// N = 0 reads the byte before each table; it is refused, not guessed.
     pub(crate) fn from_state(state: LightState) -> Option<Self> {
         let [preset, _sixteen_bit, masked, enabled] = state.bytes_ac_af;
@@ -79,15 +78,15 @@ impl FlareSettings {
         self.masked
     }
 
-    /// 0x1E057C..0x1E05F4: k = 0x80 + max(0, (max(R,G,B) - 200) / 3).
+    /// Chain gain: k = 0x80 + max(0, (max(R,G,B) - 200) / 3).
     pub(crate) fn chain_gain(self) -> u32 {
         let [r, g, b, _] = self.colour.to_le_bytes();
         let peak = i32::from(r.max(g).max(b));
         (0x80 + ((peak - 200) / 3).max(0)) as u32
     }
 
-    /// Layer weights `trunc(128 (1 + A4)^i / (N + 1))` in table order. The
-    /// retail word can carry above 255 into the next RGBAQ byte; this clamps.
+    /// Layer weights `trunc(128 (1 + falloff)^i / (N + 1))` in table order. The
+    /// unclamped word can carry above 255 into the next RGBAQ byte; this clamps.
     pub(crate) fn layer_weights(self) -> Vec<(usize, u32)> {
         let layers = LAYERS[self.preset - 1];
         let mut factor = 1.0f32;
@@ -101,12 +100,12 @@ impl FlareSettings {
             .collect()
     }
 
-    /// RGBAQ alpha of the composite, `trunc(128 * A0)`.
+    /// RGBAQ alpha of the composite, `trunc(128 * strength)`.
     pub(crate) fn composite_alpha(self) -> u32 {
         (128.0 * self.strength).clamp(0.0, 255.0) as u32
     }
 
-    /// RGBAQ = A8 | 0x80000000: threshold RGB bytes and alpha byte.
+    /// RGBAQ = colour | 0x80000000: threshold RGB bytes and alpha byte.
     pub(crate) fn threshold(self) -> [f32; 4] {
         let [r, g, b, a] = self.colour.to_le_bytes();
         [
@@ -118,13 +117,12 @@ impl FlareSettings {
     }
 }
 
-/// Glare level count by preset N (`m_ucTexturePrecision` 0x328D48, read as
-/// `0x328D47 + N` at 0x1E2818).
+/// Glare level count by preset N.
 const GLARE_LEVEL_COUNTS: [usize; 5] = [3, 4, 4, 5, 5];
-/// Glare layer table (`m_ucLayerIndex` 0x328D50, row `0x328D50 + 5N - 5`).
+/// Glare layer table by preset N.
 const GLARE_LAYERS: [&[usize]; 5] = [&[2], &[2, 3], &[1, 2, 3], &[1, 2, 3, 4], &[0, 1, 2, 3, 4]];
 
-/// CLightGlare's +0xA0..+0xAF (`PrepareForRendering` 0x1E2780).
+/// The live light-glare settings, reduced to what the packet uses.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GlareSettings {
     strength: f32,
@@ -135,7 +133,7 @@ pub(crate) struct GlareSettings {
 }
 
 impl GlareSettings {
-    /// +0xAF clear returns at 0x1E27AC. N = 0 divides by zero at 0x1E3600.
+    /// Nothing draws while the enable byte is clear; N = 0 would divide by zero.
     pub(crate) fn from_state(state: LightState) -> Option<Self> {
         let [preset, _sixteen_bit, masked, enabled] = state.bytes_ac_af;
         if enabled == 0 || !(1..=5).contains(&preset) {
@@ -154,9 +152,8 @@ impl GlareSettings {
         self.masked
     }
 
-    /// 0x1E3600..0x1E36B4 then 0x1E3854..0x1E3878: c = A0/N, w = c and
-    /// w = w/(1 - w) N times; each layer draws with trunc(128 w), then
-    /// w *= (1 + A4)(1 - A0/N).
+    /// c = strength/N, w = c and w = w/(1 - w) N times; each layer draws with
+    /// trunc(128 w), then w *= (1 + falloff)(1 - strength/N).
     pub(crate) fn layer_alphas(self) -> Vec<(usize, u32)> {
         let n = self.preset as f32;
         let share = self.strength / n;
@@ -249,7 +246,7 @@ impl LightFlarePass {
         samples: u32,
     ) -> Self {
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("CLightFlare level"),
+            label: Some("light flare level"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -262,7 +259,7 @@ impl LightFlarePass {
             }],
         });
         let params_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("CLightFlare stage registers"),
+            label: Some("light flare stage registers"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -275,13 +272,13 @@ impl LightFlarePass {
             }],
         });
         let params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("CLightFlare stage registers"),
+            label: Some("light flare stage registers"),
             size: PARAM_STRIDE * MAX_STAGES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let params_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("CLightFlare stage registers"),
+            label: Some("light flare stage registers"),
             layout: &params_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -293,13 +290,13 @@ impl LightFlarePass {
             }],
         });
         let glare_params = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("CLightGlare stage registers"),
+            label: Some("light glare stage registers"),
             size: PARAM_STRIDE * MAX_STAGES,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let glare_params_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("CLightGlare stage registers"),
+            label: Some("light glare stage registers"),
             layout: &params_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -340,9 +337,9 @@ impl LightFlarePass {
         // Allocated for the widest Fit to window grid; a frame uses its own.
         let room = level_room();
         let levels: Vec<Level> = (0..LEVEL_SIZES.len())
-            .map(|level| make_level(room >> level, "CLightFlare mip level"))
+            .map(|level| make_level(room >> level, "light flare mip level"))
             .collect();
-        let accumulator = make_level(room, "CLightFlare level 0 after the bright pass");
+        let accumulator = make_level(room, "light flare level 0 after the bright pass");
 
         let (texture_type, samples_text, sample_argument) = if samples > 1 {
             (
@@ -354,7 +351,7 @@ impl LightFlarePass {
             ("texture_2d<f32>", "1".to_owned(), "0")
         };
         let frame_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("CLightFlare level 0"),
+            label: Some("light flare level 0"),
             source: wgpu::ShaderSource::Wgsl(
                 include_str!("light_flare_frame.wgsl")
                     .replace("FRAME_TEXTURE", texture_type)
@@ -364,7 +361,7 @@ impl LightFlarePass {
             ),
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("CLightFlare passes"),
+            label: Some("light flare passes"),
             source: wgpu::ShaderSource::Wgsl(include_str!("light_flare_pass.wgsl").into()),
         });
         let pipeline = |module: &wgpu::ShaderModule,
@@ -408,7 +405,7 @@ impl LightFlarePass {
             })
         };
         let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("CLightGlare composite registers"),
+            label: Some("light glare composite registers"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -421,13 +418,13 @@ impl LightFlarePass {
             }],
         });
         let glare_uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("CLightGlare composite registers"),
+            label: Some("light glare composite registers"),
             size: GLARE_UNIFORM_BYTES as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let glare_uniform_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("CLightGlare composite registers"),
+            label: Some("light glare composite registers"),
             layout: &uniform_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -435,7 +432,7 @@ impl LightFlarePass {
             }],
         });
         let levels_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("CLightGlare layers"),
+            label: Some("light glare layers"),
             entries: &std::array::from_fn::<_, 5, _>(|binding| wgpu::BindGroupLayoutEntry {
                 binding: binding as u32,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -448,7 +445,7 @@ impl LightFlarePass {
             }),
         });
         let glare_levels_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("CLightGlare layers"),
+            label: Some("light glare layers"),
             layout: &levels_layout,
             entries: &std::array::from_fn::<_, 5, _>(|binding| wgpu::BindGroupEntry {
                 binding: binding as u32,
@@ -456,7 +453,7 @@ impl LightFlarePass {
             }),
         });
         let glare_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("CLightGlare composite and Prepare"),
+            label: Some("light glare composite and prepare"),
             source: wgpu::ShaderSource::Wgsl(
                 crate::scene_feedback::sample_frequency_source(
                     include_str!("light_glare.wgsl"),
@@ -582,7 +579,7 @@ impl LightFlarePass {
         }
     }
 
-    /// CLightGlarePrepare: FRAME with FBMSK 0x00FFFFFF and RGBAQ 0 over the
+    /// The glare prepare pass: FRAME with FBMSK 0x00FFFFFF and RGBAQ 0 over the
     /// whole screen in 64-pixel strips, so later draws alone carry alpha.
     pub(crate) fn encode_prepare(
         &self,
@@ -596,7 +593,7 @@ impl LightFlarePass {
             return;
         }
         let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("CLightGlarePrepare alpha clear"),
+            label: Some("light glare prepare alpha clear"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 depth_slice: None,
@@ -615,7 +612,7 @@ impl LightFlarePass {
         pass.draw(0..3, 0..1);
     }
 
-    /// CLightGlare: the same 256-to-16 chain without a bright pass or gain,
+    /// The light glare: the same 256-to-16 chain without a bright pass or gain,
     /// then the layers lerped over the frame (ALPHA44). `frame` is one fresh
     /// destination snapshot; it is both the chain's source and the lerp's Cd.
     /// `canvas` is the picture's Fit to window canvas ([`level_grid`]).
@@ -648,7 +645,7 @@ impl LightFlarePass {
             limit: [(width - 1) as f32, (height - 1) as f32],
             modulate: 128.0,
             masked: u32::from(settings.masked),
-            // White prefill when masked; FBA_1 0 when not (0x1E2994).
+            // White prefill when masked; FBA_1 0 when not.
             pad: if settings.masked { 1 } else { 2 },
             ..Default::default()
         }];
@@ -680,7 +677,7 @@ impl LightFlarePass {
         );
         for (stage, level) in (0..count).enumerate() {
             let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("CLightGlare level"),
+                label: Some("light glare level"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &self.levels[level].view,
                     depth_slice: None,
@@ -715,7 +712,7 @@ impl LightFlarePass {
             pass.draw(0..3, 0..1);
         }
         let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("CLightGlare composite (ALPHA44)"),
+            label: Some("light glare composite (ALPHA44)"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 depth_slice: None,
@@ -782,8 +779,8 @@ impl LightFlarePass {
             masked,
             ..Default::default()
         });
-        // The bright pass on level 0, before the chain (console packet order:
-        // ALPHA42/49 precede the level-1 FRAME).
+        // The bright pass on level 0, before the chain (packet order: ALPHA42/49
+        // precede the level-1 FRAME).
         stages.push(Params {
             threshold: settings.threshold(),
             ..Default::default()
@@ -824,7 +821,7 @@ impl LightFlarePass {
         });
         if stages.len() as u64 > MAX_STAGES {
             return Err(io::Error::other(
-                "CLightFlare stage count exceeds its register buffer",
+                "light flare stage count exceeds its register buffer",
             ));
         }
         let mut registers = vec![0u8; (PARAM_STRIDE * MAX_STAGES) as usize];
@@ -845,7 +842,7 @@ impl LightFlarePass {
                     source: &wgpu::BindGroup,
                     stage: usize| {
             let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("CLightFlare level"),
+                label: Some("light flare level"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: target,
                     depth_slice: None,
@@ -866,7 +863,7 @@ impl LightFlarePass {
             pass.set_bind_group(1, &self.params_bind, &[offset(stage)]);
             pass.draw(0..3, 0..1);
         };
-        // Masked mode prefills level 0 with black A=0 (0x1E0600); the frame
+        // Masked mode prefills level 0 with black A=0; the frame
         // pass writes every texel either way, so a clear covers both.
         draw(
             encoder,
@@ -918,7 +915,7 @@ impl LightFlarePass {
             stage += 1;
         }
         let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("CLightFlare composite (ALPHA48)"),
+            label: Some("light flare composite (ALPHA48)"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 depth_slice: None,
@@ -977,8 +974,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn map_240_flare_registers_follow_the_retail_packet() {
-        // Console capture: strength 0.3, threshold 0x8C8C8C, N 4.
+    fn map_240_flare_registers_follow_the_captured_packet() {
+        // Captured values: strength 0.3, threshold 0x8C8C8C, N 4.
         let state = LightState {
             strength_a0: 0.3f32.to_bits(),
             falloff_a4: 0,
@@ -989,7 +986,7 @@ mod tests {
         assert_eq!(flare.chain_gain(), 0x80, "max 0x8C < 200 keeps k = 0x80");
         assert_eq!(flare.composite_alpha(), 38);
         assert_eq!(flare.threshold(), [140.0, 140.0, 140.0, 128.0]);
-        // N 4: layers 1..4, each trunc(128/5) with A4 = 0.
+        // N 4: layers 1..4, each trunc(128/5) with falloff 0.
         assert_eq!(
             flare.layer_weights(),
             vec![(1, 25), (2, 25), (3, 25), (4, 25)]
@@ -1007,7 +1004,7 @@ mod tests {
         })
         .unwrap_or_else(|| unreachable!());
         assert_eq!(biased.layer_weights(), vec![(2, 42), (3, 85)]);
-        // AF clear or N outside 1..4 draws nothing.
+        // A clear enable byte or N outside 1..4 draws nothing.
         assert!(
             FlareSettings::from_state(LightState {
                 bytes_ac_af: [4, 0, 0, 0],
@@ -1022,7 +1019,7 @@ mod tests {
             })
             .is_none()
         );
-        // Glare constructor defaults (A0 0.5, A4 0, N 3): c = 1/6, three
+        // Glare constructor defaults (strength 0.5, falloff 0, N 3): c = 1/6, three
         // w/(1-w) steps give 1/3, then each layer scales by 5/6.
         let glare = GlareSettings::from_state(LightState {
             strength_a0: 0.5f32.to_bits(),

@@ -208,8 +208,8 @@ impl<'a> Script<'a> {
         self.markers.len() / 4
     }
 
-    /// GetMarkerAddress2E57D0 compares an unsigned index and uses file-relative
-    /// word offsets. Marker values need not be unique or point to opcodeF0.
+    /// The marker lookup compares an unsigned index and uses file-relative
+    /// word offsets. Marker values need not be unique or point to opcode F0.
     pub fn marker(&self, index: usize) -> io::Result<Option<usize>> {
         Ok(self.marker_entry(index)?.map(|entry| entry.offset))
     }
@@ -268,11 +268,11 @@ impl<'a> Script<'a> {
         })
     }
 
-    /// StepProcess2E33A0 consumes the header first. Opcodes >=F0 do not use
-    /// the encoded operand count for ordinary advancement.
-    /// USA StepProcess 2C59D0..2C5A08 decodes whatever word SCR+0C names in
-    /// the loaded script, so a jump below `ENTRY_OFFSET` reads the "EVD\x01",
-    /// flags and marker-table words as commands; only the buffer bounds it.
+    /// Stepping consumes the header first. Opcodes >= F0 do not use the
+    /// encoded operand count for ordinary advancement. Stepping decodes
+    /// whatever word the script cursor names in the loaded script, so a jump
+    /// below `ENTRY_OFFSET` reads the "EVD\x01", flags and marker-table words
+    /// as commands; only the buffer bounds it.
     pub fn instruction(&self, offset: usize) -> io::Result<Instruction<'a>> {
         if !offset.is_multiple_of(4) {
             return Err(invalid());

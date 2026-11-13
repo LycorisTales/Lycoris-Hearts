@@ -202,13 +202,13 @@ impl BustupRefusal {
     pub const fn detail(self) -> &'static str {
         match self {
             Self::CloneUnowned => {
-                "init portrays the speaker by create clone character(chara, 256, id | 0xF0) — the portrait is a second instance of the character's own model, not a texture. This session owns no clone operation, so the bust-up is created, slotted, posed and faded with no geometry, and no quad is invented for it"
+                "the speaker is portrayed by a clone of the character (256, id | 0xF0) — the portrait is a second instance of the character's own model, not a texture. This session owns no clone operation, so the bust-up is created, slotted, posed and faded with no geometry, and no quad is invented for it"
             }
             Self::OffsetTableUnowned => {
-                "get chara offset reads a 24-byte record per pose index out of [[clone+0x50]+0x70]; with no clone the console's own null arm applies and the offset is (-60, 140, 300)"
+                "each pose index reads a 24-byte offset record from the clone's model data; with no clone the offset falls back to (-60, 140, 300)"
             }
             Self::AutoRateUnowned => {
-                "talk bustup process keeps a fading bust-up alive only while is working reports the clone's transparent animation running; with no clone the fade expires on its own authored duration"
+                "a fading bust-up stays alive only while the clone's transparency animation runs; with no clone the fade expires on its own authored duration"
             }
         }
     }
@@ -217,19 +217,19 @@ impl BustupRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Bustup {
     pub character: SpeakerEntry,
-    /// `+0x10` whole, so a report can show the byte the console holds.
+    /// The flags byte, kept whole so a report can show it.
     pub flags: u8,
-    /// `+0x11` whole.
+    /// The pose flags byte, kept whole.
     pub pose_flags: u8,
-    /// `+0x14`, the erase delay.
+    /// The erase delay.
     pub erase_delay: f32,
 
     pub erase_fade: f32,
-    /// `+0x1C`, `ReInit`'s `(variant & 0x20) ? 1.0f : 0.0f`.
+    /// The position scale: 1.0 when the variant has bit 0x20, else 0.0.
     pub position_scale: f32,
-    /// `+0x20`, `ReInit`'s `((variant >> 4) & 1) != 0`.
+    /// Bit 4 of the variant.
     pub position_flag: bool,
-    /// The variant `ReInit` was last given, kept whole for the report.
+    /// The variant last given at (re)initialisation, kept whole for the report.
     pub variant: u8,
     /// How long the fade has been running, once bit 3 is up.
     pub fade_clock: f32,
@@ -241,23 +241,20 @@ pub struct Bustup {
     pub clone: Option<crate::actors::ActorId>,
 }
 
-/// `+0x10` bit 0.
+/// Flags bit 0: visible.
 pub const FLAG_VISIBLE: u8 = 0x01;
 
 pub const FLAG_ERASE_MASK: u8 = 0x06;
-/// `+0x10` bits 1-2 as `CTalkBustup::Init` leaves a new bust-up (USA
-/// 2F0460..2F0490: `(flags & ~6) | 4`). `SetDefaultCloneParam`'s
-/// `SetVisiblity(1)` (2F0318) then finds them set and keeps the clone
-/// unrendered (2EF7F8..2EF840); `Process` counts them down (2EFCE0..2EFD00)
-/// and its call that reaches 0 renders the clone (2EFD10..2EFD1C).
+/// The erase count in flags bits 1-2 of a new bust-up. While it is set the clone stays
+/// unrendered; each process step counts it down and the step that reaches 0 renders the clone.
 pub const INIT_ERASE_COUNT: u8 = 2;
-/// `+0x10` bit 3.
+/// Flags bit 3: fading.
 pub const FLAG_FADING: u8 = 0x08;
 
 pub const FLAG_ROTATED: u8 = 0x10;
-/// `+0x10` bit 5.
+/// Flags bit 5.
 pub const FLAG_VARIANT_HIGH: u8 = 0x20;
-/// `+0x10` bits 6-7, the slot.
+/// Flags bits 6-7, the slot.
 pub const FLAG_SLOT_MASK: u8 = 0xC0;
 
 impl Bustup {
@@ -336,8 +333,8 @@ pub const OFFSET_TABLE_BASE: usize = 0x18;
 
 impl BustupOffsets {
     /// Read the four records out of one `RCAD` block. `None` when the block is
-    /// not a `CharaAttrData` or is too short for every pose — the console's own
-    /// null arm is then the caller's fallback.
+    /// not a `CharaAttrData` or is too short for every pose; the caller then
+    /// uses the default offset.
     #[must_use]
     pub fn from_chara_attr(block: &[u8]) -> Option<Self> {
         if block.get(..4)? != b"RCAD" {
@@ -383,16 +380,15 @@ pub struct BustupCamera {
     pub gs_z_min: u32,
     pub gs_z_max: u32,
     pub widescreen: bool,
-    /// `SetDefaultCameraPara`'s draw window, `[x0, y0, x1, y1]` in GS units
-    /// (`+0x290`, `+0x294`, `+0x2A0`, `+0x2A4`).
+    /// The draw window, `[x0, y0, x1, y1]` in GS units.
     pub window: [f32; 4],
 
     pub far_plane: f32,
 }
 
 impl BustupCamera {
-    /// `width`/`height` are the display buffer's `+0x3C6C`/`+0x3C6E`;
-    /// Whether widescreen presentation is enabled.
+    /// `width`/`height` are the display buffer's size; `widescreen` says whether
+    /// widescreen presentation is enabled.
     #[must_use]
     pub fn configure(width: i16, height: i16, widescreen: bool) -> Self {
         let aspect = if width == 0 {
@@ -452,14 +448,12 @@ impl BustupCamera {
 pub struct CloneAttachment {
     pub actor: crate::actors::ActorId,
     pub offsets: Option<BustupOffsets>,
-    /// The clone's `+0x0A` bit 0 (its no-render flag: CheckChildCharacter1
-    /// copies it and hands it to SetNoRenderFlag, USA2EFB60..2EFBA0), which
-    /// `CTalkBustup::Init` copies into `+0x10` bit 0 for a clone with a model
-    /// (`[clone+0x58]`, 2F0434..2F0454).
+    /// The clone's no-render flag, which a new bust-up copies into its flags
+    /// bit 0 for a clone with a model.
     pub no_render: bool,
 }
 
-/// One request the port applied or refused, for the report.
+/// One request applied or refused, for the report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BustupRequest {
     pub tick: u64,
@@ -468,7 +462,7 @@ pub struct BustupRequest {
     pub mode_raw: u8,
     pub variant: u8,
     pub applied: bool,
-    /// The `jal` site the request came through.
+    /// The call site the request came through, for the report.
     pub call_site: u32,
 }
 
@@ -476,7 +470,7 @@ pub struct BustupRequest {
 #[serde(default)]
 pub struct BustupRuntime {
     slots: [Option<Bustup>; SLOTS],
-    /// `+0x45`: the whole control refuses while this is set.
+    /// The whole control refuses while this is set.
     pub suspended: bool,
     /// The camera pair, configured once per display change.
     pub camera: Option<BustupCamera>,
@@ -492,22 +486,19 @@ pub struct BustupRuntime {
 
     retired: Vec<crate::actors::ActorId>,
     refusals: Vec<BustupRefusal>,
-    /// Clones a visible SetVisiblity call reached, in call order, for the
-    /// world to apply SetVisibilityWithChild(0.0, "SHADOW") to.
+    /// Clones a visible visibility call reached, in call order, for the
+    /// world to hide their "SHADOW" objects.
     shadow_hides: Vec<crate::actors::ActorId>,
-    /// Clones whose `CTalkBustup::SetPosition` (USA2EF650) ran, in call
-    /// order, for the world to move their anchors: SetDefaultCloneParam's
-    /// call (2F0378) from Init and from a slot move's ReInit (2EFFCC), and
-    /// Process's (2EFDE8) once no erase delay holds it.
+    /// Clones whose position was set, in call order, for the world to move
+    /// their anchors: at creation, on a slot move, and on each process step
+    /// once no erase delay holds it.
     set_positions: Vec<crate::actors::ActorId>,
 }
 
 impl BustupRuntime {
-    /// CTalkBustup::SetVisiblity 2EF7C0 after its +0x10 bit-0 store: visible
-    /// with erase bits 1-2 clear, the clone takes SetNoRenderFlagWithChild
-    /// (false) and SetVisibilityWithChild(0.0, "SHADOW", false, false)
-    /// (2EF808..2EF82C). Create 2EED7C, SetDefaultCloneParam 2F0318 and
-    /// Process 2EFD1C call it.
+    /// The visibility call after the flags' bit 0 is stored: visible with
+    /// erase bits 1-2 clear, the clone is rendered and its "SHADOW" objects are
+    /// hidden. Creation, the default clone setup and the process step call it.
     fn set_visiblity_call(&mut self, index: usize) {
         if let Some(bustup) = self.slots.get(index).and_then(Option::as_ref)
             && bustup.visible()
@@ -518,18 +509,17 @@ impl BustupRuntime {
         }
     }
 
-    /// Drain the clones whose "SHADOW" objects a SetVisiblity call hid.
+    /// Drain the clones whose "SHADOW" objects a visibility call hid.
     pub fn take_shadow_hides(&mut self) -> Vec<crate::actors::ActorId> {
         std::mem::take(&mut self.shadow_hides)
     }
 
-    /// Drain the clones a `SetPosition` call reached, in call order.
+    /// Drain the clones a position call reached, in call order.
     pub fn take_set_positions(&mut self) -> Vec<crate::actors::ActorId> {
         std::mem::take(&mut self.set_positions)
     }
 
-    /// `CTalkBustup::SetDefaultCloneParam` USA2F02B0: `SetVisiblity(1)`
-    /// (2F0318), then `SetPosition` (2F0378).
+    /// The default clone setup: visible, then the position call.
     fn set_default_clone_param(&mut self, index: usize) {
         if let Some(bustup) = self.slots.get_mut(index).and_then(Option::as_mut) {
             bustup.flags |= FLAG_VISIBLE;
@@ -669,13 +659,11 @@ impl BustupRuntime {
                     self.refuse(BustupRefusal::OffsetTableUnowned);
                 }
 
-                // CTalkBustup::Init 2F0418..2F0490: bit 3 clear, bit 0 from
-                // the clone (`[clone+0x58] ? [clone+0x0A] & 1 : 1`,
-                // 2F0434..2F0454) and the erase count 2 in bits 1-2, which
-                // ReInit (2EFEF0) leaves alone. ReInit's SetDefaultCloneParam
-                // then sets bit 0 (2F0318). A port clone always has its model
-                // (create_clone refuses a source without one); with no clone
-                // the console's Init fails, and the port keeps bit 0 set.
+                // A new bust-up: bit 3 clear, bit 0 from the clone's no-render
+                // flag and the erase count 2 in bits 1-2, which reinitialising
+                // leaves alone; the default clone setup then sets bit 0. A
+                // clone always has its model (create_clone refuses a source
+                // without one); with no clone bit 0 stays set.
                 let init_bit = clone.is_none_or(|clone| clone.no_render);
                 let mut bustup = Bustup {
                     character,
@@ -697,10 +685,9 @@ impl BustupRuntime {
                     self.retire(slot_index);
                 }
                 self.slots[slot_index] = Some(bustup);
-                // ReInit 2EFFCC -> SetDefaultCloneParam: SetVisiblity(1)
-                // (2F0318) finds the erase count set, so it takes the
-                // unrendered arm (2EF838) and hides no shadow; SetPosition
-                // (2F0378) places the clone inside this call.
+                // The default clone setup finds the erase count set, so the
+                // clone stays unrendered and no shadow is hidden; the position
+                // call places the clone inside this call.
                 self.set_default_clone_param(slot_index);
                 self.created = self.created.saturating_add(1);
                 true
@@ -726,10 +713,10 @@ impl BustupRuntime {
                         self.retire(slot_index);
                     }
                     self.slots[slot_index] = Some(bustup);
-                    // Create 2EED7C: SetVisiblity(1), then ReInit 2EED8C,
-                    // whose SetDefaultCloneParam (2EFFCC) calls SetVisiblity(1)
-                    // again and SetPosition: the moved clone is placed inside
-                    // this call, not at the next Process.
+                    // A slot move: a visibility call, then the default clone
+                    // setup (another visibility call and the position call):
+                    // the moved clone is placed inside this call, not at the
+                    // next process step.
                     self.set_visiblity_call(slot_index);
                     self.set_default_clone_param(slot_index);
                     self.reinitialised = self.reinitialised.saturating_add(1);
@@ -790,11 +777,11 @@ impl BustupRuntime {
 
             let erase = (bustup.flags & FLAG_ERASE_MASK) >> 1;
             if erase != 0 {
-                // 2EFCE8..2EFCF0: `addiu v1, v0, 0xff; andi v1, v1, 3`.
+                // The erase count counts down modulo 4.
                 let next = erase.wrapping_add(0xFF) & 3;
                 bustup.flags = (bustup.flags & !FLAG_ERASE_MASK) | (next << 1);
-                // Process 2EFD10..2EFD1C: the count reaching 0 calls
-                // SetVisiblity(+0x10 bit 0).
+                // The count reaching 0 runs the visibility call with flags
+                // bit 0.
                 if next == 0
                     && bustup.visible()
                     && let Some(clone) = bustup.clone
@@ -803,10 +790,9 @@ impl BustupRuntime {
                 }
             }
             let mut delete = false;
-            // Process 2EFD28..2EFD80: while the erase delay runs the call
-            // returns before the child checks and SetPosition, also in the
-            // call that starts the fade. A fade still working (2EFD88..2EFDC4)
-            // and a settled bust-up go on to them (2EFDD0..2EFDE8).
+            // While the erase delay runs the step returns before the child
+            // checks and the position call, also in the step that starts the
+            // fade. A fade still working and a settled bust-up go on to them.
             let mut position = false;
             if bustup.erase_delay > 0.0 {
                 bustup.erase_delay -= sync;
@@ -833,7 +819,7 @@ impl BustupRuntime {
             if delete {
                 self.retire(index);
             } else if position && let Some(clone) = clone {
-                // SetPosition 2EFDE8.
+                // The position call.
                 self.set_positions.push(clone);
             }
         }
@@ -945,11 +931,11 @@ pub struct BustupCameraSnapshot {
     pub gs_z_min: u32,
     pub gs_z_max: u32,
     pub widescreen: bool,
-    /// `+0x290`/`+0x294`/`+0x2A0`/`+0x2A4`, the draw window.
+    /// The draw window.
     pub window: [f32; 4],
-    /// `+0x278`, and `sx * aspect`.
+    /// The x scale, and `sx * aspect`.
     pub scale: [f32; 2],
-    /// `+0x298` and `+0x2A8`.
+    /// The near and far planes.
     pub near_far: [f32; 2],
 }
 

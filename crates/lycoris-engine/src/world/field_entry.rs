@@ -1,4 +1,4 @@
-//! Settled retail field-map bootstrap for the explicitly temporary debug entry.
+//! Settled field-map bootstrap for the explicitly temporary debug entry.
 use super::{EventAssets, World, map_change};
 use crate::{background::BackgroundLoad, commands::request::RequestOrigin, fade::ColorFade};
 use lycoris_core::GameBuild;
@@ -41,17 +41,17 @@ impl World {
                 | crate::game_state::SeedSource::Imported
                 | crate::game_state::SeedSource::NormalSave
         );
-        // Native field boot hydrates saved person records. Schedule selection
-        // belongs to MakeAll at the authored time-change boundary. Every Step0
-        // re-arms the scheduled persons (3851A8), not only the first.
+        // Field boot hydrates saved person records. Schedule selection belongs
+        // to the person build at the authored time-change boundary. Every
+        // field start re-arms the scheduled persons, not only the first.
         self.initialize_person_records();
         self.rearm_person_schedules();
         self.policy.hero_loaded_at_entry = true;
-        // Step0 state0 ends with Radi+0x182 = 3 (385348..385350); a later
-        // GameMode 5 hands that tag to CTitle::TaskStart's logo route.
+        // The field start ends with game mode tag 3; a later game mode 5 hands
+        // that tag to the title's logo route.
         self.application.game_mode_tag = 3;
-        // Step0 state0 384F24 clears Radi+0x580: on the field the left stick
-        // sets no direction bit in the pad words.
+        // The field start clears the stick-as-d-pad byte: on the field the left
+        // stick sets no direction bit in the pad words.
         *self.stick_as_dpad_mut() = 0;
 
         self.load_always_data(assets)?;
@@ -64,7 +64,7 @@ impl World {
                 "field map exceeds packed entry range",
             )
         })?);
-        // Field Step0 decodes cfg+0x84A: low ten bits map, high six bits stand.
+        // The saved location word: low ten bits map, high six bits stand.
         self.entry_context.set_stand(saved_stand);
         self.entry_context.set_saved(
             Some(position.map(f32::from_bits)),
@@ -93,8 +93,8 @@ impl World {
         self.chara_put_manager.register();
         self.field_active = true;
         self.hero_speed_smoke_timer = 0.0;
-        // CGame::TaskStart 385598..3855B4 also zeroes +0x14/+0x18 (Step5)
-        // and the +0x24/+0x28 lockout timers.
+        // The field task start also zeroes the step-5 state and the lockout
+        // timers.
         self.application.field_game.task_start();
         self.resume_field_step3_after_attachment();
         self.battle_transition.native_reset_parameter_ready = ordinary_boot;
@@ -113,10 +113,10 @@ impl World {
         Ok(())
     }
 
-    /// Retail Step0/Step1 entry while a config+84C/84E event is pending.
-    /// First-game route 1 has no map yet: event 500/1 must select it. A
-    /// Continue seed can already name its restored map, in which case Step0
-    /// attaches that scene before the event begins.
+    /// Field entry while a config event is pending. First-game route 1 has no
+    /// map yet: event 500/1 must select it. A Continue seed can already name
+    /// its restored map, in which case the field start attaches that scene
+    /// before the event begins.
     pub fn enter_native_script_field(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         if !matches!(self.build, GameBuild::Usa | GameBuild::Japan) {
             return Err(io::Error::new(
@@ -144,9 +144,9 @@ impl World {
         self.initialize_person_records();
         self.rearm_person_schedules();
         self.policy.hero_loaded_at_entry = true;
-        // Step0 state0's Radi+0x182 = 3 (385348..385350).
+        // The field start's game mode tag 3.
         self.application.game_mode_tag = 3;
-        // Step0 state0 384F24 clears Radi+0x580.
+        // The field start clears the stick-as-d-pad byte.
         *self.stick_as_dpad_mut() = 0;
         self.load_always_data(assets)?;
         self.initialize_field_effect_resources(assets)?;
@@ -155,19 +155,18 @@ impl World {
         self.chara_put_manager.register();
         self.field_active = true;
         self.hero_speed_smoke_timer = 0.0;
-        // CGame::TaskStart 385598..3855B4 also zeroes +0x14/+0x18 (Step5)
-        // and the +0x24/+0x28 lockout timers.
+        // The field task start also zeroes the step-5 state and the lockout
+        // timers.
         self.application.field_game.task_start();
         self.battle_transition.native_reset_parameter_ready = ordinary_boot;
         Ok(())
     }
 
-    /// USA CGame::Step0 384F94 runs LoadAlwaysData2AD2B0, i.e.
-    /// LoadCharacterDatas(stOrder372630), on every field start, title
-    /// Continue included. Besides the water ripple's model2/animation1402 the
-    /// rows pin 4014 model1, whose P_smoke01 ChrGroundEffectRun295C60 emits
-    /// for the Feather Earring trail. The battle field restart queues the
-    /// same rows (battle_field_return).
+    /// Every field start, title Continue included, loads the always-resident
+    /// character rows. Besides the water ripple's model 2/animation 1402 the
+    /// rows pin 4014 model 1, whose P_smoke01 the ground effect emits for the
+    /// Feather Earring trail. The battle field restart queues the same rows
+    /// (battle_field_return).
     fn load_always_data(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         self.initialize_ground_water_resources(assets)?;
         // The resident table comes with the combat source.
@@ -202,7 +201,7 @@ impl World {
             .map(|actor| actor.id);
         if let Some(id) = hero {
             if let Some(hero) = self.actors.get_mut(id) {
-                // Retail274AD0 clears no-render.
+                // Placement clears no-render.
                 hero.render.no_render = false;
             }
 
@@ -255,9 +254,9 @@ impl World {
                 super::fall_control::clear_actor_fall(hero);
             }
         }
-        //274B94..274C08 resets capture, life1 + forever bit7, and disables
-        // all position/posture axes. Negative coefficient encodes exactly
-        // that existing CameraSystem state; +1 would omit forever bit7.
+        // Resets capture, life 1 + forever bit 7, and disables all
+        // position/posture axes. A negative coefficient encodes exactly that
+        // existing CameraSystem state; +1 would omit forever bit 7.
         self.camera_system.system.arm_capture(-1.0);
         Ok(())
     }

@@ -16,7 +16,7 @@ impl PersonalInfoMessage {
     pub fn from_focus(facts: &CampPersonalPresentation, focus: u8) -> Option<Self> {
         match focus {
             2 => Some(Self::Skill(facts.stats.skill)),
-            // 4031E0..403258 deletes this window for a noncurrent member's gear.
+            // A noncurrent member's gear has no window.
             3..=6 if facts.current_hero => Some(Self::Equipment(
                 facts.equipment[usize::from(focus - 3)].unwrap_or(0),
             )),
@@ -32,7 +32,7 @@ impl PersonalInfoMessage {
                     id: slots[usize::from(focus - 7)],
                 })
             }
-            // 403260..4032A4 removes the panel on name, commands and Volty.
+            // The panel is removed on name, commands and Volty.
             _ => None,
         }
     }
@@ -81,8 +81,8 @@ impl PersonalInfoWindow {
             *exit = (f32::from_bits(*exit) + sync).to_bits();
         } else {
             self.entry_bits = (self.entry_clock() + sync).min(9.0).to_bits();
-            // Setup3215F4 passes9.0. MessageFade::Run31C830 waits for the
-            // nine-frame PAF274 entry, then Fade::Run31CD70 rounds9*sync.
+            // The fade waits for the nine-frame PAF 274 entry, then adds
+            // 9 * sync, rounded, per Run.
             if self.entry_clock() >= 9.0 {
                 self.alpha =
                     (u32::from(self.alpha) + (9.0 * sync).round_ties_even() as u32).min(128) as u8;
@@ -106,8 +106,8 @@ pub struct PersonalInfo {
     pub departing: Option<PersonalInfoWindow>,
     pub detail: Option<PersonalItemDetail>,
     /// An older detail still playing its exit (PAF 8) when a newer one opened:
-    /// CCampEquipSelectWindow clears +0x118 at once on close (4005A4), so a
-    /// new detail can open while the old one leaves (guard 4004C4 counts it).
+    /// closing clears the open detail at once, so a new detail can open while
+    /// the old one leaves.
     pub closing: Option<PersonalItemDetail>,
 }
 
@@ -194,7 +194,7 @@ impl PersonalInfo {
             (Some(window), Some(message)) => {
                 window.tick(sync);
                 if window.message != message {
-                    // SwitchMsg402E30 calls MessageFade::SetID(-2).
+                    // Switching the message restarts its fade.
                     window.message = message;
                     window.alpha = 0;
                 }

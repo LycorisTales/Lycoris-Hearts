@@ -1,18 +1,14 @@
 //! Ordered shadow batches in one render pass on Apple GPUs.
 //!
 //! Each batch resolves against the colour the previous batch left. The
-//! portable path (`shadow_pass::encode`) therefore reads it from the other of
-//! two ping-pong slots, one render pass and carried copy per batch, and a
-//! tile-based Apple GPU pays a whole-target load and store for each of those
-//! passes. Through framebuffer fetch the prime and the resolve read their own
-//! sample of the attachment instead, so a scene's batches share one pass
+//! portable path (`shadow_pass::encode`) ping-pongs two slots, one render pass
+//! per batch, which costs a tile-based GPU a whole-target load and store each
+//! time. Through framebuffer fetch a scene's batches share one pass
 //! (`shadow_pass::encode_scene_fetched`).
 //!
-//! `prime_stencil` and `shadow_colour` are translated the way `scene_fetch`
-//! translates `fs_feedback`: naga with wgpu-hal's options, only the
-//! attachment read becoming a `[[color(0)]]` argument. A device uses the
-//! result only after its single pass drew `shadow_stencil`'s fixture exactly
-//! as the ping-pong path does.
+//! The shaders are translated the way `scene_fetch` translates `fs_feedback`.
+//! A device uses the result only after its single pass drew
+//! `shadow_stencil`'s fixture exactly as the ping-pong path does.
 use crate::scene_pass::fetch::{fragment_msl, wire_framebuffer};
 use crate::shadow_resolve::{COLOUR_FETCH_ENTRY, PRIME_FETCH_ENTRY};
 #[cfg(target_vendor = "apple")]

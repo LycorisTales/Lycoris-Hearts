@@ -1,4 +1,4 @@
-//! Native motion freeze and renderer persistence owners, USA393120/3B5280.
+//! Battle motion freeze and renderer persistence owners.
 use super::{EventAssets, World};
 use crate::{
     actors::ActorId, animation_driver::AnimationDriver, commands::actor_requests::FallControl,
@@ -32,8 +32,8 @@ impl World {
                 .actors
                 .get(id)
                 .ok_or_else(|| absent("motion freeze actor is absent"))?;
-            // GetPlayingAnimationSignal(-1,"BustupBase") returns zero without
-            // the controller; its present scalar includes native +.01.
+            // The "BustupBase" signal is zero without the controller; a
+            // present signal gains 0.01.
             let signal = if let Some(address) = actor.animation.clip {
                 actor
                     .animation
@@ -76,7 +76,7 @@ impl World {
                 .character_mut(id)
                 .ok_or_else(|| absent("motion freeze character was deleted"))?
                 .action;
-            // Native stores zero, not the FF sentinel represented by None.
+            // Zero is stored, not the FF sentinel represented by None.
             action.pending_kind = Some(0);
             action.priority_floor = Some(0);
         }
@@ -145,7 +145,7 @@ impl World {
                     .actors
                     .get_mut(id)
                     .ok_or_else(|| absent("freeze Fall actor disappeared"))?;
-                // GetCharacterCollisionClass+40 is Collision's prior velocity.
+                // The collision's prior velocity.
                 let mut velocity = if actor.collision_present {
                     actor.floor.previous_velocity
                 } else {
@@ -166,7 +166,7 @@ impl World {
         }
         if !exclude_particles {
             if let Some(actor) = self.actors.get_mut(id).filter(|actor| actor.option_present) {
-                // Native Option+2C6 and +318 are face suspend and eye halt.
+                // Face suspend and eye halt.
                 actor.head_look.eye.halt = (actor.head_look.eye.halt & !2) | flag;
                 self.faces.set_suspend_mask(id, flag, 2);
             }

@@ -67,9 +67,9 @@ pub(super) fn append_navigation_events(events: &mut Vec<egui::Event>, previous: 
 }
 
 /// A held pad button in Settings repeats as the Camp's cursor word does
-/// (ReadPad 2BE2C0..2BE340, `PadState::window_repeat_edges`): thirteen 60 Hz
-/// samples after the press, then every fourth. Up, Down, L2 and R2 repeat;
-/// the host polls at the display's rate, so the clock is wall time.
+/// (`PadState::window_repeat_edges`): thirteen 60 Hz samples after the
+/// press, then every fourth. Up, Down, L2 and R2 repeat; the host polls at
+/// the display's rate, so the clock is wall time.
 #[derive(Default)]
 pub(super) struct NavigationRepeat {
     held: u16,
@@ -542,8 +542,8 @@ impl Game {
     }
 
     pub(super) fn native_battle_camera_available(&self) -> bool {
-        // CTitle::InitialSetting runs the same CConfigTopMenuWindow; its
-        // Battle Camera row (step2_00 0x418ED0/0x418F00) is never gated.
+        // The title's initial setting runs the same top menu window; its
+        // Battle Camera row is never gated.
         self.settings_session
             .as_ref()
             .is_some_and(|session| session.caller() == SettingsCaller::NewGame)
@@ -561,7 +561,7 @@ impl Game {
         self.stop_motor_output(false);
         let new_game = caller == SettingsCaller::NewGame;
         // New Game edits the title's live config like Battle Camera below;
-        // the boot memset (0x2B61E4) leaves byte0 bit0 (vibration) clear.
+        // the zeroed boot config leaves byte0 bit0 (vibration) clear.
         let native_vibration = self
             .runtime
             .as_ref()
@@ -569,7 +569,7 @@ impl Game {
             .or(new_game.then_some(false));
         let vibration_available = self.native_vibration_available() || new_game;
         // New Game edits the title's live config: a retained one after a
-        // native reset, otherwise the boot allocation memset at 0x2B61E4.
+        // reset, otherwise the zeroed boot config.
         let native_battle_camera_mode = self
             .runtime
             .as_ref()
@@ -612,7 +612,7 @@ impl Game {
             .then(|| self.retained_title_audio.take())
             .flatten()
             .map(|(audio, _)| audio);
-        // Native IOP sources continue even while settings assets are loading.
+        // The sound driver's sources continue even while settings assets are loading.
         // Keep queued title sounds supplied across this host preparation gap.
         let _title_preparation = title_audio
             .as_ref()
@@ -712,12 +712,12 @@ impl Game {
             if let Some(audio) = &mut self.settings_audio {
                 audio.retain_caller_music(caller_music);
             }
-            // Camp's original confirmation stays on the caller lane through
+            // Camp's own confirmation stays on the caller lane through
             // its outgoing fade and the music hold. Opening this child must
             // not replay it; this lane owns subsequent settings input cues.
         }
-        // The native fade setter has already produced its creation-frame sample.
-        // Advance the child's next UI/audio Run on the following 60 Hz boundary.
+        // The fade setter has already produced its creation-frame sample.
+        // Advance the child's next UI/audio tick on the following 60 Hz boundary.
         self.settings_audio_next_tick = Instant::now() + Duration::from_nanos(16_666_667);
         eprintln!(
             "settings.open caller={caller:?} world_tick={} aspect={:?} fullscreen={}",
@@ -910,8 +910,8 @@ impl Game {
                     self.settings_audio_status = None;
                 }
                 session.mark_edited(id);
-                // Confirm applies at once, as CConfigSettingWindowBase::Decide
-                // does; fullscreen has no keep-or-revert countdown.
+                // Confirm applies at once, as the option windows do;
+                // fullscreen has no keep-or-revert countdown.
                 let result = service.preview(
                     &mut session,
                     &mut HostEffects::new(self).with_effective_known(known),
@@ -1070,13 +1070,13 @@ impl Game {
                             .map(|session| {
                                 lycoris_engine::world::game_mode::NativeVibrationOption {
                                     enabled: session.draft.game.vibration,
-                                    // The host already played Decide's buzz
+                                    // The host already played the decide buzz
                                     // when the row turned On (VibrationPreview).
                                     confirmation: false,
                                 }
                             }),
                         // Save has already refreshed the host draft baseline. Compare
-                        // with the opening native value, including Back -> Save.
+                        // with the opening value, including Back -> Save.
                         self.settings_session
                             .as_ref()
                             .filter(|session| session.native_battle_camera_changed())
@@ -1102,8 +1102,8 @@ impl Game {
             .map(|session| session.draft.game.battle_camera_homing)
         {
             // A session opened outside Camp (the verification entry) has no
-            // Camp request. Queue the same native config write as
-            // a replayable Sync input and wait for its epoch-qualified acceptance.
+            // Camp request. Queue the same config write as a replayable
+            // Sync input and wait for its epoch-qualified acceptance.
             if self.settings_completion.is_some() {
                 return;
             }
@@ -1256,9 +1256,8 @@ impl Game {
             // rebuilds every glyph) is dropped, not caught up. The audio
             // service renders a tick only once it is published, so it stalled
             // with Settings; publishing the missed ticks in a burst would put
-            // the service that far behind every later sound for good (user,
-            // 2026-11-12: the menu sounds fell out of step after a few font
-            // switches). Short hitches, a 30 fps frame included, still catch up.
+            // the service that far behind every later sound for good. Short
+            // hitches, a 30 fps frame included, still catch up.
             let tick = Duration::from_nanos(16_666_667);
             if now > self.settings_audio_next_tick + tick * SETTINGS_CATCH_UP_TICKS {
                 self.settings_audio_next_tick = now;
@@ -2072,7 +2071,7 @@ mod tests {
             "Decide applies at once, with no keep-or-revert countdown"
         );
         assert!(game.settings.fullscreen);
-        // CInitialSetting's Cancel reverts nothing: Back saves like End.
+        // The title's initial setting reverts nothing on Cancel: Back saves like End.
         game.handle_settings_action(NativeSettingsAction::Close(CloseIntent::Back));
         complete_close_after_surface_paint(&mut game);
         assert!(game.settings_session.is_none());

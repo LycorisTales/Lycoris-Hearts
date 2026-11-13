@@ -21,8 +21,8 @@ pub enum DeathCause {
 }
 
 /// Runtime life 5 (authored life 4): the updated engine-local position is
-/// transformed by `particleObject+0x60`, then its world Y is compared with
-/// the life parameter. USA `0x00261CD0..0x00261D10` uses `vf0.w`, so the
+/// transformed by the particle object's matrix, then its world Y is compared
+/// with the life parameter. The transform uses `vf0.w` (1.0), so the
 /// position's age/auxiliary W must not scale the frame's translation.
 pub fn plane_death(
     position: super::Vector,
@@ -34,11 +34,10 @@ pub fn plane_death(
 }
 
 /// How many consecutive steps may leave the frame clock where it was before
-/// the walk gives up. The engine's loop (USA `0x002043B8..0x00204490`) runs
-/// while the clock is `<= 0` with no bound, so a large `gfDt` walks every
-/// frame it covers. Only a walk that stops adding time (zero-length records,
-/// or a clock too negative to change) would spin the console for ever;
-/// hanging is not a faithful reproduction, so that case alone stops here.
+/// the walk gives up. The engine's loop runs while the clock is `<= 0` with
+/// no bound, so a large frame delta walks every frame it covers. Only a walk
+/// that stops adding time (zero-length records, or a clock too negative to
+/// change) would spin for ever, so that case alone stops here.
 pub fn frame_walk_budget(count: usize) -> usize {
     count * 4 + 4
 }
@@ -65,7 +64,7 @@ pub fn step_texture(
     pool.frame_time[slot] -= dt;
     let budget = frame_walk_budget(count);
     let mut stalled = 0;
-    // 204488..204490: `c.le.s clock, 0` loops; NaN leaves the walk.
+    // `c.le.s clock, 0` loops; NaN leaves the walk.
     while pool.frame_time[slot] <= 0.0 {
         let before = pool.frame_time[slot];
         let current = pool.frame[slot];
@@ -89,7 +88,7 @@ pub fn step_texture(
         let clamped = index.clamp(0, count as i32 - 1);
         pool.frame[slot] = clamped;
 
-        // 20446C..20447C: clock + 0x3C888889 * record+0x0C (mul.s, add.s).
+        // clock + 0x3C888889 (1/60) * the record's duration (mul.s, add.s).
         let seconds = sequence
             .get(clamped as usize)
             .map_or(0.0, |record| FRAME_DT * record.duration_ticks());
@@ -109,7 +108,7 @@ pub fn step_texture(
 /// One particle's movement pass and its death test.
 ///
 /// `has_colour` follows the element class: only the colour classes carry the
-/// `+0x60`/`+0x70` pair, and only they run the colour step.
+/// colour speed and acceleration, and only they run the colour step.
 pub fn step_motion(
     pool: &mut Pool,
     slot: usize,

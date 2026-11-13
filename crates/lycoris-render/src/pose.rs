@@ -148,9 +148,9 @@ pub struct NodePose {
     pub visibility: Option<f32>,
 
     pub visibility_gate_enabled: bool,
-    /// The object's sticky `+0x6C` bit 0x40 from CSsfHandler2::SetVisibility
-    /// 312B04/312838, which hides it while the gate is clear (Run 219160
-    /// recomputes the bit only through the gate).
+    /// The object's sticky bit 0x40 from a forced visibility, which hides it
+    /// while the gate is clear (the update recomputes the bit only through the
+    /// gate).
     pub hidden_6c_40: bool,
 
     pub colour_rate: [f32; 4],
@@ -160,7 +160,7 @@ pub struct NodePose {
     /// Publication has already combined the actor's extra programmable alpha
     /// into this renderer value. LIGHTSTATE must not multiply that slot again.
     pub extra_alpha_applied: bool,
-    /// Native SetPersistence's renderer +59D bits0..1, independently of colour.
+    /// The renderer's persistence bits 0..1, independently of colour.
     pub persistence_flags_59d: Option<u8>,
 
     pub rgba_colour: Option<[f32; 3]>,
@@ -346,8 +346,9 @@ impl ScenePose {
         node: usize,
         supplied: lycoris_assets::transform::NodeMatrices,
     ) -> io::Result<lycoris_assets::transform::NodeMatrices> {
-        // CBaseObject ctor1B3D60 sets quaternion W/scale XYZ=1; the replacement
-        // map Root is a constructed CHierarchicalObject, not authored FSS PRS.
+        // A constructed object sets quaternion W and scale XYZ to 1; the
+        // replacement map Root is a constructed hierarchy object, not authored
+        // FSS PRS.
         let identity = TransformChannels {
             rotation: [0.0, 0.0, 0.0, 1.0],
             position: [0.0; 3],
@@ -355,8 +356,8 @@ impl ScenePose {
         };
         if self.background_runtime_root != Some(node) {
             // Character placement already owns position/posture. Its runtime
-            // hierarchy object's +40 scale is independent of that placement:
-            // Line.Run38FA64 stretches a unit model between formation members.
+            // hierarchy object's scale is independent of that placement: the
+            // battle line stretches a unit model between formation members.
             let scale = self.node(node).local_transform(identity).scale;
             let mut result = supplied;
             for matrix in [&mut result.base, &mut result.world] {
@@ -438,8 +439,8 @@ impl ScenePose {
         Ok(())
     }
 
-    /// Publish the retained IDOM +0x40/+0x44 UV modifier pair for one exact
-    /// FSS object. This is separate from polygon +0x7D0 shader UV shift.
+    /// Publish the retained IDOM UV modifier pair for one exact FSS object.
+    /// This is separate from the polygon object's shader UV shift.
     pub fn set_node_uv_modifier(
         &mut self,
         tree_offset: usize,
@@ -555,9 +556,10 @@ impl ScenePose {
         Ok(())
     }
 
-    /// USA1CE910: each object's +200 is multiplied by its parent's inherited
-    /// value only when +20C bit0x200 is set. CreateTree copies source +14 to
-    /// +20C (23BC28/23BE50); runtime-root +200 starts at one (1CF0A4).
+    /// Each object's visibility is multiplied by its parent's inherited value
+    /// only when flag bit 0x200 is set. Tree creation copies the FSS record's
+    /// `+0x14` flags into the object; the runtime root's visibility starts at
+    /// one.
     pub(crate) fn inherited_visibilities(&self, tree: &ssf::Tree<'_>) -> io::Result<Vec<f32>> {
         let hierarchy = tree.hierarchy()?;
         let mut parents = hierarchy.parents;
@@ -582,9 +584,8 @@ impl ScenePose {
             let node = &tree.nodes[index];
             let local = match self.node(index).visibility {
                 Some(value) => value,
-                // CSsfHandler::CreateTree's SetVisibility(+0x20) classes: type 1
-                // (USA 23B354), type 8 (23B874) and the shared 6/9 case
-                // (23BFF8, SetVisibility 23C094).
+                // Tree creation sets visibility from the record for type 1, type
+                // 8 and the shared 6/9 case.
                 None if matches!((node.category(), node.node_type()), (0 | 2, 1 | 6 | 8 | 9)) => {
                     node.floats::<1>(0x20)?[0]
                 }
@@ -619,9 +620,8 @@ impl ScenePose {
         Ok(())
     }
 
-    /// Ungated objects CSsfHandler2::SetVisibility 312B04/312838 wrote: the
-    /// `+0x200` their gated children inherit and the sticky bit 0x40. The gate
-    /// stays as authored.
+    /// Ungated objects a forced visibility wrote: the visibility their gated
+    /// children inherit and the sticky bit 0x40. The gate stays as authored.
     pub fn set_forced_visibilities<I>(&mut self, count: usize, values: I) -> io::Result<()>
     where
         I: IntoIterator<Item = (u32, f32, bool)>,
@@ -693,10 +693,10 @@ impl ScenePose {
         Ok(())
     }
 
-    /// The background CAutoRateManager's per-object rows: colour lanes
+    /// The background auto-rate manager's per-object rows: colour lanes
     /// multiply the renderer quad as [`Self::multiply_node_alphas`] does;
-    /// visibility and scale replace the object's +0x200 and local scale as
-    /// PlayVisibilityAnimOne / PlayScaleAnimOne write them.
+    /// visibility and scale replace the object's visibility and local scale as
+    /// the visibility and scale animations write them.
     pub fn apply_background_object_rates(
         &mut self,
         count: usize,
@@ -1015,9 +1015,9 @@ impl ScenePose {
         )
     }
 
-    /// Apply native hierarchy SetPosition stores before the FAS controllers.
+    /// Apply hierarchy position stores before the FAS controllers.
     /// A position-axis channel keeps the unselected stored lanes; a whole
-    /// position channel replaces the store, exactly as a later SetValue call.
+    /// position channel replaces the store, exactly as a later value store.
     pub fn apply_with_set_positions(
         tree: &ssf::Tree<'_>,
         tree_offset: usize,
@@ -1322,13 +1322,13 @@ impl ScenePose {
                         .get_mut(lane)
                         .ok_or_else(|| invalid("scale axis outside triple"))? = Some(value);
                 }
-                // SetValue2180x0023A030 /2200x0023A110 call+A4/+A8.
+                // Value ids 218 and 220 set the wave filter's amplitudes.
                 (218, Row::Vector(value)) => node.wave_filter.amplitudes = Some(value),
                 (220, Row::Vector(value)) => node.wave_filter.angles = Some(value),
-                // SetValue2280x0023A4E8 patches packed innercolour+0x28C.
+                // Value id 228 patches the packed inner colour's alpha.
                 (228, Row::Scalar(value)) => node.wave_filter.inner_alpha = Some(value),
-                // SetValue234/236 store the block filter's two three-word waves;
-                // SetValue244 patches the packed top alpha byte at +0x298.
+                // Value ids 234/236 store the block filter's two three-word
+                // waves; id 244 patches the packed top alpha byte.
                 (234, Row::Vector(value)) => node.block_filter.first_wave = Some(value),
                 (236, Row::Vector(value)) => node.block_filter.second_wave = Some(value),
                 (244, Row::Scalar(value)) => node.block_filter.alpha = Some(value),
@@ -1718,14 +1718,11 @@ pub fn prepare_posed<'a>(
 
 /// [`prepare_posed`] with its **pose-independent stage retained** in `unpack`.
 ///
-/// The two calls are the same function: the only difference is where the VIF
-/// unpack of each attached `FPS` comes from. `prepare_posed` runs
-/// [`lycoris_formats::model::prepare`] per node per call; this one asks
-/// [`PackageUnpack`] for the same result and re-runs the unpack only when the
-/// cache does not hold it. Everything downstream — `evaluate_tree_posed`, the
-/// physique palette, `deform_meshes`, the per-vertex world transform, the
-/// budget arithmetic and the emitted [`lycoris_assets::assembly::Instance`]
-/// list — is one body, so the two paths cannot produce different geometry.
+/// The two calls are the same function: only the VIF unpack of each attached
+/// `FPS` comes from [`PackageUnpack`] instead of
+/// [`lycoris_formats::model::prepare`], re-run only when the cache does not
+/// hold it. Everything downstream is one body, so the two paths cannot produce
+/// different geometry.
 ///
 /// `unpack` must be the one belonging to *these* `segments`; it checks that
 /// itself against the package identity it was last filled from and empties
@@ -1756,9 +1753,9 @@ pub fn prepare_posed_geometry_retained<'a>(
     prepare_posed_staged(segments, root, mode, limits, pose, Some(unpack), false)
 }
 
-/// Keep stored vertex colours before renderer +580 multiplication. Native
-/// PrepareLight combines that multiplier with the manager and caps alpha;
-/// the subsequent VU shader multiplies each stored vertex exactly once.
+/// Keep stored vertex colours before the renderer's colour multiplier. Light
+/// preparation combines that multiplier with the manager and caps alpha; the
+/// subsequent VU shader multiplies each stored vertex exactly once.
 pub fn prepare_posed_retained_for_lighting<'a>(
     segments: &[lycoris_formats::chain::Segment<'a>],
     root: lycoris_assets::transform::NodeMatrices,
@@ -2135,9 +2132,9 @@ fn apply_morph_modifiers(
     Ok(())
 }
 
-/// CWaveModifier::ApplyModifier 26D0C0 replaces each vertex's y and normal
-/// from its cell; CNormalWaveModifier::ApplyModifier 1EF540 replaces the
-/// normal. Each record's cells come from GetNeedDataPointer in record order.
+/// The wave modifier replaces each vertex's y and normal from its cell; the
+/// normal-wave modifier replaces the normal. Each record's cells come in record
+/// order.
 fn apply_wave_modifiers(
     tree: &ssf::Tree<'_>,
     hierarchy: &lycoris_formats::ssf::Hierarchy,
@@ -2312,19 +2309,16 @@ struct UnpackScope {
     limits: (usize, usize, usize),
 }
 
-/// One package's retained pose-independent unpack, keyed by
-/// `(tree segment, attached segment)` and bounded by a byte budget.
+/// One package's retained pose-independent unpack, keyed by `(tree segment, attached segment)` and
+/// bounded by a byte budget.
 ///
-/// **Where it lives.** Beside the package's retained content — the scene pass
-/// keeps one per `PackageBuild` — so it is released exactly when that content
-/// is: a scene rebuild, or a slot whose package changed. That is the eviction
-/// rule; the budget below is the ceiling on what one package may hold before
-/// the cache stops retaining and goes back to unpacking per call.
+/// It lives beside the package's retained content (one per `PackageBuild`), so it is released
+/// exactly when that content is: a scene rebuild, or a slot whose package changed. The budget is
+/// the ceiling on what one package may hold before the cache goes back to unpacking per call.
 ///
-/// **What it may not do.** Serve a different package's records. Every entry
-/// records the address and length of the segment bytes it was unpacked from and
-/// is refused if the segment now offered is not the same bytes, and the whole
-/// cache is emptied when the package chain, the scale-flag mode or the limits
+/// It never serves a different package's records: every entry records the address and length of the
+/// segment bytes it was unpacked from and is refused if the segment now offered is not the same
+/// bytes, and the whole cache is emptied when the package chain, the scale-flag mode or the limits
 /// move. A refused entry is re-unpacked, never approximated.
 #[derive(Debug)]
 pub struct PackageUnpack {
@@ -2388,24 +2382,16 @@ impl PackageUnpack {
         }
     }
 
-    /// Hand one call's instances back so their geometry buffers are reused by
-    /// the next.
+    /// Hand one call's instances back so their geometry buffers are reused by the next.
     ///
-    /// Each mesh goes back to the **record it came from** — the entry key is
-    /// the instance's own `(tree segment, attached segment)` and the slot is
-    /// its record index — so a returned buffer's triangles, UVs and stored
-    /// colours are still that record's and are not copied again. Its positions
-    /// and normals are last tick's posed ones and are overwritten from the
-    /// retained unpack before the buffer is handed out; a slot whose shape no
-    /// longer matches the record is refilled whole
-    /// ([`lycoris_formats::model::Unpacked::to_prepared_pooled`]).
+    /// Each mesh goes back to the **record it came from** (keyed by its own segments and record
+    /// index), so a returned buffer's triangles, UVs and stored colours are not copied again; its
+    /// positions and normals are overwritten from the retained unpack, and a slot whose shape no
+    /// longer matches is refilled whole.
     ///
-    /// **Only hand back what this cache handed out**, unmodified except for
-    /// the positions and normals the pose stage rewrites. An instance from
-    /// anywhere else, or one whose static streams were edited, would put a
-    /// buffer holding another record's triangles into that record's slot.
-    /// Instances with no attachment — a standalone `FPS` package, which this
-    /// path never prepares — are dropped rather than filed.
+    /// **Only hand back what this cache handed out**, unmodified except for the posed positions and
+    /// normals; anything else would put another record's triangles into that record's slot.
+    /// Instances with no attachment are dropped rather than filed.
     pub fn recycle(&mut self, instances: Vec<lycoris_assets::assembly::Instance<'_>>) {
         for instance in instances {
             let Some(attachment) = instance.attachment else {
@@ -2762,7 +2748,7 @@ impl ScenePose {
         self.nodes.len()
     }
 
-    /// Paint identity including GetInheritVisibility branch outcomes. The
+    /// Paint identity including inherited-visibility branch outcomes. The
     /// source tree is fixed by the package cache key; binary writes already
     /// have distinct local identities, so only fractional visibility or
     /// runtime parent links require the extra hierarchy walk.

@@ -54,10 +54,9 @@ fn speed(world: &mut World, number: u16, value: f32) {
     }
 }
 
-/// USA CCharacterPerson::TraverseScheduleList 38A370 (step1_01), the
-/// forward pass of Command_12 2CCBD0: a person with a schedule (+258) and an
-/// end time (+33C != -1) at or before clock0 (`cfg+08`) mod a day gets
-/// +340 = -1.
+/// The forward schedule pass of command 0x12: a person with a schedule and an
+/// end time (not -1) at or before the world clock mod a day gets its last
+/// clock reset to -1.
 pub(crate) fn traverse(world: &mut World, number: u16) {
     let now = (world.map.world_clock.counters[0] as u32) % crate::world::clock::DAY_TICKS as u32;
     if let Some(p) = world.persons.get_mut(number) {

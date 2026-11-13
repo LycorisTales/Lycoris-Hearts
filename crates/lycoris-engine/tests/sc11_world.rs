@@ -1,4 +1,4 @@
-//! Production WorldHost coverage for native type-6 mixed waits and particle count.
+//! Production WorldHost coverage for type-6 mixed waits and particle count.
 use lycoris_core::{DiskIndex, GameBuild};
 use lycoris_engine::{
     actors::CreateOutcome,
@@ -97,8 +97,8 @@ fn particle_owner(world: &mut World, id: lycoris_engine::actors::ActorId) -> io:
     Ok(())
 }
 
-/// Install a selected FSS model and its live +0x200 fields as a coherent
-/// handler/snapshot pair. Command32's omitted-from arm reads this existing
+/// Install a selected FSS model and its live visibility fields as a coherent
+/// handler/snapshot pair. Command 0x32's omitted-from arm reads this existing
 /// object state; a name-only AutoRate layout cannot supply its constructor.
 fn install_visibility_snapshot(
     actor: &mut lycoris_engine::actors::Actor,
@@ -155,7 +155,7 @@ fn earlier_motion_holds_before_later_idle_arms_and_restores() -> io::Result<()> 
         .movement
         .move_position([0.0; 3], [10.0, 0.0, 0.0], 10.0, 1.0);
     let saved = WorldState::capture(&world);
-    let mut wait = record(0x0086); // motion, status bit, particle, in native order
+    let mut wait = record(0x0086); // motion, status bit, particle, in engine order
     let original = wait;
     assert_eq!(check(&mut world, &mut wait), (Some(true), None));
     assert_eq!(
@@ -480,7 +480,7 @@ fn main_wait_reads_parked_ring_before_idle_running_clip_and_restores() -> io::Re
 }
 
 #[test]
-fn native_command_32_visibility_selection_uses_authored_child_order() -> io::Result<()> {
+fn command_32_visibility_selection_uses_authored_child_order() -> io::Result<()> {
     use lycoris_engine::{
         auto_rate_named::{AutoRateModelLayout, AutoRateModelNode, AutoRateNodeClass},
         commands::{
@@ -532,7 +532,7 @@ fn native_command_32_visibility_selection_uses_authored_child_order() -> io::Res
     };
     world.actors.get_mut(id).unwrap().data_attached = true;
     // The AutoRate hierarchy and the live colour/snapshot owner describe the
-    // same selected FSS ordinals; every omitted-from read has a +0x200 value.
+    // same selected FSS ordinals; every omitted-from read has a visibility value.
     let colour_nodes = assets
         .0
         .nodes
@@ -617,7 +617,7 @@ fn native_command_32_visibility_selection_uses_authored_child_order() -> io::Res
         .unwrap()
         .auto_rate
         .clear_node_visibilities();
-    // Empty inclusive names clear bit25 before the per-id call.
+    // Empty inclusive names clear bit 25 before the per-id call.
     world.execute(&mut assets, command(b"", 0x02))?;
     let rows = world.actors.get(id).unwrap().auto_rate.node_visibilities();
     assert_eq!(

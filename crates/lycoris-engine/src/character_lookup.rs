@@ -2,18 +2,18 @@ use std::io;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CharacterCreationSlot {
-    /// Native error01AB, null fallback.
+    /// The number is out of range; nothing is created.
     InvalidNumber,
-    /// Native error01B2, existing-character fallback. No reinitialization.
+    /// The character already exists and is returned without reinitialization.
     Duplicate(usize),
-    /// Native error01B7, null fallback.
+    /// Every slot is taken; nothing is created.
     Full,
     Free(usize),
 }
 
-/// CreateCharacter299290's selection phase. The manager's high-water mark
-/// (+0x10, USA 282E40/2827C0) bounds duplicate lookup, not the live count;
-/// GetEmptyCharacterClass297480 scans all196 slots.
+/// Character creation's slot selection. The manager's high-water mark bounds
+/// the duplicate lookup, not the live count; the free-slot scan covers all 196
+/// slots.
 pub fn creation_slot(
     slots: &[CharacterIdentity; 196],
     active_count: usize,
@@ -38,8 +38,9 @@ pub fn creation_slot(
         .map_or(CharacterCreationSlot::Full, CharacterCreationSlot::Free))
 }
 
-/// GetEmptyCharaID297300. Collect variants in live-slot order, then restart
-/// the collision scan after each increment. This does not reserve a slot.
+/// The first free variant of a character number. Collect variants in
+/// live-slot order, then restart the collision scan after each increment. This
+/// does not reserve a slot.
 pub fn empty_variant(
     slots: &[CharacterIdentity],
     number: u32,
@@ -63,9 +64,9 @@ pub fn empty_variant(
     while occupied[..count].contains(&candidate) {
         candidate = candidate.wrapping_add(1);
     }
-    // USA2810A8..2810B4 masks an overflowing candidate without a report
-    // (only debug raises error0580). Mask0 thus returns `initial` exactly,
-    // and a wrapped collision reaches CreateCharacter's duplicate fallback.
+    // An overflowing candidate is masked without a report. Mask 0 thus
+    // returns `initial` exactly, and a wrapped collision reaches character
+    // creation's duplicate fallback.
     if candidate & !mask != 0 {
         candidate &= mask;
     }
@@ -77,7 +78,7 @@ pub fn empty_variant(
 pub struct CharacterIdentity {
     /// Zero denotes an unused slot.
     pub number: u32,
-    /// Entire native word at character+4, not just its low variant byte.
+    /// The whole packed identity word, not just its low variant byte.
     pub packed: u32,
 }
 
@@ -95,9 +96,8 @@ pub fn find_character(
             "character slot count exceeds196",
         ));
     }
-    // USA 280ED8..280EE8 returns null for character 0 without a report, and
-    // every caller treats that as not found (Command_20 2D4154 goes on to
-    // CreateCharacter, which returns null for 0 at 282DB0).
+    // Character 0 is not found, without a report; callers treat it as absent
+    // (and character creation refuses 0 as well).
     if number == 0 {
         return Ok(None);
     }

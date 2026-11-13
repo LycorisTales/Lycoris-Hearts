@@ -11,7 +11,7 @@ pub const NODE_KIND: u8 = 0x0b;
 pub const CONSTRUCTED: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 pub const FORCED_SCALE_FLAGS: u16 = 0x01c0;
-/// Controller-table entries whose handlers write `gpLightManager+0x310`.
+/// Controller-table entries whose handlers write the light manager's ambient.
 pub const AMBIENT_CHANNEL_TYPES: [i16; 3] = [0x4f, 0x50, 0x51];
 
 /// Default day frame when none is supplied: zero (midnight). This is an explicit application
@@ -45,12 +45,12 @@ pub struct AmbientRecord {
     pub segment_index: usize,
     /// Offset of the opcode word inside that segment.
     pub offset: usize,
-    /// `+0x00`/`+0x04`/`+0x08` as stored, so a negative zero survives.
+    /// Words 0x00, 0x04 and 0x08 as stored, so a negative zero survives.
     pub colour_bits: [u32; 3],
-    /// `+0x0C`..`+0x1B`. **No located handler reads these** (audit finding 7);
-    /// they are non-zero and vary between authoring families.
+    /// Bytes 0x0C..0x1B. **Nothing reads these**; they are non-zero and vary
+    /// between authoring families.
     pub unread: [u8; 16],
-    /// `+0x1C`, whole word.
+    /// Word 0x1C, whole.
     pub kind_word: u32,
 
     pub authored_scale_flags: bool,
@@ -59,7 +59,7 @@ pub struct AmbientRecord {
 impl AmbientRecord {
     /// Decode one `0x20`-byte opcode-4 payload.
     ///
-    /// A `+0x1C` low byte other than [`NODE_KIND`] is **not** an error here:
+    /// A word-0x1C low byte other than [`NODE_KIND`] is **not** an error here:
     /// the handler stores the ambient before it makes that test, so the colour
     /// is still the value the manager holds. It is reported instead, through
     /// [`Self::accepted_by_create_tree`].
@@ -196,11 +196,11 @@ pub fn seed_from_package(
     Ok(seed)
 }
 
-/// One channel of the slot-4 animation that writes `gpLightManager+0x310`.
+/// One channel of the slot-4 animation that writes the light manager's ambient.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AmbientChannel {
     pub track: String,
-    /// Channel `+0x04`, one of [`AMBIENT_CHANNEL_TYPES`].
+    /// The channel's type word (offset 0x04), one of [`AMBIENT_CHANNEL_TYPES`].
     pub type_id: i16,
 
     pub slot: u8,
@@ -227,8 +227,8 @@ pub enum DayWriter {
         tracks: usize,
         channels: usize,
     },
-    /// A live ambient channel. The day clock rewrites `+0x310` every tick and
-    /// this workspace has no FAS sampler, so no ambient can be claimed.
+    /// A live ambient channel. The day clock rewrites the manager ambient every
+    /// tick and no FAS sampler is available here, so no ambient can be claimed.
     Present {
         channels: Vec<AmbientChannel>,
     },
@@ -243,7 +243,7 @@ impl DayWriter {
         match self {
             Self::NoSlot => "no slot 4".to_owned(),
             Self::NotAnAnimation => "slot 4 carries no HFAS header".to_owned(),
-            Self::Refused { reason } => format!("slot 4 refused by CreateControllers: {reason}"),
+            Self::Refused { reason } => format!("slot 4 refused by controller creation: {reason}"),
             Self::NoAmbientChannel { tracks, channels } => format!(
                 "slot 4 animation has {tracks} tracks and {channels} channels, none of type 0x4F/0x50/0x51"
             ),
@@ -390,7 +390,7 @@ pub fn sample_day_channels(
     )
 }
 
-/// Direct native controller frame. No global120 wrapping or tick recovery;
+/// Direct controller frame. No 120-frame wrapping or tick recovery;
 /// each selected SAF channel applies its own authored before/after modes.
 pub fn sample_channels_at_frame(
     slot4: Option<&[u8]>,
@@ -463,9 +463,9 @@ pub enum AmbientSource {
     AuthoredSeed,
 
     DayChannel,
-    /// Mutable USA background/environment save owner.
+    /// The mutable background/environment save owner.
     RetainedEnvironment,
-    /// An ambient channel rewrites `+0x310` every tick and the sampler refused
+    /// An ambient channel rewrites the manager ambient every tick and the sampler refused
     /// it at this frame. The seed is reported but is **not** engine state.
     DayClockUndecoded,
     /// The operator named the value on the command line.
@@ -509,7 +509,7 @@ pub struct MapAmbient {
     /// The slot-4 ambient channels at [`Self::day_frame`], when the package
     /// carries any. `None` is "nothing to sample", not "nothing sampled".
     pub channel: Option<ChannelSample>,
-    /// `gpLightManager+0x310`.
+    /// The light manager's ambient colour.
     pub manager_310: [f32; 4],
     /// The opcode-4 seed alone, before the channel overwrote it. Kept so a
     /// report can show both halves rather than only the product.
@@ -615,7 +615,7 @@ impl MapAmbient {
             String::new()
         } else {
             format!(
-                "; WARNING: {} record(s) carry +0x1C low byte {:#04x} instead of {NODE_KIND:#04x}, so create tree returns zero and attach data main abandons this map",
+                "; WARNING: {} record(s) carry +0x1C low byte {:#04x} instead of {NODE_KIND:#04x}, so the scene tree is not created and this map is abandoned",
                 refused.len(),
                 refused.first().map_or(0, |record| record.node_kind())
             )
@@ -647,7 +647,7 @@ impl MapAmbient {
                     )
                 };
                 format!(
-                    "; slot-4 ambient channel at back ground process frame {}: colour {:?}, lanes {:?} over seed [{}, {}, {}]{refused}",
+                    "; slot-4 ambient channel at background animation frame {}: colour {:?}, lanes {:?} over seed [{}, {}, {}]{refused}",
                     sample.frame,
                     sample.colour,
                     sample.lanes,
@@ -658,7 +658,7 @@ impl MapAmbient {
             }
         };
         format!(
-            "gpLightManager+0x310 = [{}, {}, {}, {}] ({}), day frame {} = {}s, {} schedule(s) with {} band(s), {band}; scene asset handler+0x9E = {} so set standard parameter uses {scale_flags} scale flags; {writer}{sampled}{warning}",
+            "ambient colour = [{}, {}, {}, {}] ({}), day frame {} = {}s, {} schedule(s) with {} band(s), {band}; the scene's authored scale flag is {} so the standard parameters use {scale_flags} scale flags; {writer}{sampled}{warning}",
             colour[0],
             colour[1],
             colour[2],

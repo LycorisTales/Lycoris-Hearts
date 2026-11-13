@@ -399,10 +399,10 @@ fn completed_battle_map_allows_authored_field_fade_in_and_checkpoint_replay() ->
     impl crate::world::EventAssets for FieldInitializer {
         fn map_script(&mut self, map: u32, script: u32) -> io::Result<Option<Arc<[u8]>>> {
             assert_eq!((map, script), (163, 0));
-            // Original USA RLF369, nested map script0 offsets294..2AC:
-            // if flag270==1 skip Command67(F010000A), otherwise FadeIn
-            // from the current fade's RGB to transparent over ten Runs.
-            // The excerpt retains the native condition/displacement words.
+            // Map 163's script 0, bytes 0x294..0x2AC: when flag 270 is 1,
+            // skip command 0x67, otherwise fade in from the current fade's
+            // RGB to transparent over ten Runs. The excerpt keeps the disc's
+            // condition and displacement words.
             Ok(Some(
                 [
                     0x0144_5645u32,

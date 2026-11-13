@@ -32,7 +32,7 @@ fn strict_query_failure_rolls_back_earlier_system_store() -> io::Result<()> {
 }
 
 #[test]
-fn authored_system_flag_survives_a_restore_during_native_wait() -> io::Result<()> {
+fn authored_system_flag_survives_a_restore_during_a_time_wait() -> io::Result<()> {
     let mut words = vec![0, 0];
     words.extend([common::header(0x14, 3, 0, true), 0xf30, 11, 1]);
     // Type1 time wait uses its owned countdown, no asset manager involved.

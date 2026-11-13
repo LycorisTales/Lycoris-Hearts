@@ -2,17 +2,13 @@
 //!
 //! The GS blends `((Cs - Cd) * As >> 7) + Cd` on integer bytes, which no
 //! fixed-function blend reproduces, so the scene reads Cd in the shader from a
-//! snapshot of the target: one pass per dependency layer, or the ordered-Alpha
-//! engine. A tile-based Apple GPU pays a whole-target load and store for each
-//! of those pass breaks. It can instead hand a fragment shader its own sample
-//! of the colour attachment, in primitive order (programmable blending), so
-//! Alpha draws stay in the ordinary pass.
+//! snapshot of the target, and a tile-based GPU pays a load and store for each
+//! such pass break. Programmable blending instead hands the fragment shader its
+//! own sample of the colour attachment, so Alpha draws stay in one pass.
 //!
-//! wgpu has no such shader input. `fs_feedback` is therefore translated here
-//! to MSL with the naga wgpu itself uses and the options wgpu-hal passes it,
-//! so `shade_fragment` and the blend compile to the same code, and only its
-//! snapshot read becomes a `[[color(0)]]` argument. The result is created as a
-//! passthrough module (`lycoris_platform::metal`).
+//! wgpu has no such shader input, so `fs_feedback` is translated here to MSL
+//! with wgpu's own naga options, and only its snapshot read becomes a
+//! `[[color(0)]]` argument of a passthrough module (`lycoris_platform::metal`).
 use super::*;
 
 const FEEDBACK: &str = "@fragment\nfn fs_feedback(";

@@ -165,8 +165,8 @@ fn miss_locks_but_skips_all_records_counters_and_chains() {
 #[test]
 fn critical_multiplier_applies_once_per_swing_with_fixed_rng_order() {
     let mut rows = roster();
-    // _DoDamage hit-back, physical hit, RandomFloat, critical, low-damage voice.
-    // The native critical branch is ratio difference + roll >=95.
+    // Draw order: hit-back, physical hit, random float, critical, low-damage voice.
+    // The critical branch is ratio difference + roll >=95.
     let initial = words(&[0, 0, 0, 99, 99]);
     let mut random = initial.clone();
     let first = resolve_hit(
@@ -410,7 +410,7 @@ fn successful_damage_sets_inertia_then_requests_motion_without_knockback_restart
 }
 
 /// Accepts every special effect without changing anything (the cure arm runs
-/// SetQueerState(0) through the effect owner, 39C010).
+/// a cleared ailment through the effect owner).
 struct AcceptEffects;
 impl HitEffects for AcceptEffects {
     fn execute(
@@ -425,7 +425,7 @@ impl HitEffects for AcceptEffects {
 
 #[test]
 fn cure_by_damage_rolls_even_when_the_reaction_is_damage() {
-    // _DoDamage 39BF94..39BFFC: the cure flag starts as reaction==2, then a
+    // Damage: the cure flag starts as reaction==2, then a
     // separate Random(100) < 25 is drawn for any non-Volty hit whose
     // ailment is at least 180 old.
     let draws = |elapsed: f32| {
@@ -464,7 +464,7 @@ fn cure_by_damage_rolls_even_when_the_reaction_is_damage() {
 
 #[test]
 fn low_damage_victim_voice_compares_damage_unsigned() {
-    // _DoDamage 39C5B8..39C5D4: `sltu damage, HPMax/20`. A negative damage
+    // Damage: `sltu damage, HPMax/20`. A negative damage
     // (alleviation above 100) is a huge unsigned value: no roll, no 0xD5.
     let mut rows = roster();
     rows[1].order.flags = OrderFlags(1 << 23);
@@ -488,7 +488,7 @@ fn low_damage_victim_voice_compares_damage_unsigned() {
 
 #[test]
 fn hit_direction_uses_the_libm_atan2f_on_ee_differences() {
-    // _DoDamage 39B800/39B808 `sub.s`, then atan2f 121678 (11F0B8).
+    // Damage: `sub.s`, then atan2f.
     let mut rows = roster();
     rows[0].position = [1.0, 0.0, 2.0];
     rows[1].position = [4.0, 0.0, 6.0];
@@ -496,7 +496,7 @@ fn hit_direction_uses_the_libm_atan2f_on_ee_differences() {
         hit_direction(&rows[1], &rows[0], false).to_bits(),
         crate::world::fall_ground::atan2f(3.0, 4.0).to_bits()
     );
-    // 39B82C `add.s` truncates pi + 1: 0x408487ED, where IEEE rounding to
+    // `add.s` truncates pi + 1: 0x408487ED, where IEEE rounding to
     // even would give 0x408487EE.
     rows[1].yaw = 1.0;
     assert_eq!(

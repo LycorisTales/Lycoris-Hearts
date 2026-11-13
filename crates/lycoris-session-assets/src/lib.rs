@@ -212,8 +212,8 @@ impl EventFiles {
         let mut out = Vec::new();
         for slot in 0..kods.count {
             // A slot pointing past the record holds nothing loadable; it is
-            // left out without hiding the others (GetKodsAddress, USA
-            // 0x304DD0, resolves one slot at a time).
+            // left out without hiding the others (each slot resolves on its
+            // own).
             if matches!(kods.internal_address(slot), Ok(Some(_))) {
                 out.push(slot);
             }
@@ -471,8 +471,7 @@ impl VoiceLengths {
     }
 }
 
-/// The battle overlay's window tables (USA 3F2CC0.., 4264 bytes) for `build`,
-/// as the battle reads them.
+/// The battle window tables (4264 bytes) for `build`, as the battle reads them.
 #[must_use]
 pub fn battle_window_native(build: GameBuild) -> &'static [u8] {
     embedded::battle_window_native(build)
@@ -572,7 +571,7 @@ pub fn parse_voice_lip(bytes: &[u8]) -> io::Result<Option<VoiceLipEnvelope>> {
 
 /// How one decoded `RMF1` container is addressed. Modes 2 and 3 key on the
 /// event file/script or displayed map. Mode 1 keys on the character disk file
-/// and the live action-data id `_get_act_data` read before selecting kind-7
+/// and the live action-data id read before selecting kind-7
 /// member 1.
 type RmfKey = (u8, i32, u32);
 
@@ -605,7 +604,7 @@ struct LandscapeCache {
     bytes: Arc<Vec<u8>>,
     geometry_digest: [u8; 32],
     /// Complete immutable normal-triangle census; visibility is deliberately
-    /// ignored. USA 2B3B00 copies triangle+8, 273234 preserves its exit byte.
+    /// ignored. The triangle's exit byte is copied and preserved.
     exit_contacts: u64,
 
     states: Vec<lycoris_assets::landscape::GroupState>,
@@ -685,7 +684,7 @@ struct SceneCameraEntry {
     target_name: Option<[u8; CAMERA_NAME_BYTES]>,
     target_position: Option<[f32; 3]>,
     target_local_object: Option<lycoris_engine::camera_runtime::SceneObject>,
-    /// The record's +4 target node is nonzero (CreateTree 23BD08..23BD10).
+    /// The record's +4 target node is nonzero.
     has_target: bool,
 }
 
@@ -701,10 +700,9 @@ struct SceneCameraTable {
     animation: Option<Arc<[u8]>>,
 }
 
-/// SettingMap's HaltAnimation calls set +3 bit 0x10, which SetValues skips
-/// (2201BC), on every entry of a node whose name starts with one of the
-/// eight prefixes at 329300 (274600..274624) or is one of the four names at
-/// 329330 (274828).
+/// Map setup halts animation by setting +3 bit 0x10, which the background pass
+/// skips, on every entry of a node whose name starts with one of eight prefixes
+/// or is one of four names.
 fn halted_by_setting_map(name: &[u8]) -> bool {
     const PREFIXES: [&[u8]; 8] = [
         b"WLD_",
@@ -882,9 +880,8 @@ type ModelKey = (u32, Option<u8>);
 /// published tick; every answer *this* type gives is a simulation input, which
 /// is why exactly one implementation of it exists.
 ///
-/// The caches are provider cost, not engine behaviour: each is "read at most
-/// once per session", so a seek that replays a span re-uses what the first pass
-/// decoded and answers identically the second time.
+/// The caches are provider cost, not engine behaviour: each is read at most
+/// once per session, so a replayed span answers identically the second time.
 type ActionScriptKey = (u32, u16, u8, Option<u32>);
 type ActionScriptCache = BTreeMap<ActionScriptKey, Option<Arc<[u8]>>>;
 
@@ -898,16 +895,17 @@ pub struct SourceAssets {
     /// Buffers read back for a loading state, while the load holds them.
     disc_reads:
         std::collections::HashMap<lycoris_core::snapshot::disc::DiscKey, std::sync::Weak<[u8]>>,
-    /// Snapshot of native eight-row selection; synchronized at the session boundary.
+    /// Snapshot of the eight-row selection; synchronized at the session boundary.
     packing_files: lycoris_engine::world::packing_files::PackingFiles,
     /// Present for [`SourceAssets::open`], which captures the same revision
     /// stamped into `PreparedIdentity`. Direct fixture providers have no
     /// source-qualified initializer until their caller supplies one.
     source_revision: Option<String>,
-    /// Exact USA Main/step0 proof prepared by open; fixtures remain unqualified.
+    /// Exact startup proof prepared by open; fixtures remain unqualified.
     persistence_identity: Option<[u8; 32]>,
     host_aa_identity: Option<[u8; 32]>,
-    /// Immutable USA combat tables and all authored AI lists, admitted outside Run.
+    /// Immutable combat tables and all authored AI lists, admitted outside the
+    /// update.
     combat_source: combat_source::Cache,
     sound_banks: combat_sound::Cache,
     native_sound_banks: native_sound_banks::Cache,
@@ -947,11 +945,11 @@ pub struct SourceAssets {
     /// Decoded map script tables, keyed by map number. A map's slot-2 archive
     /// is decoded at most once per session.
     map_scripts: BTreeMap<u32, Option<Arc<Vec<u8>>>>,
-    /// Character action scripts after `_get_act_data` has supplied the live
-    /// action-data id: `(disk, action, member, nested script)`.
+    /// Character action scripts once the live action-data id is known:
+    /// `(disk, action, member, nested script)`.
     ///
     /// Member 2/0 contains a Kods table for mode 2/4; member 5/4 is the direct
-    /// mode C/D EVD. Keeping absent answers is important: a missing native
+    /// mode C/D EVD. Keeping absent answers is important: a missing
     /// record stays missing on replay instead of being replaced by another
     /// entry from the entity archive.
     action_scripts: ActionScriptCache,
@@ -1019,7 +1017,7 @@ pub struct SourceAssets {
     map_object_displays: BTreeMap<u32, Option<Arc<lycoris_engine::world::map_display::Pack>>>,
     map_object_animations:
         BTreeMap<u32, Option<Arc<lycoris_engine::world::map_object_animation::Pack>>>,
-    /// Prepared actual SAF kind-10 controllers for native selector-14 queries.
+    /// Prepared actual SAF kind-10 controllers for selector-14 queries.
     map_animation_sections: BTreeMap<u32, Option<map_object_animation::Sections>>,
 
     map_fog_colours: BTreeMap<u32, Option<fog::PreparedFogColour>>,
@@ -1167,7 +1165,7 @@ impl SourceAssets {
                 length,
             },
         );
-        // Provider cache lifetime is separate from the eight live native rows.
+        // Provider cache lifetime is separate from the eight live rows.
         // The row and checkpoint retain their Arc when this cache evicts it.
         if self.prepared_packing_files.len() >= 8 {
             if let Some(oldest) = self.prepared_packing_files.keys().next().copied() {
@@ -1184,7 +1182,7 @@ impl SourceAssets {
         self.prepared_packing_files.get(&file).cloned()
     }
 
-    /// Synchronize the native data-center rows after a command or checkpoint
+    /// Synchronize the data-center rows after a command or checkpoint
     /// restore. Cached character decodes made under an older row selection
     /// cannot be reused for a later character creation.
     pub fn sync_packing_files(
@@ -2274,13 +2272,12 @@ impl SourceAssets {
         })
     }
 
-    /// SearchCamera (USA 27A8E8) and SearchName (27A820) over one map's
-    /// slot-3 tree, for [`EventAssets::camera_scene_names`]. The camera half
-    /// is the bound camera table CreateTree's type-3 nodes already gave this
-    /// provider; the target half is any node of that name, since SearchName
-    /// walks every node of a named tree (239A08..239A4C) rather than a
-    /// camera's bound target. `None` is a map with no slot-3 tree, or cut 0,
-    /// which never searches (27A8A4).
+    /// Camera and name searches over one map's slot-3 tree, for
+    /// [`EventAssets::camera_scene_names`]. The camera half is the bound camera
+    /// table the tree's type-3 nodes already gave this provider; the target
+    /// half is any node of that name, since the name search walks every node of
+    /// a named tree rather than a camera's bound target. `None` is a map with
+    /// no slot-3 tree, or cut 0, which never searches.
     fn scene_camera_names(
         table: &SceneCameraTable,
         name: lycoris_engine::world::camera::SceneCameraName,
@@ -2306,7 +2303,7 @@ impl SourceAssets {
         let segments = chain::segments(&table.scene, SCENE_NODE_LIMIT)?;
         for segment in segments.iter().filter(|segment| segment.magic == *b"FSS\0") {
             let tree = ssf::parse(segment, SCENE_NODE_LIMIT, SCENE_NODE_LIMIT)?;
-            // An unnamed tree answers every name with null (2399F0..2399FC).
+            // An unnamed tree answers every name with null.
             if tree.flags & 1 == 0 {
                 continue;
             }
@@ -2341,8 +2338,8 @@ impl SourceAssets {
     }
 
     /// `skip_once_only` leaves out the once-only entries (channel +0x0C,
-    /// CONTROLLIST +3 bit 0x20), as SetOneValue 220350..220364 does once
-    /// the controller's +0x6A is set.
+    /// CONTROLLIST +3 bit 0x20), as the single-value store does once the
+    /// controller's apply-once latch is set.
     fn decode_scene_cameras_with(
         bytes: &[u8],
         animation_bytes: Option<&[u8]>,
@@ -2491,8 +2488,8 @@ impl SourceAssets {
                     node.node_type(),
                     node.pivot_transform().ok()?,
                 );
-                // SelectCamera27A1E8/27A200 and SetCameraTarget27A0EC
-                // detach the selected native object from its authored parent.
+                // Selecting a camera or target detaches the selected object
+                // from its authored parent.
                 let matrices = lycoris_assets::transform::compose_node(
                     local,
                     pivot,
@@ -2508,7 +2505,8 @@ impl SourceAssets {
                         std::array::from_fn(|column| matrices.base[row][column])
                     })),
                     pivot: [pivot.position[0], pivot.position[1], pivot.position[2], 1.0],
-                    // +0x30 as CreateTree left it (camera remap 23BD74 applied).
+                    // The rotation as tree creation left it (camera remap
+                    // applied).
                     posture: Some(local.rotation),
                 })
             };
@@ -2566,10 +2564,10 @@ impl SourceAssets {
     }
 
     /// The background SAF's stores on one scene camera or target object at
-    /// `frame`: SetOneValue 220290's when `include_script_only`, else
-    /// BackGroundProcess's SetValues 2721F8; once-only entries only right
-    /// after +0x6A is cleared (`include_once_only`, 27A348/27A148). The
-    /// controller's own fields start as `controller`.
+    /// `frame`: the single-value store's when `include_script_only`, else the
+    /// background pass's; once-only entries only right after the apply-once
+    /// latch is cleared (`include_once_only`). The controller's own fields
+    /// start as `controller`.
     #[allow(clippy::too_many_arguments)]
     fn camera_saf_values(
         &mut self,
@@ -2593,7 +2591,7 @@ impl SourceAssets {
             );
         if wanted.is_none() && include_script_only {
             // Cut 0 names the system's own object, which binds no entry, so
-            // SetOneValue runs none.
+            // the single-value store runs none.
             return Ok(self
                 .scene_cameras
                 .get(&map)
@@ -2615,13 +2613,12 @@ impl SourceAssets {
         )
     }
 
-    /// [`Self::camera_saf_values`] for the node the SAF track `wanted` binds
-    /// (CreateControllers' SearchNameCached 22AD94); `target` is any object
-    /// other than the active camera. SetOneValue runs only that node's
-    /// entries (220334); a SetValues pass runs every entry in list order, so
-    /// another object's entries still reach the controller's own fields and
-    /// the other live objects (types 12/13, 19-21, 79-88, 332-335), even with no
-    /// node `wanted`.
+    /// [`Self::camera_saf_values`] for the node the SAF track `wanted` binds;
+    /// `target` is any object other than the active camera. The single-value
+    /// store runs only that node's entries; a background pass runs every entry
+    /// in list order, so another object's entries still reach the controller's
+    /// own fields and the other live objects (types 12/13, 19-21, 79-88,
+    /// 332-335), even with no node `wanted`.
     #[allow(clippy::too_many_arguments)]
     fn camera_saf_values_named(
         &mut self,
@@ -2648,7 +2645,7 @@ impl SourceAssets {
         let Some(table) = self.scene_cameras.get(&map).cloned() else {
             return Ok(None); // no prepared FAS answer
         };
-        // No background SAF: CameraProcess_Animation returns at 278B40.
+        // No background SAF: the camera animation returns.
         let Some(bytes) = table.animation.as_deref() else {
             return Ok(None);
         };
@@ -2658,8 +2655,8 @@ impl SourceAssets {
         let mut scratch = Scratch::new();
         scratch.prepare(&animation)?;
         let pass = !include_script_only;
-        // SetValues' controller +0x60 and the +0x208 type 25/26 entries of
-        // this pass have stored so far, by object (type 26 compares it).
+        // The controller's mark and the parent-node type 25/26 entries this
+        // pass has stored so far, by object (type 26 compares it).
         let mut mark = SetValuesMark::default();
         let mut parents: Vec<([u8; 16], ObjectParent)> = Vec::new();
         let wanted_key = wanted.map(|name| {
@@ -2669,7 +2666,7 @@ impl SourceAssets {
             }
             key
         });
-        // A selected scene node as the node of its name (27A7B8..27A824).
+        // A selected scene node as the node of its name.
         let scene_parent = |name: lycoris_engine::world::camera::SceneCameraName| {
             let Some(base) =
                 lycoris_assets::camera::requested_camera_name(u32::from(name.selector), name.cut)
@@ -2689,9 +2686,9 @@ impl SourceAssets {
                 _ => ObjectParent::Object,
             }
         };
-        // An object's +0x208 before this entry: what the pass stored, else
-        // the caller's for the bound object, else the tree parent
-        // SetStandardParameter installed (2328B4..2328D0).
+        // An object's parent before this entry: what the pass stored, else the
+        // caller's for the bound object, else the tree parent the standard
+        // parameters installed.
         let parent_of = |key: &[u8; 16], parents: &[([u8; 16], ObjectParent)]| {
             if let Some((_, parent)) = parents.iter().rev().find(|(object, _)| object == key) {
                 return *parent;
@@ -2728,10 +2725,9 @@ impl SourceAssets {
             if !bound && !pass {
                 continue;
             }
-            // SetValues skips an entry with +3 bit 0x10 (2201BC), which
-            // CreateControllers sets from the track's script-only flag
-            // (22B144..22B160) and SettingMap's HaltAnimation sets by node
-            // name (274624/274828); SetOneValue applies it (220350).
+            // The background pass skips an entry with +3 bit 0x10, which comes
+            // from the track's script-only flag or from map setup halting the
+            // node by name; the single-value store applies it.
             if pass && (track.script_only() || halted_by_setting_map(name)) {
                 continue;
             }
@@ -2744,20 +2740,20 @@ impl SourceAssets {
                     .background_nodes
                     .as_ref()
                     .is_some_and(|nodes| nodes.contains(&key));
-            // One entry per channel with a controller (CreateControllers
-            // 22B108..22B1BC); a nonzero +0x0C is +3 bit 0x20 (22B148..22B174).
+            // One entry per channel with a controller; a nonzero +0x0C is +3
+            // bit 0x20.
             for channel in track
                 .channels
                 .iter()
                 .filter(|channel| channel.class.is_some() && !channel.keys.is_empty())
                 .filter(|channel| include_once_only || channel.per_object_flag == 0)
             {
-                // SetValues runs an entry without an object only for the
-                // 0xE0..0xEF kinds (220194..2201B0).
+                // The background pass runs an entry without an object only for
+                // the 0xE0..0xEF kinds.
                 if !has_object && !(0xe0..0xf0).contains(&channel.slot) {
                     continue;
                 }
-                // 2201D8..2201F4: the entry of the marked object (an
+                // The entry of the marked object (an
                 // objectless one while the mark is 0) takes the truncated
                 // frame; any other clears the mark.
                 let object = has_object.then_some(key);
@@ -2766,12 +2762,12 @@ impl SourceAssets {
                 } else {
                     frame
                 };
-                // Types 25/26 of the pass change an object's +0x208 and the
-                // mark (220D88, 220E0C), which later entries' frames follow.
+                // Types 25/26 of the pass change an object's parent and the
+                // mark, which later entries' frames follow.
                 if pass && matches!(channel.type_id, 25 | 26) {
                     let Some(object) = object else {
                         return Err(refuse(format!(
-                            "camera animation SAF type {} on an objectless entry: SetValue 2203F0 reads and writes +0x208 of a null object (220E00, 220D88)",
+                            "camera animation SAF type {} on an objectless entry: setting the value reads and writes the parent of a null object",
                             channel.type_id
                         )));
                     };
@@ -2803,12 +2799,11 @@ impl SourceAssets {
                 if !bound && !matches!(channel.type_id, 12 | 13 | 19..=21 | 79..=88 | 332..=335) {
                     continue;
                 }
-                // SetValue 2203F0 by the entry's type: the first case of each
-                // family stores without GetLoopCount, the others keep the
-                // largest count (2204C0..2204D4). Each case stores the
-                // controller's own sample, so posture is the raw +0x30
-                // quaternion SetPosture 1AD910 keeps, not the load-time
-                // camera remap (23BD74).
+                // Store by the entry's type: the first case of each family
+                // stores without the loop count, the others keep the largest
+                // count. Each case stores the controller's own sample, so
+                // posture is the raw quaternion the posture setter keeps, not
+                // the load-time camera remap.
                 let (store, counted) = lycoris_engine::camera_runtime::set_value_store(
                     channel.type_id,
                     target,
@@ -2820,7 +2815,7 @@ impl SourceAssets {
                 })
                 .map_err(|reason| {
                     refuse(format!(
-                        "camera animation SAF type {} on the camera {}: SetValue 2203F0 {reason}",
+                        "camera animation SAF type {} on the camera {}: setting the value {reason}",
                         channel.type_id,
                         if !bound {
                             "pass's other object"
@@ -2831,8 +2826,8 @@ impl SourceAssets {
                         },
                     ))
                 })?;
-                // Types 28/29 exit before GetValue (table 370CE0 -> 2290C8),
-                // as the +0x0C tests of 36/68/72/73 do.
+                // Types 28/29 exit before sampling, as the +0x0C tests of
+                // 36/68/72/73 do.
                 let sample = if matches!(channel.type_id, 28 | 29)
                     || store == SetValueStore::NothingUnsampled
                 {
@@ -2842,15 +2837,15 @@ impl SourceAssets {
                         Ok(Sample::Scalar(value)) => Stored::Scalar(value),
                         Ok(Sample::Vector(value)) => Stored::Vector(value),
                         Ok(Sample::Quaternion(value)) => Stored::Quaternion(value),
-                        // A name controller holds the object CreateControllers
-                        // found by that name (SearchName), 0 when none.
+                        // A name controller holds the object found by that name
+                        // when the controllers were created, 0 when none.
                         Ok(Sample::Name(node)) if store == SetValueStore::Parent208 => {
                             let Some(node) = node_key(node) else {
                                 return Ok(None);
                             };
                             Stored::Node(node)
                         }
-                        // Type 26 also asks one frame later (220DBC).
+                        // Type 26 also asks one frame later.
                         Ok(Sample::Name(node)) if store == SetValueStore::Parent208Marked => {
                             let Some(now) = node_key(node) else {
                                 return Ok(None);
@@ -2880,23 +2875,22 @@ impl SourceAssets {
                 lycoris_engine::camera_runtime::set_value_sample_refusal(channel.type_id, sample)
                     .map_err(|reason| {
                     refuse(format!(
-                        "camera animation SAF type {}: SetValue 2203F0 {reason}",
+                        "camera animation SAF type {}: setting the value {reason}",
                         channel.type_id
                     ))
                 })?;
                 if !values.store(store, sample, channel.axis) {
                     return Err(refuse(format!(
-                        "camera animation SAF type {} sampled {sample:?}, a shape its SetValue 2203F0 case does not read; the rest is stack GetValue never wrote",
+                        "camera animation SAF type {} sampled {sample:?}, a shape its set-value case does not read; the rest is stack the sampler never wrote",
                         channel.type_id
                     )));
                 }
-                // Storing Euler lane 2 converts the whole +0x20 scratch with
-                // MaxEuler 1EA670 and sets the entry's object's posture
-                // through vtable +0x34 (22092C..220940).
+                // Storing Euler lane 2 converts the whole Euler scratch to a
+                // quaternion and sets the entry's object's posture.
                 if bound && store == SetValueStore::EulerLane && channel.axis & 0xf == 2 {
                     let euler = values.controller.euler_input().map_err(|reason| {
                         refuse(format!(
-                            "camera animation SAF type {}: SetValue 2203F0 {reason}",
+                            "camera animation SAF type {}: setting the value {reason}",
                             channel.type_id
                         ))
                     })?;
@@ -3188,9 +3182,8 @@ impl SourceAssets {
         }))
     }
 
-    /// The map's own nested `Kods`: `gpBackGround+0xB4` in the engine, which is
-    /// attachment slot 2 of the map archive on disc
-    /// (`GetMapFileNumber`: `disk = map + 206`).
+    /// The map's own nested `Kods`, which is attachment slot 2 of the map
+    /// archive on disc (`disk = map + 206`).
     fn map_table(&mut self, map: u32) -> io::Result<Option<Arc<Vec<u8>>>> {
         if let Some(entry) = self.map_scripts.get(&map) {
             return Ok(entry.clone());
@@ -3254,8 +3247,8 @@ impl SourceAssets {
         // loaded by the script straight away (Command 0x20 in the same Run), so
         // they are prepared here. Its maps are only the targets of map changes
         // it may make: the Journey pig's script names all fourteen warp
-        // destinations, about 220 ms on its first open. USA reads a map from
-        // disc when it changes to it, behind the change's fade, and every map
+        // destinations, about 220 ms on its first open. A map is read from disc
+        // when the game changes to it, behind the change's fade, and every map
         // lookup here loads on demand, so maps are left to the change itself.
         // The pre-session prewarm (`prewarm`) still prepares an event's maps.
         let characters = lycoris_engine::session::Dependencies {
@@ -3637,7 +3630,7 @@ impl SourceAssets {
                     block,
                     lycoris_engine::model_resources::LIMIT,
                 )?;
-                // The largest budget `step` takes: a native budget is an i32.
+                // The largest budget `step` takes: the game's budget is an i32.
                 while !decoder.step(i32::MAX as u32)? {}
                 Arc::from(decoder.output())
             }
@@ -3764,8 +3757,8 @@ impl EventAssets for SourceAssets {
         number: u16,
     ) -> io::Result<Option<lycoris_engine::world::vibration::GlobalVibLookup>> {
         use lycoris_engine::world::vibration::{GlobalVibLookup, global_vibration_offset};
-        // GetVibrationFileDatas2A9AB8 reads the relocated DataIndex+0x28,
-        // member 8; Rel2AbsKodsAddr leaves its 0xFFFFFFFF sentinel in place.
+        // The vibration data is the relocated data index's member 8; relocation
+        // leaves its 0xFFFFFFFF sentinel in place.
         let root = Kods::parse(&self.files.index, 0)?;
         if root.raw(8, false)? == u32::MAX {
             return Ok(Some(GlobalVibLookup::Sentinel));
@@ -3987,7 +3980,7 @@ impl EventAssets for SourceAssets {
     /// drawing uses (`item_window::read_message_data` /
     /// `ItemDescriptions::load_member`), so both sides see the same packets.
     /// A file that cannot be read is not loaded (`Ok(None)`): the Camp's
-    /// `RmfStartSimple` then answers -1 and the game carries on.
+    /// message start then answers -1 and the game carries on.
     fn camp_message_packets(
         &mut self,
         source: lycoris_engine::message::text_pool::CampTextSource,
@@ -4148,7 +4141,7 @@ impl EventAssets for SourceAssets {
     ) -> io::Result<Option<Arc<lycoris_formats::paf::TexturePageImage>>> {
         if id < 0 {
             return Ok(None);
-        } // Debug host-file path is absent from retail AssetSource.
+        } // The debug host-file path is absent from AssetSource.
         let page = if id == 0 && index == 0 {
             lycoris_formats::paf::read_system_page(self.build, 32 * 1024 * 1024)?
         } else if id == 0 && index == 1 {
@@ -4626,9 +4619,8 @@ impl EventAssets for SourceAssets {
         if name.target {
             wanted.extend_from_slice(b"Target");
         }
-        // Each attached channel of the object's track is one CSafController
-        // entry; GetAllFrameNumber (1D4160) is last key time - first, 0 below
-        // two keys.
+        // Each attached channel of the object's track is one SAF controller
+        // entry; its frame count is last key time - first, 0 below two keys.
         Ok(Some(
             animation
                 .tracks
@@ -4649,12 +4641,12 @@ impl EventAssets for SourceAssets {
         ))
     }
 
-    /// SetOneValue 220290 for CameraProcess_Animation. The background SAF's
-    /// interleave byte +0x6B stays 0 (only Clone 21FA94 writes it), and its
-    /// +0x6A is set: SelectCamera 27A348 and SetCameraTarget 27A148 clear it
-    /// only right before their own SetOneValue at frame 0 or the rail frame,
-    /// which sets it again (2203BC), and no scene object is bound before one
-    /// of them. So once-only entries skip and the rest store in list order.
+    /// The single-value store for the camera animation. The background SAF's
+    /// interleave byte stays 0 (only cloning writes it), and its apply-once
+    /// latch is set: camera and target selection clear it only right before
+    /// their own store at frame 0 or the rail frame, which sets it again, and
+    /// no scene object is bound before one of them. So once-only entries skip
+    /// and the rest store in list order.
     fn camera_animation_values(
         &mut self,
         map: u32,
@@ -4686,10 +4678,9 @@ impl EventAssets for SourceAssets {
         self.camera_saf_values(map, name, frame, false, false, controller, parent_208)
     }
 
-    /// The record's target node (CreateTree 23BD08..23BD10 stores record +4
-    /// at +0x210): its authored local with the non-script-only channels
-    /// BackGroundProcess stores at the map `frame`, and the name
-    /// GetCameraTargetObject 27A7B8..27A820 would build for it, if any.
+    /// The record's target node (record +4): its authored local with the
+    /// non-script-only channels the background pass stores at the map `frame`,
+    /// and the name the target lookup would build for it, if any.
     fn camera_scene_authored_look(
         &mut self,
         map: Option<u32>,
@@ -4752,9 +4743,9 @@ impl EventAssets for SourceAssets {
                 values.apply(&mut object, None);
             }
         }
-        // GetCameraTargetObject reaches only a "<template>NNTarget" name: it
-        // patches bytes 7 and 8 with cut / 10 + '0' and cut % 10 + '0'
-        // (27A7EC..27A824), and cut 0 answers +0x104 instead (27A7DC).
+        // The target lookup reaches only a "<template>NNTarget" name: it
+        // patches bytes 7 and 8 with cut / 10 + '0' and cut % 10 + '0', and cut
+        // 0 answers the system's own target instead.
         let reached = (0..4u8).find_map(|selector| {
             if track.len() != 15 || &track[9..] != b"Target" {
                 return None;
@@ -5469,11 +5460,10 @@ impl EventAssets for SourceAssets {
             let mut reader = vfs::Vfs::new(source, DECODE_LIMIT);
             let attr: vfs::Address = format!("{}#0.{slot}/0~0", disk.0).parse().ok()?;
             let block = Self::read_character_vfs(&self.packing_files, &mut reader, &attr).ok()?;
-            // CExpressionControl::Initialize (USA 2AF5F0..2AF5FC) calls
-            // CFaceMorphTotalControl::Init, which binds the morph targets and
-            // draws the first blink interval, only when RCAD+0x09 bit 7 names
-            // a CHRFM table. Without one it builds nothing, so morph targets
-            // alone are no face.
+            // The expression control binds the morph targets and draws the
+            // first blink interval only when RCAD+0x09 bit 7 names a CHRFM
+            // table. Without one it builds nothing, so morph targets alone are
+            // no face.
             let table = FaceTable::from_chara_attr(&block).ok().flatten()?;
             let chain_address: vfs::Address = format!("{}#0.{slot}/1~0", disk.0).parse().ok()?;
             let package =
@@ -6000,7 +5990,7 @@ impl EventAssets for SourceAssets {
             let selector = *cache.bytes.get(track.offset + 0x23).ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "CreateControllers track+0x23 outside clip",
+                    "colour controller track byte 0x23 is outside the clip",
                 )
             })?;
             tracks.push(lycoris_engine::animation_colour::ColourControllerTrack {
@@ -6242,7 +6232,7 @@ impl EventAssets for SourceAssets {
                                 .bindings(request.second_controller)
                                 .iter()
                                 .filter(|binding| {
-                                    // SetTag mode 2 writes these counters after
+                                    // Texture-tag mode 2 writes these counters after
                                     // the World snapshot, from the draw camera.
                                     // Until that feedback is a deterministic
                                     // engine field, a SAF destination bound to
@@ -6679,9 +6669,9 @@ impl EventAssets for SourceAssets {
             ));
         }
         match &mut cache.field_binding {
-            // USA2B3924..3934 hides an attached group without replacing
-            // its previous origin. Visible queries clear the bit and publish
-            // the current matrix at2B3938..3974.
+            // An attached group is hidden without replacing its previous
+            // origin. Visible queries clear the bit and publish the current
+            // matrix.
             Some(Ok(binding)) => binding.update_query_targets(
                 &mut cache.states,
                 frame,
@@ -6754,13 +6744,13 @@ impl EventAssets for SourceAssets {
         self.ground_hits += 1;
         Ok(Some(GroundHit {
             height: result.height,
-            // `this+0x14E0 == 0` is "a normal hit was accepted".
+            // A set hit flag means a normal hit was accepted.
             accepted: selection.hit_flags & 1 != 0,
             payload: selection.normal_payload,
             group: (selection.normal_payload >> 24) as u8,
 
             land_event: selection.event_payload,
-            // `this+0x1438`: the nearest accepted kind-2 camera triangle.
+            // The nearest accepted kind-2 camera triangle.
             camera_payload: selection.camera_payload,
         }))
     }
@@ -7469,8 +7459,7 @@ impl EventAssets for SourceAssets {
     ) -> io::Result<Option<lycoris_engine::world::VoiceLipEnvelope>> {
         // The mouth follows the take that plays: a line the plan gives the
         // other voice source (Voice Language Japanese, the mixes, Custom)
-        // moves to that release's own keys, as `voice_length` does (user,
-        // 2026-11-12: Custom's Japanese speakers kept the English timing).
+        // moves to that release's own keys, as `voice_length` does.
         // A line that source does not carry keeps the loaded disc's.
         if let Some(primary) = self.voices_primary.as_mut()
             && self.voice_plan.uses_other(3, alias)
@@ -7513,11 +7502,11 @@ impl EventAssets for SourceAssets {
         let Some((slot, set)) =
             lycoris_engine::animation_request_scheduler::ez_active_slot(slots, request)
         else {
-            // SwitchMotionEzLasting 2BB748..2BB758: with no set of the row's
-            // kind, SetMSActiveSlotByType fails and the active slot (+0x370)
-            // becomes 0, and SwitchMotionGrpLasting (2BB770) still records
-            // the motion. SetProcessor (2BB1B0) then runs it on slot 0's set
-            // when that is a field or battle set, and on nothing otherwise.
+            // With no set of the row's kind, the lasting switch fails to set an
+            // active slot by type and the active slot becomes 0, yet the
+            // lasting group switch still records the motion. The processor then
+            // runs it on slot 0's set when that is a field or battle set, and
+            // on nothing otherwise.
             let fallback = lycoris_engine::animation_request_scheduler::active_resolution(
                 0,
                 slots,
@@ -7842,7 +7831,7 @@ fn copy_pose(
             },
         })?;
     }
-    // The native object writers address fields on the bound object rather
+    // The object writers address fields on the bound object rather
     // than on a named TrackPose row. Preserve their exact entry identities
     // for the retained object owner and complement capture.
     for scalar in sampled.scalars() {

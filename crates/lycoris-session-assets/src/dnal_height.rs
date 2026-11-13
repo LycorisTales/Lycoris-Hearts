@@ -112,7 +112,7 @@ impl HeightGrids {
         if !point.into_iter().chain([max_distance]).all(f32::is_finite) {
             return Err(io::Error::other("nonfinite DNAL height query"));
         }
-        // USA 0x272F50..0x272FD0: first accepted landscape in handler order.
+        // The first accepted landscape in handler order.
         // This query does not inspect the object's rendering visibility.
         for grid in &self.grids {
             let inverse = skin::inverse_rotate_matrix(&grid.world);
@@ -143,8 +143,8 @@ impl HeightGrids {
     }
 }
 
-/// USA 0x1D8FB4..0x1D93A8: exclusive upper bounds, ordered corner
-/// substitution and bilinear interpolation. Host f32, not VU emulation.
+/// Exclusive upper bounds, ordered corner substitution and bilinear
+/// interpolation. Host f32, not VU emulation.
 fn local_height(grid: &dnal::Grid<'_>, x: f32, z: f32) -> io::Result<Option<f32>> {
     if !x.is_finite() || !z.is_finite() {
         return Err(io::Error::other("nonfinite local DNAL coordinates"));

@@ -54,7 +54,7 @@ fn the_opcode_four_record_decodes_the_six_fog_fields() {
     let interior = FogRecord::from_unread(&interior_unread());
     assert!(
         !interior.enabled(),
-        "+0x0C is 0: CreateTree skips the branch"
+        "+0x0C is 0: the scene tree skips the fog branch"
     );
     assert_eq!(interior.colour_bytes(), [50, 45, 34], "0x00222D32");
 }
@@ -63,7 +63,7 @@ fn the_opcode_four_record_decodes_the_six_fog_fields() {
 fn the_f_rule_is_clamped_at_both_ends_and_truncated() {
     let (a, b) = non_linear_fog_coefficient(120.0, 200.0, 5750.0, 20000.0);
     // At the near plane F is the maximum, at the far plane the minimum. `B` is
-    // one ulp above the console's here (the EE FPU chops where this rounds to
+    // one ulp above the EE's here (the EE FPU chops where this rounds to
     // nearest), and at both planes the byte is the same either way.
     assert_eq!(vertex_f(a, b, 5750.0), Some(200));
     assert_eq!(

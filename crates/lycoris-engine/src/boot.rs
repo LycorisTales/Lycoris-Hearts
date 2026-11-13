@@ -1,4 +1,4 @@
-//! Bounded USA native title controller. Authored title event owns menu/movie/BGM
+//! Bounded title controller. Authored title event owns menu/movie/BGM
 //! timing; no desktop clock or replacement idle timeout lives here.
 use crate::pad::{CROSS, Ps2PadState};
 
@@ -46,7 +46,7 @@ pub enum BootRequest {
     CleanupTitle,
     Endpoint(TitleEndpoint),
 }
-/// Feedback is sampled by the host after its native workers run. Flags 930/931
+/// Feedback is sampled by the host after its workers run. Flags 930/931
 /// and 928/929 must come from the authored event, never a fabricated menu timer.
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -70,9 +70,9 @@ pub struct TitleScriptFlags {
     pub selection: u8,
 }
 impl TitleScriptFlags {
-    /// USA OpeningTitleEnd383484..34C8 consumes script progress3 and
-    /// writes1 before dispatching Continue/New Game/Options. Other exits
-    /// write2 at3835A8..35E0. This caller write precedes title teardown.
+    /// The title end consumes script progress 3 and writes 1 before
+    /// dispatching Continue/New Game/Options; other exits write 2. This caller
+    /// write precedes title teardown.
     #[must_use]
     pub fn after_opening_title_end(self) -> Self {
         Self {
@@ -115,7 +115,7 @@ impl Default for BootController {
     }
 }
 impl BootController {
-    /// MemoryCardLoadRun386A60 returns to title state0x31, not startup logos.
+    /// The memory card load menu returns to title state 0x31, not the logos.
     /// The host must restore the captured authored flag pairs in the new title session.
     pub fn return_from_load_menu() -> Self {
         Self {
@@ -147,7 +147,7 @@ impl BootController {
     pub fn endpoint(&self) -> Option<TitleEndpoint> {
         self.endpoint
     }
-    /// One native frame unit per call. Requests are emitted once on transitions.
+    /// One game frame unit per call. Requests are emitted once on transitions.
     /// The host must apply emitted requests before supplying the next feedback.
     pub fn tick(&mut self, pad: &Ps2PadState, feedback: BootFeedback) -> Vec<BootRequest> {
         let mut out = Vec::new();
@@ -180,7 +180,7 @@ impl BootController {
             }
             BootState::LogoFadeIn if !feedback.fade_working => {
                 self.state = BootState::LogoHold;
-                // Native hold processing starts on this same fade-complete Run.
+                // Hold processing starts on this same fade-complete Run.
                 if cross {
                     out.push(BootRequest::Fade {
                         to_black: true,

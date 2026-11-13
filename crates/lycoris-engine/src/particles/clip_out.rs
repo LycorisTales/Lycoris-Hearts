@@ -1,71 +1,63 @@
-//! CParticleEngine's half of retail clip-out: the bounding sphere
-//! ViewFrustumCulling (USA 1F3DA0) tests through vtable +0x58, the +0x6C
-//! bit 0x10 it leaves, and the gates CParticleEngine::Run and
-//! CParticleEmitter::Run apply to an engine CreateParticles armed.
+//! The particle engine's half of clip-out: the bounding sphere the view
+//! frustum test checks, the culled bit it leaves, and the gates the engine
+//! and emitter runs apply to an armed engine (emitter payload +0x6D).
 //!
-//! - CreateTree (23C250..23C2C4) stores the engine's +0x6C without bit 0x10,
-//!   so a new engine starts in view.
-//! - Run (201028..2010F4) runs an armed engine (+0xAEB, SSFPARTICLE+0x6D)
-//!   while its +0xABC clock lasts and freezes it once the clock is spent and
-//!   the bit is set. +0xAE5 divides a culled engine's Runs during the clock;
-//!   the constructor zeroes it (202D20) and only Clone copies it (2002F8), so
-//!   no USA writer arms that skip.
-//! - The emitters of a frozen engine keep their clock but neither accumulate
-//!   nor emit (1FF178..1FF1E0).
-//! - The sphere is the engine-local extent of the last processed step
-//!   (2018A8..20194C) through the engine's world matrix (GetBoundingSphere
-//!   2021D0), its radius unscaled.
-//! - An engine whose `+0x6C` has 0x2 (FSS node `+0x1C` bit 0) passes the
-//!   facing gate (1F4350..1F4504) before its sphere: facing away keeps bit
-//!   0x10, and with 0x800 a facing engine takes SetAutoTransparent.
+//! A new engine starts in view. An armed engine runs while its grace clock
+//! lasts and freezes once the clock is spent and it is culled; a frozen
+//! engine's emitters keep their clock but neither accumulate nor emit. The
+//! sphere is the engine-local extent of the last processed step through the
+//! engine's world matrix, its radius unscaled. An engine whose flags have
+//! 0x2 (FSS node `+0x1C` bit 0) passes the facing gate before its sphere:
+//! facing away keeps it culled, and with 0x800 a facing engine fades by
+//! automatic transparency.
 use super::{Matrix, Vector, parameters::EmitterParameters};
 use lycoris_core::frustum::{FrustumPlanes, SphereFrustumClass};
 use lycoris_formats::ssf::{OBJECT_FACING_FADE, OBJECT_FACING_USES_PARENT};
 use std::io;
 
-/// Constructor 202C60..202C84: +0xA5C, which Run restores while +0xAAC is
-/// zero (201034..20104C).
+/// A new engine's sphere radius, restored by a run that processed no element.
 pub const EMPTY_RADIUS: f32 = 10000.0;
-/// Constructor 202CBC: +0xAA4, added to every half extent with the width.
+/// Padding added to every half extent with the width.
 pub const SPLAT_PADDING: f32 = 10.0;
-/// Constructor 202CB8: +0xAA0 until AttachTexture (2026A0) replaces it.
+/// The texture radius until a texture is attached.
 pub const UNTEXTURED_RADIUS: f32 = 1.0;
-/// CObjectManager+0x40B8, the facing fade's range: the constructor's 0.25
-/// (1F5410/1F5438), which nothing else writes.
+/// The facing fade's range, a constant 0.25.
 pub const FACING_FADE_RANGE: f32 = 0.25;
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct EngineClipOut {
-    /// +0x6C bit 0x10, as the last ViewFrustumCulling left it.
+    /// The culled bit, as the last frustum test left it.
     pub culled: bool,
-    /// +0xAEB, from SSFPARTICLE+0x6D (CreateParticles 2348DC..2348F0).
+    /// The freeze arm, from emitter payload +0x6D.
     pub freeze: bool,
-    /// +0xABC, from SSFPARTICLE+0xA0 when armed (2348E8..2348F4).
+    /// The grace clock, from emitter payload +0xA0 when armed.
     pub grace: f32,
-    /// +0xAE5, the culled Run divisor.
+    /// The culled run divisor: zero for a new engine and copied only by a
+    /// clone, so nothing arms that skip.
     pub skip_divisor: u8,
-    /// +0xAE4, the divisor's phase.
+    /// The divisor's phase.
     pub skip_phase: u8,
-    /// +0xA50, engine-local.
+    /// The sphere centre, engine-local.
     pub centre: [f32; 3],
-    /// +0xA5C.
+    /// The sphere radius.
     pub radius: f32,
-    /// +0xAAC: elements the last processed step walked.
+    /// Elements the last processed step walked.
     pub processed: u32,
-    /// The pool's GetWidth (+0x28), SSFPARTICLE+0x20 (SetWidth 234494).
+    /// The pool's width, from emitter payload +0x20.
     pub width: f32,
-    /// +0xAA0. `None` until the owning tree's FISP element is read back.
+    /// The texture radius. `None` until the owning tree's FISP element is
+    /// read back.
     pub texture_radius: Option<f32>,
-    /// +0xAA8: the largest SSFPARTICLE+0xAC..+0xB4 lane (234938..234950).
+    /// The largest emitter payload +0xAC..+0xB4 lane.
     pub minimum_radius: f32,
-    /// +0x208's GetMatrix (+0x90, in `matrix`'s column layout), held only
-    /// for an engine whose facing gate reads it; see
+    /// The parent object's world matrix (in `matrix`'s column layout), held
+    /// only for an engine whose facing gate reads it; see
     /// [`super::parameters::ClipOut::parent_world`].
     pub parent_world: Option<Matrix>,
-    /// The rate the facing fade last handed SetAutoTransparent (vtable
-    /// +0x54, 218F60): CRendererObject+0x570 w, with SetExtendTransparent(2)
-    /// below 1.0 and (0) at 1.0. `None` until the first call.
+    /// The rate the facing fade last set as automatic transparency: the
+    /// colour's w, with extended transparency 2 below 1.0 and 0 at 1.0.
+    /// `None` until the first call.
     pub auto_transparent: Option<f32>,
 }
 
@@ -82,7 +74,7 @@ impl Default for EngineClipOut {
             processed: 0,
             width: 0.0,
             texture_radius: None,
-            // Constructor 202D24; CreateParticles always replaces it.
+            // The creation default; particle creation always replaces it.
             minimum_radius: 10.0,
             parent_world: None,
             auto_transparent: None,
@@ -103,15 +95,15 @@ impl EngineClipOut {
                 0.0
             },
             width: parameters.width,
-            // max.s(+0xB4, max.s(+0xAC, +0xB0)).
+            // max(lane 2, max(lane 0, lane 1)), single-precision.
             minimum_radius: extent[2].max(extent[0].max(extent[1])),
             parent_world: parameters.clip_out.parent_world,
             ..Self::default()
         }
     }
 
-    /// CParticleEmitter::Run 1FF178..1FF1E0: whether an emitter on this
-    /// engine skips its rate draw, accumulation and emission this Run.
+    /// Whether an emitter on this engine skips its rate draw, accumulation
+    /// and emission this run.
     #[must_use]
     pub fn holds_emission(&self) -> bool {
         self.freeze
@@ -119,9 +111,9 @@ impl EngineClipOut {
             && self.culled
     }
 
-    /// CParticleEngine::Run 201028..2010F4, after the zero-time return: the
-    /// empty sphere, then whether the engine runs. `elapsed` is gfDt before
-    /// the +0xAC0 speed rate.
+    /// The start of an engine run, after the zero-time return: the empty
+    /// sphere, then whether the engine runs. `elapsed` is the frame time
+    /// before the engine's speed rate.
     pub fn admits_run(&mut self, elapsed: f32) -> bool {
         if self.processed == 0 {
             self.centre = [0.0; 3];
@@ -144,9 +136,8 @@ impl EngineClipOut {
         true
     }
 
-    /// Run 201578 and 2018A8..20194C: the step's extent becomes the sphere.
-    /// Every SSF particle object has its +4 bounds byte set
-    /// (CreateParticleObject 232AE8...), so only an empty step keeps it.
+    /// The step's extent becomes the sphere. Every SSF particle object has
+    /// its bounds byte set, so only an empty step keeps the old one.
     pub fn finish_run(&mut self, bounds: &Bounds) {
         self.processed = bounds.count;
         if bounds.count == 0 {
@@ -166,8 +157,8 @@ impl EngineClipOut {
         self.radius = radius;
     }
 
-    /// GetBoundingSphere 2021D0: +0xA50 through the engine's +0x90 rows,
-    /// whose columns `matrix` (the +0x150 layout) holds. Z sums z, y, x.
+    /// The bounding sphere: the centre through the engine's world rows, whose
+    /// columns `matrix` holds. Z sums z, y, x.
     #[must_use]
     pub fn world_centre(&self, matrix: &Matrix) -> [f32; 3] {
         let c = self.centre;
@@ -188,26 +179,25 @@ impl EngineClipOut {
         planes.classify_sphere(self.world_centre(matrix), self.radius)
     }
 
-    /// ViewFrustumCulling 1F4350..1F4504 for an engine whose `flags`
-    /// (+0x6C) carry the facing gate (0x2). The tested matrix is the +0x208
-    /// parent's with 0x4000 when the engine has one (1F4368..1F4384), else
-    /// its own +0x90 (`matrix`). `Some(false)`: it faces away and keeps bit
-    /// 0x10 without a sphere test (1F4440..1F4460). `Some(true)`: the sphere
-    /// test follows, after SetAutoTransparent(rate, 2.0) with 0x800
-    /// (1F4468..1F44F4). `None`: the arithmetic is not finite.
+    /// The frustum test's facing gate, for an engine whose `flags` carry it
+    /// (0x2). The tested matrix is the parent's with 0x4000 when the engine
+    /// has one, else its own (`matrix`). `Some(false)`: it faces away and
+    /// stays culled without a sphere test. `Some(true)`: the sphere test
+    /// follows, after automatic transparency (rate, 2.0) with 0x800. `None`:
+    /// the arithmetic is not finite.
     pub fn facing(&mut self, flags: u16, matrix: &Matrix, view: &Matrix) -> Option<bool> {
         let tested = match self.parent_world.as_ref() {
             Some(parent) if flags & OBJECT_FACING_USES_PARENT != 0 => parent,
             _ => matrix,
         };
         let coefficient = facing_coefficient(view, &rows(tested))?;
-        // c.le.s at 1F4440: only a coefficient above zero faces away.
+        // Only a coefficient above zero faces away.
         if coefficient > 0.0 {
             return Some(false);
         }
         if flags & OBJECT_FACING_FADE != 0 {
             let distance = -coefficient;
-            // 1F4478..1F4488: f12 is never NaN here, so c.le.s is a min.
+            // The distance is never NaN here, so the compare is a min.
             let rate = if distance < FACING_FADE_RANGE {
                 (distance * (1.0 / FACING_FADE_RANGE)).min(1.0)
             } else {
@@ -239,13 +229,13 @@ pub fn facing_view(camera_world: &Matrix) -> Matrix {
     result
 }
 
-/// The +0x90 rows `matrix` (the +0x150 layout) holds as columns.
+/// The world rows that `matrix` holds as columns.
 fn rows(matrix: &Matrix) -> Matrix {
     std::array::from_fn(|row| std::array::from_fn(|column| matrix[column][row]))
 }
 
-/// VU0 slot 1A (1F4410) as `lycoris_assets::camera::facing_coefficient`
-/// transcribes it: the cosine between the object's origin and its local +Z,
+/// The facing coefficient as `lycoris_assets::camera::facing_coefficient`
+/// computes it: the cosine between the object's origin and its local +Z,
 /// both in view space. Copied for the same reason as [`facing_view`].
 fn facing_coefficient(view: &Matrix, world: &Matrix) -> Option<f32> {
     if !view
@@ -279,8 +269,8 @@ fn facing_coefficient(view: &Matrix, world: &Matrix) -> Option<f32> {
     result.is_finite().then_some(result)
 }
 
-/// The vf26/vf27 extent the Procedures accumulate (e.g. 262674..26267C):
-/// each moved head before its death test, and its stream vertices.
+/// The extent the particle procedures accumulate: each moved head before its
+/// death test, and its stream vertices.
 #[derive(Debug, Clone, Copy)]
 pub struct Bounds {
     pub minimum: [f32; 3],

@@ -1,9 +1,9 @@
-//! CLensFlare: its packet's triangles and the coverage investigators'
+//! Lens flares: their packet's triangles and the coverage investigators'
 //! Z readbacks (`lycoris_render::lens_flare`).
 //!
 //! Each investigator's Run counts the window the previous frame stored, so
 //! a frame encodes its readback after the scene and the next frame maps it
-//! before preparing: the console's one frame of latency.
+//! before preparing: one frame of latency.
 use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 use lycoris_engine::lens_flare::FlareCoverage;
@@ -22,8 +22,8 @@ struct Investigator {
     state: CoverageInvestigator,
     /// What the last completed request returned.
     previous: Option<Box<[u32; WORDS]>>,
-    /// The window this frame's Run requested (`SetDefStoreImage` at
-    /// max(0, +0x420/+0x424 - 8)), kept for a saved state's row.
+    /// The window this frame's Run requested (the query position minus 8,
+    /// floored at 0), kept for a saved state's row.
     window: [i32; 2],
     /// [`crate::materials::LensFlareSource::actor_slot`] as last prepared.
     actor_slot: Option<u16>,
@@ -40,11 +40,10 @@ impl Investigator {
         }
     }
 
-    /// An investigator a loaded state restored. Run 1D93F0 clears the
-    /// first-run flag +0x1C on its first call (1D9498..1D94A8); a saved
-    /// investigator has made that call, so the flag is clear, the next
-    /// request is the saved window and +0x42C is the saved coverage. No
-    /// readback is held: the next Run counts what this frame requests.
+    /// An investigator a loaded state restored. A saved investigator has made
+    /// its first Run, so the first-run flag is clear, the next request is the
+    /// saved window and the coverage is the saved coverage. No readback is
+    /// held: the next Run counts what this frame requests.
     fn restored(saved: FlareCoverage) -> Self {
         let mut state = CoverageInvestigator::default();
         state.run(None);
@@ -76,7 +75,7 @@ fn restored_row(source: &crate::materials::LensFlareSource) -> Option<FlareCover
 /// The rows a `.lycostate` capture stores for `picture`: every map flare
 /// (owner [`crate::materials::LensFlarePicture::map_owner`]) and every
 /// character flare (keyed by its slot), each with the window its Run
-/// requested and its +0x42C. Flares of any other owner are left out.
+/// requested and its coverage. Flares of any other owner are left out.
 fn coverage_rows(
     investigators: &BTreeMap<Key, Investigator>,
     picture: &crate::materials::LensFlarePicture,
@@ -125,7 +124,7 @@ impl LensFlarePass {
             "texture_depth_2d"
         };
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("CLensFlare"),
+            label: Some("lens flare"),
             source: wgpu::ShaderSource::Wgsl(
                 include_str!("lens_flare_pass.wgsl")
                     .replace("DEPTH_TEXTURE_TYPE", depth_kind)
@@ -133,13 +132,13 @@ impl LensFlarePass {
             ),
         });
         let draw_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("CLensFlare packet"),
+            label: Some("lens flare packet"),
             bind_group_layouts: &[],
             immediate_size: 0,
         });
         let attributes = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("CLensFlare packet"),
+            label: Some("lens flare packet"),
             layout: Some(&draw_layout),
             vertex: wgpu::VertexState {
                 module: &module,
@@ -193,7 +192,7 @@ impl LensFlarePass {
             count: None,
         };
         let coverage_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("CFlareCoverageInvestigator"),
+            label: Some("flare coverage"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -221,12 +220,12 @@ impl LensFlarePass {
         });
         let coverage_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("CFlareCoverageInvestigator"),
+                label: Some("flare coverage"),
                 bind_group_layouts: &[Some(&coverage_layout)],
                 immediate_size: 0,
             });
         let coverage_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("CFlareCoverageInvestigator Z store"),
+            label: Some("flare coverage Z store"),
             layout: Some(&coverage_pipeline_layout),
             module: &module,
             entry_point: Some("coverage"),
@@ -319,7 +318,7 @@ impl LensFlarePass {
 
     /// One frame: each investigator runs (counting what its last request
     /// returned) and requests its next window, then each flare's
-    /// PrepareForRendering builds its triangles and its next query.
+    /// Preparing builds its triangles and its next query.
     /// Returns whether anything is to be drawn.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn prepare(
@@ -336,7 +335,7 @@ impl LensFlarePass {
             .retain(|key, _| sources.iter().any(|source| &source.key == key));
         self.requests.clear();
         self.vertex_count = 0;
-        // `viewport` shows the canvas: the retail window outside Fit to
+        // `viewport` shows the canvas: the base window outside Fit to
         // window, the wider canvas in it. Queries are relative to it too.
         let [x0, y0, x1, y1] = flare_camera.canvas;
         let (width, height) = (x1 - x0, y1 - y0);
@@ -353,9 +352,9 @@ impl LensFlarePass {
                 .or_insert_with(Investigator::new);
             // Only a restored boundary's picture carries a row for its own
             // tick; it replaces whatever this pass held for the flare, since
-            // the console's investigator at that boundary is the saved one.
-            // A flare with no row keeps its own state, and a genuinely new
-            // one starts with +0x1C set.
+            // the investigator at that boundary is the saved one. A flare with
+            // no row keeps its own state, and a genuinely new one starts with
+            // its first-run flag set.
             if let Some(saved) = restored_row(source) {
                 *investigator = Investigator::restored(saved);
             }
@@ -441,7 +440,7 @@ impl LensFlarePass {
             .is_none_or(|buffer| buffer.size() < needed)
         {
             self.vertices = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("CLensFlare packet vertices"),
+                label: Some("lens flare packet vertices"),
                 size: needed.next_power_of_two(),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
@@ -468,7 +467,7 @@ impl LensFlarePass {
             return;
         };
         let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("CLensFlare packet"),
+            label: Some("lens flare packet"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 depth_slice: None,
@@ -501,7 +500,7 @@ impl LensFlarePass {
             return;
         }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("CFlareCoverageInvestigator"),
+            label: Some("flare coverage"),
             layout: &self.coverage_layout,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -524,7 +523,7 @@ impl LensFlarePass {
         });
         {
             let mut pass = encoder.timed_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("CFlareCoverageInvestigator Z store"),
+                label: Some("flare coverage Z store"),
                 timestamp_writes: None,
             });
             pass.set_pipeline(&self.coverage_pipeline);

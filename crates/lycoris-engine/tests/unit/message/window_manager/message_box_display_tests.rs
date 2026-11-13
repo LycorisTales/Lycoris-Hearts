@@ -18,7 +18,7 @@ fn start_and_open(manager: &mut WindowRuntime) {
 
 #[test]
 fn offscreen_points_move_out_by_half_the_frame() {
-    // USA 2FF4D8..534: x < -319 / x >= 320 and y < -239 / y >= 240 only.
+    // Only x < -319 / x >= 320 and y < -239 / y >= 240 move.
     assert_eq!(
         push_offscreen_points([-320, 0, 0, 0, 320, 0], [300, 100]),
         [-470, 0, 0, 0, 470, 0]
@@ -27,7 +27,7 @@ fn offscreen_points_move_out_by_half_the_frame() {
         push_offscreen_points([-319, -240, 319, 239, 0, 240], [300, 101]),
         [-319, -290, 319, 239, 0, 290]
     );
-    // USA 2FF538..5CC: x only, times 0x3FAACCCD, truncated.
+    // Squeezing scales x only, times 0x3FAACCCD, truncated.
     assert_eq!(
         squeeze_points([-470, 7, 0, 7, 470, 7]),
         [-627, 7, 0, 7, 627, 7]

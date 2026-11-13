@@ -86,7 +86,7 @@ impl EventAssets for BattleAssets {
         group: u8,
     ) -> io::Result<Option<u8>> {
         // This synthetic source contains the two finite walk-half clips 3 and 4,
-        // without optional start/stop clips. Native transitions require this
+        // without optional start/stop clips. Transitions require this
         // authored presence mask before admitting either half.
         Ok((set == (BATTLE_SET & 0xffff) && group == 0).then_some(3))
     }
@@ -124,7 +124,7 @@ fn authored_command23_battle_request_enters_world_and_finishes_to_successor() ->
     ));
     words.extend(command(0x22, 1, &[selector(1141, 0)]));
     // Command 23 slot byte zero selects Ez. The force flag uses row zero and omits
-    // the default ten-frame lasting blend. Retail row zero/column two starts
+    // the default ten-frame lasting blend. Row zero/column two starts
     // motion 3; its finite finish successor is motion 4 in the same group.
     words.extend(command(0x23, 1, &[selector(1141, 0), 1, 31]));
     for _ in 0..18 {

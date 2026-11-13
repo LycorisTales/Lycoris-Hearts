@@ -84,7 +84,7 @@ impl<T: Clone + PartialEq> EquipmentList<T> {
             }
             found = true;
             if mode == 0 {
-                // Native unlinks before invoking the destructor.
+                // The game unlinks before invoking the destructor.
                 let result = self.elements.remove(index).destroy(r.fade_duration, owner);
                 self.receive_releases(owner);
                 result?;
@@ -121,7 +121,7 @@ impl<T: Clone + PartialEq> EquipmentList<T> {
             ..EquipmentElement::default()
         };
         // Keep partial initialization on host failure for diagnostics; do not
-        // publish it into the live list before the native Add point.
+        // publish it into the live list before the game's Add point.
         let result = (|| {
             for slot in 0..2 {
                 let offset = slot as usize * 2;
@@ -147,8 +147,8 @@ impl<T: Clone + PartialEq> EquipmentList<T> {
     }
 }
 
-/// USA CharacterRun297280: personal pruning applies only to ordinary person
-/// identities (number<305 and the entire packed word zero).
+/// Personal pruning applies only to ordinary person identities (number < 305
+/// and the entire packed word zero).
 impl<T: Clone + PartialEq> EquipmentList<T> {
     pub fn run(
         &mut self,
@@ -249,7 +249,7 @@ impl<T: Clone + PartialEq> EquipmentList<T> {
     }
 }
 
-/// Character-manager slot ownership. Empty entries are absent native managers,
+/// Character-manager slot ownership. Empty entries are absent managers,
 /// not allocated lists; callers must invoke character_created at actual creation.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -304,8 +304,8 @@ impl<T: Clone + PartialEq> EquipmentSlots<T> {
         self.require_available(index)?;
         Ok(self.get_mut(index).map(|list| (identities[index], list)))
     }
-    /// USA GetEquipedCharacterCls296CF0. Count matching list elements, not
-    /// actors: an empty primary at the requested ordinal returns null immediately.
+    /// The equipped character. Count matching list elements, not actors: an
+    /// empty primary at the requested ordinal returns null immediately.
     pub fn equipped_character(
         &self,
         identities: &[crate::character_lookup::CharacterIdentity],
@@ -314,7 +314,7 @@ impl<T: Clone + PartialEq> EquipmentSlots<T> {
         ordinal: u32,
         resolve_common: impl FnOnce(u32) -> io::Result<u32>,
     ) -> io::Result<Option<&T>> {
-        // Native zero-character lookup reports an error and returns null.
+        // The game's zero-character lookup reports an error and returns null.
         // Keep the port's explicit error from find_character for that boundary.
         let Some(index) = crate::character_lookup::find_character(
             identities,
@@ -368,7 +368,7 @@ impl<T: Clone + PartialEq> EquipmentSlots<T> {
         self.slots[slot] = Some(list);
         self.borrowed[slot] = false;
     }
-    /// End a successful native list destruction without returning its value.
+    /// End a successful list destruction without returning its value.
     pub(crate) fn finish_release(&mut self, slot: usize) {
         assert!(
             self.borrowed[slot] && self.slots[slot].is_none(),
@@ -382,8 +382,8 @@ impl<T: Clone + PartialEq> EquipmentSlots<T> {
     pub fn get_mut(&mut self, slot: usize) -> Option<&mut EquipmentList<T>> {
         self.slots.get_mut(slot).and_then(Option::as_mut)
     }
-    /// USA CharacterCreate297660. Existing lists indicate missing release by the
-    /// caller; refuse to overwrite owned resources. Native assumes a fresh slot.
+    /// A character was created. An existing list means the caller missed a
+    /// release; refuse to overwrite owned resources.
     pub fn character_created(&mut self, slot: usize, character: u32) -> io::Result<()> {
         self.require_available(slot)?;
         let target = self.slots.get_mut(slot).ok_or_else(|| {
@@ -398,7 +398,7 @@ impl<T: Clone + PartialEq> EquipmentSlots<T> {
         *target = Some(EquipmentList::default());
         Ok(())
     }
-    /// USA CharacterRelease297590: destroy the list before clearing its slot.
+    /// A character was released: destroy the list before clearing its slot.
     pub fn character_released(
         &mut self,
         slot: usize,
@@ -422,7 +422,7 @@ impl<T: Clone + PartialEq> EquipmentSlots<T> {
 mod usa_reference_tests;
 
 impl<T: Clone + PartialEq> EquipmentSlots<T> {
-    /// USA CharacterDettachData2974E8..29753C broadcasts through all196 lists.
+    /// A character's data detach broadcasts through all 196 lists.
     /// The caller owns the flags&1 gate and removal of the character's own items.
     pub fn release_external(&mut self, character: &T) {
         for list in self.slots.iter_mut().flatten() {
@@ -431,7 +431,7 @@ impl<T: Clone + PartialEq> EquipmentSlots<T> {
     }
 }
 
-/// CharacterDettachData297460 selection. `equipped` follows the personal
+/// The selection for a character's data detach. `equipped` follows the personal
 /// inventory's compact row order, including duplicate equipped item IDs.
 pub struct EquipmentModelDetach<'a> {
     pub slot: usize,
@@ -523,7 +523,7 @@ impl<T> EquipmentSlots<T> {
     }
 }
 impl EquipmentSlots<crate::actors::ActorId> {
-    /// Retains native list order and slot flags, including detached children,
+    /// Retains the game's list order and slot flags, including detached children,
     /// failed partial creation and generational scene identities.
     pub fn fold_digest(&self, bytes: &mut dyn FnMut(&[u8])) {
         fn element(e: &EquipmentElement<crate::actors::ActorId>, bytes: &mut dyn FnMut(&[u8])) {
@@ -539,7 +539,7 @@ impl EquipmentSlots<crate::actors::ActorId> {
             }
         }
         // Settled states keep their historical digest. An interrupted callback
-        // snapshot must remain distinguishable from truly absent native lists.
+        // snapshot must remain distinguishable from truly absent lists.
         if self.borrowed.iter().any(|borrowed| *borrowed) {
             bytes(b"equipment-borrowed");
             for borrowed in self.borrowed {

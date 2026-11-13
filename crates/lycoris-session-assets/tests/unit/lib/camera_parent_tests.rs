@@ -58,7 +58,7 @@ fn scene() -> Vec<u8> {
 }
 
 #[test]
-fn selected_camera_parent_uses_detached_ssf_channels_and_native_scaled_base() -> io::Result<()> {
+fn selected_camera_parent_uses_detached_ssf_channels_and_the_scaled_base() -> io::Result<()> {
     let entries = SourceAssets::decode_scene_cameras(&scene(), None, true, 0.0)?;
     assert_eq!(entries.len(), 1);
     let parent = entries[0]
@@ -83,9 +83,9 @@ fn selected_camera_parent_uses_detached_ssf_channels_and_native_scaled_base() ->
     Ok(())
 }
 
-/// GetCameraObject's SearchCamera (USA 27A8E8) looks at camera nodes and
-/// GetCameraTargetObject's SearchName (27A820) at every named node, so a
-/// target node no camera binds is still found.
+/// The camera lookup searches camera nodes and the camera target lookup
+/// searches every named node, so a target node no camera binds is still
+/// found.
 #[test]
 fn scene_camera_names_search_cameras_and_any_named_target() -> io::Result<()> {
     let mut bytes = scene();
@@ -127,7 +127,7 @@ fn scene_camera_names_search_cameras_and_any_named_target() -> io::Result<()> {
         SourceAssets::scene_camera_names(&table, name(1, 1, true))?,
         Some(false)
     );
-    // Cut 0 names the system's own object and never searches (27A8A4).
+    // Cut 0 names the system's own object and never searches.
     assert_eq!(
         SourceAssets::scene_camera_names(&table, name(0, 0, false))?,
         None

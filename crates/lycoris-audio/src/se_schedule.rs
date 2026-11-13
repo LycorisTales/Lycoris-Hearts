@@ -2,19 +2,14 @@
 //!
 //! The interpreter emits an `AudioCommand` tagged with the tick that ran it
 //! (`lycoris_engine::commands::request::RequestOrigin::tick`). Sound is
-//! rendered ahead of the device on a worker, so a request must be placed on the
-//! sample timeline before the mixer reaches it. This module owns that placement
-//! and, when a request arrives for a tick the mixer has already rendered,
-//! reports it as **late** instead of quietly playing it in the wrong place.
-//!
-//! Three diagnostics stay separate: a late event (this module), starvation
-//! silence (the mixer running
-//! out of scheduled work) and a device underrun (the transport). None of them
-//! is inferred from another.
-//!
-//! Tick mapping uses [`crate::clock::tick_to_sample`], so it is the same
-//! integer rational the rest of the audio crate uses and it never accumulates
-//! floating-point drift.
+//! rendered ahead of the device on a worker, so a request must be placed on
+//! the sample timeline before the mixer reaches it. This module owns that
+//! placement and reports a request for an already rendered tick as **late**
+//! instead of quietly playing it in the wrong place. A late event, starvation
+//! silence (the mixer running out of scheduled work) and a device underrun
+//! (the transport) stay separate; none is inferred from another. Tick mapping
+//! uses [`crate::clock::tick_to_sample`], the same integer rational the rest
+//! of the audio crate uses, so it never accumulates floating-point drift.
 use crate::clock::{ClockError, tick_to_sample};
 use crate::sequencer::PlaySe;
 
@@ -64,7 +59,7 @@ pub enum AudioRequest {
 }
 
 impl AudioRequest {
-    /// True when this port renders the request rather than only reporting it.
+    /// True when the request is rendered here rather than only reported.
     pub fn rendered_here(&self) -> bool {
         matches!(
             self,

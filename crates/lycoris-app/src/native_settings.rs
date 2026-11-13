@@ -1,7 +1,7 @@
 //! Source-backed settings presentation. Host effects and persistence stay in settings_service.
-//! The top menu, categories and option windows follow r_InitialSetting
-//! (`settings_screens`); deeper pages (bindings, developer tools) keep a
-//! label/value list on the same parchment.
+//! The top menu, categories and option windows follow the game's initial-setting windows
+//! (`settings_screens`); deeper pages (bindings, developer tools) keep a label/value list on
+//! the same parchment.
 use crate::{
     game_settings::{ControllerDeviceView, ControlsEditor},
     settings_draw::SettingsArtwork,
@@ -72,7 +72,7 @@ pub(crate) struct NativeSettingsContext<'a> {
     pub audio_language_status: Option<&'a str>,
     pub message_font_supported: bool,
     pub vibration_available: bool,
-    /// Output only: the native option stays editable without a motor device.
+    /// Output only: the option stays editable without a motor device.
     pub rumble_device_selected: bool,
     /// Set when HD Haptics are chosen but their audio endpoint is not open.
     pub haptics_unavailable: Option<&'a str>,
@@ -120,7 +120,7 @@ pub(crate) enum Page {
     AudioOutputs {
         second: bool,
     },
-    /// The PS2 controls; players capture straight away, Developer opens details.
+    /// The game's pad controls; players capture straight away, Developer opens details.
     SimpleBindings {
         details: bool,
     },
@@ -142,7 +142,7 @@ pub(crate) enum Page {
     AdvancedApplication,
 }
 impl Page {
-    /// Pages drawn as r_InitialSetting windows.
+    /// Pages drawn as the game's settings windows.
     fn native(&self) -> bool {
         matches!(self, Self::Top | Self::Category(_) | Self::Option(_))
     }
@@ -407,8 +407,7 @@ impl NativeSettings {
         });
         self.input_armed = false;
     }
-    /// An option window opens with the cursor on the stored value
-    /// (CConfigSettingWindowBase::Init: +0xD4 = GetSelectIndex).
+    /// An option window opens with the cursor on the stored value.
     fn push_option(
         &mut self,
         option: OptionId,
@@ -432,12 +431,11 @@ impl NativeSettings {
         });
         self.input_armed = false;
     }
-    /// L2/R2 on a list longer than its window, as the Camp's lists page
-    /// (OnScrollPagePrev 31D3A0 / OnScrollPageNext 31D0B0): the window moves
-    /// a windowful and the cursor keeps its place in it; on the last
-    /// windowful the cursor goes to the last row, and from there a fresh
-    /// press wraps to the top (the mirror upward); a held button stops there
-    /// (Radi+54E). False when the list fits or nothing moved.
+    /// L2/R2 on a list longer than its window, as the Camp's lists page: the
+    /// window moves a windowful and the cursor keeps its place in it; on the
+    /// last windowful the cursor goes to the last row, and from there a fresh
+    /// press wraps to the top (the mirror upward); a held button stops there.
+    /// False when the list fits or nothing moved.
     fn page_focus(&mut self, next: bool, count: usize, fresh: bool) -> bool {
         let page = self.current_mut();
         let visible = page.page.visible_rows();
@@ -499,8 +497,8 @@ impl NativeSettings {
         page.first_row = first;
         true
     }
-    /// Up/Down walk a ring (CCampCursor POINTDATA prev/next); the top menu's
-    /// ring includes End.
+    /// Up/Down walk a ring (each cursor point's previous/next link); the top
+    /// menu's ring includes End.
     fn move_focus(&mut self, direction: i32, count: usize) {
         let page = self.current_mut();
         let end = page.page == Page::Top;
@@ -551,7 +549,7 @@ impl NativeSettings {
                 ]);
             }
         };
-        // GetTargetPosition reads the object's position, which 16:9 squeezes
+        // The marker's target is the object's position, which 16:9 squeezes
         // with the text it belongs to; the stroke itself keeps its shape.
         let squeeze = if self.wide {
             lycoris_render::view::DisplayMode::SixteenNine.overlay_horizontal_scale()
@@ -659,7 +657,7 @@ impl NativeSettings {
     }
     /// Publish this page's window: a new page cross-fades over three UI
     /// ticks (PAF 0x1B4/0x1B6, 0x1BA/0x1BC) and the stored value's marker
-    /// follows SwitchSelectMarker's fade.
+    /// follows the selection marker fade.
     fn publish(&mut self, page: &PageFocus, view: Option<&NativeView>) {
         if self.shown.as_ref() != Some(&page.page) {
             self.outgoing = self.last_window.take().filter(|_| self.shown.is_some());
@@ -1758,7 +1756,7 @@ impl NativeSettings {
         ui.ctx().request_repaint();
         actions
     }
-    /// The top menu, a category or an option window (r_InitialSetting).
+    /// The top menu, a category or an option window.
     #[allow(clippy::too_many_arguments)]
     fn native_page(
         &mut self,
@@ -2108,7 +2106,7 @@ impl NativeSettings {
     ) {
         use crate::settings_audio::MenuSound;
         let Some(index) = row else {
-            // CConfigTopMenuWindow::OnPush: End (id 7) exits with result 2.
+            // End (id 7) exits with result 2.
             if confirm {
                 actions.push(NativeSettingsAction::Close(CloseIntent::End));
                 sound(actions, MenuSound::Confirm);
@@ -2185,8 +2183,8 @@ impl NativeSettings {
                     }
                     OptionKind::Step => {}
                     OptionKind::Choice if confirm => {
-                        // OnPush 0x419E0C: confirming the stored value fades
-                        // its marker in again as acknowledgement.
+                        // Confirming the stored value fades its marker in
+                        // again as acknowledgement.
                         if view.selected == Some(index)
                             && let Some(marker) = self.markers.get_mut(index)
                         {
@@ -3466,7 +3464,7 @@ mod tests {
         assert!(!original && !smooth);
     }
     #[test]
-    fn battle_camera_changes_the_native_draft_only_with_a_native_config_owner() {
+    fn battle_camera_changes_the_draft_only_when_a_config_owner_is_available() {
         let mut session = session();
         session.bind_native_battle_camera(0);
         let mut controls = ControlsEditor::new();
@@ -3709,7 +3707,7 @@ mod tests {
             .collect()
     }
     #[test]
-    fn camp_entry_uses_native_quantized_alpha_and_gates_navigation_until_painted() {
+    fn camp_entry_uses_quantized_alpha_and_gates_navigation_until_painted() {
         let mut harness = UiHarness::new();
         harness.menu.open_from_camp();
         harness.settle();
@@ -3773,7 +3771,7 @@ mod tests {
         );
     }
     #[test]
-    fn native_close_waits_for_the_black_packet_and_successful_paint() {
+    fn close_waits_for_the_black_packet_and_successful_paint() {
         let mut harness = UiHarness::new();
         harness.menu.begin_close();
         assert_eq!(harness.menu.closing_fade.as_ref().unwrap().corners, [0; 4]);
@@ -3999,9 +3997,9 @@ struct SettingsFade {
 }
 impl SettingsFade {
     fn new(start: u32, end: u32, flags: u32) -> Self {
-        // USA CInitialSetting::Loading/Exit use duration 15, phase 0.
-        // Camp runs after SceneAfter; its nested child setter Runs once,
-        // publishing the start colour before advancing the source clock.
+        // The settings' loading and exit fades use duration 15, phase 0. Camp
+        // runs after the scene's window step; its nested child setter runs
+        // once, publishing the start colour before advancing the source clock.
         let mut fade = ColorFade::new(start, end, 15.0, flags, 0)
             .expect("authored Settings fade parameters are valid");
         let corners = fade
@@ -4043,14 +4041,14 @@ impl SettingsFade {
 }
 
 impl NativeSettings {
-    /// Host-owned 60 Hz UI Run; redraw never advances the native cursor.
+    /// Host-owned 60 Hz UI Run; redraw never advances the settings cursor.
     pub(crate) fn advance_ui(&mut self, sync: f32) {
         if !sync.is_finite() || sync <= 0.0 {
             return;
         }
         self.swap_ticks = (self.swap_ticks + sync).min(3.0);
-        // SwitchSelectMarker 0x419C50: other markers fade out at 3 alpha per
-        // frame; the stored value's fades in once they are clear.
+        // Selection markers: other markers fade out at 3 alpha per frame; the
+        // stored value's fades in once they are clear.
         let target = self.marker_target;
         let clearing = self
             .markers
@@ -4085,7 +4083,7 @@ impl NativeSettings {
             self.cursor_current = None;
         }
     }
-    /// Exit uses the original held 15-Run fade, including immediate Back during entry.
+    /// Exit uses the held 15-Run fade, including immediate Back during entry.
     pub(crate) fn begin_close(&mut self) {
         if self.closing_fade.is_some() {
             return;

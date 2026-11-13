@@ -11,7 +11,7 @@ fn field() -> World {
 }
 
 #[test]
-fn start_edges_toggle_the_native_flag_and_preserve_unrelated_parameter_bits() {
+fn start_edges_toggle_the_pause_flag_and_preserve_unrelated_parameter_bits() {
     let mut world = field();
     world.system_parameters =
         super::super::system_parameters::SystemParameterState::from_app_flags_177(0x21);

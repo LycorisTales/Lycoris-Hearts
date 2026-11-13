@@ -1,7 +1,6 @@
 /// Which subsystem a command belongs to. Used to route a decoded command to a
 /// typed request; it is a routing decision of this port, taken from the opcode
-/// ranges the legacy dispatch table and `event-playback-audit.md` group by, and
-/// is not itself engine evidence.
+/// ranges, and is not itself engine evidence.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -46,7 +45,7 @@ impl CommandFamily {
 }
 
 /// Where an opcode enters this port. This is routing metadata, not a verdict
-/// about native behavior of any form or its downstream consumers.
+/// about the game's behavior of any form or its downstream consumers.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
@@ -58,9 +57,9 @@ pub enum CommandRoute {
     /// Generic request path without a declared World::executes owner.
     /// This category does not prove that every form lacks a consumer.
     GenericUnowned,
-    /// Named native handler whose body is an intentional no-op.
+    /// Named game handler whose body is an intentional no-op.
     NativeNoOp,
-    /// No named native handler; the shared native default is a no-op.
+    /// No named game handler; the shared default is a no-op.
     NativeDefaultNoOp,
 }
 
@@ -79,11 +78,10 @@ pub struct CommandInfo {
 
 /// The shared default handler every unnamed opcode dispatches to.
 ///
-/// USA 0x2C55D0 takes no operand and returns -1 (`jr ra; li v0,-1`).
-/// StepProcess (0x2C5A20) advances by the header count for any return <= 0,
-/// so an unnamed opcode is a silent advance in the engine. The route is
-/// NativeDefaultNoOp; execution policy and diagnostics are chosen by the
-/// interpreter.
+/// It takes no operand and returns -1. The script step advances by the header
+/// count for any return <= 0, so an unnamed opcode is a silent advance in the
+/// engine. The route is NativeDefaultNoOp; execution policy and diagnostics
+/// are chosen by the interpreter.
 const ROWS: &[CommandInfo] = &[
     CommandInfo {
         opcode: 0x00,
@@ -514,7 +512,7 @@ const ROWS: &[CommandInfo] = &[
         opcode: 0x4e,
         name: "background_animation_query_to_event_value",
         family: CommandFamily::Background,
-        // Native inline-name assignment selectors13/frame and14/section are
+        // Inline-name assignment selectors 13/frame and 14/section are
         // executed; other query/arithmetic modes report their boundary.
         route: CommandRoute::GenericWorldOwner,
     },

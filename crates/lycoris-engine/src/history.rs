@@ -5,9 +5,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-/// Plan section 3, "Cap tick history at 240 ticks".
+/// The most ticks the history retains.
 pub const HISTORY_TICKS: usize = 240;
-/// Plan section 3, "and 128 MiB".
+/// The most bytes the history retains.
 pub const HISTORY_BYTES: usize = 128 * 1024 * 1024;
 
 /// The two ceilings, as configuration rather than constants at the call site.
@@ -83,10 +83,10 @@ impl From<HistoryError> for std::io::Error {
 /// A reader's claim on one published tick.
 ///
 /// The lease owns an `Arc` of the snapshot, so the bytes stay valid for exactly
-/// as long as the reader holds it — the plan's "never overwrite leased state"
-/// expressed as ownership rather than as a runtime assertion. Dropping the
-/// lease releases the entry for recycling; there is no second release and no
-/// collector involvement (`runtime-modules-audit.md` finding 11).
+/// as long as the reader holds it: leased state is never overwritten, by
+/// ownership rather than by a runtime assertion. Dropping the lease releases
+/// the entry for recycling; there is no second release and no collector
+/// involvement.
 #[derive(Debug)]
 pub struct TickLease {
     tick: Tick,
@@ -143,15 +143,13 @@ impl Entry {
 
     /// What one retained tick costs the 128 MiB budget.
     ///
-    /// [`TickSnapshot::bytes`] covers the published state — the actor rows and,
-    /// since the animation stage landed, every published pose track. This adds
-    /// what the *ring* owns on top of it and nothing else owns for it: the
-    /// `VecDeque` element, and the two `Arc` allocations the entry heads (the
-    /// snapshot's and the lease counter's), each of which carries two `usize`
-    /// of strong/weak counts in front of its value. Small per entry, 240 times
-    /// over at the cap, and the same capacity-based rule
-    /// [`crate::checkpoint::WorldState::retained_bytes`] follows: a buffer this
-    /// type owns is a buffer this type counts.
+    /// [`TickSnapshot::bytes`] covers the published state (the actor rows and
+    /// every published pose track). This adds what the *ring* owns on top of
+    /// it: the `VecDeque` element and the two `Arc` allocations the entry heads
+    /// (the snapshot's and the lease counter's), each carrying two `usize` of
+    /// strong/weak counts. As in
+    /// [`crate::checkpoint::WorldState::retained_bytes`], a buffer this type
+    /// owns is a buffer this type counts.
     fn retained_bytes(snapshot: &TickSnapshot) -> usize {
         const ARC_HEADER: usize = 2 * std::mem::size_of::<usize>();
         snapshot.bytes()
@@ -163,8 +161,7 @@ impl Entry {
 }
 
 /// Counters a report prints. Duplicates and skips are the producer's business;
-/// this type reports only what the history itself did, which
-/// `runtime-tests-audit.md` finding 1 requires to be separable from picture
+/// this type reports only what the history itself did, separable from picture
 /// counters and from UI redraws.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -239,7 +236,7 @@ impl TickHistory {
     }
 
     /// Stop accepting appends. Leases stay readable and existing entries stay
-    /// addressable, which is the legacy `close keeps leases readable` rule.
+    /// addressable: closing keeps leases readable.
     pub fn close(&mut self) {
         self.closed = true;
     }
@@ -325,8 +322,8 @@ impl TickHistory {
     /// Lease the newest retained tick.
     ///
     /// `acquire_latest` never selects a future tick because the history only
-    /// ever holds published ones; the audio-gated selection the plan describes
-    /// belongs to presentation, which calls [`Self::acquire_at_or_before`].
+    /// ever holds published ones; audio-gated selection belongs to
+    /// presentation, which calls [`Self::acquire_at_or_before`].
     pub fn acquire_latest(&mut self) -> Option<TickLease> {
         let index = self.entries.len().checked_sub(1)?;
         self.lease_of(index)

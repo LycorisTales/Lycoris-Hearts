@@ -1,4 +1,4 @@
-//! Command2A/mode4: retained native capture, priority producer and Move-tail consumer.
+//! Event command 0x2A mode 4: retained capture, priority producer and Move-tail consumer.
 use super::{EventAssets, World};
 use crate::{
     actors::{Actor, ActorId},
@@ -25,7 +25,7 @@ pub(super) fn apply_connect_outcome(actor: &mut Actor, outcome: ConnectOutcome) 
             actor.fall_character_bits &= !(1 << 10);
         }
         ConnectOutcome::Position(position) => {
-            // USA298E08 invokes SetCharaDifferPosition28B2B0, not an immediate teleport.
+            // This sets the position as a difference, not an immediate teleport.
             let root = if actor.data_attached {
                 actor.local_position().as_array()
             } else {
@@ -33,7 +33,7 @@ pub(super) fn apply_connect_outcome(actor: &mut Actor, outcome: ConnectOutcome) 
             };
             let delta = std::array::from_fn(|lane| position[lane] - root[lane]);
             if actor.render.differential_motion && actor.data_attached {
-                // 28B2F8..28B3C4 inverts the handler's +0x90 (slope included).
+                // This inverts the handler's matrix (slope included).
                 actor.animation.root_delta = crate::dynamics::transform_direction(
                     &crate::dynamics::inverse_rotate(&actor.world_matrix()),
                     delta,
@@ -53,7 +53,7 @@ pub(super) fn connect_incoming_differ(actor: &Actor) -> [f32; 3] {
         && actor.data_attached
         && !actor.animation.root_delta_world_space
     {
-        // BodyRotateProcess 29ECD0 reads +0x10 through the handler's matrix.
+        // Body rotation reads the root delta through the handler's matrix.
         crate::dynamics::transform_direction(&actor.world_matrix(), actor.animation.root_delta)
     } else {
         actor.animation.root_delta
@@ -77,8 +77,8 @@ fn initialize_connect(
 }
 
 impl World {
-    /// Native SetConnectTargetCharacter299030 without the separate script
-    /// SetTargetObjectName call. Battle SuckStart uses this same Move owner.
+    /// Connects to a target character, without the separate script target-name
+    /// call. The battle suck start uses this same Move owner.
     pub(super) fn movement_connect_character(
         &mut self,
         id: ActorId,
@@ -104,8 +104,8 @@ impl World {
         true
     }
 
-    /// SetConnectType2991B0 restores the CURRENT embedded delta, even when
-    /// another native request replaced the connection while a grab was live.
+    /// Restores the CURRENT embedded delta, even when another request replaced
+    /// the connection while a grab was live.
     pub(super) fn movement_connect_stop(&mut self, id: ActorId) -> bool {
         let Some(actor) = self.actors.get_mut(id).filter(|actor| actor.fall.is_some()) else {
             return false;
@@ -115,7 +115,7 @@ impl World {
         true
     }
 
-    /// Capture_sub291340 resolves the actual named posed node. Missing nodes do not fall back.
+    /// Resolves the actual named posed node. Missing nodes do not fall back.
     pub(super) fn movement_connect_capture(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -127,7 +127,7 @@ impl World {
         self.movement_connect_target(assets, connection.target, &connection.name)
     }
 
-    /// Capture_sub 291340 for one target; the head-look option capture shares it.
+    /// The capture for one target; the head-look option capture shares it.
     pub(super) fn movement_connect_target(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -139,15 +139,15 @@ impl World {
                 if number == 0 {
                     return Ok(None);
                 }
-                // Capture_sub 291340 searches through GetCharacterClass2
-                // (USA 280EF0), which resolves a 99xx number again.
+                // The capture searches by character class, which resolves a
+                // 99xx number again.
                 let Some(id) = self.find_character(u32::from(number), u32::from(variant)) else {
                     return Ok(None);
                 };
                 let Some(actor) = self.actors.get(id).filter(|actor| actor.data_attached) else {
                     return Ok(None);
                 };
-                // Capture_sub 291588 copies the handler's +0x90, slope included.
+                // The capture copies the handler's matrix, slope included.
                 let matrix = if name[0] == 0 {
                     Some(actor.world_matrix())
                 } else {
@@ -179,10 +179,9 @@ impl World {
                 }))
             }
             Some(CaptureTarget::Camera) => {
-                // SetConnectTargetCamera298F28 selects the background camera,
-                // Capture_sub291550 -> MakeMatrixEx291588. Rebuild its current
-                // look-at matrix like CTargetObject2699F8, before camera Run;
-                // the last published rendering frame may have an older pose.
+                // A camera target selects the background camera. Rebuild its
+                // current look-at matrix as a target object does, before the camera
+                // runs; the last published rendering frame may have an older pose.
                 let camera = &self.camera_system.system;
                 let matrix = crate::camera_runtime::look_at_world(
                     camera.camera_world_position()?,
@@ -205,7 +204,7 @@ impl World {
         request: &MoveConnect,
     ) -> io::Result<bool> {
         let Some(mut candidate) = self.actors.get(id).filter(|a| a.fall.is_some()).cloned() else {
-            return Ok(false); // native GetCharacterMoveClass NULL
+            return Ok(false); // no movement class
         };
         let mut connection = candidate.movement.connection().clone();
         if request.connect_type == 0 {
@@ -246,10 +245,10 @@ impl World {
                 NodeName::None => [0; 16],
                 NodeName::Inline(name) | NodeName::Default(name) => name,
             });
-            // Command2a2D2AAC skips SetTargetObjectName when no name was
+            // Command 0x2A skips the target-name set when no name was
             // authored. Retain Camera and named targets across partial updates.
             if request.name.is_some() {
-                // SetTargetObjectName captures the OLD name/root first. Failed
+                // Setting the target name captures the OLD name/root first. Failed
                 // lookup clears cached_character even if the character exists.
                 let sample = self.movement_connect_capture(assets, &connection)?;
                 connection.capture(sample)?;
@@ -347,7 +346,7 @@ impl World {
                         });
                         candidate.rotate_target = Some(candidate.rotate.target);
                     } else {
-                        // Immediate DoProcess29EA00 clears type1 when Capture fails.
+                        // An immediate process clears type 1 when the capture fails.
                         candidate.rotate.reset();
                         candidate.rotate_target = None;
                     }
@@ -381,8 +380,8 @@ impl World {
         result
     }
 
-    /// SetTargetCharacter29E40C retains the name; Capture_sub291420 resolves
-    /// it afresh and291588 composes its render matrix, including the pivot.
+    /// Setting the target character retains the name; the capture resolves it
+    /// afresh and composes its render matrix, including the pivot.
     pub(super) fn refresh_rotation_capture(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -419,8 +418,8 @@ impl World {
                     };
                     let matrix =
                         self.position_character_matrix(assets, target, node, &mut Vec::new())?;
-                    // Rotate.SetTargetCharacter29E414..434 enables the native
-                    // missing-name root fallback (Capture_sub291430..44C).
+                    // Setting the rotation's target character enables the
+                    // missing-name root fallback.
                     match matrix {
                         None if name[0] != 0 => self.position_character_matrix(
                             assets,
@@ -472,7 +471,7 @@ impl World {
             }
             actor.rotate_target = Some(actor.rotate.target);
         } else {
-            // BodyRotateProcess29EAA0 stops capture when its source is absent.
+            // Body rotation stops capture when its source is absent.
             actor.rotate.reset();
             actor.rotate_target = None;
         }

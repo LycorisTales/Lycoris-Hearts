@@ -127,8 +127,8 @@ impl TitleHost<'_> {
                 count = values.get(count as i32)?;
             }
 
-            // GetAbstractionItemNumber (USA 2C74E0): 9900..9909 read the
-            // caller's locals; a larger number stays the item (2C7538).
+            // Abstract item numbers 9900..9909 read the caller's locals; a
+            // larger number stays the item.
             if (9900..9910).contains(&item) {
                 item = values.get((item - 9900 + 1000) as i32)?;
             }

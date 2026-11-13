@@ -65,7 +65,7 @@ fn normal_wave_seeds_from_the_mesh_then_simulates_from_the_next_run() {
 }
 
 #[test]
-fn random_drops_consume_the_shared_generator_in_native_order() {
+fn random_drops_draw_x_then_y_from_the_shared_generator() {
     let mut owner = owner(WaveKind::Height, vec![0; 25], true);
     owner.random_drop = true;
     let mut state = WaveState::new(&owner);

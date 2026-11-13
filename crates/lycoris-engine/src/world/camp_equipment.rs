@@ -14,8 +14,9 @@ pub struct EquipRow {
     pub delta: Option<[i32; 5]>,
 }
 
-/// USA31DFC0/31E480. Dimensions are the USA equipment PAF140 anchors:
-/// rows5..12 span224, plus the native inclusive endpoint; PAF364 hand width32.
+/// The equipment list's scroll hand. Dimensions are the equipment PAF 140
+/// anchors: rows 5..12 span 224, plus the game's inclusive endpoint; the PAF
+/// 364 hand is 32 wide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentScrollHand {
     pub x_bits: u32,
@@ -76,7 +77,7 @@ impl EquipmentScrollHand {
             if x == -42.0 {
                 y = target;
             }
-            // 31E638 branches over Play unless the previous index is -1.
+            // The animation plays only when the previous index is -1.
             if self.selected == u8::MAX && count != 0 {
                 self.play(2);
             }
@@ -152,11 +153,11 @@ pub struct PersonalEquipment {
     pub detail_bits: Option<u32>,
     pub detail_exit_bits: Option<u32>,
     /// An older detail still playing its exit when a newer one closed (the
-    /// Square guard 3FEFF4 lets one open while another leaves).
+    /// Square guard lets one open while another leaves).
     #[serde(default)]
     pub detail_exit_older_bits: Option<u32>,
-    /// The item each detail window holds (EntryItemDtlInfo 3FFF50 stores the
-    /// row's item at +0xE8 when it opens): open, exiting, older exiting.
+    /// The item each detail window holds (it takes the row's item when it
+    /// opens): open, exiting, older exiting.
     #[serde(default)]
     pub detail_items: [u16; 3],
     /// Which detail window each of `detail_items` is (open, exit, older),
@@ -168,7 +169,7 @@ pub struct PersonalEquipment {
 }
 impl PersonalEquipment {
     /// A cursor-stop list without equipment contents. Skills and Commands
-    /// use the same USA31D0B0..31D7E4 navigation rules.
+    /// use the same navigation rules.
     pub(super) fn navigation(count: u8, selected: u8, top: u8) -> Self {
         Self {
             rows: [EquipRow::default(); 110],
@@ -245,9 +246,9 @@ impl PersonalEquipment {
     pub fn selected(&self) -> Option<EquipRow> {
         (self.selected < self.count).then(|| self.rows[usize::from(self.selected)])
     }
-    /// The row under the cursor as OnPush reads it (+0x2EC + row * 16).
-    /// ReloadEpuipListData 3FE850 memsets every row and SetCursorPoints
-    /// 3FF1B0 keeps one point on an empty list, so there it is row 0, zeros.
+    /// The row under the cursor as the press handling reads it. Reloading the
+    /// list zeroes every row and an empty list keeps one cursor point, so
+    /// there it is row 0, zeros.
     pub fn cursor_row(&self) -> EquipRow {
         self.rows[usize::from(self.selected).min(self.rows.len() - 1)]
     }
@@ -322,8 +323,8 @@ impl PersonalEquipment {
                 (old + self.count - 1) % self.count
             };
         } else {
-            // USA31D664/31D7E4: wrapping at a scroll boundary requires a
-            // fresh direction edge, not the cursor's held repeat.
+            // Wrapping at a scroll boundary requires a fresh direction edge,
+            // not the cursor's held repeat.
             self.selected = if down {
                 if old + 1 == self.count && fresh {
                     0
@@ -390,7 +391,7 @@ impl PersonalEquipment {
             }
         }
     }
-    /// The shared USA31D0B0/31D3A0 pager on eight rows: a page keeps the
+    /// The shared camp pager on eight rows: a page keeps the
     /// visible cursor row; at the last/first page it first moves to the
     /// end/start, then only a fresh press wraps. True (a single row too)
     /// plays the cursor sound.
@@ -422,9 +423,9 @@ impl World {
             .is_some_and(|seed| seed.state.flags.get(220))
     }
 
-    /// Camp Disarm/DisplaySpEffect use the same main effect owner as battle
-    /// scripts (USA31A100/31A190). Only the live instance-zero actor receives
-    /// the effect; the field collection is a different owner.
+    /// Camp's disarm and display of special effects use the same main effect
+    /// owner as battle scripts. Only the live instance-zero actor receives the
+    /// effect; the field collection is a different owner.
     fn camp_battle_equipment_effect(
         &mut self,
         character: u16,
@@ -473,7 +474,7 @@ impl World {
                     executor: Some(subject.identity),
                     target: subject.identity,
                     damage: 0,
-                    // DisplaySpEffect zeroes all nine CSEParameter_Base words
+                    // Displaying the effect zeroes all nine parameter words
                     // before assigning its two identities, ID and value.
                     aux: 0,
                     result_flags: [0; 2],
@@ -510,7 +511,7 @@ impl World {
                         abort,
                         Some(&mut interpreter.random),
                     )?;
-                    // Execute/Abort invokes its native hooks synchronously,
+                    // Execute/Abort invokes its effect hooks synchronously,
                     // before the following compact-index or model operation.
                     self.battle_flush_effects_with_scripts(assets, interpreter)?;
                 }
@@ -524,11 +525,10 @@ impl World {
                 }
             }
         } else {
-            // 31A150..31A154 / 31A278..31A27C: with no manager at
-            // gpCharaManager+0x60 both calls skip the effect and the equip
-            // goes on; neither has a refusing arm. The port leaves out the
-            // same way an effect whose class it does not own (retail would
-            // run it), so a ReMiX-authored ID never blocks the equip.
+            // With no effect manager both calls skip the effect and the equip
+            // goes on; neither has a refusing arm. An effect whose class is
+            // not implemented is left out the same way, so a mod-authored
+            // ID never blocks the equip.
             let owned = self
                 .special_effects
                 .as_ref()
@@ -551,8 +551,8 @@ impl World {
                 );
                 return Ok(());
             }
-            // SetItemEquipmentSpecialEffect 2DFA70 shares the global Random
-            // and the 2082 forms with every other Execute caller.
+            // The equipment special effect shares the global random stream
+            // and the 2082 forms with every other effect caller.
             let random = interpreter.map(|interpreter| &mut interpreter.random);
             let mut host = self.field_effect_host(assets, random);
             let state = &mut self.session_seed.as_mut().unwrap().state;
@@ -721,8 +721,8 @@ impl World {
                     else {
                         continue;
                     };
-                    // USA GetItemStatusDiff31A6EC..31A700 temporarily removes the
-                    // old effect and installs the candidate. Isolate this preview
+                    // The status difference temporarily removes the old effect
+                    // and installs the candidate. Isolate this preview
                     // so even HP clamping/element-list churn cannot leak to play.
                     let mut host =
                         super::equipment_effects::FieldEffectHost::new(random.as_deref_mut(), None);
@@ -777,16 +777,16 @@ impl World {
         let Some(personal) = menu.status_personal.as_mut() else {
             return false;
         };
-        // 400234: only an open detail (+0x118) takes the press; one playing
-        // its exit no longer holds the window (cleared at 4005A4).
+        // Only an open detail takes the press; one playing its exit no longer
+        // holds the window.
         if personal.info.detail_open() {
             if pressed & !4 != 0 && personal.info.close_detail() && pressed & 0xef0f != 0 {
                 self.play_camp_sound(CampSound::Ok);
             }
             return true;
         }
-        // CCampEquipSelectWindow::OnPush tests Cross (400240) before Square
-        // (400448); Cross on a slot always acts (equip list or Warning).
+        // The equipment selection tests Cross before Square; Cross on a slot
+        // always acts (equip list or Warning).
         if pressed & crate::pad::SQUARE == 0
             || pressed & crate::pad::CROSS != 0
             || !matches!(personal.focus, 3..=6)
@@ -797,13 +797,12 @@ impl World {
         let item = menu
             .personal_facts
             .as_ref()
-            // USA400448..400554: Square inspects the selected member's gear.
+            // Square inspects the selected member's gear.
             // The hero/flag530 restrictions only guard Cross's equip branch.
             .and_then(|facts| facts.equipment[usize::from(personal.focus - 3)])
             .unwrap_or(0);
-        // 400454..400474: an empty slot (item 0) returns silently, and so
-        // does a window list already holding two detail windows (4004C4);
-        // only a created detail plays OK (400548..400550).
+        // An empty slot (item 0) returns silently, and so does a window list
+        // already holding two detail windows; only a created detail plays OK.
         if windows < 2 && personal.info.open_detail(item) {
             self.play_camp_sound(CampSound::Ok);
         }
@@ -818,10 +817,9 @@ impl World {
     ) -> io::Result<()> {
         use crate::pad::*;
         let windows = self.game_mode.menu.camp_detail_windows();
-        // 3FEA60..3FEA74: CCharacterManager::IsLoadingData(0, 0, 0xFFFF)
-        // (281240) walks every character slot (281130, with its person
-        // children); while any read is pending Cross is not taken and the
-        // press goes on to the Circle/Square/L2/R2 tests.
+        // The character manager's loading test walks every character slot
+        // (with its person children); while any read is pending Cross is not
+        // taken and the press goes on to the Circle/Square/L2/R2 tests.
         let loading = self
             .actors
             .iter()
@@ -851,17 +849,15 @@ impl World {
                 }
             }
         } else {
-            // CCampEquipListWindow::OnPush USA3FEA00 is an else-if chain on
-            // the new press: Cross 3FEA54, Circle 3FEF48 and Square 3FEF80
-            // return before the fits guard 3FF060 and L2/R2 3FF070/3FF0B0.
-            // From eight rows SetCursorPoints binds the ICampScroll (3FF2A0),
-            // and CCampCursor::Run 31F1A0/31F238 pages on the repeat word
-            // (`directions`) after OnPush unless it stopped the window
-            // (SetWorking(false)). A warning Cross keeps the page.
+            // The equipment list's press handling is an else-if chain on the
+            // new press: Cross, Circle and Square return before the fits guard
+            // and L2/R2. From eight rows the camp scroll pages, and the camp
+            // cursor pages on the repeat word (`directions`) after the press
+            // unless it stopped the window. A warning Cross keeps the page.
             let bound = list.count >= 8;
             let slot = list.selected.saturating_sub(list.top);
-            // 31F050/31F0F8: Up at the top point and Down at the bottom point
-            // scroll a row before L2/R2.
+            // Up at the top point and Down at the bottom point scroll a row
+            // before L2/R2.
             let edge =
                 bound && (directions & UP != 0 && slot == 0 || directions & DOWN != 0 && slot == 7);
             let page = if edge {
@@ -870,8 +866,8 @@ impl World {
                 crate::message::list_navigation::shoulder_page_bound(bound, pressed, directions)
             };
             let (pushed, kept) = if pressed & CROSS != 0 && !loading {
-                // 3FEA9C: only the row's equipped byte (+0x2F8) warns; an
-                // empty list's zero row commits (3FEBFC).
+                // Only the row's equipped byte warns; an empty list's zero row
+                // commits.
                 if list.cursor_row().equipped {
                     sounds.push(CampSound::Warning);
                     (true, true)
@@ -884,8 +880,8 @@ impl World {
                 sounds.push(CampSound::Cancel);
                 (true, false)
             } else if pressed & SQUARE != 0 {
-                // 3FEFA8 warns on item 0; 3FEFF4 and EntryItemDtlInfo
-                // 3FFFC4 return silently while two detail windows exist.
+                // Item 0 warns; the list and the detail entry return silently
+                // while two detail windows exist.
                 if let Some(row) = list.selected().filter(|row| row.item != 0) {
                     if windows < 2 {
                         list.detail_bits = Some(0);
@@ -896,9 +892,8 @@ impl World {
                             .max()
                             .map_or(0, |serial| serial.wrapping_add(1));
                         sounds.push(CampSound::Ok);
-                        // Retail leaves the cursor free here (+470 = 0,
-                        // 3FF028) and keeps paging behind the detail, which
-                        // holds its own item.
+                        // The cursor stays free here and keeps paging behind
+                        // the detail, which holds its own item.
                         (true, true)
                     } else {
                         (true, true)
@@ -911,8 +906,8 @@ impl World {
                 (false, true)
             };
             if let Some((next, new_press)) = page {
-                // A page takes the Run's directions (31EF78, 31F1C8); a true
-                // page plays camp sound vtable+14, PlayCursorSound.
+                // A page takes the frame's directions; a true page plays the
+                // camp cursor sound.
                 if crate::message::list_navigation::page_survives(bound, pushed, kept)
                     && list.page(next, new_press)
                 {
@@ -1014,8 +1009,8 @@ impl World {
         {
             return Ok(());
         }
-        // USA OnPush performs inventory, effect and model work in one call.
-        // Resource errors are host failures, not native successful selections.
+        // The press performs inventory, effect and model work in one call.
+        // Resource errors are host failures, not successful game selections.
         // Publish the complete world only after that call succeeds; source
         // asset caches may warm, but no inventory/actor/event escapes on error.
         self.camp_equipment_transaction(assets, interpreter, |staged, assets, interpreter| {
@@ -1060,9 +1055,9 @@ impl World {
             .map(|old| u32::from(old.index));
         let new_parameter = table.record(u32::from(row.item))?;
         let old_parameter = table.record(u32::from(list.old_item))?;
-        // OnPush 3FEBD0..3FEC40 never tests an effect before or after the
-        // equip: Disarm/DisplaySpEffect (31A100/31A190) return nothing it
-        // reads. An effect the port cannot run is left out below, per item.
+        // The press never tests an effect before or after the equip: disarm
+        // and display return nothing it reads. An effect that cannot run here
+        // is left out below, per item.
         let armor = (personal.character == 1
             && list.kind == 2
             && new_parameter.modeling_value() != u16::from(person.armor_model()))
@@ -1075,12 +1070,11 @@ impl World {
             u32::from(new_parameter.special_effect()),
             new_parameter.effect_parameter(),
         );
-        // OnPush3FEBCC..3FEC40 mutates each compact index before that item's
-        // effect callback. The surrounding World transaction makes host errors
-        // atomic without combining these two native mutation phases.
-        // 3FEB40..3FEBE4: only a nonzero old item (+0x2DC) unequips and
-        // disarms. The row search leaves index 0 (a2 = 0 at 3FEB4C) when no
-        // equipped row holds the old item, and index 0 is then unequipped.
+        // Each compact index is mutated before that item's effect callback.
+        // The surrounding World transaction makes host errors atomic without
+        // combining these two mutation phases. Only a nonzero old item
+        // unequips and disarms. The row search leaves index 0 when no equipped
+        // row holds the old item, and index 0 is then unequipped.
         if list.old_item != 0 {
             crate::equipment::set_equipped_index(
                 self.session_seed
@@ -1120,9 +1114,9 @@ impl World {
             false,
             |_| Ok(()),
         )?;
-        // 3FEBFC..3FEC04 does not read SetEquipedItemByIndex's result: an
-        // empty row 0 (-1) or a non-equippable one (-2) changes nothing and the
-        // commit goes on (DisplaySpEffect, EquipAllType, close with OK).
+        // The equip's result is not read: an empty row 0 (-1) or a
+        // non-equippable one (-2) changes nothing and the commit goes on
+        // (display the effect, equip every type, close with OK).
         let _ = result;
         self.camp_apply_equipment_effect(
             assets,
@@ -1131,7 +1125,7 @@ impl World {
             new_effect,
             false,
         )?;
-        // Effects precede native model callbacks, so expose their aliases now.
+        // Effects precede the model callbacks, so expose their aliases now.
         self.camp_effect_aliases_to_interpreter(interpreter.as_deref_mut());
         self.apply_equipment_with_scripts(
             assets,
@@ -1143,15 +1137,15 @@ impl World {
                 update_inventory_equipment: false,
                 equipment_flags: 0,
                 display_type: list.kind,
-                // OnPush3FEB44..54 passes direct display mode1 for battle
-                // weapons and mode2 otherwise. EquipmentRequest encodes
-                // that native mode plus one (the EVD zero means no call).
+                // Battle weapons pass direct display mode 1 and others mode 2.
+                // EquipmentRequest encodes that display mode plus one (the EVD
+                // zero means no call).
                 display_operation: if in_battle && list.kind == 1 { 2 } else { 3 },
             },
         )?;
-        // 3FEC48..3FED14: an accessory writes its slot bit only for the
-        // current character (config +0x830), into whatever inventory row the
-        // list row names; GetItemInfo null (an empty row 0) skips it.
+        // An accessory writes its slot bit only for the current character,
+        // into whatever inventory row the list row names; no item info (an
+        // empty row 0) skips it.
         let current = self
             .session_seed
             .as_ref()
@@ -1168,8 +1162,8 @@ impl World {
         }
         if let Some((model, worn)) = armor {
             if in_battle {
-                // USA3FEE10 stores the low byte, then3FEE28 skips the field
-                // Detach/Load/idle branch while config flag220 is set.
+                // The low byte is stored, then the field detach/load/idle
+                // branch is skipped while config flag 220 is set.
                 self.session_seed
                     .as_mut()
                     .ok_or_else(|| io::Error::other("battle armor commit lost its session seed"))?
@@ -1215,7 +1209,7 @@ impl World {
         Ok(())
     }
 
-    /// The call with its native success flag, for callers that drop it.
+    /// The call with the game's success flag, for callers that drop it.
     fn camp_actor_call_result(
         &mut self,
         assets: &mut dyn super::EventAssets,
@@ -1237,8 +1231,8 @@ impl World {
         result
     }
 
-    /// USA3FED18..3FEEF8. Kept inside the staged World commit above.
-    /// `worn` is the armour model byte read before the commit (3FEDFC, s2).
+    /// Reloads the hero's armour model. Kept inside the staged World commit
+    /// above. `worn` is the armour model byte read before the commit.
     fn reload_camp_armor(
         &mut self,
         assets: &mut dyn super::EventAssets,
@@ -1257,7 +1251,7 @@ impl World {
         };
         let mut detached = false;
         let loaded = camp_armor_selectors(model, worn, |selector| {
-            // 3FEE10 `sb s3, 0x77(s0)` precedes the load and is not undone.
+            // The armour model byte is stored before the load and not undone.
             self.session_seed
                 .as_mut()
                 .unwrap()
@@ -1266,8 +1260,8 @@ impl World {
                 .get_mut(1)
                 .unwrap()
                 .set_armor_model(selector as u8);
-            // 3FEE34..3FEE58. DetachData 28E868..6C zeroed slot 1's set on
-            // the first pass, so the retry reads 0 from the same word.
+            // Detaching the data zeroed slot 1's set on the first pass, so the
+            // retry reads 0 from the same word.
             let animation = if selector == 3 {
                 3
             } else {
@@ -1288,7 +1282,7 @@ impl World {
             detached = true;
             let code = self.camp_armor_load(assets, interpreter.as_deref_mut(), id, selector)?;
             if code == 0 {
-                // 3FEEB0: the LoadAnimationData return is not read.
+                // The animation load's return is not read.
                 self.camp_actor_call_result(
                     assets,
                     interpreter.as_deref_mut(),
@@ -1301,16 +1295,15 @@ impl World {
             }
             Ok(code)
         })?;
-        // 3FEEB8..3FEED8 sets Radi+0x175 bit 0 only after a pending load.
+        // The equipment-return bit is set only after a pending load.
         if loaded {
             self.game_mode.equipment_return_pending = true;
         }
         Ok(())
     }
 
-    /// `CCharacterManager::LoadModelingData(hero, selector, 1, 1, false)` as
-    /// 3FEE90 calls it, with 282370's return: 0 pending, 1 same or resident,
-    /// -1 no such selection in the character file (2ACB98), -2 clone.
+    /// Loads the hero's model for `selector`, returning 0 pending, 1 same or
+    /// resident, -1 no such selection in the character file, -2 clone.
     fn camp_armor_load(
         &mut self,
         assets: &mut dyn super::EventAssets,
@@ -1325,15 +1318,15 @@ impl World {
             .file
             .ok_or_else(|| io::Error::other("camp armor has no character file"))?;
         let shared = assets.character_file_source_owned() || live.shared_model_load.is_some();
-        // The port's selectors are bytes; a wider ITEM_PARAMETER modeling
+        // Selectors are bytes; a wider item-parameter modeling
         // value names no selection of the hero file.
         let Ok(byte) = u8::try_from(selector) else {
             return Ok(-1);
         };
         let exists = assets.model_selection_exists(file.disk, byte)?;
-        // Warm the actual model bytes inside the staged transaction. Native
+        // Warm the actual model bytes inside the staged transaction. The game's
         // pending-load completion still occurs at the next character stage.
-        // A host read failure stays an error; it is not a native -1.
+        // A host read failure stays an error; it is not the game's -1.
         if exists == Some(true) && assets.model_read_complete(file.disk, byte)? != Some(true) {
             return Err(crate::accuracy::UnsupportedBehavior::new(
                 "FL02",
@@ -1380,7 +1373,8 @@ impl World {
         }
     }
 
-    /// USA410864..41093C, before the camp task publishes its release.
+    /// Prepares the equipment return before the camp task publishes its
+    /// release.
     pub fn prepare_camp_equipment_return(
         &mut self,
         assets: &mut dyn super::EventAssets,
@@ -1393,8 +1387,8 @@ impl World {
         assets: &mut dyn super::EventAssets,
         mut interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<()> {
-        // USA3A6710's reload task is independent of Character::Run, which
-        // camp holds. Continue this owner while Exit2 waits for attachment.
+        // The reload task is independent of the character run, which camp
+        // holds. Continue this owner while exit 2 waits for attachment.
         self.battle_run_equipment_reload_tasks(assets, interpreter.as_deref_mut())?;
         if (!self.game_mode.equipment_return_pending && !self.camp_equipment_in_battle())
             || self.game_mode.menu.exit_stage != 1
@@ -1436,7 +1430,7 @@ impl World {
                 })
                 .map(|actor| actor.actor)
             {
-                // Exit2 performs this call even when no equipment was changed.
+                // The menu's second exit stage makes this call even when no equipment changed.
                 // Its flag is written only after a real actor was found.
                 self.battle_camp_equipment_changed(assets, actor, interpreter)?;
                 self.game_mode.menu.battle_equipment_refreshed = true;
@@ -1449,7 +1443,7 @@ impl World {
         {
             return Ok(());
         }
-        // All character reads gate Exit2, including newly equipped children.
+        // All character reads gate the second exit stage, including newly equipped children.
         if self.actors.iter().any(|actor| {
             actor
                 .shared_model_load
@@ -1527,9 +1521,10 @@ impl World {
         Ok(())
     }
 
-    /// USA38A200: Loader::Reload first, ResetAction only when its return is1,
-    /// then the selected parameter's EquipmentChanged. Standard's numeric
-    /// SetEquipment hook is separate from the loader's later APC reattachment.
+    /// The loader reloads first, the action resets only when that returns 1,
+    /// then the selected parameter's equipment-changed hook runs. Standard's
+    /// numeric equipment hook is separate from the loader's later APC
+    /// reattachment.
     pub(crate) fn battle_camp_equipment_changed(
         &mut self,
         assets: &mut dyn super::EventAssets,
@@ -1576,9 +1571,9 @@ impl World {
         Ok(())
     }
 
-    /// SieveByHero3B8440 selects the configured number and instance byte zero,
-    /// independently of its selected Pad/Action plugin. Exit2 waits for only
-    /// those characters' attach statuses1..3 and does not create an absent one.
+    /// The hero sieve selects the configured number and instance byte zero,
+    /// independently of its selected Pad/Action plugin. Exit 2 waits for only
+    /// those characters' attach statuses 1..3 and does not create an absent one.
     pub(super) fn battle_camp_equipment_return_ready(&self) -> bool {
         if !self.camp_equipment_in_battle() {
             return true;
@@ -1602,12 +1597,11 @@ impl World {
     }
 }
 
-/// USA `CCampEquipListWindow::OnPush` 3FEE00..3FEEF0, the selectors its
-/// armour reload tries. `load` is 3FEE10..3FEE98 for one selector and returns
-/// `LoadModelingData`'s code. Any code but 0 (-1 no such selection, -2 clone,
-/// 1 already resident) retries once with selector 1 (3FEEE0..3FEEF0); the
-/// retry stops at 3FEE00 when 1 is the model worn before the commit, because
-/// s2 is never reloaded. True when a load was left pending (3FEEA0 arm).
+/// The selectors the equipment list's armour reload tries. `load` loads one
+/// selector and returns the model load's code. Any code but 0 (-1 no such
+/// selection, -2 clone, 1 already resident) retries once with selector 1; the
+/// retry stops when 1 is the model worn before the commit, because the worn
+/// byte is never reread. True when a load was left pending.
 fn camp_armor_selectors(
     model: u16,
     worn: u8,

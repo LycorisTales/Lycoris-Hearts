@@ -38,7 +38,7 @@ fn reset_all_config_preserves_only_six_settings_bytes_and_selects_jack() -> io::
     expected[..2].copy_from_slice(&bytes[..2]);
     expected[4..8].copy_from_slice(&bytes[4..8]);
     expected[0x830] = 1;
-    // SetConfigSpeakerAngle(-1) writes the live speaker angles back.
+    // Resetting the speaker angle (-1) writes the live speaker angles back.
     expected[0x854..0x864].copy_from_slice(&bytes[0x854..0x864]);
     assert_eq!(config.bytes(), expected);
     let (config, _) = reset_all_config(&ConfigState::cleared()?)?;
@@ -121,9 +121,9 @@ fn reset_preserves_cpp_stores_rng_people_and_absolute_tick() -> io::Result<()> {
     Ok(())
 }
 
-/// GameModeChangeProc_Field 2C42C0 from a live field: the released field row
-/// refuses SetProcessTask(2,3) (2B4640), and RunProcessTask(2,0) only clears
-/// its flags, so no CGame follows.
+/// Changing game mode from a live field: the released field row refuses
+/// task (2,3), and running task (2,0) only clears its flags, so no game
+/// process follows.
 #[test]
 fn field_mode_one_releases_a_live_field_without_reloading_it() -> io::Result<()> {
     let (mut world, mut interpreter) = reset_world()?;
@@ -180,9 +180,9 @@ fn field_mode_one_releases_a_live_field_without_reloading_it() -> io::Result<()>
     Ok(())
 }
 
-/// SelectCamera 27A180 never refuses: cut 0 and a missing node both take
-/// the system's +0x100 (GetCameraObject 27A850). The reset's selection is
-/// silent when applied; a node the session could not place is stated once.
+/// Camera selection never refuses: cut 0 and a missing node both take the
+/// system's default camera. The reset's selection is silent when applied; a
+/// node the session could not place is stated once.
 #[test]
 fn reset_select_camera_outcome_is_applied_or_stated() -> io::Result<()> {
     let (mut world, _) = reset_world()?;

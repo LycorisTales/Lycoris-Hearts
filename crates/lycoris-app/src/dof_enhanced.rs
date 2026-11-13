@@ -19,9 +19,8 @@ const TILE: u32 = 16;
 
 /// Lines of the shortest target that gathers at a quarter of its resolution.
 /// The blur is a fraction of the frame's width, so at half of 1440p the
-/// gather has four times 720p's texels and twice its radius: it cost 5.4 ms
-/// of a GTX 970's frame against 0.65 ms at 720p (2026-11-03, a battle's
-/// results screen), and held the M1 at 50 fps there.
+/// gather has four times 720p's texels and twice its radius: 5.4 ms of a
+/// GTX 970's frame against 0.65 ms at 720p.
 const QUARTER_FROM_LINES: u32 = 1440;
 
 /// Full-resolution pixels per working texel for a target `height` lines
@@ -33,29 +32,26 @@ pub(crate) fn work_scale(height: u32) -> u32 {
 
 const WORK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-/// The console Gaussian `exp(-1.625 i^2 / r^2)` has sigma ≈ 0.555 r; a disc of
-/// radius R has per-axis sigma R/2. This is the disc that blurs as much.
+/// The standard filter's Gaussian `exp(-1.625 i^2 / r^2)` has sigma ≈ 0.555 r;
+/// a disc of radius R has per-axis sigma R/2. This is the disc that blurs as much.
 pub(crate) const DISC_PER_GAUSSIAN_RADIUS: f32 = 1.11;
 
 /// The optics express a radius in 128ths of the frame's width.
 const OPTICS_UNITS_PER_WIDTH: f32 = 128.0;
 
-/// Defocus below this many of the console's own pixels is treated as in
-/// focus. On a 576-wide CRT such a blur was barely visible, and the console
-/// filter renders it as a faint overlay that keeps detail; a true disc of
-/// that size visibly softens a subject the shot treats as in focus.
-/// `LYCORIS_DOF_FOCUS_TOLERANCE` overrides it, in the same units.
+/// Defocus below this many native (576-wide) pixels is treated as in focus.
+/// The standard filter renders such a blur as a faint overlay that keeps
+/// detail; a true disc of that size visibly softens a subject the shot treats
+/// as in focus. `LYCORIS_DOF_FOCUS_TOLERANCE` overrides it, in the same units.
 pub(crate) const FOCUS_TOLERANCE_CONSOLE_PIXELS: f32 = 1.5;
 
 /// How much stronger than the bare optics the near side's blur is drawn.
-/// The console filter blurs every pixel of a band at that layer's full
+/// The standard filter blurs every pixel of a band at that layer's full
 /// radius and fades it in by opacity, so its visible blur in front of the
-/// focus runs well past the optics' own circle: on Jack's back in a Ridley
-/// dialogue shot it fits a ≈ 16 px disc where the optics give ≈ 6 px past
-/// the tolerance. Behind the focus the console keeps the optics' radius:
-/// in `shin_sword_and_blur.p2s` the glowing plants and stars keep their
-/// sparkle, which the strengthened blur smoothed away. The result is still
-/// capped at the plan's widest radius. `LYCORIS_DOF_STRENGTH` overrides it.
+/// focus runs well past the optics' own circle. Behind the focus it keeps the
+/// optics' radius, so glowing plants and stars keep their sparkle. The result
+/// is still capped at the plan's widest radius. `LYCORIS_DOF_STRENGTH`
+/// overrides it.
 pub(crate) const STRENGTH: f32 = 2.5;
 
 fn strength() -> f32 {
@@ -140,7 +136,7 @@ pub(crate) fn pixels_per_unit(rect_width: f32) -> f32 {
 }
 
 /// The per-side caps, in optics units. The far side stops at the behind
-/// layer's own radius and the near side at the radius the console's palette
+/// layer's own radius and the near side at the radius the standard palette
 /// saturates to past the far knot; a side the camera leaves off is zero.
 #[must_use]
 pub(crate) fn side_caps(focus: &FrameFocus) -> (f32, f32) {

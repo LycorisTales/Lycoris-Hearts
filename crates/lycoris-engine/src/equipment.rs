@@ -1,4 +1,4 @@
-//! Command1A's authored equipment request. Character/item abstraction and
+//! Command 0x1A's authored equipment request. Character/item abstraction and
 //! equipment-manager mutation are separate owner operations.
 use crate::defaults::ScriptDefaults;
 use lycoris_formats::{evd::Instruction, reader::Reader};
@@ -33,7 +33,7 @@ pub trait EquipmentCommandOwner {
     ) -> io::Result<()>;
 }
 
-/// Command1A2E92F8..2E9478. Call only after both script abstractions succeed,
+/// Runs command 0x1A. Call only after both script abstractions succeed,
 /// including when the equipment manager is absent. Host errors stop dispatch;
 /// mutations already made by an owner remain and the runtime must latch failure.
 pub fn execute_resolved(
@@ -73,7 +73,7 @@ pub fn execute_resolved(
 }
 
 /// Resolved inventory branch input. flags combines authored equipment flags
-/// with party membership bit100; effects_available describes the actual owner.
+/// with party membership bit 0x100; effects_available describes the actual owner.
 pub struct InventoryEquipmentUpdate {
     pub character: u32,
     pub item: u32,
@@ -81,7 +81,7 @@ pub struct InventoryEquipmentUpdate {
     pub effects_available: bool,
 }
 
-/// Command1A inventory branch after abstraction and manager availability gates.
+/// Command 0x1A's inventory branch after abstraction and manager availability gates.
 /// Display is a subsequent, independent operation owned by the caller.
 pub fn update_personal_equipment(
     people: &mut crate::personal::PersonalStore,
@@ -99,7 +99,7 @@ pub fn update_personal_equipment(
             .search(request.item, 0)
             .map(|(index, _)| index as u32);
         if let Some(index) = index {
-            // Native return codes are ignored here; host failures still halt.
+            // The game's return codes are ignored here; host failures still halt.
             set_equipped_index(
                 Some(&mut person.inventory),
                 table,
@@ -120,8 +120,8 @@ pub fn update_personal_equipment(
     })
 }
 
-/// ReflectArmorModelingType2ADAA0. The item-zero virtual query is a gate:
-/// its return is tested but does not replace the retained item index s3.
+/// Reflects the armour's model type. The item-zero query is a gate: its
+/// result is tested but does not replace the retained item index.
 /// The owner performs character abstraction/personal lookup only when writing.
 pub fn reflect_armor_model(
     table: Option<&lycoris_formats::item_parameters::ItemParameters<'_>>,
@@ -137,7 +137,7 @@ pub fn reflect_armor_model(
     if parameter.kind() != 2 || parameter.modeling_value() == 0 {
         return Ok(());
     }
-    // Native SB truncates after the full u16 nonzero test.
+    // The byte store truncates after the full u16 nonzero test.
     write_personal_model(parameter.modeling_value() as u8)
 }
 
@@ -148,7 +148,7 @@ pub enum EquipmentEffect {
         character: u32,
         parameter: u32,
     },
-    /// ExecuteSpecialEffect_Main: source and target are this character;
+    /// Executes a special effect: source and target are this character;
     /// remaining parameter fields zero except effect ID and parameter word.
     Execute {
         id: u16,
@@ -216,7 +216,7 @@ pub fn set_equipped_index(
         .get_mut(index)
         .ok_or_else(|| io::Error::other("equipment target disappeared"))?;
     target.0[3] = (target.0[3] & !1) | (mode as u8 & 1);
-    // The native final effect call is not gated on the resulting equipped bit.
+    // The final effect call is not gated on the resulting equipped bit.
     if effects && parameter.special_effect() != 0 {
         effect(EquipmentEffect::Execute {
             id: parameter.special_effect(),
@@ -235,7 +235,7 @@ pub struct EquipmentRequest {
     pub update_inventory_equipment: bool,
     pub equipment_flags: u8,
     pub display_type: u8,
-    /// Argument bits6..7: zero skips display update, otherwise native mode is
+    /// Argument bits 6..7: zero skips display update, otherwise the display mode is
     /// this value minus one. Party/ordinary-character paths differ downstream.
     pub display_operation: u8,
 }

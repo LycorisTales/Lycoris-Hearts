@@ -14,11 +14,10 @@ impl EventAssets for Unloaded {
     }
 }
 
-/// USA CCharacterPerson::CheckScheduleListChange 38B220: with +0x332 bit 0
-/// set, `sh zero, 2(s0)` (38B254, the delay slot of the load-status branch)
-/// zeroes the phase on every call; while LoadStatusScdListData has no bit 2
-/// it returns there, leaving bit 0, +0x258, +0x340 and +0x33C alone, and
-/// ActRun (38B328..) goes on with phase 0.
+/// The schedule-change check: with the change-pending bit set, every call
+/// zeroes the phase; while the schedule list's load status lacks bit 2 it
+/// returns there, leaving the pending bit, the schedule, the last clock and
+/// the end time alone, and the person's run goes on with a zero phase.
 #[test]
 fn a_pending_schedule_list_zeroes_the_phase_before_it_has_loaded() -> std::io::Result<()> {
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
@@ -48,11 +47,10 @@ fn a_pending_schedule_list_zeroes_the_phase_before_it_has_loaded() -> std::io::R
     Ok(())
 }
 
-/// DataCenter+0x50: RunScdListScr zeroes a finished entry in place
-/// (383604..383610) and SetScheduleListNumber (389160..389184) and
-/// MakeAllCharaSchedule stage 3 (3839E8..383A0C) write a person into the
-/// first entry whose person word is 0; with all 0x200 entries in use the
-/// person is dropped.
+/// The schedule-script table: a finished entry is zeroed in place, and both
+/// setting a schedule list number and the all-character schedule's stage 3
+/// write a person into the first entry whose person word is 0; with all 0x200
+/// entries in use the person is dropped.
 #[test]
 fn a_selection_entry_takes_the_first_hole_of_the_list() {
     let mut persons = PersonManager::default();

@@ -91,15 +91,14 @@ mod ee_float {
         store(value(a) * value(b))
     }
 
-    /// `div.s`: `r5900::div_register`, rounded to nearest (ties to even) as
-    /// in docs/development/audit/findings/ee-division-rounding.md, with its
-    /// +/-MAX zero divisor, clamp and flush.
+    /// `div.s`: `r5900::div_register`, rounded to nearest (ties to even), with
+    /// its +/-MAX zero divisor, clamp and flush.
     pub(super) fn div(a: u32, b: u32) -> u32 {
         r5900::div_register(f32::from_bits(a), f32::from_bits(b)).to_bits()
     }
 }
 
-/// Native collision cache for one CharacterManager walk. FirstSetting is lazy;
+/// Collision cache for one character-manager walk. The first-setting pass is lazy;
 /// the previous character's collider is refreshed before the next call.
 #[derive(Default)]
 pub(super) struct CollisionFrame {
@@ -107,7 +106,7 @@ pub(super) struct CollisionFrame {
     actors: Vec<(ActorId, u32)>,
     candidates: Vec<crate::movement::CollisionCandidate>,
     previous: Option<ActorId>,
-    /// Live config event flag 0 or 99 for CHeroDoorHit::Run (2A1298..2A12C8).
+    /// Live config event flag 0 or 99 for the hero's door test.
     /// `None` reads the admitted save flags, as flag 220 below.
     pub(super) door_event: Option<bool>,
 }
@@ -127,7 +126,8 @@ impl World {
                 })?;
                 let equipment_admitted =
                     actor.data_attached && !actor.render.no_render && actor.halt_mask == 0;
-                // LoadCheck priority00001000 requires none of the admission bits.
+                // The load check at priority 0x00001000 requires none of the
+                // admission bits.
                 self.shared_model_load_check_actor_with_scripts(
                     assets,
                     interpreter.as_deref_mut(),
@@ -139,7 +139,7 @@ impl World {
                         "current character deleted or replaced during load-check callback",
                     ));
                 }
-                // USA286120/298110 returns1 after Dead; main Run283720 then
+                // The managers return 1 after death; the main run then
                 // advances without invoking any later manager for this actor.
                 if equipment_admitted {
                     if self.character_life_run_timed(
@@ -184,11 +184,11 @@ impl World {
     pub(super) fn rotate_stage_selected(&mut self, sync: f32, only: Option<ActorId>) {
         self.collect_stage_actors(only);
         let ids = std::mem::take(&mut self.stage_ids);
-        // BodyRotateProcess 29EE30..29EF50 (type 3) reads the pad and the
-        // camera only, so the yaw is the same for every character of the Run.
+        // The type 3 body rotation reads the pad and the camera only, so the
+        // yaw is the same for every character of the run.
         let stick_yaw = self.stick_rotate_yaw();
         for id in &ids {
-            // Rotate Run 29F27C: BodySlopeProcess precedes BodyRotateProcess.
+            // The rotation run: the body slope precedes the body rotation.
             if let Some(actor) = self.actors.get_mut(*id) {
                 let words = actor.floor.battle.payload;
                 let land = actor
@@ -211,8 +211,8 @@ impl World {
                     let object_posture = actor.local_posture();
                     actor.rotate.absorb_root_rotation(object_posture, differ);
                 }
-                // BodyRotateProcess 29EE58..29EF50: in type 3 the stick
-                // replaces +0x20 while its radius is 10 or more.
+                // In type 3 the stick replaces the target while its radius is
+                // 10 or more.
                 if actor.rotate.stick_turn()
                     && let Some(yaw) = stick_yaw
                 {
@@ -232,8 +232,8 @@ impl World {
                     actor.set_local_posture(posture);
                 }
 
-                // USA29F4AC..29F530 publishes ch+0C bit1 every rotation Run.
-                // Type6 flags4/8 wait on it before starting a scripted walk.
+                // Every rotation run publishes the character's status bit 1.
+                // Type 6 flags 4/8 wait on it before starting a scripted walk.
                 actor.status_bit1 = actor.rotate.rotation_pending();
                 if movement_angle_limit.is_some_and(|limit| !actor.rotate.movement_allowed(limit)) {
                     actor.animation.root_delta = [0.0; 3];
@@ -287,8 +287,8 @@ impl World {
             crate::movement::RotateCapture::Posture(posture) => Some(*posture),
             // The asset-bearing capture stage publishes its actual node first.
             crate::movement::RotateCapture::Node { .. } => None,
-            // BodyRotateProcess 29EC60..29EDC0: Character+0x10, through the
-            // handler when it is local, without the disabled lanes; a differ
+            // The character's differ, through the handler when it is local,
+            // without the disabled lanes; a differ
             // under 0.1 squared keeps the previous target.
             crate::movement::RotateCapture::Differ {
                 character,
@@ -672,7 +672,7 @@ impl World {
             self.note_once(
                 "session.head_look.step_refused",
                 format!(
-                    "{errors} head-look solves were refused this Run: head_look.rs returns Unsupported for a non-finite operand (trigonometry range or result, a quaternion or pitch axis with no length, a degenerate from matrix factor); from matrix's largest-diagonal branch is transcribed (head-look.md open item 2)"
+                    "{errors} head-look solves were refused this run: head_look.rs returns Unsupported for a non-finite operand (trigonometry range or result, a quaternion or pitch axis with no length, or a degenerate matrix-to-quaternion factor)"
                 ),
                 Some(0x2d),
             );
@@ -719,24 +719,24 @@ impl World {
                 if *character == 0 {
                     None
                 } else {
-                    // Capture+0x90 holds the script's node; only a null name
-                    // became "LOOK" (CCharacterOption 29D2E0..29D300).
+                    // The capture holds the script's node; only a null name
+                    // became "LOOK".
                     let node = target_name.unwrap_or(name);
-                    // The capture searches through GetCharacterClass2 (USA
-                    // 280EF0), which resolves a 99xx number again.
+                    // The capture's character search resolves a 99xx number
+                    // again.
                     match self.find_character(u32::from(*character), u32::from(*variant)) {
                         None => None,
                         Some(target) => match self.actor_node_matrix(assets, target, &node)? {
                             Some(matrix) => Some(matrix),
 
-                            // Capture_sub 291588: the handler's +0x90.
+                            // The handler's world matrix.
                             None => self.actors.get(target).map(|entry| entry.world_matrix()),
                         },
                     }
                 }
             }
-            // Capture_sub 291450..2914C8: the named background node, with no
-            // "Root" fallback (option capture+0x05 bit 5 stays clear).
+            // The named background node, with no "Root" fallback (the option
+            // capture's root flag stays clear).
             LookTarget::MapObject {
                 name: target_name, ..
             } => self
@@ -798,10 +798,10 @@ impl World {
     fn collision_cache_geometry(&self, id: ActorId) -> Option<crate::movement::CollisionCandidate> {
         let actor = self.actors.get(id)?;
         let volume = actor.camera_walk?.volume();
-        // CHRCOL_CHECKDATA::RefreshMoveCollisionPosition 2A1AE0 (FirstSetting
-        // 2A1C80 and the next Run's 2A2554): row +8 is ToEuler 1EA360's y of
-        // Collision+0x50, not wrapped, and the centre is GetMoveCollisionPosition
-        // of the handler's +0x90 translation with that yaw.
+        // The move-collision position, at first setting and in the next run:
+        // the row's yaw is the Euler y of the collision's previous posture,
+        // not wrapped, and the centre is the move-collision position of the
+        // handler's world translation with that yaw.
         let yaw = crate::particles::frame::quaternion_to_euler(actor.floor.previous_posture)[1];
         Some(crate::movement::CollisionCandidate {
             slot: usize::from(id.index),
@@ -821,10 +821,10 @@ impl World {
         if self.debug_avoid_enemies() {
             return None;
         }
-        // USA2A1BE0..1C6C: FirstSetting only installs an existing Collision
-        // class with an attached, visible handler and attribute bit0.
-        // 2A1C34..2A1C54 also skips a clipped-out (+0x0A bit5) character
-        // whose clone chain (+0x54) is empty, as Run's mask bit 0x20000000.
+        // First setting only installs an existing collision class with an
+        // attached, visible handler and attribute bit 0. It also skips a
+        // clipped-out character whose clone chain is empty, as the run's
+        // mask bit 0x20000000 does.
         if !actor.collision_present
             || !actor.render.drawn(actor.data_attached)
             || actor.clip_out_skips_managers()
@@ -865,7 +865,7 @@ impl World {
         self.floor_stage_selected_mode(assets, sync, only, frame, battle)
     }
 
-    /// USA2A2D98 selects Battle2 using live configuration flag220. Standalone
+    /// Selects the battle floor stage using live configuration flag 220. Standalone
     /// callers above use the admitted save flag; the manager passes live flags.
     pub(super) fn floor_stage_selected_mode(
         &mut self,
@@ -875,13 +875,13 @@ impl World {
         frame: &mut CollisionFrame,
         battle: bool,
     ) -> io::Result<()> {
-        // USA2A2520 initializes/refreshes the cache before loading the nullable
-        // per-character Collision row at2A2594 (null branch2A26F8). A present
-        // row's Collision tail takes 1/sync in EE arithmetic (ee_float below).
+        // The cache is initialized or refreshed before loading the nullable
+        // per-character collision row. A present row's collision tail takes
+        // 1/sync in EE arithmetic (ee_float below).
         if frame.initialized {
-            // USA29F988/29F9F0 clear only the retired class's cache pointer.
-            // Creation/reattachment does not rerun FirstSetting or admit a new
-            // cache row until the next CharacterManager Run.
+            // Retiring a class clears only its cache pointer. Creation or
+            // reattachment does not rerun first setting or admit a new cache
+            // row until the next character manager run.
             let owners = &frame.actors;
             frame.candidates.retain(|row| {
                 owners.iter().any(|(id, generation)| {
@@ -893,9 +893,8 @@ impl World {
             });
         }
         if !frame.initialized {
-            // CharacterRun_Field 2A2520..2A2530: the walk's first field call
-            // runs CHeroDoorHit::Run 2A1100 before FirstSetting. Battle2
-            // 29FDA0 has no door test.
+            // The field walk's first call runs the hero's door test before
+            // first setting. The battle stage has no door test.
             if !battle {
                 let event = frame.door_event.unwrap_or_else(|| {
                     self.session_seed
@@ -904,7 +903,7 @@ impl World {
                 });
                 self.hero_door_hit_run(assets, event)?;
             }
-            // CChrCollisionManager::FirstSetting, USA2A1BEC..2A1C04.
+            // The collision manager's first setting.
             for actor in self
                 .actors
                 .iter_mut()
@@ -912,15 +911,13 @@ impl World {
             {
                 actor.floor.touched = false;
             }
-            // USA2B3908..3974 refreshes attached terrain at GetHeight in
-            // battle as well as field. PopMapDisp2C2008 restores SetBgDisp,
-            // whose2743C8..3F0 clears the temporary hidden group bit.
-            // Rebind the retained runtime before evaluating the current map
-            // state, so hidden cinematic/Fall queries cannot pin Battle2 to
-            // its last accepted floor position after display restoration.
-            // Only the terrain AttachData_Main attached is refreshed: a map
-            // whose slot was deleted has none (bind and capture use the same
-            // resource).
+            // The height query refreshes attached terrain in battle as well as
+            // field, and restoring the map display clears the temporary hidden
+            // group bit. Rebind the retained runtime before evaluating the
+            // current map state, so hidden cinematic/fall queries cannot pin
+            // the battle stage to its last floor position after display
+            // restoration. Only attached terrain is refreshed: a map whose
+            // slot was deleted has none (bind and capture use one resource).
             if (self.field_active || battle)
                 && let Some(map) = self.map.data_resource().map(|resource| resource.map)
             {
@@ -944,7 +941,7 @@ impl World {
             frame.previous = None;
             frame.initialized = true;
         } else if let Some(previous) = frame.previous.take() {
-            // USA2A2548..2558 refreshes the preceding collision cache only.
+            // Only the preceding collision cache is refreshed.
             if let Some(current) = self.collision_cache_geometry(previous)
                 && let Some(cached) = frame
                     .candidates
@@ -960,7 +957,7 @@ impl World {
                 .get(id)
                 .is_some_and(|actor| actor.collision_present)
         {
-            // FirstSetting still belongs to this admitted manager invocation;
+            // The first-setting pass still belongs to this admitted manager invocation;
             // only the absent class's landscape/collider work is skipped.
             return Ok(());
         }
@@ -997,7 +994,7 @@ impl World {
                 format!("session.ground.admission:{map:?}"),
                 "session.ground.admission",
                 format!(
-                    "map {map:?}: {fault}. GetHeight USA2730AC has no admission step; the floor follows the provider's own landscape answer"
+                    "map {map:?}: {fault}. The height query has no admission step; the floor follows the provider's own landscape answer"
                 ),
                 None,
             );
@@ -1035,16 +1032,16 @@ impl World {
                         let character = self.battle.character(actor.id);
                         crate::movement::battle_floor::BattleBody {
                             slot: usize::from(actor.id.index),
-                            // AvrNormal2A798C and CheckTouch2A7CDC use
-                            // zero when the peer's independent model is null.
+                            // The average normal and touch check use zero
+                            // when the peer's independent model is null.
                             position: if actor.data_attached {
                                 actor.local_position().as_array()
                             } else {
                                 [0.0; 3]
                             },
                             radius: actor.animation.collision_fields.move_collision_radius(),
-                            // Min2800B0 requires CCharacter+60 (the RTA
-                            // handler), independently of model attachment.
+                            // The minimum requires the RTA handler,
+                            // independently of model attachment.
                             eligible: actor.animation.collision_fields.layout().handler_present
                                 && actor.collision_present
                                 && actor.attachment.is_none()
@@ -1068,7 +1065,7 @@ impl World {
             if actor.fall.is_some() && !actor.collision_present {
                 continue;
             }
-            // USA2A2A24 computes 1/sync once (div.s) before the Collision tail;
+            // 1/sync is computed once (div.s) before the collision tail;
             // a zero or denormal sync gives the EE's signed 0x7FFFFFFF.
             let native_reciprocal = actor
                 .collision_present
@@ -1078,9 +1075,9 @@ impl World {
 
                 world_position: actor.placement.position.as_array(),
 
-                // Battle2 2A00EC..2A01D0 transforms local differ before
-                // adding it to the world root, independently of Field state,
-                // through the handler's +0x90 (2A0118), body slope included.
+                // The battle stage transforms the local differ before adding
+                // it to the world root, independently of field state, through
+                // the handler's world matrix, body slope included.
                 differ: if self.field_active || battle {
                     actor
                         .animation
@@ -1088,9 +1085,9 @@ impl World {
                 } else {
                     actor.animation.root_delta
                 },
-                // CharacterRun_Field 2A2630 / 2A28CC: ToEuler of handler +0x30
-                // (character_run_field wraps it by fmodf for the moving check
-                // and the settle; the standing check reads Collision+0x50).
+                // The Euler yaw of the handler's rotation (character_run_field
+                // wraps it by fmodf for the moving check and the settle; the
+                // standing check reads the collision's previous posture).
                 yaw: crate::particles::frame::quaternion_to_euler(
                     super::fall_control::handler_rotation(actor),
                 )[1],
@@ -1163,9 +1160,9 @@ impl World {
             let player = actor.number == u32::from(self.policy.current_character);
             let moved = outcome.differ[1].to_bits() != input.differ[1].to_bits();
             // Re-grounded: the follow is armed, a landscape exists and the cast
-            // answered, so this actor's Y **is** the surface's this Run —
-            // `movement.md` §4's "a following character is re-grounded every
-            // frame". Whether the Y lane also *moved* is a separate fact: once
+            // answered, so this actor's Y **is** the surface's this run: a
+            // following character is re-grounded every frame. Whether the Y
+            // lane also *moved* is a separate fact: once
             // the actor sits on the surface the differ is zero and it is still
             // grounded.
             let grounded = follow
@@ -1181,11 +1178,11 @@ impl World {
             changes = changes.saturating_add(u64::from(grounded && moved));
             actor.animation.root_delta = outcome.differ;
 
-            // USA2A2C40..2A2CB4 publishes the completed collision velocity
-            // and the live handler quaternion; Option reads these next Run.
+            // Publish the completed collision velocity and the live handler
+            // quaternion; the option reads these next run.
             if let Some(reciprocal) = native_reciprocal {
-                // 2A2C80..2A2C88: three mul.s lanes, stored as the EE leaves
-                // them (clamped, never Inf or NaN on the console).
+                // Three mul.s lanes, stored as the EE leaves them (clamped,
+                // never Inf or NaN).
                 let lane = |value: f32| f32::from_bits(ee_float::mul(value.to_bits(), reciprocal));
                 actor.floor.previous_velocity = [
                     lane(outcome.differ[0]),
@@ -1196,8 +1193,8 @@ impl World {
                 actor.floor.previous_posture = super::fall_control::handler_rotation(actor);
             }
 
-            // Battle2 2A0E48 calls SetCharaDifferFromWorldPos(...,1).
-            // Preserve that world correction through Reflect even when the
+            // The battle stage sets the character differ from the world
+            // position. Preserve that world correction through the reflect even when the
             // field application is inactive; a second yaw rotation feeds the
             // saved landscape recovery point back away from its anchor.
             if self.field_active || battle {
@@ -1225,8 +1222,8 @@ impl World {
                 .iter()
                 .any(|row| row.slot == usize::from(id.index))
                 .then_some(id);
-            // USA2A27E4 and2A2950 set the other actor when this is the hero,
-            // or this actor when the hit character is the hero.
+            // Set the other actor when this is the hero, or this actor when
+            // the hit character is the hero.
             for slot in contacted.into_iter().flatten().filter(|_| !battle) {
                 if let Some(other) = self.actors.id_at_index(slot) {
                     if player {
@@ -1268,7 +1265,7 @@ impl World {
         if !landscape {
             self.note_once(
                 "session.movement.no_landscape",
-                "the displayed zone carries no landscape for this session (BGDATINFO+0x14): get cross vector answers out = *to and the floor follow re-grounds nobody. This is the engine's own behaviour in that state; supplying EventAssets::ground_height and ground_cross_line over the map's RLF2 closes it"
+                "the displayed zone carries no landscape for this session: the cross-vector query returns its target unchanged and the floor follow re-grounds nobody. This is the engine's own behaviour in that state; supplying EventAssets::ground_height and ground_cross_line over the map's RLF2 closes it"
                     .to_owned(),
                 Some(0x2f),
             );
@@ -1311,8 +1308,8 @@ impl World {
         let tick = self.tick();
         let mut unresolved = 0usize;
         let mut refused: Vec<(ActorId, crate::dynamics::Diagnostic)> = Vec::new();
-        // m_cdForceEmitter in list order: the map's world winds and every
-        // model's circle/omni winds (CreateTree 23DB30, 23DBE0, 23DC88).
+        // The force emitters in list order: the map's world winds and every
+        // model's circle/omni winds.
         let emitters = self.force_emitter_list(assets)?;
         for id in &ids {
             let id = *id;
@@ -1343,7 +1340,8 @@ impl World {
             let Some(actor) = self.actors.get_mut(id) else {
                 continue;
             };
-            // The rig hangs under the handler, whose +0x90 carries the slope.
+            // The rig hangs under the handler, whose world matrix carries the
+            // slope.
             let root = actor.world_matrix();
             let Actor {
                 dynamics,
@@ -1440,7 +1438,7 @@ impl World {
                         root,
                         command_serial: *dynamics_blend_serial,
                         strong_frames: *dynamics_blend_frames,
-                        // `+0x6C & 0x59` is the owning object's halt word. This
+                        // The owning object's draw bits `& 0x59` are its halt word. This
                         // session owns no such object, so nothing halts and the
                         // solver's halt arm is unreachable rather than guessed at.
                         halted: false,
@@ -1520,8 +1518,8 @@ impl World {
                 "session.dynamics.diagnostic",
                 format!(
                     "the connect-dynamics rig on actor slot {} reports {diagnostic:?}; \
-                     dynamics.md's established-versus-diagnostic split states it rather than \
-                     substituting behaviour, and an affected manager keeps its animation",
+                     it is reported rather than substituted, and an affected manager keeps \
+                     its animation",
                     id.index
                 ),
                 Some(0x23),
@@ -1530,14 +1528,14 @@ impl World {
         Ok(())
     }
 
-    /// The map trees' particle engines. CreateTree (AttachData_Main 2758F4)
-    /// registers every engine with the system task manager whatever slot the
-    /// tree attaches to; a staged slot only adds SetNoRenderFlag. So a tree
+    /// The map trees' particle engines. Tree creation registers every engine
+    /// with the system task manager whatever slot the tree attaches to; a
+    /// staged slot only adds the no-render flag. So a tree
     /// in slots 1..3 (status 0x40) simulates hidden from its attach, and the
     /// displayed map keeps that simulation when the slot is swapped in.
     pub(super) fn map_particles_stage(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
-        // DeleteData (USA 275150) deletes a slot's tree with its particle
-        // engines. The picture may still name the deleted map until the next
+        // Deleting a slot's data deletes its tree with its particle engines.
+        // The picture may still name the deleted map until the next
         // swap, but no slot holds its tree, so it keeps no engines.
         let displayed = self.map.displayed.filter(|map| {
             self.map.slots.slots().iter().any(|slot| {
@@ -1653,7 +1651,7 @@ impl World {
         }
         if let Some(pack) = pack {
             self.note_once("session.particles.authored_map_frames",
-                format!("PlaybackPolicy::particle_authored_map_frames={} (default true): create tree supplies initial attachment matrices, updated by map SAF set values and native particle camera-posture Run before hierarchy composition. {}",
+                format!("PlaybackPolicy::particle_authored_map_frames={} (default true): the particle tree supplies initial attachment matrices, updated by map SAF set values and the particle camera-posture update before hierarchy composition. {}",
                     self.policy.particle_authored_map_frames,
                     if self.policy.particle_authored_map_frames { "Using the admitted live local hierarchy." } else { "Refusing map particle installation; no identity matrix is substituted." }), None);
             let mut particles = self.particles.clone();
@@ -1666,7 +1664,7 @@ impl World {
         Ok(())
     }
 
-    /// CreateTree's particle engines for one map tree, added to `particles`.
+    /// The particle engines of one map tree, added to `particles`.
     fn install_map_particle_tree(
         &mut self,
         particles: &mut crate::particles::ParticleWorld,
@@ -1678,7 +1676,7 @@ impl World {
         if particles.emitters.len().saturating_add(pack.tree.len()) > self.limits.particle_emitters
         {
             return Err(io::Error::other(
-                "CreateTree 0x00250AA0 exceeds WorldLimits::particle_emitters",
+                "map particle tree exceeds WorldLimits::particle_emitters",
             ));
         }
         let pool_slots = particles
@@ -1695,7 +1693,7 @@ impl World {
             );
         if pool_slots > self.limits.particle_sprites {
             return Err(io::Error::other(
-                "create particles exceeds WorldLimits::particle_sprites pool budget; no truncation performed",
+                "particle creation exceeds WorldLimits::particle_sprites pool budget; no truncation performed",
             ));
         }
         let emitters = particles.add_tree(&pack.tree)?;
@@ -1810,9 +1808,8 @@ impl World {
                 format!("session.particles.diagnostic:{diagnostic:?}"),
                 "session.particles.diagnostic",
                 format!(
-                    "the particle world reports {diagnostic:?}; particles.md section 7 names each \
-                     of these rather than defaulting it, and the affected spawn or mode is not \
-                     reproduced"
+                    "the particle world reports {diagnostic:?}; it is reported rather than \
+                     given a default, and the affected spawn or mode is not reproduced"
                 ),
                 Some(0x38),
             );
@@ -1822,8 +1819,8 @@ impl World {
         }
     }
 
-    // A dormant tree does not activate its draw or life consumer. Native
-    // callback life with no installed callback is a valid no-op.
+    // A dormant tree does not activate its draw or life consumer.
+    // Callback life with no installed callback is a valid no-op.
     pub(super) fn active_particle_gap(&self) -> Option<(&'static str, String)> {
         let gap_in_pack = |pack: &super::MapParticlePack,
                            emitters: &[usize],
@@ -1897,8 +1894,7 @@ impl World {
 
     /// An effect-family request (`0x60`-`0x6F`) that reached no emitter.
     ///
-    /// `particles.md` §7: "`EffectCommand` (`0x60`-`0x6F`) is reported unrouted
-    /// — no opcode there is established as reaching an emitter." Nothing here
+    /// No opcode there is established as reaching an emitter, so nothing here
     /// creates one on an effect opcode; the counter says how many arrived.
     pub(super) fn note_effect_unrouted(&mut self, opcode: u8) {
         self.subsystems.particle_requests = self.subsystems.particle_requests.saturating_add(1);
@@ -1908,7 +1904,7 @@ impl World {
             format!("session.particles.effect_unrouted:{opcode:#04x}"),
             "session.particles.effect_unrouted",
             format!(
-                "effect opcode {opcode:#04x} is decoded and counted; no opcode of the 0x60-0x6F family is established as reaching a particle emitter (particles.md §7), so it creates none"
+                "effect opcode {opcode:#04x} is decoded and counted; no opcode of the 0x60-0x6F family is established as reaching a particle emitter, so it creates none"
             ),
             None,
         );

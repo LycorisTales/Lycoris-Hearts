@@ -46,7 +46,7 @@ fn rows_sort_open_detail_and_return_to_list() {
     );
     assert_eq!(window.rows[0].character, 2);
     window.run(1.0, Some(WindowInput::Confirm));
-    // OnPush stops the list; winRun 3ABA84 makes the detail one Run later.
+    // The push stops the list; the manager makes the detail one Run later.
     assert_eq!(window.phase, DictionaryPhase::List);
     window.run(1.0, None);
     assert_eq!(window.phase, DictionaryPhase::Detail);
@@ -86,13 +86,13 @@ fn same_run_cross_and_shoulder_follow_the_on_push_chain() {
         window
     };
     let both = (CROSS | R2, CROSS | R2);
-    // A fitting list: Cross 3A9400 returns before the fits guard 3A95F8.
+    // A fitting list: Cross returns before the fits guard.
     let mut short = open(&rows[..6], 1);
     short.run_with_pad(1.0, Some(WindowInput::Confirm), both);
     assert_eq!((short.first, short.cursor), (0, 1));
     assert_eq!(short.take_sounds(), [FriendDictionarySound::Warning]);
-    // A bound list: the warning Cross keeps the cursor, so CCampCursor::Run
-    // still pages after OnPush (31F238).
+    // A bound list: the warning Cross keeps the cursor, so the cursor still
+    // pages after the push.
     let mut long = open(&rows, 1);
     long.run_with_pad(1.0, Some(WindowInput::Confirm), both);
     assert_eq!((long.first, long.cursor), (10, 11));
@@ -103,7 +103,7 @@ fn same_run_cross_and_shoulder_follow_the_on_push_chain() {
             FriendDictionarySound::Cursor
         ]
     );
-    // An accepted Cross stops the list (SetWorking(false)): no page.
+    // An accepted Cross stops the list: no page.
     let mut accepted = open(&rows, 0);
     accepted.run_with_pad(1.0, Some(WindowInput::Confirm), both);
     accepted.run(1.0, None);
@@ -114,9 +114,8 @@ fn same_run_cross_and_shoulder_follow_the_on_push_chain() {
 
 mod pad_words {
     //! The dictionary reads the Run's pad words itself and consumes nothing
-    //! (CCampCursor::Run USA31EF3C/31EF4C, CDictionaryDetailWindow::Work
-    //! 3AA0DC, CCompleteWindow::state_Run 3A8E0C). Each manager case passes
-    //! the semantic input the session derives from the same words.
+    //! (the list cursor, the detail and the complete window). Each manager
+    //! case passes the semantic input the session derives from the same words.
     use super::*;
     use crate::message::window::{Overlay, WindowProcessState, message};
     use crate::message::window_manager::WindowRuntime;
@@ -199,7 +198,7 @@ mod pad_words {
         window.run(1.0, None);
         window.run(TRANSITION_FRAMES, None);
         let sort = window.sort_mode;
-        // OnPush 3A9400 tests Cross before L1/R1 (3A9578); the session's
+        // The push tests Cross before L1/R1; the session's
         // one input would have been the shoulder.
         window.run_with_pad(
             1.0,
@@ -223,19 +222,19 @@ mod pad_words {
         window.run_with_pad(1.0, None, (CROSS, CROSS));
         window.run(1.0, None);
         window.run(TRANSITION_FRAMES, None);
-        // The portrait (USA3AA320..3AA53C): state 2 -> 3 with alpha
+        // The portrait: state 2 -> 3 with alpha
         // 16 * 9 = 144, clamped to 0x80, so the texture is ready.
         window.run(TRANSITION_FRAMES, None);
         assert_eq!(window.detail_texture_state, DETAIL_TEXTURE_READY);
         assert!(window.accepting_input());
         window.take_sounds();
-        // Work 3AA0DC reads Radi+0x54E alone: a repeat pulse does nothing.
+        // The detail reads the new-press word alone: a repeat pulse does nothing.
         window.run_with_pad(1.0, Some(WindowInput::Down), (0, DOWN));
         assert_eq!(window.selected_character, Some(1));
         window.run_with_pad(1.0, Some(WindowInput::Down), (DOWN, DOWN));
         assert_eq!(window.selected_character, Some(2));
         assert_eq!(window.take_sounds(), [FriendDictionarySound::WindowMove]);
-        // Circle (3AA0E0) comes before the directions.
+        // Circle comes before the directions.
         window.run_with_pad(1.0, Some(WindowInput::Down), (CIRCLE | DOWN, CIRCLE | DOWN));
         assert_eq!(window.phase, DictionaryPhase::List);
         assert_eq!(window.take_sounds(), [FriendDictionarySound::Cancel]);
@@ -250,29 +249,29 @@ mod pad_words {
         window.run(TRANSITION_FRAMES, None);
         window.run_with_pad(1.0, None, (CROSS, CROSS));
         window.run(1.0, None);
-        // Init's TextureLoadStart (USA3AAAB8): state 1, alpha 0.
+        // Opening starts the portrait load: state 1, alpha 0.
         assert_eq!(window.detail_texture_state, 1);
         for _ in 0..8 {
             window.run(1.0, None);
         }
-        // Run 1: state 1 -> 2; runs 2..8: alpha 16 per Run (3AA484).
+        // Run 1: state 1 -> 2; runs 2..8: alpha 16 per Run.
         assert_eq!(
             (window.detail_texture_state, window.detail_texture_alpha),
             (3, 112)
         );
         window.take_sounds();
-        // Run 9: the entry has ended, but Work (3AA11C..3AA124) still sees
-        // the state at 3, so Down is refused; then the alpha reaches 0x80.
+        // Run 9: the entry has ended, but the input still sees the state at
+        // 3, so Down is refused; then the alpha reaches 0x80.
         window.run_with_pad(1.0, Some(WindowInput::Down), (DOWN, DOWN));
         assert_eq!(window.selected_character, Some(1));
         assert_eq!(window.detail_texture_state, DETAIL_TEXTURE_READY);
         assert!(window.take_sounds().is_empty());
-        // Run 10 pages, and the next portrait starts loading (3AA190).
+        // Run 10 pages, and the next portrait starts loading.
         window.run_with_pad(1.0, Some(WindowInput::Down), (DOWN, DOWN));
         assert_eq!(window.selected_character, Some(2));
         assert_eq!(window.detail_texture_state, 2);
         assert_eq!(window.take_sounds(), [FriendDictionarySound::WindowMove]);
-        // Circle is taken while the portrait loads (3AA0E0).
+        // Circle is taken while the portrait loads.
         window.run_with_pad(1.0, None, (CIRCLE, CIRCLE));
         assert_eq!(window.phase, DictionaryPhase::List);
     }
@@ -281,7 +280,7 @@ mod pad_words {
     fn the_policy_cancel_still_closes_the_dictionary() {
         let mut manager = open(false);
         manager.run(3, 1.0, None, Some(0));
-        // OnPush 3A95C4 answers 1; winRun 3ABB14 reflects it next Run.
+        // The push answers 1; the manager reflects it next Run.
         assert_eq!(dictionary(&manager).result, RESULT_RUNNING);
         manager.run(4, 1.0, None, None);
         assert_eq!(dictionary(&manager).phase, DictionaryPhase::Exiting);
@@ -289,11 +288,10 @@ mod pad_words {
     }
 }
 
-/// CDictionaryDetailWindow: Work's page change calls ClearChangeMsg 3AA680
-/// (+0xEA = 2), Run 3AA2D0 counts it down and Update refills the texts at 0,
-/// so the texts are missing for the change's own Run. CDictionaryTopWindow
-/// Init 3AAF30 / Run 3AABB0: the top picture attaches on its second Run and
-/// fades in by 16 a Run to 0x80.
+/// The detail's page change empties the texts with a delay of 2, each Run
+/// counts it down and the texts refill at 0, so the texts are missing for the
+/// change's own Run. The top picture attaches on its second Run and fades in
+/// by 16 a Run to 0x80.
 #[test]
 fn detail_texts_wait_two_runs_and_the_top_picture_fades_in() {
     use crate::pad::{CROSS, DOWN};

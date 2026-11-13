@@ -43,8 +43,8 @@ pub struct PreparedAttackParameters {
 }
 
 impl PreparedAttackParameters {
-    /// USA LoadTechniqueData (0x2A9800): disc 183, SLZ block zero -> Kods ->
-    /// member SLZ block zero -> 0CPA. Source identity is checked before publication.
+    /// Loads the technique data: disc file 183, SLZ block zero -> Kods -> member
+    /// SLZ block zero -> 0CPA. Source identity is checked before publication.
     pub fn load(source: &dyn AssetSource, limits: AttackPreparationLimits) -> io::Result<Self> {
         let revision = source.revision()?;
         let file = TECHNIQUE_DATA_FILE;
@@ -144,7 +144,7 @@ impl PreparedAttackParameters {
         self.decoded_bytes
     }
 
-    /// The BTLATTACKPARAM_TAG's first u16 addresses this original Kods slot.
+    /// An attack parameter tag's first u16 addresses this Kods slot.
     pub fn member(&self, slot: usize) -> Option<&ApcFile> {
         self.slots
             .get(slot)
@@ -158,8 +158,8 @@ impl PreparedAttackParameters {
     }
 }
 
-/// Native technique/member consumers use one compressed block, regardless of
-/// next_delta. Bytes after that block include alignment or another consumer's data.
+/// Technique and member readers use one compressed block, regardless of
+/// next_delta. Bytes after that block include alignment or another reader's data.
 fn decode_block_zero(bytes: &[u8], limit: usize) -> io::Result<Cow<'_, [u8]>> {
     if !bytes.starts_with(b"SLZ") {
         if bytes.len() > limit {

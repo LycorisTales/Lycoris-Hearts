@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn zero_bound_does_not_advance_borrowed_native_state_or_accounting() {
+fn zero_bound_does_not_advance_the_borrowed_state_or_accounting() {
     let table = std::array::from_fn(|index| index as u32 * 17);
     let mut shared = EngineRandom::from_state(table, 1).unwrap();
     let mut owner = ParticleRandom::shared(123);

@@ -113,14 +113,13 @@ pub fn compile_script(text: &str) -> io::Result<Vec<u8>> {
     evd_writer::assemble_program(&normalized(text))?.encode()
 }
 
-/// A `messages.txt` text applied onto `original`, the disc's own RMF1
-/// container ([`event_text::import_messages`]): only packets whose text
-/// changed are rebuilt and blocks past the last add packets, so retail
-/// records the text does not change (`{signal}`, font, face) stay as they
-/// are. Any RMF1 container works: an event script's (`186@E/S~0/1`), a
-/// message file of disc 204 and the item texts of disc 206. The file-local
-/// glyph block travels with the container; its glyphs are `{glyph:XXXX}`
-/// tags in the text and need nothing else.
+/// A `messages.txt` text applied onto `original`, the disc's own RMF1 container
+/// ([`event_text::import_messages`]): only packets whose text changed are
+/// rebuilt and blocks past the last add packets, so records the text does not
+/// change (`{signal}`, font, face) stay as they are. Any RMF1 container works:
+/// an event script's (`186@E/S~0/1`), a message file of disc 204 and the item
+/// texts of disc 206. The file-local glyph block travels with the container;
+/// its glyphs are `{glyph:XXXX}` tags in the text and need nothing else.
 ///
 /// `codec` is the release's glyph codec, `GlyphCodec::load(source, build)`
 /// on the base disc (the English table for USA, the disc font's Shift-JIS

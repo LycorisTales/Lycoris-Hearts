@@ -1,4 +1,4 @@
-//! Native battle character creation, with immediate authored script ownership.
+//! Battle character creation, with immediate authored script ownership.
 use super::*;
 use crate::{
     combat::setup::{BattleOrder, OrderFlags},
@@ -6,12 +6,12 @@ use crate::{
 };
 
 impl World {
-    /// USA3C4DA0 uses the fresh tactics actor's attached RTA, preserving its
-    /// per-instance volume mutation. A missing hierarchy skips the native
-    /// RTA/node writes; it is not filled from a made-up collision radius.
+    /// Uses the fresh tactics actor's attached RTA, preserving its
+    /// per-instance volume mutation. A missing hierarchy skips the RTA/node
+    /// writes; it is not filled from a made-up collision radius.
     #[expect(
         clippy::too_many_arguments,
-        reason = "USA3C4DA0 retains distinct leader, owner, pose, radius and tactics arguments."
+        reason = "Keeps distinct leader, owner, pose, radius and tactics arguments."
     )]
     pub(crate) fn battle_make_shockwave_with_scripts(
         &mut self,
@@ -67,8 +67,9 @@ impl World {
         Ok(Some(actor))
     }
 
-    /// USA395D50. `tactic` selects the APT tactics set, not an APC attack type.
-    /// Nonzero subtype starts its action1/member2 script synchronously.
+    /// Makes a tactics effect. `tactic` selects the APT tactics set, not an
+    /// APC attack type. A nonzero subtype starts its action 1 / member 2
+    /// script synchronously.
     pub(crate) fn battle_make_tactics_effect_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -183,7 +184,7 @@ impl World {
                     )
                 })?;
                 let outcome = self.start_field_script(assets, interpreter, start)?;
-                // Native SetScriptNumber can finish its header synchronously
+                // Starting the script can finish its header synchronously
                 // and return -1. This caller deletes on that literal result.
                 if outcome.slot.is_none() {
                     return Ok(false);

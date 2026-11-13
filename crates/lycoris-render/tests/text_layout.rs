@@ -106,7 +106,7 @@ fn a_glyph_quad_is_the_create_sprt_box_and_a_whole_cell() -> io::Result<()> {
     assert_eq!(quads[0].slot.half, 0);
     assert_eq!(quads[0].slot.index, 0, "(0x10 - 0x10) + 240 * 0");
     assert_eq!(quads[3].slot.index, 3);
-    assert_eq!(quads[0].colour, 0x805F_696A, "mes+0x00 rides the vertex");
+    assert_eq!(quads[0].colour, 0x805F_696A, "text colour rides the vertex");
     Ok(())
 }
 

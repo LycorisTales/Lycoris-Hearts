@@ -23,8 +23,8 @@ fn native_noop_classification_is_form_specific() {
         command(0xa1, 0, &[]),
         command(0xc2, 0, &[]),
         command(0xff, 0, &[]),
-        command(0x77, 0, &[]),    // unnamed native default
-        command(0x18, 1, &[400]), // AddParty 2773DC refuses >=305
+        command(0x77, 0, &[]),    // unnamed, the default handler
+        command(0x18, 1, &[400]), // adding a party member refuses >= 305
     ] {
         assert!(known_native_noop(&command), "{command:?}");
     }
@@ -33,8 +33,8 @@ fn native_noop_classification_is_form_specific() {
         command(0x1e, 0x71, &[]),
         command(0x4c, 0, &[4]),
         command(0x79, 4, &[]),
-        command(0x18, 0, &[0]),   // zero inherits the default (2C7AB0)
-        command(0x18, 3, &[400]), // the active-bit loop 2CBB00 still writes
+        command(0x18, 0, &[0]),   // zero inherits the default
+        command(0x18, 3, &[400]), // the active-bit loop still writes
     ] {
         assert!(!known_native_noop(&command), "{command:?}");
     }

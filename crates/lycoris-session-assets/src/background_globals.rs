@@ -28,7 +28,7 @@ impl PhaseConsumers {
         };
         let parsed = match fas::parse(bytes, crate::SEGMENT_LIMIT, fas::Limits::default()) {
             Ok(Some(parsed)) => parsed,
-            // Same native optional-SAF rejection as existing map controllers.
+            // The same optional-SAF rejection as existing map controllers.
             Ok(None) | Err(_) => {
                 return Ok(Self {
                     animation: None,
@@ -62,8 +62,8 @@ impl PhaseConsumers {
             }
         }
         environment.ambient_writer = ambient_count != 0;
-        // Qualify the single named native writer. Multiple/partial ambient
-        // lanes keep Picture's existing reader and a partial SaveEnv.
+        // Qualify the single named writer. Multiple/partial ambient
+        // lanes keep Picture's existing reader and a partial saved environment.
         if ambient_count != 1 {
             ambient_quad = None;
         }
@@ -90,7 +90,7 @@ impl PhaseConsumers {
             .channels
             .get(ci)?;
         // Refusal means unqualified, not absent. The caller retains the
-        // legacy RGB sampler and will report partial SaveEnv if requested.
+        // legacy RGB sampler and will report a partial saved environment if requested.
         animation::sample_vector_channel_ambient_quad_profile(channel, frame)
             .ok()
             .map(|quad| quad.map(f32::to_bits))
@@ -180,7 +180,7 @@ fn unsupported(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, reason)
 }
 
-// CreateTree's opcode4 lower-clamps only RGB. Opcode8/9 copy raw GF fields;
+// Building the tree, opcode 4 lower-clamps only RGB. Opcodes 8/9 copy raw GF fields;
 // their padding and flag order are not an ambient alpha or an RGB clamp.
 fn environment_seed(scene: Option<&[u8]>) -> io::Result<PreparedEnvironment> {
     let mut environment = PreparedEnvironment {
@@ -226,8 +226,8 @@ fn environment_seed(scene: Option<&[u8]>) -> io::Result<PreparedEnvironment> {
                     let bytes = command.payload.get(..20).ok_or_else(|| {
                         io::Error::new(io::ErrorKind::InvalidData, "truncated glare/flare record")
                     })?;
-                    // USA23E8F0/23E948: p15 -> AF, p16 -> AE. Only these
-                    // two flags are normalized; all other saved bits survive.
+                    // Payload byte 15 -> AF, byte 16 -> AE. Only these two
+                    // flags are normalized; all other saved bits survive.
                     let state = LightState {
                         strength_a0: u32::from_le_bytes(bytes[..4].try_into().unwrap()),
                         falloff_a4: u32::from_le_bytes(bytes[4..8].try_into().unwrap()),

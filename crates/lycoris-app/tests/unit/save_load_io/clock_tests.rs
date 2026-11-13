@@ -1,7 +1,7 @@
 use super::*;
 use std::time::{Duration, UNIX_EPOCH};
 #[test]
-fn utc_conversion_handles_epoch_leap_days_and_native_rtc_range() -> io::Result<()> {
+fn utc_conversion_handles_epoch_leap_days_and_rtc_range() -> io::Result<()> {
     let epoch = utc_timestamp_at(UNIX_EPOCH)?;
     assert_eq!(
         (

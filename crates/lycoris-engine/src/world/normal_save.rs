@@ -85,9 +85,9 @@ impl World {
         // A save from the camp (mod feature `camp-save`) records the field the
         // camp returns to. The camp stopped the clock and selected counter 0
         // (SaveAndHalt), and RestoreField puts back the clock it kept; the
-        // hero pose is the one the camp stored at entry in cfg+810/+820
-        // (USA2C3230..2C32C0), which Exit2 applies again after an armour
-        // change and which `state` already holds.
+        // hero pose is the one the camp stored at entry in the config, which
+        // the camp exit applies again after an armour change and which `state`
+        // already holds.
         let camp_save = self.camp_save_in_progress();
         let mut clock = self.map.world_clock;
         if camp_save && let Some(environment) = self.game_mode.environment.as_ref() {
@@ -97,9 +97,10 @@ impl World {
             clock.enabled = environment.clock.enabled;
         }
         state.config.set_world_clock(clock);
-        // Native cfg+84A names the current field map and entry stand. Host
-        // saving resumes the live hero pose through stand zero, which reads
-        // cfg+810/+820 on field entry rather than a stale entrance stand.
+        // The config's map-and-stand word names the current field map and
+        // entry stand. Host saving resumes the live hero pose through stand
+        // zero, which reads the saved hero position and posture on field entry
+        // rather than a stale entrance stand.
         state.config.set_field_map_and_stand(map, 0);
 
         if !camp_save {
@@ -128,8 +129,9 @@ impl World {
         let (map, stand) = config.field_map_and_stand();
         let position = config.hero_position().map(f32::from_bits);
         let posture = config.hero_posture().map(f32::from_bits);
-        // EntryContext is the runtime mirror of cfg+84A/+810/+820. Keep it
-        // coherent with the native config writes before the next script Run.
+        // EntryContext is the runtime mirror of the config's map-and-stand word
+        // and hero pose. Keep it coherent with the config writes before the
+        // next script Run.
         let seed = self.session_seed.as_mut().expect("capture checked seed");
 
         seed.state.config.set_field_map_and_stand(map, stand);

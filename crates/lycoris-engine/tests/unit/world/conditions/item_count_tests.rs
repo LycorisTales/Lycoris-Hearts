@@ -1,5 +1,5 @@
-//! USA CheckCondition_16 (2C8310): the item number passes through
-//! GetAbstractionItemNumber (2C74E0) after the personal record is found.
+//! Condition 0x16: the item number is resolved as a script item number after
+//! the personal record is found.
 use super::*;
 use crate::{
     game_state::{ITEM_PARAMETER_BYTES, SessionSeed},
@@ -69,7 +69,7 @@ fn item_numbers_9900_to_9909_read_the_caller_locals() -> io::Result<()> {
         Some(BaseResult::compared(0x80, 1, 1)),
         "literal items are not abstracted"
     );
-    // Without a caller SCR_DATA there are no locals to read.
+    // Without the caller's script data there are no locals to read.
     assert_eq!(ask(&mut world, local, 3, None), None);
     Ok(())
 }

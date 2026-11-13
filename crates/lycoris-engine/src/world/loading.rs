@@ -21,15 +21,15 @@ pub const LOADING_BIT_BACKGROUND: u32 = 5;
 
 pub const LOADING_BITS_RESERVED: std::ops::RangeInclusive<u32> = 11..=14;
 
-/// USA CheckLoading2F3338..3380 is global: the player's exact low-bit
-/// read state2 or the DataCenter+58 CFileObject's read bits3 hold. Playing,
-/// paused, decoded-owned state1 and raw-ready file4 are separate states.
+/// The vibration loading check is global: the player's exact low-bit read
+/// state 2 or the data centre's vibration file's read bits 3 hold. Playing,
+/// paused, decoded-owned state 1 and raw-ready file 4 are separate states.
 pub(super) fn vibration_loading(world: &super::World) -> bool {
     world.vibration.player.load_flags & 3 == 2
         || world.vibration_sources.global_file_status & 3 != 0
 }
 
-/// CTalk::IsLoading(-1)2EC5E0 reads all four dialogue files, then PAF3.
+/// The talk's loading check reads all four dialogue files, then PAF 3.
 /// The primitive file managers are global, including before battle entry.
 pub(super) fn dialogue_loading(world: &super::World) -> bool {
     world.talk_resources.is_loading(-1)
@@ -38,9 +38,9 @@ pub(super) fn dialogue_loading(world: &super::World) -> bool {
             && !world.battle.sources.ready_pafs.contains(&3))
 }
 
-/// IsTextureLoading30C170 holds through raw-ready4 until attachment. Script
-/// texture admission is synchronous; these retained requests own its async
-/// preparation boundary, regardless of the current scene mode.
+/// The texture loading check holds through raw-ready 4 until attachment.
+/// Script texture admission is synchronous; these retained requests own its
+/// async preparation boundary, regardless of the current scene mode.
 pub(super) fn textures_loading(world: &super::World) -> bool {
     world
         .battle
@@ -50,7 +50,7 @@ pub(super) fn textures_loading(world: &super::World) -> bool {
         .any(|slot| !world.battle.sources.ready_textures.contains(slot))
 }
 
-/// IsPafFileLoading30A4D0 tests read bits3, including the shared talk PAF3.
+/// The PAF loading check tests read bits 3, including the shared talk PAF 3.
 pub(super) fn pafs_loading(world: &super::World) -> bool {
     world.application.talk_paf_slot3_loading() == Some(true)
         || world
@@ -61,16 +61,15 @@ pub(super) fn pafs_loading(world: &super::World) -> bool {
             .any(|slot| !world.battle.sources.ready_pafs.contains(slot))
 }
 
-/// CRadiDataCenter::IsLoadingScdListData2AA960 tests read bits3 of the
-/// whole file-185 image at DataCenter+4C, else of each lazy list at +44;
-/// with neither present it answers idle. The session's schedule assets are
-/// read synchronously, so once installed no list read is in flight. Without
-/// them this session cannot answer.
+/// The schedule list loading check tests read bits 3 of the whole file-185
+/// image, else of each lazy list; with neither present it answers idle. The
+/// session's schedule assets are read synchronously, so once installed no
+/// list read is in flight. Without them this session cannot answer.
 pub(super) fn schedule_list_loading(world: &super::World) -> Option<bool> {
     world.persons.assets.as_ref().map(|_| false)
 }
 
-/// USA2F34E0..3578 reads RadiSound+A0[7],D8,E0 and68. Its manager's
+/// The sound loading check reads the sound system's file slots. Its manager's
 /// current task and live music/SE are not loading predicates.
 pub(super) fn sound_loading(world: &super::World) -> Option<bool> {
     let loading = match &world.audio.native_bgm {
@@ -83,17 +82,17 @@ pub(super) fn sound_loading(world: &super::World) -> Option<bool> {
     loading.map(|loading| world.audio.sound_bank_loading() || loading)
 }
 
-/// USA CheckLoading2F3438..349C queries the same character and DataCenter
-/// managers in field, battle and return scripts. File status4 is raw-ready;
+/// The animation loading check queries the same character and data centre
+/// managers in field, battle and return scripts. File status 4 is raw-ready;
 /// only its low two read bits hold. Actor attachment remains a separate gate.
 pub(super) fn animations_loading(world: &super::World) -> bool {
     world.actors.iter().any(|actor| {
         if actor.shared_model_load.unwrap_or(0) & 0x03fc != 0 {
             return true;
         }
-        // IsLoadingData28119C..281208 additionally checks every equipment
-        // identity associated with an ordinary person, using the full03FF
-        // mask. This is a packed-identity relation, not the attachment tree.
+        // Each equipment identity associated with an ordinary person is
+        // checked too, using the full 0x03FF mask. This is a packed-identity
+        // relation, not the attachment tree.
         if actor.number < 0x131 {
             let owner = (actor.number << 8) & 0x0fff_ff00;
             return world.actors.iter().any(|equipment| {
@@ -137,11 +136,11 @@ pub struct LoadingWait {
     pub last_tick: u64,
 
     pub settled_tick: Option<u64>,
-    /// Runs this wait held — the Runs it cost the script. **This is the number
-    /// a report quotes**: on the console it is a disc read, and here it is
+    /// Runs this wait held, the Runs it cost the script. **This is the number
+    /// a report quotes**: in the game it is a disc read, and here it is
     /// whatever [`crate::world::PlaybackPolicy`] says.
     pub hold_runs: u32,
-    /// Bits answered by owned readiness or native reserved-bit behavior.
+    /// Bits answered by owned readiness or reserved-bit behavior.
     pub owned_bits: u16,
     /// Bits that were treated as clear because no host owns the field, not
     /// because a subsystem answered idle.

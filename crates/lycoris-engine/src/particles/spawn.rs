@@ -10,7 +10,7 @@ use super::{Diagnostic, Matrix, MeshVolume, MeshVolumeRecord, Vector};
 pub struct BirthFrame {
     pub emitter: Matrix,
     pub engine_inverse: Matrix,
-    /// The volume-11 polygon object's `+0x150`, when the emitter has one.
+    /// The volume-11 polygon object's world matrix, when the emitter has one.
     pub mesh: Option<Matrix>,
 }
 
@@ -25,10 +25,10 @@ impl Default for BirthFrame {
 }
 
 impl BirthFrame {
-    /// The matrix Emit births through (`s3`). It starts as the emitter's
-    /// `+0x150` (1F94DC); the volume-11 branch replaces it with the polygon
-    /// object's `+0x150` (1FA96C), which then places the point (1FAD5C) and
-    /// turns the launch velocity and acceleration (1FC0D8, 1FC480).
+    /// The matrix a birth goes through. It starts as the emitter's world
+    /// matrix; the volume-11 branch replaces it with the polygon object's,
+    /// which then places the point and turns the launch velocity and
+    /// acceleration.
     fn emission(&self, parameters: &EmitterParameters) -> Matrix {
         match (parameters.volume, self.mesh) {
             (Volume::Mesh, Some(mesh)) => mesh,
@@ -53,9 +53,9 @@ pub struct Spawned {
     pub rotation_speed: [f32; 4],
     /// Sprite sub-block `+0x04`.
     pub record: i32,
-    /// Emit wrote no quad lane w (emitter `+0x490 = 0`, USA 1FD990..1FD9AC
-    /// branches past both stores): the slot keeps the lane its previous
-    /// element left. See [`filter_sprite_size`].
+    /// The birth wrote no quad lane w (filter size mode 0 skips both stores):
+    /// the slot keeps the lane its previous element left. See
+    /// [`filter_sprite_size`].
     pub keeps_lane_w: bool,
 }
 
@@ -98,7 +98,7 @@ pub fn acceleration_draws(mode: Acceleration) -> u32 {
     }
 }
 
-/// Static draw cost of one colour block (`+0x483` or `+0x484`).
+/// Static draw cost of one colour block's mode.
 pub fn colour_draws(mode: ColourMode) -> u32 {
     match mode {
         ColourMode::Constant | ColourMode::PositionBased => 0,
@@ -282,9 +282,9 @@ fn mesh_volume_point(
     let vertex = usize::try_from(random.knuth_modulo(vertices)).ok()?;
     let position = *positions.get(vertex)?;
     let normal = *normals.get(vertex)?;
-    // USA Emit1FA814..1FA818 retains the very same selected vertex's raw
-    // normal at sp+3A0. LaunchNormal uses it after the slot claim; resampling
-    // here would change both the selected normal and the shared RNG sequence.
+    // The selected vertex's raw normal is kept for the normal launch after
+    // the slot claim; resampling here would change both the selected normal
+    // and the shared RNG sequence.
     *sampled_normal = Some([normal[0], normal[1], normal[2], 0.0]);
 
     let radius = math::shaped(random.unit(), parameters.falloff);
@@ -316,7 +316,7 @@ fn mesh_volume_point(
 }
 
 /// Step 4: the launch velocity, in emitter-local space, from the **local**
-/// spawn point (`sp+0x390`, not the world copy at `sp+0x440`).
+/// spawn point, not its world copy.
 fn launch_velocity(
     parameters: &EmitterParameters,
     local: Vector,
@@ -341,8 +341,8 @@ fn launch_velocity(
         Launch::Spot => {
             let yaw = random.ranged(0.0, base[0]);
             let pitch = random.ranged(0.0, base[2]);
-            // CreateParticles234E60 reads EC/F0/F4/FC for this four-scalar
-            // setter. Raw F8 is the first Cartesian range component, not FC.
+            // The particle record's 0xEC/0xF0/0xF4/0xFC feed this four-scalar
+            // setter. Raw 0xF8 is the first Cartesian range component.
             let speed = random.ranged(base[1], range[1]);
             let [cos_yaw, sin_yaw] = math::fast_sincos(yaw);
             let [cos_pitch, sin_pitch] = math::fast_sincos(pitch);
@@ -385,18 +385,18 @@ fn launch_velocity(
         }
 
         Launch::Normal => {
-            // USA1FBC30..1FBEA0 samples yaw, pitch, then speed. Its local X
-            // uses sin(yaw), Y uses sin(pitch), and Z uses -cos(yaw)*cos(pitch).
-            // The transposed MakeLookAtMatrix basis faces the mesh
-            // vertex's sampled normal, before the common emitter/engine frame.
+            // Yaw, pitch, then speed are sampled. Local X uses sin(yaw), Y
+            // uses sin(pitch), and Z uses -cos(yaw)*cos(pitch). The transposed
+            // look-at basis faces the mesh vertex's sampled normal, before the
+            // common emitter/engine frame.
             let yaw = random.ranged(0.0, base[0]);
             let pitch = random.ranged(0.0, base[2]);
             let speed = random.ranged(base[1], range[1]);
             let [cos_yaw, sin_yaw] = math::fast_sincos(yaw);
             let [cos_pitch, sin_pitch] = math::fast_sincos(pitch);
             let Some(normal) = normal else {
-                // No shipping combat Normal emitter uses a nonmesh volume.
-                // Native would read an unwritten sp+3A0 in that combination.
+                // No combat Normal emitter on the disc uses a nonmesh volume;
+                // that combination would read a normal that was never set.
                 diagnostics.push(Diagnostic::LaunchNormalUnported);
                 return [0.0; 4];
             };
@@ -451,11 +451,11 @@ fn colour_block(
         }
 
         ColourMode::PositionBased => {
-            // USA1FB130..1FB1D0 and1FD310..1FD39C use raw emission-local XYZ
-            // (sp+390), before emitter/world/override transforms. Preserve the
-            // scalar operand order and 3C23D70A multiplier in both RGBA blocks.
-            // The initial branch clamps the old particle+20, then1FB440
-            // overwrites it from sp+3B0; the calculated colour is not clamped.
+            // Raw emission-local XYZ, before emitter/world/override
+            // transforms. Preserve the scalar operand order and 0x3C23D70A
+            // multiplier in both RGBA blocks. The initial branch clamps the
+            // old colour, then overwrites it; the calculated colour is not
+            // clamped.
             use crate::camera_runtime::r5900::{add, mul};
             let xy = add(mul(local[0], local[0]), mul(local[1], local[1]));
             let squared = add(mul(local[2], local[2]), xy);
@@ -478,11 +478,9 @@ fn scalar_pair(
 
 /// The element quad's lane w for a filter sprite (renderer 5).
 ///
-/// `CreateParticles` (USA 235B58..235B9C) installs emitter `+0x490` from
-/// `SSFPARTICLE+0x1D6`: 0 → mode 1 (1FE6E0), 1 → mode 2 (1FE6C0), anything
-/// else leaves the constructor's 0. `Emit` (1FD990..1FDA60) then stores
-/// `+0x43C` for mode 1, one fast draw `+0x43C + +0x440 * r - 0.5 * +0x440`
-/// for mode 2, and nothing for mode 0 (`None`).
+/// The SSF particle record's `+0x1D6` selects the size: 0 stores the base
+/// size, 1 one fast draw `base + spread * r - 0.5 * spread`, and anything
+/// else stores nothing (`None`).
 pub fn filter_sprite_size(
     filter: super::parameters::FilterSprite,
     random: &mut ParticleRandom<impl AsMut<crate::rng::EngineRandom>>,
@@ -500,7 +498,7 @@ fn attenuate_colour(parameters: &EmitterParameters, local: Vector, colour: &mut 
         return;
     }
     use crate::camera_runtime::r5900::{add, div, mul, sub};
-    // USA Emit1FB270..1FB2F8: VU squares/sum use only raw local XYZ,
+    // VU squares/sum use only raw local XYZ,
     // followed by scalar distance/(length+distance), or its squared form.
     let squared = (local[0] * local[0] + local[1] * local[1]) + local[2] * local[2];
     let mut rate = if attenuation.source_flags[2] == 0 {
@@ -513,8 +511,8 @@ fn attenuate_colour(parameters: &EmitterParameters, local: Vector, colour: &mut 
         div(distance_squared, add(squared, distance_squared))
     };
     if attenuation.spot_enabled() {
-        // Emit1FB310..1FB370 normalizes the same local point, selects +Y
-        // only and clamps the squared cosine ramp. The zero-vector path
+        // Normalize the same local point, select +Y
+        // only and clamp the squared cosine ramp. The zero-vector path
         // has zero direction and lies outside the cone; W is not read.
         let direction_y = if squared == 0.0 {
             0.0
@@ -525,8 +523,8 @@ fn attenuate_colour(parameters: &EmitterParameters, local: Vector, colour: &mut 
                 add(mul(local[0], local[0]), mul(local[1], local[1])),
                 mul(local[2], local[2]),
             );
-            // 1FB31C: CVector::Normalize3 1EB6A0, whose `rsqrt.s` 1EB6C8
-            // truncates its root and its divide.
+            // The vector normalize's `rsqrt.s` truncates its root and its
+            // divide.
             let inverse = crate::fall_control::ee::rsqrt(1.0, scalar_squared);
             mul(local[1], inverse).max(0.0)
         };
@@ -537,7 +535,7 @@ fn attenuate_colour(parameters: &EmitterParameters, local: Vector, colour: &mut 
         .clamp(0.0, 1.0);
         rate = mul(rate, cone);
     }
-    // Emit1FB374..1FB3B8 applies only the enabled initial colour lanes.
+    // Only the enabled initial colour lanes are attenuated.
     // It does not attenuate colour speed/acceleration or consume RNG.
     if attenuation.source_flags[0] != 0 {
         for lane in &mut colour[..3] {
@@ -578,7 +576,7 @@ pub enum SpawnOutcome {
     Ready {
         local: Vector,
         world: Vector,
-        /// Raw normal of the selected mesh vertex (USA Emit sp+3A0).
+        /// Raw normal of the selected mesh vertex.
         normal: Option<Vector>,
     },
 }
@@ -640,8 +638,8 @@ pub fn begin_with_mesh(
     let point = [local[0], local[1], local[2], 1.0];
 
     let placed = match overrides.position {
-        // 1FACDC: an explicit origin turns the point by the emitter's own
-        // rotation (the sp+450 copy of +0x150), whatever the volume.
+        // An explicit origin turns the point by the emitter's own rotation
+        // (a copy of its world matrix), whatever the volume.
         Some(offset) => {
             let rotated = math::rotate(point, &frame.emitter);
             [
@@ -706,8 +704,8 @@ pub fn finish_with(
 
 /// Finish a claimed birth with the normal selected by [`begin_with_mesh`].
 /// The normal is transient birth data; it neither allocates state nor takes an
-/// additional random draw. Calls without a sampled normal cannot qualify
-/// native LaunchNormal's mesh-dependent frame.
+/// additional random draw. Calls without a sampled normal cannot build the
+/// normal launch's mesh-dependent frame.
 #[allow(clippy::too_many_arguments)]
 pub fn finish_with_normal(
     parameters: &EmitterParameters,
@@ -736,9 +734,9 @@ pub fn finish_with_normal(
             } else {
                 COLOUR_INHERIT_SCALE
             };
-            // USA1FB3F0/400 (RGB) and1FB430/434 (alpha) are two
-            // ordered scalar mul.s instructions. R5900 truncation matters:
-            // 255*127.5*3B808081 is127.5, one ULP below host nearest rounding.
+            // RGB and alpha are each two ordered scalar mul.s instructions.
+            // R5900 truncation matters: 255*127.5*0x3B808081 is 127.5, one ULP
+            // below host nearest rounding.
             use crate::camera_runtime::r5900::mul;
             colour[lane] = mul(scale, mul(colour[lane], tint[lane]));
         }
@@ -819,9 +817,9 @@ pub fn finish_with_normal(
         local,
         random,
     );
-    // USA Emit1FD3A0..1FD40C: mode1 multiplies the already sampled initial
-    // colour speed by the authored coefficient in each lane, without RNG.
-    // Its scalar mul.s truncates toward zero (native Map404 alpha C35D2F19).
+    // Mode 1 multiplies the already sampled initial colour speed by the
+    // authored coefficient in each lane, without RNG. Its scalar mul.s
+    // truncates toward zero (map 404's alpha gives 0xC35D2F19).
     let colour_accel = match parameters.colour_accel_mode {
         ColourAcceleration::Constant => parameters.colour_accel,
         ColourAcceleration::RelativeToInitialSpeed => std::array::from_fn(|lane| {
@@ -840,7 +838,7 @@ pub fn finish_with_normal(
     // 11..16: the texture parameter pairs, in the engine's order.
     let theta = scalar_pair(parameters.rotation_mode, parameters.rotation, random);
     let scale = scale_pair(parameters.scale_mode, parameters.scale, random);
-    // Emit USA 1FD990..1FDA60, between the scale and the angle speed.
+    // Between the scale and the angle speed.
     let filter_size = if parameters.renderer == 5 {
         filter_sprite_size(parameters.filter, random)
     } else {

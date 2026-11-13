@@ -77,8 +77,8 @@ impl World {
     ) -> Result<WorldMutation, actor_semantics::Unimplemented> {
         self.refresh_actor_view();
         let defaults = self.slot_defaults;
-        // `gpBackGround+0x06` / `+0x0C`: a session with no attached map data is
-        // exactly the `0x2000` "no scene" state every background arm bails on.
+        // A session with no attached map data is exactly the `0x2000` "no
+        // scene" background state every background arm bails on.
         let background = match self.map.data_map() {
             Some(_) => BackgroundView {
                 kind: 0,
@@ -144,10 +144,11 @@ impl World {
             let view = WorldView {
                 actors: &self.actor_view,
                 background,
-                // Use the originating SCR_DATA for every operand, including
-                // secondary targets. Command20's return17 may have just been
-                // copied into local1000; 9953 must select that exact actor
-                // for attach, placement, animation, and its later wait.
+                // Use the originating script slot for every operand, including
+                // secondary targets. Command 0x20's event value 17 may have
+                // just been copied into local 1000; 9953 must select that
+                // exact actor for attach, placement, animation, and its later
+                // wait.
                 abstraction: &abstraction,
                 script_characters: script_context,
 
@@ -263,16 +264,15 @@ impl World {
         mutation: &WorldMutation,
         script_values: Option<&crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<()> {
-        // Resolve native early returns before any earlier effect commits.
+        // Resolve the game's early returns before any earlier effect commits.
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
-            // Command33/34 test the resolved Option pointer before their
-            // operands. Command2D's Option arm (control bit 0x200) tests it
-            // after its frames-0 index3 write (USA2D16C0..2D16E0) and before
-            // the timed index3 write (2D1F30..2D1F60). Unanswered RCAD facts
-            // cannot prove either native null branch, including for actors
-            // hidden or halted before the later Option stage. A retained
-            // nonnull row, known absence, and the Rotate arm need no such
-            // source admission.
+            // Commands 0x33/0x34 test the resolved option class before their
+            // operands. Command 0x2D's option arm (control bit 0x200) tests it
+            // after its frames-0 index 3 write and before the timed index 3
+            // write. Unanswered RCAD facts cannot prove either null branch,
+            // including for actors hidden or halted before the later option
+            // stage. A retained nonnull row, known absence, and the rotate arm
+            // need no such source admission.
             let checks_option = matches!(command.opcode, 0x33 | 0x34)
                 || (command.opcode == 0x2d
                     && command
@@ -288,7 +288,7 @@ impl World {
             {
                 let mut fault = crate::accuracy::UnsupportedBehavior::new(
                     "AM02",
-                    "resolved native Option presence requires RCAD SettingCharacter facts",
+                    "resolved character option presence requires the RCAD character-setup facts",
                     self.tick,
                 );
                 fault.opcode = Some(command.opcode);
@@ -460,7 +460,7 @@ impl World {
                     Severity::Info,
                     "session.actor.hero_armour_unseeded",
                     format!(
-                        "hero loading reads the hero's modelling selector from character data+0x77, which lives in [gpCharaManager+0x54]'s 880-byte records; this session holds no person manager, so PlaybackPolicy::default_armour_modeling_type = {value} stands in. A --profile session reads the record instead"
+                        "hero loading reads the hero's modelling selector from byte 0x77 of the character's 880-byte save record; this session holds no person manager, so PlaybackPolicy::default_armour_modeling_type = {value} stands in. A --profile session reads the record instead"
                     ),
                     Some(0x20),
                 );
@@ -477,14 +477,14 @@ impl World {
                 }),
                 handler: live.is_some_and(|actor| actor.data_attached),
 
-                // Radi+0x175 bit 0, Command20's reload request (USA2D4320).
+                // The hero reload bit, command 0x20's reload request.
                 reload_model: self.application.flags_175 & 1 != 0,
                 slot_zero_kind: live
                     .and_then(|actor| actor.animation_slot(0))
                     .map(|set| set >> crate::animation_driver::ANIM_KIND_SHIFT),
             }
         };
-        // step1_01 3830B0..3830D4: every pass-0 HeroLoading clears bit 0.
+        // Every pass-0 hero loading clears the bit.
         self.application.flags_175 &= !1;
         let mutation = actor_semantics::hero_loading(state, number, selector);
         let origin = RequestOrigin {
@@ -516,7 +516,7 @@ impl World {
                     _ => {
                         return Err(io::Error::new(
                             io::ErrorKind::Unsupported,
-                            "unowned HeroLoading mutation effect",
+                            "unowned hero-loading mutation effect",
                         ));
                     }
                 }
@@ -539,15 +539,15 @@ impl World {
             Severity::Info,
             "session.entry.hero_loaded",
             format!(
-                "hero loading is reproduced before tick 1 for character {number}, the current character [cfg+0x830]: created, modelling selector {selector} loaded, animation slot 0 = kind 1 | selector ( / load modeling data's second parameter 1), attached and character+0x0A bits 1 and 2 set. Resulting (disk, selector, slot 0): {package:?}. On the console step0 did this at boot and step3 states 2 and 3 redo it at every map change, so no event script ever creates the hero"
+                "hero loading is reproduced before tick 1 for character {number}, the current character: created, modelling selector {selector} loaded, animation slot 0 = kind 1 | selector (the modelling load's second parameter is 1), attached and character flag bits 1 and 2 set. Resulting (disk, selector, slot 0): {package:?}. The game does this at boot and again at every map change, so no event script ever creates the hero"
             ),
             Some(0x20),
         );
         Ok(())
     }
 
-    /// Shared Command2B owner. Interpreter-aware callers run native private
-    /// cleanup at each main-stop edge; direct probes retain their explicit path.
+    /// Shared command 0x2B owner. Interpreter-aware callers run the private
+    /// cleanup at each main-stop edge; direct probes keep their explicit path.
     pub(super) fn precreate_animation_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -556,8 +556,8 @@ impl World {
         slot: u8,
         mode: u8,
     ) -> io::Result<bool> {
-        // Native slot>=8 returns -1 (2A5440), then mode equality
-        // returns before data/stop work (2A5474).
+        // Slot >= 8 returns -1, then mode equality returns before data/stop
+        // work.
         if slot >= 8 {
             return Ok(false);
         }
@@ -569,7 +569,7 @@ impl World {
         if u32::from(mode) == current_mode {
             return Ok(true);
         }
-        // 28E3E0..28E3F0 takes the slot's Kods pointer before either stop.
+        // The slot's data pointer is taken before either stop.
         let table_source = entry.animation.precreated_sources[usize::from(slot)]
             .as_ref()
             .map(|table| table.source().clone());
@@ -603,11 +603,10 @@ impl World {
                 }
             }
 
-            // 28E420..28E444 re-reads the sub after Main's stop, so a sub the
-            // stop callback started is stopped too. StopSubAnimation
-            // (28DB90..28DC2C) DeleteThis-es +0x304 unconditionally, and in
-            // mode 1/2 GetSafController (28C9B0..28C9CC, 28CA00..28CA1C) gave
-            // it this slot's own table row: the row is freed while the table
+            // The sub is re-read after the main stop, so a sub the stop
+            // callback started is stopped too. Stopping the sub deletes its
+            // controller unconditionally, and in mode 1/2 that controller is
+            // this slot's own table row: the row is freed while the table
             // still names it (PrecreatedRowState::Deleted).
             let sub = self
                 .actors
@@ -630,19 +629,16 @@ impl World {
                 }
             }
             if mode == 0 {
-                // 28E480..28E4AC DeleteThis-es every nonnull row through its
-                // vtable +0x10. ~CSafController leaves CDeleteElement's vtable
-                // in the row just freed (22BF5C); nothing allocates before the
-                // loop, and the memory manager's free (12BDD0) rewrites only
-                // block headers. That slot is the zero word heading CElement's
-                // vtable (14E7F0): a jump to address 0 at 28E49C.
-                // A row freed by an earlier stop may since have been reused;
-                // that memory is unknowable, so the table is dropped below.
+                // Every nonnull row is deleted through its virtual delete. A
+                // row freed just before keeps a base-class vtable whose
+                // delete slot is zero, so deleting it again jumps to address
+                // 0. A row freed by an earlier stop may since have been
+                // reused; that memory is unknowable, so the table is dropped.
                 if let Some(index) = freed_row {
                     return Err(crate::accuracy::UnsupportedBehavior::new(
                         "AM05",
                         format!(
-                            "mode0 precreation deletes cached slot {slot} row {index}, which StopSubAnimation just freed: DeleteThis calls CDeleteElement's vtable +0x10, a jump to address 0 (28E49C)"
+                            "mode0 precreation deletes cached slot {slot} row {index}, which stopping its sub-animation just freed: the delete calls an empty destructor entry, a jump to address 0"
                         ),
                         self.tick,
                     )
@@ -662,14 +658,14 @@ impl World {
                     .animation
                     .precreated_sources[usize::from(slot)] = None;
             }
-            // Mode 3 and above return after the stops (28E4D8..28E4DC): the
+            // Mode 3 and above return after the stops: the
             // table keeps its mode and any row freed above, which later
             // readers meet as a Deleted row (RowAcquisition::Dangling).
             return Ok(true);
         }
-        // PrecreateAnimationCtrl 28E3CC..28E3D8 returns -1 before any stop when
-        // the slot holds no data, and Command_2b ignores it (2D2494). A set
-        // whose file is still loading has none until AttachData (28EA58).
+        // The precreate returns -1 before any stop when the slot holds no
+        // data, and command 0x2B ignores it. A set whose file is still loading
+        // has none until its data is attached.
         if self.actors.get(id).is_none_or(|entry| {
             entry.animation_slot(slot).is_none()
                 || (!table_owned && entry.animation.loaded_sources[usize::from(slot)].is_none())
@@ -677,7 +673,7 @@ impl World {
             return Ok(false);
         }
         // Mode 1 <-> 2 and 0 -> 2 stop matching playback before creating or
-        // deleting controller components (USA28E540..28E6F8). The whole
+        // deleting controller components. The whole
         // selected model and row table are staged by construct_precreated_mode2.
         if mode == 2 || (mode == 1 && table_owned) {
             let main = self
@@ -712,8 +708,8 @@ impl World {
                     .running()
                     .filter(|block| block.slot == slot)
             });
-            // StopSubAnimation frees a cached sub's own table row (28DB90),
-            // which the table still names; the mode change below meets it
+            // Stopping the sub frees a cached sub's own table row, which the
+            // table still names; the mode change below meets it
             // as a deleted row.
             if let Some(block) = sub {
                 self.animation.stop_sub_animation(&mut self.actors, id);
@@ -782,7 +778,7 @@ impl World {
             if sub {
                 self.animation.stop_sub_animation(&mut self.actors, id);
             }
-            // Native mode validation precedes the handler check;
+            // Mode validation precedes the handler check;
             // absent handler still stops playback before refusing.
             if mode >= 3 {
                 return Ok(true);
@@ -790,7 +786,7 @@ impl World {
             if !self.actors.get(id).unwrap().anim.data_attached() {
                 return Ok(false);
             }
-            // Native re-reads the current table mode after the stop callback.
+            // The game re-reads the current table mode after the stop callback.
             if self.actors.get(id).unwrap().animation.precreated_sources[usize::from(slot)]
                 .is_none()
             {
@@ -813,12 +809,12 @@ impl World {
         }
 
         // What is left: the callback replaced or detached the slot's data,
-        // and 28E448..28E450 goes on reading the pointer taken before it.
+        // and the precreate goes on reading the pointer taken before it.
         if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
             let mut fault = crate::accuracy::UnsupportedBehavior::new(
                 "AM05",
                 format!(
-                    "Command2B slot {slot} precreation mode {mode}: a stop callback replaced the slot's data, which retail keeps reading through its earlier pointer"
+                    "command 0x2B slot {slot} precreation mode {mode}: a stop callback replaced the slot's data, which the game keeps reading through its earlier pointer"
                 ),
                 self.tick,
             );
@@ -832,23 +828,22 @@ impl World {
         self.note_once(
             "session.actor.precreate_animation_unowned",
             format!(
-                "Command2B slot {slot} mode {mode} (table {table_owned}, cached sub {cached_sub}, \
-                 loaded source {loaded}): a stop callback replaced the slot's data, which retail \
-                 keeps reading through its earlier pointer; Preview leaves this transition \
-                 unapplied"
+                "command 0x2B slot {slot} mode {mode} (table {table_owned}, \
+                 cached sub {cached_sub}, loaded source {loaded}): a stop callback replaced the \
+                 slot's data, which the game keeps reading through its earlier pointer; Preview \
+                 leaves this transition unapplied"
             ),
             Some(0x2b),
         );
         Ok(false)
     }
 
-    /// PrecreateAnimationCtrl 28E4F8 reads slot+0x0C again after both stops.
-    /// A stop callback that ran a mode 0 on this slot (28E4C8..28E4D4) left
-    /// it 0, so 28E500..28E5F0 allocates a fresh row table and one controller
-    /// per row from the Kods pointer taken at 28E3E0..28E3F0. Command_2b's
-    /// mode 1 carries no 0x80 bit (2D2490), so the rows stay bare
-    /// (28E630..28E634) and 28E710 stores mode 1. `source` is that earlier
-    /// pointer; None when the slot no longer holds the same data.
+    /// The slot's table is read again after both stops. A stop callback that
+    /// ran a mode 0 on this slot left it empty, so a fresh row table is
+    /// allocated with one controller per row from the data pointer taken
+    /// before the stops. Command 0x2B's mode 1 carries no 0x80 bit, so the
+    /// rows stay bare and mode 1 is stored. `source` is that earlier pointer;
+    /// None when the slot no longer holds the same data.
     fn precreate_dropped_table(
         &mut self,
         id: ActorId,
@@ -865,7 +860,7 @@ impl World {
         {
             return Ok(None);
         }
-        // 28E4E4..28E4F0: no handler returns -1 before the table.
+        // No handler returns -1 before the table.
         if !entry.anim.data_attached() {
             return Ok(Some(false));
         }
@@ -874,7 +869,7 @@ impl World {
         Ok(Some(true))
     }
 
-    /// Command_a0's battle arms for a caller with no session interpreter. A
+    /// Command 0xA0's battle arms for a caller with no session interpreter. A
     /// session script takes the same arms through
     /// `battle_motion_script_command_with_interpreter`.
     fn apply_battle_motion(
@@ -885,10 +880,9 @@ impl World {
         battle_flag: Option<bool>,
     ) -> io::Result<bool> {
         use actor_semantics::BattleMotion;
-        // Every arm first tests GetConfigEventFlag(0xDC) == 1 (2DA0E0..2DA0F8,
-        // 2DA480..2DA498, 2DA500..2DA518); a caller with no flag store has
-        // none set. SieveByChrCls 3B6D48..3B6DA4 then finds no battle
-        // character for an actor outside the battle, and the arm ends.
+        // Every arm first tests config event flag 0xDC == 1; a caller with no
+        // flag store has none set. The battle character lookup then finds
+        // none for an actor outside the battle, and the arm ends.
         if battle_flag != Some(true) || self.battle.character(id).is_none() {
             return Ok(false);
         }
@@ -900,10 +894,8 @@ impl World {
             .is_some_and(|plugin| plugin.ids[2] == 0x301);
         match request {
             BattleMotion::AttackParameter { value: 0xFF } => {
-                // 2DA250..2DA274 clears the collision attribute's top ten
-                // bits. 2DA278..2DA310 then calls SetDamageInvincibleDisable
-                // 39E9E0 on every other battle character: SieveByBtlChr
-                // 3B9300..3B9310 runs with the invert byte 2DA2A0..2DA2B4 set.
+                // Clears the collision attribute's top ten bits, then disables
+                // damage invincibility on every other battle character.
                 if let Some(field) = self
                     .actors
                     .get_mut(id)
@@ -923,8 +915,8 @@ impl World {
                 }
             }
             BattleMotion::AttackParameter { value } => {
-                // 2DA164..2DA1E4: SetAttackParamID, then the record's reach
-                // (+0x0C). Record +0x23 bit 2 adds GetWeaponSizeExtent and
+                // Sets the attack parameter id, then the record's reach
+                // (+0x0C). Record +0x23 bit 2 adds the weapon size extent and
                 // floors the sum at zero.
                 self.battle_set_attack_parameter(id, value)?;
                 let attack = self.battle_current_attack(id)?;
@@ -939,9 +931,9 @@ impl World {
                         radius = 0.0;
                     }
                 }
-                // 2DA1E8..2DA1FC: SetCollisionSize(reach, record +0x10).
+                // The collision size becomes (reach, record +0x10).
                 self.battle_set_collision_size(assets, id, radius, attack.attack_angle)?;
-                // 2DA200..2DA22C: the top ten bits become record +0x21 >> 2.
+                // The top ten bits become record +0x21 >> 2.
                 if let Some(field) = self
                     .actors
                     .get_mut(id)
@@ -950,20 +942,20 @@ impl World {
                     field.floor.attribute = (field.floor.attribute & !0xffc0_0000)
                         | ((u32::from(attack.collision_attribute) >> 2) << 22);
                 }
-                // 2DA230..2DA240: SetComboAccept 39EB60 sets Action+0x6E.
+                // Sets the action's combo accept.
                 if standard && let Some(character) = self.battle.character_mut(id) {
                     character.action.combo_accept = true;
                 }
             }
             BattleMotion::StatusInvincible { set } => {
-                // SetStsInvincible 39EA00..39EA18 writes bit 0 of Action+0x2C0.
+                // Writes the action's invincible status bit.
                 if standard && let Some(character) = self.battle.character_mut(id) {
                     character.action.status_invincibility =
                         (character.action.status_invincibility & !1) | u8::from(set);
                 }
             }
             BattleMotion::MagicCountdownStart => {
-                // MagicChargeCountDownStart 39ED50..39ED60: Action+0x2D2 at 3
+                // The magic charge countdown: the action's charge state 3
                 // becomes 4.
                 if standard
                     && let Some(character) = self.battle.character_mut(id)
@@ -999,7 +991,7 @@ impl World {
                     .replace_script(request);
                 executed = true;
             }
-            // Command_3a 2CE610's CFixObject (world/fix_object.rs).
+            // Command 0x3A's fixed object (world/fix_object.rs).
             if let crate::commands::actor_requests::ActorRequest::Capture(setup) = request
                 && let Some(id) = self.resolve_ref(setup.actor, None)
                 && self.fix_object_command(assets, id, setup)?
@@ -1049,8 +1041,8 @@ impl World {
                     }
                 }
                 Effect::Unimplemented(value) => {
-                    // Command35's and Command_3a's typed requests above now
-                    // own these callees.
+                    // Command 0x35's and 0x3A's typed requests above own
+                    // these callees.
                     if matches!(value.opcode, 0x35 | 0x3a) {
                         continue;
                     }
@@ -1061,8 +1053,8 @@ impl World {
                         ),
                         "session.actor.arm_unimplemented",
                         format!(
-                            "{value}; the arms before it ran and the arms after it did not \
-                             (actor-commands.md §4: apply in order)"
+                            "{value}; the arms before it ran and the arms after it did not, \
+                             since arms apply in order"
                         ),
                         Some(value.opcode),
                     );
@@ -1111,7 +1103,7 @@ impl World {
                     .replace_script(request);
                 executed = true;
             }
-            // Command_3a 2CE610's CFixObject (world/fix_object.rs).
+            // Command 0x3A's fixed object (world/fix_object.rs).
             if let crate::commands::actor_requests::ActorRequest::Capture(setup) = request
                 && let Some(id) = self.resolve_ref(setup.actor, None)
                 && self.fix_object_command(assets, id, setup)?
@@ -1173,8 +1165,8 @@ impl World {
                     }
                 }
                 Effect::Unimplemented(value) => {
-                    // Command35's and Command_3a's typed requests above now
-                    // own these callees.
+                    // Command 0x35's and 0x3A's typed requests above own
+                    // these callees.
                     if matches!(value.opcode, 0x35 | 0x3a) {
                         continue;
                     }
@@ -1185,8 +1177,8 @@ impl World {
                         ),
                         "session.actor.arm_unimplemented",
                         format!(
-                            "{value}; the arms before it ran and the arms after it did not \
-                             (actor-commands.md §4: apply in order)"
+                            "{value}; the arms before it ran and the arms after it did not, \
+                             since arms apply in order"
                         ),
                         Some(value.opcode),
                     );
@@ -1284,7 +1276,7 @@ impl World {
                 let FieldValue::Bit { bit: 0, set } = write.value else {
                     return false;
                 };
-                // Command_22 2D3F38..2D3F60: only an existing record of the
+                // Command 0x22: only an existing record of the
                 // display sub-manager is armed.
                 if let Some(list) = self
                     .actors
@@ -1358,8 +1350,8 @@ impl World {
             }
 
             Target::UserConfig => {
-                // USA2D4320: Command20's hero reload request, Radi+0x175 bit 0,
-                // which CGame::HeroLoading consumes (step1_01 382FE4).
+                // Command 0x20's hero reload request, which the hero loading
+                // consumes.
                 if let (0x175, FieldValue::Bit { bit: 0, set }) = (write.offset, write.value) {
                     self.application.flags_175 = (self.application.flags_175 & !1) | u8::from(set);
                     return true;
@@ -1431,8 +1423,8 @@ impl World {
         opcode: u8,
         script_values: Option<&mut crate::interpreter::ScriptValueAccess<'_>>,
     ) -> io::Result<Option<crate::trigger_entry::StandPose>> {
-        // 1011/1013 copy the caller's own SCR_DATA vectors and never touch
-        // gpBackGround; they can succeed with no displayed map.
+        // 1011/1013 copy the caller's own script slot vectors and never touch
+        // the background; they can succeed with no displayed map.
         if matches!(stand, 1011 | 1013) {
             let Some(values) = script_values else {
                 self.note_once_dynamic(
@@ -1462,7 +1454,7 @@ impl World {
         let Some(map) = self.map.data_map() else {
             self.note_once(
                 "session.placement.stand_no_map",
-                "get abstraction stand pos number reads background state's own stand table (get stand position, USA) and no map data is attached, so the call answers -1"
+                "the abstract stand-position lookup reads the background's own stand table and no map data is attached, so the call answers -1"
                     .to_owned(),
                 Some(opcode),
             );
@@ -1476,7 +1468,7 @@ impl World {
                         format!("session.placement.stand_local_without_slot:{stand}"),
                         "session.placement.stand_local_without_slot",
                         format!(
-                            "stand-position abstraction {stand} reads the calling script state local at +0x34, but this request has no calling script slot"
+                            "stand-position abstraction {stand} reads a local of the calling script, but this request has no calling script slot"
                         ),
                         Some(opcode),
                     );
@@ -1513,7 +1505,7 @@ impl World {
             0..=999 => stand,
             _ => {
                 // 1012 reads a config-gated battle character owner. Anything
-                // above 1013 is SetError(1279). Keep those
+                // above 1013 raises error 1279. Keep those
                 // unowned rows explicit rather than substituting a map stand.
                 self.note_once_dynamic(
                     format!("session.placement.stand_abstraction:{stand}"),
@@ -1531,7 +1523,7 @@ impl World {
                 format!("session.placement.stand_absent:{map}:{stand}"),
                 "session.placement.stand_absent",
                 format!(
-                    "map {map} answered no stand record {stand}; get stand position reads the slot-5 RLF2 table at RLF2+0x0C and this session's provider did not"
+                    "map {map} answered no stand record {stand}; stand positions come from the slot-5 RLF2 table at RLF2+0x0C and this session's provider did not supply one"
                 ),
                 Some(opcode),
             );
@@ -1564,7 +1556,7 @@ impl World {
         if ancestors.contains(&actor) || ancestors.len() >= crate::actors::ACTOR_SLOTS {
             return Ok(None);
         }
-        // An unparented handler's +0x90 includes its body slope (29F3A8), so
+        // An unparented handler's world matrix includes its body slope, so
         // a rider or node read on a tilted mount tilts with it.
         let Some((world, attachment)) = self
             .actors
@@ -1586,9 +1578,9 @@ impl World {
                 } else {
                     NodeName::Inline(bone)
                 };
-                // AttachParent28AAE4 stores the target object in root+208.
-                // MakeMatrix1CEB4C inherits that object's base+D0; its own
-                // render pivot+90 must not enter the child's hierarchy.
+                // Attaching stores the target object as the root's parent.
+                // The matrix inherits that object's base matrix; its own
+                // render pivot must not enter the child's hierarchy.
                 self.position_character_matrix_with_pivot(
                     assets,
                     parent,
@@ -1629,8 +1621,8 @@ impl World {
             .animation
             .applied
             .scale_runtime_root(root);
-        // MakeMatrixEx 2A8BD0 remakes a dirty or unmade handler, so the
-        // later plain MakeMatrix readers of one no manager runs find this.
+        // The extended matrix update remakes a dirty or unmade handler, so
+        // the later plain matrix readers of one no manager runs find this.
         if let Some(entry) = self.actors.get_mut(actor)
             && !entry.display_manager_runs()
         {
@@ -1663,9 +1655,9 @@ impl World {
         }))
     }
 
-    /// CCharacter+5C once a reader makes it, model-less or not: MakeMatrixEx
-    /// 2A8BD0 (`ex`, GetPosisionCode30_38 2CE380) remakes dirty ancestors
-    /// too, while its own MakeMatrix 1CEAF0 (Command_36 2CFA78) remakes only
+    /// The character's own object once a reader makes it, model-less or not:
+    /// the extended update (`ex`, used by position codes 0x30/0x38) remakes
+    /// dirty ancestors too, while the plain one (command 0x36) remakes only
     /// the dirty handler, under its parent object as that was last made.
     /// Both leave the handler made at its current PRS.
     pub(super) fn handler_matrix(
@@ -1732,9 +1724,9 @@ impl World {
         Ok(Some(root))
     }
 
-    /// The handler's vtable+60 matrix update that CCharacter::AttachParent
-    /// USA28A994 and DetachParent 28A7A4 run before reading `+0x90`: a local
-    /// written earlier in the same Run reaches the world they keep.
+    /// The handler's matrix update that attaching and detaching a parent run
+    /// before reading the world matrix: a local written earlier in the same
+    /// run reaches the world they keep.
     fn refresh_bone_attached_world(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1770,8 +1762,8 @@ impl World {
         query: actor_semantics::NodeQuery,
     ) -> io::Result<Option<[f32; 3]>> {
         use actor_semantics::NodeQuery;
-        // Command_36 2CF9E8..2CFA20: no name reads CCharacter+5C, which a
-        // model-less character has too; a name needs the model's SearchName.
+        // Command 0x36: no name reads the character's own object, which a
+        // model-less character has too; a name needs the model's name search.
         let Some(entry) = self
             .actors
             .get(actor)
@@ -1794,7 +1786,7 @@ impl World {
                 _ => {}
             }
         }
-        // 2CFA78 / 2CFAF0: the object's own MakeMatrix, not MakeMatrixEx. The
+        // The object's own plain matrix update, not the extended one. The
         // handler remakes its dirty PRS; a node of a character no manager
         // runs keeps the chain as it was last made.
         let running = entry.display_manager_runs();
@@ -1858,24 +1850,24 @@ impl World {
         let base = match (request.source, request.inline, request.stand) {
             (PositionSource::Inline, Some(vector), _) => vector,
             (PositionSource::CharacterNode, _, _) => {
-                // USA2CE148 zeroes the point first; a code 0/1 character that
-                // is not live returns -1 at 2CE1C8 with neither the offset nor
-                // the ground snap applied. Command30/38 ignore the result and
-                // place, move or emit at the origin.
+                // The point is zeroed first; a code 0/1 character that is not
+                // live returns -1 with neither the offset nor the ground snap
+                // applied. Commands 0x30/0x38 ignore the result and place,
+                // move or emit at the origin.
                 let Some(actor) = request
                     .character
                     .and_then(|(number, variant)| self.actors.find(number, variant))
                 else {
                     return Ok(Vector3::new(0.0, 0.0, 0.0));
                 };
-                // 2CE218..2CE248: no name takes CCharacter+5C, model or not;
-                // MakeMatrixEx 2CE380 then remakes it.
+                // No name takes the character's own object, model or not; the
+                // extended matrix update then remakes it.
                 source_matrix = if matches!(request.name, NodeName::None) {
                     self.handler_matrix(assets, actor, true, &mut Vec::new())?
                 } else {
                     self.position_character_matrix(assets, actor, request.name, &mut Vec::new())?
                 };
-                // A null root/node leaves the native zero-initialized point
+                // A null root/node leaves the zero-initialized point
                 // standing; unlike a missing character, this succeeds.
                 source_matrix.map_or(Vector3::new(0.0, 0.0, 0.0), |matrix| {
                     Vector3::new(matrix[0][3], matrix[1][3], matrix[2][3])
@@ -1891,10 +1883,9 @@ impl World {
                     None => Vector3::new(0.0, 0.0, 0.0),
                 }
             }
-            // GetPosisionCode30_38 2CE280..2CE2F8: SearchName on the
-            // displayed map handler, "Root" for a NULL name. No background
-            // or no such node leaves the zero point standing, as for a
-            // character's missing node.
+            // A name search on the displayed map handler, "Root" for a NULL
+            // name. No background or no such node leaves the zero point
+            // standing, as for a character's missing node.
             (PositionSource::BackgroundNode, _, _) => {
                 let mut name = node_bytes(&request.name);
                 if name[0] == 0 {
@@ -1915,7 +1906,7 @@ impl World {
                     Vector3::new(matrix[0][3], matrix[1][3], matrix[2][3])
                 })
             }
-            // USA2CE180: codes 5-7 keep the zero point and still take the
+            // Codes 5-7 keep the zero point and still take the
             // raw offset and the ground snap below.
             _ => Vector3::new(0.0, 0.0, 0.0),
         };
@@ -2049,7 +2040,7 @@ impl World {
                             Severity::Warning,
                             "session.actor.invalid_number",
                             format!(
-                                "create character refuses character number {number} (zero, or 9900 and above — an abstraction code that was never resolved); native error 0x01AB"
+                                "create character refuses character number {number} (zero, or 9900 and above — an abstraction code that was never resolved); error 0x01AB"
                             ),
                             Some(0x20),
                         );
@@ -2060,7 +2051,7 @@ impl World {
                             Severity::Error,
                             "session.actor.slots_full",
                             format!(
-                                "all {} character slots are live; create character returns null (native error 0x01B7)",
+                                "all {} character slots are live; create character returns null (error 0x01B7)",
                                 crate::actors::ACTOR_SLOTS
                             ),
                             Some(0x20),
@@ -2139,7 +2130,7 @@ impl World {
                         let Some(value) = personal else {
                             self.note_once(
                                 "session.actor.modelling_sentinel",
-                                "opcode 0x20 modelling selector 0xFF looks the value up from character data+0x77, which is save state; no person record resolved, so the engine leaves the sentinel"
+                                "opcode 0x20 modelling selector 0xFF looks the value up from personal record byte 0x77, which is save state; no person record resolved, so the engine leaves the sentinel"
                                     .to_owned(),
                                 Some(0x20),
                             );
@@ -2184,7 +2175,7 @@ impl World {
                             format!("session.actor.modelling_animation_kind:{second}"),
                             "session.actor.modelling_animation_kind",
                             format!(
-                                "load modeling data second parameter {second} reaches the untranscribed selector arm at debug; no modelling or animation-slot change is applied"
+                                "the modelling load's second parameter {second} selects an arm that is not ported; no modelling or animation-slot change is applied"
                             ),
                             Some(opcode),
                         );
@@ -2232,7 +2223,8 @@ impl World {
                     )?;
                 }
                 if let Some(entry) = self.actors.get_mut(id) {
-                    // CCharacter+5C keeps its +6C bits across the model change.
+                    // The character's own object keeps its draw bits across the
+                    // model change.
                     entry.retain_root_draw_flags();
                     entry.invalidate_model_facts();
 
@@ -2241,7 +2233,8 @@ impl World {
                     if previous != 0 {
                         entry.animation_sets[7] = None;
                         entry.data_attached = false;
-                        // CharacterDettachData 291B60 frees the clip-out record.
+                        // Detaching the character's data frees the clip-out
+                        // record.
                         entry.clip_out_list = None;
                     }
                     entry.modelling_selector = Some(selector);
@@ -2262,8 +2255,8 @@ impl World {
                                 Some(file) => assets.animation_set_source(file.disk, set)?,
                                 None => None,
                             };
-                            // A kind 1/3 set's attach makes slot 0's CMotionAtrb
-                            // (AttachAnimationData 281758 -> MakeMotionAtrb 2BB960).
+                            // A kind 1/3 set's attach makes slot 0's motion
+                            // attribute.
                             if let Some(bytes) = entry.animation.loaded_sources[0]
                                 .as_ref()
                                 .filter(|_| matches!((set >> 10) & 0xff, 1 | 3))
@@ -2328,13 +2321,13 @@ impl World {
                 let Some(entry) = self.actors.get(id) else {
                     return Ok(false);
                 };
-                // LoadAnimationData298688..98 refuses its animation clone owner.
+                // Loading animation data refuses its animation clone owner.
                 if entry.animation.clone_source.is_some() {
                     return Ok(false);
                 }
                 let previous = entry.animation_slot(slot).unwrap_or(0);
                 let next = u32::from(set);
-                //2986BC..C8: unchanged selector returns before detach or loading.
+                // An unchanged selector returns before detach or loading.
                 if previous == next {
                     return Ok(true);
                 }
@@ -2347,7 +2340,7 @@ impl World {
                         set,
                     );
                 }
-                //2986D0..EC: detach the old set before admission of its replacement.
+                // Detach the old set before admission of its replacement.
                 if previous != 0 {
                     self.detach_local_animation_slots_with_scripts(
                         assets,
@@ -2435,13 +2428,13 @@ impl World {
                     selector: id as u16,
                 };
                 let modeling = kind == actor_semantics::DataCentreKind::Modeling;
-                // Action/algorithm calls are handled above. SC20 mode2 owns
+                // Action/algorithm calls are handled above. Command 0x20 mode 2 owns
                 // counted model/animation resources without creating actors.
                 match priority {
                     actor_semantics::DataCentrePriority::Release(amount) => {
                         if modeling {
                             self.model_resources.release_model(key, amount);
-                            // USA2D4520..4534 separately releases linked slot7.
+                            // Linked slot 7 is released separately.
                             self.model_resources.release_animation(
                                 Key {
                                     selector: key.selector | 0x1800,
@@ -2542,13 +2535,13 @@ impl World {
                         interpreter.as_deref_mut(),
                         id,
                     )?;
-                // USA2815D4 invokes loadcheck's action-release callback after
-                // model teardown, before the ordinary submanager callbacks.
+                // The load check's action-release callback runs after model
+                // teardown, before the ordinary submanager callbacks.
                 if mode & 2 != 0 {
                     self.detach_actor_action(id);
                 }
                 if let Some(entry) = self.actors.get_mut(id) {
-                    // Manager297934 clears only its caller's modelling byte on success.
+                    // The manager clears only its caller's modelling byte on success.
                     if model_detached {
                         entry.modelling_selector = None;
                         entry.model_load = crate::actors::ModelLoadState::Idle;
@@ -2599,7 +2592,7 @@ impl World {
                 };
                 if let Some(entry) = self.actors.get_mut(id) {
                     entry.render.inhibited = true;
-                    // USA290110: a scripted placement invalidates the old
+                    // A scripted placement invalidates the old
                     // floor height and arms three ground-effect Runs of rest.
                     super::ground_effect_audio::inhibition_character(entry);
                 }
@@ -2700,10 +2693,10 @@ impl World {
                         let World {
                             actors, animation, ..
                         } = self;
-                        // Command_23 2D3D3C..2D3D50 clears the lasting request
-                        // and ignores SwitchMotionDirect's answer: a request
-                        // SetAnimation refuses (IsAnimOn among others) still
-                        // returns 0, and the script goes on.
+                        // Command 0x23 clears the lasting request and ignores
+                        // the direct motion switch's answer: a request the
+                        // animation setter refuses (an animation already on,
+                        // among others) still returns 0, and the script goes on.
                         if animation.park_direct(actors, id, block) {
                             self.stats.animation_switches =
                                 self.stats.animation_switches.saturating_add(1);
@@ -2858,10 +2851,10 @@ impl World {
                     });
                     self.actors.set_attachment_native(id, attachment)?;
                 }
-                // USA28A988..28AADC rebases the kept world through the
-                // target's +0x90 inside AttachParent, then 28AAE8 updates the
-                // handler matrix: a local written later in this Run is
-                // relative to the node, not rebased over by the fold.
+                // Attaching rebases the kept world through the target's world
+                // matrix, then updates the handler matrix: a local written
+                // later in this run is relative to the node, not rebased over
+                // by the fold.
                 if flags & 1 != 0 {
                     self.fold_attached_placement(assets, id)?;
                 }
@@ -2922,11 +2915,11 @@ impl World {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
-                // CCharacter::DetachParent USA28A6F0: flags 6 together return
-                // at once. Bit 0 copies the handler's world matrix into its
-                // own position and rotation; without it (and without bit 1)
-                // only the parent link is cleared, so the hand-relative local
-                // transform becomes the world transform.
+                // Detaching a parent: flags 6 together return at once. Bit 0
+                // copies the handler's world matrix into its own position and
+                // rotation; without it (and without bit 1) only the parent
+                // link is cleared, so the hand-relative local transform
+                // becomes the world transform.
                 if flags & 6 == 6 {
                     return Ok(true);
                 }
@@ -2965,15 +2958,14 @@ impl World {
                 }
                 let parent = entry.attachment.is_some();
                 if attached && parent && !entry.collision_override {
-                    // USA2D3734..2D3760: +8 = +4, then SetCollisionAttribute
-                    // (mask 0xDF, value 0) clears those bits of +4 (2A2030;
-                    // +8 is untouched while bit 2 is still clear), then +0x68
-                    // bit 2 is set.
+                    // Stash the collision attribute, then clear its 0xDF bits
+                    // (the stash is untouched while the override bit is still
+                    // clear), then set the override bit.
                     entry.collision_stash = entry.floor.attribute;
                     entry.floor.attribute &= !0xDF;
                     entry.collision_override = true;
                 } else if !attached && !parent && entry.collision_override {
-                    // USA2D3430..2D3450: +4 = +8, +0x68 bit 2 cleared.
+                    // Restore the stashed attribute and clear the override bit.
                     entry.floor.attribute = entry.collision_stash;
                     entry.collision_override = false;
                 }
@@ -3006,8 +2998,8 @@ impl World {
                 entry
                     .movement
                     .alloc_buffer(request.points.len(), request.flags)?;
-                // AllocBuffer invokes Clear299CD0: the embedded connection
-                // survives, but Character+0C bit10 is explicitly cleared.
+                // Allocating the buffer clears it: the embedded connection
+                // survives, but the character's fall bit 10 is cleared.
                 entry.fall_character_bits &= !(1 << 10);
                 for (index, (point, position)) in request.points.iter().zip(positions).enumerate() {
                     entry.movement.set_point_data(
@@ -3042,7 +3034,7 @@ impl World {
                         format!("session.movement.mode_unowned:{}", request.mode),
                         "session.movement.mode_unowned",
                         format!(
-                            "opcode 0x2a mode {} needs character move's vibration, throw or connect state (actor-commands.md open item 3); movement.rs owns mode 0 only",
+                            "opcode 0x2a mode {} needs the character move's vibration, throw or connect state, which is not modelled; movement.rs owns mode 0 only",
                             request.mode
                         ),
                         Some(0x2a),
@@ -3073,8 +3065,8 @@ impl World {
                         )
                     }
                     MoveStartSource::SchedulePercent => {
-                        // Command2A debug2F0ED8..2F1078 only consults persons
-                        // for mode4; normalize inside its active marker range.
+                        // Command 0x2A only consults persons for mode 4;
+                        // normalize inside its active marker range.
                         let actor = self.actors.get(id).unwrap();
                         let number = actor.number as u16;
                         let position = actor.placement.position;
@@ -3148,7 +3140,7 @@ impl World {
                     entry.rotate.set_chara_posture(posture);
                 }
                 if outcome.stop_running_animation {
-                    // Native virtual stop2B29FC precedes the lasting motion request.
+                    // The animation stop precedes the lasting motion request.
                     self.animation.stop_animation(&mut self.actors, id);
                 }
                 if let Some(motion) = outcome.motion {
@@ -3160,8 +3152,8 @@ impl World {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
-                // USA2D134C: SetCharaPosition takes the point whatever
-                // GetPosisionCode30_38 returned.
+                // The character takes the point whatever the position
+                // resolver returned.
                 let position =
                     self.resolve_position(assets, &request, opcode, script_values.as_deref_mut())?;
                 if let Some(entry) = self.actors.get_mut(id) {
@@ -3179,7 +3171,7 @@ impl World {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
-                // USA2D14D0: MovePosition also ignores the resolver's result.
+                // The move also ignores the resolver's result.
                 let target =
                     self.resolve_position(assets, &request, opcode, script_values.as_deref_mut())?;
                 let from = self
@@ -3195,10 +3187,10 @@ impl World {
                 };
                 Ok(result == 0)
             }
-            // Command_2c: CSsfHandler2::SetPersistenceAll (311D50) on the
-            // character's handler, or CCharacter::SetPersistenceWithChild
-            // (28ABB0), which also walks every child class. The name operand
-            // is passed through but SetPersistenceAll searches with NULL.
+            // Command 0x2C: persistence on every object of the character's
+            // handler, or the with-child form, which also walks every child
+            // class. The name operand is passed through but the search uses
+            // no name.
             Call::SetPersistenceAll { actor, value } => {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
@@ -3257,18 +3249,17 @@ impl World {
                         Some(movement::RotateCapture::Posture(posture))
                     }
                     actor_semantics::RotateTarget::Halt => {
-                        // Command_2d operation 6 (table 372BB0 entry 6,
-                        // 2D1C58..2D1C64): rotate+0x08 = 3, +0x0C = 0. The
-                        // body then faces where the left stick points
-                        // (BodyRotateProcess 29EE30).
+                        // Command 0x2D operation 6: rotation type 3. The body
+                        // then faces where the left stick points
+                        // (world/stick_rotate.rs).
                         if let Some(entry) = self.actors.get_mut(id) {
                             if !entry.rotate.active {
                                 entry.rotate.set_chara_posture(entry.local_posture());
                             }
                             entry.rotate.set_stick_turn();
                             entry.rotate_target = None;
-                            // 2D1D34..2D1E70: post-process 0 copies +0x20 to
-                            // +0x30 and stores +0x40 = 1.0.
+                            // Post-process 0 copies the target to the current
+                            // rotation and stores a rate of 1.0.
                             if request.postprocess == 0 {
                                 entry.rotate.snap();
                                 entry.set_local_posture(entry.rotate.current);
@@ -3384,10 +3375,10 @@ impl World {
                     entry.rotate.set_resolved_target(target);
                     entry.rotate_target = Some(entry.rotate.target);
                 }
-                // Every SetTarget setter immediately calls BodyRotateProcess.
-                // Capture2919FC..291A08 consumes gfSyncCount on this sample,
+                // Every target setter immediately runs the body rotation. The
+                // capture consumes the frame sync count on this sample,
                 // including the one-frame snap form; indefinite capture has
-                // its native no-decrement bit and therefore no timer here.
+                // its no-decrement bit and therefore no timer here.
                 let sync = self.game_speed * self.policy.frame_scale;
                 if let Some(entry) = self.actors.get_mut(id)
                     && let Some(remaining) = entry.rotate.duration.as_mut()
@@ -3452,8 +3443,8 @@ impl World {
                 };
 
                 let posture = entry.local_posture();
-                // Command_2a USA2D2918..2D29BC: CQuaternion::GetLookAtVector
-                // 1E9720 of the model object's posture.
+                // Command 0x2A: the look-at vector of the model object's
+                // posture quaternion.
                 let look = movement::quaternion_look_at_vector(crate::dynamics::root_quaternion([
                     posture.pitch,
                     posture.yaw,
@@ -3575,12 +3566,12 @@ impl World {
                 if let Some(entry) = self.actors.get_mut(id) {
                     entry.face.blink = Some(mode);
                 }
-                // USA2D053C: the script blink speed reaches BlinkControll.
+                // The script blink speed reaches the blink control.
                 self.faces.route_blink(id, mode, duration);
-                // CExpressionControl::BlinkControll stores gdwFastRandomSeed
-                // (0x37EDE0) in place (USA2AF31C, 2AF3E8, 2AF514); publish the word to the particle
-                // mirror now so no later consumer of this Run starts from the
-                // word before this draw.
+                // The blink control stores the shared fast random seed in
+                // place; publish the word to the particle mirror now so no
+                // later consumer of this run starts from the word before this
+                // draw.
                 self.particles
                     .random_mut()
                     .set_fast_state(self.faces.fast_random_state());
@@ -3671,7 +3662,7 @@ impl World {
                 let Some(graph) = self.attach_graph(assets, id)? else {
                     return Ok(false);
                 };
-                // Command36 resolves the named FSS object before querying its
+                // Command 0x36 resolves the named FSS object before querying its
                 // bound controller. A missing object leaves the destination alone.
                 let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
                 let resolved = if end == 0 {
@@ -3709,8 +3700,8 @@ impl World {
                 } else {
                     0.0
                 };
-                // USA 0x28D8D0..E8 adds 0.01 before Command36's truncation;
-                // debug 0x2EE078..130 then combines and writes to this SCR_DATA.
+                // 0.01 is added before command 0x36's truncation; the result
+                // is then combined and written to this script slot.
                 let mut result = signal as i32;
                 let Some(values) = script_values else {
                     return Ok(false);
@@ -3732,9 +3723,9 @@ impl World {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
-                // USA2CF9E8..2CFA2C: a NULL name queries CCharacter+5C, which
-                // CCharacter::Create (28BCEC) always allocates. A named node
-                // SearchName misses returns -1 before any write.
+                // A NULL name queries the character's own object, which every
+                // character has. A named node the name search misses returns
+                // -1 before any write.
                 let mut node = None;
                 if !matches!(name, actor_semantics::NodeName::None) {
                     let name = node_bytes(&name);
@@ -3757,8 +3748,8 @@ impl World {
                     };
                     node = Some(found);
                 }
-                // Selectors 13 and 15+ keep the result at 0 (2CFA38). Selector
-                // 0 reads the object's +6C & 0x41 (2CFA58..2CFA74), CCharacter+5C
+                // Selectors 13 and 15+ keep the result at 0. Selector 0 reads
+                // the object's draw bits & 0x41, the character's own object
                 // for a NULL name (world/draw_flags.rs).
                 let result = if matches!(query, actor_semantics::NodeQuery::DrawFlags) {
                     i32::from(self.object_draw_flags(assets, id, node)? & 0x41 != 0)
@@ -3795,7 +3786,7 @@ impl World {
                     actor_semantics::NodeName::None => None,
                 };
 
-                // USA2CEE78: Command38 emits at the resolved point, the
+                // Command 0x38 emits at the resolved point, the
                 // origin when the source character is not live.
                 let point = Some(self.resolve_position(
                     assets,
@@ -3852,7 +3843,7 @@ impl World {
                     self.note_once_dynamic(
                         format!("session.actor.character_flag:{bit}"),
                         "session.actor.character_flag",
-                        format!("Command A0 wrote character+0x0C bit {bit}; only event-leave bit 3 has a runtime consumer"),
+                        format!("command 0xA0 wrote character flag bit {bit}; only event-leave bit 3 has a runtime consumer"),
                         Some(0xa0),
                     );
                     Ok(false)
@@ -3862,8 +3853,8 @@ impl World {
                 let Some(id) = self.resolve_ref(actor, *created) else {
                     return Ok(false);
                 };
-                // `dynamics.md`'s `Tick::command_serial`: the wrapper writes a
-                // **timer**, not an interpolation amount, and a change re-arms
+                // The wrapper writes a **timer**, not an interpolation
+                // amount, and a change re-arms
                 // every manager's strong-blend timer. An actor whose package
                 // resolved no NDNC records the request and says so.
                 let Some(entry) = self.actors.get_mut(id) else {
@@ -3892,8 +3883,8 @@ impl World {
                 value_id,
                 ..
             } => {
-                // USA2DD0F4..2DD0FC: without CharaPut submanager 2 (battle)
-                // E1 returns before writing its destination.
+                // Without placement submanager 2 (battle), command 0xE1
+                // returns before writing its destination.
                 if !self.chara_put_manager.registered() {
                     return Ok(true);
                 }
@@ -3920,8 +3911,8 @@ impl World {
             Call::SetGroupLiveFlagNumber {
                 group, value_id, ..
             } => {
-                // USA2DD054..2DD05C: without submanager 2 E2 changes no flag
-                // and reads no value.
+                // Without submanager 2, command 0xE2 changes no flag and
+                // reads no value.
                 if !self.chara_put_manager.registered() {
                     return Ok(true);
                 }
@@ -3955,7 +3946,7 @@ fn move_position_timing(
     authored: u16,
     speed_is_distance_rate: bool,
 ) -> (f32, f32) {
-    // CRadiScript::Command_30 2D13E4..2D1474: `sub.s` current - target, the
+    // Command 0x30: `sub.s` current - target, the
     // VU0 length (`vaddq.x` 0 + Q), `div.s` by cvt.s.w(authored).
     let authored = f32::from(authored);
     let frames = if speed_is_distance_rate {
@@ -4264,7 +4255,7 @@ impl World {
         Ok(selected)
     }
 
-    /// PlayPaletteMorphAnim on each target. A colour model publishes per-node
+    /// Plays the palette morph animation on each target. A colour model publishes per-node
     /// rates through its texture modifiers; other models keep one whole rate.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn play_palette_morph_targets(
@@ -4327,7 +4318,7 @@ impl World {
         Ok(applied)
     }
 
-    /// Reports a qualified native consumer, including its unchanged-value and
+    /// Reports a qualified consumer, including its unchanged-value and
     /// empty-selection early-outs. It does not report whether a value changed.
     pub(super) fn apply_auto_rate(
         &mut self,
@@ -4559,8 +4550,8 @@ impl World {
                         else {
                             continue;
                         };
-                        // USA26F3E0 returns normally with no selected node;
-                        // PlayScaleAnim also accepts an unchanged endpoint.
+                        // The scale animation returns normally with no selected
+                        // node and also accepts an unchanged endpoint.
                         applied = true;
                         if nodes.is_empty() {
                             continue;
@@ -4640,8 +4631,8 @@ impl World {
                                     from,
                                     to,
                                 ) {
-                                    // PlayVisibilityAnimOne 26EAF4 / 26EB28..26EB44:
-                                    // +6C bit 0x20, and the immediate arm's +20C.
+                                    // The bound root takes draw bit 0x20; other
+                                    // nodes mark the visibility animation.
                                     if actor.bound_root_node() == Some(node as usize) {
                                         actor.root_draw_flags_6c |= 0x20;
                                     } else {
@@ -4702,9 +4693,8 @@ impl World {
     }
 
     pub(super) fn apply_head_look(&mut self, id: ActorId, command: &HeadLookCommand) {
-        // CCharacterOption::SetTargetCharacter with character 0 (29D2D8) and
-        // SetTargetMapObject with a null name (29D190) degrade to
-        // SetHeadAngle(0, 0, 1).
+        // A target character of 0 and a target map object with a null name
+        // degrade to a head angle of (0, 0, 1).
         let degrade = match &command.request {
             HeadLookRequest::Capture {
                 target: LookTarget::Character { character, .. },
@@ -4718,7 +4708,7 @@ impl World {
         };
         if let Some(actor) = self.actors.get_mut(id) {
             if degrade {
-                // Command_2d stored +0x28/+0x2C before the setter (2D1F68..2D1F94).
+                // Command 0x2D stored the pitch and yaw offsets before the setter.
                 if let Some(pitch) = command.pitch_offset {
                     actor.head_look.offsets[0] = pitch;
                 }
@@ -4866,7 +4856,7 @@ impl World {
         if look.is_none() {
             self.note_once(
                 "session.actor.look_record_unresolved",
-                "the asset provider answered no RCAD head-look record, so the joint count, the weights and the three clamps are absent and inverse kinematics turns nothing (head-look.md integration contract item 3)"
+                "the asset provider answered no RCAD head-look record, so the joint count, the weights and the three clamps are absent and inverse kinematics turns nothing"
                     .to_owned(),
                 Some(0x20),
             );

@@ -142,9 +142,9 @@ fn the_screen_wash_covers_the_screen_in_64_pixel_sprites() -> io::Result<()> {
 }
 
 #[test]
-fn a_fit_canvas_fades_and_washes_at_its_own_edge_with_retail_sized_elements() -> io::Result<()> {
+fn a_fit_canvas_fades_and_washes_at_its_own_edge_with_base_sized_elements() -> io::Result<()> {
     let flare = presentation(vec![circle_element()], false, vec![None]);
-    // 1000 GS pixels wide about 2048; the retail window stays 1728..2368.
+    // 1000 GS pixels wide about 2048; the 4:3 window stays 1728..2368.
     let wide = FlareCamera {
         canvas: [1548.0, 1824.0, 2548.0, 2272.0],
         ..camera()

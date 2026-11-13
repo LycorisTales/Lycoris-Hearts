@@ -196,7 +196,7 @@ pub fn sample_map_pose_with_objects(
     )
 }
 
-/// Direct native background frame; controller before/after rules own its range.
+/// Direct background frame; controller before/after rules own its range.
 pub fn sample_map_pose_with_objects_at_frame(
     scene: &[u8],
     slot4: Option<&[u8]>,
@@ -218,9 +218,9 @@ pub fn sample_map_pose_with_objects_at_frame(
     )
 }
 
-/// Native BackgroundProcess's Root SetPosition precedes its SAF writes. The
+/// The background process sets the Root position before its SAF writes. The
 /// loader's node identity belongs to the first FSS tree; it is not a world or
-/// camera translation. Static maps also retain and publish this hierarchy store.
+/// camera translation. Static maps also keep and publish this hierarchy store.
 pub fn sample_map_pose_with_objects_and_root_at_frame(
     scene: &[u8],
     slot4: Option<&[u8]>,
@@ -720,17 +720,14 @@ pub fn pose_digest_parts(pose: &ScenePose) -> PoseDigestParts {
 }
 
 /// The billboard nodes of the map's first `FSS\0` tree, the one [`MapPose`]
-/// poses. CRendererObject::Run calls CHierarchicalObject::Run (USA 1CE5A0),
-/// which turns an object whose +0x6C has 0x80/0x100/0x200 set (node
-/// attributes 0x10/0x20/0x40) to the current camera every Run
-/// (gpCameraManager+0x94, 1CE5D4), map objects such as `WLD_moon01` among
-/// them. Every map keeps its billboards in that tree.
+/// poses. An object whose node attributes have 0x10/0x20/0x40 set turns to the
+/// current camera every Run, map objects such as `WLD_moon01` among them.
+/// Every map keeps its billboards in that tree.
 ///
-/// CBackGround::AttachData_Main (275958) also gives each billboard's parent
-/// that has a parent of its own a compensation (CAutoRateManager::
-/// CompensationBillBoard 26E050 → 26DED0, kind 9): CAutoRate::Run sets its
-/// posture to the inverse of its parent's world matrix (270E58..270EB4), so
-/// the billboard faces the camera in world space under a turned parent.
+/// Attaching the background also gives each billboard's parent that has a
+/// parent of its own a compensation (kind 9): its posture is set to the inverse
+/// of its parent's world matrix, so the billboard faces the camera in world
+/// space under a turned parent.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MapBillboards {
     tree_offset: usize,
@@ -805,9 +802,9 @@ impl MapBillboards {
     }
 
     /// Turn every billboard node to the camera whose world matrix is
-    /// `camera_world`. ToEuler reads the node's current rotation
-    /// (+0x30, 1CE608), the sampled one or else the authored one, and only
-    /// the axes the node names take the camera's angles.
+    /// `camera_world`. The node's current rotation (the sampled one or else
+    /// the authored one) is read, and only the axes the node names take the
+    /// camera's angles.
     pub fn apply(&self, pose: &mut ScenePose, camera_world: &[[f32; 4]; 4]) -> io::Result<()> {
         let camera = lycoris_engine::node_billboard::camera_euler(camera_world);
         for &(index, attributes, authored) in &self.nodes {

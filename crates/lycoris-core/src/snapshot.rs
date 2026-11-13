@@ -2,25 +2,19 @@
 //!
 //! A `.lycostate` stores the whole session state at its saved tick and loads
 //! it without replaying input (see `lycoris_engine::snapshot`). The state is
-//! MessagePack with named fields, so a field added later loads as its default
-//! (`#[serde(default)]`) and a field removed later is ignored. The format's
-//! own serializer and deserializer ([`msgpack`]) keep the code serde
-//! generates for every snapshotted type small.
+//! MessagePack with named fields, so an added field loads as its default
+//! (`#[serde(default)]`) and a removed one is ignored; the format's own
+//! serializer ([`msgpack`]) keeps the generated serde code small.
 //!
 //! # Shared buffers
 //!
-//! Engine state holds `Arc`s: disc-asset buffers shared between actors, and
-//! identity tokens compared with `Arc::ptr_eq`. serde's own `Arc` support
-//! would write each reference out in full and load them as unrelated copies,
-//! so every `Arc` field goes through [`Shared`] (or [`SharedBytes`] for byte
-//! buffers) instead. Within one [`encode`], the first reference to an
-//! allocation writes its value and later ones write only its id; [`decode`]
-//! hands every reference with that id the same new `Arc`. Sharing and pointer
-//! identity inside the snapshot therefore survive a save and load.
-//!
-//! A byte buffer read from the disc is not stored at all: [`SharedBytes`]
-//! writes the [`disc::DiscKey`] its reader recorded, and the load reads it
-//! back from the same source ([`disc`]).
+//! Every `Arc` field goes through [`Shared`] (or [`SharedBytes`] for byte
+//! buffers): within one [`encode`] the first reference to an allocation writes
+//! its value and later ones only its id, and [`decode`] hands every reference
+//! with that id the same new `Arc`, so sharing and `Arc::ptr_eq` identity
+//! survive a save and load. A byte buffer read from the disc is not stored:
+//! [`SharedBytes`] writes its [`disc::DiscKey`] and the load reads it back from
+//! the same source ([`disc`]).
 //!
 //! Field annotations use `serde_with`:
 //!
@@ -63,7 +57,7 @@ struct WriteScope {
 struct ReadScope {
     values: HashMap<u32, Box<dyn Any>>,
     /// Whatever the loading crate needs to rebuild values that are not plain
-    /// data, such as the engine's cold native sound driver.
+    /// data, such as the engine's cold sound driver.
     context: Option<Arc<dyn Any + Send + Sync>>,
 }
 

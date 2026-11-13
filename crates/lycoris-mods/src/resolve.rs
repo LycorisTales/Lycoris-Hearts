@@ -54,7 +54,7 @@ pub struct ModStatus {
     pub content_hash: Option<[u8; 32]>,
 }
 
-/// A resource compiled into the port (or read from code) that a mod can
+/// A resource compiled into the game (or read from code) that a mod can
 /// replace under a `builtin/` name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Builtin {

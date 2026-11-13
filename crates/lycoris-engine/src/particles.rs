@@ -37,15 +37,14 @@ pub struct MeshVolume {
     pub object: Option<MeshObject>,
 }
 
-/// The volume-11 polygon object, `emitter+0x42C`. Its vertices are its own
-/// object-space positions, and USA Emit 1FA828..1FA96C births through that
-/// object's world matrix (`+0x90`, transposed into `+0x150`), not the
-/// emitter's.
+/// The volume-11 polygon object. Its vertices are its own object-space
+/// positions, and births go through that object's world matrix (transposed),
+/// not the emitter's.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MeshObject {
     /// The object's node in the emitter tree's concatenated node order.
     pub node: usize,
-    /// CreateTree's world matrix, transposed like `emitter+0x150`.
+    /// The tree's world matrix, transposed like the emitter's frame.
     pub matrix: Matrix,
 }
 
@@ -84,7 +83,7 @@ pub enum Diagnostic {
     UnknownAcceleration {
         value: u8,
     },
-    /// `+0x68` is outside 0..=5.
+    /// The life kind is outside 0..=5.
     UnknownLife {
         value: u8,
     },
@@ -96,25 +95,24 @@ pub enum Diagnostic {
     },
 
     /// A volume-11 emitter whose tree entry carries no mesh. The mode itself
-    /// is ported (`spawn::mesh_volume_point`, Emit USA 1FA814).
+    /// is ported (`spawn::mesh_volume_point`).
     MeshVolumeUnsupported,
-    /// A launch-6 birth with no sampled mesh normal: the console reads an
-    /// unwritten stack slot there. With a mesh the mode is ported (Emit USA
-    /// 1FBC30..1FBEA0).
+    /// A launch-6 birth with no sampled mesh normal, whose normal is undefined.
+    /// With a mesh the mode is ported.
     LaunchNormalUnported,
-    /// Retained for stored snapshots; the mode is ported (Emit USA
-    /// 1FB130..1FB1D0, 1FD310..1FD39C) and nothing pushes this.
+    /// Retained for stored snapshots; the mode is ported and nothing pushes
+    /// this.
     PositionBasedColourUnported,
 
     InvalidAngleRadius,
     /// Retained for stored snapshots; renderer 5 is drawn
-    /// (`vu1_filterspriteparticle_renderer`) and nothing pushes this.
+    /// (the filter-sprite renderer) and nothing pushes this.
     FilterRendererUnported,
-    /// Retained for stored snapshots; plane life is `step::plane_death`
-    /// (USA 261CD0..261D10) and nothing pushes this.
+    /// Retained for stored snapshots; plane life is `step::plane_death` and
+    /// nothing pushes this.
     PlaneLifeUnported,
-    /// Retained for stored snapshots; callback life never kills on USA (the
-    /// procedure's null test at 261D7C..261D84) and nothing pushes this.
+    /// Retained for stored snapshots; callback life never kills (its callback
+    /// is always null) and nothing pushes this.
     CallbackLifeUnported,
     /// A `mathfunc.cpp` polynomial evaluated with host arithmetic.
     HostApproximation {
@@ -161,26 +159,26 @@ pub enum ParticleEvent {
     },
 }
 
-/// [`Emitter::engine`] of a together emitter whose `+0x3E4` stayed null.
+/// [`Emitter::engine`] of a together emitter whose engine stayed null.
 pub const NO_ENGINE: usize = usize::MAX;
 
 #[serde_with::serde_as]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Emitter {
-    /// CParticleEmitter2+4A0 substitutes zero elapsed time while nonzero.
+    /// Substitutes zero elapsed time while nonzero.
     pub halt_flags_4a0: u8,
     pub parameters: EmitterParameters,
-    /// Raw polygon records for volume 11, bound through SSFPARTICLE `+0x10`.
+    /// Raw polygon records for volume 11, bound through particle record `+0x10`.
     #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub mesh: Option<Arc<MeshVolume>>,
     /// Index into [`ParticleWorld::engines`]. A together emitter shares its
-    /// partner's, or holds [`NO_ENGINE`] while its `+0x3E4` is null.
+    /// partner's, or holds [`NO_ENGINE`] while its engine is null.
     pub engine: usize,
 
     pub accumulator: f32,
-    /// `emitter+0x400`, the emitter clock.
+    /// The emitter clock.
     pub age: f32,
-    /// `emitter+0x150` and the engine's `+0x190`, as of this tick.
+    /// The emitter's frame and the engine's frame, as of this tick.
     pub frame: BirthFrame,
 
     pub alive: bool,
@@ -191,9 +189,9 @@ pub struct Emitter {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Engine {
     pub pool: Pool,
-    /// CParticleEngine2+B28, written through emitter+3E4 by
-    /// SetNameParticleHalt (USA 3125E0). Run 306CD0 runs the engine with
-    /// gfDt zero while nonzero, so live particles stand still.
+    /// The engine's halt byte, written through the emitter by the particle-halt
+    /// command. The engine runs with zero elapsed time while it is nonzero, so
+    /// live particles stand still.
     pub halt_flags_b28: u8,
 
     pub draw_flags: u16,
@@ -204,27 +202,25 @@ pub struct Engine {
 
     pub speed_rate: f32,
     /// The life test and parameter, taken from the emitter that built the
-    /// engine (`particleObject+0x4C`/`+0x30`).
+    /// engine.
     pub life: Life,
     pub life_param: f32,
-    /// Whether the element class carries the `+0x60`/`+0x70` colour pair.
+    /// Whether the element class carries the colour pair.
     pub has_colour: bool,
     /// Emitters attached to this engine, in creation order.
     pub emitters: Vec<usize>,
     /// The sprite sequence the texture pass walks, and its loop mode
-    /// (`ANIMHEADER_PSIF+0x03`).
+    /// (animation header `+0x03`).
     pub sequence: Vec<SpriteRecord>,
     pub loop_mode: LoopMode,
-    /// `SSFPARTICLE+0x6E`, the paint bucket the engine's single draw lands in.
+    /// Particle record `+0x6E`, the paint bucket the engine's single draw lands in.
     pub layer: u8,
-    /// `SSFPARTICLE+0x6B`: whether the engine has a scene parent
-    /// (`engine+0x208`).
+    /// Particle record `+0x6B`: whether the engine has a scene parent.
     pub follows_node: bool,
-    /// The pool's resolved death-inherit binding (`particleObject+0x48`,
-    /// `+0x4E`, `+0x4F`), built by [`ParticleWorld::add_tree`]'s second pass.
+    /// The pool's resolved death-inherit binding, built by
+    /// [`ParticleWorld::add_tree`]'s second pass.
     pub inherit: Option<InheritBinding>,
-    /// The pool's resolved repeat-inherit binding (`+0x50`, `+0x54`, `+0x55`,
-    /// `+0x3C`, `+0x40`).
+    /// The pool's resolved repeat-inherit binding.
     pub repeat: Option<InheritBinding>,
     /// The culling bit, sphere and freeze gates; see [`clip_out`].
     #[serde(default)]
@@ -235,9 +231,9 @@ pub struct Engine {
 pub struct InheritBinding {
     /// Index into [`ParticleWorld::emitters`].
     pub emitter: usize,
-    /// `SetEmitNumber` / `SetRepeatEmitNumber`.
+    /// The emit count, single or repeating.
     pub count: u8,
-    /// `SetInheritFlag` / `SetRepeatInheritFlag`; see [`parameters::Inherit`].
+    /// The inherit flags, single or repeating; see [`parameters::Inherit`].
     pub flags: u8,
 
     pub cycle: f32,
@@ -261,9 +257,9 @@ pub struct TickReport {
 pub struct SpriteElement {
     pub engine: usize,
     pub slot: usize,
-    /// `SSFPARTICLE+0x6E`, the paint bucket the engine's draw lands in.
+    /// Particle record `+0x6E`, the paint bucket the engine's draw lands in.
     pub layer: u8,
-    /// The stored `spawn_local @ emitter+0x150 @ engine+0x190` position.
+    /// The stored `spawn_local @ emitter frame @ engine frame` position.
     pub position: Vector,
 
     pub previous: Vector,
@@ -295,7 +291,7 @@ pub struct ParticleTreeEmitter {
     /// FSS node `+0x88`, decoded into its direct pass and clone requests.
     pub multipass: lycoris_formats::ssf::MultipassMembership,
     /// FSS node `+0x8C` bit 0: an actor's engine renders through the actor's
-    /// specified camera (SetSpecifiedCamera 311CB8), like its meshes.
+    /// specified camera, like its meshes.
     pub specified_camera: bool,
 
     pub light_mask: u32,
@@ -374,23 +370,21 @@ impl ParticleWorld {
         for (index, entry) in tree.iter().enumerate() {
             if nodes.insert(entry.node_index, index).is_some() {
                 return Err(invalid(format!(
-                    "CreateTree 0x00250AA0 repeats particle node {}",
+                    "particle tree repeats particle node {}",
                     entry.node_index
                 )));
             }
-            // A zero-scale node's inverse is not finite here or on the
-            // console, whose general inverse divides unguarded; Run
-            // recomputes the frame every tick (`set_live_frame`).
+            // A zero-scale node's inverse is not finite, since the general
+            // inverse divides unguarded; the update recomputes the frame every
+            // tick (`set_live_frame`).
         }
-        // CreateTree's second pass (USA 23E9E8..23F37C) walks the nodes in
-        // order. A together node hands its partner object's +0x3E4 to
-        // AttachEngine (23EC48..23EC7C) with no range or type check, and a
-        // null engine attaches nothing (1FF458). A non-together partner gives
-        // its own engine, a together partner earlier in node order the one it
-        // was given. A later or self partner still holds null, and a partner
-        // that is no emitter has no +0x3E4 this port can read, so those
-        // emitters keep no engine; Run and Emit then return at once (1FED18,
-        // 1F927C).
+        // The tree's second pass walks the nodes in order. A together node
+        // attaches its partner object's engine with no range or type check, and
+        // a null engine attaches nothing. A non-together partner gives its own
+        // engine, a together partner earlier in node order the one it was
+        // given. A later or self partner still holds null, and a partner that
+        // is no emitter has no engine to read, so those emitters keep no
+        // engine; their update and emission then return at once.
         let mut order: Vec<usize> = (0..tree.len()).collect();
         order.sort_by_key(|index| tree[*index].node_index);
         let mut owners: Vec<Option<usize>> = tree
@@ -507,7 +501,7 @@ impl ParticleWorld {
     }
 
     /// Check every reference needed by tree compaction without changing the
-    /// pools. Native detach callbacks must not run for an invalid portable owner.
+    /// pools. Detach callbacks must not run for an invalid portable owner.
     pub fn validate_remove_tree(&self, emitters: &[usize]) -> io::Result<()> {
         let removed: std::collections::BTreeSet<_> = emitters.iter().copied().collect();
         if removed.len() != emitters.len()
@@ -669,7 +663,7 @@ impl ParticleWorld {
     /// stored world position, the `(theta, Sx, Sy)` quad the texture pass
     /// advances, the element colour, and the sprite record the quad's corners
     /// and UVs come from. The 2x2 `M = R(theta) * diag(Sx, Sy)`
-    /// (`particles.md` section 4, micromem `0x15F`..`0x164`) is the renderer's,
+    /// (micromem `0x15F`..`0x164`) is the renderer's,
     /// so it is not applied here and the record is handed over as authored.
     pub fn sprite_elements(&self, limit: usize, out: &mut Vec<SpriteElement>) {
         out.clear();
@@ -700,8 +694,8 @@ impl ParticleWorld {
                 if renderer == Some(2)
                     && let Some(tail) = engine.pool.trails[slot].first()
                 {
-                    // Native BROADLINE's first tail retains birth RGB while
-                    // Preprocedure takes alpha from the old head. Publication
+                    // A BROADLINE's first tail retains birth RGB while the
+                    // pre-step takes alpha from the old head. Publication
                     // supplies the alpha before its consumer's one tail loss.
                     previous_colour[..3].copy_from_slice(&tail.colour[..3]);
                 }
@@ -719,11 +713,10 @@ impl ParticleWorld {
                     corners: sprite.map(SpriteRecord::corners).unwrap_or_default(),
                     uvs: sprite.map(SpriteRecord::uvs).unwrap_or_default(),
                 });
-                // Renderer 0 emits POINT for every native stream vertex,
-                // not a textured quad for one pool slot; renderer 1 runs a
-                // LINESTRIP through the same vertices (`_$prnf_loop`, DEBUG
-                // 392730), head first. Tail RGBA is already the preprocedure's
-                // historical copy and alpha decrement.
+                // Renderer 0 emits POINT for every stream vertex, not a
+                // textured quad for one pool slot; renderer 1 runs a LINESTRIP
+                // through the same vertices, head first. Tail RGBA is already
+                // the preprocedure's historical copy and alpha decrement.
                 for tail in engine.pool.trails[slot]
                     .iter()
                     .filter(|_| matches!(renderer, Some(0 | 1)))
@@ -838,11 +831,11 @@ impl ParticleWorld {
         loop_mode: LoopMode,
         mesh: Option<Arc<MeshVolume>>,
     ) -> io::Result<usize> {
-        // Authored life 5 (runtime 6) asks IExtendLife::m_pExtendLife, and the
-        // procedure skips the whole arm while that pointer is null (USA
-        // 261D7C..261D84). No USA code stores it, so a callback-life element
-        // never dies of its life: `step_motion`'s `None` is the console's
-        // result and there is nothing to report.
+        // Authored life 5 (runtime 6) asks an extend-life callback, and the
+        // procedure skips the whole arm while that pointer is null. Nothing
+        // stores it, so a callback-life element never dies of its life:
+        // `step_motion`'s `None` is the correct result and there is nothing to
+        // report.
         let index = self.emitters.len();
         let engine = if parameters.together {
             NO_ENGINE
@@ -856,8 +849,7 @@ impl ParticleWorld {
                 .max(1);
             let mut pool = Pool::new(capacity)?;
             // Renderers 0 and 1 build the same untextured class for every
-            // moving kind (CreateParticleObject USA 232DE0's table 371D60 sends
-            // both to 232E08), so the line strip's stream carries the same
+            // moving kind, so the line strip's stream carries the same
             // `connection - 1` tails as the dot stream.
             if matches!(parameters.renderer, 0 | 1) {
                 pool.configure_trails(usize::from(parameters.connection.saturating_sub(1)))?;
@@ -869,16 +861,16 @@ impl ParticleWorld {
             self.engines.push(Engine {
                 pool,
                 halt_flags_b28: 0,
-                // CreateTree stores +0x6C outright (23C250..23C2C4).
+                // The object flags are stored outright.
                 draw_flags: parameters.clip_out.object_flags,
                 drawn_count: 0,
                 matrix: math::IDENTITY,
                 speed_rate: 1.0,
                 life: parameters.life,
                 life_param: parameters.life_param,
-                // USA CreateParticleObject's kinds 0/1 construct Stay/Move
-                // elements without the colour-speed pair. Kinds 2 onward
-                // use Color, Rotation, Programmable or Dynamics elements.
+                // Kinds 0/1 construct Stay/Move elements without the
+                // colour-speed pair. Kinds 2 onward use Color, Rotation,
+                // Programmable or Dynamics elements.
                 has_colour: parameters.kind >= 2,
                 emitters: vec![index],
                 sequence,
@@ -947,9 +939,9 @@ impl ParticleWorld {
         }
     }
 
-    /// CParticleEmitter::Run's rate clock (USA 1FF1E8..1FF2F0): below 100 %
-    /// one `Random(10000)` (1FF220) scales `rate * gfDt`; the whole part of
-    /// the accumulator is emitted. The age (1FEEE0) is advanced by the caller.
+    /// The emitter's rate clock: below 100 % one random draw below 10000 scales
+    /// `rate * dt`; the whole part of the accumulator is emitted. The age is advanced
+    /// by the caller.
     fn rate_clock(
         emitter: &mut Emitter,
         dt: f32,
@@ -996,13 +988,13 @@ impl ParticleWorld {
         let _ = random.take_counts();
 
         for index in 0..self.emitters.len() {
-            // CParticleEmitter::Run 1FED14 returns before its clock with no engine.
+            // The emitter returns before its clock with no engine.
             if !self.emitters[index].alive || self.emitters[index].engine == NO_ENGINE {
                 continue;
             }
 
-            // 1FF178..1FF1E0: a frozen engine's emitters skip the rate draw,
-            // accumulation and emission; the clock (1FEEE0) ran before.
+            // A frozen engine's emitters skip the rate draw, accumulation and
+            // emission; the clock ran before.
             let held = self
                 .engines
                 .get(self.emitters[index].engine)
@@ -1010,10 +1002,10 @@ impl ParticleWorld {
             let count = {
                 let emitter = &mut self.emitters[index];
                 let elapsed = if emitter.halt_flags_4a0 == 0 { dt } else { 0.0 };
-                // 1FEEE0..1FEEF0: the age advances first. 1FEF08..1FEFE8: an
-                // emitter whose life has run out returns (or is deleted)
-                // before the hold test and the rate clock, so the Run that
-                // crosses `+0x404` neither draws Random(10000) nor emits.
+                // The age advances first. An emitter whose life has run out
+                // returns (or is deleted) before the hold test and the rate
+                // clock, so the update that crosses its life span neither draws
+                // Random(10000) nor emits.
                 emitter.age += elapsed;
                 if emitter.parameters.emitter_life_enabled
                     && emitter.age >= emitter.parameters.emitter_life[0]
@@ -1119,7 +1111,7 @@ impl ParticleWorld {
         rate.is_some() || percent.is_some()
     }
 
-    /// The rate an emitter currently carries in `+0x3EC`, for reports.
+    /// The rate an emitter currently carries, for reports.
     pub fn emit_rate(&self, emitter: usize) -> Option<f32> {
         self.emitters
             .get(emitter)
@@ -1148,8 +1140,8 @@ impl ParticleWorld {
         true
     }
 
-    /// SetNameParticleHalt: the emitter's +4A0 and, through its +3E4, the
-    /// engine's +B28 take the same masked byte.
+    /// Particle halt: the emitter's halt byte and, through it, the engine's
+    /// take the same masked byte.
     pub fn set_particle_halt(&mut self, emitter: usize, value: u8, mask: u8) -> bool {
         let Some(engine) = self.emitters.get(emitter).map(|emitter| emitter.engine) else {
             return false;
@@ -1228,8 +1220,8 @@ impl ParticleWorld {
         }
     }
 
-    /// This Run's GetMatrix of the emitter's engine's +0x208 parent, which
-    /// the facing gate reads with +0x6C 0x4000 (ViewFrustumCulling 1F4368).
+    /// This update's matrix of the emitter's engine's parent, which the facing
+    /// gate reads with object flag 0x4000.
     pub fn set_parent_frame(&mut self, emitter: usize, parent: Matrix) {
         let Some(index) = self.emitters.get(emitter).map(|entry| entry.engine) else {
             return;
@@ -1239,8 +1231,8 @@ impl ParticleWorld {
         }
     }
 
-    /// This Run's world matrix of the emitter's volume-11 polygon object,
-    /// which Emit refreshes before reading it (1FA828..1FA8BC).
+    /// This update's world matrix of the emitter's volume-11 polygon object,
+    /// which emission refreshes before reading it.
     pub fn set_mesh_frame(&mut self, emitter: usize, mesh: Matrix) {
         if let Some(entry) = self.emitters.get_mut(emitter)
             && entry.mesh.is_some()
@@ -1329,12 +1321,10 @@ impl ParticleWorld {
         engine.pool.travel[slot] = [0.0; 4];
         engine.pool.colour_speed[slot] = spawned.colour_speed;
         engine.pool.colour_accel[slot] = spawned.colour_accel;
-        // Emit writes lane w only through an installed filter-size setter
-        // (USA 1FD990..1FDA60); otherwise the slot's element keeps it. The
-        // element storage is the pool's own array, which Alloc (USA 244AF0)
-        // builds with a vtable-only constructor (245050) over uncleared
-        // MallocHigh memory, so a never-used slot starts here at this pool's
-        // zero.
+        // Emission writes lane w only through an installed filter-size setter;
+        // otherwise the slot's element keeps it. The element storage is the
+        // pool's own array, built over uncleared memory, so a never-used slot
+        // starts here at this pool's zero.
         let lane_w = engine.pool.rotation[slot][3];
         engine.pool.rotation[slot] = spawned.rotation;
         if spawned.keeps_lane_w {
@@ -1370,7 +1360,7 @@ impl ParticleWorld {
         if dt == 0.0 {
             return;
         }
-        // 201028..2010F4: the empty sphere, then the clip-out freeze.
+        // The empty sphere, then the clip-out freeze.
         if !self.engines[index].clip_out.admits_run(dt) {
             return;
         }

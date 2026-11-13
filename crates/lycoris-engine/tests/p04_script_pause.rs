@@ -19,7 +19,7 @@ fn allowed_gate() -> PauseGate {
 }
 
 #[test]
-fn command_1f_preserves_raw_bits_and_requires_the_entire_native_gate() {
+fn command_1f_preserves_raw_bits_and_requires_the_entire_gate() {
     let original = 0x3F80_0000;
     let payload = 0x7FC1_2345; // retain even a noncanonical NaN payload
     let mut field = ScriptPauseFloat::from_bits(original);

@@ -50,10 +50,9 @@ fn locks(world: &World, id: ActorId) -> usize {
     world.battle.character(id).unwrap().action.rehit_locks.len()
 }
 
-/// Command_a0 mode 11, value 0xFF (2DA250..2DA310) from a session script:
-/// the searcher's invert byte is set (2DA2A0..2DA2B4), so SieveByBtlChr
-/// 3B9304..3B9310 leaves the subject out and SetDamageInvincibleDisable
-/// reaches every other battle character.
+/// Command 0xA0 mode 11, value 0xFF, from a session script: the searcher's
+/// invert byte is set, so the battle-character sieve leaves the subject out
+/// and disabling damage invincibility reaches every other battle character.
 #[test]
 fn session_a0_mode_11_detach_leaves_the_subject_out_of_the_broadcast() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());

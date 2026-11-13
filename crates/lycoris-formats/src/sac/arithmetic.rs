@@ -1,6 +1,6 @@
 //! Portable reconstruction uses host IEEE rounding and preserves host subnormals.
 //! Accumulators are non-fused and rounded; documented conversions are used.
-//! This makes no PS2 bit-exact claim and is not a hardware backend.
+//! This makes no bit-exact hardware claim and is not a hardware backend.
 use super::{
     comparison,
     conversion::{ftoi0, itof0},
@@ -8,7 +8,7 @@ use super::{
 };
 use std::io;
 
-/// Portable reconstruction arithmetic; not bit-exact PS2 or hardware validation.
+/// Portable reconstruction arithmetic; not bit-exact hardware arithmetic.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Portable {

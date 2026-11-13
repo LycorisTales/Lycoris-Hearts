@@ -10,9 +10,8 @@ fn put_sample(block: &mut [u8; MOVIE_PCM_BLOCK_BYTES], channel: usize, frame: us
     block[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
 }
 
-/// Original USA `Csd_ 0x3358` uses base and base+0x800 for two 0x400-sample
-/// planes (`0x3398`, `0x33D0`, `0x3408..0x342C`). This checks signed LE
-/// conversion plus both ends of the exact block.
+/// Movie PCM uses base and base + 0x800 for two 0x400-sample planes. This
+/// checks signed LE conversion plus both ends of the exact block.
 #[test]
 fn decodes_two_planes_at_the_engine_offsets() {
     let mut block = [0_u8; MOVIE_PCM_BLOCK_BYTES];
@@ -81,7 +80,7 @@ fn arbitrary_packet_splits_produce_one_complete_transfer() {
 }
 
 #[test]
-fn finish_distinguishes_console_held_block_from_truncation() {
+fn finish_distinguishes_held_layout_block_from_truncation() {
     let mut output = [[0_i16; 2]; MOVIE_PCM_TRANSFER_FRAMES];
 
     let mut held = MoviePcmDecoder::new();

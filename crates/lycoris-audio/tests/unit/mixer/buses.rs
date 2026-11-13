@@ -43,7 +43,7 @@ fn future(mixer: &Mixer) -> Vec<u32> {
 }
 
 #[test]
-fn native_wet_routes_use_slot_core_and_keep_every_voice_in_dry_mix() -> io::Result<()> {
+fn wet_routes_use_slot_core_and_keep_every_voice_in_dry_mix() -> io::Result<()> {
     let (banks, base) = fixture()?;
     let mut mixer = Mixer::new(48, 96);
     let mut expected = vec![0i32; 192];
@@ -94,7 +94,7 @@ fn native_wet_routes_use_slot_core_and_keep_every_voice_in_dry_mix() -> io::Resu
 }
 
 #[test]
-fn native_buses_preserve_unclamped_48_voice_and_24_voice_sums() -> io::Result<()> {
+fn buses_preserve_unclamped_48_voice_and_24_voice_sums() -> io::Result<()> {
     let (banks, base) = fixture()?;
     let key = VoiceKeyOn { wet: true, ..base };
     let mut mixer = Mixer::new(48, 96);

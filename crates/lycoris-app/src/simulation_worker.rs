@@ -1,32 +1,15 @@
-//! The one authoritative simulation worker.
+//! The one authoritative simulation worker. It owns the [`PlaybackSession`]
+//! outright: the session is created on this thread (`Box<dyn AssetSource>` is
+//! not `Send`), so no other thread can reach it. Display refresh never
+//! advances scripts; transport carries no display value, and an epoch-tagged
+//! preparation admission opens the clock before the first Run.
 //!
-//! Plan section 3: "One authoritative simulation worker … The simulation
-//! executes every engine Run at the established rate. Display refresh never
-//! advances scripts." Both halves are structural here:
-//!
-//! * The worker owns the [`PlaybackSession`] outright. It is created on this
-//!   thread — `Box<dyn AssetSource>` is not `Send` and plan section 2 forbids
-//!   inventing an `unsafe impl` — so no other thread can reach the session at
-//!   all, and the compiler, not a `threading.get_ident()` check, is what
-//!   enforces it (`runtime-modules-audit.md` finding 7).
-//! * Transport carries no display value. A separate epoch-tagged preparation
-//!   admission opens the clock before the first Run; it never changes a trigger.
-//!
-//! # Sequential engine Runs and host time
-//!
-//! Engine ticks execute sequentially: neither display refresh nor a clock
-//! correction skips script execution or invents completed ticks. Viewer
-//! playback retains fixed-step debt and admits at most
-//! [`FixedStepClock::MAX_DEBT_TICKS`] per batch, reporting saturation as
-//! `Buffering`. Interactive field sessions instead reanchor elapsed host time
-//! to the next sequential tick after a stall, preventing accelerated replay
-//! of held movement. This field policy discards wall-time backlog, not engine
-//! ticks; it does not promise to repay every elapsed wall-clock deadline.
-//!
-//! A stalled consumer cannot stop the simulation either. When the bounded
-//! history refuses a publication because its oldest entry is leased, the Run
-//! has already executed; the refusal is counted and reported
-//! (`HistoryError::Leased`), which is backpressure on the reader.
+//! Engine ticks execute sequentially; nothing skips script execution or
+//! invents completed ticks. Viewer playback keeps fixed-step debt and admits at
+//! most [`FixedStepClock::MAX_DEBT_TICKS`] per batch, reporting saturation as
+//! `Buffering`; interactive field sessions reanchor host time to the next tick
+//! after a stall instead. A publication the bounded history refuses (its oldest
+//! entry leased) is counted as `HistoryError::Leased`; the Run already executed.
 #[path = "simulation_worker_title_reset.rs"]
 mod title_reset;
 
@@ -62,8 +45,7 @@ use std::{
 pub use crate::playback::TransportCommand;
 
 /// Bound on the transport queue. A UI that fills it is told so; the queue never
-/// grows (`runtime-modules-audit.md` finding 1 is the unbounded one this
-/// replaces).
+/// grows.
 pub const COMMAND_CAPACITY: usize = 64;
 // Session construction and checkpoint copies need more stack in debug builds
 // than the platform's default worker stack. Reserve it here so desktop launches
@@ -71,8 +53,8 @@ pub const COMMAND_CAPACITY: usize = 64;
 const SIMULATION_STACK_BYTES: usize = 32 * 1024 * 1024;
 const FIRST_PICTURE_TIMEOUT: Duration = Duration::from_secs(10);
 // A cold restored picture may name the full field party, NPCs and effects at
-// once. Measured pending-Warp restore needed >10s; keep a separate finite host
-// budget without changing native transition admission or executing extra Runs.
+// once and can take over ten seconds; keep a separate finite host budget
+// without changing transition admission or executing extra Runs.
 const RESTORED_PICTURE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Runs executed per iteration of the loop while [`PlayRequest::fast_forward`]
 /// is in force. One checkpoint interval: long enough that the unpaced span is
@@ -126,7 +108,7 @@ fn mint_epoch_from(counter: &AtomicU64, after: u64) -> Result<u64, String> {
 
 /// A rational fixed-step clock that accrues debt rather than skipping Runs.
 ///
-/// `docs/fixed_step_runtime.md` and `session::TickRate` state the rate exactly:
+/// `session::TickRate` states the rate exactly:
 /// tick N is due at `ceil(N * 1e9 / 60)` **active** nanoseconds. "Active" means
 /// time while the session is playing: a pause, a restore and a preparation
 /// stall all add nothing, so no burst of catch-up Runs follows a pause.
@@ -141,8 +123,7 @@ pub struct FixedStepClock {
 impl FixedStepClock {
     /// The debt ceiling, in ticks. At the ceiling the clock stops accruing new
     /// work — the already-due Runs still execute — and the caller reports an
-    /// explicit stall. Four seconds of 60 Hz playback is the same order as the
-    /// legacy history's own four-second refusal, without its hard failure.
+    /// explicit stall. Four seconds of 60 Hz playback.
     pub const MAX_DEBT_TICKS: u64 = 240;
 
     pub fn new(rate: TickRate) -> Self {
@@ -203,8 +184,8 @@ impl FixedStepClock {
         self.active_nanos
     }
 
-    /// Outstanding work in fractional ticks. Plan section 6 gates the
-    /// steady-state value at ≤1 tick with no accumulation.
+    /// Outstanding work in fractional ticks; at steady state it stays at or
+    /// below one tick with no accumulation.
     pub fn debt_ticks(&self) -> f64 {
         let numerator = self.active_nanos as f64 * f64::from(self.rate.numerator.max(1));
         let denominator = 1e9 * f64::from(self.rate.denominator.max(1));
@@ -263,7 +244,7 @@ impl From<&PlaybackPhase> for PresentationPhase {
     }
 }
 
-/// Host presentation boundaries, without adding or skipping a native Run.
+/// Host presentation boundaries, without adding or skipping a game Run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TransitionPicture {
     FadeIn,
@@ -323,7 +304,7 @@ fn acknowledge_step_application(status: &mut SimulationStatus, step_budget: u32,
 #[derive(Debug, Clone)]
 pub struct SimulationStatus {
     pub input_context: lycoris_engine::pad::InputContext,
-    /// CSoundManager `+0x38 >= 0` after the last Run: a music track is current.
+    /// Whether a music track is current after the last Run.
     pub music_current: bool,
     pub battle_transition_sequence: u64,
     /// Current event-file context and foreground mode-1 script, sampled after Run.
@@ -337,11 +318,11 @@ pub struct SimulationStatus {
     pub generation: SessionGeneration,
     pub tick: Tick,
     pub motor_publication: Option<MotorPublication>,
-    /// Accepted native config bit, absent when this session has no seeded owner.
+    /// Accepted game vibration bit, absent when this session has no seeded owner.
     pub native_vibration: Option<bool>,
     pub native_battle_camera_mode: Option<u8>,
-    /// The controlled character and its camp face selector (person `+0x77`),
-    /// for the host window icon. None without a seeded owner.
+    /// The controlled character and its camp face selector, for the host
+    /// window icon. None without a seeded owner.
     pub controlled_face: Option<(u16, u8)>,
     /// The party, Volty, money and clock the macOS Touch Bar shows. None
     /// without a seeded owner, and always None off macOS.
@@ -424,19 +405,16 @@ pub struct SimulationStatus {
     pub witness_digest: Option<(u64, String)>,
     pub diagnostics: Vec<String>,
     pub finished: bool,
-    /// Outstanding fixed-step work in ticks, sampled once per Run. Plan section
-    /// 6 gates the steady-state value at ≤1 tick with no accumulation, which is
-    /// a statement about the whole distribution, not about its last value.
+    /// Outstanding fixed-step work in ticks, sampled once per Run. The
+    /// steady-state bound (at most one tick, no accumulation) is about the
+    /// whole distribution, not its last value.
     pub debt_samples: StageSamples,
     /// The `(tick, milliseconds)` rows the combined gate joins against. Bounded
     /// like every other diagnostic buffer.
     pub run_rows: Vec<(i64, Option<f64>)>,
-    /// One row per measured Run: plan section 6's three per-Run stages,
-    /// exclusive, tick-tagged. Bounded by the same `MAX_RUN_ROWS`.
-    ///
-    /// Tick-tagged so a report can state both the whole run and the frozen
-    /// legacy window `legacy-cpu-baseline.md` §3 rule 1 requires, from one
-    /// measurement.
+    /// One row per measured Run: the three per-Run stages, exclusive and
+    /// tick-tagged, so a report can state the whole run and any window of it
+    /// from one measurement. Bounded by the same `MAX_RUN_ROWS`.
     pub stage_rows: Vec<RunStageRow>,
     /// The worker's own answer to "did this thread do anything else inside a
     /// measured window". Decides `calibrated` on every per-stage report.
@@ -685,10 +663,10 @@ impl AccuracyFaultSender {
     }
 }
 
-/// The lens flare pass reports its CFlareCoverageInvestigator rows
+/// The lens flare pass reports its coverage rows
 /// (`LensFlarePass::coverage_rows`) for each picture it prepared. A
 /// `.lycostate` capture stores the latest rows at or before its boundary, so
-/// the restored picture draws with the +0x42C the console held.
+/// the restored picture draws with the coverage the session held.
 /// It is a latest-value slot, not a command: a report per picture never
 /// competes with transport commands for the bounded queue.
 #[derive(Clone, Debug, Default)]
@@ -865,7 +843,7 @@ impl SimulationWorker {
     }
 
     /// Move the live widescreen option, applied at the next Run boundary the
-    /// way the console's own config menu moves it under a running scene.
+    /// way the game's own config menu moves it under a running scene.
     pub fn set_wide_display(&self, on: bool) -> Result<(), TransportError> {
         self.commands
             .try_send(WorkerCommand::WideDisplay(on))
@@ -1090,7 +1068,7 @@ impl SimulationWorker {
         Ok(receiver)
     }
 
-    /// Admit a native normal save during the next Run, then return its state.
+    /// Admit the game's own normal save during the next Run, then return its state.
     pub fn save_load_event(
         &self,
         event: lycoris_engine::session::SaveLoadHostEvent,
@@ -1349,7 +1327,7 @@ impl SimulationWorker {
         self.epoch.load(Ordering::Acquire)
     }
 
-    /// Transfer native sound at a completed boundary and join its old producer.
+    /// Transfer the game's sound at a completed boundary and join its old producer.
     pub(crate) fn take_title_sound(
         &mut self,
     ) -> io::Result<Option<crate::bgm_bridge::RetainedTitleSound>> {
@@ -1394,7 +1372,7 @@ impl Drop for SimulationWorker {
 /// audio takes: nothing is published.
 #[derive(Clone, Debug, Default)]
 pub struct AudioAttachment {
-    /// Only a retained native title/menu lifecycle may translate legacy title records.
+    /// Only a retained game title/menu lifecycle may translate legacy title records.
     pub(crate) retained_title_sound: Option<crate::bgm_bridge::RetainedTitleSound>,
     /// Takes one `TickSnapshot::audio` per Run.
     pub sender: Option<SessionPublicationSender>,
@@ -1416,7 +1394,7 @@ struct Worker {
     live_state_tick: u64,
     /// [`PlayRequest::capture_hold`].
     capture_hold: Option<u64>,
-    /// Ordered native-window capture holds. The front is removed only after
+    /// Ordered game-window capture holds. The front is removed only after
     /// the host confirms the acquired post-egui PNG and JSON were saved, or
     /// after the existing bounded hold expires with an explicit failure note.
     window_capture_holds: VecDeque<u64>,
@@ -1888,7 +1866,7 @@ impl Worker {
                 battle_camera_homing,
             )
             .map_err(|error| error.to_string())?;
-        // A changed native option has not committed until the next Sync.
+        // A changed game option has not committed until the next Sync.
         // Do not resurrect an older pair while that completion is pending.
         if vibration.is_some() {
             self.retire_motor_commit();
@@ -2385,7 +2363,7 @@ impl Worker {
             .playing
             .then(|| self.audio.control.as_ref().map(|audio| audio.host_work()))
             .flatten();
-        // Source preparation remains a native IOP hold during Play or Step.
+        // Source preparation remains an IOP-side hold during Play or Step.
         // The engine freezes it for the Run; close the host scope at Run return
         // before its normal publication, capture, or status work can be delayed.
         // The caller's Run takes the music back from the Camp Config hold.
@@ -2451,7 +2429,7 @@ impl Worker {
                     status.parsed_clip_cache = parsed_clip_cache;
                     status.particle_cache = particle_cache;
                 });
-                // Like the console, play continues: the failed Run is logged
+                // Play continues: the failed Run is logged
                 // (once per doubling; a `--playtest` launch also shows a
                 // notice) and the next Run starts on schedule. Waits and
                 // cancellations are control flow, and a session that refuses
@@ -2857,7 +2835,7 @@ impl Worker {
         // A movie takes ownership of the surface, so it still needs an actual
         // painted endpoint before its Play request is exposed. The Play can
         // arrive after the Run that first became opaque; retain this black
-        // boundary too, which also drains every earlier native fade picture.
+        // boundary too, which also drains every earlier fade picture.
         let movie_play = outcome.movie.requests.iter().any(|request| {
             matches!(
                 request.kind,
@@ -3279,7 +3257,7 @@ impl Worker {
             TransportCommand::Pause => {
                 self.playing = false;
                 if self.settings_pending() && self.audio.control.is_some() {
-                    // Camp ConfigLoop keeps its music: the bridge stays held
+                    // The Camp Config menu keeps its music: the bridge stays held
                     // with no Hold barrier, so the IOP clock and the queued
                     // lead continue into the music hold (no dropout at open).
                     self.mute_motor_publication();
@@ -3311,7 +3289,7 @@ impl Worker {
                 }
                 if let Some(control) = self.audio.control.as_ref() {
                     if self.settings_pending() {
-                        // Camp ConfigLoop: the music hold follows this Pause.
+                        // Camp Config: the music hold follows this Pause.
                         control.hold_for_host();
                     } else {
                         control.pause();
@@ -3642,7 +3620,7 @@ impl Worker {
     }
 
     /// Publish an installed snapshot's boundary after visual preparation.
-    /// No native Run executes, no input is replayed and no host epoch
+    /// No Run executes, no input is replayed and no host epoch
     /// changes. The restored tick's picture comes
     /// from the installed state, the audio service is re-primed there with no
     /// history, and transport stays Paused.
@@ -3682,7 +3660,7 @@ impl Worker {
             ));
         }
         if let Some(audio) = self.audio.control.clone() {
-            // Native music resumes from the restored owner's attachment and
+            // The game's music resumes from the restored owner's attachment and
             // the cut it produced; nothing before it is replayed.
             let attachment = self.session.as_ref().map(PlaybackSession::bgm_attachment);
             let native = match (&native_bridge, attachment) {
@@ -4021,8 +3999,8 @@ impl Worker {
                     .publish_initial_picture()
                     .map_err(|error| error.to_string())?;
             }
-            // CFlareCoverageInvestigator +0x420/+0x424/+0x42C are EE state.
-            // The renderer measures them, so the boundary carries the rows of
+            // The flare coverage counters are simulation state that the
+            // renderer measures, so the boundary carries the rows of
             // the latest painted picture at or before it; with none, a
             // restored flare starts as a new investigator.
             let coverage = self
@@ -4281,17 +4259,10 @@ impl Worker {
     }
 }
 
-/// The measurement note the per-Run stage rows carried **before** the engine
-/// grew per-phase hooks.
+/// The measurement note for a Run charged whole to [`Stage::ScriptWorld`].
 ///
-/// `PlaybackSession::run` executed `RUN_ORDER` behind one call, so the app
-/// could time the Run but not its phases; the whole Run was charged to
-/// [`Stage::ScriptWorld`] with this note attached and the other two rows stayed
-/// unmeasured. `PlaybackSession::run_once` and `lycoris_engine::timing` closed
-/// that (`playback-pipeline.md` §8 item 4). The constant and
-/// [`annotate_run_stages`] remain for the one case that still needs them: a
-/// status carrying no stage rows at all, whose empty rows keep this note so
-/// they never read as measured.
+/// [`annotate_run_stages`] attaches it to a status carrying no stage rows at
+/// all, so its empty rows never read as measured.
 pub const RUN_STAGE_NOTE: &str = "the whole PlaybackSession::run is charged here: RUN_ORDER's \
      phases are not separately observable at the session boundary, so this is an upper bound over \
      script/world, animation/dynamics and publication together, not an exclusive script/world p95";

@@ -1,5 +1,5 @@
-//! Authored USA battle CharaPara through the actual interpreter and WorldHost.
-//! The retail PMF startup and virtuals are the rule authority, not DEBUG names.
+//! Authored battle character parameters through the actual interpreter and
+//! WorldHost. The PMF startup and its callbacks are the rule authority.
 use super::*;
 use crate::{
     actors::CreateOutcome,
@@ -288,7 +288,8 @@ fn escape_property24_drives_authored_item_success_branch_and_survives_fall_and_r
     ));
     let jack = character(&mut world, 1, 0, 0)?;
     world.actors.get_mut(jack).unwrap().reaction_disabled = true;
-    // Verbatim item8+0x940..0x95F: local1000 <- CharaPara24; local &=2048.
+    // Verbatim item 8 bytes 0x940..0x95F: local 1000 <- character parameter
+    // 24; local &= 2048.
     // The final copy only makes that authored branch operand observable.
     let read_success = |world: &mut World| -> io::Result<u32> {
         let interpreter = run(
@@ -343,7 +344,7 @@ fn escape_property24_drives_authored_item_success_branch_and_survives_fall_and_r
         "restored successful Flee must take the same source branch"
     );
     // Battle teardown also deactivates Escape before returning a field
-    // character, even though PreEnd locked normal plugin activation.
+    // character, even though the pre-end step locked normal plugin activation.
     world
         .battle
         .plugins

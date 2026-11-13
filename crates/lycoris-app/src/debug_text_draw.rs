@@ -53,7 +53,7 @@ enum Converted {
     Glyph(font::GlyphSlot),
 
     Space,
-    /// A single byte below `0x81`: `SetError(712)`.
+    /// A single byte below `0x81`: error 712.
     Error(u16),
 }
 
@@ -94,7 +94,7 @@ fn place_line(
     let mut pen = i32::from(line.x);
     // Draw indices as `TextPool::text_out_sjis` counts them: glyphs and
     // spaces. A glyph the shared pool found no cell for has no sprite and
-    // the pen moves one glyph box (PutText USA2B9408 -> 2B9850..2B9860).
+    // the pen moves one glyph box.
     let mut draw = 0u16;
     for &code in &line.codes {
         match convert(font, code) {

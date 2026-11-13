@@ -871,7 +871,7 @@ fn pause_voice_worker(service: &AudioPlaybackService) -> io::Result<()> {
 }
 
 // Bounded transport fixtures carry already-produced PCM. They qualify neither
-// a retail SAC body nor a native decoder receipt; the source-owner tests do so.
+// a disc SAC body nor a sound-driver decoder receipt; the source-owner tests do so.
 fn native_transport_span(
     service_serial: u64,
     tick: u64,
@@ -1191,7 +1191,7 @@ fn native_bgm_worker_slow_host_holds_preserve_constant_pcm_without_inserted_zero
     Ok(())
 }
 
-// These are source-delivery transport fixtures. They do not qualify a retail
+// These are source-delivery transport fixtures. They do not qualify the game's
 // driver or generate an extra source credit inside the playback worker.
 fn startup_sound_transport_batch(
     serial: u64,
@@ -1461,7 +1461,7 @@ fn a_cold_service_restored_at_a_saved_tick_accepts_the_next_batch() -> io::Resul
     Ok(())
 }
 
-/// With a native music owner, the restored engine continues its service
+/// With a qualified source music owner, the restored engine continues its service
 /// credits after the saved cut under a new attachment. The cold consumer is
 /// placed at that cut, so the next credit is accepted and its PCM — music and
 /// source sound alike — plays as the continuation; the sound lane adopts the

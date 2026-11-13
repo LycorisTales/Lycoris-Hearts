@@ -22,10 +22,10 @@ pub struct CharaAutoRate {
     visibility: Vec<NodeVisibilityChannel>,
     scale: Vec<NodeScaleChannel>,
     named: Vec<NamedNodeRate>,
-    /// Active manager records cloned by destination name search, in native
-    /// linked-list order. The `named` rows above remain copied renderer state.
+    /// Active manager records cloned by destination name search, in the
+    /// manager's linked-list order. The `named` rows above remain copied renderer state.
     clone_records: Vec<ClonedRateRecord>,
-    /// Next append index in the native manager's single active list.
+    /// Next append index in the manager's single active list.
     next_sequence: u64,
     named_order: Vec<NamedRecordOrder>,
 }
@@ -105,7 +105,7 @@ pub struct NodeVisibilityChannel {
     pub ramp: Option<AutoRate>,
 }
 
-/// One hierarchy object's native kind-5 Scale animation value.
+/// One hierarchy object's kind-5 Scale animation value.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NodeScaleChannel {
     pub node: u32,
@@ -243,8 +243,8 @@ impl CharaAutoRate {
         let _ = self.run_named_writes(sync);
     }
 
-    /// Run cloned linked records and ordinary named records in native append
-    /// order, returning each owner write before terminal row removal. World
+    /// Run cloned linked records and ordinary named records in the manager's
+    /// append order, returning each owner write before terminal row removal. World
     /// applies shared index-zero and palette writes in this exact sequence.
     pub fn run_named_writes(&mut self, sync: f32) -> Vec<NamedRateWrite> {
         let mut writes: Vec<(u64, NamedRateWrite)> = Vec::new();
@@ -574,8 +574,8 @@ impl CharaAutoRate {
         product
     }
 
-    /// Programmable slots 1 and 2. Slot 0 is the same native +0x570
-    /// renderer quad that SAF samples update, so an attached model's
+    /// Programmable slots 1 and 2. Slot 0 is the same index-0 renderer
+    /// colour quad that SAF samples update, so an attached model's
     /// presentation reads that quad from ModelColourState exactly once.
     #[must_use]
     pub fn programmable_extra_rate(&self) -> [f32; 4] {
@@ -682,8 +682,8 @@ impl CharaAutoRate {
             .any(|channel| channel.index == index && channel.ramp.is_some())
     }
 
-    /// USA270590/270620: IsWorking(kind, 0xFF, NULL, false) matches
-    /// the active record's low-byte class, across every index and object.
+    /// A working check with mask 0xFF and no object matches the active
+    /// record's low-byte class, across every index and object.
     /// Retained renderer values after a record retires do not hold a wait.
     #[must_use]
     pub(crate) fn kind_is_working(&self, kind: u8) -> bool {
@@ -1068,7 +1068,7 @@ impl CharaAutoRate {
                 ramp.fold_digest(&mut emit);
             }
         }
-        // Native linked-list identity is its relative active order, not the
+        // Linked-list identity is its relative active order, not the
         // number of records that were previously created and removed.
         let mut active_order = self
             .named_order
@@ -1133,7 +1133,7 @@ impl CharaAutoRate {
         nodes
     }
 
-    /// Active native manager target and kind pairs in single-list append
+    /// Active manager target and kind pairs in single-list append
     /// order. Kind 5 addresses a hierarchy object without a renderer.
     pub fn active_record_targets(&self) -> Vec<(u32, u8)> {
         let mut ordered = Vec::new();
@@ -1218,7 +1218,7 @@ impl CharaAutoRate {
     }
 
     /// Seed a newly addressed object from its live index-0 renderer quad.
-    /// Main/sub SAF can have written +0x570 before its first Command32 play;
+    /// Main/sub SAF can have written that quad before its first command 0x32 play;
     /// subsequent AutoRate rows already own their live value and are kept.
     pub fn seed_node_colour_if_absent(&mut self, node: u32, index: u32, rgba: [f32; 4]) {
         let rates = self.named_slot(node);
@@ -1234,8 +1234,8 @@ impl CharaAutoRate {
         });
     }
 
-    /// A direct programmable colour store on this object (slot 0 is +0x570,
-    /// slots 1-2 +0x820/+0x830; SetProgrammableColorRate 307070). A running
+    /// A direct programmable colour store on this object (slot 0 is the
+    /// index-0 renderer quad, slots 1-2 the programmable quads). A running
     /// record keeps its ramp and writes the slot again at its next Run.
     pub fn store_colour_value(&mut self, index: u32, rgba: [f32; 4]) {
         if let Some(slot) = self.colour_slot(index) {
@@ -1390,8 +1390,8 @@ impl CharaAutoRate {
             }
         }
         // Compatibility path: actor-wide synthetic plays can propagate into
-        // named caches without passing through the native per-object overload.
-        // Those rows followed all recorded native plays on this actor.
+        // named caches without passing through the per-object overload.
+        // Those rows followed all recorded plays on this actor.
         let mut sequence = self.next_sequence;
         for row in &mut self.named {
             let target = mapping
@@ -1471,7 +1471,7 @@ impl CharaAutoRate {
         Ok(())
     }
 
-    /// Native named overload: each selected object gets its own kind-2 row.
+    /// Named overload: each selected object gets its own kind-2 row.
     pub fn play_palette_morph_nodes(
         &mut self,
         nodes: &[u32],
@@ -1531,7 +1531,7 @@ impl CharaAutoRate {
         changed
     }
 
-    /// Native named overload: independently updates RGB at each object.
+    /// Named overload: independently updates RGB at each object.
     pub fn play_colour_rate_nodes(
         &mut self,
         nodes: &[u32],
@@ -1589,7 +1589,7 @@ impl CharaAutoRate {
         changed
     }
 
-    /// Native named overload: independently updates lane 3 at each object.
+    /// Named overload: independently updates lane 3 at each object.
     pub fn play_transparency_nodes(
         &mut self,
         nodes: &[u32],
@@ -1669,7 +1669,7 @@ impl CharaAutoRate {
                 .iter()
                 .any(|record| matches!(record.curve, ClonedRateCurve::Colour { .. }))
     }
-    /// CAutoRateManager::IsWorking(kind/index, mask, NULL, false): a battle
+    /// A working check by kind/index and mask with no object: a battle
     /// colour controller polls RGB/alpha index one, independently of index
     /// zero SAF writes and other live colour effects.
     pub fn colour_index_is_working(&self, index: u32) -> bool {

@@ -4,11 +4,10 @@ fn native_analog_direction_threshold_and_disconnect() {
     let mut pad = Ps2PadState::default();
     pad.sample(true, 0, [128, 37, 0, 255], [0; 12]);
     assert_eq!(pad.native_direction_bits(), 0);
-    // ReadPad 2BDF90..2BE000 rescales by rsqrt.s(1, 3600) * sqrt.s(3600):
-    // rsqrt.s truncates its own divide (ee-division-rounding.md case C), so
-    // 1/60 is 0x3C888888, the mul.s product chops below 1 and a -60 axis
-    // reads -59.999996 (0xC26FFFFF), short of the -60 compare at
-    // 2BE0F8..2BE180. A -61 axis reads -60.999996 and sets UP.
+    // The pad read rescales by rsqrt.s(1, 3600) * sqrt.s(3600): rsqrt.s
+    // truncates its own divide, so 1/60 is 0x3C888888, the mul.s product
+    // chops below 1 and a -60 axis reads -59.999996 (0xC26FFFFF), short of
+    // the -60 compare. A -61 axis reads -60.999996 and sets UP.
     pad.sample(true, 0, [128, 36, 128, 128], [0; 12]);
     assert_eq!(pad.native_direction_bits(), 0);
     pad.sample(true, 0, [128, 35, 128, 128], [0; 12]);
@@ -51,11 +50,10 @@ fn host_polls_preserve_short_press_and_latest_analog() {
 }
 #[test]
 fn a_stick_crossing_center_reads_zero_for_one_read() {
-    // ReadPad 2BDEE0..2BDF20: full left, then full right, then right again.
-    // 2BDF90..2BE000: a full axis is 90 * (rsqrt.s 1/sqrt(8100), whose
-    // divide truncates to 0x3C360B60, * sqrt.s 90) = -89.99999
-    // (0xC2B3FFFF), whose cvt.w.s word at 2BE1F0 is -89, as the
-    // `Jack Lighting` dump stores (ee-division-rounding.md case C).
+    // Full left, then full right, then right again. A full axis is
+    // 90 * (rsqrt.s 1/sqrt(8100), whose divide truncates to 0x3C360B60,
+    // * sqrt.s 90) = -89.99999 (0xC2B3FFFF), whose cvt.w.s word is -89, as
+    // the `Jack Lighting` dump stores.
     let mut pad = Ps2PadState::default();
     pad.sample(true, 0, [0, 128, 255, 128], [0; 12]);
     let mut stored = [0; 4];
@@ -73,9 +71,9 @@ fn a_stick_crossing_center_reads_zero_for_one_read() {
 }
 #[test]
 fn a_full_axis_matches_the_jack_lighting_dump() {
-    // ee-division-rounding.md case C: axes (0, 90) for the left pair. The
-    // rsqrt.s divide truncates (word 89, not 90) and the radius `sqrt.s` at
-    // 2BE1A0 rounds to nearest: sqrt(0x42B3FFFF^2 chopped) is 0x42B3FFFF
+    // Axes (0, 90) for the left pair. The rsqrt.s divide truncates (word 89,
+    // not 90) and the radius `sqrt.s` rounds to nearest:
+    // sqrt(0x42B3FFFF^2 chopped) is 0x42B3FFFF
     // (+0x40), where a truncated root would be 0x42B3FFFE.
     let mut pad = Ps2PadState::default();
     pad.sample(true, 0, [128, 255, 128, 128], [0; 12]);

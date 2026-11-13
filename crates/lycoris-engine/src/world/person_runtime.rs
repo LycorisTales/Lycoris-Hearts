@@ -23,20 +23,19 @@ impl World {
             person.model = bytes[0x77];
             person.map = u16::from_le_bytes([bytes[0x78], bytes[0x79]]);
         }
-        // Hydrated records are armed as their Step0 would; the field-start
-        // callers re-arm again on every later Step0.
+        // Hydrated records are armed as their initial step would; the
+        // field-start callers re-arm again on every later initial step.
         self.rearm_person_schedules();
     }
 
-    /// USA CGame::Step0 3851A8..38525C, run on every field start after
-    /// HeroLoading: each person with a schedule list (+0x7C) goes through
-    /// SetScheduleListNumber 389060 (+0x332 bit 0 set, +0x74..+0x78 cleared),
-    /// then +0x340 (last clock) and +0x70 (current time) are zeroed and +0x08
-    /// gets 0x40. The zero clock makes the person's first ScheduleRun
-    /// (38A7BC) call RestartScheduleList, whose CheckMapInOut (38A53C)
+    /// Runs on every field start after the hero loads: each person with a
+    /// schedule list has its schedule list number set again (attribute bit 0
+    /// set, the two follow words cleared), then its last clock and current
+    /// time are zeroed and its state gets 0x40. The zero clock makes the
+    /// person's first schedule run restart the list, whose map in/out check
     /// creates its actor on the new map; nothing else does at a field start.
     pub(crate) fn rearm_person_schedules(&mut self) {
-        // The same Step0 re-adds submanager 0x11 first (384FAC).
+        // The same field start re-adds submanager 0x11 first.
         self.persons.retired = false;
         for index in 0..self.persons.people.len() {
             let person = &mut self.persons.people[index];
@@ -58,10 +57,10 @@ impl World {
         }
     }
 
-    /// USA CGame::TaskEnd 385550 calls EnablePersonManager(false) 283270,
-    /// which removes the person submanager and runs DeleteCharacterSlot
-    /// 29C1F0 on persons 1..=0x130. Records stay alive; their actor phase is
-    /// cleared so the next field start's CheckMapInOut recreates the actor.
+    /// The field task's end disables the person manager, which removes the
+    /// person submanager and deletes the character slot of persons 1..=0x130.
+    /// Records stay alive; their actor phase is cleared so the next field
+    /// start's map in/out check recreates the actor.
     pub(crate) fn release_person_character_slots(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -74,18 +73,17 @@ impl World {
             self.delete_person_character_slot(assets, Some(&mut *interpreter), number)?;
             self.sync_person_record(number);
         }
-        // Until the next Step0, Command_c0/c3/f0's GetCharacterSubManager(0x11)
-        // finds nothing (USA2DB088, 2DACF4, 2DD2D0).
+        // Until the next field start, commands 0xC0/0xC3/0xF0 find no person
+        // submanager (0x11).
         self.persons.retired = true;
         Ok(())
     }
 
-    /// USA CCharacterPersonManager::CharacterRelease 2854B0: a character whose
-    /// packed word (+4) is zero and whose number, through
-    /// GetAbstractionCharacterNumber 2A88F0, is below 0x131 runs its person's
-    /// DeleteCharacterSlot. Between TaskEnd and Step0 retail has no person
-    /// submanager, but TaskEnd has already cleared every person and none runs,
-    /// so the slot is already clear there.
+    /// Releasing a character whose packed word is zero and whose number,
+    /// through the global abstraction, is below 0x131 deletes its person's
+    /// character slot. Between the field task's end and the next start there
+    /// is no person submanager, but the task end has already cleared every
+    /// person and none runs, so the slot is already clear there.
     pub(super) fn person_character_released(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -98,7 +96,7 @@ impl World {
         if actor.packed != 0 {
             return Ok(());
         }
-        // 2A8920 only rewrites 9900..=9911; anything above keeps its number.
+        // Only 9900..=9911 are rewritten; anything above keeps its number.
         let number = if actor.number < 9912 {
             self.resolve_inventory_character(actor.number)?
         } else {
@@ -110,7 +108,7 @@ impl World {
         self.delete_person_character_slot(assets, interpreter, number as u16)
     }
 
-    /// DeleteCharacterSlot 29C1F0.
+    /// Deletes a person's character slot.
     fn delete_person_character_slot(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -121,13 +119,12 @@ impl World {
         let Some(p) = self.persons.get_mut(number) else {
             return Ok(());
         };
-        // +2, +335, +344/+346, +35C and +334.
         p.phase = 0;
         p.reaction = 0;
         p.percent_bounds = [0; 2];
         p.through_ticks = 0;
         p.through_state = 0;
-        // ReleaseIncludeCharacter 29C230 deletes each live include and
+        // Releasing the includes deletes each live include and
         // clears its resolved variant byte.
         for index in 0..2 {
             let packed = self.persons.get(number).unwrap().includes[index];
@@ -284,9 +281,9 @@ impl World {
         preaccepted: bool,
         mut interpreter: Option<&mut crate::interpreter::Interpreter>,
     ) -> io::Result<()> {
-        // USA2DB07C/2DACE8: c0 and c3 do nothing without submanager 0x11
-        // (battle). c1, c4, c6 and c7 test gpCharaManager+0x54 instead, which
-        // Initialize 284160 sets once and nothing clears, so they still run.
+        // C0 and C3 do nothing without submanager 0x11 (battle). C1, C4, C6 and
+        // C7 test the character manager's person table instead, which is set
+        // once and never cleared, so they still run.
         if matches!(c.opcode, 0xc0 | 0xc3) && self.persons.retired {
             self.executed();
             return Ok(());
@@ -298,9 +295,8 @@ impl World {
         } else {
             self.slot_defaults.0 as u32 | ((self.slot_defaults.1 as u32) << 16)
         };
-        // GetAbstractionCharacterNumber 2C7840 with the caller's SCR_DATA
-        // (USA 2DB060, 2DAE14, 2DACC0, 2DAB28, 2DA764, GetCharacterID 2CA430);
-        // the person lookup then resolves a surviving 99xx again (2A88F0).
+        // Script abstract character numbers with the caller's script data; the
+        // person lookup then resolves a surviving 99xx again.
         let (number, variant) =
             self.resolve_script_character_in(values.as_deref(), raw & 0xffff, (raw >> 16) & 255)?;
         let number = self.resolve_inventory_character(number)? as u16;
@@ -319,15 +315,15 @@ impl World {
                 if !preaccepted
                     && (priority < old.priority || (transition && priority == old.priority))
                 {
-                    // USA2DB0A8..2DB10C clears +8 bit 6 whatever
-                    // SetScheduleListNumber returned, a rejection included.
+                    // Attribute bit 6 is cleared whatever setting the schedule
+                    // list returned, a rejection included.
                     self.persons.get_mut(number).unwrap().attributes &= !64;
                     self.executed();
                     return Ok(());
                 }
                 let previous_owner = old.list_owner;
-                // SetScheduleListNumber 389138..389184: the previous owner
-                // takes the first free DataCenter+0x50 entry of 0x200.
+                // The previous owner takes the first free data-center follow
+                // entry of 0x200.
                 if transition && previous_owner != 0 && previous_owner != number {
                     self.persons.push_selection(previous_owner);
                 }
@@ -364,8 +360,8 @@ impl World {
                 {
                     record.prefix_mut()[0x68..0x6e].fill(0);
                 }
-                // USA389268..38927C: a person already on screen gets the new
-                // list's action data right after its DetachData_Main(2).
+                // A person already on screen gets the new list's action data
+                // right after its main data detach (2).
                 if available
                     && list != 0
                     && let Some(id) = self.actors.find(u32::from(number), 0)
@@ -383,7 +379,7 @@ impl World {
                         }],
                     )?;
                 }
-                // USA38922C: a failed LoadScdListData returns -1 before the
+                // A failed schedule list load returns -1 before the
                 // follow-clear loop.
                 if available {
                     for p in &mut self.persons.people {
@@ -392,7 +388,7 @@ impl World {
                         }
                     }
                 }
-                // Command_c0 clears +8 bit 6 after SetScheduleListNumber.
+                // Command 0xC0 clears attribute bit 6 after setting the list.
                 self.persons.get_mut(number).unwrap().attributes &= !64;
             }
             0xc1 => {
@@ -478,12 +474,12 @@ impl World {
                     } else {
                         self.slot_defaults.0 as u32
                     };
-                    // USA 2DA828: 2C7840 with the caller's SCR_DATA and a zero
-                    // variant; the checks below read that result directly.
+                    // Script abstraction with the caller's script data and a
+                    // zero variant; the checks below read that result directly.
                     self.resolve_script_character_in(values.as_deref(), raw, 0)?
                         .0 as u16
                 };
-                // USA2DA848/2DA85C: an invalid follow target is a silent -1.
+                // An invalid follow target is a silent -1.
                 if c.argument & 4 == 0 && (follow == 0 || follow >= 305 || follow == number) {
                     self.executed();
                     return Ok(());
@@ -494,8 +490,8 @@ impl World {
                 let index = (c.argument >> 6) as usize;
                 if index < 2 {
                     let (include, animation) = if c.argument & 2 != 0 {
-                        // GetCharacterID (USA 2DA684 → 2CA430): 2C7840 with the
-                        // caller's SCR_DATA; only the number is stored.
+                        // The character id goes through script abstraction with
+                        // the caller's script data; only the number is stored.
                         let word = c.word(offset)?;
                         let (character, _) = self.resolve_script_character_in(
                             values.as_deref(),

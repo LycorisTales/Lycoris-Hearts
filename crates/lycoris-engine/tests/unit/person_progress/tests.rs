@@ -53,7 +53,7 @@ fn checkpoint_restores_private_script_waits_and_pending_work() {
 }
 
 #[test]
-fn native_priority_equal_only_replaces_outside_time_transition() {
+fn equal_priority_only_replaces_outside_time_transition() {
     let (mut world, _) = fixture(100_000, 99_000);
     let mut assets = crate::person::ScheduleAssets::default();
     for list in [1, 2] {
@@ -126,7 +126,7 @@ fn native_priority_equal_only_replaces_outside_time_transition() {
         )
         .unwrap();
     assert_eq!(world.persons.get(2).unwrap().list, 2);
-    // USA2DB0A8..2DB10C: a priority rejection still clears +8 bit 6.
+    // A priority rejection still clears attribute bit 6.
     assert_eq!(world.persons.get(2).unwrap().attributes & 64, 0);
     world
         .person_command(

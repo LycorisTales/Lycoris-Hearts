@@ -1,5 +1,5 @@
-//! USA battle presentation state. Native fades wait for a captured picture;
-//! animation and window completion remain separate from that capture gate.
+//! Battle presentation state. Fades wait for a captured picture; animation
+//! and window completion remain separate from that capture gate.
 
 use crate::rng::EngineRandom;
 use lycoris_formats::paf::{self, Paf};
@@ -9,13 +9,13 @@ use std::{io, sync::Arc};
 pub struct BattleInVertex {
     pub position: [f32; 2],
     pub uv: [f32; 2],
-    /// GS neutral RGB 128, alpha in the native 0..128 blend range.
+    /// GS neutral RGB 128, alpha in the 0..128 blend range.
     pub alpha: u8,
 }
 
-/// CrossFaderBase::PrepareForRendering_Blur (USA 0x27E8D0). The renderer
-/// keeps the captured picture and previous completed blur output separately.
-/// `restore_scene` selects the live incoming scene instead of the capture.
+/// The battle-in blur frame. The renderer keeps the captured picture and the
+/// previous completed blur output separately. `restore_scene` selects the
+/// live incoming scene instead of the capture.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleInFrame {
     pub id: u64,
@@ -40,20 +40,17 @@ pub struct BattleInFrame {
 }
 
 impl BattleInFrame {
-    /// CalcFan USA 0x27E1B0 and MakeTag_TexBltFan 0x27E3A0. UVs wrap;
-    /// the fan samples resident ucMaskSif with a black CLUT. Additive
-    /// Cs*As/128 + Cd preserves RGB and writes the destination alpha used
-    /// by the subsequent captured/live-scene blit (ALPHA=0x54).
+    /// The blur fan. UVs wrap; the fan samples the resident mask texture with
+    /// a black CLUT. Additive Cs*As/128 + Cd preserves RGB and writes the
+    /// destination alpha used by the following captured/live-scene blit
+    /// (ALPHA=0x54).
     ///
-    /// EE order: MakeTag 27E4F0..27E554 forms the radius from the integer
-    /// w*w + h*h (`cvt.s.w`, `sqrt.s`, `mul.s` +0x698) and the UV radius by
-    /// two `div.s` (cvt(h), then 1.5). CalcFan steps `div.s` 2pi / cvt(12 - 2)
-    /// and per vertex calls precious_cosf 1E8F70 / precious_sinf 1E9140 (VU0;
-    /// the port's `precious_sincos` lanes) of the angle and of `add.s` angle +
-    /// rotation; XY are `adda.s` cvt(origin) + centre, `madd.s` + c * radius;
-    /// UV `add.s` uv + `mul.s` c * uv radius; then `sub.s` the step. MakeTag
-    /// writes every vertex, the centre too, as `cvt.w.s`(0.5 + XY)
-    /// (27E630..27E648, 27E714..27E730).
+    /// EE order: the radius is sqrt(cvt(w*w + h*h)) * scale and the UV radius
+    /// two divisions (by cvt(h), then 1.5). The angle steps by
+    /// 2pi / cvt(12 - 2); each vertex takes the VU0 cos/sin
+    /// (`precious_sincos`) of the angle and of angle + rotation; XY are
+    /// cvt(origin) + centre + c * radius, UV uv + c * uv radius. Every vertex,
+    /// the centre too, is written as `cvt.w.s`(0.5 + XY).
     pub fn fan_vertices(&self) -> [BattleInVertex; 12] {
         use crate::fall_control::ee;
         const COUNT: i32 = 12;
@@ -68,7 +65,7 @@ impl BattleInFrame {
         );
         let uv_radius = ee::div(ee::div(radius, ee::cvt_s_w(height)), 1.5);
         let angle_step = ee::div(f32::from_bits(0x40c9_0fdb), ee::cvt_s_w(COUNT - 2));
-        // 27E214..27E24C: 0x800 - lh / 2 (toward zero).
+        // 0x800 - size / 2 (toward zero).
         let origin = [0x800 - width / 2, 0x800 - height / 2];
         let base = origin.map(ee::cvt_s_w);
         let pixel = |lane: usize, value: f32| {
@@ -108,8 +105,8 @@ impl BattleInFrame {
         vertices
     }
 
-    /// CalcClut USA 0x27E110. This transforms each original ucMaskSif
-    /// palette alpha, before texture filtering, into the black CLUT alpha.
+    /// The black CLUT alpha for each palette alpha of the mask texture,
+    /// before texture filtering.
     pub fn clut_alpha(&self, alpha: u8) -> u8 {
         if alpha < self.clut_low {
             0
@@ -123,8 +120,8 @@ impl BattleInFrame {
     }
 }
 
-/// CRadiBattleInFade / CrossFaderBase. `SetParam(kind & 3 != 0)` releases
-/// the existing hold, while kind zero captures a new outgoing picture.
+/// The battle-in cross fade. A parameter whose `kind & 3` is non-zero
+/// releases the existing hold, while kind zero captures a new outgoing picture.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleInFade {
     id: u64,
@@ -203,8 +200,8 @@ impl BattleInFade {
             5
         }
     }
-    /// USA27B140/27B120 and manager2B1368: capture readiness admits the
-    /// exclusive stop once, then ResetExclusive clears only flag0x10.
+    /// Capture readiness admits the exclusive stop once; taking it clears only
+    /// flag 0x10.
     pub fn take_exclusive(&mut self) -> bool {
         let exclusive = self.flags & 0x10 != 0 && self.working() & 5 == 1;
         if exclusive {
@@ -226,7 +223,7 @@ impl BattleInFade {
         self.timer
     }
 
-    /// USA Run_Blur 0x27B150. A readiness wait consumes neither time nor RNG.
+    /// One blur step. A readiness wait consumes neither time nor RNG.
     pub fn run(
         &mut self,
         sync: f32,
@@ -251,15 +248,15 @@ impl BattleInFade {
                 self.frame.rotation = (2.0 * random.draw_float()) * pi;
                 let angle = 2.0 * (pi * random.draw_float());
                 self.drift = [(0.1 * angle.cos()) / 30.0, (0.1 * angle.sin()) / 30.0];
-                // Native states 0 -> 1 -> 2 execute in the same Run.
+                // States 0 -> 1 -> 2 execute in the same Run.
                 self.timer = 15.0;
                 self.frame.state = 3;
             }
             2 => {
-                // USA27B27C writes timer0 before entering state2, then
-                // 27B2A8/2B8 publish timer15/state3 in that same Run. Neither
-                // SetParam nor any later native state can persist state2 with
-                // a positive timer; that pair indicates invalid owned state.
+                // State 2 is entered with timer 0 and left for timer 15 /
+                // state 3 in that same Run, so no parameter or later state can
+                // keep state 2 with a positive timer; that pair indicates
+                // invalid owned state.
                 if self.timer > 0.0 {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
@@ -283,9 +280,9 @@ impl BattleInFade {
                     self.frame.state = 5;
                 } else {
                     let ratio = 1.0 - self.timer / 90.0;
-                    // USA27B434..27B4F4: +694 = 64 - 37*r,
-                    // +697 = 128 + 62*r. This state does not write +695;
-                    // retain the zero edge alpha from the preceding state.
+                    // Centre alpha = 64 - 37*r, CLUT high = 128 + 62*r. This
+                    // state does not write the edge alpha; keep the zero from
+                    // the preceding state.
                     self.frame.center_alpha = native_byte(64.0 + -37.0 * ratio);
                     self.frame.clut_high = native_byte(128.0 + 62.0 * ratio);
                 }
@@ -420,10 +417,10 @@ pub struct BattlePresentation {
     pub analysis_pause: Option<crate::world::battle_tactics::TacticsPause>,
     pub results: Option<super::results_presentation::ResultsWindowManager>,
     pub countdown: Option<super::countdown::CountdownWindow>,
-    /// End clears the manager immediately; its native child exits remain in
-    /// the global window handler independently of a later manager Start.
+    /// End clears the manager immediately; its child exits remain in the
+    /// global window handler independently of a later manager Start.
     pub hud: Option<HeroHud>,
-    /// Native manager+2B4..2C8 survives FrameOut while the HUD pointer is null.
+    /// The HUD meters survive frame-out while no HUD exists.
     pub hud_meters: HeroHudMeters,
     /// Clear releases the manager pointer immediately; the window handler
     /// retains each exiting HUD until its own PAF handles have finished.
@@ -510,7 +507,7 @@ impl BattlePresentation {
             fade.stop();
         }
     }
-    /// Native entry predicates test IsWorkingFade(1)&5 == 1, which is
+    /// Entry predicates test that the fade's working bits & 5 == 1, which is
     /// capture readiness; the held blur animation may still be advancing.
     pub fn battle_fade_at_hold(&self) -> bool {
         self.battle_in
@@ -554,16 +551,16 @@ impl BattlePresentation {
     pub fn conversation_fence_out(&mut self, duration: f32) {
         self.fence.request_out(duration);
     }
-    /// Global CPrimitiveAnimation::Run precedes the SceneAfter window bodies.
-    /// StopWindowProcess pauses its manager, not these animation handles.
+    /// The global primitive animation step runs before the window bodies.
+    /// Stopping a window process pauses its manager, not these animation handles.
     pub fn run_primitives(&mut self, sync: f32) -> io::Result<()> {
         self.set_sync(sync)?;
         for hud in self.retiring_huds.iter_mut().chain(self.hud.iter_mut()) {
             hud.window.run(sync);
         }
-        // Damage is a direct CPrimAnim owner: SetHalt3E4700 explicitly
-        // changes each current handle's halt flags. Its body still captures
-        // and projects existing children while the animation clock is frozen.
+        // Damage owns its animations directly: halting changes each current
+        // handle's halt flags. Its body still captures and projects existing
+        // children while the animation clock is frozen.
         if !self.windows.get(&0xe).is_some_and(|window| window.stopped) {
             for window in self
                 .damage_windows
@@ -745,7 +742,7 @@ pub enum TargetCursorState {
     Run,
 }
 
-/// CBtlTargetCursor's flags are inverted: hidden=true is native +14/+15=1.
+/// The target cursor's flags are inverted: hidden=true is a stored 1.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TargetCursor {
     pub number: u32,
@@ -805,7 +802,7 @@ impl BattleWindow {
     }
 }
 
-/// CBattleMain::RunScreenFlash USA3CEBA0. A blocked request is consumed.
+/// The battle screen flash. A blocked request is consumed.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ScreenFlash {
     pub color: u32,
@@ -871,7 +868,7 @@ struct PafTrack {
     next: Option<usize>,
     backwards: bool,
     finished: bool,
-    /// CPafSeqInfo+20 -> CPrimAnim_Base+34; None is native -1.
+    /// The sequence's repeat count; None is -1 (repeat forever).
     remaining_repeats: Option<u32>,
 }
 impl PafTrack {
@@ -889,9 +886,9 @@ impl PafTrack {
     }
 }
 
-/// Battle CCampWindow primitive pool; warning tracks may restart/pingpong.
-/// Slots and boundary sampling match CPrimAnim_Seq/BaseRun, and Play executes
-/// the first Run immediately. Sixteen native handles bound concurrent tracks.
+/// Battle window primitive pool; warning tracks may restart/pingpong. Slots
+/// and boundary sampling follow the primitive sequence player, and Play runs
+/// the first step immediately. Sixteen handles bound concurrent tracks.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattlePafWindow {
     pool: paf::Sequence,
@@ -904,8 +901,8 @@ impl BattlePafWindow {
     pub fn from_sequence(member: u16, layout: Arc<Paf>, sync: f32) -> Self {
         Self::from_sequence_at(member, layout, sync, [0; 2])
     }
-    /// Direct damage windows set CPafSeqInfo+20=0 (USA3E4D40), even
-    /// when the authored PAF requests restart. CCampWindow uses -1.
+    /// Direct damage windows play once (repeat count 0), even when the
+    /// authored PAF requests restart. Camp windows use -1.
     pub fn from_sequence_once(member: u16, layout: Arc<Paf>, sync: f32) -> Self {
         Self::from_sequence_with_repeats(member, layout, sync, [0; 2], false, Some(0))
     }
@@ -913,8 +910,8 @@ impl BattlePafWindow {
     pub fn from_sequence_at(member: u16, layout: Arc<Paf>, sync: f32, offset: [i16; 2]) -> Self {
         Self::from_sequence_at_wide(member, layout, sync, offset, false)
     }
-    /// CCampWindow::Setup32119C seeds the native wide primitive bit before
-    /// Play samples its first layout records. Authored masks can override it.
+    /// Window setup seeds the wide primitive bit before Play samples its
+    /// first layout records. Authored masks can override it.
     pub fn from_sequence_at_wide(
         member: u16,
         layout: Arc<Paf>,
@@ -946,9 +943,9 @@ impl BattlePafWindow {
             },
             tracks: Vec::new(),
         };
-        // CSprite::Init2C7230 / CSpriteGX::Init2C6DE0 start hidden.
-        // CCampWindow layout masks preserve that bit unless an authored
-        // record or populated object owner explicitly unhides the sprite.
+        // Sprites start hidden. Window layout masks preserve that bit unless
+        // an authored record or populated object owner explicitly unhides
+        // the sprite.
         for primitive in &mut result.pool.primitives {
             primitive.masked_word = 0x8000_0000;
             primitive.attribute_mask = 0x8000_0000;
@@ -960,17 +957,16 @@ impl BattlePafWindow {
         }
         result
     }
-    /// The sequence offset later absolute records receive (CPafSeqInfo+2C).
+    /// The sequence offset later absolute records receive.
     pub fn offset(&self) -> [i16; 2] {
         self.pool.offset
     }
-    /// Port-only display renewal: the host can switch the aspect mid-battle,
-    /// retail only in Camp Config. This re-derives in place what creation read
-    /// from the mode: Setup32119C's sprite bit 27, rewritten as
-    /// CConfigSettingWindowBase::Renewal 419B88..C08 does, and the GetPafAlias
-    /// part of the sequence offset (Setup321210..258). Only placed sprites
-    /// move, so the pool matches one created in the new mode; handles keep
-    /// their sources and clocks.
+    /// Display renewal: the host can switch the aspect mid-battle. This
+    /// re-derives in place what creation read from the mode: the sprites'
+    /// wide bit 27, rewritten as the Config renewal does, and the layout
+    /// alias part of the sequence offset. Only placed sprites move, so the
+    /// pool matches one created in the new mode; handles keep their sources
+    /// and clocks.
     pub fn renew_display(&mut self, wide: bool, offset: [i16; 2]) {
         let delta = std::array::from_fn::<_, 2, _>(|lane| {
             offset[lane].wrapping_sub(self.pool.offset[lane])
@@ -992,18 +988,18 @@ impl BattlePafWindow {
         }
         self.pool.offset = offset;
     }
-    /// Port-only renewal for a window whose creation member follows the mode
-    /// (FenceIn 2ED1D0..24C plays member 6 over 5). Like Config's Renewal
-    /// 418920 (ClearObjects, then Init), the pool is rebuilt from `layout`,
-    /// but each live handle keeps its clock: it is replayed up to that clock,
-    /// and a creation handle that already finished is settled to its end.
+    /// Renewal for a window whose creation member follows the mode (the fence
+    /// plays member 6 over 5). Like the Config renewal, the pool is rebuilt
+    /// from `layout`, but each live handle keeps its clock: it is replayed up
+    /// to that clock, and a creation handle that already finished is settled
+    /// to its end.
     pub fn renew_layout(&mut self, member: u16, layout: Arc<Paf>, offset: [i16; 2], wide: bool) {
         let tracks = std::mem::take(&mut self.tracks);
         let mut renewed = Self::seeded(layout.primitive_count, offset, wide);
         if !tracks.iter().any(|track| track.id == member) {
             let mut track = PafTrack::new(member, layout.clone(), None);
             let sync = f32::from(layout.duration) + 1.0;
-            // A dropped handle stopped (BaseRun309A30); its blocks all ran.
+            // A dropped handle stopped; its blocks all ran.
             for _ in 0..64 {
                 if !Self::run_track(&mut renewed.pool, &mut track, sync) {
                     break;
@@ -1033,8 +1029,8 @@ impl BattlePafWindow {
     pub fn primitive_mut(&mut self, index: usize) -> Option<&mut paf::Primitive> {
         self.pool.primitives.get_mut(index)
     }
-    /// CPrimAnim_Seq::SetOffset (USA3081E0) updates every existing primitive
-    /// by the signed-short delta and retains the new offset for later records.
+    /// Moves every existing primitive by the signed-short delta and keeps the
+    /// new offset for later records.
     pub fn set_offset(&mut self, offset: [i16; 2]) {
         let delta = std::array::from_fn::<_, 2, _>(|lane| {
             offset[lane].wrapping_sub(self.pool.offset[lane])
@@ -1048,8 +1044,8 @@ impl BattlePafWindow {
         }
         self.pool.offset = offset;
     }
-    /// CCampWindow may reset the offset for subsequent animation records
-    /// without translating primitives already placed by its layout source.
+    /// A window may reset the offset for later animation records without
+    /// translating primitives its layout source already placed.
     pub fn set_source_offset(&mut self, offset: [i16; 2]) {
         self.pool.offset = offset;
     }
@@ -1127,8 +1123,8 @@ impl BattlePafWindow {
             track.clock = next;
             return true;
         }
-        // BaseRun309A30..64 consumes the per-handle count before the
-        // authored loop mode. Count zero clears both loop bits at the end.
+        // The per-handle count is consumed before the authored loop mode.
+        // Count zero clears both loop bits at the end.
         let mode = if track.remaining_repeats == Some(0) {
             paf::LoopMode::Stop
         } else {
@@ -1312,8 +1308,8 @@ pub enum HeroHudAnimation {
     Stop(u16),
 }
 
-/// CbtlChrStatusWindowManager owns the six values separately from the
-/// CHeroStatusWindow. Closing and recreating the HUD does not reset trails.
+/// The status window manager owns the six values separately from the hero
+/// status window. Closing and recreating the HUD does not reset trails.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct HeroHudMeters {
@@ -1382,7 +1378,7 @@ pub struct HeroHud {
     pub visible: bool,
     pub exit_requested: bool,
     pub exiting: bool,
-    /// SetGauge caches the first nonzero sprite width before inspecting the
+    /// The gauge caches the first nonzero sprite width before inspecting the
     /// value; later PAF width writes do not reset that original width.
     pub gauge_widths: [Option<u16>; 4],
     original_colors: [Option<[u32; 4]>; 4],
@@ -1391,8 +1387,8 @@ impl HeroHud {
     pub fn new(layout: Arc<Paf>, sync: f32) -> Self {
         Self::new_at(layout, sync, [0; 2])
     }
-    /// CCampWindow::Setup installs the chosen layout's alias offset before
-    /// its first sequence Run; all subsequent HUD tracks retain that offset.
+    /// Window setup installs the chosen layout's alias offset before its
+    /// first sequence step; all later HUD tracks keep that offset.
     pub fn new_at(layout: Arc<Paf>, sync: f32, offset: [i16; 2]) -> Self {
         Self::new_at_wide(layout, sync, offset, false)
     }
@@ -1418,8 +1414,8 @@ impl HeroHud {
             original_colors,
         }
     }
-    /// CHeroStatusWindow::Init captures these colours after its entry
-    /// sequence and first Update, before any warning animation starts.
+    /// The hero status window captures these colours after its entry sequence
+    /// and first update, before any warning animation starts.
     pub fn capture_original_colors(&mut self) {
         self.original_colors =
             [2, 15, 5, 1].map(|index| self.window.primitives().get(index).and_then(|p| p.colours));
@@ -1537,8 +1533,8 @@ impl HeroHud {
             let Some(primitive) = self.window.primitive_mut(index + 5) else {
                 continue;
             };
-            // USA321B84..BA0 captures width even for a zero gauge. A zero
-            // source width returns before the visibility/value branches.
+            // The width is captured even for a zero gauge. A zero source
+            // width returns before the visibility/value branches.
             if self.gauge_widths[index].is_none_or(|width| width == 0) {
                 self.gauge_widths[index] = primitive.size.map(|size| size[0]);
             }
@@ -1562,8 +1558,8 @@ impl HeroHud {
                         "battle gauge has an unqualified native width conversion",
                     ));
                 }
-                // USA321C50..C90 writes the wrapping u16 width and unhides
-                // the actual sprite before copying it into the gauge object.
+                // The wrapping u16 width is written and the actual sprite
+                // unhidden before it is copied into the gauge object.
                 let height = primitive.size.map_or(0, |size| size[1]);
                 primitive.size = Some([(pixels as i32) as u16, height]);
                 primitive.masked_word &= !0x8000_0000;
@@ -1614,8 +1610,8 @@ fn native_unsigned_float(value: u32) -> f32 {
     }
 }
 
-/// Hero CAMPWINDAT custom objects are 6..9 gauges,10/11 HP pair digits4,
-/// 12/13 Volty digits3 (hidden exactly at100). Objects use one-based ids.
+/// The hero window's custom objects: 6..9 gauges, 10/11 the HP pair (4 digits), 12/13 Volty (3
+/// digits, hidden exactly at 100). Objects use one-based ids.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattleHudFrame {
@@ -1633,8 +1629,8 @@ pub struct BattleHudFrame {
     pub gauge_widths: [Option<u16>; 4],
 }
 
-/// CBtlCharaColorRateController USA3938A0: death(0), damage flash(1),
-/// rebirth(2). Pending modes have lower priority than an active lower index.
+/// The battle colour controller: death(0), damage flash(1), rebirth(2).
+/// Pending modes have lower priority than an active lower index.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BattleColourController {
@@ -1656,7 +1652,7 @@ pub enum BattleColourCommand {
 }
 pub trait BattleColourHost {
     fn play(&mut self, command: BattleColourCommand) -> io::Result<()>;
-    /// Native queries index1 RGB and alpha with mask0x000F00FF.
+    /// Queries index 1's RGB and alpha with mask 0x000F00FF.
     fn working(&mut self) -> io::Result<bool>;
 }
 impl BattleColourController {
@@ -1813,9 +1809,8 @@ impl ConversationFence {
         }
     }
     fn apply_exit_alpha(&mut self) {
-        // SetParamSPRTG 309740 selects Hermite for bit1000, with
-        // null (zero) tangents at both keys (1D2EF0). Coefficients
-        // and cvt.w(value+0.5) retain the native operation order.
+        // Bit 0x1000 selects Hermite, with null (zero) tangents at both keys.
+        // The coefficients and cvt.w(value+0.5) keep the EE operation order.
         let phase = (self.curve_clock / self.duration).clamp(0.0, 1.0);
         let first = ((phase - 1.0) * (phase - 1.0)) * (1.0 + 2.0 * phase);
         let second = (phase * phase) * (3.0 - 2.0 * phase);
@@ -1832,9 +1827,9 @@ impl ConversationFence {
             }
         }
     }
-    /// Port-only display renewal of a live fence. FenceIn 2ED1D0..24C reads
-    /// bit 1 only to play member 6 over 5; it seeds no bit 27 and no alias.
-    /// An absent member leaves no window, as FenceIn then creates none.
+    /// Display renewal of a live fence. The fence reads bit 1 only to play
+    /// member 6 over 5; it seeds no bit 27 and no alias. An absent member
+    /// leaves no window, as the fence then creates none.
     pub fn renew_window(&mut self, layout: Option<Arc<Paf>>) {
         if self.window.is_none() {
             return;
@@ -1849,14 +1844,14 @@ impl ConversationFence {
         };
         window.renew_layout(0x50, layout, [0; 2], false);
         if self.remaining.is_some() {
-            // FenceOut's fade keeps the colours its sprites had at the
+            // The fence's exit fade keeps the colours its sprites had at the
             // request; those are now the rebuilt member's.
             self.exit_colors = window.primitives().iter().map(|p| p.colours).collect();
             self.apply_exit_alpha();
         }
     }
-    /// CTalkPrimitiveControl::Process2ECD70 decrements the fence expiry
-    /// separately, after the global primitive animation stage.
+    /// The talk primitive control decrements the fence expiry separately,
+    /// after the global primitive animation step.
     pub fn run_window(&mut self, sync: f32) {
         if let Some(remaining) = self.remaining.as_mut() {
             if *remaining < 0.0 {
@@ -1897,19 +1892,19 @@ impl ConversationFence {
     }
 }
 
-/// A live source primitive sequence. Positions already contain native
-/// sequence offsets; the renderer uses the prepared texture slot encoded by
-/// each primitive. Visibility is the owning helper's rendering-enable bit.
+/// A live source primitive sequence. Positions already contain the sequence
+/// offsets; the renderer uses the prepared texture slot encoded by each
+/// primitive. Visibility is the owning helper's rendering-enable bit.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BattlePrimitiveFrame {
     #[serde_as(as = "crate::snapshot::Shared")]
     pub pose: Arc<Paf>,
     pub visible: bool,
-    /// Placed each Run at a world point through the retail battle lens
-    /// (damage numbers, status icons) rather than by window layout, and
-    /// hidden only by the owner's own test. Render-only: Fit to window draws
-    /// these over the side areas too.
+    /// Placed each Run at a world point through the battle lens (damage
+    /// numbers, status icons) rather than by window layout, and hidden only
+    /// by the owner's own test. Render-only: Fit to window draws these over
+    /// the side areas too.
     #[serde(default)]
     pub world_anchored: bool,
 }
@@ -1919,9 +1914,9 @@ pub struct BattleDamageRequest {
     pub actor: crate::actors::ActorId,
     pub value: i32,
     pub style: u8,
-    /// Parameter+14 is decremented first; creation requires a strict <0.
+    /// The request's delay is decremented first; creation requires a strict <0.
     pub delay: f32,
-    /// CCharacterCapture+0C; negative means capture without expiry.
+    /// The character capture time; negative means capture without expiry.
     pub capture_time: f32,
 }
 impl BattleDamageRequest {
@@ -1952,8 +1947,8 @@ impl BattleDamageSlot {
         }
     }
 }
-/// CbtlWindowDmg SetData3E4C20 / Event_UpDate3E4A60. Numeric art is a
-/// paired four-digit pool, while MISS uses the distinct authored member C.
+/// A battle damage window. Numeric art is a paired four-digit pool, while
+/// MISS uses the distinct authored member C.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattleDamageNumber {
     pub request: BattleDamageRequest,
@@ -2011,9 +2006,8 @@ impl BattleDamageNumber {
                             0x8030_A28A,
                             0x80A2_8264,
                         ][usize::from(request.style)];
-                        // SetData3E4DA4 allocates flat CSpriteG objects:
-                        // SetColor(0)3E500C changes the single RGBA emitted
-                        // by SetSprite310F58. Our quad carries four corners.
+                        // Flat sprites: setting colour 0 changes the single
+                        // RGBA they emit. Our quad carries four corners.
                         primitive.colours = Some([color; 4]);
                     }
                 }
@@ -2083,9 +2077,9 @@ impl BattleDamageNumber {
     }
 }
 
-/// CStatusIconWindow owns one authored A4 motion plus optional A8 wink.
-/// SetType stops the wink, shows object(type+2), and preserves old objects
-/// exactly as the native implementation does.
+/// A status icon window: one authored A4 motion plus an optional A8 wink.
+/// Setting the type stops the wink, shows object(type+2), and keeps old
+/// objects shown.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattleStatusIcon {
     pub actor: crate::actors::ActorId,
@@ -2147,8 +2141,8 @@ impl BattleStatusIcon {
                 "invalid battle status icon type",
             ));
         }
-        // SetType3EF6A0 shows the requested glyph but never rewrites the
-        // constructor's +F8 type used by Event_UpDate's visibility copy.
+        // Setting the type shows the requested glyph but never rewrites the
+        // constructor's type used by the update's visibility copy.
         self.blinking = false;
         self.window.stop(0xA8);
         self.show_object(usize::from(kind) + 1, true)?;
@@ -2226,14 +2220,14 @@ pub struct BattleVoltyParameter {
     pub style: u8,
 }
 
-/// CBtlVoltyDamage USA3EFDE0/3F0140. The eight number objects retain their
-/// authored positions, scale, origin and alpha while their glyphs are rebuilt.
+/// The Volty damage window. The eight number objects keep their authored
+/// positions, scale, origin and alpha while their glyphs are rebuilt.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BattleVoltyDamage {
     pub window: BattlePafWindow,
     pub total: u16,
     pub style: u8,
-    /// Native CCampNumberObject helpers are absent until CountUp calls Update.
+    /// The number helpers are absent until the first count-up updates them.
     pub numbers_initialized: bool,
     pub visible: bool,
     pub exit_requested: bool,
@@ -2265,8 +2259,8 @@ impl BattleVoltyDamage {
         offset: [i16; 2],
         wide: bool,
     ) -> io::Result<Self> {
-        // The constructor retains the raw style, unlike CountUp's modulo3;
-        // larger indices read beyond the qualified retail palette.
+        // The constructor keeps the raw style, unlike the count-up's modulo 3;
+        // larger indices read beyond the three-entry palette.
         if parameter.style >= 3 {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -2292,11 +2286,11 @@ impl BattleVoltyDamage {
         })
     }
     pub fn count_up(&mut self, parameter: BattleVoltyParameter, animation: Arc<Paf>, sync: f32) {
-        // The native write is halfword-sized before its comparison/clamp.
+        // The total is written as a halfword before its comparison/clamp.
         self.total = self.total.wrapping_add(parameter.amount).min(9999);
         self.style = parameter.style % 3;
-        // Init3F0290 only starts PAF110. CountUp3F0248 is the first
-        // Update/SetNumber call; ordinary Run refreshes existing helpers.
+        // Creation only starts PAF 0x110. The count-up is the first
+        // update/number call; an ordinary Run refreshes existing helpers.
         self.numbers_initialized = true;
         if let Some(primitive) = self.window.primitive_mut(8) {
             primitive.masked_word &= !0x8000_0000;
@@ -2308,8 +2302,8 @@ impl BattleVoltyDamage {
     }
     pub fn frame(&self) -> BattlePrimitiveFrame {
         let mut primitives = self.window.primitives().to_vec();
-        // GetNumTexInfo3EFBA0: slot18, U0/V0, glyph40x64, PSMT4HL,
-        // selector1; MakeTexturePage installs TCC1/TFX0.
+        // Glyph texture: slot 18, U0/V0, glyph 40x64, PSMT4HL, selector 1,
+        // TCC 1 / TFX 0.
         let palette = [None, Some(0x0023_46AF), Some(0x008C_8C8C)];
         for (index, glyph) in primitives.iter_mut().take(8).enumerate() {
             let place = [1, 10, 100, 1000][index % 4];

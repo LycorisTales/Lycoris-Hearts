@@ -17,7 +17,7 @@ fn layout() -> Arc<Paf> {
         lycoris_formats::paf::Sequence {
             clock: 0.0,
             offset: [0; 2],
-            // Inventory's native down-arrow anchor is GetObject(41).
+            // The inventory's down-arrow anchor is layout object 41.
             primitives: (0..41)
                 .map(|index| Primitive {
                     position: Some([index * 8, index * -4]),
@@ -271,7 +271,7 @@ fn child_exit_retains_its_old_labels_and_replays_after_checkpoint_until_source_t
     );
 }
 #[test]
-fn obtained_and_unobtained_drop_rows_merge_by_id_with_native_byte_sum() {
+fn obtained_and_unobtained_drop_rows_merge_by_id_with_a_byte_sum() {
     let (manager, _) = start(ResultsWindowFacts {
         drops: vec![
             DroppedItem {
@@ -368,7 +368,7 @@ fn exchange_fixture() -> (ResultsWindowManager, Host) {
 }
 
 #[test]
-fn item_exchange_defers_owner_switch_and_commits_only_successful_native_swap() {
+fn item_exchange_defers_owner_switch_and_commits_only_a_successful_swap() {
     let (mut manager, mut host) = exchange_fixture();
     tick(&mut manager, &mut host, pad::CROSS);
     assert!(!manager.inventory_active);
@@ -399,7 +399,7 @@ fn item_exchange_defers_owner_switch_and_commits_only_successful_native_swap() {
 }
 
 #[test]
-fn run_before_frame_in_and_after_frame_out_cannot_consume_native_results_input() {
+fn run_before_frame_in_and_after_frame_out_cannot_consume_results_input() {
     let mut manager = ResultsWindowManager::default();
     let mut host = Host::default();
     manager.shown = true;
@@ -467,10 +467,9 @@ fn digest_covers_future_source_names_thresholds_decisions_and_text() {
     assert!(manager.retained_bytes() >= 400 * 2);
 }
 
-/// CBtlEndChrStatusWindowCtrl::InitChrData USA3F9F08..3F9F50 and
-/// UpdateChrData 3F97B0: without a record the remaining starts from the
-/// personal total now; with the growth rows used up each pass adds the
-/// next span at the same level until the remaining is positive.
+/// Without a record the remaining starts from the personal total now; with
+/// the growth rows used up each pass adds the next span at the same level
+/// until the remaining is positive.
 #[test]
 fn result_cards_follow_init_and_update_chr_data() {
     let mut plain = character();

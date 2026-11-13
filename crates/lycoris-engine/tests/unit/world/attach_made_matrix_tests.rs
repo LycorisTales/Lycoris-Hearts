@@ -48,14 +48,14 @@ fn a_model_less_character_answers_unnamed_handler_reads() -> io::Result<()> {
         entry.placement.position = Vector3::new(100.0, 0.0, 50.0);
     }
     let mut assets = NoAssets;
-    // Capture_sub 291578..2915B0 rejects a missing model.
+    // Capture rejects a missing model.
     assert!(
         world
             .position_character_matrix(&mut assets, anchor, NodeName::None, &mut Vec::new())?
             .is_none()
     );
-    // GetPosisionCode30_38 (MakeMatrixEx) and Command_36 (MakeMatrix) take
-    // CCharacter+5C, which exists without a model.
+    // Position codes 30..38 and command 0x36 both take the character's
+    // handler matrix, which exists without a model.
     for ex in [true, false] {
         let matrix = world
             .handler_matrix(&mut assets, anchor, ex, &mut Vec::new())?
@@ -90,7 +90,7 @@ fn a_plain_handler_read_remakes_a_hidden_parent_for_its_children() -> io::Result
     let mut assets = NoAssets;
     world.run_actors(&mut assets, 1.0)?;
     assert!(close(placed(&world, child), [5.0, -145.0, 21.0]));
-    // Command_36's MakeMatrix on +5C remakes the dirty handler from its PRS.
+    // Command 0x36's matrix build remakes the dirty handler from its PRS.
     world.handler_matrix(&mut assets, parent, false, &mut Vec::new())?;
     world.run_actors(&mut assets, 1.0)?;
     assert!(
@@ -125,15 +125,15 @@ fn a_node_query_remakes_a_hidden_parent_for_its_children() -> io::Result<()> {
     }
     let mut assets = NoAssets;
     world.run_actors(&mut assets, 1.0)?;
-    // Hidden since it was created, so the child's MakeMatrix 1CEAF0 reads the
-    // identity handler, not the PRS SetCharaPosition 28AE34 dirtied.
+    // Hidden since it was created, so the child's matrix build reads the
+    // identity handler, not the PRS the position write dirtied.
     assert!(
         close(placed(&world, child), [5.0, -145.0, 21.0]),
         "{:?}",
         placed(&world, child)
     );
 
-    // A position read is MakeMatrixEx 2A8BD0: it remakes the dirty handler,
+    // A position read remakes the dirty handler,
     // and the child folds under that from then on.
     world.position_character_matrix(&mut assets, parent, NodeName::None, &mut Vec::new())?;
     world.run_actors(&mut assets, 1.0)?;

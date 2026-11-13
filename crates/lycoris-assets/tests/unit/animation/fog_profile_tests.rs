@@ -33,7 +33,7 @@ fn channel(
 #[test]
 fn state_nine_day_fog_reproduces_the_captured_memory_word() -> io::Result<()> {
     // The implicit animation key stored in state 9 directly measures these
-    // byte/255 divisions. They use PCSX2's separate nearest division mode.
+    // byte/255 divisions. They use the separate round-to-nearest division mode.
     assert_eq!(fog_profile::div(147.0, 255.0).to_bits(), 0x3f13_9394);
     assert_eq!(fog_profile::div(188.0, 255.0).to_bits(), 0x3f3c_bcbd);
     assert_eq!(fog_profile::div(205.0, 255.0).to_bits(), 0x3f4d_cdce);
@@ -41,8 +41,8 @@ fn state_nine_day_fog_reproduces_the_captured_memory_word() -> io::Result<()> {
     let frame = fog_profile_day_frame(8_454_840);
     assert_eq!(frame.to_bits(), 0x4296_2a7d, "profile day div.s");
 
-    // These are modeled per-operation receipts for the captured PCSX2
-    // profile, not register values read from the savestate.
+    // These are modeled per-operation results for the captured profile, not
+    // register values read from a savestate.
     let s = fog_profile::div(fog_profile::sub(frame, 60.0), fog_profile::sub(85.0, 60.0));
     assert_eq!(s.to_bits(), 0x3f1a_7324);
     let two_s = fog_profile::mul(2.0, s);
@@ -93,8 +93,7 @@ fn state_nine_day_fog_reproduces_the_captured_memory_word() -> io::Result<()> {
 
     // The adder keeps one guard bit: an operand 100 binades below the other
     // (exponent difference >= 25) is aligned away entirely, so 1 - 2^-100
-    // stays 1.0 (ee-division-rounding.md "Screen matrix check"); an exact
-    // sum would chop to 0x3F7FFFFF.
+    // stays 1.0; an exact sum would chop to 0x3F7FFFFF.
     assert_eq!(
         fog_profile::add(1.0, -f32::from_bits(0x0d80_0000)).to_bits(),
         0x3f80_0000
@@ -119,11 +118,11 @@ fn clamped_ambient_quad_holds_its_boundary_keys_and_keeps_the_last_segment() -> 
     };
     let keys = vec![key(0.25, 30.0), key(0.5, 35.0), key(0.75, 85.0)];
     let clamp = channel(keys.clone(), ControllerClass::VectorHermite, 0, 0);
-    // GetValue 1D2368/1D23B0 return the boundary key's whole quad.
+    // Clamped lookups outside the keys return the boundary key's whole quad.
     assert_eq!(quad(&clamp, 10.0)?, [0.25, 0.25, 0.25, 30.0]);
     assert_eq!(quad(&clamp, 100.0)?, [0.75, 0.75, 0.75, 85.0]);
     // Inside the keys the far end is the last key itself; only a cycle side
-    // substitutes key 0's quad there (1D24A0).
+    // substitutes key 0's quad there.
     assert_eq!(quad(&clamp, 60.0)?, [0.625, 0.625, 0.625, 60.0]);
     let cycle = channel(keys, ControllerClass::VectorHermite, 2, 2);
     assert_eq!(quad(&cycle, 60.0)?, [0.375, 0.375, 0.375, 32.5]);

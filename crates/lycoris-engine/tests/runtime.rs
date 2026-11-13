@@ -6,8 +6,8 @@ use lycoris_engine::{
 use lycoris_formats::evd::Script;
 
 #[test]
-fn background_owner_runs_in_command_order_and_native_failure_does_not_yield() -> std::io::Result<()>
-{
+fn background_owner_runs_in_command_order_and_allocation_failure_does_not_yield()
+-> std::io::Result<()> {
     use lycoris_engine::background::{BackgroundSlot, BackgroundSlots, LoadStart};
     let data: Vec<_> = [0x01445645u32, 0, 0, 0x80000140, 303, 0x00000110, 0x00010007]
         .into_iter()

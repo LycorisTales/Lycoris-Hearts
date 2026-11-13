@@ -32,12 +32,10 @@ impl BackendRequest {
 /// Auto's startup order on this platform. An explicit request for a backend
 /// the platform lacks fails like any other unavailable backend.
 ///
-/// Windows tries Vulkan first (2026-11-03): wgpu's DX12 command translation
-/// cost the GTX 970 machine's Archdemon battle 6.4 ms a picture at
-/// `finish` against Vulkan's 1.9 ms. It also takes the NVIDIA DX12 MSAA
-/// policy's one-triangle additive draws. That battle ran 15.6 ms frames
-/// (p50) on DX12 and 7.9 ms on Vulkan. DX12 stays the fallback when no
-/// Vulkan device starts.
+/// Windows tries Vulkan first: wgpu's DX12 command translation costs a busy
+/// battle several times Vulkan's CPU time per picture at `finish`, and DX12
+/// also takes the NVIDIA DX12 MSAA policy's one-triangle additive draws. DX12
+/// stays the fallback when no Vulkan device starts.
 #[cfg(windows)]
 const AUTO: &[Backend] = &[Backend::Vulkan, Backend::Dx12];
 #[cfg(target_vendor = "apple")]
@@ -187,9 +185,9 @@ where
 /// Ask the device for no more than the adapter offers. egui-wgpu requests
 /// wgpu's default limits, and the iOS Simulator's Metal adapter is below one
 /// of them (`max_inter_stage_shader_variables`: 15 against 16), so creating
-/// the device failed there and the app stayed black. The game's shaders pass
-/// at most eight locations between stages. Register it after every other
-/// descriptor change, so it trims the final request.
+/// the device would fail there. The game's shaders pass at most eight
+/// locations between stages. Register it after every other descriptor
+/// change, so it trims the final request.
 pub(crate) fn fit_limits_to_adapter(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
     let previous = std::sync::Arc::clone(&setup.device_descriptor);
     setup.device_descriptor = std::sync::Arc::new(move |adapter| {

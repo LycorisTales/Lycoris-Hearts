@@ -20,7 +20,7 @@ pub fn rows(flags: &EventFlags) -> Vec<MissionRow> {
             (status != 0).then_some(MissionRow { mission, status })
         })
         .collect::<Vec<_>>();
-    // ShellSortUpper0x38CC50 swaps when the later unsigned key is smaller.
+    // The ascending shell sort swaps when the later unsigned key is smaller.
     rows.sort_by_key(|row| (u32::from(row.status) << 16) | u32::from(row.mission - 1));
     rows
 }
@@ -107,11 +107,9 @@ pub struct MissionWindow {
     outgoing_mission: Option<u8>,
     outgoing_yes: bool,
     pending_sounds: Vec<u16>,
-    /// The list's answer (CMissionSelectList +0x100): set by its Work
-    /// (38E5D4 result 1, 38E714 result 2) in the element pass of the Run the
-    /// ask stops, and published as the window's result by the next Run's
-    /// CMissionManager::winRun (38F5BC..38F5E8), which runs before the
-    /// elements.
+    /// The list's answer (1 or 2): set in the element pass of the Run the ask
+    /// stops, and published as the window's result by the next Run's manager
+    /// step, which runs before the elements.
     #[serde(default)]
     pending_result: Option<i32>,
 }
@@ -217,12 +215,11 @@ impl MissionWindow {
             self.scroll_clock_bits = 0;
         }
     }
-    /// CMissionSelectList::OnPush USA38E810 is an else-if chain on the new
-    /// press: Cross 38E850 and Circle 38EA20 return before the fits guard
-    /// 38EAA8 and L2/R2 38EAB8/38EAF8. Past ten rows SetCursorPoints binds the
-    /// ICampScroll (38EC50) and CCampCursor::Run pages on the repeat word after
-    /// OnPush, unless Cross/Circle opened an ask window (its SetCursorPoints
-    /// takes the cursor). A warning-only Cross keeps the page.
+    /// The mission list's push handler is an else-if chain on the new press:
+    /// Cross and Circle return before the fits guard and L2/R2. Past ten rows
+    /// the cursor points bind a scroll and the camp cursor pages on the repeat
+    /// word after the push, unless Cross/Circle opened an ask window (whose
+    /// cursor points take the cursor). A warning-only Cross keeps the page.
     fn run_list(&mut self, input: Option<WindowInput>, (pressed, repeated): (u16, u16)) {
         use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
         let bound = self.rows.len() > VISIBLE_ROWS;
@@ -233,12 +230,12 @@ impl MissionWindow {
             shoulder_page_bound(bound, pressed, repeated)
         };
         let (pushed, kept) = match input {
-            // A page takes the Run's directions (31EF78, 31F1C8).
+            // A page takes the Run's directions.
             Some(WindowInput::Up | WindowInput::Down) if page.is_some() => (false, true),
             Some(WindowInput::Up) => {
                 let old = self.cursor;
-                // SetCursorPoints 38EC60..38EC84: up to ten rows link the
-                // last point back to the first, so the cursor wraps.
+                // Up to ten rows link the last point back to the first, so
+                // the cursor wraps.
                 self.cursor = if !bound && self.cursor == 0 {
                     self.rows.len().saturating_sub(1)
                 } else {
@@ -305,15 +302,11 @@ impl MissionWindow {
         self.run_with_pad(sync, input, (0, 0));
     }
 
-    /// What this Run's real pad words do, tested the way retail tests them.
-    /// The detail reads only new-press Cross (CMissionManager::winRun
-    /// USA38F658..38F65C). The list and the ask windows go through
-    /// CCampCursor::Run (31EF3C/31EF4C: repeat and new-press; 31EF60..31EF78:
-    /// a new button in 0xFF0F drops the directions), whose OnPush chains
-    /// test new-press Cross before Circle (CMissionSelectList::OnPush
-    /// 38E850/38EA20, CTakeAskWindow::OnPush 38DF18/38DF70,
-    /// CEndAskWindow::OnPush 38DBD8/38DC30); the cursor then moves on repeat
-    /// Up, else Down (31F368/31F3E8). L2/R2 stay with `pad` itself.
+    /// What this Run's real pad words do. The detail reads only new-press
+    /// Cross. The list and the ask windows go through the camp cursor (repeat
+    /// and new-press words; a new button in 0xFF0F drops the directions),
+    /// whose push handlers test new-press Cross before Circle; the cursor
+    /// then moves on repeat Up, else Down. L2/R2 stay with `pad` itself.
     #[must_use]
     pub fn pad_input(&self, (pressed, repeated): (u16, u16)) -> Option<WindowInput> {
         if self.focus == MissionFocus::CurrentDetail {
@@ -323,7 +316,7 @@ impl MissionWindow {
         }
     }
 
-    /// `pad` is the Run's (new-press, repeat) pair, Radi+0x54E and +0x54C,
+    /// `pad` is the Run's (new-press, repeat) pair,
     /// which the window reads itself and never consumes (L2/R2 page from it
     /// too). When the words are not both zero they alone decide, so the
     /// semantic input the session derived from the same press cannot act a
@@ -387,7 +380,7 @@ impl MissionWindow {
                 if self.focus == MissionFocus::CurrentDetail {
                     let dwell = f32::from_bits(self.detail_dwell_bits) - sync;
                     self.detail_dwell_bits = dwell.to_bits();
-                    // Native0x38F648 tests strictly<0, then the Cross edge.
+                    // The dwell test is strictly < 0, then the Cross edge.
                     if dwell < 0.0 && input == Some(WindowInput::Confirm) {
                         self.begin_exit();
                     }
@@ -448,7 +441,7 @@ impl MissionWindow {
     pub fn take_mission_change(&mut self) -> Option<u32> {
         self.pending_mission.take()
     }
-    /// Drain the native bank-0 KEEPSE ids emitted since the previous drain.
+    /// Drain the bank-0 KEEPSE ids emitted since the previous drain.
     pub fn take_sounds(&mut self) -> Vec<u16> {
         std::mem::take(&mut self.pending_sounds)
     }

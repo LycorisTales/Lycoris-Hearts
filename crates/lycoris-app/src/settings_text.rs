@@ -102,7 +102,7 @@ fn screen_text(key: &str, text: Option<&str>) -> ScreenText {
     }
 }
 
-/// The text for `key` in the USA wording, for text drawn by the host.
+/// The English text for `key`, for text drawn by the host.
 pub(crate) fn text(key: &str) -> String {
     screen(key).english().to_owned()
 }

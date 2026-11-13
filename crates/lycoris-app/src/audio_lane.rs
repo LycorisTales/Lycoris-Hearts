@@ -16,7 +16,7 @@ pub const BLOCK_FRAMES: usize = 800;
 /// Per-frame clock samples retained. 32,768 covers nine minutes at 60 Hz.
 const MAX_SAMPLES: usize = 32_768;
 
-/// Native speaker mode: Mono, Stereo or the original SE headphone pan law.
+/// Speaker mode: Mono, Stereo or the game's own SE headphone pan law.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AudioOutputMode {
     Mono,
@@ -24,7 +24,7 @@ pub enum AudioOutputMode {
     Stereo,
     Headphones,
     /// The cut fourth option ("Speaker Settings ... Dolby Surround", message
-    /// 9 entries 22/23): native mode 2, the Stereo pan law with positional
+    /// 9 entries 22/23): `native_mode` 2, the Stereo pan law with positional
     /// sounds' phase-inverted rear channels kept for a surround decoder.
     Surround,
 }
@@ -447,33 +447,13 @@ pub fn volume_scale(volume: f32) -> u16 {
 // The timeline hook
 // ---------------------------------------------------------------------------
 
-/// [`AudioClockHandle`] as the picture worker's [`AudioTimeline`].
+/// [`AudioClockHandle`] serves as the picture worker's [`AudioTimeline`]: it
+/// publishes `playback_sample`, the consumed sample less the device's predicted
+/// output delay. Callback blocks can be shorter than a tick, so the selector
+/// reads a position interpolated by [`crate::playback::DevicePositionFilter`]
+/// within one callback period of the device's report. The drift figure still
+/// reads the raw clock, and nothing audible changes.
 ///
-/// The position it publishes is the service's `playback_sample`: the timeline
-/// sample the device callback has taken out of the queue, less the device's own
-/// predicted callback-to-playback delay. Output latency beyond the endpoint
-/// buffer is not measured here.
-///
-/// # Why the reading is interpolated, and what that does not do
-///
-/// `playback_sample` is derived from the endpoint's `rendered_frames` counter,
-/// which is written inside the audio callback. Callback blocks can be shorter
-/// than a simulation tick: at 48 kHz, a 480-frame callback advances by 10 ms,
-/// while a 60 Hz tick spans 800 frames. Selecting pictures directly from that
-/// stepped position can repeat or skip eligible ticks between redraws.
-///
-/// The console has no such staircase: SPU2 reads its ring by DMA at a constant
-/// rate and the position advances every sample, while presentation is
-/// vsync-locked. [`crate::playback::DevicePositionFilter`] is that model — a
-/// free-running position servoed onto the device's own report and held inside
-/// `[playback_sample, playback_sample + one callback period]`, the interval the
-/// true position provably lies in and already inside the `uncertainty_frames`
-/// this clock publishes. The selector consumes the interpolated position.
-///
-/// This **corrects nothing.** It moves no simulation Run, changes nothing
-/// audible, and does not touch the drift figure: `AudioLane::sample` still
-/// reads `AudioClockHandle::reading()` raw, so `clock_drift_ticks` stays the
-/// device's own number.
 /// The output latency picture selection follows (three ticks). Wired and
 /// built-in outputs report less, so they are unaffected.
 const MAX_PICTURE_DELAY_MICROS: u64 = 50_000;
@@ -650,8 +630,8 @@ pub struct AudioCounters {
 }
 
 impl AudioCounters {
-    /// The one line the Cutscenes/Audio inspector shows for the four counters
-    /// `audio-family-audit.md` finding 3 keeps apart.
+    /// The one line the Cutscenes/Audio inspector shows for the four separate
+    /// counters.
     #[must_use]
     pub fn summary(&self) -> String {
         if !self.attached {
@@ -681,8 +661,8 @@ impl AudioCounters {
 
 /// The session's hold against the service's played span, for one voiced page.
 ///
-/// `playback-session.md` §14 holds the page for the body's own length in Runs;
-/// the service plays that same body on its own voice channel. The two are
+/// The session holds the page for the body's own length in Runs; the service
+/// plays that same body on its own voice channel. The two are
 /// measured independently — one from `EventAssets::voice_length`, the other
 /// from the ticks whose rendered block carried voice energy — so agreement is a
 /// result and disagreement is a reportable defect, never a rounding note.
@@ -789,20 +769,14 @@ impl AudioLane {
         }
     }
 
-    /// Start the loader, open a device if there is one, and start the service.
-    ///
-    /// **Nothing is read here.** No session is replayed, no sound index is
-    /// opened and no stream is decoded, so this stage costs a thread spawn and
-    /// a device open and does not scale with the event's length. The loader
-    /// answers each residency while the run runs, and the service holds the
-    /// requests that need it (`crate::audio_assets`).
+    /// Start the loader, attach to the application-owned endpoint shared with
+    /// movie playback, and start the service. Nothing is read here: no session
+    /// is replayed and no stream is decoded, so the cost does not scale with
+    /// the event's length; the loader answers each residency while the run runs.
     ///
     /// `generation` is the session generation the run starts under, which must
-    /// be the token the first publications carry.
-    /// Attach to the application-owned endpoint shared with movie playback.
-    /// A detached client creates a private lifetime anchor for headless tests
-    /// and command-line runs, where no Movies workspace can compete for a
-    /// second stream.
+    /// be the token the first publications carry. A detached client creates a
+    /// private lifetime anchor for headless tests and command-line runs.
     #[must_use]
     pub fn attach_to_output(
         request: &PlayRequest,
@@ -810,7 +784,7 @@ impl AudioLane {
         generation: u64,
         output: MediaOutputClient,
     ) -> Self {
-        // This captured source also supplies native page waits. A later host
+        // This captured source also supplies the game's page waits. A later host
         // preference must not make the listening lane use a different clip;
         // a live change reaches both through `switch_primary_voice_source`.
         let mut options = options.clone();
@@ -1114,7 +1088,7 @@ impl AudioLane {
         self.retained_title_sound = owner;
     }
 
-    /// Title/menu records use the native owner when this lane came from Reset.
+    /// Title/menu records use the retained title owner when this lane came from Reset.
     pub(crate) fn publish_title_sound(
         &self,
         publication: &lycoris_engine::world::audio::AudioPublication,
@@ -1656,25 +1630,16 @@ impl Drop for AudioHostWork {
 }
 
 impl AudioControl {
-    /// Re-prime the service at the restored session's `tick` with **no
-    /// history**: nothing before it is rendered, replayed or reconstructed, and
-    /// no publication is resent. Returns the new request generation, which the
-    /// next publications are stamped with (the sender adopts it on its own).
+    /// Re-prime the service at the restored session's `tick` with no history
+    /// and return the new request generation the next publications carry.
     ///
-    /// `tick` is `PlaybackSession::tick()` after the snapshot was installed;
-    /// the first publication afterwards is `tick + 1`.
-    /// `native_bgm` is `(session.bgm_attachment(), bridge.consumer_cut()?)`
-    /// for a session with a native music owner, `None` otherwise: the next
-    /// batch of that attachment (service serial `cut.service_serial + 1`)
-    /// continues the music from its restored position.
-    ///
-    /// The service is left paused at `tick`; `resume` starts it. Call this
-    /// before any Run of the restored session publishes and before the native
-    /// BGM owner delivers a batch of its restored attachment. Sound that was
-    /// still playing at the save point and is not owned by the native source
-    /// is not carried over: legacy SEs and dialogue voices are dropped, and a
-    /// playing legacy BGM restarts from its beginning on the first publication
-    /// (see `PublicationLink::begin_snapshot_generation`).
+    /// `tick` is `PlaybackSession::tick()` after the snapshot was installed.
+    /// `native_bgm` is the sound driver's music attachment and consumer cut, if
+    /// any; its next batch continues the music from the restored position. The
+    /// service is left paused until `resume`. Call this before the restored
+    /// session publishes or the music owner delivers a batch. Other sound
+    /// playing at the save point is dropped; a legacy BGM restarts from its
+    /// beginning (see `PublicationLink::begin_snapshot_generation`).
     pub(crate) fn restore_snapshot(
         &self,
         tick: u64,

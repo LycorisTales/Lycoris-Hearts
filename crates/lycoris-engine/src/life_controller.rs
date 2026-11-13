@@ -30,8 +30,8 @@ impl LifeState {
             conditions: Vec::new(),
         }
     }
-    /// USA Command35 2CFE20..2CFE4C clears the entire condition list and
-    /// both control words, then installs only argument bit4 as the all selector.
+    /// Clears the entire condition list and both control words, then installs
+    /// only argument bit 4 as the all selector.
     /// Equipment's append path deliberately has different retention rules.
     pub fn replace_script(&mut self, request: &crate::commands::actor_requests::LifeController) {
         use crate::commands::actor_requests::LifeTrigger;
@@ -58,7 +58,7 @@ impl LifeState {
             }));
     }
     /// Equipment appends; it never clears an existing list or changes flags.
-    /// Native stores the full source word then truncates its low variant byte.
+    /// The full source word is stored, then its low variant byte truncated.
     pub fn append_equipment_transparency(
         &mut self,
         number: u32,
@@ -141,8 +141,8 @@ impl LifeControllers {
             .and_then(Option::as_mut)
             .filter(|s| s.owner == id)
     }
-    /// Native allocation succeeds in this host state path; host allocation
-    /// failures remain explicit errors, never simulated native successes.
+    /// Returns the actor's life state, creating it on first use. A slot
+    /// outside the table or reused without release is an error.
     pub fn ensure(&mut self, id: ActorId) -> io::Result<&mut LifeState> {
         let slot = self.slots.get_mut(usize::from(id.index)).ok_or_else(|| {
             io::Error::new(
@@ -157,7 +157,7 @@ impl LifeControllers {
         }
         Ok(slot.get_or_insert_with(|| LifeState::new(id)))
     }
-    /// CharacterRelease286050 destroys conditions and clears the slot.
+    /// Character release destroys the conditions and clears the slot.
     pub fn release(&mut self, id: ActorId) -> io::Result<()> {
         let slot = self.slots.get_mut(usize::from(id.index)).ok_or_else(|| {
             io::Error::new(

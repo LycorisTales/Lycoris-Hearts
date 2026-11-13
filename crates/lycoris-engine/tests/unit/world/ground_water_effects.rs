@@ -96,9 +96,9 @@ impl Assets {
         model.extend_from_slice(&(attributes.len() as u32).to_le_bytes());
         model.extend_from_slice(&attributes);
         model.extend_from_slice(&stored(b"fixture model"));
-        // GroundEffect295574 requests motion1 from selector2. Its native
-        // IsAnimOn check reads even Kods member2 before queueing; an empty
-        // archive models an absent motion and cannot support this fixture.
+        // The ground effect requests motion 1 from selector 2. Its animation
+        // check reads Kods member 2 even before queueing; an empty archive
+        // models an absent motion and cannot support this fixture.
         let mut animation = b"Kods".to_vec();
         animation.extend_from_slice(&4u32.to_le_bytes());
         for offset in [u32::MAX, u32::MAX, 0, u32::MAX] {
@@ -326,8 +326,8 @@ fn persistent_water_uses_unique_prepared_model_and_updates_only_connect_y_and_ya
         roll: 0.1,
     });
     actor.camera_walk.as_mut().unwrap().centre_x = 99.0;
-    // GroundEffect calls MakeMatrix before display: retain the stale display
-    // cache to ensure the new water offset uses the current root height44.
+    // The ground effect builds its matrix before display: retain the stale
+    // display cache to ensure the new water offset uses the current root height.
     assert_eq!(actor.display_world.unwrap().position.y, 40.0);
     assets.height = Some(28.0);
     world.ground_water_effects_stage(&mut assets, Some(&mut interpreter))?;
@@ -347,7 +347,7 @@ fn persistent_water_uses_unique_prepared_model_and_updates_only_connect_y_and_ya
 }
 
 #[test]
-fn missing_collision_holds_ground_warmup_and_warmup_consumes_one_native_run() -> io::Result<()> {
+fn missing_collision_holds_ground_warmup_and_warmup_consumes_one_run() -> io::Result<()> {
     let (mut world, mut assets, mut interpreter, owner, _) = fixture()?;
     let actor = world.actors.get_mut(owner).unwrap();
     actor.ground_effect_warmup = 3;

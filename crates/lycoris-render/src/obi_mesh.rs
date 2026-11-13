@@ -56,8 +56,8 @@ pub fn search_name(tree: &ssf::Tree<'_>, query: &str) -> Option<usize> {
         .position(|node| node.name.is_some_and(|name| name_matches(name, query)))
 }
 
-/// Where the two bars are in one loaded obi package, and what `Run` stage 2
-/// cached out of them.
+/// Where the two bars are in one loaded obi package, and what the obi
+/// window's update stage 2 cached out of them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ObiNodes {
     /// Index of the `FSS\0` segment in the package's chain — the tree
@@ -546,7 +546,7 @@ fn authored_quad(
 ) -> io::Result<AuthoredQuad> {
     if points.len() != 4 {
         return Err(invalid(format!(
-            "{name} carries a {}-vertex primitive; CObiWindow's bars are quads",
+            "{name} carries a {}-vertex primitive; the obi window's bars are quads",
             points.len()
         )));
     }

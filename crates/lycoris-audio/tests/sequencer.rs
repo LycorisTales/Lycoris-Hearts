@@ -600,7 +600,7 @@ fn held_note_bank() -> io::Result<SeBankSet> {
     banks_with(build(&sequences, &instruments, &one_shot()))
 }
 
-/// `Csd_ sub_04AC` `0x0004AC`-`0x0005B8`, hand-computed.
+/// The sound driver's level ramp, hand-computed.
 ///
 /// A ramp from 127 to 0 over four frames walks `127 + (-127 * n) / 4` with a
 /// MIPS `div`, which truncates toward zero: -31, -63, -95, then the target
@@ -637,9 +637,9 @@ fn the_level_ramp_is_the_modules_own_division() -> io::Result<()> {
     assert_eq!(instant.step(), RampState::Finished);
     assert_eq!(instant.current(), 0);
 
-    // A retrigger latches a new start from wherever the ramp had reached
-    // (`0x0004C4`-`0x0004E0`): 127 + (-127 * 1)/10 = 115, then a two-frame
-    // fade from 115 walks 115 + (-115 * 1)/2 = 58.
+    // A retrigger latches a new start from wherever the ramp had reached:
+    // 127 + (-127 * 1)/10 = 115, then a two-frame fade from 115 walks
+    // 115 + (-115 * 1)/2 = 58.
     let mut restart = LevelRamp::settled(0x7f);
     restart.to(0, 10);
     restart.step();
@@ -742,7 +742,7 @@ fn a_fade_ramps_the_sequence_volume_and_stops_when_it_lands() -> io::Result<()> 
 }
 
 /// The envelope's release is what a note-off starts and what a stop skips:
-/// `Csm_ 0x001C84` keys a voice off and the SPU2 runs `5FC3`'s release, while a
+/// a note-off keys the voice off and the SPU2 runs `5FC3`'s release, while a
 /// sequence stop takes the voice back at once and the mixer drops it.
 #[test]
 fn a_note_off_releases_the_envelope_and_a_stop_takes_the_voice_at_once() -> io::Result<()> {
@@ -794,10 +794,10 @@ fn a_note_off_releases_the_envelope_and_a_stop_takes_the_voice_at_once() -> io::
     Ok(())
 }
 
-/// Csm 000754/001084: four slide steps and the fifth target write; Csd
-/// 000154: a gate of eight expires eight ticks after its note-on.
+/// Portamento takes four slide steps and the fifth writes the target; a gate
+/// of eight expires eight ticks after its note-on.
 #[test]
-fn native_portamento_frames_and_gate_expiry() -> io::Result<()> {
+fn portamento_frames_and_gate_expiry() -> io::Result<()> {
     for (start, note_number, expected) in [
         (60, 72, [5144, 6001, 6858, 7715, 8572]),
         (72, 60, [7714, 6857, 6000, 5143, 4286]),
@@ -864,7 +864,7 @@ fn native_portamento_frames_and_gate_expiry() -> io::Result<()> {
 }
 
 #[test]
-fn usa_lfo_decoded_controllers_change_live_pcm_and_clone_replay_exactly() -> io::Result<()> {
+fn lfo_decoded_controllers_change_live_pcm_and_clone_replay_exactly() -> io::Result<()> {
     let sequence = |depth| Sequence {
         kind: 0,
         priority: 32,

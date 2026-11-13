@@ -134,8 +134,8 @@ fn session_with(words: &[u32]) -> io::Result<PlaybackSession> {
 #[test]
 fn a_model_change_re_resolves_the_facts_for_the_new_model() -> io::Result<()> {
     let mut words = vec![0, 0];
-    // Create and load model 1, then replace it with model 43 — the console
-    // reference input for Jack in 500/13.
+    // Create and load model 1, then replace it with model 43 — the reference
+    // input for Jack in 500/13.
     words.extend(load_model(1141, 1, 1));
     words.extend(command(0x0f, 0, &[]));
     words.extend(load_model(1141, 43, 1));

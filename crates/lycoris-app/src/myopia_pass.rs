@@ -1,12 +1,12 @@
-//! CMosaicFilterForMyopia and the character CMosaicEffectRadi filters both
-//! consume the shared native bucket8 filter texture.
+//! The myopia mosaic filter and the per-character mosaic filters both consume
+//! the shared bucket-8 filter texture.
 use egui_wgpu::wgpu;
 use lycoris_engine::combat::myopia::MyopiaFrame;
 use std::io;
 
 pub(crate) struct MyopiaPass {
     pipeline: wgpu::RenderPipeline,
-    /// The base CFrameFilter TEST (+0x244 clear): ZTST GEQUAL.
+    /// The base frame filter's depth test (test flag clear): ZTST GEQUAL.
     depth_pipeline: wgpu::RenderPipeline,
     source_layout: wgpu::BindGroupLayout,
     source_bind: wgpu::BindGroup,
@@ -46,7 +46,7 @@ impl MyopiaPass {
             immediate_size: 0,
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("USA mosaic REGION_REPEAT and ALPHA44"),
+            label: Some("Mosaic REGION_REPEAT and ALPHA44"),
             source: wgpu::ShaderSource::Wgsl(
                 crate::scene_feedback::sample_frequency_source(
                     include_str!("myopia_pass.wgsl"),
@@ -100,7 +100,7 @@ impl MyopiaPass {
                 cache: None,
             })
         };
-        // Myopia's +0x244 TEST is ZTST ALWAYS; the base filter's is GEQUAL,
+        // Myopia's depth test is ZTST ALWAYS; the base filter's is GEQUAL,
         // a forward-depth LessEqual like the scene's.
         let pipeline = pipeline_for(wgpu::CompareFunction::Always);
         let depth_pipeline = pipeline_for(wgpu::CompareFunction::LessEqual);
@@ -256,7 +256,7 @@ pub(crate) fn registration_keys(
 /// Position, UV, alpha, flags and the composed frame's texel origin.
 const VERTEX_BYTES: u64 = 40;
 
-/// Myopia's SetMosaicLevel(1) mask, carried in the vertex flags like the
+/// Myopia's mosaic level 1 mask, carried in the vertex flags like the
 /// character filters' own level.
 const MYOPIA_MASK: u32 = 0x1f8;
 
@@ -272,12 +272,11 @@ fn canvas_mask(mask: u32) -> u32 {
     ((0xffff_u32 >> top) << top) | mask
 }
 
-/// `CMosaicFilter::PrepareForRendering` 306080: shape 0 is a fan of the
-/// centre, sixteen `(w sin, h cos)` ring points from InitObject's π/8
-/// precious_sincosf table (normalised by the larger half extent) and a
-/// closing `(0, max)` point; shape 1 is the `±w, ±h` strip. Both lie in the
-/// filter's local XY plane at Run's placement, turned to the camera
-/// ([`billboard_world`]), with the base CFrameFilter texture scale 1.
+/// Shape 0 is a fan of the centre, sixteen `(w sin, h cos)` ring points at π/8
+/// steps (normalised by the larger half extent) and a closing `(0, max)`
+/// point; shape 1 is the `±w, ±h` strip. Both lie in the filter's local XY
+/// plane at its placement, turned to the camera ([`billboard_world`]), with
+/// texture scale 1.
 pub(crate) fn mosaic_geometry(
     camera: &lycoris_render::view::GameCamera,
     mosaic: &lycoris_engine::tail_effects::MosaicDraw,
@@ -332,8 +331,7 @@ pub(crate) fn mosaic_geometry(
     )
 }
 
-/// `CMosaicFilter::InitObject` sets object flags 0x1C0 (306780..306790), so
-/// every Run `CHierarchicalObject::Run` (1CE5A0) gives the filter the
+/// The filter is a billboard (object flags 0x1C0): every frame it takes the
 /// camera's pitch and yaw, by the Euler rule billboard nodes use. Its roll
 /// stays the identity posture's zero.
 fn billboard_world(
@@ -433,7 +431,7 @@ pub(crate) fn geometry(
     }
     let distance = camera.screen_scales()[0];
     let point = lycoris_engine::dynamics::transform_point(camera.world(), [0.0, 0.0, distance]);
-    // Run places it `+0x278` along the view; Run's base turns it to the camera.
+    // The filter sits its distance along the view, turned to the camera.
     let half = MyopiaFrame::HALF_EXTENT;
     let points = [
         [-half, -half, 0.0],

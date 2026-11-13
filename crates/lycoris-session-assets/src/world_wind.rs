@@ -46,7 +46,7 @@ pub(crate) fn decode(
             let parent = hierarchy.parents[index]
                 .map(|parent| {
                     matrices[parent].ok_or_else(|| {
-                        io::Error::other("WorldWind MakeMatrix0x001CBCEC unresolved parent")
+                        io::Error::other("world wind node matrix has an unresolved parent")
                     })
                 })
                 .transpose()?;
@@ -64,16 +64,14 @@ pub(crate) fn decode(
             .enumerate()
             .filter(|(_, node)| node.node_type() == 29)
         {
-            let referenced = node.referenced_segment(&segments)?.ok_or_else(|| {
-                io::Error::other("CreateTree0x002529A4 world wind missing payload")
-            })?;
+            let referenced = node
+                .referenced_segment(&segments)?
+                .ok_or_else(|| io::Error::other("world wind node has no payload"))?;
             let data = segments[referenced].payload();
             let f = |offset| -> io::Result<f32> {
                 Ok(f32::from_le_bytes(
                     data.get(offset..offset + 4)
-                        .ok_or_else(|| {
-                            io::Error::other("CreateTree0x00252A24 world wind short payload")
-                        })?
+                        .ok_or_else(|| io::Error::other("world wind payload is short"))?
                         .try_into()
                         .map_err(io::Error::other)?,
                 ))
@@ -85,8 +83,8 @@ pub(crate) fn decode(
                 magnitude: f(0)?,
                 randomness: f(4)?,
                 direction: direction(&matrix.world),
-                // CreateObject0x0024D1AC copies m_dwDefaultForceEmitterID;
-                // .bss0x003ABC98 starts zero. No authored mask in this payload.
+                // A new object copies the default force-emitter id, which
+                // starts zero. No authored mask in this payload.
                 exclusion_mask: 0,
             });
         }

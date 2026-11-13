@@ -5,7 +5,7 @@
 //! log file and [`report_fatal`] shows a message box. A launch from a command
 //! line, a terminal, a batch file or cargo prints there as before, and a
 //! redirect the launcher set up (`2> file`, a pipe) is kept. iOS always logs
-//! to a file. Other hosts keep their standard streams unchanged for now.
+//! to a file. Other hosts keep their standard streams unchanged.
 use std::{
     fs::{self, File, OpenOptions},
     io,

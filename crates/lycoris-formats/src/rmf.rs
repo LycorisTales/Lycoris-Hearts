@@ -1,8 +1,8 @@
 //! Bounded RMF1 message-container reading. Bytes outside packet ranges are retained in Header::raw,
 //! Gap and Rmf::trailing for exact reconstruction.
 //!
-//! The glyph table is an explicit input. The bundled English table is generated from native font
-//! codes and reviewed project-authored display aliases. Callers pass a GlyphTable;
+//! The glyph table is an explicit input. The bundled English table is generated from the game's
+//! font codes and reviewed project-authored display aliases. Callers pass a GlyphTable;
 //! GlyphTable::empty decodes structure only.
 
 use crate::reader::Reader;
@@ -810,21 +810,14 @@ pub fn find_magic(data: &[u8]) -> Option<usize> {
 }
 
 impl<'a> Rmf<'a> {
-    /// The engine never bounds a header read by the payload size.
-    /// `CTalk::AttachData` (`0x002EC790`) checks only the magic and the
-    /// version word (`0x002EC900`-`0x002EC940`); `GetPacketAddress`
-    /// (`0x002EB180`) reads the count at `+0x10` and the one table slot it is
-    /// asked for (`0x002EB1D4`-`0x002EB1F8`); `RmfStart` reads `+0x08`, and
-    /// `+0x0C`/`+0x14` when that is non-zero (`0x002EC270`-`0x002EC2C8`).
-    /// A word or slot past the end of `data` is therefore read from whatever
-    /// memory follows the loaded buffer. For an event script that is the
-    /// heap: `GetScriptAddress` decodes the script into an exact-size
-    /// `operator new[]` block (`0x002C6134`-`0x002C6188`), so the bytes after
-    /// it are allocator padding and the next block's header, which no file
-    /// determines. Each such word reads as zero and each such slot as an
-    /// absent packet, so no packet resolves there: `GetPacketAddress`'s NULL,
-    /// on which `RmfStart` opens no window. Every one is listed in
-    /// [`Rmf::reads_past_payload`]; nothing is refused for it.
+    /// The engine never bounds a header read by the payload size: attaching
+    /// checks only the magic and the version word, a packet lookup reads the
+    /// count at `+0x10` and the one table slot asked for, and opening reads
+    /// `+0x08`, and `+0x0C`/`+0x14` when that is non-zero. A word or slot past
+    /// the end of `data` comes from whatever follows the loaded buffer (for an
+    /// event script, heap bytes no file determines). Each such word reads as
+    /// zero and each such slot as an absent packet, on which no window opens.
+    /// Every one is listed in [`Rmf::reads_past_payload`]; nothing is refused.
     pub fn parse(
         data: &'a [u8],
         options: Options,
@@ -1095,11 +1088,10 @@ fn parse_body<'a>(
     let table_count = reader.u32(4).map_err(read_error)?;
     let entries =
         usize::try_from(table_count).map_err(|_| invalid("packet table count overflow"))?;
-    // `RmfStart` (`0x002EC450`-`0x002EC464`) and `RmfStartSimple`
-    // (`0x002EC0B8`-`0x002EC0D8`) put the stream at `packet + 8 + (count << 2)`
-    // with 32-bit `sll`/`addu` and never compare the count with the packet,
-    // so no count is refused: a table that does not fit is not read, and the
-    // stream is wherever that sum lands.
+    // The stream starts at `packet + 8 + (count << 2)` in 32-bit arithmetic
+    // and the count is never compared with the packet, so no count is
+    // refused: a table that does not fit is not read, and the stream is
+    // wherever that sum lands.
     let stream_offset = usize::try_from(8u32.wrapping_add(table_count.wrapping_mul(4)))
         .map_err(|_| invalid("packet stream offset overflow"))?;
     let table_complete = u64::from(table_count) * 4 + 8 <= raw.len() as u64;

@@ -1,24 +1,24 @@
-//! Command forms whose native effect is confirmed but whose production consumer
+//! Command forms whose effect in the game is confirmed but whose production consumer
 //! does not apply it. This is deliberately a form predicate, not a substitute
 //! for guards that need slot, world, asset, or wait state.
 
 use crate::commands::DecodedCommand;
 
-/// Return the audit finding and affected form before an unsupported command
-/// can be counted as applied. `None` means only that this stateless catalogue
-/// has no finding; it is not a claim of native completeness.
+/// Return the gap code and affected form before an unsupported command can be
+/// counted as applied. `None` means only that this stateless catalogue has no
+/// entry; it is not a claim of completeness.
 pub fn command_gap(command: &DecodedCommand) -> Option<(&'static str, &'static str)> {
     let arg = command.argument;
     let word0 = command.operands.first().copied().unwrap_or(0);
     match command.opcode {
-        // Mode 1 is GameModeChangeProc_Field 2C42C0 outside battle and the
-        // authored battle return inside it; both have World owners.
+        // Mode 1 is the field mode change outside battle and the authored
+        // battle return inside it; both have World owners.
         0x0a if matches!(arg & 0x3f, 3 | 4 | 5) => Some(("FL02", "noncombat game-mode transition")),
-        // Command0E owns its descriptor; nonzero callbacks are checked at dispatch.
-        // Command_18 2CBA40 has no stateless finding: AddParty/ReleaseParty,
-        // the current store and the active bits are owned by World::party_command.
-        // Command_3a 2CE610's CFixObject captures run in world/fix_object.rs
-        // (CCharaFixObjectManager::CharacterRun 284A40).
+        // Command 0x0E owns its descriptor; nonzero callbacks are checked at dispatch.
+        // Command 0x18 has no stateless entry: adding and releasing party
+        // members, the current store and the active bits are owned by
+        // World::party_command. Command 0x3A's fixed-object captures run in
+        // world/fix_object.rs, driven by the character update.
         // Named plays (inline or default object) run per renderer object on
         // the map display owner; the unnamed path owns only the colour rate.
         0x4d => {
@@ -36,20 +36,19 @@ pub fn command_gap(command: &DecodedCommand) -> Option<(&'static str, &'static s
             }
         }
         0x67 if arg >> 4 == 2 => Some(("CB06", "battle-in fade")),
-        // USA2D7B98 writes row r's y to CPersistence+FC+4r. Rows 9..12
-        // reach +120..+12C (world/global_visual/persistence.rs); rows 13
-        // and 14 reach +130/+134, past the 0x130-byte object (new at
-        // 1F561C). The AA store precedes it.
+        // Row r's y goes to the persistence object's row table. Rows 9..12
+        // reach its last fields (world/global_visual/persistence.rs); rows 13
+        // and 14 land past the 0x130-byte object. The AA store precedes it.
         0x68 if arg & 2 != 0
             && command
                 .operands
                 .get(if arg & 1 != 0 { 2 } else { 0 })
                 .is_some_and(|control| control >> 28 > 13) =>
         {
-            Some(("CB10d", "CPersistence rows past the object"))
+            Some(("CB10d", "persistence rows past the object"))
         }
         // Character/default-name sources are not bound to spatial state. The
-        // special character file-SE banks -2/-3 use a native nonspatial path.
+        // special character file-SE banks -2/-3 use a nonspatial path.
         0x75 if arg >> 6 == 1 && !matches!(((word0 >> 16) & 0x1f) as i32, 29 | 30) => {
             Some(("MA02", "resident character positional SE"))
         }
@@ -57,7 +56,7 @@ pub fn command_gap(command: &DecodedCommand) -> Option<(&'static str, &'static s
             Some(("MA02", "default-name background positional SE"))
         }
         // 0x79's character, map-object and camera listeners are captured
-        // like CRadiSound+70 (USA Command79 2D8A40, CRadiSound::Run 2DDEF0).
+        // like the sound owner's own listener.
         0x7a => Some(("MA03", "SE push/pop stack")),
         _ => None,
     }
@@ -71,18 +70,18 @@ pub fn command_gap_in_world(
     if command.opcode == 0x67 {
         let _ = command.operands.first()?;
         if command.argument >> 4 == 2 && world.global_visual.native_dimensions().is_some() {
-            // USA2D7FB0 forwards flags/duration to the concrete BattleIn
-            // owner. Native display dimensions are admitted by main-loop
-            // source proof; an unqualified provider keeps the catalogue gap.
+            // The command forwards flags/duration to the battle-in owner.
+            // Display dimensions are admitted by main-loop source
+            // proof; an unqualified provider keeps the catalogue gap.
             return None;
         }
-        // Preset F reads gpFade slot0's endpoint (USA2D7E28) through
+        // Preset F reads fade slot 0's endpoint through
         // ScriptHost::fade_end_color, so no current-colour form is refused.
     }
     if command.opcode == 0x41 && !world.persons.initialized {
         return None;
     }
-    // These catalogue rows describe candidate effects. Their native admission
+    // These catalogue rows describe candidate effects. Their admission
     // depends on state this boundary cannot prove; defer until that owner can
     // distinguish a successful write from an early return.
     if command.opcode == 0x1f {
@@ -91,10 +90,10 @@ pub fn command_gap_in_world(
     if command.opcode == 0x0a {
         let mode = command.argument & 0x3f;
         if matches!(mode, 1 | 3..=5) {
-            // Camp and Reset1 have concrete stateful owners. Mode1 runs
-            // GameModeChangeProc_Field 2C42C0 from the field or the battle.
+            // Camp and the mode-1 reset have concrete stateful owners. Mode 1
+            // runs the field mode change from the field or the battle.
             // Those consumers qualify the application/background and take
-            // native rejection paths; a catalogue warning cannot preempt them.
+            // their own rejection paths; a catalogue warning cannot preempt them.
             return None;
         }
         if world.map.transition.is_some() {
@@ -113,10 +112,10 @@ pub fn command_gap_in_world(
     let actor_form = match command.opcode {
         0x24 => command_gap(command),
         0x2a => None, // Ordered Move/Connect/Fall owners check their actual dependencies.
-        // Command2A/4,/7 and A0/1,/4,/5 have ordered consumers. Their
+        // Command 0x2A/4,/7 and 0xA0/1,/4,/5 have ordered consumers. Their
         // actual Move/Collision/parent/flag/query dependencies are checked
-        // there, including private animation SCR_DATA callers. A stateless
-        // actor-present guard must not preempt their native early returns.
+        // there, including private animation script callers. A stateless
+        // actor-present guard must not preempt their early returns.
         _ => return command_gap(command),
     }?;
     let (number, variant) = if command.opcode == 0xa0 || command.argument & 1 == 0 {
@@ -125,7 +124,7 @@ pub fn command_gap_in_world(
         let selector = *command.operands.first()?;
         (selector & 0xffff, (selector >> 16) & 0xff)
     };
-    // With no SCR_DATA caller values, local, party, external and variant-byte
+    // With no script caller values, local, party, external and variant-byte
     // abstractions cannot be resolved here. Number zero may inherit a caller
     // default different from World::slot_defaults.
     let (number, variant) = match number {
@@ -149,7 +148,7 @@ pub fn command_gap_in_world(
     Some(actor_form)
 }
 
-/// Forms proved to return through native no-op paths. This is for coverage
+/// Forms proved to return through no-op paths in the game. This is for coverage
 /// reporting; it does not certify any other command as implemented.
 pub fn known_native_noop(command: &DecodedCommand) -> bool {
     use crate::commands::table::CommandRoute;
@@ -160,12 +159,12 @@ pub fn known_native_noop(command: &DecodedCommand) -> bool {
         return true;
     }
     match command.opcode {
-        // 0x0a mode 0 is not a no-op: ChangeGameMode 2C2E88 clears flag 0.
+        // 0x0a mode 0 is not a no-op: the mode change clears flag 0.
         0x0d => command.argument & 7 >= 4,
-        // Command_18 2CBA84 returns on a resolved zero: 9963..9969 and
-        // >=9972 resolve to 0 (2C7A80). A literal 305..9899 is refused by
-        // ReleaseParty 277274, AddParty 2773DC and the current store 2CBAE8;
-        // only the active-bit loop 2CBB00 writes. Zero inherits the default.
+        // Command 0x18 returns on a resolved zero: 9963..9969 and >=9972
+        // resolve to 0. A literal 305..9899 is refused by the party release,
+        // the party add and the current store; only the active-bit loop
+        // writes. Zero inherits the default.
         0x18 => command.operands.first().is_some_and(|word| {
             let number = word & 0xffff;
             matches!(number, 9963..=9969)

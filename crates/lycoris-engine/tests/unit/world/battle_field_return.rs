@@ -123,7 +123,7 @@ fn field_task_end_clears_person_character_slots_for_reentry() -> io::Result<()> 
     person.through_ticks = 5;
     person.includes = [0x0105_0201, 0];
     world.battle_retire_field_task(&mut NoSources, &mut interpreter())?;
-    // USA EnablePersonManager(false) 283270 -> DeleteCharacterSlot 29C1F0.
+    // Disabling the person manager deletes the character slot.
     let person = world.persons.get(304).unwrap();
     assert_eq!(person.phase, 0);
     assert_eq!(person.reaction, 0);
@@ -149,9 +149,9 @@ fn step0_state1_world() -> io::Result<World> {
     Ok(world)
 }
 
-/// CGame Step0 state1 routes on Radi+182 (USA385048). New game writes the
-/// 500/1 startup event and moves on; any other tag stores 3 and stays, and
-/// the repeat re-links the listed CCharaPutManager (2830B0): a console hang.
+/// The game task's first step, state 1, routes on the world's entry tag. New
+/// game writes the 500/1 startup event and moves on; any other tag stores 3
+/// and stays, and the repeat re-links the listed character-put manager: a hang.
 #[test]
 fn step0_routes_new_game_and_stops_where_an_unrouted_tag_hangs() -> io::Result<()> {
     let mut interpreter = interpreter();
@@ -181,8 +181,8 @@ fn step0_routes_new_game_and_stops_where_an_unrouted_tag_hangs() -> io::Result<(
     Ok(())
 }
 
-/// Step0 state0 SetDefaultCameraPara (384F14 -> 27AF70) sizes the lens from
-/// DB+0x3C6C/+0x3C6E, the 576x416 draw buffer, even on the 640x224 display.
+/// The first step's state 0 sets the default camera parameters, sizing the
+/// lens from the 576x416 draw buffer, even on the 640x224 display.
 #[test]
 fn battle_return_step0_sizes_the_camera_from_the_draw_buffer() -> io::Result<()> {
     let mut world = step0_state1_world()?;
@@ -204,16 +204,16 @@ fn battle_return_step0_sizes_the_camera_from_the_draw_buffer() -> io::Result<()>
     Ok(())
 }
 
-/// Step0 route4 runs the Radi+32C tail in its own Run (USA3852DC..385334):
-/// a list-1 result clears the placement's life flag, and the word resets
-/// unless Radi+30B bit7 locks the settings.
+/// Route 4 runs the world's result tail in its own Run: a list-1 result clears
+/// the placement's life flag, and the word resets unless the settings lock
+/// (bit 7) is set.
 #[test]
 fn battle_return_step0_clears_the_initiating_life_flag_in_its_own_run() -> io::Result<()> {
     for (result, locked) in [(0x104u16, false), (0x204, true)] {
         let mut world = step0_state1_world()?;
         world.application.game_mode_tag = 4;
         world.policy.current_character = 0;
-        // The event route keeps the background (3852C0), so no map load.
+        // The event route keeps the background, so no map load.
         let config = &mut world.session_seed.as_mut().unwrap().state.config;
         config.update_application_flag_byte(2, 0, 1)?;
         world.battle.result_word = result;

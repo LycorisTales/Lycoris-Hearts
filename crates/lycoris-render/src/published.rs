@@ -212,7 +212,7 @@ pub fn write_published(
             }
         }
     }
-    // A controller's skipped/absent channel leaves the native object alone.
+    // A controller's skipped/absent channel leaves the object alone.
     // Current sampled rows are write receipts, not a complete hierarchy pose.
     // Install the engine's retained local channels by exact FSS identity before
     // the later option/billboard/dynamics owners. This also survives a picture
@@ -239,10 +239,10 @@ pub fn write_published(
         node.scale_axis = [None; 3];
     }
 
-    // SetVisibility retains object+200. SetValues2201C8..D4 can skip its
-    // apply-once channel while Renderer::Run219160 still reads that object.
-    // Keep the authored gate policy: publishing a retained value does not
-    // enable visibility gating on an object whose native gate is disabled.
+    // A visibility write is retained on the object, and the renderer still
+    // reads it when the apply-once channel is skipped. Keep the authored gate
+    // policy: publishing a retained value does not enable visibility gating
+    // on an object whose gate is disabled.
     for row in published.tracks.object_visibilities() {
         if row.object.tree_offset != tree_offset {
             continue;
@@ -260,8 +260,8 @@ pub fn write_published(
             .visibility = Some(row.value);
     }
 
-    // A sparse/apply-once SAF sample can have no RGBA row while the native
-    // IDOM object still owns its previous +40 colour multiplier. The retained
+    // A sparse/apply-once SAF sample can have no RGBA row while the
+    // IDOM object still owns its previous colour multiplier. The retained
     // quad replaces the modifier multiplier; the normal vertex-colour and
     // renderer colour-rate multiplication below remains unchanged.
     for (index, row) in published.tracks.rgba_modifiers().iter().enumerate() {
@@ -317,7 +317,7 @@ pub fn write_published(
             }
         }
     }
-    // Native +0x214 survives a clip that has no id16..18 row. The session
+    // A target roll survives a clip that has no id16..18 row. The session
     // publishes the selected model's exact FSS identity, so duplicate node
     // names cannot alias each other at this final consumer.
     for roll in &published.target_rolls {
@@ -336,7 +336,7 @@ pub fn write_published(
             .ok_or_else(|| invalid("retained target-roll pose node outside tree"))?
             .target_roll = Some(roll.value);
     }
-    // These values belong to native renderer objects, not to the current
+    // These values belong to the game's renderer objects, not to the current
     // sampled track names. Other FSS segments consume their own rows.
     if let Some(colours) = &published.object_colours {
         for colour in colours
@@ -834,7 +834,7 @@ impl PublishedPoses {
         Ok(())
     }
 
-    /// Apply retained Command32 Scale values to the live selected hierarchy.
+    /// Apply retained command 0x32 scale values to the live selected hierarchy.
     pub fn apply_node_scales<I>(
         &mut self,
         index: usize,
@@ -869,7 +869,7 @@ impl PublishedPoses {
         pose.set_node_visibilities(nodes, values)
     }
 
-    /// Ungated objects with CSsfHandler2::SetVisibility's sticky bit 0x40.
+    /// Ungated objects with the sticky visibility bit 0x40.
     pub fn apply_forced_visibility<I>(
         &mut self,
         index: usize,

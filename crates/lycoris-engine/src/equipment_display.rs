@@ -13,7 +13,7 @@ pub struct DisplayTarget {
     pub character: u32,
     pub variant: u32,
     pub kind: u8,
-    /// Already decoded native mode (authored operation minus one).
+    /// Already decoded display mode (authored operation minus one).
     pub mode: u8,
 }
 pub enum DisplaySelection {
@@ -91,10 +91,10 @@ impl<T: Clone + PartialEq> EquipmentDisplayState<'_, '_, T> {
     }
 }
 
-/// USA GetAbstractionCharacterNumber2C7898..2C7970, equipment branch only.
-/// `identities` must retain native slot order, including unused entries.
+/// Resolves an equipment display reference to its character number.
+/// `identities` must retain the game's slot order, including unused entries.
 /// The owner resolves a primary handle to its live identity; stale handles are
-/// errors, not an excuse to run the native null-pointer fallback.
+/// errors, not an excuse to run the game's null-pointer fallback.
 pub fn resolve_equipment_reference<T: Clone + PartialEq>(
     reference: u32,
     defaults: (u16, u16),

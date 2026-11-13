@@ -76,7 +76,7 @@ fn foot_fixture() -> io::Result<(World, ActorId, FootAssets)> {
 
 fn native_walk(world: &mut World, assets: &mut FootAssets, sync: f32) -> io::Result<()> {
     use crate::animation_driver::AnimationStage::*;
-    // Native movement and ground audio share gfSyncCount. Move's input reads
+    // Movement and ground audio share the sync count. Move's input reads
     // the world clock; keep it equal to this explicitly selected stage clock.
     world.game_speed = sync / world.policy.frame_scale;
     world.run_actor_stages(
@@ -89,7 +89,7 @@ fn native_walk(world: &mut World, assets: &mut FootAssets, sync: f32) -> io::Res
 }
 
 #[test]
-fn native_walk_sounds_pending_step_before_collision_and_consumes_differ() -> io::Result<()> {
+fn walk_sounds_pending_step_before_collision_and_consumes_differ() -> io::Result<()> {
     let (mut world, id, mut assets) = foot_fixture()?;
     assert!(world.actors.get_mut(id).unwrap().movement.straight_move(
         crate::movement::straight_set_param([6.0, 0.0, 0.0, 1.0], None, None, None, 100.0),
@@ -102,8 +102,8 @@ fn native_walk_sounds_pending_step_before_collision_and_consumes_differ() -> io:
             assets.probes.clear();
         }
         native_walk(&mut world, &mut assets, 2.0)?;
-        // GroundEffect6800 reads the previous collision contact and the
-        // pre-reflection foot node. Differ12 / sync2 is walking speed6.
+        // The ground effect (6800) reads the previous collision contact and the
+        // pre-reflection foot node. Differ 12 at sync 2 is walking speed 6.
         assert_eq!(assets.probes, vec![[0.0; 3]]);
         let steps: Vec<_> = world
             .audio_requests
@@ -153,8 +153,8 @@ fn placed_hero_rests_so_its_previous_pose_sounds_no_step() -> io::Result<()> {
     native_walk(&mut world, &mut assets, 1.0)?;
     assert_eq!(bank_eight_steps(&world), vec![0]);
 
-    // The time transition's ChangeMap re-runs SettingMap, whose placement arm
-    // calls InhibitionCharacter on the hero (USA274A48 -> 290110).
+    // The time transition's map change re-runs map setting, whose placement arm
+    // inhibits the hero's ground effects.
     let (mut world, id, mut assets) = foot_fixture()?;
     world.entry_stand = Some(crate::trigger_entry::EntryStand {
         character: 1062,
@@ -192,9 +192,9 @@ fn placed_hero_rests_so_its_previous_pose_sounds_no_step() -> io::Result<()> {
 
 #[test]
 fn jump_and_fall_sections_drop_foot_history_before_landing() -> io::Result<()> {
-    // USA ChrGroundEffectRun2948C8..2948F4: FallControl (Move+160) section
-    // +84 in 2..6 branches to 294FD0, clearing the 4-bit foot history before
-    // the foot loop; sections outside it test the feet as usual.
+    // The ground effect run: a fall control section in 2..6 clears the 4-bit
+    // foot history before the foot loop; sections outside it test the feet as
+    // usual.
     for (section, steps) in [(1u8, vec![0u32]), (2, vec![]), (6, vec![]), (7, vec![0])] {
         let (mut world, id, mut assets) = foot_fixture()?;
         world.actors.get_mut(id).unwrap().fall = Some(crate::fall_control::FallController {
@@ -211,9 +211,8 @@ fn jump_and_fall_sections_drop_foot_history_before_landing() -> io::Result<()> {
 
 #[test]
 fn surface_twelve_landings_ripple_even_when_the_sound_bit_mutes_the_step() -> io::Result<()> {
-    // USA m_GroundTypeData row 12 +0x15 bit 0 (294DD0): the ripple draws one
-    // gdwFastRandomSeed yaw before the sound, which attribute +0x0B bit 6
-    // alone suppresses (294ED8..294EE4).
+    // Ground type table row 12, +0x15 bit 0: the ripple draws one fast-random
+    // yaw before the sound, which attribute +0x0B bit 6 alone suppresses.
     for (surface, draws) in [(12u32, 1u32), (1, 0)] {
         let (mut world, id, mut assets) = foot_fixture()?;
         let actor = world.actors.get_mut(id).unwrap();
@@ -239,8 +238,8 @@ fn surface_twelve_landings_ripple_even_when_the_sound_bit_mutes_the_step() -> io
 
 #[test]
 fn landing_pulse_thuds_by_walk_height_and_water_rows_restart_the_wet_countdown() -> io::Result<()> {
-    // USA 2951C0..2952B4: FallControl+85 bit0 plays bank 0 sequence
-    // 0x48 + walk height / 100 (at most 3) on the root, off water rows.
+    // A fall control flag bit 0 plays bank 0 sequence 0x48 + walk height /
+    // 100 (at most 3) on the root, off water rows.
     let (mut world, id, mut assets) = foot_fixture()?;
     let actor = world.actors.get_mut(id).unwrap();
     actor.fall = Some(crate::fall_control::FallController {
@@ -268,7 +267,7 @@ fn landing_pulse_thuds_by_walk_height_and_water_rows_restart_the_wet_countdown()
         .collect();
     assert_eq!(landings, vec![0x4A]);
 
-    // 294880: a water row restarts +E8 at 180; other rows count it down by
+    // A water row restarts the wet timer at 180; other rows count it down by
     // sync, and wet footprints follow while it stays positive.
     let actor = world.actors.get_mut(id).unwrap();
     actor.fall = None;
@@ -329,7 +328,7 @@ fn a_foot_sounds_once_when_an_authored_node_returns_to_the_landscape() {
 }
 
 #[test]
-fn retail_surface_gait_and_speed_choose_the_bank_eight_sequence_id() {
+fn surface_gait_and_speed_choose_the_bank_eight_sequence_id() {
     assert_eq!(footstep_id(1, 3, 7.99), Some(3));
     assert_eq!(footstep_id(2, 3, 8.0), Some(21));
     assert_eq!(footstep_id(0, 3, 99.0), None);

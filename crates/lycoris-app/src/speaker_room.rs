@@ -4,7 +4,7 @@
 //! listener (node 19), Flau (node 1), a centre speaker and four speaker groups
 //! (nodes 25, 8, 11 and 5: front right, front left, rear left, rear right),
 //! each a stand mesh and a particle emitter. Its own RMAC camera (node 17)
-//! looks down at node 18 from behind the listener. No retail menu draws it;
+//! looks down at node 18 from behind the listener. No game menu draws it;
 //! Settings shows it behind the Speaker Settings window, through that camera,
 //! with the four speaker groups moved to the configured angles. The floor's
 //! painted prompts stay, with × and ○ swapped to the menu's own buttons.
@@ -31,7 +31,7 @@ use std::{io, sync::Arc};
 
 const ADDRESS: &str = "1815#0.1/1~0";
 const NODE_LIMIT: usize = 65536;
-/// Speaker group nodes in config+854 order (atan2(z, x) slots).
+/// Speaker group nodes in the config's speaker order (atan2(z, x) slots).
 const SPEAKER_NODES: [usize; 4] = [25, 8, 11, 5];
 const LISTENER_NODE: usize = 19;
 /// Flau's card group, the voice the player walks round the listener.

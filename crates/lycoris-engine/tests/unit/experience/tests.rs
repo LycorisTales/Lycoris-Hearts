@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn native_growth_clamps_stats_without_healing_current_hp() {
+fn growth_clamps_stats_without_healing_current_hp() {
     let mut record = PersonalData::cleared();
     let b = record.prefix_mut();
     set_i32(b, 0, 75);

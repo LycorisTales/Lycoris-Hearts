@@ -45,7 +45,7 @@ fn nested_volty_lifts_steps_rows_drops_and_rebuilds_sections() {
     assert_eq!(personal.volty.unwrap().row, 2);
     assert!(
         !personal.volty.unwrap().accepts_input(),
-        "SetMove(6) between rows"
+        "a six-frame move runs between rows"
     );
     menu.tick_animation(6.0);
     let personal = menu.status_personal.as_mut().unwrap();
@@ -183,7 +183,7 @@ fn camp_saves_hero_only_with_live_field_task_then_restores() {
 }
 
 #[test]
-fn six_tag_menu_enters_native_pages_and_settings_requires_child_completion() {
+fn six_tag_menu_enters_its_pages_and_settings_requires_child_completion() {
     let mut menu = CampMenu::default();
     assert!(!menu.start(4));
     assert!(menu.start(3));
@@ -259,7 +259,7 @@ fn castle_floor_number_slides_out_then_in_and_recreates_the_plan() {
     number.run(1.0);
     assert_eq!(number.slide(), None);
 
-    // SetFloorNumber up: exit slide 0x2A4, plan deleted at once.
+    // Floor number up: exit slide 0x2A4, plan deleted at once.
     number.set_floor(2);
     assert_eq!(number.slide(), Some((0x2A4, 0.0)));
     assert_eq!(number.plan(), None);
@@ -335,17 +335,17 @@ fn last_ask_yes_blocks_the_triangle_exit_until_the_action_child_is_deleted() {
     assert!(menu.start_items_last_ask());
     assert!(menu.finish_items_last_ask(true));
     assert!(menu.no_exit_shortcut);
-    assert!(!menu.exit_shortcut(), "Run 0x4115D8 skips Triangle");
+    assert!(!menu.exit_shortcut(), "the menu skips Triangle");
     assert_eq!(menu.request, None);
 
-    // No leaves the flag alone; starting the camp clears it (state_Loading).
+    // No leaves the flag alone; starting the camp clears it (its loading state).
     assert!(menu.start(3));
     assert!(!menu.no_exit_shortcut);
 }
 
-/// CRadiPointCursor::Init USA4150C8..415290: the arrow (object 2) is hidden
-/// when the record's arrow byte is zero and when GetCharaSlot(current, 0)
-/// finds no character (415268); otherwise it is rotated.
+/// The point cursor: the arrow (object 2) is hidden when the record's arrow
+/// byte is zero and when the current character slot finds no character;
+/// otherwise it is rotated.
 #[test]
 fn point_cursor_arrow_hides_without_the_current_character() {
     let point = crate::message::warp::WarpPoint {
@@ -372,7 +372,7 @@ fn point_cursor_arrow_hides_without_the_current_character() {
     assert_eq!(map.marker.unwrap().arrow(), Some(0.0));
 }
 
-/// CRadiWorldMapDisp::SetSpriteStatus USA416110..416224: each flagged kind-1
+/// The world map display: each flagged kind-1
 /// record makes its own warp icon in record order, so two records with the
 /// same id give two icons at their own positions.
 #[test]

@@ -135,7 +135,7 @@ fn displaced_effective_ticks_keep_the_original_play_stop_order_and_stamps() -> i
 }
 
 #[test]
-fn an_explicit_stop_retains_audible_sources_through_native_zero_landing() -> io::Result<()> {
+fn an_explicit_stop_retains_audible_sources_through_the_zero_landing() -> io::Result<()> {
     let mut stream = VoiceStream::new(800);
     let mut first = VoiceRequest::new(1, 1).unwrap();
     first.key |= 1;

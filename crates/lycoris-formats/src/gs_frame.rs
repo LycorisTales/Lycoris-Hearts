@@ -833,7 +833,7 @@ impl FrameRead {
     }
 }
 
-/// Which of the two reads is the picture the console put on the screen.
+/// Which of the two reads is the picture the GS put on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PresentedPicture {
@@ -1088,7 +1088,7 @@ pub struct BufferExtent {
     pub whole_frame_fits: Option<bool>,
 }
 
-/// Both reads of one freeze, with which of them the console presented.
+/// Both reads of one freeze, with which of them the GS presented.
 #[derive(Debug, Clone)]
 pub struct FullFrameDecode {
     pub field: DisplayedFrame,

@@ -5,7 +5,7 @@ use std::{fmt, io};
 pub enum AccuracyPolicy {
     #[default]
     Strict,
-    /// Explicit inspection policy; continuation is not native acceptance.
+    /// Explicit inspection policy; continuing does not mean the game accepts it.
     Preview,
 }
 

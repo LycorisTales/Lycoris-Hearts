@@ -25,7 +25,7 @@ fn polynomial_reduction_matches_axes_and_quadrants() -> std::io::Result<()> {
         // The degree-13 sine polynomial omits x^15/15!. Reduction is to
         // (-pi, pi), so this mathematical bound includes that remainder plus
         // 3e-6 for stored coefficient and host-f32 arithmetic errors here.
-        // This is explicitly not a console bit oracle.
+        // This is a mathematical bound, not a bit-exact reference.
         let bound = (std::f64::consts::PI.powi(15) / 1_307_674_368_000.0) as f32 + 3e-6;
         assert!((cosine - angle.cos()).abs() < bound, "cos {angle}");
         assert!((sine - angle.sin()).abs() < bound, "sin {angle}");

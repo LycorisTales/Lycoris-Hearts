@@ -1,13 +1,13 @@
 //! Game data built into the code rather than read from the disc. Each item
-//! names where the game keeps it; the USA and Japan releases carry the same
-//! bytes for every item here.
+//! names the file the game keeps it in; the USA and Japan releases carry the
+//! same bytes for every item here.
 
 /// LBA of the scrambled file TOC on the disc. The boot executable encodes it
-/// as a `lui v0`/`ori v0` pair; USA SLUS-21262 and Japan SLPM-65800 share it.
+/// as a `lui v0`/`ori v0` pair; the USA and Japan executables share it.
 pub const TOC_LBA: u32 = 0x0007_8d83;
 
 /// The message font's text CLUT: 64 stored words, before unswizzling, from
-/// decoded disc file 2 (step0_00) at 0x1AD750 (USA) / 0x1AD4D0 (Japan).
+/// decoded disc file 2.
 pub const TEXT_CLUT_WORDS: [u32; 64] = [
     0x00000000, 0x00141d2c, 0x80141d2c, 0x60141d2c, 0x17141d2c, 0x3b141d2c, 0x802b3643, 0x80405060,
     0x00000000, 0x10505050, 0x20505050, 0x30505050, 0x40505050, 0x50505050, 0x60505050, 0x70505050,
@@ -19,7 +19,6 @@ pub const TEXT_CLUT_WORDS: [u32; 64] = [
     0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
 ];
 
-/// `ucSystemTextureDat`: the complete FIS of the 512x256 PSMT8 page the
-/// message cursor and script sprites sample, from decoded disc file 2
-/// (step0_00) at 0x18BF00 (USA) / 0x18BC80 (Japan).
+/// The system texture: the complete FIS of the 512x256 PSMT8 page the
+/// message cursor and script sprites sample, from decoded disc file 2.
 pub static SYSTEM_PAGE: &[u8; 132096] = include_bytes!("embedded/system_page.bin");

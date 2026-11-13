@@ -19,8 +19,8 @@ fn rejects_zero_stride_and_truncated_records() {
     );
 }
 
-/// CCampOtherData::SetupTecData USA31BDC8..31BEAC: a file with no matching
-/// record leaves the slot empty and the caller carries on.
+/// A technique file with no matching record leaves the slot empty and the
+/// caller carries on.
 #[test]
 fn no_matching_record_is_an_empty_slot() {
     let mut data = vec![0; 40];

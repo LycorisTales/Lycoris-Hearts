@@ -128,7 +128,7 @@ fn a_tile_past_page_one_half_zero_reads_on_into_member_three() -> io::Result<()>
         .ok_or_else(|| io::Error::other("no page 1 half 1 tile 0"))?;
     assert_eq!(page.tile_count(), 2);
     assert_eq!(page.readable_tiles(), 4);
-    // MallocHigh's header for member 3's 512 bytes, then its first 480.
+    // The high-heap allocation header for member 3's 512 bytes, then its first 480.
     let read = page
         .tile(2)
         .ok_or_else(|| io::Error::other("tile 2 not read on"))?;
@@ -171,7 +171,8 @@ fn glyph_routing_covers_every_source_and_refuses_control_words() {
         assert_eq!(glyph_page_slot(word, 1), None);
     }
 
-    // Sources 0 and 1 follow mes+0x0C; 2 and 3 are forced to font page 0.
+    // Sources 0 and 1 follow the message's font page; 2 and 3 are forced to
+    // font page 0.
     let slot = |word, page| glyph_page_slot(word, page);
     assert_eq!(
         slot(0x0111, 1),

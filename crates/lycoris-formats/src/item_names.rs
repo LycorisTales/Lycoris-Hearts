@@ -1,21 +1,15 @@
 //! The item name table (parameter kind 6, disc file 24, one SLZ block): one
 //! fixed-size record per item holding its name as glyph words, the words
 //! message text uses ([`crate::message_text`]), ended by a zero word unless
-//! the name fills the record.
+//! the name fills the record. USA records are 42 bytes (21 words), Japanese
+//! ones 32 bytes (16 words).
 //!
-//! - USA (and debug) records are 42 bytes, 21 words; the Japanese release's
-//!   are 32 bytes, 16 words. These are the engine's own copy limits
-//!   (`lycoris-session-assets` `item_names::item_layout`).
-//! - Word 1 is a space, as in message text. The words are font positions,
-//!   not Shift-JIS: the release's [`GlyphCodec`] gives them characters (the
-//!   reviewed English table for the USA disc, the font's own Shift-JIS
-//!   tables for the Japanese one).
-//!
-//! A name as text: characters for glyphs, a space for word 1,
-//! `{glyph:XXXX}` for any other word (one with no character, or not the
-//! codec's canonical word for its character), and `{{` / `}}` for literal
-//! braces. Bytes after the terminating word are kept apart as the name's
-//! tail, so the text and the tail give the record back byte for byte.
+//! Word 1 is a space. The words are font positions, not Shift-JIS: the
+//! release's [`GlyphCodec`] gives them characters. As text, a name is
+//! characters for glyphs, a space for word 1, `{glyph:XXXX}` for any other
+//! word (one with no character, or not the codec's canonical word for its
+//! character), and `{{` / `}}` for literal braces. Bytes after the terminating
+//! word are kept apart as the name's tail, so text and tail give the record back.
 use crate::message_text::GlyphCodec;
 use lycoris_core::GameBuild;
 use std::io;

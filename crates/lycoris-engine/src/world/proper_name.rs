@@ -24,7 +24,7 @@ impl World {
             .map(|person| person.proper_name_words())
     }
 
-    /// Every live personal name, for the windows' SetCharaName323A58. A
+    /// Every live personal name, for the windows' character names. A
     /// session without persistent people publishes none.
     pub(super) fn live_personal_names(&self) -> crate::message::camp_windows::PersonalNames {
         let Some(seed) = self.session_seed.as_ref() else {

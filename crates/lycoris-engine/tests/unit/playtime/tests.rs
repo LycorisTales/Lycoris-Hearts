@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn checkpoint_retains_fraction_and_native_saturation() {
+fn checkpoint_retains_fraction_and_saturation() {
     let mut clock = PlayTime::new(PlayTime::MAX_SECONDS - 1);
     for _ in 0..59 {
         clock.advance();

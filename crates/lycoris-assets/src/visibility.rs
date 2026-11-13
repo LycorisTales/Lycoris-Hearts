@@ -1,4 +1,4 @@
-//! Hierarchical visibility recovered from USA engine 0x1E0D20..0x1E0E1C.
+//! Hierarchical visibility of scene objects.
 use std::io;
 
 /// Runtime fields, not inferred directly from an authored FSS record.
@@ -23,11 +23,10 @@ impl VisibilityNode {
     }
 }
 
-/// Type-1 SPF object, any shadow class: CreateTree's volume (USA 23AB44) and
-/// projected (23AC98) branches rejoin the ordinary one at 23ADC0, so their
-/// visibility fields load the same way. This models visibility fields, not
-/// full polygon/texture/task initialization. Type 1 never reads the emitter
-/// payload byte.
+/// Type-1 SPF object, any shadow class: the volume and projected shadow
+/// branches rejoin the ordinary one, so their visibility fields load the same
+/// way. This models visibility fields, not full polygon/texture/task
+/// initialization. Type 1 never reads the emitter payload byte.
 pub fn load_spf_visibility(
     nodes: &mut [VisibilityNode],
     index: usize,
@@ -57,33 +56,32 @@ pub fn load_volume_visibility(
     load_object_visibility(nodes, index, authored, handler, mode, max_depth, 0)
 }
 
-/// The visibility-relevant writes of each object class CSsfHandler::CreateTree
-/// (USA 23A480) builds from an FSS record. Constructor state is
-/// CHierarchicalObject's (1CEFF0): `+0x6c` 0x10, `+0x200` 1.0, `+0x20c`
-/// 0x1ff, no parent; CParticleEmitter's constructor (1FF570) keeps it.
+/// The visibility-relevant writes of each object class the scene tree builds
+/// from an FSS record. A hierarchical object starts with object flags 0x10,
+/// local visibility 1.0, hierarchy flags 0x1ff and no parent; a particle
+/// emitter keeps that state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FssVisibilityBranch {
-    /// Parent `+0x208` and hierarchy flags `+0x20c` only, through
-    /// SetStandardParameter (2328A0): category 1 type 4 (23A7CC), the
-    /// CLodGroup category 1 type 7 (23A854) and the deflector type 12
-    /// (23C6C8). Type 5 (23BF40..23BFD0) writes the same two fields directly.
-    /// No SetVisibility, so `+0x200` and `+0x6c` keep constructor values.
+    /// Parent and hierarchy flags only, through the standard parameters:
+    /// category 1 type 4, the LOD group category 1 type 7 and the deflector
+    /// type 12. Type 5 writes the same two fields directly. Visibility is not
+    /// set, so the local visibility and object flags keep constructor values.
     Standard,
-    /// Types 6/9 (23BFF8): `+0x6c |= 0x20` for attribute 8 (23C044), then
-    /// SetStandardParameter (23C080) and SetVisibility(+0x20) (23C094).
+    /// Types 6/9: object flags `|= 0x20` for attribute 8, then the standard
+    /// parameters and the visibility set from the authored value.
     Plain,
-    /// Type 1 (23AB20): every branch joins 23ADC0; `+0x6c` is replaced from
-    /// the attributes (23B000..23B218), and SetVisibility (23B354) runs
-    /// before SetStandardParameter (23B36C) installs the parent.
+    /// Type 1: every branch joins; the object flags are replaced from the
+    /// attributes, and visibility is set before the standard parameters
+    /// install the parent.
     Mesh,
-    /// Type 8 CLodGroup member (23B3A8): the same `+0x6c` replacement
-    /// (23B478..23B694), but SetStandardParameter (23B868) runs before
-    /// SetVisibility (23B874), so the new parent is inherited.
+    /// Type 8 LOD group member: the same object-flag replacement, but the
+    /// standard parameters run before visibility is set, so the new parent is
+    /// inherited.
     LodMember,
-    /// Type 10 CParticleEmitter (23C0C8): SetStandardParameter (23C124),
-    /// then `+0x6c |= 0x80/0x100/0x200/0x20` for attributes
-    /// 0x10/0x20/0x40/8 (23C12C..23C20C). No SetVisibility: `+0x200` stays
-    /// 1.0 and bit 0x40 is not computed at load.
+    /// Type 10 particle emitter: the standard parameters, then object flags
+    /// `|= 0x80/0x100/0x200/0x20` for attributes 0x10/0x20/0x40/8. Visibility
+    /// is not set: the local visibility stays 1.0 and bit 0x40 is not computed
+    /// at load.
     ParticleEmitter,
 }
 
@@ -99,12 +97,12 @@ fn fss_visibility_branch(category: u8, node_type: u8) -> Option<FssVisibilityBra
     })
 }
 
-/// CreateTree's particle-emitter `+0x6c` additions (USA 23C12C..23C20C).
+/// The particle emitter's object-flag additions, as (attribute, flag) pairs.
 const EMITTER_OBJECT_FLAGS: [(u32, u16); 4] =
     [(0x10, 0x80), (0x20, 0x100), (0x40, 0x200), (8, 0x20)];
 
-/// CreateTree's `+0x6c` replacement for SPF mesh objects (type 1 USA
-/// 23B000..23B218, type 8 23B478..23B694).
+/// The object flags of SPF mesh objects (types 1 and 8), from the authored
+/// attributes.
 fn mesh_object_flags(authored_flags: u32) -> u16 {
     let mut flags = 0;
     for (source, destination) in [
@@ -125,11 +123,11 @@ fn mesh_object_flags(authored_flags: u32) -> u16 {
     flags
 }
 
-/// The byte CreateTree's particle-emitter arm tests at USA 23C210: `+0x2c`
-/// of the payload at package base + record `+0x08` + 0x10 (23C0EC..23C0F8,
-/// the chain header skipped). Retail reads that address directly, so this
-/// finds the byte by package offset in whichever segment holds it; an
-/// address outside every segment reads as zero (the bit stays clear).
+/// The byte a particle emitter tests: `+0x2c` of the payload at package
+/// base + record `+0x08` + 0x10 (the chain header skipped). That address is
+/// read directly, so this finds the byte by package offset in whichever
+/// segment holds it; an address outside every segment reads as zero (the bit
+/// stays clear).
 #[must_use]
 pub fn emitter_payload_byte(
     authored: &lycoris_formats::ssf::Node<'_>,
@@ -152,9 +150,9 @@ pub fn emitter_payload_byte(
         .unwrap_or(0)
 }
 
-/// Load one FSS object's visibility fields the way CreateTree's branch for
-/// its class does. A class CreateTree builds no hierarchical object for is
-/// refused; callers degrade. `emitter_payload` is
+/// Load one FSS object's visibility fields the way the scene tree's branch
+/// for its class does. A class with no hierarchical object is refused;
+/// callers degrade. `emitter_payload` is
 /// [`emitter_payload_byte`] for the record (read only by type 10).
 pub fn load_object_visibility(
     nodes: &mut [VisibilityNode],
@@ -196,7 +194,7 @@ pub fn load_object_visibility(
                     loaded.object_flags |= destination;
                 }
             }
-            // 23C210..23C230: payload byte +0x2c non-zero sets bit 4.
+            // A non-zero payload byte +0x2c sets bit 4.
             if emitter_payload != 0 {
                 loaded.object_flags |= 4;
             }

@@ -14,8 +14,9 @@ pub struct Grant {
     pub item: u32,
 }
 
-/// ItemAdd0x393230. The host invokes this once, synchronously with parameter7.
-/// Money is personal+5C; item banks are the same PersonalInventory Command19 owns.
+/// Adds the item. The host invokes this once, synchronously with parameter 7.
+/// Money is the personal money field; item banks are the same personal inventory
+/// script command 19 owns.
 pub fn grant(
     request: Grant,
     inventory: &mut PersonalInventory,
@@ -50,9 +51,8 @@ pub fn grant(
     Ok(inventory.set_possession_item(table, request.item, 1)? >= 0)
 }
 
-/// `(float)(u32)value` as InitTextPos converts a width (USA392768..392794,
-/// 3928A8..3928D4): a negative word is halved with its low bit kept,
-/// converted and doubled.
+/// `(float)(u32)value` as a width is converted: a negative word is halved with
+/// its low bit kept, converted and doubled.
 fn unsigned_to_float(value: i32) -> f32 {
     use crate::camera_runtime::r5900;
     if value >= 0 {
@@ -63,8 +63,7 @@ fn unsigned_to_float(value: i32) -> f32 {
     r5900::add_register(half, half)
 }
 
-/// `CItemGetWindowManager::CItemGetCard::InitTextPos` USA392630 for an item
-/// (parameter +0x40 == 0, 3926D8..3927CC): the caption (object 6) and the
+/// Text positions for an item (parameter 0): the caption (object 6) and the
 /// name (object 5) as one row centred on the plate (object 2). `x0 =
 /// (float)(plate_width - caption - name) / 2.0 + plate_x`; the caption takes
 /// `cvt.w.s(x0)`, the name `cvt.w.s(x0 + caption)`, each stored as a
@@ -82,12 +81,11 @@ pub fn item_text_positions(plate_x: i32, plate_width: i32, caption: i32, name: i
     [caption_x, r5900::cvt_w_s(x) as i16]
 }
 
-/// InitTextPos for money (parameter +0x40 == 1, 3927D0..392984): the row is
-/// the caption (object 6), the number's shown digits (object 3, `visible`,
-/// sub_3220D0) and the currency mark (object 4). The caption takes
-/// `cvt.w.s(x0)`; the number object starts `caption - (number_width -
-/// visible)` further on, so its blank leading digits stand under the
-/// caption; the mark follows the whole number object. Answers
+/// Text positions for money (parameter 1): the row is the caption (object 6),
+/// the number's shown digits (object 3, `visible`) and the currency mark
+/// (object 4). The caption takes `cvt.w.s(x0)`; the number object starts
+/// `caption - (number_width - visible)` further on, so its blank leading digits
+/// stand under the caption; the mark follows the whole number object. Answers
 /// `[caption_x, number_x, mark_x]`.
 #[must_use]
 pub fn money_text_positions(
@@ -191,7 +189,7 @@ impl ItemGetWindow {
     pub fn take_grant(&mut self) -> Option<Grant> {
         self.pending_grant.take()
     }
-    /// OnSetParameter0x3940D8 publishes1 on grant,2 on capacity refusal.
+    /// Publishes 1 on grant, 2 on capacity refusal.
     pub fn resolve_grant(&mut self, granted: bool) {
         self.result = if granted { 1 } else { 2 };
         if self.opened {
@@ -229,7 +227,7 @@ impl ItemGetWindow {
 
         self.pending_sounds.push(6);
     }
-    /// Drain the native bank-0 KEEPSE ids emitted since the previous drain.
+    /// Drain the bank-0 KEEPSE ids emitted since the previous drain.
     pub fn take_sounds(&mut self) -> Vec<u16> {
         std::mem::take(&mut self.pending_sounds)
     }
@@ -238,9 +236,9 @@ impl ItemGetWindow {
     pub const fn window_status(&self) -> i32 {
         self.visible as i32 | ((self.suspended as i32) << 1)
     }
-    /// `cross_held` is Cross in the Run's held pad word: CItemGetCard::Work
-    /// (USA392A20) reads Radi+0x528 & 0x4000 itself, so a press another
-    /// window also reads (the money card snapping its roll) still closes it.
+    /// `cross_held` is Cross in the update's held pad word: the card reads the
+    /// held word itself, so a press another window also reads (the money card
+    /// snapping its roll) still closes it.
     pub fn run(&mut self, sync: f32, input: Option<WindowInput>, cross_held: bool) {
         if self.suspended {
             return;

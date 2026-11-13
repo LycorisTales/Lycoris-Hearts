@@ -99,21 +99,21 @@ fn transparency(layer: u8, transparent: bool) -> TransparencyInputs {
     }
 }
 
-/// `CParticleEngine::IsTransparent`, USA 202260..202328, arm by arm.
+/// The engine's transparency bucket, arm by arm.
 #[test]
 fn is_transparent_takes_its_overrides_before_the_layer() {
-    // 2022CC..202320: the layer switch, reached only through a set +0xAEE.
+    // The layer switch, reached only through a set transparent flag.
     assert_eq!(transparent_bucket(transparency(0, true)), 1);
     assert_eq!(transparent_bucket(transparency(1, true)), 5);
     assert_eq!(transparent_bucket(transparency(2, true)), 2);
     assert_eq!(transparent_bucket(transparency(3, true)), 3);
     // A layer past 3 falls out of the switch with the default still stored.
     assert_eq!(transparent_bucket(transparency(4, true)), 0);
-    // 2022C0: a clear +0xAEE keeps the default whatever the layer is.
+    // A clear transparent flag keeps the default whatever the layer is.
     for layer in 0..=4 {
         assert_eq!(transparent_bucket(transparency(layer, false)), 0);
     }
-    // 202260..20226C: the default is 2 once +0x210 is set.
+    // The default is 2 once the extend-transparent flag is set.
     let extended = TransparencyInputs {
         extend_transparent: true,
         ..transparency(1, false)
@@ -127,19 +127,19 @@ fn is_transparent_takes_its_overrides_before_the_layer() {
         }),
         2
     );
-    // 2022A8: the filter renderer, ahead of the +0xAEE gate.
+    // The filter renderer, ahead of the transparent flag.
     let filter = TransparencyInputs {
         renderer: 5,
         ..transparency(1, false)
     };
     assert_eq!(transparent_bucket(filter), 8);
-    // 202290: +0x6C bit 0x1000, ahead of the renderer.
+    // The forced-transparent flag (bit 0x1000), ahead of the renderer.
     let forced = TransparencyInputs {
         forced_transparent: true,
         ..filter
     };
     assert_eq!(transparent_bucket(forced), 7);
-    // 202270: +0x59D bit 4, ahead of everything but the default store.
+    // The runtime layer flag (bit 4), ahead of everything but the default store.
     let runtime = TransparencyInputs {
         runtime_layer: true,
         ..forced
@@ -147,7 +147,7 @@ fn is_transparent_takes_its_overrides_before_the_layer() {
     assert_eq!(transparent_bucket(runtime), 10);
 }
 
-/// `SetAttribute` USA 2004A8..200500: what reaches engine `+0xAEE`.
+/// What the attribute set stores in the engine's transparent flag.
 #[test]
 fn the_transparent_gate_is_the_pass_bytes_or_the_blend_index() {
     let flagged = ElementTransparency {
@@ -176,8 +176,8 @@ fn particle_depth_writes_follow_the_packet_flag_or_the_blend_index() {
         any_pass: false,
         any_of_four: false,
     };
-    // A byte past the pass count still counts: PrepareForRendering loads all
-    // four of +0x0C..+0x0F.
+    // A byte past the pass count still counts: all four of +0x0C..+0x0F are
+    // loaded.
     let fourth_only = ElementTransparency {
         any_pass: false,
         any_of_four: true,
@@ -185,9 +185,9 @@ fn particle_depth_writes_follow_the_packet_flag_or_the_blend_index() {
     assert!(!depth_write_masked(Some(clear), false, 0));
     assert!(depth_write_masked(Some(fourth_only), false, 0));
     assert!(depth_write_masked(Some(clear), false, 1));
-    // With an element attached +0x210 is not what packet +0x104 holds.
+    // With an element attached the extend flag is not what packet +0x104 holds.
     assert!(!depth_write_masked(Some(clear), true, 0));
-    // No element: packet +0x104 is +0x210, and VU 0x61.w the blend index.
+    // No element: packet +0x104 is the extend flag, and VU 0x61.w the blend index.
     assert!(!depth_write_masked(None, false, 0));
     assert!(depth_write_masked(None, true, 0));
     assert!(depth_write_masked(None, false, 3));
@@ -206,8 +206,8 @@ fn the_draw_digest_covers_the_depth_write_reading() {
     assert_ne!(digest(&written), digest(&masked));
 }
 
-/// `vu1_filterspriteparticle_renderer` `_$prnf_loop` (DEBUG 3867A0..386890):
-/// corners `(+-h, +-h)` from quad lane w in strip order, and the UV scale
+/// The filter-sprite particle renderer's loop: corners `(+-h, +-h)` from quad
+/// lane w in strip order, and the UV scale
 /// `uv_scale * (Sx, Sy)`.
 #[test]
 fn a_filter_sprite_is_a_square_of_its_lane_w_with_a_scaled_uv() {
@@ -216,8 +216,8 @@ fn a_filter_sprite_is_a_square_of_its_lane_w_with_a_scaled_uv() {
         [[-3.0, -3.0], [3.0, -3.0], [-3.0, 3.0], [3.0, 3.0]]
     );
     assert_eq!(filter_uv_scale(0.5, [0.25, 2.0, -4.0]), [1.0, -2.0]);
-    // CFilterTexture::PrepareForRendering USA 1C3214..1C334C: mode 0 is 1024
-    // GS pixels per UV unit, any other mode the 576 x 416 screen.
+    // Filter texture mode 0 is 1024 GS pixels per UV unit, any other mode the
+    // 576 x 416 screen.
     assert_eq!(filter_uv_offset_pixels([0.5, 0.25], 0), [512.0, 256.0]);
     assert_eq!(filter_uv_offset_pixels([0.5, 0.25], 2), [288.0, 104.0]);
     let mut square = element([10.0, 20.0, 30.0, 40.0]);
@@ -235,7 +235,7 @@ fn a_filter_sprite_is_a_square_of_its_lane_w_with_a_scaled_uv() {
     assert_eq!(quad.corners[3], [3.0, 4.0, 3.0]);
 }
 
-/// `vu1_lineparticle_renderer`: one segment per pair of consecutive stream
+/// The line renderer: one segment per pair of consecutive stream
 /// vertices, each end with its own colour, both corners of an end on the
 /// same point with opposite sides.
 #[test]

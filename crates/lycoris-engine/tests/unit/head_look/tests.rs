@@ -1,16 +1,16 @@
 use super::quaternion_from_matrix;
 
-// CQuaternion::FromMatrix 1E8720. Every expected lane below is worked by hand
-// from the disassembly; the operands are chosen so each step is exact.
+// Quaternion from a rotation matrix. Every expected lane below is worked by
+// hand; the operands are chosen so each step is exact.
 
-/// angAxisToMatrix 29C580 about +Y: rows `[c, 0, s]`, `[0, 1, 0]`, `[-s, 0, c]`.
+/// Axis-angle matrix about +Y: rows `[c, 0, s]`, `[0, 1, 0]`, `[-s, 0, c]`.
 fn about_y(c: f32, s: f32) -> [[f32; 3]; 3] {
     [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]]
 }
 
 #[test]
 fn from_matrix_trace_branch_holds_120_degrees_about_y() {
-    // trace = ((-0.5 + 1) + -0.5) + 1 = 1.0: `c.lt.s trace, 1.0` (1E8744) is
+    // trace = ((-0.5 + 1) + -0.5) + 1 = 1.0: `c.lt.s trace, 1.0` is
     // false, so 120 degrees is still the trace branch. factor = 2 * sqrt(1),
     // w = 0.25 * 2, y = (1 / 2) * (m20 - m02) = 0.5 * (-s - s) = -s.
     let sine = f32::from_bits(0x3f5d_b3d7);

@@ -197,7 +197,7 @@ fn readiness_session(assets: ReadinessAssets) -> io::Result<PlaybackSession> {
     common::session_with(
         script([
             // Reserve the new file's child before Run retires the entry0
-            // parent at the native file-replacement boundary.
+            // parent at the file-replacement boundary.
             vec![header(0x06, 1, 0, true), 7],
             command(0x04, 1, &[2]),
             command(0x00, 0, &[]),
@@ -296,7 +296,7 @@ fn asynchronous_consumer_stop_is_sticky_and_survives_capture() -> io::Result<()>
 
 #[test]
 fn preview_steps_over_a_command_it_cannot_read_and_keeps_playing() -> io::Result<()> {
-    // A short count reads the next stream word, as on the console, so the
+    // A short count reads the next stream word, so the
     // last flag command, which declares no operand word, reads past the end
     // of the script: Strict stops, Preview logs RC01 and keeps playing.
     let words = vec![

@@ -61,10 +61,10 @@ impl Cache {
             secondary: secondary.map(Path::to_path_buf),
         };
         // A retained admission was read between two revision checks when it
-        // was prepared, and returning it reads no source bytes. Every Run asks
-        // again for each bank the native sound owner holds (four in a battle),
-        // so checking the image here put two canonicalize + metadata round
-        // trips per bank on every battle Run. A miss still checks before and
+        // was prepared, and returning it reads no source bytes. Every frame asks
+        // again for each bank the sound driver holds (four in a battle), so
+        // checking the image here would cost two canonicalize + metadata round
+        // trips per bank on every battle frame. A miss still checks before and
         // after its read.
         if let Some(bank) = self.banks.get(&key) {
             return Ok(Some(bank.clone()));
@@ -87,11 +87,11 @@ impl Cache {
             if !matches!(slot, -3..=-1) {
                 return Ok(None);
             }
-            // PlaySe banks -1/-2/-3 read their body per request. USA
-            // GetSoundDatas answers -1 for an alias the kind's table lacks
-            // (2A9148) and for one whose slot sizes to zero (2A9174); PlaySe
-            // then returns before any sound RPC (2DE4B8). That is a definite
-            // answer, not a missing preparation: admit it as an absent source.
+            // Sound-effect banks -1/-2/-3 read their body per request. The
+            // sound-data lookup answers -1 for an alias the kind's table lacks and
+            // for one whose slot sizes to zero, and the play request then returns
+            // before any sound call. That is a definite answer, not a missing
+            // preparation: admit it as an absent source.
             let admission = NativeSoundBankAdmission::absent(slot, kind, alias);
             admission.validate()?;
             while self.banks.len() >= 64 {
@@ -126,9 +126,9 @@ impl Cache {
         };
         // The recording lane takes the other release for every spoken family
         // the primary-language route also selects: battle voice banks
-        // (kinds 0/4, LoadBattleVoiceFile slots), PlaySe -2/-3 file vocals
-        // (kinds 1/2), page dialogue (kind 3) and the classified crowd-vocal
-        // programs of the five event banks. Ordinary SE and music stay shared.
+        // (kinds 0/4, the battle voice file slots), sound-effect -2/-3 file
+        // vocals (kinds 1/2), page dialogue (kind 3) and the classified
+        // crowd-vocal programs of the five event banks. Ordinary SE and music stay shared.
         let alternate = match secondary {
             Some(path) if spoken => match self.read_selected(path, kind, alias)? {
                 Some(body) => {
@@ -272,10 +272,10 @@ fn read_indexed(
         return Ok(None);
     };
     let size = span.end - span.start;
-    // GetKodsDataOffset sizes slot i from slot i+1, so a slot that shares its
-    // successor's offset has size zero. USA GetSoundDatas tests that size
-    // (2A9174) and returns -1 exactly as for an absent alias (2A9148): no
-    // CFileObject load, no SPU upload. Treat it as no body, not as an error.
+    // Slot i is sized from slot i+1, so a slot that shares its successor's
+    // offset has size zero. The sound-data lookup returns -1 for it exactly as
+    // for an absent alias: no file load, no SPU upload. Treat it as no body,
+    // not as an error.
     if size == 0 {
         return Ok(None);
     }

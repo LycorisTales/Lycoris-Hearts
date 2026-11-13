@@ -24,9 +24,9 @@ pub struct TaskPrimitive {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ProcessTask {
-    /// Native record+0 halfword, 0..9 in ordinary watcher operation.
+    /// Status halfword, 0..9 in ordinary watcher operation.
     pub status: u16,
-    /// Native record+4 word, task number 1..16.
+    /// Task number 1..16.
     pub number: u32,
 
     pub task_present: bool,
@@ -63,40 +63,38 @@ pub use field_game::FieldGame;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ApplicationTasks {
-    /// Set after a native task registration plus source-backed owner startup.
+    /// Set after a task registration plus source-backed owner startup.
     /// A fresh World has no qualified application table.
     pub installed: bool,
     pub records: [ProcessTask; 8],
-    /// Source images retained by the native row that requested them.
+    /// Source images retained by the row that requested them.
     pub artifacts: [Option<TaskArtifact>; 8],
     pub paf_slot3_requested: bool,
     pub paf_slot3: Option<TaskPrimitive>,
-    /// Radi+0x176 and +0x174 are part of the application owner.
-    /// Radi+0x177 is already owned by SystemParameterState.
+    /// Application flag bytes owned here; `flags_177` belongs to
+    /// SystemParameterState.
     pub flags_176: u8,
     pub flags_174: u8,
-    /// Radi+0x175. Bit 0 is Command20's hero model-reload request
-    /// (USA2D4320), consumed and cleared by CGame::HeroLoading (step1_01
-    /// 382FE4, 3830B0).
+    /// Bit 0 is the hero model-reload request of event command 0x20, consumed
+    /// and cleared when the field game reloads the hero.
     pub flags_175: u8,
-    /// Radi+0x180, Command4C flag8. Retained across ordinary map/Camp changes.
+    /// The battle fallback map of command 0x4C flag 8. Retained across ordinary map/Camp changes.
     pub battle_fallback_map: u16,
-    /// Radi+0x182, the native live game-mode tag.
+    /// The live game-mode tag.
     pub game_mode_tag: u16,
-    /// Radi+0x580, CRadiPad pad 0 +0x58: while it is non-zero ReadPad ORs the
-    /// left stick's directions into the held word (USA2BE0F8..2BE188). Title
-    /// TaskStart writes 1 (3844FC) and field Step0 writes 0 (384F24); camp,
-    /// the tactics pause, battle results and the windows with a cursor save
-    /// it, write 1 and write the saved value back. Window stores wait in
-    /// `WindowRuntime` until `World::stick_as_dpad_mut` applies them.
+    /// While it is non-zero, the pad read ORs pad 0's left-stick directions into
+    /// the held word. The title writes 1 and field startup writes 0; camp, the
+    /// tactics pause, battle results and the windows with a cursor save it, write
+    /// 1 and write the saved value back. Window stores wait in `WindowRuntime`
+    /// until `World::stick_as_dpad_mut` applies them.
     #[serde(alias = "battle_tactics_pause_byte")]
     pub stick_as_dpad: u8,
-    /// Radi+0x1AC.
+    /// A pending application flag that the parameter reset clears.
     pub pending_1ac: bool,
-    /// CRadiApp::ResetParameter's retained MainLoop tail state.
+    /// The parameter reset's retained main-loop tail state.
     pub reset: Option<super::application_reset::ApplicationReset>,
-    /// Process task 2 (CGame, step1_01): the Step5 state and the two
-    /// lockout timers field control reads.
+    /// Process task 2 (the field game): its step-5 state and the two lockout
+    /// timers field control reads.
     #[serde(default)]
     pub field_game: FieldGame,
 }
@@ -215,8 +213,8 @@ impl ApplicationTasks {
         }
     }
 
-    /// Call only at a proved native ResetParameter invocation, never a
-    /// readiness assertion, arbitrary map swap or checkpoint import.
+    /// Call only at a proved parameter reset, never a readiness assertion,
+    /// arbitrary map swap or checkpoint import.
     pub fn reset_parameter_background_fallback(&mut self) {
         self.battle_fallback_map = 0;
     }
@@ -243,14 +241,14 @@ impl ApplicationTasks {
         true
     }
 
-    /// Unknown before a native request, pending while the source is prepared,
-    /// clear only when the archive is actually installed in slot3.
+    /// Unknown before a request, pending while the source is prepared, clear only
+    /// when the archive is actually installed in slot 3.
     #[must_use]
     pub fn talk_paf_slot3_loading(&self) -> Option<bool> {
         self.paf_slot3_requested.then_some(self.paf_slot3.is_none())
     }
 
-    /// Command61 slot3/release can replace the shared PAF owner.
+    /// Command 0x61's slot-3 load or release can replace the shared PAF owner.
     pub fn invalidate_talk_primitive(&mut self) {
         self.paf_slot3_requested = false;
         self.paf_slot3 = None;
@@ -274,8 +272,8 @@ impl ApplicationTasks {
         true
     }
 
-    /// A source image for title-preloaded field2 is loaded, but the field
-    /// task has not decompressed/started. Native status3 answers readiness2.
+    /// A source image for title-preloaded field 2 is loaded, but the field task
+    /// has not decompressed/started. Status 3 answers readiness 2.
     pub fn publish_source_loaded(&mut self, number: u8) -> bool {
         let Some(index) = self
             .records
@@ -319,7 +317,7 @@ impl ApplicationTasks {
     }
 
     /// Called only after the corresponding Rust task has actually started.
-    /// Native status7 with task+0xE nonzero answers readiness4.
+    /// Status 7 with the task's started flag set answers readiness 4.
     pub fn publish_started(&mut self, number: u8) -> bool {
         let Some(index) = self
             .records
@@ -338,9 +336,9 @@ impl ApplicationTasks {
         true
     }
 
-    /// ReleaseProcessTaskNum USA2B4440 operates on a physical row. Loaded
-    /// overlays remain at status8 until a new member of their overlay group
-    /// or ResetParameter actually destroys their retained source image.
+    /// Releases a physical row. Loaded overlays remain at status 8 until a new
+    /// member of their overlay group or the parameter reset actually destroys
+    /// their retained source image.
     pub fn release_process_task_slot(&mut self, index: usize) -> i32 {
         let Some(record) = self.records.get_mut(index) else {
             return -1;
@@ -357,8 +355,8 @@ impl ApplicationTasks {
                 0
             }
             _ => {
-                // In particular, a flag1-held status3 source is released
-                // synchronously, so a same-call SetProcessTask can replace it.
+                // In particular, a flag-1-held status 3 source is released
+                // synchronously, so a same-call task set can replace it.
                 *record = ProcessTask::default();
                 self.artifacts[index] = None;
                 0
@@ -366,8 +364,8 @@ impl ApplicationTasks {
         }
     }
 
-    /// ReleaseProcessTask USA2B45A0 finds the first row by task number and
-    /// delegates to the physical-slot release, without inventing readiness.
+    /// Release by task number finds the first row with that number and delegates
+    /// to the physical-slot release, without inventing readiness.
     pub fn publish_releasing(&mut self, number: u8) -> bool {
         let Some(index) = self
             .records
@@ -380,7 +378,7 @@ impl ApplicationTasks {
     }
 
     pub fn set_process_task(&mut self, number: u32, flags: u32) -> Option<usize> {
-        // USA2B4624 accepts exactly the six source table entries.
+        // Exactly the six source table entries are accepted.
         if !(1..=6).contains(&number) {
             return None;
         }
@@ -389,8 +387,8 @@ impl ApplicationTasks {
             .iter()
             .position(|record| record.number == number);
         if let Some(index) = existing {
-            // USA2B4640 tests ProcessTaskReady()==6, not raw status6.
-            // This cancels a loaded overlay's release and retains its image.
+            // Readiness 6 is tested, not raw status 6. This cancels a
+            // loaded overlay's release and retains its image.
             if self.records[index].readiness() == 6 {
                 self.records[index].status = 5;
                 self.records[index].flags = flags;
@@ -410,8 +408,8 @@ impl ApplicationTasks {
         Some(index)
     }
 
-    /// USA34FAB0's packed task source table stores the overlay group in its
-    /// high byte. A held file alone never evicts another member of this group.
+    /// The packed task source table stores the overlay group in its high byte. A
+    /// held file alone never evicts another member of this group.
     #[must_use]
     pub const fn process_task_group(number: u32) -> Option<u8> {
         match number {
@@ -441,13 +439,13 @@ impl ApplicationTasks {
     }
 
     /// Selector 13 ORs the mode-transition bits with the installed task's
-    /// low-six-bit +0x14E8 state, supplied by that task's actual owner.
+    /// low-six-bit mode state, supplied by that task's actual owner.
     #[must_use]
     pub fn mode_task_busy(&self, task_mode_low6: u8) -> bool {
         self.flags_174 & 0x0c != 0 || task_mode_low6 & 0x3f != 0
     }
 
-    /// The watcher decrements Radi+0x178 before scanning these records.
+    /// The watcher decrements its counter before scanning these records.
     /// The task owner publishes status changes only after its corresponding
     /// file/task event; no elapsed-time shortcut is inferred here.
     pub fn publish_task_state(

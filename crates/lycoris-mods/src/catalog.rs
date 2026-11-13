@@ -1,5 +1,5 @@
-//! Friendly names for mod targets (user, 2026-11-12): lowercase English
-//! names from the USA disc, spaces as `-`, duplicates numbered.
+//! Friendly names for mod targets: lowercase English names from the USA
+//! disc, spaces as `-`, duplicates numbered.
 //!
 //! | Friendly name | Exact address |
 //! |---|---|

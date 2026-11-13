@@ -735,7 +735,7 @@ fn a_sac_movie_waits_for_the_current_music_to_clear_then_stays_started()
     let client = output.client();
     client.claim_movie_with_config(7, MediaOutputConfig::default())?;
     let block = |start, value| movie_frames_block(7, start, 1, value, MovieAudioCodec::Sac, true);
-    // Music is current: CAudioDecoder::Send does not start the SAC stream.
+    // Music is current: the audio decoder does not start the SAC stream.
     client.set_music_current(true)?;
     assert_eq!(
         client.submit_movie(&block(0, 22))?,

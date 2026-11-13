@@ -156,7 +156,7 @@ fn actor_snapshot_uses_shared_per_record_palette_owner() -> io::Result<()> {
     Ok(())
 }
 
-/// CPolygonObject2::Clone (USA 00307230) hands a clone the source's replace
+/// Cloning a polygon object hands the clone the source's replace
 /// CLUTs and no palette hooks of its own, so a bust-up clone draws the
 /// source's live palettes: a cure on the source clears the clone too.
 #[test]

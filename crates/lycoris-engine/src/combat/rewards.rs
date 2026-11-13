@@ -1,5 +1,5 @@
-//! USA `CBtlAcquisition` (0x381680, 0x3830B0): collect during battle,
-//! settle only result list 1, then wait for native experience reflection.
+//! Battle acquisition: collect rewards during battle, settle only result
+//! list 1, then wait for the experience reflection.
 
 use super::character::volty_float;
 use super::effects::{EffectActor, RewardRevisions};
@@ -75,7 +75,7 @@ mod tests {
         assert!(acquisition.drops[1..].iter().all(|drop| drop.count == 1));
     }
     #[test]
-    fn only_dead_nonplayer_native_characters_add_rewards() {
+    fn only_dead_nonplayer_characters_below_2000_add_rewards() {
         let bytes = table_bytes();
         let table = ItemParameters::parse(&bytes, 40).unwrap();
         let mut random = EngineRandom::from_seed(2);
@@ -185,7 +185,7 @@ mod tests {
         assert_eq!(acquisition.obtained_drop_count, 1);
     }
     #[test]
-    fn equal_drop_keys_exchange_the_complete_native_row() {
+    fn equal_drop_keys_exchange_the_complete_row() {
         let first = DroppedItem {
             item: 2,
             count: 1,
@@ -205,7 +205,7 @@ mod tests {
 
         acquisition.sort_drops();
 
-        // USA 0x3812E8..0x3812FC stops only for a strictly smaller id.
+        // The sort stops only for a strictly smaller id.
         // Equal keys still exchange count and source along with the item.
         assert_eq!(acquisition.drops, [second, first]);
     }
@@ -247,14 +247,14 @@ mod tests {
         }));
     }
     #[test]
-    fn full_experience_uses_native_filters_and_stage2_rebuilds_recipients() {
+    fn full_experience_filters_recipients_and_stage2_rebuilds_them() {
         let bytes = table_bytes();
         let table = ItemParameters::parse(&bytes, 40).unwrap();
         let flags = EventFlags::from_words([0; 256]);
         let inventory = empty_inventory();
         let mut participants = (1..=7).map(participant).collect::<Vec<_>>();
         participants[0].live = false;
-        participants[0].identity.instance = 0x100; // native hero checks low byte
+        participants[0].identity.instance = 0x100; // the hero check reads the low byte
         participants[2].live = false;
         participants[3].native_order = false;
         participants[4].field_party_member = false;
@@ -308,7 +308,7 @@ mod tests {
         assert!(acquisition.finish_reflection(false).unwrap().complete);
     }
     #[test]
-    fn formation_counts_preserve_native_cap_and_reveal_each_row_once() {
+    fn formation_counts_preserve_the_cap_and_reveal_each_row_once() {
         let bytes = table_bytes();
         let table = ItemParameters::parse(&bytes, 40).unwrap();
         let flags = EventFlags::from_words([0; 256]);
@@ -456,8 +456,8 @@ mod tests {
         assert_eq!(states[0], states[1]); // both paths consume precisely two rolls
     }
     #[test]
-    fn native_unsigned_conversion_pays_zero_below_zero_and_caps_all_64_bits() {
-        // USA 10D02C: __fixunssfdi returns 0 for any negative product.
+    fn unsigned_conversion_pays_zero_below_zero_and_caps_all_64_bits() {
+        // The unsigned conversion returns 0 for any negative product.
         for bonus in [-101, -2_000_000_000, i32::MIN] {
             assert_eq!(adjusted_reward(125, bonus, MAX_EXPERIENCE), 0);
         }
@@ -589,7 +589,7 @@ pub struct RewardParticipant {
 }
 
 impl RewardParticipant {
-    /// USA382390/382A70 rebuild this search from the current native pool.
+    /// The experience search is rebuilt from the current character pool.
     pub fn eligible_for_experience(&self, hero: u32) -> bool {
         self.team == 0
             && self.native_order
@@ -637,7 +637,7 @@ pub enum RewardUpdate {
         actor: ActorId,
         delta: i8,
     },
-    /// Native settlement strips all must-drop-eligible rows from each NPC
+    /// Settlement strips all must-drop-eligible rows from each NPC
     /// whose source id appears in the reward list, including overflow rows.
     RemoveDroppableNpcItems {
         character: u32,
@@ -664,21 +664,21 @@ pub struct SettlementInput<'a> {
     pub weapon_skill_points: [u32; 4],
     pub party_inventory: &'a PersonalInventory,
     pub participants: &'a [RewardParticipant],
-    /// USA381C44..381DB8 reads personal Luck from the declared team-zero
-    /// order list, including orders with no surviving native character.
+    /// Personal Luck comes from the declared team-zero order list, including
+    /// orders with no surviving character.
     pub declared_personal_luck: &'a [u16],
     pub flags: &'a EventFlags,
     pub item_table: &'a ItemParameters<'a>,
-    /// Missing HTD0 is a native supported branch: counters still settle.
+    /// Missing HTD0 is a supported branch: counters still settle.
     pub hero_thresholds: Option<&'a [[u16; 11]; 4]>,
-    /// Radi+308 bit1 forces the initial weapon's Volty unlock after a win.
+    /// A setup bit that forces the initial weapon's Volty unlock after a win.
     pub force_volty: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Acquisition {
     pub stage: AcquisitionStage,
-    /// USA383630 caches equipped weapon class in byte+1 (FF when absent).
+    /// The equipped weapon class cached at setup (0xFF when absent).
     pub initial_weapon_type: u8,
     pub money: u32,
     pub experience: u32,
@@ -690,7 +690,8 @@ pub struct Acquisition {
     pub learned_volty: Vec<u8>,
     pub revealed_skills: Vec<u8>,
     pub skill_level_ups: Vec<SkillLevelUp>,
-    /// Native CExpReflectParam copies retained for the result-window countdown.
+    /// Experience-reflection parameter copies retained for the result-window
+    /// countdown.
     pub experience_records: Vec<ReflectionRecord>,
     pub learned_link: u8,
     /// Last attached defeated person, reset even by a later attached enemy.
@@ -765,9 +766,9 @@ pub fn remove_droppable_npc_items(
     Ok(())
 }
 
-/// USA 1002E0 `_f_ulltof` passes every nonzero LWU word to 10CDF0
-/// `__floatdisf`. Its exact double narrows through 10F180 `dptofp`, whose
-/// 10E480 `__pack_f` shifts the guard bits out without rounding: chopped.
+/// The unsigned-to-float conversion passes every nonzero word through an
+/// exact double, then narrows it by shifting the guard bits out without
+/// rounding: chopped.
 fn native_ulltof(amount: u32) -> f32 {
     let nearest = amount as f32;
     if f64::from(nearest) > f64::from(amount) {
@@ -777,17 +778,17 @@ fn native_ulltof(amount: u32) -> f32 {
     }
 }
 
-/// USA 382290..382304 (money) / 3823B8..382424 (EXP): ADDIU wraps the bonus,
-/// CVT.S.W and DIV.S by 100 precede the MUL.S at 3822C8 / 3823F0.
+/// Money and EXP bonus: ADDIU wraps the bonus, and CVT.S.W and DIV.S by 100
+/// precede the MUL.S.
 fn adjusted_reward(amount: u32, bonus: i32, cap: u32) -> u32 {
     let multiplier = volty_float(bonus.wrapping_add(100)) / 100.0;
     let value = r5900::mul(native_ulltof(amount), multiplier);
-    // 10CFF0 `__fixunssfdi` returns zero at 10D02C when dpcmp finds the
-    // operand negative, so a huge negative MoreExperience total pays 0 EXP.
-    // Otherwise 10D034..10D0F8 builds trunc(value) from two 10F1D8 dptoul
-    // words (0 for NaN, 0xFFFFFFFF from 2^32 up): the host's saturating cast.
+    // The float-to-unsigned conversion returns zero when the operand is
+    // negative, so a huge negative experience-bonus total pays 0 EXP. Otherwise
+    // it builds trunc(value) from two words (0 for NaN, 0xFFFFFFFF from 2^32
+    // up): the host's saturating cast.
     let native = value as u64;
-    // SLTU at 3822D8 / 382400 tests all 64 bits of v0 against cap + 1; the
+    // SLTU tests all 64 bits of v0 against cap + 1; the
     // following SW stores the low word of the capped result.
     native.min(u64::from(cap)) as u32
 }
@@ -806,7 +807,7 @@ impl Acquisition {
         self.revisions.experience = self.revisions.experience.wrapping_add(delta.experience);
     }
 
-    /// USA 381480. Capacity and native 255 quantity saturation are deliberate.
+    /// Adds a dropped item. Capacity and 255 quantity saturation are deliberate.
     pub fn add_dropped_item(
         &mut self,
         item: u16,
@@ -893,12 +894,11 @@ impl Acquisition {
                     table,
                 )?;
             } else if deleted.identity.character >= 305 && !deleted.stolen_item {
-                // USA AddNormal 0x383C20: a person (id < 0x131, 0x383C4C) or
-                // a stolen-from dropper (0x383C60) returns before any draw.
-                // Otherwise the u8 drop rate doubles while acquisition+248 is
-                // positive (0x383CA0..383CB0) and one Random(100) drops the
-                // row when unsigned-below it (0x383CB8..383CC0). AddDropItem
-                // 0x3BC260/0x3BC400 calls this per kept row in storage order.
+                // A person (id < 0x131) or a stolen-from dropper returns
+                // before any draw. Otherwise the u8 drop rate doubles while
+                // the item revision is positive, and one Random(100) drops the
+                // row when unsigned-below it. Each kept row is visited in
+                // storage order.
                 let rate = u32::from(deleted.normal_drop_rate)
                     * if self.revisions.item > 0 { 2 } else { 1 };
                 if random.draw_modulo(100) < rate {
@@ -929,8 +929,8 @@ impl Acquisition {
         }
     }
 
-    /// Retail shell sort with gaps n/2, n/4, ..., 1. Equal keys exchange
-    /// the complete row too, retaining the native count/source ordering.
+    /// Shell sort with gaps n/2, n/4, ..., 1. Equal keys exchange the
+    /// complete row too, keeping the original count/source ordering.
     pub fn sort_drops(&mut self) {
         let key = |item: &DroppedItem| (item.flags & 2, item.flags & 1, item.item);
         let mut gap = self.drops.len() / 2;
@@ -946,7 +946,7 @@ impl Acquisition {
         }
     }
 
-    /// Stage1 liquidation. Call once, apply every typed update, then poll the
+    /// The first liquidation stage. Call once, apply every typed update, then poll the
     /// experience owner and pass each completed recipient to reflect_person.
     pub fn liquidate(
         &mut self,
@@ -1000,7 +1000,7 @@ impl Acquisition {
                 value: new,
             });
         }
-        // USA381B34..381C2C queries the flags after ordinary threshold grants,
+        // The flags are queried after ordinary threshold grants,
         // then appends the cached class once when the setup forces this unlock.
         let class = staged.initial_weapon_type;
         if input.force_volty && class != 0xff {
@@ -1174,8 +1174,8 @@ impl Acquisition {
         Ok(output)
     }
 
-    /// Stage2 consumes one actual reflection result. The progress snapshot
-    /// must be read after applying stage1's formation count update.
+    /// The second stage consumes one actual reflection result. The progress
+    /// snapshot must be read after applying the first stage's formation count update.
     pub fn reflect_person(
         &mut self,
         identity: EffectActor,
@@ -1231,7 +1231,7 @@ impl Acquisition {
                     level: progress.level,
                 });
             }
-            // USA382EB0..382F48 publishes the hero's counter on every
+            // The hero's counter is published on every
             // reflection, independently of whether the skill level rose.
             if identity.character == hero && identity.instance as u8 == 0 && progress.row < 40 {
                 write_flag_value(
@@ -1246,8 +1246,8 @@ impl Acquisition {
         Ok(output)
     }
 
-    /// Liquidate state2 rebuilds its native search rather than retaining the
-    /// state1 roster: a deleted party actor is no longer a results recipient.
+    /// The second liquidation stage rebuilds its search rather than retaining the
+    /// first stage's roster: a deleted party actor is no longer a results recipient.
     pub fn select_reflection_recipients(&mut self, recipients: &[EffectActor]) -> io::Result<()> {
         if self.stage != AcquisitionStage::AwaitExperience {
             return Err(invalid("reflection recipient selection is outside stage2"));
@@ -1257,9 +1257,10 @@ impl Acquisition {
         Ok(())
     }
 
-    /// Native stage2 polls IsWaiting, then drains GetParameter. Completion is
-    /// externally acknowledged so an exp request cannot be mistaken for a
-    /// completed level-up just because one frame elapsed.
+    /// Stage 2 polls whether the reflection is waiting, then drains its
+    /// parameters. Completion is externally acknowledged so an exp request
+    /// cannot be mistaken for a completed level-up just because one frame
+    /// elapsed.
     pub fn finish_reflection(&mut self, waiting: bool) -> io::Result<SettlementOutput> {
         if self.stage == AcquisitionStage::Complete {
             return Ok(SettlementOutput {

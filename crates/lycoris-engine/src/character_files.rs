@@ -159,7 +159,7 @@ pub enum FilePhase {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileNode {
     pub incarnation: u64,
-    /// Low 31 bits count ordinary users; bit 31 is the native priority flag.
+    /// Low 31 bits count ordinary users; bit 31 is the priority flag.
     pub references: u32,
     pub phase: FilePhase,
 }
@@ -220,7 +220,7 @@ impl CharacterFiles {
         self.next_incarnation == 1 && self.nodes.is_empty()
     }
 
-    /// Native checks for a shared node before consulting source metadata.
+    /// Checks for a shared node before consulting source metadata.
     /// The supplied packed bytes must already be the first ready row's exact
     /// member copy. A source miss cannot create a new node.
     pub fn load(
@@ -232,7 +232,7 @@ impl CharacterFiles {
         self.load_count(key, span, packed, 1)
     }
 
-    /// The raw native count: low values add references; bit 31 marks a
+    /// The raw count: low values add references; bit 31 marks a
     /// priority/script owner.
     pub fn load_count(
         &mut self,
@@ -436,7 +436,7 @@ impl CharacterFiles {
     }
 
     /// A source/read or decode failure removes the matching node. Actors may
-    /// retain their numeric selector until a later native detach/replacement.
+    /// retain their numeric selector until a later detach/replacement.
     pub fn fail(&mut self, key: CharacterFileKey, incarnation: u64) -> Completion {
         if self
             .nodes
@@ -454,7 +454,7 @@ impl CharacterFiles {
         self.release_amount(key, incarnation, 1)
     }
 
-    /// The native release amount: -1 removes every reference; another
+    /// The release amount: -1 removes every reference; another
     /// high-bit amount clears the priority bit; a low amount subtracts.
     pub fn release_amount(
         &mut self,
@@ -485,9 +485,9 @@ impl CharacterFiles {
         ReleaseResult::Removed
     }
 
-    /// Script release selector zero scans the native append-ordered list.
+    /// Script release selector zero scans the append-ordered list.
     /// Removing a row advances to its successor before the loop increment,
-    /// so the immediate successor is skipped (debug 2C3C7C/2C3CA4).
+    /// so the immediate successor is skipped.
     pub fn release_selection(&mut self, selection: CharacterFileKey, mut amount: u32) {
         let mut order: Vec<_> = self
             .nodes
@@ -644,7 +644,7 @@ pub fn decode_first_slz(bytes: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn split_members(bytes: &[u8], parent: Option<disc::DiscKey>) -> Vec<Option<Arc<[u8]>>> {
-    // Native FileObject readiness does not depend on every optional Kods
+    // A file object's readiness does not depend on every optional Kods
     // member being valid. Missing or malformed members remain unavailable
     // while the file allocation itself stays resident.
     let Ok(kods) = Kods::parse(bytes, 0) else {

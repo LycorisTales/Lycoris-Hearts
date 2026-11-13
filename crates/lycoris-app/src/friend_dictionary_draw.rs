@@ -1,4 +1,4 @@
-//! Native Friend Dictionary22 artwork, archive5 and texture slots36..38.
+//! The Friend Dictionary: its artwork, archive 5 and texture slots 36..38.
 use crate::item_window_draw::{
     CardRun, camp_text_bank, camp_text_style, primitives, replay_paf_animation,
     select_packet_run_pooled,
@@ -137,7 +137,7 @@ impl FriendDictionaryPage {
             (icon(682)?, icon(684)?),
             (icon(686)?, icon(688)?),
         ];
-        // Provider vtables: labels talkslot1/data5; profiles talkslot2/data60.
+        // The providers: labels from talk slot 1/data 5; profiles from talk slot 2/data 60.
         let labels = ItemDescriptions::from_rmf(&read_message_data(source, 5)?, build)?;
         let profiles = ItemDescriptions::from_rmf(&read_message_data(source, 60)?, build)?;
         Ok(Self {
@@ -220,9 +220,8 @@ impl FriendDictionaryPage {
         self.labels.packet(id)
     }
 
-    /// SetCharaName323A58's words (DrawItem3A9D00, detail Update3AA888): the
-    /// live personal name, or the disc roster when the session publishes no
-    /// personal record for the character.
+    /// The character name words: the live personal name, or the disc roster when
+    /// the session publishes no personal record for the character.
     fn chara_name(&self, names: &PersonalNames, character: u16) -> Vec<u16> {
         names
             .words(character)
@@ -429,8 +428,7 @@ fn change_icon(
         return Ok(());
     };
     // `clock` runs from when the icon appeared and is never held: the view's
-    // entry clock stops at its end, and the icons stood still on it (user,
-    // 2026-11-12: "In friends book, L1 and R1 are static").
+    // entry clock stops at its end, which would leave the icons standing still.
     let mut icon = setup.clone();
     let period = f32::from(loop_anim.duration.max(1));
     replay_paf_animation(&mut icon, loop_anim, clock.rem_euclid(period));
@@ -639,9 +637,8 @@ pub fn draw_friend_dictionary_pooled(
         if !detail {
             if let Some(top) = page.posed(702, clock, exiting, widescreen) {
                 let offset = page.offset(702, widescreen);
-                // CDictionaryTopWindow::Run 3AABB0: the picture shows once
-                // its texture is attached and SetColor gives it the fading
-                // alpha (3AAD48..3AAD70); nothing before the attach.
+                // The picture shows once its texture is attached and its colour
+                // gives it the fading alpha; nothing before the attach.
                 if let Some(alpha) = state.top_alpha
                     && let Some(p) = top.evaluate(0.0, [0, 0]).primitives.first()
                 {
@@ -780,8 +777,8 @@ pub fn draw_friend_dictionary_pooled(
                     detail_pool(object),
                 )?;
             }
-            // ClearChangeMsg 3AA680 empties objects 4..7 until Run's Update
-            // (+0xEA); the leaving detail keeps its texts.
+            // Clearing the change message empties objects 4..7 until the next
+            // update; the leaving detail keeps its texts.
             let texts = exiting || !state.detail_message_hidden;
             if let Some(character) = character {
                 if texts {
@@ -808,10 +805,9 @@ pub fn draw_friend_dictionary_pooled(
                         detail_pool(5 + field),
                     )?;
                 }
-                // Update 3AA968..3AA9B8: object 11 (CAMPWINDAT 3B5710 type
-                // 0x85, the top's fraction kind) shows GetSelectPage 3AAFF0
-                // (+0x1134 + 1, less 1 with the completion entry) over the
-                // entry count (+0x1148, less the completion entry), 3 digits.
+                // Object 11 (window data type 0x85, the top's fraction kind) shows
+                // the selected page (cursor + 1, less 1 with the completion entry)
+                // over the entry count (less the completion entry), 3 digits.
                 if texts {
                     fraction(
                         items,
@@ -882,8 +878,8 @@ pub fn draw_friend_dictionary_pooled(
                 page,
                 &detail,
                 11,
-                // GetSelectPage3AAFF0: cursor+1, less one when the
-                // completion entry (+0x1140) occupies a list row.
+                // The selected page: cursor+1, less one when the completion entry
+                // occupies a list row.
                 (state.cursor + 1).saturating_sub(usize::from(total != state.rows.len())),
                 total,
                 offset,

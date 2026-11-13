@@ -212,7 +212,7 @@ impl FormationNavigationHost for Host {
 }
 
 #[test]
-fn hermite_pool_preserves_native_endpoints_and_invalidates_released_handle() {
+fn hermite_pool_preserves_endpoints_and_invalidates_released_handle() {
     let mut pool = FormationHermitePool::default();
     let handle = pool.allocate().unwrap().unwrap();
     pool.configure(
@@ -249,7 +249,7 @@ fn summon_completion_starts_and_processes_navigation_in_same_frame() {
     assert_eq!(host.actors[&id(1)].suitable_distance, 25.0);
 }
 #[test]
-fn arrival_uses_native_displacement_and_speed_changes_use_sync() {
+fn arrival_uses_displacement_and_speed_changes_use_sync() {
     let mut host = Host::new();
     let mut nav = FormationNavigation::new(id(1), id(0), 1, 3).unwrap();
     nav.dist_per_time = 8.0;
@@ -292,19 +292,18 @@ fn kamikaze_expired_explosions_release_all_slots_for_later_attacks() -> io::Resu
 }
 
 #[test]
-fn navigator_lengths_and_attack_sides_use_retail_operand_order() {
-    // CannotMove 3CB0B0 / GetDistanceTo 3D3DE0 `sqrt.s` rounds sqrt(5) to
-    // nearest (ee-division-rounding.md case C).
+fn navigator_lengths_and_attack_sides_keep_operand_order() {
+    // The horizontal distance's `sqrt.s` rounds sqrt(5) to nearest.
     assert_eq!(
         horizontal_distance([0.0; 3], [1.0, 7.0, 2.0]).to_bits(),
         0x400f_1bbd
     );
-    // MoveToSide::Enter 3C6AA8 measures from the target to the leader: a
+    // The side offset measures from the target to the leader: a
     // leader due +Z of the target puts slot 3 (0, -1) on the target's far
     // (-Z) side, at 20 + (10 + 5).
     let side = attack_side_offset([0.0, 0.0, 100.0], [0.0; 3], 10.0, 5.0, 3);
     assert_eq!(side[1], 0.0);
-    // fast_sincosf 1E8E60 is a degree-9 polynomial: its cos(0) is about
+    // The fast sine/cosine is a degree-9 polynomial: its cos(0) is about
     // 1 - 3.6e-6, so the far side is about -34.99987, not -35. Stepped:
     // `mula.s`/`madd.s` (0, -1) by (cos, sin), then `mul.s` 35.
     use crate::fall_control::ee;
@@ -327,6 +326,6 @@ fn navigator_lengths_and_attack_sides_use_retail_operand_order() {
 
 #[test]
 fn navigator_vu_length_truncates() {
-    // IsArrived 3CB9D8 / AdjustAnimationSpeed 3CB8E4 VSQRT: |(1, 0, 2)|.
+    // The arrival and animation-speed VSQRT: |(1, 0, 2)|.
     assert_eq!(length([1.0, 0.0, 2.0]).to_bits(), 0x400f_1bbc);
 }

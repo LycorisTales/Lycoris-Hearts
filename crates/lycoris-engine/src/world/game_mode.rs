@@ -19,8 +19,8 @@ pub enum ModeEffect {
     StopMapNameAndLoadCampAssets,
 
     RunCampTask,
-    /// Camp stage3, task3 readiness 0 or 6: unpause status3 scripts, pop
-    /// audio/environment and clear scene+28/+2C.
+    /// Camp stage 3, task 3 readiness 0 or 6: unpause status-3 scripts, pop
+    /// audio/environment and clear the scene's pending mode words.
     RestoreField,
 
     BeginExitFade,
@@ -64,21 +64,21 @@ pub struct MapCamp {
     pub covers: u16,
 
     pub marker: Option<MapMarker>,
-    /// `+0x138`, the current point record's floor.
+    /// The current point record's floor.
     pub floor: i8,
-    /// +0x120/+0x124 base icons, +0x128 main goal, +0x12C sub goal.
+    /// Base icons, main goal and sub goal.
     pub icons: [Option<MapIcon>; 4],
 
     pub warp_icons: [Option<[i16; 2]>; 24],
 
     pub anim_clock_bits: u32,
-    /// `+0xFA`: the current-map record's map number (0 when none matched).
+    /// The current-map record's map number (0 when none matched).
     pub current_map: u16,
 
     pub field_map: u32,
 
     pub hover: Option<MapHover>,
-    /// `+0xF8`: `Work` chose the current-map record.
+    /// The update chose the current-map record.
     pub on_current: bool,
 
     pub home: Option<[i16; 2]>,
@@ -87,31 +87,31 @@ pub struct MapCamp {
     move_to: [i16; 2],
     move_frames_bits: u32,
     move_remaining_bits: u32,
-    /// `+0x12C` CRadiCastleFloorNumberDisp, created by Init for a nonzero floor.
+    /// The castle floor number display, created at init for a nonzero floor.
     pub floor_number: Option<FloorNumber>,
 }
 
 /// Floor-number slide length: PAF5 0x2A2/0x2A4/0x2A6/0x2A8 each run 7 frames.
 pub const FLOOR_SLIDE_FRAMES: f32 = 7.0;
 
-/// CRadiCastleFloorNumberDisp (camp 0x415300.., field copy 0x3A56F0..).
+/// The castle floor number display (camp and field copies).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FloorNumber {
-    /// `+0xD0 - 2`: the floor whose number is shown.
+    /// The floor whose number is shown.
     pub shown: i8,
-    /// `+0xD4 - 2`: the floor `SetFloorNumber` asked for.
+    /// The floor the setter asked for.
     pub wanted: i8,
-    /// The slide `PlayPafAnim` started last and its clock.
+    /// The slide the last PAF play started, and its clock.
     slide: Option<(u16, u32)>,
     /// The slide before it, already composed into the primitive pool.
     pub settled_slide: Option<u16>,
-    /// `+0xD8` CRadiCastleFloorMapDisp: its floor and its `plan + 2` fade clock.
+    /// The castle floor plan display: its floor and its `plan + 2` fade clock.
     plan: Option<(i8, u32)>,
 }
 
 impl FloorNumber {
-    /// Init 0x415640: shown and wanted are the floor; no slide plays, and the
-    /// floor plan is created (its Init 0x415770 plays the `plan + 2` fade).
+    /// Init: shown and wanted are the floor; no slide plays, and the floor plan
+    /// is created (its init plays the `plan + 2` fade).
     #[must_use]
     pub fn new(floor: i8) -> Self {
         Self {
@@ -140,8 +140,8 @@ impl FloorNumber {
         self.slide = Some((id, 0f32.to_bits()));
     }
 
-    /// SetFloorNumber 0x415440: a changed floor plays the exit slide (0x2A8
-    /// down, 0x2A4 up) and deletes the plan at once.
+    /// A changed floor plays the exit slide (0x2A8 down, 0x2A4 up) and deletes
+    /// the plan at once.
     pub fn set_floor(&mut self, floor: i8) {
         self.wanted = floor;
         if self.wanted == self.shown {
@@ -155,10 +155,10 @@ impl FloorNumber {
         self.plan = None;
     }
 
-    /// Run 0x415300: once the slide stops, a pending floor plays the entry
-    /// slide (0x2A6 down, 0x2A2 up), adopts it and recreates an absent plan.
-    /// A floor stepped back during the exit slide therefore leaves the plan
-    /// deleted until the next change. Then CCampWindow::Run advances clocks.
+    /// Once the slide stops, a pending floor plays the entry slide (0x2A6 down,
+    /// 0x2A2 up), adopts it and recreates an absent plan. A floor stepped back
+    /// during the exit slide therefore leaves the plan deleted until the next
+    /// change. Then the window update advances clocks.
     pub fn run(&mut self, sync: f32) {
         let moving = self
             .slide()
@@ -207,7 +207,7 @@ impl FloorNumber {
 pub struct MapHover {
     pub map: u16,
     pub position: [i16; 2],
-    /// Record+0x0A (`+0x114`).
+    /// The map point record's kind byte (`+0x0A`).
     pub kind: u8,
 }
 
@@ -233,7 +233,7 @@ pub enum MapName {
 pub struct MapMarker {
     pub position: [i16; 2],
     pub floor: i8,
-    /// Object 2's `SetRotation` bits, or `None` while it is hidden (record
+    /// Object 2's rotation bits, or `None` while it is hidden (record
     /// arrow byte zero, or no current-hero character slot).
     pub arrow_bits: Option<u32>,
 }
@@ -273,7 +273,7 @@ impl MapIcon {
 }
 
 impl MapCamp {
-    /// USA3A7F90 / Camp base Init: per-display ownership shared by both callers.
+    /// Per-display ownership shared by both callers (field and Camp init).
     pub fn new(location_code: u32) -> Self {
         Self {
             location_code,
@@ -328,9 +328,9 @@ impl MapCamp {
             position: [point.x, point.y],
             floor: point.floor,
 
-            // CRadiPointCursor::Init 4150C8..415290: arrow byte zero hides
-            // object 2, and so does GetCharaSlot(current, 0) < 0 (415268);
-            // otherwise its rotation is fmod(tau - (yaw + bearing), tau).
+            // A zero arrow byte hides object 2, and so does a current character
+            // with no slot; otherwise its rotation is fmod(tau - (yaw +
+            // bearing), tau).
             arrow_bits: (point.arrow != 0).then_some(hero_yaw).flatten().map(|yaw| {
                 let bearing = wrap(f32::from_bits(0x3C8E_FA35) * f32::from(point.bearing));
                 wrap(tau - (yaw + bearing)).to_bits()
@@ -363,10 +363,9 @@ impl MapCamp {
         }
 
         let mut warp_icons = [None; 24];
-        // CRadiWorldMapDisp::SetSpriteStatus 4160A8..416224: with flag 0x313
-        // clear, every kind-1 record (in record order) whose id is 1..=25 and
-        // whose flag 0x63F+id is set creates a CMapWarpIcon at its own x/y,
-        // up to 0x18 icons.
+        // With flag 0x313 clear, every kind-1 record (in record order) whose id
+        // is 1..=25 and whose flag 0x63F+id is set creates a warp icon at its
+        // own x/y, up to 0x18 icons.
         if region == 1 && !flag(787) {
             for (slot, point) in points
                 .points
@@ -391,8 +390,7 @@ impl MapCamp {
             map.field_map = field_map;
             map.covers = covers;
             map.floor = marker.map_or(0, |marker| marker.floor);
-            // CRadiCastleMapDisp::Init 0x415B84: a nonzero floor byte creates
-            // the number display.
+            // A nonzero floor byte creates the number display.
             map.floor_number = (region == 2 && map.floor != 0).then(|| FloorNumber::new(map.floor));
             map.marker = marker;
             map.icons = icons;
@@ -525,9 +523,9 @@ impl MapCamp {
         true
     }
 
-    /// CRadiCastleMapDisp::OnPush USA4158D0: Up/Down step the shown floor
-    /// (`+0x128`) over -2..=6, skipping 0. A fresh press wraps past either
-    /// end; a held repeat stops there. Returns whether the floor changed.
+    /// Up/Down step the shown floor over -2..=6, skipping 0. A fresh press
+    /// wraps past either end; a held repeat stops there. Returns whether the
+    /// floor changed.
     pub fn step_floor(&mut self, up: bool, fresh: bool) -> bool {
         let before = self.floor;
         let step = if up { 1 } else { -1 };
@@ -541,7 +539,8 @@ impl MapCamp {
             floor = if fresh { 6 } else { -2 };
         }
         self.floor = floor;
-        // 0x415A88: SetFloorNumber follows IconDispChange when the number exists.
+        // The floor number follows the icon display change when the number
+        // exists.
         if let Some(number) = &mut self.floor_number {
             number.set_floor(floor);
         }
@@ -585,11 +584,9 @@ impl MapCamp {
         };
         use crate::camera_runtime::r5900;
         let old = self.hover.map_or(0, |hover| hover.map);
-        // CRadiMapDispBase::Work 416668..4166B4: cvt.w.s, a halfword, back
-        // to a float.
+        // cvt.w.s, a halfword, back to a float.
         let cursor = position.map(|value| f32::from(r5900::cvt_w_s(value) as i16));
-        // 416744..416758 (mula/madd) and 4168D8..4168F0: EE sub/mul/add, then
-        // sqrt.s.
+        // EE sub/mul/add (mula/madd), then sqrt.s.
         let distance = |x: i16, y: i16, at: [f32; 2]| {
             let dx = r5900::sub(f32::from(x), at[0]);
             let dy = r5900::sub(f32::from(y), at[1]);
@@ -755,9 +752,9 @@ impl CampItemsAction {
         self.selected = if discard { 2 } else { 1 };
     }
 
-    /// CItemCountWindowBase::OnPush 31AEF0: a held direction stops at the
-    /// end, a fresh press wraps. Every push past that guard replays the arrow
-    /// PAF and plays Cursor, even when a quantity of 1 wraps onto itself.
+    /// A held direction stops at the end, a fresh press wraps. Every push past
+    /// that guard replays the arrow PAF and plays Cursor, even when a quantity
+    /// of 1 wraps onto itself.
     pub fn adjust_count(&mut self, increment: bool, newly_pressed: bool) -> bool {
         let maximum = self.facts.quantity.max(1);
         let step = self.step;
@@ -872,7 +869,7 @@ pub struct CampItemsView {
 
     detail_exit: Option<(u16, u32)>,
     /// An older closing detail still in the window list when a newer one
-    /// closes (the list Square guard 4068B4 lets a detail open while one
+    /// closes (the list's Square guard lets a detail open while one
     /// closes, and counts both).
     detail_exit_older: Option<(u16, u32)>,
     /// The exiting details' serials: [older, newer].
@@ -1006,8 +1003,7 @@ impl CampRowPoint {
 
 /// How far the Save/Load choice draws from PAF5 member 86's authored place
 /// (where Use/Discard opens): straight down, so it overlaps the tag column
-/// as Use/Discard does, its lower option level with the Load row (user,
-/// 2026-11-12: the first placement, 140 further right, was too far out).
+/// as Use/Discard does, its lower option level with the Load row.
 /// The drawing and the cursor stop both add it, before the member's 16:9
 /// alias.
 pub const CAMP_SAVE_LOAD_CHOICE_SHIFT: [i16; 2] = [0, 154];
@@ -1018,7 +1014,7 @@ pub const CAMP_SAVE_LOAD_CHOICE_FRAMES: f32 = 9.0;
 /// Mod feature `camp-save`: the small window the Load row opens, offering
 /// Save and Load. It is the Items page's Use/Discard window (PAF5 member 86
 /// with entry 88) with the save screen's two titles, and reads the pad as
-/// `CCampItemActWindow::OnPush` (USA 0x407BF0) does.
+/// the item action window does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampSaveLoadChoice {
     /// 1 is Save (object 3), 2 is Load (object 5).
@@ -1089,7 +1085,7 @@ pub struct CampSettingsRequest {
     pub opened_tick: u64,
 }
 
-/// Camp ConfigLoop retains the parent while its native fade and child run.
+/// The Camp config loop retains the parent while its fade and child run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampSettingsStage {
     FadingOut,
@@ -1109,7 +1105,7 @@ pub enum CampSettingsOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeVibrationOption {
     pub enabled: bool,
-    /// One admitted native option confirmation, separate from changing the bit.
+    /// One admitted option confirmation, separate from changing the bit.
     pub confirmation: bool,
 }
 
@@ -1179,9 +1175,9 @@ pub struct StatusPersonalChild {
     pub command_page: u8,
     pub command_scroll: u8,
     entry_clock_bits: u32,
-    /// Controller +0x10C / cursor point userdata 1..13 (Init seeds 1).
+    /// The controller's focus: cursor point userdata 1..13 (init seeds 1).
     pub focus: u8,
-    /// OnPush LEFT writes the current row into u1/u2's right link.
+    /// Pushing LEFT writes the current row into u1/u2's right link.
     pub remembered_right: [Option<u8>; 2],
 
     focus_move_bits: u32,
@@ -1201,15 +1197,13 @@ pub struct PersonalTec {
     pub edit: super::camp_personal::TecEdit,
     /// List cursor userdata 0..=10.
     pub row: u8,
-    /// List +0xD8: Decide or a SubTec underflow clears it.
+    /// Decide or a technique underflow clears it.
     pub list_working: bool,
     list_bits: u32,
     list_exit_bits: Option<u32>,
     row_move_bits: u32,
-    /// The list's cursor moved since it opened: the first
-    /// `CCampTecListWindow::OnCursorMoveStart` USA3FC0A0 -> SwitchMsg
-    /// 3FBFD0 rewrites the simple info, which its Init made with technique 0
-    /// (`+0xD0` 0 from the ctor, 3FC9A0).
+    /// The list's cursor moved since it opened: the first cursor move rewrites
+    /// the simple info, which its init made with technique 0.
     #[serde(default)]
     pub info_moved: bool,
 }
@@ -1242,10 +1236,9 @@ impl PersonalTec {
         self.info_moved = true;
     }
 
-    /// `CCampTecSimpleInfoWindow +0xD0` for the list's info panel: 0 until
-    /// the cursor first moves (Init's Update), then `CCampTecListWindow::
-    /// SwitchMsg` USA3FBFD0: an available row -> the row (3FC060); else, for
-    /// the current character the list belongs to, -1 (3FC078).
+    /// The technique simple info's technique for the list's info panel: 0 until
+    /// the cursor first moves (init's update), then an available row gives the
+    /// row; else, for the current character the list belongs to, -1.
     #[must_use]
     pub fn info_technique(&self, available: impl Fn(u8) -> bool) -> Option<u8> {
         if !self.info_moved {
@@ -1288,7 +1281,7 @@ impl PersonalVolty {
     pub fn row_move(&self) -> f32 {
         f32::from_bits(self.row_move_bits)
     }
-    /// `OnPush` runs only while no PAF moves and the cursor is settled.
+    /// Button pushes are handled only while no PAF moves and the cursor is settled.
     #[must_use]
     pub fn accepts_input(&self) -> bool {
         self.lift_clock() >= PERSONAL_ANIM_FRAMES
@@ -1428,19 +1421,17 @@ impl StatusPersonalChild {
     pub fn focus_move(&self) -> f32 {
         f32::from_bits(self.focus_move_bits)
     }
-    /// Move the focus with the native six-frame cursor motion.
+    /// Move the focus with the six-frame cursor motion.
     pub fn move_focus(&mut self, focus: u8) {
         if focus != self.focus {
             self.focus = focus;
             self.focus_move_bits = 6.0f32.to_bits();
         }
     }
-    /// `UpdatPersonalData` 0x403E40..0x403F7C. SetCursorPoints 0x4047C0
-    /// rebuilds every point through ClearPoints/AddPoint, dropping the right
-    /// links OnPush LEFT stored; a focus (+0x10C) no longer among the points
-    /// settles on a lower one, and +0xD4 hands it to the second
-    /// SetCursorPoints, whose ReflectCursorPointID 0x31DD00 calls SetMove
-    /// with six frames.
+    /// Updating personal data rebuilds every cursor point, dropping the right
+    /// links a LEFT push stored; a focus no longer among the points settles on
+    /// a lower one and is handed to the second rebuild, which moves the cursor
+    /// there over six frames.
     pub fn reflect_cursor_points(&mut self, points: &[u8]) {
         self.remembered_right = [None; 2];
         self.move_focus(super::camp_personal::personal_focus_settle(
@@ -1473,10 +1464,10 @@ pub enum CampSound {
     WinMove,
 
     BookOpen,
-    /// CCampSound::PlayGrowItemSound3F5B00 (vtable+1C).
+    /// The grow-item sound.
     GrowItem,
     UseItem,
-    /// CCampSound::PlayOrderlySound 2FCA00 (vtable+50): the Items sort.
+    /// The orderly sound: the Items sort.
     Orderly,
 }
 
@@ -1498,7 +1489,7 @@ impl CampSound {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampCursorPoint {
-    /// TopInit's six rows (object 3 of PAF20..30).
+    /// The top screen's six rows (object 3 of PAF20..30).
     TopTag(u8),
 
     StatusCard(u8),
@@ -1623,19 +1614,19 @@ pub struct CampMenu {
     pub party_card_windows: [Option<super::camp_paf_window::CampPafWindow>; 4],
     pub(crate) party_card_requests: Vec<super::camp_paf_window::PartyCardRequest>,
     pub(crate) party_cards_deleted: bool,
-    /// Retained list+10C versus provider camp+28 (414490/4147E0).
+    /// Retained list selection versus the provider's camp selection.
     pub(crate) party_card_selection: u8,
     party_provider_selection: u8,
     status_personal_request: Option<u16>,
-    /// Config flag220 hides top tags4 and6 during TopInit.
+    /// Config flag 220 hides top tags 4 and 6 while the top screen initializes.
     pub hide_special_tags: Option<bool>,
     pub active: bool,
-    /// CRadiCampBasic+168 saves the entire Radi+580 byte during state_Init.
+    /// The Camp saves the entire pause byte during its init state.
     pub(crate) saved_pause_byte: Option<u8>,
     pub page: CampPage,
     pub exit_stage: u8,
-    /// Native Camp+187: Exit2 refreshes the configured hero exactly once,
-    /// then waits for all hero attachment statuses1..3 to finish.
+    /// The second exit refreshes the configured hero exactly once, then waits
+    /// for all hero attachment statuses 1..3 to finish.
     pub(crate) battle_equipment_refreshed: bool,
     pub status_party: Option<StatusPartyCursor>,
     pub status_personal: Option<StatusPersonalChild>,
@@ -1647,12 +1638,11 @@ pub struct CampMenu {
     pub items_use_provider: Option<super::camp_item_use::CampUseProvider>,
     pub items_use_sequence: u64,
     pub items_detail: Option<CampItemDetail>,
-    /// CCampItemActWindow +0xF8/+0x10C: the Read path and its book view.
+    /// The item action window's Read path and its book view.
     pub items_book: Option<super::camp_book::CampBook>,
-    /// CRadiCampBasic +0x182 (SetNoExitShortCat): set by a LastAsk Yes
-    /// (0x408438), cleared when List Work deletes the Action child
-    /// (0x4065E4) and by state_Loading (0x4110E4). Run 0x4115D8 skips the
-    /// Triangle exit while it is set.
+    /// Set by a last-ask Yes, cleared when the list deletes the action child
+    /// and by the loading state. The update skips the Triangle exit while it is
+    /// set.
     pub no_exit_shortcut: bool,
     pub items_rows: Option<Vec<crate::message::window_items::CampItemRow>>,
 
@@ -1685,7 +1675,7 @@ pub struct CampMenu {
     pub settings_stage: Option<CampSettingsStage>,
     settings_sequence: u64,
     pub settings_release_pending: bool,
-    /// Window19 (the save screen) is open over the camp LoadLoop cleared.
+    /// The save screen is open over the camp the load loop cleared.
     pub load_started: bool,
     pub load_wait_bits: u32,
 
@@ -1704,120 +1694,119 @@ pub struct CampMenu {
     pub text: CampText,
 }
 
-/// `CCampCharaStatusWindow` (the party card)'s text objects (Update
-/// USA40D8EC..40D95C): object 10 the name, object 14 the skill name.
+/// The party card's text objects: object 10 the name, object 14 the skill name.
 pub const CARD_NAME_TEXT: usize = 10;
 pub const CARD_SKILL_TEXT: usize = 14;
 
-/// A Camp window the port keeps that makes `CCampMsgObject` text.
+/// A Camp window the port keeps that makes message-object text.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
 )]
 pub enum CampWindowKey {
-    /// `CCampCharaStatusWindow` of party card slot `n`.
+    /// The character status window of party card slot `n`.
     Card(u8),
-    /// `CCampCtrlInfoWindow` (the idle control guide).
+    /// The control-info window (the idle control guide).
     CtrlInfo,
-    /// The guide window playing its exit (DeleteThis 40EBB0) until deleted.
+    /// The guide window playing its exit until deleted.
     CtrlInfoExit,
-    /// `CCampPersonalStatus` (the Personal page's status window).
+    /// The Personal page's status window.
     PersonalStatus,
-    /// `CCampChrAbilityWindow` (the Personal page's ability rows).
+    /// The Personal page's ability rows.
     ChrAbility,
-    /// `CCampChrSInfoWindow` (the Personal page's one-line description).
+    /// The Personal page's one-line description.
     ChrSInfo,
     /// The description window playing its exit.
     ChrSInfoExit,
-    /// The Personal page's `CCampEquipItemDtlCmtWin` (open or exiting).
+    /// The Personal page's equipment detail (open or exiting).
     PersonalDetail,
     /// An older Personal detail still playing its exit.
     PersonalDetailClosing,
-    /// The skill list's `CCampSkillSimpleInfoWindow`.
+    /// The skill list's simple info.
     SkillSimpleInfo,
-    /// The command list's `CCampOrderDtlCmtWin` (open), by its serial.
+    /// The command list's order detail (open), by its serial.
     OrderDetail(u32),
     /// A command detail playing its exit, by its serial.
     OrderDetailExit(u32),
-    /// The Equip list's `CCampEquipSimpleInfoWindow`.
+    /// The Equip list's simple info.
     EquipSimpleInfo,
-    /// The Equip list's `CCampEquipItemDtlCmtWin` (open), by its serial.
+    /// The Equip list's equipment detail (open), by its serial.
     EquipDetail(u32),
     /// An Equip list detail playing its exit, by its serial.
     EquipDetailExit(u32),
-    /// The Items page's `CCampItemDtlCmtWin` (open), by its serial.
+    /// The Items page's item detail (open), by its serial.
     ItemDetail(u32),
     /// An Items page detail playing its exit, by its serial.
     ItemDetailExit(u32),
-    /// The Use page's `CCampItemCharaStatusWindow` for target card `n`.
+    /// The Use page's character status for target card `n`.
     UseCard(u8),
-    /// The Use page's `CCampItemEnemyStatusWindow` for target card `n`.
+    /// The Use page's enemy status for target card `n`.
     UseEnemy(u8),
-    /// The Use page's `CCampChrAbilityWindow` (by its serial).
+    /// The Use page's ability window (by its serial).
     UseAbility(u32),
     /// A deleted ability window still playing its exit (by its serial).
     UseAbilityExit(u32),
-    /// The Use page's `CCampOrderGetWindow` (tactic learned).
+    /// The Use page's order-get window (tactic learned).
     UseOrderGet,
-    /// The Use page's `CCampItemWarningWindow`.
+    /// The Use page's item warning.
     UseWarning,
     /// The warning window playing its exit.
     UseWarningExit,
-    /// The Use page's `CCampItemLastAskWindow`.
+    /// The Use page's last-ask window.
     UseLastAsk,
-    /// `CCampBookViewWindow` (a book read from the Items page).
+    /// The book view (a book read from the Items page).
     BookView,
-    /// The map camp's `CRadiMapDispBase` name object.
+    /// The map camp's name object.
     MapName,
-    /// `CCampLinkNaviWindow`.
+    /// The Link navi window.
     LinkNavi,
-    /// `CCampLinkRankWindow`.
+    /// The Link rank window.
     LinkRank,
-    /// `CCampLinkListWindow`.
+    /// The Link list window.
     LinkList,
-    /// `CCampLinkDInfoWindow` (by its serial).
+    /// The Link detail-info window (by its serial).
     LinkDInfo(u32),
     /// A closed DInfo window still playing its exit (by its serial).
     LinkDInfoExit(u32),
-    /// The Personal page's `CCampEquipSelectWindow` (the equipment section).
+    /// The Personal page's equipment selection (the equipment section).
     EquipSelect,
-    /// The Personal page's `CCampTecWindow` (the attack section).
+    /// The Personal page's technique window (the attack section).
     TecWindow,
-    /// The Personal page's `CCampOrderListWindow` (the command section).
+    /// The Personal page's order list (the command section).
     OrderList,
-    /// The Personal page's `CCampVoltyWindow`.
+    /// The Personal page's volty window.
     Volty,
-    /// The Volty window's `CCampTecSimpleInfoWindow` (its `+0xF0`).
+    /// The volty window's technique simple info.
     VoltyInfo,
-    /// `CCampTecListWindow` (attack editing).
+    /// The technique list (attack editing).
     TecList,
-    /// The Tec list's `CCampTecSimpleInfoWindow` (its `+0xE8`).
+    /// The technique list's simple info.
     TecInfo,
-    /// `CCampSkillListWindow`.
+    /// The skill list.
     SkillList,
-    /// `CCampEquipListWindow`.
+    /// The equipment list.
     EquipList,
-    /// The Items page's `CCampItemBack`.
+    /// The Items page's back window.
     ItemBack,
-    /// The Items page's `CCampItemListWindow`.
+    /// The Items page's item list.
     ItemList,
-    /// The Items page's `CCampItemSimpleInfoWindow`.
+    /// The Items page's item simple info.
     ItemSimpleInfo,
-    /// The Items page's `CCampItemActWindow`.
+    /// The Items page's action window.
     ItemAct,
 }
 
-/// One window the text step wants live, with its `Update`'s steps in order.
+/// One window the text step wants live, with its text update's steps in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CampWindowDesired {
     pub key: CampWindowKey,
     /// What the window shows (a card's character, ...), for the drawing.
     pub subject: u32,
     pub ops: Vec<crate::message::text_pool::CampMsgOp>,
-    /// `+0xB8` bit 3: another live window has the same nonzero single id.
+    /// Another live window has the same nonzero single id.
     pub waiting: bool,
 }
 
-/// A live window's text and the `Update` it last ran.
+/// A live window's text and the text update it last ran.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampWindowState {
     pub key: CampWindowKey,
@@ -1826,10 +1815,9 @@ pub struct CampWindowState {
     pub window: crate::message::text_pool::CampWindowText,
 }
 
-/// The Camp windows' message bookkeeping: `CRadiCampBasic`'s window
-/// manager id bitmap (`+0xE8` -> `+0x18`) and, per window the port keeps
-/// that makes `CCampMsgObject` text, its ids and slots. Published to the
-/// drawing side, which leaves out what the pool refused.
+/// The Camp windows' message bookkeeping: the window manager's id bitmap and,
+/// per window the port keeps that makes message-object text, its ids and slots.
+/// Published to the drawing side, which leaves out what the pool refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct CampText {
@@ -1842,7 +1830,7 @@ pub struct CampText {
     /// Runs by `prepare_camp_text_sources`; a restored state reloads them).
     #[serde(skip)]
     pub sources: crate::message::text_pool::CampTextSources,
-    /// Item names (`GetCharaParameterData(6)`) the text step has read.
+    /// Item names (character parameter data 6) the text step has read.
     #[serde(skip)]
     pub item_names: std::collections::BTreeMap<u16, Vec<u16>>,
 }
@@ -1878,7 +1866,7 @@ impl CampText {
         self.windows.iter().find(|state| state.key == key)
     }
 
-    /// The published text of `key`'s object `object` (retail's object
+    /// The published text of `key`'s object `object` (the layout's object
     /// number), when the window is live.
     #[must_use]
     pub fn message(
@@ -1889,11 +1877,10 @@ impl CampText {
         self.window(key).map(|state| state.window.message(object))
     }
 
-    /// The text step: deleted windows release (`~CCampWindow` USA3219A0 ->
-    /// ClearObjects 321880), a window that moved keeps its text (`moves`),
-    /// then each wanted window runs its `Update` when it is new (the
-    /// manager's Add 2F6B70 -> Init -> Update) or when what it shows changed
-    /// (the class's Update callers), in the order given.
+    /// The text step: deleted windows release their objects, a window that
+    /// moved keeps its text (`moves`), then each wanted window runs its text
+    /// update when it is new (add, init, update) or when what it shows changed,
+    /// in the order given.
     pub(crate) fn apply(
         &mut self,
         desired: &[CampWindowDesired],
@@ -1930,13 +1917,13 @@ impl CampText {
         }
         for want in desired {
             if let Some(state) = self.windows.iter_mut().find(|state| state.key == want.key) {
-                // CCampWindow::Run 3209A0..320A88: the wait ends -> Update.
+                // The wait ends, so the window updates.
                 let resumed = state.window.waiting && !want.waiting;
                 if (resumed || state.ops != want.ops || state.subject != want.subject)
                     && !self.sources.ready(&want.ops)
                 {
-                    // Its files are read between Runs; the Update runs in
-                    // the first Run that has them (see `ready`).
+                    // Its files are read between updates; the text update runs
+                    // in the first update that has them (see `ready`).
                     continue;
                 }
                 state.window.waiting = want.waiting;
@@ -1954,7 +1941,7 @@ impl CampText {
                 continue;
             }
             let mut window = crate::message::text_pool::CampWindowText::new(0);
-            // Setup (3214BC..321578) sets the wait before Init's Update.
+            // Setup sets the wait before init's update.
             window.waiting = want.waiting;
             window.update(&want.ops, &self.sources, &mut self.ids, pool);
             self.windows.push(CampWindowState {
@@ -2033,8 +2020,7 @@ impl CampMenu {
             cursor_moves: [None; 4],
             native_cursor: crate::cursor_orbit::CampCursor::default(),
             // Windows still holding text are released by the next text
-            // step; state_Loading USA410F34..410FE4 sets up a fresh id
-            // bitmap.
+            // step; the loading state sets up a fresh id bitmap.
             text: CampText {
                 ids: crate::message::text_pool::CampMsgIds::camp(),
                 ..std::mem::take(&mut self.text)
@@ -2044,8 +2030,7 @@ impl CampMenu {
     }
 
     pub fn start_map(&mut self, location_code: u32) -> bool {
-        // CRadiCampMapBasic::state_Init USA3F6800..3F68B4 (step2_00): its
-        // window manager's bitmap holds 5 ids from 1.
+        // The map camp's init: its window manager's bitmap holds 5 ids from 1.
         let text = CampText {
             ids: crate::message::text_pool::CampMsgIds::with(5, 1),
             ..std::mem::take(&mut self.text)
@@ -2111,7 +2096,7 @@ impl CampMenu {
         f32::from_bits(self.idle_clock_bits)
     }
 
-    /// Cursor tag is supplied by the native-style menu input owner.
+    /// Cursor tag is supplied by the menu input owner.
     pub fn select_tag(&mut self, tag: u8) -> bool {
         if !self.active
             || self.settings_stage.is_some()
@@ -2206,8 +2191,8 @@ impl CampMenu {
         self.request_row_animation(tag, 36, true);
         self.top_row_focus = Some(tag);
     }
-    /// USA31FE50: detach the selected point with NULL before clearing every
-    /// registered point. Row callbacks are40E8C8 (40) and40E900 (34).
+    /// Detach the selected point with NULL before clearing every registered
+    /// point. The row callbacks take 40 and 34.
     fn clear_top_row_points(&mut self) {
         if let Some(selected) = self.top_row_focus.take() {
             self.request_row_animation(selected, 40, true);
@@ -2253,8 +2238,8 @@ impl CampMenu {
             .get(usize::from(tag.checked_sub(1)?))
             .copied()
     }
-    /// TopInit registers cursor points. Later flag updates can affect
-    /// TopLoop's denial result immediately, but do not rebuild its points.
+    /// The top init registers cursor points. Later flag updates can affect the
+    /// top loop's denial result immediately, but do not rebuild its points.
     #[must_use]
     pub fn tag_visible(&self, tag: u8) -> Option<bool> {
         let index = usize::from(tag.checked_sub(1)?);
@@ -2427,8 +2412,8 @@ impl CampMenu {
         Some(request)
     }
 
-    /// USA40F818 waits for IsWorkingFade(0)&2 before Clear(true) and child
-    /// construction. An in-progress or absent fade cannot publish a request.
+    /// Waits for fade bit 2 before clearing and constructing the child. An
+    /// in-progress or absent fade cannot publish a request.
     pub fn admit_settings(&mut self, tick: u64, fade_state: u8) -> Option<CampSettingsRequest> {
         if !self.active || self.request != Some(CampRequest::Settings) {
             return None;
@@ -2450,10 +2435,10 @@ impl CampMenu {
         Some(request)
     }
 
-    /// The cleared Camp window manager has no presentation while the child
-    /// it was cleared for owns the screen: Settings (ConfigLoop's
-    /// Clear(true)), including the return resource-registration boundary,
-    /// or the save screen (LoadLoop's Clear(false)).
+    /// The cleared Camp window manager has no presentation while the child it
+    /// was cleared for owns the screen: Settings (the config loop's
+    /// Clear(true)), including the return resource-registration boundary, or
+    /// the save screen (the load loop's Clear(false)).
     #[must_use]
     pub fn child_owns_screen(&self) -> bool {
         self.load_started
@@ -2463,12 +2448,12 @@ impl CampMenu {
             )
     }
 
-    /// `CRadiCampBasic::Clear` (USA 0x4116E0), which ConfigLoop (true) and
-    /// LoadLoop (false) run before their child: the window manager goes with
-    /// every camp window, the cursor and any CtrlInfo bar, while the
-    /// selected tag and the party providers stay for state_Init's return.
-    /// Clear(false) also releases the camp's loaded sources; the session
-    /// keeps those prepared, so there is nothing more to release here.
+    /// The Camp's clear, which the config loop (true) and the load loop (false)
+    /// run before their child: the window manager goes with every camp window,
+    /// the cursor and any CtrlInfo bar, while the selected tag and the party
+    /// providers stay for the init state's return. Clear(false) also releases
+    /// the camp's loaded sources; the session keeps those prepared, so there is
+    /// nothing more to release here.
     fn clear_windows(&mut self) {
         self.ctrl_info = None;
         self.ctrl_info_exit = None;
@@ -2485,13 +2470,12 @@ impl CampMenu {
         self.cursor_frame_bits = 0;
     }
 
-    /// The camp's own return after a child it cleared for: state_Init
-    /// (USA 0x411150) builds a new window manager and party providers, and
-    /// state_Loading (USA 0x410AD0) the windows and the cursor with a fresh
-    /// id bitmap (USA 0x410F34..0x410FE4); TopInit then starts them from
-    /// their entry frames. The prepared Camp PAF sources remain owned by the
-    /// session, so rebuilding these windows does not load or replace the
-    /// field.
+    /// The camp's own return after a child it cleared for: the init state
+    /// builds a new window manager and party providers, and the loading state
+    /// the windows and the cursor with a fresh id bitmap; the top init then
+    /// starts them from their entry frames. The prepared Camp PAF sources
+    /// remain owned by the session, so rebuilding these windows does not load
+    /// or replace the field.
     fn reinitialize_top(&mut self) {
         self.page = CampPage::Top;
         self.recreate_party_cards();
@@ -2504,7 +2488,8 @@ impl CampMenu {
         self.reset_top_row_points();
     }
 
-    /// ConfigLoop returns through state_Init/Loading and TopInit.
+    /// The config loop returns through the init and loading states and the top
+    /// init.
     pub(crate) fn initialize_settings_return(&mut self) -> bool {
         if self.settings_stage != Some(CampSettingsStage::Reinitializing) {
             return false;
@@ -2514,16 +2499,16 @@ impl CampMenu {
         true
     }
 
-    /// LoadLoop's start (USA 0x40F960..0x40FA08), once the Load row's fade
-    /// holds black: Clear(false), then Window19 opens over the empty camp.
+    /// The load loop's start, once the Load row's fade holds black:
+    /// Clear(false), then the save window opens over the empty camp.
     pub(crate) fn open_save_screen(&mut self) {
         self.clear_windows();
         self.load_started = true;
         self.load_wait_bits = 0.0f32.to_bits();
     }
 
-    /// LoadLoop's return on result 1 (USA 0x40FA94..0x40FB68): with Window19
-    /// stopped, the next state is state_Init, the camp's own return.
+    /// The load loop's return on result 1: with the save window stopped, the
+    /// next state is the init state, the camp's own return.
     pub(crate) fn close_save_screen(&mut self) {
         self.request = None;
         self.load_started = false;
@@ -2552,7 +2537,7 @@ impl CampMenu {
         Ok(())
     }
 
-    /// Party child Init obtains count and current cursor from its +C8
+    /// The party child's init obtains count and current cursor from its
     /// provider. The host passes that source-backed projection here.
     pub fn start_status_party(&mut self, count: u8, selected: u8) -> bool {
         if self.page != CampPage::Status || count == 0 || count > 4 || selected >= count {
@@ -2598,8 +2583,8 @@ impl CampMenu {
         self.party_card_selection = cursor.selected;
         true
     }
-    /// Circle produces child result 1; the parent Work observes the child
-    /// inactive on its following Run before BackDataLoop returns to Top.
+    /// Circle produces child result 1; the parent observes the child inactive
+    /// on its following update before returning to Top.
     pub fn begin_status_return(&mut self) -> bool {
         let Some(cursor) = self.status_party.as_mut() else {
             return false;
@@ -2608,8 +2593,8 @@ impl CampMenu {
             return false;
         }
         cursor.returning = true;
-        // USA404FB0..404FD4 releases the card on the accepted Circle Run,
-        // before the controller observes the inactive list on its next Run.
+        // The card is released on the accepted Circle update, before the
+        // controller observes the inactive list on its next update.
         self.party_card_requests
             .push(super::camp_paf_window::PartyCardRequest::Release(
                 cursor.selected,
@@ -2629,8 +2614,8 @@ impl CampMenu {
 
         true
     }
-    /// USA404F58/404FB0 publishes result2 and releases selection. Controller
-    /// Work405100 observes that result on its following Run.
+    /// Publishes result 2 and releases selection. The controller observes that
+    /// result on its following update.
     pub fn begin_status_personal(&mut self, character: u16) -> bool {
         let Some(cursor) = self.status_party else {
             return false;
@@ -2759,10 +2744,9 @@ impl CampMenu {
     pub fn items_list_moving(&self) -> bool {
         self.items.is_some() && self.items_list_clock() < 9.0
     }
-    /// The detail windows (CCampDtlCmtWinBase, GetSingleID 1 at 412D70; every
-    /// other camp window answers 0 at 2F6970) in the window list: open ones
-    /// and ones still playing their exit. The Square guards (3F8D5C, 3F9924,
-    /// 3FB73C, 3FEFF4, 3FFFC4, 4004C4, 4068B4) open a detail only below 2.
+    /// The detail windows (single id 1; every other camp window answers 0) in
+    /// the window list: open ones and ones still playing their exit. The Square
+    /// guards open a detail only below 2.
     #[must_use]
     pub fn camp_detail_windows(&self) -> usize {
         let mut count = usize::from(self.items_detail.is_some())
@@ -2873,8 +2857,8 @@ impl CampMenu {
         self.items_focus = Some(CampItemsFocus::LastAsk);
         true
     }
-    /// LastAsk result is consumed by Count Work on the next Run, then by
-    /// Action Work and List Work on separate following Runs.
+    /// The last-ask result is consumed by the count window on the next update,
+    /// then by the action and list windows on separate following updates.
     pub fn finish_items_last_ask(&mut self, accepted: bool) -> bool {
         let Some(action) = self.items_action.as_mut() else {
             return false;
@@ -2923,8 +2907,8 @@ impl CampMenu {
 
         true
     }
-    /// The Link navi child clears Working on Circle; BackDataLoop observes it
-    /// on the next Run before returning the top cursor.
+    /// The Link navi child clears Working on Circle; the parent observes it on
+    /// the next update before returning the top cursor.
     pub fn finish_link_return(&mut self) -> bool {
         if self.page != CampPage::Link
             || !self
@@ -3589,19 +3573,19 @@ pub struct CampEnvironment {
     pub camera: Option<super::camp_camera::CampCameraSnapshot>,
     pub camera_halted: bool,
     pub scripts_halted: bool,
-    /// USA2C3440 push ownership; restore only once on the matching return.
+    /// Push ownership; restore only once on the matching return.
     pub audio_pushed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct GameMode {
-    /// USA410864..41093C: a camp armor reload leaves the hero detached until
-    /// Exit2 admits loaded data, restores his position and restarts idle.
+    /// A camp armor reload leaves the hero detached until the second exit
+    /// admits loaded data, restores his position and restarts idle.
     pub equipment_return_pending: bool,
-    /// scene+0x28; zero means no mode change.
+    /// The pending scene mode; zero means no mode change.
     pub pending: u8,
-    /// scene+0x2C; the native camp proc handles 1/2/3.
+    /// The pending stage; the camp mode change handles 1/2/3.
     pub stage: u8,
     pub save_environment_live: bool,
     pub menu: CampMenu,
@@ -3734,7 +3718,7 @@ impl GameMode {
         match self.stage {
             1 => {
                 effects.push(ModeEffect::BeginCamp);
-                // GameModeChangeProc_Camp 2C3214..2C33BC: the hero save and
+                // The camp mode change: the hero save and
                 // map-name stop need the field task live; the stage always
                 // advances, so a battle Camp keeps the field return pose.
                 if input.task_2_ready == 4 {

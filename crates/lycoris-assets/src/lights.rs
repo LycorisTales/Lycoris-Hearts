@@ -553,7 +553,8 @@ pub enum AttenuationDistance {
     PositionalSquared(f32),
 }
 
-/// Current +0x268/+0x280 and +0x289/+0x28B/+0x28D, after loader or animation.
+/// A light's current distance attenuation: start, cutoff, kind and the enable
+/// and cull flags, after loader or animation.
 #[derive(Debug, Clone, Copy)]
 pub struct DistanceAttenuation {
     pub start: f32,
@@ -571,7 +572,6 @@ pub struct ObjectLightRate {
 }
 
 impl DistanceAttenuation {
-    /// Scalar operations in 0x1F81E8..0x1F8494 and 0x1F8590..0x1F88B4.
     /// Positional kind 0/1 is start / sqrt(start + distance_squared), not
     /// sqrt(start / (start + distance_squared)). Preserve this RSQRT operand.
     pub fn factor(self, distance: AttenuationDistance) -> io::Result<f32> {
@@ -667,7 +667,7 @@ impl ManagerEligibility {
 }
 
 /// EE FPU `div.s`: a zero divisor gives MAX with the operands' combined sign
-/// (D/I flag set), and the console carries on with it.
+/// (D/I flag set), and execution carries on with it.
 fn ee_divide(numerator: f32, denominator: f32) -> f32 {
     if denominator == 0. {
         if numerator.is_sign_negative() == denominator.is_sign_negative() {
@@ -718,11 +718,10 @@ impl SpotCoefficients {
         })
     }
 
-    /// The cone factor for an object. The console never refuses one: an
-    /// object exactly at the light (event 659/1) has a zero direction, and
-    /// the EE's `1/0` is MAX, so every product is 0 and the light adds
-    /// nothing. Inputs the console could not hold (an infinity or NaN from
-    /// elsewhere in the port) likewise leave the light out.
+    /// The cone factor for an object; never refused. An object exactly at the
+    /// light (event 659/1) has a zero direction, and the EE's `1/0` is MAX, so
+    /// every product is 0 and the light adds nothing. Inputs the EE could not
+    /// hold (an infinity or NaN) likewise leave the light out.
     pub fn intensity(self, cache: BaseParameters, object_position: [f32; 3]) -> io::Result<f32> {
         let delta = std::array::from_fn::<_, 3, _>(|i| object_position[i] - cache.position[i]);
         if !delta

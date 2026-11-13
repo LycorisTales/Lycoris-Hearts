@@ -19,25 +19,23 @@ pub struct Pack {
     pub volumes: Vec<rta::Volume>,
     pub descendants: Vec<Vec<usize>>,
     /// The same FSS tree as the background handler's entries, which the
-    /// background CAutoRateManager's by-name overloads walk (Command_4d).
+    /// background auto-rate manager's by-name forms walk (command 0x4D).
     pub auto_rate: AutoRateModelLayout,
-    /// The scene's SPF palette animations (kind 2), which
-    /// `CPolygonObject2::Get/SetPaletteMorphValue` (307D10/307D50) read and
-    /// write by id. Meshes are keyed by the first FSS segment's offset.
+    /// The scene's SPF palette animations (kind 2), which the palette-morph
+    /// value get and set read and write by id. Meshes are keyed by the first
+    /// FSS segment's offset.
     pub palette: crate::animation_texture_modifier::TextureModifierLayout,
     pub palette_tree_offset: usize,
     /// The scene's wave modifiers (FSS 0x46/0x47).
     pub waves: crate::wave_modifier::WaveLayout,
-    /// CreateTree's projector nodes (type 0x14, 23D120).
+    /// The tree's projector nodes (type 0x14).
     #[serde(default)]
     pub projectors: Vec<crate::projector::ProjectorNode>,
-    /// CreateTree's CProjectBox nodes (type 0x15, 23D278), the targets.
+    /// The tree's projector box nodes (type 0x15), the targets.
     #[serde(default)]
     pub project_boxes: Vec<crate::projector::ProjectBoxNode>,
     /// FSS opcode 6 contexts as (one-based index, log2 size), square
-    /// (`1 << (exponent + 6)`). That these are the gpObjectManager+0xB458
-    /// entries' `+0x0E/+0x0F` MakeProjectionMatrix reads (217C3C..217C80)
-    /// is not read.
+    /// (`1 << (exponent + 6)`).
     #[serde(default)]
     pub multipass_sizes_log2: Vec<(u8, [u8; 2])>,
 }
@@ -150,7 +148,7 @@ pub struct Config {
     pub flags: u32,
 }
 /// One renderer object's retained colour-rate RGB (indices 0..=2 multiplied),
-/// visibility (+0x200) and scale written by the background CAutoRateManager.
+/// visibility and scale written by the background auto-rate manager.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObjectRate {
     pub node: usize,
@@ -166,32 +164,33 @@ pub struct State {
     pub pack: Option<Arc<Pack>>,
     pub config: Option<Config>,
     pub force_visible: bool,
-    /// gpBackGround+0x1502 bit0: camera Command_50/51/52 set it on a cut
-    /// (USA 2D77FC, 2D772C, 2D7470); the next capture fades in 0 frames.
+    /// Camera commands 0x50, 0x51 and 0x52 set this on a cut; the next
+    /// capture fades in 0 frames.
     pub instant: bool,
     pub rates: Vec<CharaAutoRate>,
-    /// Live +0x5C of each `Pack::palette` owner that a background palette
-    /// morph has written, in owner order; `None` keeps the authored record.
+    /// The live morph parameter of each `Pack::palette` owner that a
+    /// background palette morph has written, in owner order; `None` keeps the
+    /// authored record.
     pub palette: Vec<Option<f32>>,
     /// One live grid per `Pack::waves` owner.
     pub waves: Vec<crate::wave_modifier::WaveState>,
-    /// The tree's CLensFlare elements, built once per attached map.
+    /// The tree's lens-flare elements, built once per attached map.
     #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub lens_flares: Option<Arc<[crate::lens_flare::LensFlarePresentation]>>,
-    /// Each map flare's investigator state (+0x420/+0x424 window, +0x42C)
-    /// at the boundary a saved state was taken at, as the renderer reported
+    /// Each map flare's coverage state (window and coverage value) at the
+    /// boundary a saved state was taken at, as the renderer reported
     /// it. It holds for that boundary only: the next Run's
     /// [`Self::create_lens_flares`] drops it. Not part of any digest.
     pub lens_flare_coverage: Vec<crate::lens_flare::FlareCoverage>,
-    /// The attached map tree's CProjectorManager entries. CreateTree adds
-    /// them when the map attaches; a new map's reset drops them.
+    /// The attached map tree's projector-manager entries. Building the tree
+    /// adds them when the map attaches; a new map's reset drops them.
     #[serde(default)]
     pub projectors: crate::projector::ProjectorManager,
-    /// This Run's CProjectBox targets, for the renderer's GetProjector.
+    /// This Run's projector box targets, for the renderer's projector lookup.
     #[serde(default)]
     pub projector_targets: Vec<(usize, crate::projector::ProjectorTarget)>,
     /// The attached map tree's place in the level-11 modifier task list and
-    /// in `m_cdForceEmitter` (see `WaveRuntime::task_serial`); 0 sorts first.
+    /// in the force-emitter list (see `WaveRuntime::task_serial`); 0 sorts first.
     #[serde(default)]
     pub modifier_task: u64,
 }
@@ -245,12 +244,12 @@ impl State {
             }
         }
         self.config = None;
-        // ResetMapObjectDisp 271820 zeroes the whole 0x1502 halfword.
+        // The map object display reset clears the whole flag halfword.
         self.force_visible = false;
         self.instant = false;
     }
-    /// GetPaletteMorphValue 307D10: the first kind-2 animation of the object
-    /// with this id, or -1 when it has none.
+    /// The first kind-2 animation value of the object with this id, or -1
+    /// when it has none.
     pub fn palette_value(&self, node: usize, index: u32) -> f32 {
         let Some(pack) = &self.pack else {
             return -1.0;
@@ -270,7 +269,7 @@ impl State {
                 })
             })
     }
-    /// SetPaletteMorphValue 307D50: every kind-2 animation with this id.
+    /// Sets every kind-2 animation with this id.
     pub fn set_palette_value(&mut self, node: usize, index: u32, value: f32) {
         let Some(pack) = &self.pack else {
             return;
@@ -290,11 +289,10 @@ impl State {
             state.run(owner, dt, random);
         }
     }
-    /// CreateTree's lens flare elements for the attached map. MakeFlare
-    /// draws each CFlare's streaks the first time the map is seen here.
-    /// Runs once per Run while the map has flares, so it also retires any
-    /// restored coverage: from this Run on the renderer's investigators
-    /// carry +0x42C themselves.
+    /// The attached map's lens flare elements. Each flare's streaks are drawn
+    /// the first time the map is seen here. Runs once per Run while the map
+    /// has flares, so it also retires any restored coverage: from this Run on
+    /// the renderer carries the coverage itself.
     pub fn create_lens_flares(&mut self, random: &mut crate::rng::EngineRandom) {
         self.lens_flare_coverage.clear();
         if self.lens_flares.is_some() {
@@ -304,7 +302,7 @@ impl State {
             self.lens_flares = Some(crate::lens_flare::create(&pack.waves.lens_flares, random));
         }
     }
-    /// Record the renderer's investigator rows for a saved state. Only rows
+    /// Record the renderer's flare coverage rows for a saved state. Only rows
     /// for flares of the attached map's tree are kept.
     pub fn set_lens_flare_coverage(&mut self, rows: Vec<crate::lens_flare::FlareCoverage>) {
         let flares = self.lens_flares.clone().unwrap_or_else(|| Arc::from([]));
@@ -424,8 +422,8 @@ impl State {
     }
     pub fn run(&mut self, source: Option<Matrix>, worlds: &[Option<Matrix>], sync: f32) {
         if let (Some(pack), Some(mut c), Some(source)) = (&self.pack, self.config, source) {
-            // MapObjectDispCollisionProc 271314..27133C: a set instant bit
-            // forces this capture's fade duration to 0 and clears itself.
+            // A set instant bit forces this capture's fade duration to 0 and
+            // clears itself.
             if self.instant {
                 self.instant = false;
                 c.duration = 0.0;
@@ -490,9 +488,9 @@ fn overlap(a: [f32; 4], b: [f32; 4]) -> bool {
     d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= (a[3] + b[3]) * (a[3] + b[3])
 }
 fn box_hit(m: &Matrix, v: &rta::Volume, s: [f32; 4]) -> bool {
-    // 1C8C08 supplies the object's inverse; 1C9100 squares the query
-    // radius BEFORE 1C9120 multiplies it by sqrt(max inverse row norm²).
-    // Preserve that native scaling, including nonuniformly scaled objects.
+    // The query radius is squared BEFORE it is multiplied by sqrt(max
+    // inverse row norm²). Keep that scaling, including nonuniformly scaled
+    // objects.
     let a = m[0][0];
     let b = m[0][1];
     let c = m[0][2];
@@ -613,11 +611,10 @@ fn atoi(bytes: &[u8]) -> i32 {
 }
 
 impl super::World {
-    /// CSsfHandler::CreateTree for a newly attached map tree (AttachData_Main
-    /// 2758F4, or 275F24 for retained data): MakeFlare 1D9F30 draws every
-    /// CFlare as the tree is built (23D6DC), and the tree's modifier managers
-    /// are appended to the level-11 task list (AttachToObject 23E104..).
-    /// Called where the map's tree is created, with the shared Random.
+    /// Builds a newly attached map tree (fresh or retained data): every flare
+    /// is drawn as the tree is built, and the tree's modifier managers are
+    /// appended to the level-11 task list. Called where the map's tree is
+    /// created, with the shared Random.
     pub(crate) fn map_tree_created(
         &mut self,
         assets: &mut dyn super::EventAssets,
@@ -625,7 +622,7 @@ impl super::World {
         random: &mut crate::rng::EngineRandom,
     ) -> io::Result<()> {
         // The tree's own admission serial (register_map_tree, issued at the
-        // same CreateTree) orders it among the other trees.
+        // same tree build) orders it among the other trees.
         let serial = self.object_registration.map(resource);
         // A pack the provider cannot answer yet leaves the build to the
         // Modifiers phase rather than failing the attach.
@@ -643,10 +640,9 @@ impl super::World {
         Ok(())
     }
 
-    /// CCharacter::AttachModeling 28B800 → CreateTree (28B97C) for a
-    /// character's model: MakeFlare draws its flares (23D6DC) and its
-    /// modifier managers join the level-11 task list. Called where the port
-    /// attaches the model handler, with the shared Random.
+    /// Builds a character model's tree when the model attaches: its flares are
+    /// drawn and its modifier managers join the level-11 task list. Called
+    /// where the port attaches the model handler, with the shared Random.
     pub(crate) fn actor_tree_created(
         &mut self,
         assets: &mut dyn super::EventAssets,
@@ -675,9 +671,8 @@ impl super::World {
         Ok(())
     }
 
-    /// CCharacter::CreateClone 28A564 → CSsfHandler::Clone: the cloned tree
-    /// builds its own flares (MakeFlare 236E94) and its modifier managers and
-    /// force emitters (Clone 2372A8..237400), appended at the clone. A clone
+    /// A character clone: the cloned tree builds its own flares, modifier
+    /// managers and force emitters, appended at the clone. A clone
     /// copies the source's `WaveRuntime`; it is rebuilt here with the shared
     /// Random, or dropped for the Modifiers phase to build when no Random is
     /// at hand.
@@ -705,12 +700,9 @@ impl super::World {
         }
     }
 
-    /// CCharacterOption::AttachModeling 29D8C0 → CExpressionControl::
-    /// Initialize 2AF5A0 (29D8DC) → CFaceMorphTotalControl::Init, which draws
-    /// gdwFastRandomSeed (2B01B4..2B0200) at the attach, not at the first
-    /// face Run. Called after the attach's sub-manager callbacks
-    /// (SettingCharacter 282048 / CharaOptionManager::CharacterAttachData
-    /// 285E04).
+    /// A character option's model attach initialises the face expression
+    /// control, which draws from the fast random seed at the attach, not at
+    /// the first face Run. Called after the attach's sub-manager callbacks.
     pub(crate) fn actor_option_attached(
         &mut self,
         assets: &mut dyn super::EventAssets,
@@ -735,7 +727,7 @@ impl super::World {
         Ok(())
     }
 
-    /// Every CFlareCoverageInvestigator row the renderer reported for the
+    /// Every flare coverage row the renderer reported for the
     /// boundary a saved state is taken at: the map's go to
     /// [`State::set_lens_flare_coverage`], each character's to its model's
     /// [`crate::wave_modifier::WaveRuntime::set_lens_flare_coverage`]. A
@@ -754,11 +746,11 @@ impl super::World {
 }
 
 impl super::World {
-    /// CProjectorManager::Run (USA 2175F0; a task of level 9, 217280) for
-    /// the displayed map tree's projectors, then the CProjectBox targets'
-    /// `+0x190` (Run 2176B8..217760). The node worlds are the background
-    /// tree's at this frame, the same the auto-focus query reads; a tree
-    /// camera's lens has no provider, so SyncCamera keeps `+0x218`.
+    /// The projector manager (a level-9 task) for the displayed map tree's
+    /// projectors, then the projector box targets' matrices. The node worlds
+    /// are the background tree's at this frame, the same the auto-focus query
+    /// reads; a tree camera's lens has no provider, so the camera sync keeps
+    /// its previous lens.
     pub(crate) fn run_map_projectors(
         &mut self,
         assets: &mut dyn super::EventAssets,

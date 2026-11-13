@@ -101,12 +101,11 @@ fn a_billboard_that_is_also_a_compensated_parent_keeps_the_compensation() {
 
 #[test]
 fn get_euler_takes_the_unclamped_asinf_operand() {
-    // GetEuler 1EAC78: micro 0x106 normalises column 2 = (0, 1.5, 1) first
-    // (squares, (0 + 1.5*1.5) + 1*1, RSQRT, mulq), then asinf 121660 of the
-    // normalised [1][2] (no clamp) and neg.s (1EAC94..1EAC9C). After the
-    // normalise the operand cannot exceed 1 (the truncating RSQRT of a sum
-    // that includes the lane's own square), so the (x-x)/(x-x) arm is not
-    // reachable through GetEuler.
+    // The Euler read normalises column 2 = (0, 1.5, 1) first (squares,
+    // (0 + 1.5*1.5) + 1*1, RSQRT, mulq), then takes asinf of the normalised
+    // [1][2] (no clamp) and neg.s. After the normalise the operand cannot
+    // exceed 1 (the truncating RSQRT of a sum that includes the lane's own
+    // square), so the (x-x)/(x-x) branch is not reachable through it.
     use crate::fall_control::ee;
     let mut matrix = dynamics::quaternion_rows([0.0, 0.0, 0.0, 1.0], [0.0; 3]);
     matrix[1][2] = 1.5;
@@ -126,11 +125,10 @@ fn get_euler_takes_the_unclamped_asinf_operand() {
 
 #[test]
 fn get_euler_normalises_the_columns_first() {
-    // CVector::GetEuler 1EAC78: VU0 micro 0x106 normalises every column
-    // before asinf, so a uniformly scaled frame reads the same angles. The
-    // roll is fast_acosf(m11 / cos x) (1EACC0..1EACDC): at roll 0 that
-    // operand sits at 1, where one ulp moves acos by ~3.5e-4, so a nonzero
-    // roll is used.
+    // The Euler read normalises every column on VU0 before asinf, so a
+    // uniformly scaled frame reads the same angles. The roll is the fast
+    // acos of m11 / cos x: at roll 0 that operand sits at 1, where one ulp
+    // moves acos by ~3.5e-4, so a nonzero roll is used.
     let rotation = dynamics::quaternion_rows(dynamics::root_quaternion([0.3, 0.5, 0.7]), [0.0; 3]);
     let mut scaled = rotation;
     for row in scaled.iter_mut().take(3) {

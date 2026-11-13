@@ -453,8 +453,8 @@ impl ShadowResolve {
         }
     }
 
-    /// MakeTag22DA58 masks RGB in the current FRAME. Counter triangles update
-    /// that framebuffer's alpha, which later native draws and CPP consume.
+    /// Masks RGB in the current FRAME. Counter triangles update that
+    /// framebuffer's alpha, which later draws and CPP consume.
     pub fn publish_counter_alpha(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -494,7 +494,7 @@ impl ShadowResolve {
         }
     }
 
-    /// CStencilClearObject313478..570 writes raw alpha128 with RGB masked.
+    /// The stencil-clear object writes raw alpha 128 with RGB masked.
     /// Its manager position is after the shadows and before actor geometry.
     pub fn clear_alpha128(&self, pass: &mut wgpu::RenderPass<'_>) {
         pass.set_pipeline(&self.clear_alpha);
@@ -555,16 +555,12 @@ fn parameters(
 /// The low stencil nibble [`ShadowResolve::prime`] would write everywhere, when
 /// that setup's priming does not read the destination alpha at all.
 ///
-/// `LYCORIS_SHADOW_PRIME = draw` is frozen (`render-evidence-decisions.md` §3)
-/// because *engine priming derives the initial nibble from destination alpha*,
-/// and `shadows.md` records that a blanket clear to seven would lose that. This
-/// is not a blanket clear: it asks `CounterSetup::prime` itself, over **all 256
-/// input alphas**, whether this particular setup can produce more than one
-/// nibble. A setup that can gets the sixteen draws, unchanged. The scene pass's
-/// own setup — no destination alpha test, prime seven — cannot: `prime` assigns
-/// `0x70` on every input, so the sixteen fullscreen draws write the constant 7
-/// that a stencil clear writes for nothing. The clear is derived from the
-/// reference, never asserted beside it.
+/// Priming normally stays a draw because it derives the initial nibble from
+/// destination alpha, which a blanket clear to seven would lose. This asks
+/// `CounterSetup::prime` itself, over all 256 input alphas, whether this setup
+/// can produce more than one nibble; a setup that can gets the sixteen draws.
+/// The scene pass's own setup (no destination alpha test, prime seven) assigns
+/// `0x70` on every input, so a stencil clear writes the same constant 7.
 #[must_use]
 pub fn constant_prime(setup: lycoris_assets::shadow::CounterSetup) -> Option<u32> {
     // There are exactly four boolean setups. Keep the exhaustive proof, but

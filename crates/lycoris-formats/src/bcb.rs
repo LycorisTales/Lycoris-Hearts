@@ -1,6 +1,6 @@
-//! Immutable retail ComThink (`1bcb`) node tree and bounded instruction access.
-//! USA CheckHeader/InitEngine 0x3D7030/0x3D7CD0 keep code offsets relative to the
-//! file base; zero is a missing handler. No control-flow execution occurs here.
+//! Immutable ComThink (`1bcb`) node tree and bounded instruction access.
+//! Code offsets stay relative to the file base; zero is a missing handler.
+//! No control-flow execution occurs here.
 use crate::reader::Reader;
 use std::io;
 
@@ -83,11 +83,11 @@ pub struct BcbRoot {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BcbState {
-    /// Native state number, distinct from its array index.
+    /// State number, distinct from its array index.
     pub number: u16,
     pub on_enter: Option<u32>,
     pub every_frame: Option<u32>,
-    /// CloseProcess uses this; ChangeState alone does not execute it.
+    /// Run when the process closes; a state change alone does not execute it.
     pub on_exit: Option<u32>,
     steps: Vec<Option<u32>>,
 }
@@ -182,7 +182,9 @@ impl BcbFile {
         }
         let build_flags = header[8];
         if build_flags & 1 != 0 {
-            return Err(invalid("debug BCB cannot run in retail build"));
+            return Err(invalid(
+                "BCB header marks a debug build, which is not supported",
+            ));
         }
         let instruction_flags = header[9];
         let mut handlers = Vec::new();
@@ -354,8 +356,8 @@ impl BcbFile {
         self.decode_instruction(pc)
     }
 
-    /// USA DoCommand 0x3D8E60 skips eight debug bytes, then a four-byte extended
-    /// flags field when len bit7 is set (only its low u16 contributes to flags).
+    /// Each instruction skips eight debug bytes, then a four-byte extended flags
+    /// field when len bit7 is set (only its low u16 contributes to flags).
     pub fn decode_instruction(&self, pc: u32) -> io::Result<BcbInstruction<'_>> {
         let start = checked_offset(pc, 4, self.bytes.len(), "instruction")?;
         let mut at = start
@@ -405,8 +407,8 @@ impl BcbFile {
 
 fn checked_offset(offset: u32, length: usize, bytes: usize, kind: &str) -> io::Result<usize> {
     let at = usize::try_from(offset).map_err(|_| invalid(format!("BCB {kind} offset overflow")))?;
-    // Native handlers and tree records contain aligned lw operands. The complete
-    // USA corpus uses four-byte aligned file offsets for both.
+    // Handler and tree-record offsets are read as aligned words; every file on
+    // the disc uses four-byte aligned offsets for both.
     if at < 0x40 || at & 3 != 0 {
         return Err(invalid(format!("invalid BCB {kind} offset {offset}")));
     }

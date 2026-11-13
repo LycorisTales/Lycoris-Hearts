@@ -1,4 +1,4 @@
-// Literal USA level2 SE task / Param401 timer integration over live World owners.
+// The level2 SE task and parameter timer integration over live World owners.
 use crate::{
     checkpoint::WorldState,
     combat::{ailments::AilmentControl, runtime::BattleRuntime, setup::BattleSetup},
@@ -56,7 +56,7 @@ fn party_release_finishes_live_effects_before_battle_teardown() -> io::Result<()
         assert_eq!(world.battle.character(actor).unwrap().revisions, original_revisions);
         assert!(world.battle.effects.owner(identity).unwrap().elements.is_empty());
         // Removal does not delete the actor or start scene teardown, and a
-        // repeated ReleaseParty is a native no-op, not a second inverse.
+        // repeated party release is a no-op, not a second inverse.
         assert!(world.battle.character(actor).is_some());
         assert!(world.apply_party_mutation(PartyMutation::Release {
             character: 2, compact: true, force: true,
@@ -108,7 +108,7 @@ fn set_periodic_control(world: &mut World, actor: ActorId, ailment: u8) -> io::R
     world.battle.character_mut(actor).unwrap().ailment = ailment;
     let mut control = AilmentControl::new(ailment, false)?;
     // Declared post-onset controller snapshot. The absent visual effect is the
-    // native NULL allocation lane; damage/timing/cleanup use actual World owners.
+    // game's NULL allocation lane; damage/timing/cleanup use actual World owners.
     control.stage = if ailment == 4 { 1 } else { 2 };
     control.initialised = true;
     world.battle.ailments.insert(actor, control);
@@ -133,8 +133,8 @@ fn live_regeneration_keeps_strict_deadlines_pill_rng_and_expiration() -> io::Res
         world.battle.character(id(1)).unwrap().hp,
         30 + first_pill + pill
     );
-    // AutoCureHP2 executes once, losing no interval count to a fabricated loop;
-    // AutoCureHP itself is strict and has not healed at exactly60.
+    // The second auto-cure executes once, losing no interval count to a
+    // fabricated loop; the first is strict and has not healed at exactly 60.
     let at60 = world.battle.character(id(1)).unwrap().hp;
     assert!(at60 <= 40);
     assert_eq!(interpreter.random.state(), expected.state());
@@ -277,10 +277,10 @@ fn attach_time_order_ailment_builds_a_silent_control() -> io::Result<()> {
         ailments::{AilmentObservation, AilmentOp},
         runtime::BattlePhase,
     };
-    // QueerState BtlStart USA 2E9B90..2E9D34 passes task4's setup state as
-    // MakeQueerControl's flag. Attach2's SetQueerState(order ailment, -1)
-    // (the Tsuchinoko's Poison) runs in AttachEtcStart, so Poison::Process
-    // never reaches its onset PlaySe(0x4C).
+    // The ailment state's battle start passes task 4's setup state as the
+    // ailment control's flag. The order ailment set during attach (the
+    // Tsuchinoko's Poison) runs at attach start, so the poison control never
+    // reaches its onset SE (0x4C).
     for (phase, silent) in [
         (BattlePhase::AttachEtcStart, true),
         (BattlePhase::AttachPartyStart, true),
@@ -325,10 +325,10 @@ fn mid_battle_attach_battle_start_builds_an_audible_control() -> io::Result<()> 
         combat::runtime::BattlePhase,
         world::special_effects::{CharacterEffects, SpecialEffectCollection, SpecialEffectElement},
     };
-    // CBtlCharacter::Attach USA 38A808..38A810 calls each element's BtlStart
-    // with no flag; QueerState BtlStart 2E9B90..2E9D34 takes the silent byte
-    // from task4's state alone. The attach therefore passes `false`, and a
-    // character attached during BattleLoop gets an ordinary (audible) onset.
+    // Attaching a battle character calls each element's battle start with no
+    // flag; the ailment state takes the silent byte from task 4's state alone.
+    // The attach therefore passes `false`, and a character attached during the
+    // battle loop gets an ordinary (audible) onset.
     for (phase, silent) in [
         (BattlePhase::AttachPartyStart, true),
         (BattlePhase::BattleLoop, false),

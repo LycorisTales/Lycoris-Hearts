@@ -1,8 +1,8 @@
 use super::*;
 
-/// Command_34's blink (USA2D053C) reaches CExpressionControl::BlinkControll,
-/// which stores gdwFastRandomSeed (0x37EDE0) in place (USA2AF31C). The
-/// particle mirror of that one word must carry the face's word afterwards.
+/// Script command 0x34's blink reaches the blink control, which stores the fast
+/// random seed word in place. The particle mirror of that one word must carry
+/// the face's word afterwards.
 #[test]
 fn script_blink_publishes_the_fast_random_word() {
     let mut world = World::new(

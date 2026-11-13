@@ -17,7 +17,7 @@ const MOD_LOGO_DECODER_BYTES: usize = 32 * 1024 * 1024;
 /// Where the boot logo texture comes from, which decides how it is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LogoSource {
-    /// The disc's own logo: the retail texels and size.
+    /// The disc's own logo: its texels and size as stored.
     Disc,
     /// A mod's PNG (`builtin/boot/enix-logo`): the whole image, as wide as
     /// the disc's logo.
@@ -131,7 +131,7 @@ pub(crate) fn decode_logo_png(bytes: &[u8], max_side: usize) -> Result<egui::Col
     ))
 }
 
-/// The Enix logo `ucLogoTextureDat` that CTitle's LogoRun draws before map 990,
+/// The Enix logo texture the title draws before map 990,
 /// read from the title overlay (disc file 27) at its per-build address. Any
 /// other build, or any failure, is an error the caller treats as "no logo".
 fn load_disc_logo(path: &Path) -> Result<egui::ColorImage, String> {

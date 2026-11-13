@@ -143,7 +143,7 @@ fn a_topology_change_replaces_the_generation() {
     ]);
     assert!(!reused);
     assert_ne!(added, first);
-    // The same actors in a different order — the console's object
+    // // The same actors in a different order — object
     // registration order is the paint-order tie-break, so this is a
     // different scene and not the same one re-sorted.
     let (reordered, reused) = tracker.observe(&[

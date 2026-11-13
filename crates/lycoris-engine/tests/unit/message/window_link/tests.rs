@@ -43,7 +43,7 @@ fn rank_swap_commit_persists_four_noncontiguous_bitfields() {
     assert!(link.advance_parent(&mut flags)); // Navi Work creates rank
     assert_eq!(link.ranks, [0, 1, 2, -1]);
     assert_eq!(link.rank_cursor, 4, "native rank Init selects userdata 5");
-    // SetCursorPoints 3F86B0: userdata 1..3 then 5, and neither end wraps.
+    // The cursor points are userdata 1..3 then 5, and neither end wraps.
     press(&mut link, &mut flags, DOWN);
     assert_eq!(link.rank_cursor, 4);
     for row in [2, 1, 0, 0] {
@@ -53,7 +53,7 @@ fn rank_swap_commit_persists_four_noncontiguous_bitfields() {
     press(&mut link, &mut flags, CROSS); // select userdata 1
     assert_eq!(link.selected_rank, Some(0));
     press(&mut link, &mut flags, DOWN);
-    press(&mut link, &mut flags, CROSS); // SwapChrIndex(1, 2) swaps by value
+    press(&mut link, &mut flags, CROSS); // swapping characters 1 and 2 swaps by value
     assert_eq!(link.ranks, [0, 2, 1, -1]);
     press(&mut link, &mut flags, CROSS); // select userdata 2
     press(&mut link, &mut flags, DOWN);
@@ -74,13 +74,13 @@ fn rank_swap_commit_persists_four_noncontiguous_bitfields() {
     assert_eq!(read_bits(&flags, 861, 3), 7);
 }
 
-// CCampCursor::Run 31F368..31F55C moves the Link cursor from the repeat word
-// (Radi+0x54C), so a repeat pulse with no new press still moves it.
+// The camp cursor moves the Link cursor from the repeat word, so a repeat
+// pulse with no new press still moves it.
 #[test]
 fn cursor_moves_on_the_repeat_word() {
     let mut flags = flags();
     let mut link = LinkState::new();
-    // Navi 3F9B28..3F9BC0: slot 1 has no Up link, so Up|Right takes Right.
+    // Navi: slot 1 has no Up link, so Up|Right takes Right.
     link.run_input(0, UP, 4, &mut flags).unwrap();
     assert_eq!(link.slot, 1);
     link.run_input(0, UP | RIGHT, 4, &mut flags).unwrap();
@@ -90,7 +90,7 @@ fn cursor_moves_on_the_repeat_word() {
     assert_eq!((link.list_rows.len(), link.list_cursor), (10, 0));
     link.run_input(0, DOWN, 4, &mut flags).unwrap();
     assert_eq!(link.list_cursor, 1);
-    // List 3F8F40..3F8F78: the rows and Return are one ring.
+    // List: the rows and Return are one ring.
     link.run_input(0, UP, 4, &mut flags).unwrap();
     link.run_input(0, UP, 4, &mut flags).unwrap();
     assert_eq!(link.list_cursor, 10);
@@ -101,9 +101,9 @@ fn cursor_moves_on_the_repeat_word() {
     assert_eq!(link.list_cursor, 0);
 }
 
-// CCampLinkNaviWindow::OnPush USA3F98D0..3F9928: Square opens a DInfo only
-// while fewer than two detail windows (GetSingleID 1, 412D70) are in the
-// list; a closed DInfo stays there while its exit PAF 8 plays (31B7E0).
+// The Link navigator: Square opens a detail window only while fewer than two
+// detail windows are in the list; a closed one stays there while its exit
+// PAF 8 plays.
 #[test]
 fn link_square_waits_for_two_closing_details() {
     let mut flags = flags();
@@ -135,12 +135,11 @@ fn link_square_waits_for_two_closing_details() {
     assert_eq!((link.detail_id, sound), (Some(3), vec![CampSound::Ok]));
 }
 
-// CCampLinkListWindow::OnPush USA3F8D08..3F8DA8: Square on a row passes its
-// id to DispLinkDInfoWindow 3F9260, which has no range test (an id above 10
-// opens a DInfo) and for id 0 warns (3F9284..3F9298) before OnPush's OK
-// (3F8D88). The Return point (userdata 11) only warns (3F8DA0).
+// The Link list: Square on a row opens that id's detail window, with no range
+// test (an id above 10 opens one), and for id 0 warns before the push's OK.
+// The Return point (userdata 11) only warns.
 #[test]
-fn link_list_square_on_zero_and_high_ids_follows_retail() {
+fn link_list_square_warns_on_zero_and_opens_high_ids() {
     let mut flags = flags();
     let mut link = LinkState::from_flags(&flags);
     link.stage = LinkStage::List;
@@ -165,10 +164,9 @@ fn link_list_square_on_zero_and_high_ids_follows_retail() {
     assert_eq!((link.detail_id, sounds), (None, vec![CampSound::Warning]));
 }
 
-// CCampLinkListWindow::OnPush USA3F8C88 returns any row id; Navi Work 3F94D0
-// opens the Rank window. RefreshData 3F8100 reads id 11's row past the ten
-// Link rows (flags from 0xEF40, which GetConfigEventFlag 276FC0 reads as 0),
-// and SetLinkRankData 3F7F10 writes nothing there (SetConfigEventFlag 277000).
+// The Link list returns any row id; the navigator opens the Rank window.
+// Refreshing reads id 11's row past the ten Link rows (flags from 0xEF40,
+// which read as 0), and writing the rank data writes nothing there.
 #[test]
 fn link_list_cross_on_a_high_id_opens_the_rank_window() {
     let mut flags = flags();

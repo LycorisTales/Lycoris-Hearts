@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn character_file_sound_uses_native_alias_and_clears_spatial_source() -> io::Result<()> {
+fn character_file_sound_uses_its_alias_and_clears_spatial_source() -> io::Result<()> {
     let mut world = World::new(
         lycoris_core::GameBuild::Usa,
         super::super::PlaybackPolicy::default(),

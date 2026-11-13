@@ -1,4 +1,4 @@
-//! Native Command 14 selector 11 bit ownership and reset.
+//! Command 0x14 selector 11 bit ownership and reset.
 use lycoris_engine::world::system_parameters::SystemParameterState;
 
 use lycoris_engine::flags::EventFlags;
@@ -60,7 +60,8 @@ fn analog_system_codes_read_the_retained_stick_words() {
         interpreter::ScriptHost,
         world::{NoAssets, PlaybackPolicy, World, WorldHost},
     };
-    // pfnParamTbl 3293F0..329430: codes 7..10 read Radi+0x52C..0x538.
+    // System parameter codes 7..10 read the warp axis pair, then the right
+    // stick axis pair.
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     world.warp_axis = [-45, 12];
     world.right_stick_axis = [90, -3];

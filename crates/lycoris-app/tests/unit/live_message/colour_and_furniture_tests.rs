@@ -18,8 +18,8 @@ fn usa_source() -> io::Result<
     Ok(Some((source, build)))
 }
 
-/// The published composition draws the name in the console's colour and the
-/// plate in the console's ramp, whatever the dialogue's own style is.
+/// The published composition draws the name in the name colour and the plate
+/// in the plate ramp, whatever the dialogue's own style is.
 #[test]
 fn the_published_runs_take_the_right_colour_each() -> io::Result<()> {
     let Some(font) = usa_font()? else {
@@ -86,7 +86,7 @@ fn the_published_runs_take_the_right_colour_each() -> io::Result<()> {
     for item in lines {
         assert_eq!(
             item.corners, [style.colour; 4],
-            "the dialogue line keeps its own message state+0x00"
+            "the dialogue line keeps its own message colour"
         );
     }
     // The name run's shadow pass is stated, never silently dropped.
@@ -100,9 +100,9 @@ fn the_published_runs_take_the_right_colour_each() -> io::Result<()> {
     Ok(())
 }
 
-/// `PutText`'s shadow pass: a glyph reached with a non-zero `[mes+0x04]` gets
-/// its own tile again at (+3, +3), one priority behind and in that colour,
-/// created just before the glyph; a zero word or font page 0 draws none.
+/// The text shadow pass: a glyph reached with a non-zero shadow word gets its
+/// own tile again at (+3, +3), one priority behind and in that colour, created
+/// just before the glyph; a zero word or font page 0 draws none.
 #[test]
 fn a_non_zero_shadow_word_draws_the_shadow_sprite_first() {
     let quad = text_layout::GlyphQuad {

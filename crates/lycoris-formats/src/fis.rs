@@ -453,7 +453,7 @@ impl Image<'_> {
         }
         Ok(())
     }
-    /// Decode only linear PSMCT32, retaining raw PS2 alpha bytes for rendering.
+    /// Decode only linear PSMCT32, keeping the raw GS alpha bytes for rendering.
     pub fn linear_rgba(&self, max_pixels: usize) -> io::Result<Vec<[u8; 4]>> {
         if self.psm != 0 || self.flags & 0x2000 != 0 {
             return Err(invalid("image requires a different pixel decoder"));

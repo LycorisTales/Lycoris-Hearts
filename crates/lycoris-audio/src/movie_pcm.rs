@@ -1,13 +1,13 @@
 use crate::transport::StereoFrame;
 use std::{error, fmt};
 
-/// Direct SPU2 AutoDMA output rate reached by `Csd_ 0x2184..0x21A8` through
-/// `Csm_` export 27 and `libsd` `sceSdBlockTrans`.
+/// The rate movie PCM reaches the SPU2 at through direct AutoDMA block
+/// transfer.
 pub const MOVIE_PCM_SAMPLE_RATE: u32 = 48_000;
 pub const MOVIE_PCM_CHANNELS: usize = 2;
 pub const MOVIE_PCM_SAMPLE_BYTES: usize = 2;
 
-/// One channel plane in `Csd_ 0x3358`; the second starts at base `+0x800`.
+/// One channel plane in a layout block; the second starts at base `+0x800`.
 pub const MOVIE_PCM_PLANE_BYTES: usize = 0x800;
 /// `Csd_ 0x33D0` selects `0x400` samples for an ordinary plane pair.
 pub const MOVIE_PCM_BLOCK_FRAMES: usize = 0x400;
@@ -29,8 +29,8 @@ pub struct PushReport {
 pub enum Finish {
     Complete,
     /// One valid plane pair remains after the last complete `0x2000` transfer.
-    /// Movies 4 and 5 have this retail shape. The console path holds it rather
-    /// than manufacturing a second block to force a transfer.
+    /// Movies 4 and 5 have this shape. The sound path holds it rather than
+    /// manufacturing a second block to force a transfer.
     HeldLayoutBlock {
         bytes: usize,
         frames: usize,
@@ -56,12 +56,11 @@ impl fmt::Display for PcmError {
 
 impl error::Error for PcmError {}
 
-/// Decode one exact retail plane pair into caller-owned interleaved PCM.
+/// Decode one exact plane pair into caller-owned interleaved PCM.
 ///
-/// Original USA `Csd_ 0x3398` sets the second source to base `+0x800`,
-/// `0x33D0` selects `0x400` samples, and `0x3408..0x342C` copies one halfword
-/// from each source to distinct channel planes. The later `Csd_ 0x1F4C` path
-/// preserves those channel identities while repacking for SPU2 AutoDMA.
+/// The second source starts at base `+0x800`, each plane holds `0x400` samples,
+/// and one halfword from each source goes to distinct channel planes. Later
+/// repacking for SPU2 AutoDMA preserves those channel identities.
 pub fn decode_block(
     block: &[u8; MOVIE_PCM_BLOCK_BYTES],
     output: &mut [StereoFrame; MOVIE_PCM_BLOCK_FRAMES],
@@ -101,7 +100,7 @@ impl MoviePcmDecoder {
         MOVIE_PCM_TRANSFER_BYTES - self.carry_len
     }
 
-    /// Accept as much of `input` as fits before the next console transfer.
+    /// Accept as much of `input` as fits before the next sound transfer.
     /// When the transfer becomes complete, decode its two layout blocks into
     /// `output`, reset the carry length, and report 2,048 produced frames.
     pub fn push(

@@ -26,7 +26,7 @@ fn listed(world: &mut World, number: u32, armed: bool) -> io::Result<ActorId> {
     Ok(id)
 }
 
-/// CCharaDispManager::Run 291C90: all culled enters clip-out and, armed by
+/// The character display update: all culled enters clip-out and, armed by
 /// Command 0x22, halts the character and pauses its mode-2/4 scripts; one
 /// mesh back in view leaves it and undoes both. The lists here start culled;
 /// without a camera frame the kicker changes no bit.
@@ -94,8 +94,8 @@ impl EventAssets for OneMeshModel {
     }
 }
 
-/// CreateTree clears a mesh's culled bit (23B02C, 23B4A4) before
-/// MakeClipOutList, so a new list is on screen: an armed character attached
+/// Tree creation clears a mesh's culled bit before the clip-out list is made,
+/// so a new list is on screen: an armed character attached
 /// no-render, whose meshes the culling never tests, never clips out.
 #[test]
 fn a_new_list_starts_on_screen() -> io::Result<()> {
@@ -128,7 +128,7 @@ fn a_new_list_starts_on_screen() -> io::Result<()> {
 }
 
 /// Fit to window: the planes span what the window shows. A sphere beside the
-/// camera's own window is off screen at no extent (the console's planes) and
+/// camera's own window is off screen at no extent (the native 4:3 planes) and
 /// on screen once the window shows that far; the other axis is untouched, and
 /// an axis with no extent keeps its window's exact bits.
 #[test]
@@ -194,7 +194,7 @@ fn the_planes_span_what_the_window_shows() -> io::Result<()> {
     assert_eq!(class(&world, beside)?, SphereFrustumClass::Outside);
     assert_ne!(class(&world, above)?, SphereFrustumClass::Outside);
 
-    // A window never shows less than the console's.
+    // A window never shows less than the native 4:3 one.
     world.set_view_extent([0.5, f32::NAN]);
     assert_eq!(world.view_extent(), [1.0; 2]);
     Ok(())

@@ -1,6 +1,6 @@
-//! USA CharaPara0/1/12: current Param virtuals and direct field life.
-//! Original e1089 HP fraction, e4060 KO branch and Goblin SetHp operands
-//! exercise the production interpreter rather than the legacy profile table.
+//! Character parameters 0/1/12: current parameter virtuals and direct field
+//! life. The e1089 HP fraction, the e4060 KO branch and the Goblin HP-set
+//! operands exercise the production interpreter.
 use super::*;
 use crate::{
     accuracy::AccuracyPolicy,
@@ -37,7 +37,7 @@ fn fixture() -> io::Result<World> {
         prefix[0x25] = 77;
         prefix[0x54] = 6;
     }
-    // Declared native enemy table addressing for the original e1089 witness.
+    // Declared enemy table addressing for the original e1089 witness.
     let mut enemies = vec![0; 90 * 0x6c];
     let row = &mut enemies[89 * 0x6c..90 * 0x6c];
     for (at, value) in [(0, 75_i32), (4, 200), (8, 0), (12, 9999)] {
@@ -265,7 +265,7 @@ fn standard_hp_script_stores_preserve_zero_dead_and_signed_clamp_without_damage_
         assert_eq!(world.battle.character(actor).unwrap(), &expected);
         assert_eq!(world.battle.progression.pending_effects, pending);
         assert_eq!(world.stats.character_parameter_writes, writes);
-        // A negative SetHp can produce HP0 without invoking damage/q10.
+        // A negative HP set can produce HP0 without invoking damage/q10.
         assert_eq!(parameter(&mut world, 202, 0, 12, None), Some(6));
     }
     let mut world = fixture()?;

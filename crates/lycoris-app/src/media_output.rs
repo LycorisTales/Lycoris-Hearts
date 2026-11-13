@@ -22,7 +22,7 @@ use std::{
 /// Largest block either movie decoder publishes: two `0x400`-frame PCM
 /// transfers. Event blocks remain 800 frames.
 pub const MAX_MEDIA_BLOCK_FRAMES: usize = lycoris_audio::movie_pcm::MOVIE_PCM_TRANSFER_FRAMES;
-/// Shared physical queue. It is the next power of two above the console PCM
+/// Shared physical queue. It is the next power of two above the PCM
 /// movie prime (20,480 decoded stereo frames), while the event service keeps
 /// its existing smaller lead bound.
 pub const MEDIA_QUEUE_FRAMES: usize = 32_768;
@@ -167,7 +167,7 @@ pub struct MediaOutputCounters {
     pub device_underrun_chunks: u64,
     pub movie_prime_failures: u64,
     /// SAC-movie frames output as silence because a music track was current
-    /// when CAudioDecoder::Send would have started the movie's stream.
+    /// when the decoder would have started the movie's stream.
     pub sac_movie_frames_held: u64,
 }
 
@@ -470,9 +470,8 @@ struct MovieRoute {
     /// endpoint completion marker: the event audio running under it keeps
     /// the endpoint fed past its end, and the movie hands the same stream back.
     end: Option<u64>,
-    /// CAudioDecoder `+0x31`: a SAC movie's stream has started. Until then
-    /// Send (1AD2C0..1AD37C) retries every call and starts it only when the
-    /// sound manager has no current music (`+0x38 < 0`).
+    /// A SAC movie's stream has started. Until then the decoder retries every
+    /// call and starts it only when the sound manager has no current music.
     sac_admitted: bool,
 }
 
@@ -496,11 +495,9 @@ struct Core {
     scratch: Vec<StereoFrame>,
     // Keep the event lead until the endpoint consumes it. A movie borrows the
     // same endpoint and mixes against this timeline; it must not discard SE/BGM.
-    // USA CRadiSceneAfter::Run keeps calling CRadiSound::Run (2C4E28) ahead of
-    // CMovieManager::Run (2C4EF0), and a PCM movie's CAudioDecoder::Send
-    // (1ACFC0) plays on CSac's WAV channel (CSac::Play 13B380, +B0) beside the
-    // music's SAC channel (PlayOnmemorySac 13B2A0, +AC), so BGM, SE and voice
-    // keep sounding under the movie.
+    // The sound update runs ahead of the movie update, and a PCM movie plays on
+    // the WAV channel beside the music's SAC channel, so BGM, SE and voice keep
+    // sounding under the movie.
     event_pcm: VecDeque<StereoFrame>,
     event_pcm_start: u64,
     movie_pcm: VecDeque<StereoFrame>,
@@ -508,8 +505,8 @@ struct Core {
     movie_event_base: u64,
     movie_sample_base: u64,
     sink_pristine: bool,
-    /// The event lane has a current music track (CSoundManager `+0x38 >= 0`),
-    /// as the last completed Run left it.
+    /// The event lane has a current music track, as the last completed update
+    /// left it.
     music_current: bool,
     /// An output device the player chose while a producer owns the stream
     /// (`Some(None)` is the system default). The owner's audio thread makes
@@ -1058,7 +1055,7 @@ impl MediaOutputClient {
             .is_some_and(|event| event.started && !event.paused && !event.finished);
         if movie.started && event_running && core.sink_ref()?.can_rebase() {
             // BGM, SE and voice keep sounding under the movie and past it, as
-            // CSac's channels do: no completion marker ends the stream. The
+            // the movie's own channels do: no completion marker ends the stream. The
             // event audio after the final movie sample follows it in the same
             // stream, and the drain is that sample's playback position.
             let end = core.movie_mix_sample;
@@ -1898,8 +1895,8 @@ impl Core {
     }
 
     /// A SAC movie (6..9) plays on the SAC channel on-memory music uses:
-    /// CAudioDecoder::Send starts its stream only once no music is current
-    /// (CSoundManager `+0x38 < 0`), and from then on it stays started.
+    /// the decoder starts its stream only once no music is current, and from
+    /// then on it stays started.
     fn sac_movie_held(&mut self) -> bool {
         match self.movie.as_mut() {
             Some(movie)

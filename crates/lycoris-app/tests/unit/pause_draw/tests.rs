@@ -3,7 +3,7 @@ use lycoris_formats::fis::{AlphaScale, RgbaImage};
 use lycoris_render::overlay::{Aspect, Placement};
 
 #[test]
-fn native_packet_geometry_and_decal_keep_the_palette_colour() -> io::Result<()> {
+fn packet_geometry_and_decal_keep_the_palette_colour() -> io::Result<()> {
     let image = RgbaImage {
         dimensions: [512, 256],
         pixels: vec![[164, 82, 41, 128]; 512 * 256],

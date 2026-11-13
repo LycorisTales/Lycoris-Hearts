@@ -1,17 +1,16 @@
-//! FSS node 0x1E: CLensFlare and its ghost / streak elements.
+//! FSS node 0x1E: a lens flare and its ghost / streak elements.
 //!
-//! `CSsfHandler::CreateTree` USA 23D318..23D748 reads the node's referenced
-//! segment, after its 16-byte chain header, into a `CLensFlare` (0x250 bytes)
-//! and one element object per record: `CCircleGhost` (SSF 0x20),
-//! `CRingGhost` (0x21), `CIrisGhost` (0x22) and `CFlare` (0x23).
+//! The node's referenced segment, after its 16-byte chain header, holds the flare and one
+//! element record per ghost or streak: circle ghost (SSF 0x20), ring ghost (0x21), iris ghost
+//! (0x22) and flare streaks (0x23).
 use crate::reader::Reader;
 use std::io;
 
 pub const NODE_LENS_FLARE: u8 = 0x1E;
 
-/// `CFlare` keeps 17 floats per streak (MakeFlare 1D9F30): the base angle,
-/// then eight lengths at `+4` and eight widths at `+0x24`. A larger ray count
-/// would write one streak's lengths over its own widths.
+/// A flare element keeps 17 floats per streak: the base angle, then eight
+/// lengths and eight widths. A larger ray count would write one streak's
+/// lengths over its own widths.
 pub const MAX_FLARE_RAYS: i32 = 8;
 
 fn invalid(message: impl ToString) -> io::Error {
@@ -20,22 +19,22 @@ fn invalid(message: impl ToString) -> io::Error {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LensFlare {
-    /// Payload `+0x04` -> `+0x230`, R in the low byte.
+    /// Payload `+0x04`, R in the low byte.
     pub colour: u32,
-    /// Payload `+0x08` -> `+0x22C`.
+    /// Payload `+0x08`.
     pub intensity: f32,
-    /// Payload `+0x0E != 0` -> `+0x23C`. Nothing in lensflare.cpp reads it.
+    /// Payload `+0x0E != 0`. Nothing reads it.
     pub flag_23c: bool,
-    /// Payload `+0x0F == 0` -> `+0x23E`, the full-screen wash.
+    /// Payload `+0x0F == 0`: the full-screen wash.
     pub screen_wash: bool,
     pub elements: Vec<Element>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Element {
-    /// Record `+4` -> element `+0xC`: 0 at the light, 1 at the screen centre.
+    /// Record `+4`: 0 at the light, 1 at the screen centre.
     pub position: f32,
-    /// Record `+8` -> element `+0x10`, the alpha scale.
+    /// Record `+8`, the alpha scale.
     pub alpha: f32,
     pub shape: Shape,
 }
@@ -44,33 +43,33 @@ pub struct Element {
 pub enum Shape {
     /// Record type 0, 0x28 bytes.
     Circle {
-        /// Element `+0x14..+0x20`: centre, rim, mid band and outer edge.
+        /// Record `+0xC..+0x18`: centre, rim, mid band and outer edge.
         colours: [u32; 4],
-        /// `+0x24`.
+        /// Record `+0x1C`.
         radius: f32,
-        /// `+0x28`, the first band.
+        /// Record `+0x20`, the first band.
         inner_width: f32,
-        /// `+0x2C`, the band fading to alpha zero.
+        /// Record `+0x24`, the band fading to alpha zero.
         outer_width: f32,
     },
     /// Record type 1, 0x34 bytes.
     Ring {
-        /// Element `+0x14..+0x24`, one per band edge.
+        /// Record `+0xC..+0x1C`, one per band edge.
         colours: [u32; 5],
-        /// `+0x28`.
+        /// Record `+0x20`.
         hole: f32,
-        /// `+0x2C..+0x38`.
+        /// Record `+0x24..+0x30`.
         widths: [f32; 4],
     },
     /// Record type 2, 0x1C bytes.
     Iris {
-        /// Element `+0x14`.
+        /// Record `+0xC`.
         colour: u32,
-        /// `+0x20`, signed: `sides + 1 <= 0` draws nothing.
+        /// Record `+0x10`, signed: `sides + 1 <= 0` draws nothing.
         sides: i32,
-        /// `+0x18`.
+        /// Record `+0x14`.
         radius: f32,
-        /// `+0x1C`.
+        /// Record `+0x18`.
         soft: f32,
     },
     /// Record type 3, 0x38 bytes.
@@ -79,23 +78,23 @@ pub enum Shape {
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlareShape {
-    /// Element `+0x18`.
+    /// Record `+0xC`.
     pub centre: u32,
-    /// Element `+0x14`.
+    /// Record `+0x10`.
     pub edge: u32,
-    /// `+0x1C`.
+    /// Record `+0x14`.
     pub streaks: i32,
-    /// `+0x20`.
+    /// Record `+0x18`.
     pub rays: i32,
-    /// `+0x24`, `+0x28`.
+    /// Record `+0x1C`, `+0x20`.
     pub length: [f32; 2],
-    /// `+0x2C`, `+0x30`.
+    /// Record `+0x28`, `+0x2C`.
     pub width: [f32; 2],
-    /// `+0x34`.
+    /// Record `+0x24`.
     pub length_jitter: f32,
-    /// `+0x38`.
+    /// Record `+0x30`.
     pub width_jitter: f32,
-    /// `+0x3C`.
+    /// Record `+0x34`.
     pub step: f32,
 }
 
@@ -167,7 +166,7 @@ pub fn parse(payload: &[u8]) -> io::Result<LensFlare> {
                 let rays = word(at(0x18))? as i32;
                 if rays > MAX_FLARE_RAYS {
                     return Err(invalid(
-                        "lens flare streak has more rays than CFlare's 17-float record holds",
+                        "lens flare streak has more rays than the flare's 17-float record holds",
                     ));
                 }
                 (
@@ -185,9 +184,9 @@ pub fn parse(payload: &[u8]) -> io::Result<LensFlare> {
                     0x38,
                 )
             }
-            // CreateTree 23D450 neither builds an element nor advances the
-            // cursor, then appends whatever element the previous record left
-            // in its local: not a layout a port can reproduce.
+            // An unknown type builds no element and does not advance the
+            // record cursor, then appends whatever element the previous
+            // record left behind: not a layout that can be reproduced.
             _ => return Err(invalid("lens flare element type is not 0..3")),
         };
         elements.push(Element {

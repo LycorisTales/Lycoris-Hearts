@@ -94,7 +94,7 @@ pub fn icon_group(record: &[u8]) -> u8 {
     }
 }
 
-/// `PaletteData`'s lookup: the group's value, or 0 when the table has no row
+/// The palette table's lookup: the group's value, or 0 when the table has no row
 /// for it.
 #[must_use]
 pub fn icon_palette(group: u8) -> u8 {
@@ -188,7 +188,7 @@ pub struct ItemGetSnapshot {
     pub count: u8,
 
     pub visible: bool,
-    /// `card+0xD4`, the dwell clock, in frames — bits, so the snapshot is
+    /// The card's dwell clock, in frames — bits, so the snapshot is
     /// `PartialEq` without float surprises.
     dwell_bits: u32,
 

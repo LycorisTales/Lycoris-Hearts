@@ -30,13 +30,10 @@ fn paralysis_waits_for_visual_motion_and_only_holds_after_it_finishes() {
     );
 }
 
-// Append within tests/unit/combat/ailments.rs (the existing `use super::*`
-// provides the pure controller and the qualified arithmetic helpers).
-// Native evidence: USA387F10 (poison), 3B3690..3B36E8 (fire),
-// constructors3B2A60/3B3800, and inherited Process3B5690.
+// Poison and fire damage, their constructors and the shared ailment process.
 
 #[test]
-fn native_poison_damage_uses_status_level_then_one_of_three_rolls() -> std::io::Result<()> {
+fn poison_damage_uses_status_level_then_one_of_three_rolls() -> std::io::Result<()> {
     // These are the unsigned level byte and already-drawn Random(3) lane,
     // not HP or HPMax. Random draw order is exercised by the live World test.
     for (level, roll, expected) in [
@@ -64,10 +61,9 @@ fn native_poison_damage_uses_status_level_then_one_of_three_rolls() -> std::io::
 }
 
 #[test]
-fn native_fire_damage_keeps_mul_then_add_rounding_at_hundred_hp_boundaries() -> std::io::Result<()>
-{
-    // Native coefficient3C23D70A and bias3F7D70A4, with RTZ after MUL.S and
-    // after ADD.S. Nearest host arithmetic would give2/3 for101/201.
+fn fire_damage_keeps_mul_then_add_rounding_at_hundred_hp_boundaries() -> std::io::Result<()> {
+    // Coefficient 0x3C23D70A and bias 0x3F7D70A4, with RTZ after MUL.S and
+    // after ADD.S. Nearest host arithmetic would give 2/3 for 101/201.
     for (hp_max, expected) in [
         (0, 0),
         (1, 1),
@@ -111,11 +107,11 @@ fn ailment_checkpoint_digest_distinguishes_each_retained_periodic_timer() -> std
 
 #[test]
 fn myopia_places_its_effect_only_while_look_is_resolved() -> std::io::Result<()> {
-    // USA Myopia::Process 3B1D00: stage0 MakeEffect(0xFAA), sound 0x50, then
-    // the LOOK placement (3B1FA0) while +0x24 is live. ModelingChanged
-    // 3B5C20 clears LOOK; ModelingChangeFinished 3B5C50 only resolves it
-    // again after base Process (3B56A0) sees the owner attached. Neither it
-    // nor SetNeglect 3B1C90 touches the mosaic filter or places the effect.
+    // Myopia's stage 0 makes effect 0xFAA and plays sound 0x50, then places
+    // the effect at LOOK while it is live. A modeling change clears LOOK; its
+    // finish resolves it again only after the base process sees the owner
+    // attached. Neither that nor neglect touches the mosaic filter or places
+    // the effect.
     let seen = |generation: u32, attached: bool| AilmentObservation {
         owner_attached: attached,
         owner_model_generation: generation,

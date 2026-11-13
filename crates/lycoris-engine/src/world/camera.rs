@@ -129,23 +129,23 @@ pub const MAX_CAMERA_CUTS: usize = 256;
 
 pub trait CameraSceneSource {
     fn object(&mut self, name: SceneCameraName) -> Option<[f32; 3]>;
-    /// Current local SSF channels, after native selection clears the node's
+    /// Current local SSF channels, after selection clears the node's
     /// original hierarchy parent. Position-only sources leave the basis open.
     fn local_object(&mut self, _: SceneCameraName) -> Option<SceneObject> {
         None
     }
     /// The same node's authored projection payload.
     fn lens(&mut self, name: SceneCameraName) -> Option<AuthoredLens>;
-    /// The background SAF controllers bound to the node, as GetAllFrameNumber
-    /// each (empty when unbound); `None` when the source cannot answer.
+    /// The background SAF controllers bound to the node, as each one's total
+    /// frame count (empty when unbound); `None` when the source cannot answer.
     fn animation_spans(&mut self, _: SceneCameraName) -> Option<Vec<f32>> {
         None
     }
-    /// What SelectCamera's or SetCameraTarget's SetOneValue (27A354/27A154)
-    /// stores into the node at the source's frame, right after clearing the
-    /// SAF's +0x6A, so every bound entry, from the controller's own fields
-    /// as `controller` holds them. `Ok(None)` when no entry or no
-    /// background SAF is there to apply.
+    /// What a camera or target selection's single-value store writes into the
+    /// node at the source's frame, right after clearing the SAF's apply-once
+    /// latch, so every bound entry, from the controller's own fields as
+    /// `controller` holds them. `Ok(None)` when no entry or no background SAF
+    /// is there to apply.
     fn animation_values(
         &mut self,
         _: SceneCameraName,
@@ -153,9 +153,9 @@ pub trait CameraSceneSource {
     ) -> std::io::Result<Option<crate::camera_runtime::AnimationValues>> {
         Ok(None)
     }
-    /// What BackGroundProcess's SetValues (2721F8) stores into the node at
-    /// the map frame: the tracks without the script-only flag, from the
-    /// controller's fields as that pass found them.
+    /// What the background pass stores into the node at the map frame: the
+    /// tracks without the script-only flag, from the controller's fields as
+    /// that pass found them.
     fn background_values(
         &mut self,
         _: SceneCameraName,
@@ -163,21 +163,21 @@ pub trait CameraSceneSource {
     ) -> std::io::Result<Option<crate::camera_runtime::AnimationValues>> {
         Ok(None)
     }
-    /// The camera node's authored CTargetObject +0x210 (its record's target
-    /// node) as it is now; `None` when the source cannot answer.
+    /// The camera node's authored look target (its record's target node) as it
+    /// is now; `None` when the source cannot answer.
     fn authored_look(&mut self, _: SceneCameraName) -> Option<AuthoredLook> {
         None
     }
 }
 
-/// A camera record's +0x210 as CreateTree leaves it (23BD08..23BD10).
+/// A camera record's look target as tree creation leaves it.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum AuthoredLook {
-    /// The record's target is 0, so +0x210 stays the constructor's 0.
+    /// The record's target is 0, so the look target stays the constructor's 0.
     Zero,
-    /// The record's target node: the name GetCameraTargetObject 27A790 would
-    /// find it by, if any, and its object now (authored, with the map SAF's
-    /// non-script-only channels BackGroundProcess stores).
+    /// The record's target node: the name the target lookup would find it by,
+    /// if any, and its object now (authored, with the map SAF's non-script-only
+    /// channels the background pass stores).
     Node {
         name: Option<SceneCameraName>,
         object: SceneObject,
@@ -185,32 +185,30 @@ pub enum AuthoredLook {
 }
 
 /// A scene camera or target node's own object as the system left it when
-/// another object took +0x10/+0x14. The native object outlives the
-/// selection, so a later SelectCamera/SetCameraTarget (GetCameraObject
-/// 27A850 / GetCameraTargetObject 27A790 find the same node by name) gets
-/// it back with every edit made while it was active.
+/// another object took the active slot. The object outlives the selection, so a
+/// later selection (the camera and target lookups find the same node by name)
+/// gets it back with every edit made while it was active.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SceneNodeState {
     pub name: SceneCameraName,
     pub object: SceneObject,
-    /// A camera node's CCamera lens fields; `None` for a target node.
+    /// A camera node's camera lens fields; `None` for a target node.
     pub lens: Option<CameraLens>,
-    /// A camera node's CTargetObject +0x210 as it was left; `None` for a
-    /// target node.
+    /// A camera node's look target as it was left; `None` for a target node.
     pub look: Option<LookRef>,
 }
 
-/// The object a camera's CTargetObject +0x210 points at, by identity.
+/// The object a camera's look target points at, by identity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LookRef {
-    /// CRadiCameraSystem+0x104, the system's own target.
+    /// The system's own target.
     OwnTarget,
-    /// A scene target node, as GetCameraTargetObject 27A790 names it.
+    /// A scene target node, as the target lookup names it.
     Node(SceneCameraName),
     /// The authored target node of this camera, which no target name finds.
     CameraTarget(SceneCameraName),
-    /// +0x210 is 0 (the constructor's, 1B5364): the view is the camera's
-    /// own posture.
+    /// The look target is 0 (the constructor's): the view is the camera's own
+    /// posture.
     Zero,
 }
 
@@ -229,64 +227,65 @@ pub struct SessionCamera {
     pub(super) selected_camera: Option<SceneCameraName>,
     pub(super) selected_target: Option<SceneCameraName>,
     pub(super) parent_target: Option<SceneCameraName>,
-    /// The camera's +0x208 when SetValue type 25 made it a background node
-    /// (220D88), by name; the session resolves its +0xD0 every Run.
+    /// The camera's parent node when SAF value type 25 made it a background
+    /// node, by name; the session resolves its matrix every update.
     pub(super) parent_node: Option<[u8; 16]>,
-    /// The node a selection's SetOneValue made the incoming camera's parent.
+    /// The node a selection's single-value store made the incoming camera's
+    /// parent.
     pub(super) pending_parent_node: Option<[u8; 16]>,
-    /// The target's +0x208 when SetValue type 25 or 26 made it a background
-    /// node (220D88, 220E1C); SetCameraTarget clears it (27A0EC).
+    /// The target's parent node when value type 25 or 26 made it a background
+    /// node; setting the target clears it.
     pub(super) target_parent_node: Option<[u8; 16]>,
-    /// The node SetCameraTarget's SetOneValue (27A154) made the incoming
+    /// The node the target selection's single-value store made the incoming
     /// target's parent.
     pub(super) pending_target_parent_node: Option<[u8; 16]>,
     pub(super) fallback_target: SceneObject,
-    /// CRadiCameraSystem+0x100, the system's own camera, as a selected scene
-    /// camera left it (SelectCamera 27A1AC..27A1EC). GetCameraObject 27A8F8
-    /// still answers it for cut 0 or an absent node.
+    /// The system's own camera, as a selected scene camera left it. The camera
+    /// lookup still answers it for cut 0 or an absent node.
     pub(super) fallback_camera: SceneObject,
-    /// That own camera's CCamera lens fields, kept while a scene camera is
-    /// the active +0x10 and the active lens belongs to it.
+    /// That own camera's lens fields, kept while a scene camera is the active
+    /// camera and the active lens belongs to it.
     pub(super) fallback_lens: CameraLens,
-    /// GetCameraObject found a scene node (by pose or authored lens) at the
-    /// last SelectCamera, so +0x10 is not +0x100.
+    /// The camera lookup found a scene node (by pose or authored lens) at the
+    /// last selection, so the active camera is not the system's own.
     pub(super) scene_camera_active: bool,
     /// Scene nodes of the current FSS tree that were active and then left,
     /// one row per node name.
     pub(super) scene_nodes: Vec<SceneNodeState>,
-    /// The active camera's +0x210 when it is not +0x14: SelectCamera
-    /// 27A180 keeps the incoming camera's own, SetCameraTarget 27A0F8 makes
-    /// it +0x14 again. `None` is +0x14.
+    /// The active camera's look target when it is not the active target:
+    /// selecting a camera keeps the incoming camera's own, setting the target
+    /// makes it the active target again. `None` is the active target.
     pub(super) camera_look: Option<LookRef>,
-    /// +0x100's +0x210 as a scene camera found it (27A1AC); `None` before.
+    /// The own camera's look target as a scene camera found it; `None` before.
     pub(super) fallback_look: Option<LookRef>,
-    /// gpBackGround+0x10's own fields SetValue stores into (types 12/13 and
-    /// 19-21), carried through its SetOneValue and SetValues calls in
-    /// retail order. AttachData_Main makes a new controller (275A1C) per
-    /// map, so they start unwritten.
+    /// The background controller's own fields SAF values store into (types
+    /// 12/13 and 19-21), carried through its single-value and multi-value calls
+    /// in order. Each map attach makes a new controller, so they start
+    /// unwritten.
     pub(super) saf_controller: crate::camera_runtime::SafControllerFields,
-    /// The same fields before the last BackGroundProcess SetValues pass,
-    /// which a later look at that pass's stores starts from again.
+    /// The same fields before the last background pass, which a later look at
+    /// that pass's stores starts from again.
     pub(super) saf_controller_before_pass: crate::camera_runtime::SafControllerFields,
-    /// gpLightManager +0x310 stores a selection's SetOneValue made (types
-    /// 79-81), for the Run's camera stage to hand to the light manager.
+    /// Light manager ambient stores a selection's single-value store made
+    /// (types 79-81), for the update's camera stage to hand to the light
+    /// manager.
     pub(super) pending_ambient_310: [Option<f32>; 4],
-    /// The gpLightManager +0x370/+0x380 stores (types 332-335) of the same.
+    /// The light manager's hemisphere stores (types 332-335) of the same.
     pub(super) pending_hemisphere: [Option<[f32; 3]>; 2],
-    /// The fog stores a selection's SetOneValue made (types 82-88) into
-    /// the camera it made active, which this Run's SetWldFog follows. The
+    /// The fog stores a selection's single-value store made (types 82-88) into
+    /// the camera it made active, which this update's world fog follows. The
     /// stores themselves are that camera's lens fields.
     pub(super) pending_fog: crate::camera_runtime::FogFieldStores,
 
     pub capture_character: Option<(u16, u16)>,
-    /// CCharacterCapture+0x90: the captured node's name, all zero for the
-    /// character root (Command_55 modes 1 and 2, USA 2D6510).
+    /// The captured node's name, all zero for the character root (script
+    /// command 0x55 modes 1 and 2).
     pub capture_node: [u8; 16],
     /// The frame the last Run produced.
     pub frame: Option<CameraFrame>,
     /// The first frame this session produced, kept for the report: it is the
-    /// tick from which the published `+0x260` is the event's own lens rather
-    /// than the constructor's.
+    /// tick from which the published lens is the event's own rather than the
+    /// constructor's.
     pub first_frame: Option<CameraFrame>,
     /// The Run [`Self::first_frame`] was produced on.
     pub first_frame_tick: Option<u64>,
@@ -307,15 +306,15 @@ pub struct SessionCamera {
     pub rail_forced: Option<usize>,
 
     pub rail_landscape_duration_pending: bool,
-    /// Rail byte+5 bit 1: MoveCameraRail's bool, which StartRailCam keeps
-    /// (2C0224..2C0250) and Process answers with SetCameraTarget after each
-    /// SelectCamera (2BFFE8..2C000C). SettingMap passes true (274C1C).
+    /// The rail's target flag, which starting the rail keeps and the update
+    /// answers by setting the target after each camera selection. Map setup
+    /// passes true.
     pub rail_target: bool,
-    /// The four native controllers at +0xE0..+0xEC, represented by values.
+    /// The rail's four controllers, represented by values.
     pub rail_transition: Option<crate::camera_rail::RailTransition>,
 
     pub rail_current: Option<usize>,
-    /// The last [`crate::camera_rail::RailSolve`]: `+0x08`, `+0x0C`, `+0x10`.
+    /// The last [`crate::camera_rail::RailSolve`].
     pub rail_solve: Option<crate::camera_rail::RailSolve>,
     /// The provider owns no rail table for the displayed map, so the solve
     /// could not run. Reporting only.
@@ -331,8 +330,8 @@ pub struct SessionCamera {
 impl Default for SessionCamera {
     fn default() -> Self {
         Self {
-            // InitBgCamera 27AA20 never sets +0x100's +0x210, so the
-            // constructor's 0 (1B5364) stands until a SetCameraTarget.
+            // The background camera's init never sets the own camera's look
+            // target, so the constructor's 0 stands until a target is set.
             system: {
                 let mut system = CameraSystem::new();
                 system.set_camera_look(crate::camera_runtime::CameraLook::Posture);
@@ -400,11 +399,10 @@ pub enum CameraOutcome {
 }
 
 impl SessionCamera {
-    /// A session entered at a map rather than at boot. On the console every
-    /// such map follows the attached title map, whose DetachData ran
-    /// SetCameraTarget(0, 0, 0) (275454): +0x100's +0x210 is +0x14. A first
-    /// map with nothing attached (DetachData returns at 2753FC) keeps the
-    /// constructor's 0, as `enter_native_title_map` does.
+    /// A session entered at a map rather than at boot. Every such map follows
+    /// the attached title map, whose detach set the target (0, 0, 0): the own
+    /// camera's look target is the active target. A first map with nothing
+    /// attached keeps the constructor's 0, as `enter_native_title_map` does.
     pub(crate) fn entered(display_option: DisplayOption) -> Self {
         let mut camera = Self {
             display_option,
@@ -421,30 +419,29 @@ impl SessionCamera {
         self.rail_transition = None;
     }
 
-    /// USA rail Init at full SettingMap and primary DetachData. The native
-    /// stores reset the switch duration, not the first duration or rail frame.
+    /// Rail init at full map setup and primary detach. These stores reset the
+    /// switch duration, not the first duration or rail frame.
     pub(crate) fn native_rail_init(&mut self) {
         self.release_rail_interpolator();
         self.rail_switch_duration = 0.0;
     }
 
-    /// USA DetachData275434..54B0 detaches the selected scene objects and
-    /// releases both point-to-point controllers before rail Init. SettingMap
-    /// calls only rail Init; sharing that narrower reset left a cutscene's
-    /// target animation running over the next battle's one-frame capture.
+    /// The primary detach detaches the selected scene objects and releases both
+    /// point-to-point controllers before rail init. Map setup calls only rail
+    /// init; sharing that narrower reset would leave a cutscene's target
+    /// animation running over the next battle's one-frame capture.
     pub(crate) fn native_primary_detach(&mut self) {
-        // 275434..275458: SelectCamera(0, 0, 0), SetCameraTarget(0, 0, 0).
+        // Select camera (0, 0, 0), then target (0, 0, 0).
         self.select_own_objects();
         self.system.clear_mode();
         self.reset_scene_objects();
         self.native_rail_init();
     }
 
-    /// SelectCamera(0, 0, 0) then SetCameraTarget(0, 0, 0): GetCameraObject
-    /// and GetCameraTargetObject answer +0x100/+0x104 (27A8F8), which return
-    /// with the object and lens a scene node left them; SelectCamera's own
-    /// stores (27A1AC..27A2F8) then apply, and its SetOneValue is skipped for
-    /// +0x100 (27A304).
+    /// Select camera (0, 0, 0) then target (0, 0, 0): the lookups answer the
+    /// system's own camera and target, which return with the object and lens a
+    /// scene node left them; the selection's own stores then apply, and its
+    /// single-value store is skipped for the own camera.
     fn select_own_objects(&mut self) {
         self.keep_outgoing_camera();
         self.keep_outgoing_target();
@@ -454,8 +451,8 @@ impl SessionCamera {
         if returning {
             self.system.set_camera_object(self.fallback_camera);
         }
-        // SetCameraTarget 27A0B4..27A0E4 clears the outgoing pivot and
-        // installs +0x104, unchanged when it is already the target.
+        // Setting the target clears the outgoing pivot and installs the own
+        // target, unchanged when it is already the target.
         if self.selected_target.is_some() {
             self.system
                 .select_target_object(Some(self.fallback_target), None, false);
@@ -467,16 +464,16 @@ impl SessionCamera {
         self.selected_target = None;
         self.parent_target = None;
         self.parent_node = None;
-        // 27A0EC: the +0x104 that SetCameraTarget installs has no +0x208.
+        // The own target installed here has no parent node.
         self.target_parent_node = None;
-        // The SetCameraTarget makes +0x100's +0x210 the +0x104 (27A0F8).
+        // Setting the target makes the own camera's look target the own target.
         self.camera_look = None;
     }
 
-    /// CameraProcess_CharaPos 278984..278990 stores 0 into the active
-    /// camera's +0x210 and +0x208 on every Run of mode 5, so the session's
-    /// records of both read zero afterwards. Call after the camera Run, before
-    /// the look and the node parent are re-installed.
+    /// Character-position camera mode 5 stores 0 into the active camera's look
+    /// target and parent node on every update, so the session's records of both
+    /// read zero afterwards. Call after the camera update, before the look and
+    /// the node parent are re-installed.
     pub fn settle_character_position(&mut self) {
         if self.system.halt_byte() == 0
             && self.system.mode() == crate::camera_runtime::CameraMode::CharacterPosition
@@ -487,21 +484,22 @@ impl SessionCamera {
         }
     }
 
-    /// GetCameraTargetObject's object at +0x14, by identity.
+    /// The target lookup's object in the active target slot, by identity.
     fn target_identity(&self) -> LookRef {
         self.selected_target
             .map_or(LookRef::OwnTarget, LookRef::Node)
     }
 
-    /// The active camera's +0x210, by identity.
+    /// The active camera's look target, by identity.
     fn camera_look_identity(&self) -> LookRef {
         self.camera_look.unwrap_or_else(|| self.target_identity())
     }
 
-    /// SelectCamera 27A180 never writes the incoming camera's +0x210, so it
-    /// looks at its own object: +0x14 when that is the same object, else the
-    /// object as the system or a kept node left it. `None` (a first
-    /// selection, whose authored +0x210 no source answers) keeps +0x14.
+    /// Selecting a camera never writes the incoming camera's look target, so it
+    /// looks at its own object: the active target when that is the same object,
+    /// else the object as the system or a kept node left it. `None` (a first
+    /// selection, whose authored look target no source answers) keeps the
+    /// active target.
     fn install_camera_look(
         &mut self,
         scene: &mut CameraScene<'_>,
@@ -512,7 +510,8 @@ impl SessionCamera {
         let look = look.filter(|look| *look != self.target_identity());
         let object = match look {
             None | Some(LookRef::Zero) => None,
-            // +0x104 is not +0x14, so it holds what SetCameraTarget left.
+            // The own target is not the active target, so it holds what setting
+            // the target left.
             Some(LookRef::OwnTarget) => Some(self.fallback_target),
             Some(LookRef::Node(name)) => match self.scene_node(name) {
                 Some(state) => Some(self.returning_scene_object(scene, state, false)),
@@ -533,7 +532,8 @@ impl SessionCamera {
             (None, _) => CameraLook::Target,
             (Some(LookRef::Zero), _) => CameraLook::Posture,
             (Some(_), Some(object)) => CameraLook::Object(object),
-            // An object no source answers any more leaves +0x14 in view.
+            // An object no source answers any more leaves the active target in
+            // view.
             (Some(_), None) => CameraLook::Target,
         };
         self.camera_look = match installed {
@@ -543,8 +543,8 @@ impl SessionCamera {
         self.system.set_camera_look(installed);
     }
 
-    /// A first selection's +0x210: the camera record's own target node
-    /// (CreateTree 23BD08..23BD10), or 0. `None` when the source cannot say.
+    /// A first selection's look target: the camera record's own target node, or
+    /// 0. `None` when the source cannot say.
     fn authored_look_ref(scene: &mut CameraScene<'_>, camera: SceneCameraName) -> Option<LookRef> {
         match scene.source.authored_look(camera)? {
             AuthoredLook::Zero => Some(LookRef::Zero),
@@ -574,10 +574,9 @@ impl SessionCamera {
         }
     }
 
-    /// SelectCamera 27A1AC..27A1E8: the outgoing camera node keeps its
-    /// object and CCamera fields, with its pivot cleared and its +0x208
-    /// parent zeroed (the system's camera parent, which `select_camera`
-    /// clears).
+    /// Camera selection: the outgoing camera node keeps its object and camera
+    /// fields, with its pivot cleared and its parent zeroed (the system's
+    /// camera parent, which `select_camera` clears).
     fn keep_outgoing_camera(&mut self) {
         if let Some(name) = self.selected_camera {
             let mut object = self.system.camera();
@@ -593,8 +592,8 @@ impl SessionCamera {
         }
     }
 
-    /// SetCameraTarget 27A0B4..27A0C8: the outgoing target node keeps its
-    /// object with its pivot cleared.
+    /// Target selection: the outgoing target node keeps its object with its
+    /// pivot cleared.
     fn keep_outgoing_target(&mut self) {
         if let Some(name) = self.selected_target {
             let mut object = self.system.target();
@@ -608,10 +607,9 @@ impl SessionCamera {
         }
     }
 
-    /// A selection's SetOneValue (27A354/27A154) also writes the SAF
-    /// controller's own fields and the other live objects. SetWldFog follows
-    /// it: in SelectCamera itself (27A360), else in this Run's CameraProcess
-    /// (279128).
+    /// A selection's single-value store also writes the SAF controller's own
+    /// fields and the other live objects. World fog follows it: in the camera
+    /// selection itself, else in this update's camera pass.
     fn take_selection_stores(
         &mut self,
         values: crate::camera_runtime::AnimationValues,
@@ -624,7 +622,7 @@ impl SessionCamera {
             }
         }
         self.pending_fog.merge(values.fog);
-        // Types 25/26 store the selected object's own +0x208.
+        // Types 25/26 store the selected object's own parent node.
         if values.parent_208.is_some() {
             if target {
                 self.pending_target_parent_node = values.parent_208;
@@ -643,8 +641,8 @@ impl SessionCamera {
         }
     }
 
-    /// A first selection's SetOneValue: the source's local already carries
-    /// the node's own channels; the stores outside it are taken here.
+    /// A first selection's single-value store: the source's local already
+    /// carries the node's own channels; the stores outside it are taken here.
     fn first_selection_stores(&mut self, scene: &mut CameraScene<'_>, name: SceneCameraName) {
         if let Ok(Some(values)) = scene.source.animation_values(name, self.saf_controller) {
             self.take_selection_stores(values, name.target);
@@ -652,8 +650,8 @@ impl SessionCamera {
     }
 
     /// A kept node as it is now: the object it was left as, with what the
-    /// selection's SetOneValue stores when `selected`, else what
-    /// BackGroundProcess keeps storing. A refused entry leaves the source's
+    /// selection's single-value store writes when `selected`, else what the
+    /// background pass keeps storing. A refused entry leaves the source's
     /// sampled local, as a first selection takes.
     fn returning_scene_object(
         &mut self,
@@ -753,7 +751,7 @@ impl SessionCamera {
 
     pub(crate) fn fold_rail_digest(&self, word: &mut dyn FnMut(u32)) {
         // The SAF controller's own fields and the stores into other live
-        // objects, folded only once a SetValue has made any.
+        // objects, folded only once a value write has made any.
         if self.saf_controller != Default::default()
             || self.saf_controller_before_pass != Default::default()
             || self.pending_ambient_310 != [None; 4]
@@ -871,14 +869,14 @@ impl SessionCamera {
 
     /// Bind scene-object identity to one displayed map. A map replacement
     /// creates another FSS tree, so an equal `AnimCam01` name is no longer the
-    /// same native object and must resolve its new authored pose.
+    /// same object and must resolve its new authored pose.
     pub fn set_scene_map(&mut self, map: Option<u32>) {
         if self.scene_map != map {
             self.scene_map = map;
             self.reset_scene_objects();
-            // The new map's AttachData_Main makes a new background SAF
-            // controller (275A0C) and its CreateTree installs the fog the
-            // record carries, so no earlier SetValue store stands.
+            // The new map's attach makes a new background SAF controller and
+            // its tree installs the fog the record carries, so no earlier value
+            // store stands.
             self.saf_controller = Default::default();
             self.saf_controller_before_pass = Default::default();
             self.pending_fog = Default::default();
@@ -890,9 +888,9 @@ impl SessionCamera {
     }
 
     pub fn reset_scene_objects(&mut self) {
-        // A scene object still active belongs to the replaced tree; native
-        // teardown has selected +0x100/+0x104 back by now (DetachData
-        // 275440/275454, battle return's SelectCamera(0, 0)).
+        // A scene object still active belongs to the replaced tree; teardown
+        // has selected the own camera and target back by now (map detach, or
+        // the battle return's camera selection).
         if self.scene_camera_active || self.selected_target.is_some() {
             self.select_own_objects();
         }
@@ -906,8 +904,8 @@ impl SessionCamera {
         // and its nodes are new objects with their authored state.
         let _ = self.system.bind_camera_target(false);
         self.scene_nodes.clear();
-        // Every teardown path that drops the tree makes +0x14 the +0x104
-        // first (DetachData 275454); no +0x210 keeps a node of it.
+        // Every teardown path that drops the tree makes the own target active
+        // first; no look target keeps a node of it.
         let of_tree = |look: Option<LookRef>| {
             matches!(look, Some(LookRef::Node(_) | LookRef::CameraTarget(_)))
         };
@@ -949,7 +947,7 @@ impl SessionCamera {
                 };
 
                 let same_object = self.selected_camera == Some(name);
-                // A node that was active before is the same native object,
+                // A node that was active before is the same object,
                 // edits and all; only a first selection reads its authored
                 // local and lens.
                 let kept = (!same_object).then(|| self.scene_node(name)).flatten();
@@ -972,8 +970,8 @@ impl SessionCamera {
                     scene.source.lens(name)
                 };
 
-                // GetCameraObject 27A850 answers the scene node SearchCamera
-                // finds, else (cut 0 or no such node, 27A8F8) +0x100.
+                // The camera lookup answers the scene node a search finds, else
+                // (cut 0 or no such node) the own camera.
                 let found = same_object || position.is_some() || authored.is_some();
                 let returning = !found && self.scene_camera_active;
                 let lens = if same_object {
@@ -986,15 +984,15 @@ impl SessionCamera {
                         None => CameraLens::background_defaults(scene.screen[0], scene.screen[1]),
                     })
                 } else {
-                    // +0x100 keeps its own CCamera fields; SelectCamera
-                    // 27A1F0..27A2A8 stores only +0x208/+0x254/+0x214/+0x3DE..
-                    // +0x3E1/+0x250/+0x244, which `select_camera` applies.
+                    // The own camera keeps its own camera fields; selection
+                    // stores only the parent, pivot and a few lens and flag
+                    // fields, which `select_camera` applies.
                     returning.then_some(self.fallback_lens)
                 };
 
                 if !self.scene_camera_active && found && !same_object {
-                    // 27A1AC..27A1EC: the outgoing +0x100 keeps its state with
-                    // its pivot cleared while the scene camera takes +0x10.
+                    // The outgoing own camera keeps its state with its pivot
+                    // cleared while the scene camera takes the active slot.
                     self.fallback_camera = self.system.camera();
                     self.fallback_camera.pivot = [0.0, 0.0, 0.0, 1.0];
                     self.fallback_lens = *self.system.lens();
@@ -1011,7 +1009,7 @@ impl SessionCamera {
                 } else if returning {
                     self.system.set_camera_object(self.fallback_camera);
                 }
-                // 27A1EC..27A2B4 never write the incoming camera's +0x210.
+                // The incoming camera's look target is never written.
                 if !same_object && (found || returning) {
                     let look = match kept {
                         _ if returning => self.fallback_look,
@@ -1034,8 +1032,8 @@ impl SessionCamera {
                     }
                     None => self.stats.lens_unbound = self.stats.lens_unbound.saturating_add(1),
                 }
-                // Cut 0 always names +0x100; only a missing named node is
-                // left unresolved.
+                // Cut 0 always names the own camera; only a missing named node
+                // is left unresolved.
                 if cut != 0 && position.is_none() && !same_object {
                     return CameraOutcome::SceneUnresolved(name);
                 }
@@ -1048,8 +1046,8 @@ impl SessionCamera {
                     target: true,
                 };
                 let same_object = self.selected_target == Some(name);
-                // 27A0EC: the incoming +0x14's +0x208 is 0 before its
-                // SetOneValue (27A154) runs.
+                // The incoming active target's parent node is 0 before its
+                // single-value store runs.
                 self.target_parent_node = None;
                 self.pending_target_parent_node = None;
                 let kept = (!same_object).then(|| self.scene_node(name)).flatten();
@@ -1096,9 +1094,9 @@ impl SessionCamera {
                     self.system.restore_parent_as_target();
                 }
                 self.selected_target = selected;
-                // 27A0F0..27A0F8: the active camera's +0x210 is +0x14.
+                // The active camera's look target is the active target.
                 self.camera_look = None;
-                // GetCameraTargetObject 27A790 answers +0x104 for cut 0.
+                // The target lookup answers the own target for cut 0.
                 if cut != 0 && position.is_none() && !same_object {
                     return CameraOutcome::SceneUnresolved(name);
                 }
@@ -1149,7 +1147,7 @@ impl SessionCamera {
                 self.rail_forced = None;
                 self.rail_landscape_duration_pending = true;
                 self.rail_transition = None;
-                // Command_51 mode 3 passes argument bit 4 (2D7638..2D7644).
+                // Script command 0x51 mode 3 passes argument bit 4.
                 self.rail_target = restart;
                 if restart {
                     self.rail_frame = 0.0;
@@ -1184,9 +1182,9 @@ impl SessionCamera {
                 mode,
                 values: [start, end, speed],
             } => {
-                // 279E4C..279F68: with no end, slot +0x18 searches the target
-                // object's controllers and +0x1C the camera's. The system's
-                // own object (no selected scene node) binds none.
+                // With no end, span 0 searches the target object's controllers
+                // and span 1 the camera's. The system's own object (no selected
+                // scene node) binds none.
                 let mut spans = [-1.0f32; 2];
                 if end == 0.0 {
                     let objects = [self.selected_target, self.selected_camera];
@@ -1225,17 +1223,14 @@ impl SessionCamera {
                 node: _,
                 object,
             } => {
-                // 2D699C/2D6B54/2D6CB0: offset mode 2 dots the whole offset
-                // quad with each row of the source's +0x90 matrix, so each
-                // row's translation lane meets offset +0xAC, which Command_54
-                // never writes (2D68F4..2D690C store x, y, z only; only mode
-                // 0 zeroes the quad, 2D6918). +0xAC is a slot of Command_54's
-                // own 0xD0-byte frame, entered through __ptmf_scall's jr t9
-                // (1425EC) from StepProcess 2C5A18, so it holds whatever the
-                // previous handler's frame left at StepProcess sp - 0x24.
-                // Only source 5's rows (micro 0xE4, 2D6D98) carry no
-                // translation; a missing source 3/4 object returns -1 first
-                // (2D6BE8/2D6D40).
+                // Offset mode 2 dots the whole offset quad with each row of the
+                // source's world matrix, so each row's translation lane meets
+                // the offset's w lane, which the command never writes (it
+                // stores x, y, z only; only mode 0 zeroes the quad). That lane
+                // is a stack slot of the command's own frame, so it holds
+                // whatever the previous handler's frame left there. Only source
+                // 5's rows carry no translation; a missing source 3/4 object
+                // returns -1 first.
                 let reaches_matrix = match source.0 {
                     0 | 1 => true,
                     3 | 4 => destination.is_some(),
@@ -1260,11 +1255,11 @@ impl SessionCamera {
                             cut,
                             target,
                         };
-                        // GetCameraObject 27A850 / GetCameraTargetObject 27A790
-                        // answer the named cut, else (cut 0, or no such node)
-                        // the system's own object +0x100/+0x104 (27A8F8);
-                        // never null. While a scene object holds +0x10/+0x14,
-                        // the own one keeps the state it was left in.
+                        // The camera and target lookups answer the named cut,
+                        // else (cut 0, or no such node) the system's own camera
+                        // or target; never null. While a scene object holds the
+                        // active slot, the own one keeps the state it was left
+                        // in.
                         let (selected, scene_active, active, own) = if target {
                             (
                                 self.selected_target,
@@ -1294,15 +1289,15 @@ impl SessionCamera {
                             own.world_position()
                         }
                     }
-                    // 2D6BE0/2D6BE8/2D6D40: a missing source character, node
-                    // or map object returns -1 before MoveCameraEtc.
+                    // A missing source character, node or map object returns -1
+                    // before the camera moves.
                     _ => {
                         return CameraOutcome::Reported(CameraDiagnostic::MoveSourceUnresolved(
                             source.0,
                         ));
                     }
                 };
-                // 2D6E24..2D6E54: add.s, then cvt.w.s into the halfwords.
+                // add.s, then cvt.w.s into the halfwords.
                 let world: [f32; 3] = std::array::from_fn(|lane| {
                     crate::camera_runtime::r5900::add(base[lane], offset[lane])
                 });
@@ -1330,7 +1325,7 @@ impl SessionCamera {
                 self.system.arm_capture(coefficient);
                 self.capture_character =
                     (coefficient != 0.0 && character != 0).then_some((character, variant));
-                // SetTargetCharacter 291140 keeps the node name (strncpy 15);
+                // The target character keeps the node name (up to 15 bytes);
                 // the session resolved a default name to bytes or the root.
                 self.capture_node = match node {
                     crate::camera_runtime::MoveSourceNodeName::Operand(mut name) => {
@@ -1340,7 +1335,7 @@ impl SessionCamera {
                     _ => [0; 16],
                 };
                 if coefficient == 0.0 {
-                    // 2D6654: the release path also resets the coefficient.
+                    // The release path also resets the coefficient.
                     self.system.set_camera_target_coefficient(1.0, 0.0);
                 }
                 CameraOutcome::Applied
@@ -1394,8 +1389,8 @@ impl SessionCamera {
                         values[1], values[2], values[3], values[4], values[5], values[6],
                     ],
                 );
-                // Native Add30FD80 appends independently to the two managers.
-                // Their Run order determines consumption of the shared noise RNG.
+                // Each add appends independently to the two managers. Their
+                // update order determines consumption of the shared noise RNG.
                 if camera {
                     self.system.push_vibration(vector, false);
                 }
@@ -1491,9 +1486,9 @@ impl SessionCamera {
     }
 }
 
-/// USA Command55 reads SCR_DATA+0x10/+0x12 when no character operand is
-/// present (0x002D6478), then applies the same common-character conversion
-/// as an explicit operand. A zero operand also names the caller (0x002C7AB8).
+/// Script command 0x55 reads the script data's default character when no
+/// character operand is present, then applies the same common-character
+/// conversion as an explicit operand. A zero operand also names the caller.
 pub(crate) fn resolve_capture_target(
     target: (u16, u16),
     defaults: (u16, u16),
@@ -1515,10 +1510,10 @@ pub(crate) fn resolve_capture_character(character: u16, current_character: u16) 
 }
 
 impl super::World {
-    /// Command55 USA2D6488 resolves the calling SCR_DATA before storing the
-    /// capture identity. Retail battle8001 uses9953, whose2C7978 arm reads
-    /// local0; State_ProvisionalStart has put the battle subject in that word.
-    /// A zero packed local is a missing target, not a second caller lookup.
+    /// Script command 0x55 resolves the calling script data before storing the
+    /// capture identity. Battle script 8001 uses 9953, whose arm reads local 0;
+    /// the provisional battle start has put the battle subject in that word. A
+    /// zero packed local is a missing target, not a second caller lookup.
     pub(super) fn resolve_script_capture_target(
         &self,
         target: (u16, u16),
@@ -1566,8 +1561,8 @@ impl super::World {
                 Ok((u32::from(pair.0), u32::from(pair.1)))
             },
         )?;
-        // Capture_sub2913C4 ultimately uses GetCharacterClass2, which also
-        // resolves a common9900 obtained from a default or packed local.
+        // The capture ultimately uses the class lookup, which also resolves a
+        // common 9900 obtained from a default or packed local.
         Ok((
             resolve_capture_character(character as u16, self.policy.current_character),
             variant as u16,

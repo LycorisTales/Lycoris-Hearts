@@ -41,9 +41,8 @@ fn friend_live(names: &PersonalNames) -> Vec<(u32, u64, Vec<FieldWindowDesired>)
 
 #[test]
 fn friend_get_card_takes_field_ids_from_0x30_and_a_slot_per_message() {
-    // SettingManager USA390120: 8 ids from 0x30. CFrendGetCard::Update
-    // 3914A0: object 3 GetMsgID(0) SetCharaName, object 4 GetMsgID(1)
-    // SetCampMsg 0x3E.
+    // The manager takes 8 ids from 0x30. The friend-get card: object 3 shows
+    // the character name with id 0, object 4 camp message 0x3E with id 1.
     let names = names_with(5, &[0x21, 0x22]);
     let mut text = FieldText {
         sources: sources(),
@@ -80,8 +79,8 @@ fn a_deleted_field_window_releases_its_ids_slots_and_cells() {
     let mut pool = TextPool::new();
     text.apply(&friend_live(&names), &mut pool);
     assert!(pool.held_cells() >= 2);
-    // ~CCampStyleWindowBase 317B80 deletes the manager: ~CCampWindow 3219A0
-    // -> ClearObjects 321880 (ClearTextCache per id, Clear per slot).
+    // Closing the window deletes the manager, which clears its objects (the
+    // text cache per id, each slot).
     text.apply(&[], &mut pool);
     assert!(text.managers.is_empty());
     assert_eq!(pool.live_slots(), 0);
@@ -95,7 +94,7 @@ fn a_full_pool_leaves_the_field_card_text_out_and_carries_on() {
         sources: sources(),
         ..FieldText::default()
     };
-    // Every slot taken: TextOut answers -1, no message, nothing stops.
+    // Every slot taken: the text output answers -1, no message, nothing stops.
     let mut pool = TextPool::new();
     while pool.text_out(1) > 0 {}
     text.apply(&friend_live(&names), &mut pool);
@@ -126,8 +125,8 @@ fn a_full_pool_leaves_the_field_card_text_out_and_carries_on() {
 
 #[test]
 fn party_now_list_takes_the_header_id_before_the_rows() {
-    // CPartyNowListWindow::Update 39EF20: object 4 GetMsgID(1) first (0x30),
-    // rows GetMsgID(0) (0x31), object 0xD GetMsgID(1) on window 13.
+    // The current-party list: object 4 with id 1 first (0x30), rows with id 0
+    // (0x31), object 0xD with id 1 on window 13.
     let names = names_with(5, &[0x21]);
     let card = CampCardState::new(
         13,
@@ -189,7 +188,7 @@ fn mission_list_header_then_rows_and_cleared_empty_rows() {
     let desired = mission_windows(&state);
     assert_eq!(desired.len(), 1);
     assert_eq!(desired[0].key, FieldWindowKey::MissionList);
-    // DrawData 38ED90: mission 3 (index 2) -> packet 8.
+    // Mission 3 (index 2) -> packet 8.
     assert_eq!(
         desired[0].ops[1],
         CampMsgOp::Packet {
@@ -227,7 +226,7 @@ fn training_rows_number_name_and_questions_for_locked_lessons() {
     }
     let ops = training_ops(&window.snapshot(), &digits);
     // Comments 1 and 0, then per row the number, the lesson name and, for
-    // lesson 1 (flags 0), the questions with GetMsgID(1).
+    // lesson 1 (flags 0), the questions with id 1.
     assert_eq!(
         ops[0],
         CampMsgOp::Packet {
@@ -287,7 +286,7 @@ fn training_rows_number_name_and_questions_for_locked_lessons() {
 
 #[test]
 fn number_to_wide_text_pads_with_the_fill_and_keeps_the_low_digits() {
-    // NumberToText USA123EE0 and NumberToWideText 2A8830.
+    // Narrow and wide number text.
     assert_eq!(number_to_text(5, 2, b'0'), b"05".to_vec());
     assert_eq!(number_to_text(123, 2, b'0'), b"23".to_vec());
     assert_eq!(number_to_text(-7, 3, b' '), b"-  7".to_vec());
@@ -304,8 +303,8 @@ fn number_to_wide_text_pads_with_the_fill_and_keeps_the_low_digits() {
 
 #[test]
 fn party_drop_ask_takes_0x1c_on_the_chr_in_out_window() {
-    // CPartyDropAskWindow +0xE8 = IsChrInOutWindow (1 for window 20,
-    // 3A2BD0; 0 for window 13, 39ED80); Update 39D8BC picks 0x1C / 0x37.
+    // The drop prompt knows whether it belongs to the character in/out
+    // window (1 for window 20, 0 for window 13) and picks 0x1C / 0x37.
     let names = names_with(5, &[0x21]);
     let variant = crate::message::camp_windows::PARTY_SELECT_CONFIRM_VARIANT;
     for (window, packet) in [(13u32, 0x37u16), (20, 0x1C)] {
@@ -338,8 +337,8 @@ fn party_drop_ask_takes_0x1c_on_the_chr_in_out_window() {
 
 #[test]
 fn a_scroll_draws_the_arriving_row_without_clear_msg_cache() {
-    // CCampItemScrollWindow 31D710..31D758: no Update; DrawScrlItem draws
-    // the arriving item with the held id (GetMsgID answers itself).
+    // The item scroll window has no update; the scrolling row draws the
+    // arriving item with the held id (the id answers itself).
     let rows = |first: u16| {
         let mut ops = vec![camp(0x25, 1, 0x20)];
         for row in 0..10u8 {
@@ -386,10 +385,9 @@ fn one_window(key: FieldWindowKey, ops: Vec<CampMsgOp>) -> FieldWindowDesired {
 
 #[test]
 fn event_item_lists_take_their_ids_in_add_order() {
-    // CEvItemGet_NewItemList::Update 395970: objects 3/0xA GetMsgID(0)
-    // SetCampMsg 0x43/0x39, rows SetItemNameAndIcon with GetMsgID(1);
-    // CEvItemGet_MyItemList::Update 396770: object 0x31 GetMsgID(1) 0x42,
-    // rows GetMsgID(0).
+    // The new-item list: objects 3/0xA show camp messages 0x43/0x39 with id
+    // 0, rows the item name and icon with id 1; the own-item list: object
+    // 0x31 shows 0x42 with id 1, rows with id 0.
     use crate::inventory::{ItemInfo, PersonalInventory};
     use crate::message::event_item_replace::Replacement;
     use lycoris_formats::item_parameters::ItemParameters;
@@ -443,9 +441,9 @@ fn event_item_lists_take_their_ids_in_add_order() {
 
 #[test]
 fn dictionary_list_rows_name_unmet_questions_and_clear_past_the_list() {
-    // CDictionaryListWindow::Update 3A9A30: +0xF0 = 10 visible rows (Init
-    // 3A9ED0); DrawItem 3A9BA0: a record -> GetMsgID(1) SetCharaName, unmet
-    // (state 0) -> GetMsgID(2) ChangeQuestions; past the list -> ClearMsg.
+    // The dictionary list: 10 visible rows; a record shows the character name
+    // with id 1, an unmet one (state 0) question marks with id 2; rows past
+    // the list are cleared.
     use crate::message::friend_dictionary_window::{
         DictionaryPhase, DictionaryRow, FriendDictionaryWindow, TRANSITION_FRAMES,
     };
@@ -483,8 +481,8 @@ fn dictionary_list_rows_name_unmet_questions_and_clear_past_the_list() {
 
 #[test]
 fn clear_change_msg_keeps_the_labels_and_frees_every_id() {
-    // ClearChangeMsg 3AA680: CCampWindow::Update (ids freed, slots kept),
-    // ClearMsg on objects 4..7; objects 1..3 keep their messages.
+    // A page change frees the ids (slots kept) and clears objects 4..7;
+    // objects 1..3 keep their messages.
     let mut text = FieldText {
         sources: sources(),
         ..FieldText::default()
@@ -525,8 +523,8 @@ fn clear_change_msg_keeps_the_labels_and_frees_every_id() {
 
 #[test]
 fn world_warp_name_reads_the_hovered_point_of_kind_two_or_three() {
-    // CRadiWarpMapDisp::DrawMapName 3A6150: GetMsgID(0) SetMapPointNameMsg
-    // (packet map % 1000, 3233CC..3233D8); no hover -> ClearMsg.
+    // The warp map name: the map point name with id 0 (packet map % 1000);
+    // no hover clears it.
     let mut window = crate::message::window_camp::CampStyleWindow::default();
     window.warp_region = Some(1);
     window.warp_name_map = Some(1042);
@@ -568,10 +566,9 @@ fn item_row(item: u16, source_slot: u32) -> crate::message::item_select_window::
 
 #[test]
 fn gramophone_list_header_stop_label_and_simple_info() {
-    // CPresentItemList::Update 39AE00: object 0x28 GetMsgID(1) packet 0xD
-    // for type 6 (table 3C04E0); the stop row (item 0) takes the low half
-    // of +0x438[0] = 0x001A0019 (UpdateItemData 39B7A8) with GetMsgID(1);
-    // CPersentSInfo (SetSelectItemIndex 39AD98..39ADD0) the high half 0x1A.
+    // The present list: object 0x28 shows packet 0xD with id 1 for type 6;
+    // the stop row (item 0) takes the low half of its packet pair 0x001A0019
+    // with id 1; the selection info takes the high half 0x1A.
     use crate::message::item_select_window::ItemSelectWindow;
     use crate::message::window::WindowParam;
     let mut window = ItemSelectWindow::default();
@@ -618,9 +615,8 @@ fn gramophone_list_header_stop_label_and_simple_info() {
 
 #[test]
 fn shop_list_headings_take_index_one_and_a_sale_uses_0x3d() {
-    // CShopItemList::Update 2F92E0: objects 0x43..0x45 GetMsgID(1) 0x3A or
-    // 0x3D (+0x350 == 9), 0x3B, 0x3C; CShopSInfo::Update 2F81E0 GetMsgID(0)
-    // SetItemMsg(item, 1).
+    // The shop list: objects 0x43..0x45 show 0x3A (or 0x3D for subtype 9),
+    // 0x3B and 0x3C with id 1; the shop info shows the item message with id 0.
     use crate::message::item_select_window::ItemSelectWindow;
     use crate::message::window::WindowParam;
     for (subtype, heading) in [(8u8, 0x3Au16), (9, 0x3D)] {
@@ -642,8 +638,8 @@ fn shop_list_headings_take_index_one_and_a_sale_uses_0x3d() {
 
 #[test]
 fn party_sort_type_shows_camp_packet_0x2f_plus_the_mode() {
-    // CPartySelectSortTypeWindow::Update 39D0B0: object 1 GetMsgID(0)
-    // SetCampMsg(+0xD8 + 0x2F).
+    // The sort-type window: object 1 shows camp message sort mode + 0x2F with
+    // id 0.
     let sort = crate::message::camp_windows::PartySortTypeSnapshot::new(3, 0.0, false, None);
     assert_eq!(sort.packet(), 0x32);
     let mut text = FieldText {

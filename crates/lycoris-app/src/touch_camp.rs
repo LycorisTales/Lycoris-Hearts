@@ -1,4 +1,4 @@
-//! The touch-native camp menu (plan §9): a tap becomes the pad presses a
+//! The touch-native camp menu: a tap becomes the pad presses a
 //! player would make to get there. Nothing sets the cursor or picks an
 //! entry directly; the overlay presses the D-pad toward the tapped stop,
 //! waits for the drawn cursor to move, repeats, and confirms on arrival.
@@ -60,7 +60,7 @@ pub(crate) fn take_prompts() -> Vec<Prompt> {
 }
 
 /// Called by the camp draw code where it draws a button prompt: `bits` is
-/// the PS2 button, `icon` the prompt's member drawn at `translate`, squeezed
+/// the pad button, `icon` the prompt's member drawn at `translate`, squeezed
 /// like the camp windows in 16:9 when `squeeze`.
 pub(crate) fn tag_prompt(
     bits: u16,
@@ -310,8 +310,8 @@ fn index(point: CampCursorPoint) -> Option<u8> {
     }
 }
 
-/// The D-pad press that moves the cursor from `current` toward `target`
-/// (§9 step 2): Up and Down within a window, Left and Right between the
+/// The D-pad press that moves the cursor from `current` toward `target`:
+/// Up and Down within a window, Left and Right between the
 /// Items list and its tabs, and Link's navigator by its fixed directions.
 pub(crate) fn step(current: CampCursorPoint, target: CampCursorPoint) -> Option<u16> {
     use CampCursorPoint::*;
@@ -366,7 +366,7 @@ enum State {
     Opening { page: CampPage, deadline: u64 },
 }
 
-/// The walk-then-confirm macro (§9 "Safety").
+/// The walk-then-confirm macro.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Walk {
     goal: Goal,

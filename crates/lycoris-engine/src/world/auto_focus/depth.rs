@@ -1,46 +1,15 @@
-//! The geometry CAutoFocus::Run's Z readback sees, on the engine side.
+//! The geometry the auto focus's Z readback sees.
 //!
-//! Retail (USA): Run 1B3270 requests its 8 x 8 blocks through
-//! CStoreImageObject::SetDefStoreImage 269620. The store object is a
-//! class-7 painting object (+0x94 = 7 at 1B3920, copied to +0x60 by its
-//! IsTransparent 2698E0, which ViewFrustumCulling 1F40EC calls), so
-//! MakePaintingListSub 1F1830 paints it after buckets 0..6 (1F2660..1F27A8),
-//! inside list 7 (1F28A0) and before lists 8 and 9 (1F2AB8, 1F2C80). The
-//! frame's draw environment packet (SwapDoubleBuffer 1271A0, GS task type 4
-//! at 127594) carries the clear sprite GsSetDefClear 1252A0 lays down with
-//! Z = 0, and the draw environment tests GEQUAL (SetDrawEnviroment's ztest
-//! argument 2, 2B5CB0). So a pixel no mesh covers holds 0, the far plane, and
-//! a covered pixel holds the nearest Z-writing surface.
+//! The readback runs after buckets 0..6, inside list 7. The frame clears Z to 0 (far) and tests
+//! GEQUAL, so a covered pixel holds the nearest Z-writing surface. This module holds those meshes
+//! as decoded from a map or character package: every drawn mesh node (category 0/2, type 1/8, no
+//! shadow bits 0x4080), its FPS records with their VU1 state, texture alpha, wave cells and skin.
 //!
-//! This module holds those meshes as the provider decodes them from a
-//! package (map scene tree or character model): every mesh node CreateTree
-//! draws (category 0/2, type 1/8, no shadow bits 0x4080), its SPF source's
-//! FPS records with the VU1 state each record uploads, the record textures'
-//! alpha, the wave modifiers' cell lists and the physique skin that places a
-//! character's vertices in the posed frame.
-//!
-//! What a record writes (read this pass):
-//!
-//! - TEST_1 is the camera's +0x3C0 (CCamera ctor 1B54F4/1B5548: 0x0005000D,
-//!   ATE 1, ATST GREATER, AREF 0, AFAIL KEEP, ZTE 1, ZTST GEQUAL), copied into
-//!   the polygon packet +0x130 by CPolygonObject::ChangeParameter 20E89C..
-//!   20E938 and into the particle packet by CParticleEngine::
-//!   PrepareForRendering 201E74..201ED0. A pixel whose alpha is 0 fails and
-//!   writes neither colour nor Z.
-//! - ZBUF_1: `_$Vu1Next` (DEBUG 39A8C8..39A998, vu1_stdpolygonizer) sends
-//!   the record's quads q7, q8, ZBUF, q9, qA; the ZBUF pair is VU 0x42 (ZMSK
-//!   1) when VU 0x0F.y | q8.w is non-zero (39A940..39A980), else VU 0x41.
-//!   q8 is record +0x60 (q7 the block GIFtag at +0x50), so q8.w is record
-//!   +0x6C. VU 0x0F.y is polygon packet +0x104, which
-//!   CPolygonObject::PrepareForRendering 20CE98..20CEF4 sets to
-//!   `+0x210 != 0` unless SPF header +0x3D (FPS data +0x4D) or object +0x6C
-//!   bit 0x800 is set.
-//! - The face test: `ilw.x vi03, 0xE(vi14)` (39AA68), record +0xC0, plus VU
-//!   0x29.z; a sum of exactly 3 cancels it (39AAB0); non-zero takes
-//!   `_$ncnlnfts_entry` (39ACA0, no face test), zero `_$ncnlnf_loop`
-//!   (39AB40), which ADCs the clockwise completions on the y-down screen.
-//! - q7..q20 sit in VU memory: a record without its own block (FPS +0x14
-//!   bit 0 clear) uploads none and draws with what the last block left there.
+//! A record writes Z where alpha passes (TEST_1 0x0005000D: ATST GREATER, AREF 0, ZTST GEQUAL)
+//! while q8.w (record +0x6C) and the object's ZMSK lane (set when translucent, unless SPF header
+//! +0x3D or object flag 0x800) are both 0. Record +0xC0 plus the face-test lane draws both faces
+//! when non-zero (exactly 3 cancels it), else culls clockwise triangles. A record without its own
+//! q7..q20 block (FPS +0x14 bit 0 clear) draws with what the last block left in VU memory.
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
 use crate::dynamics::{Matrix, inverse_rotate, transform_point};
@@ -68,10 +37,10 @@ const RECORD_GIFTAG: usize = 0xa0;
 const RECORD_TWO_SIDED: usize = 0xc0;
 /// PRIM.TME inside the GIFtag's PRIM field (bits 47..57).
 const PRIM_TME: u64 = 1 << 4;
-/// SPF header +0x3D in FPS data space (the header sits at data +0x10, as
-/// CPolygonObject::IsTransparent's +0x3C/+0x54 reads land at +0x4C/+0x64).
+/// SPF header +0x3D in FPS data space (the header sits at data +0x10, so its
+/// +0x3C/+0x54 bytes are at +0x4C/+0x64).
 const SPF_KEEPS_DEPTH: usize = 0x4d;
-/// SSF +0x1C bit 0x1000: object +0x6C 0x1000, IsTransparent's bucket 7.
+/// SSF +0x1C bit 0x1000: forced into transparent bucket 7.
 const FORCED_TRANSPARENT: u32 = 0x1000;
 /// The GS MODULATE alpha scale: 0x80 is 1.0.
 const GS_ONE: f32 = 128.0;
@@ -171,7 +140,7 @@ pub struct DepthRecord {
     pub texture: Option<u32>,
 }
 
-/// A CWaveModifier child of the mesh's SPF source: each vertex's grid cell.
+/// A wave modifier child of the mesh's SPF source: each vertex's grid cell.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DepthWave {
     /// The wave node's index in its own tree.
@@ -197,7 +166,7 @@ pub struct DepthMesh {
     pub source: u32,
     /// The SPF source in its own tree (the wave owners' mesh node).
     pub source_local: u32,
-    /// MakeMatrix with the authored channels and no Root shift.
+    /// The node's matrix with the authored channels and no Root shift.
     pub static_world: Option<Matrix>,
     /// The node's category-3 Root ancestor, in its own tree.
     pub root: Option<u32>,
@@ -216,21 +185,21 @@ pub struct DepthMesh {
     /// A sphere around `positions` (unskinned meshes only cull by it).
     pub centre: [f32; 3],
     pub radius: f32,
-    /// The authored FPS sphere (+0x1C..+0x28) ViewFrustumCulling tests.
+    /// The authored FPS sphere (+0x1C..+0x28) the view frustum cull tests.
     pub authored_centre: [f32; 3],
     pub authored_radius: f32,
-    /// The node's name (GetName, NUL padded), category and type.
+    /// The node's name (NUL padded), category and type.
     pub name: [u8; 16],
     pub category: u8,
     pub node_type: u8,
     /// The names of the node's ancestors, nearest first.
     pub lineage: Vec<[u8; 16]>,
-    /// SSF +0x1C bit 0x1000: IsTransparent's bucket 7.
+    /// SSF +0x1C bit 0x1000: transparent bucket 7.
     pub forced_transparent: bool,
-    /// IsTransparent 20B128..20B1BC puts the mesh in bucket 8 or 11, which
-    /// MakePaintingListSub paints after list 7 and the store (1F2AB8).
+    /// The mesh sorts into bucket 8 or 11, painted after list 7 and the
+    /// readback.
     pub after_store: bool,
-    /// SPF header +0x3D: PrepareForRendering keeps VU 0x0F.y clear.
+    /// SPF header +0x3D: the object's ZMSK lane stays clear.
     pub spf_keeps_depth: bool,
     /// FSS +0x8C == 1 (name offset 0x90 or more): drawn through its owner's
     /// specified camera.
@@ -388,8 +357,8 @@ impl TextureDecoder<'_> {
 }
 
 impl DepthModel {
-    /// Every mesh node CreateTree draws, in package order. A mesh whose
-    /// geometry or skin cannot be read is left out (the rest still count).
+    /// Every drawn mesh node, in package order. A mesh whose geometry or skin
+    /// cannot be read is left out (the rest still count).
     pub fn from_package(package: &[u8]) -> io::Result<Self> {
         let segments = chain::segments(package, LIMIT)?;
         let mut meshes = Vec::new();
@@ -420,9 +389,8 @@ impl DepthModel {
                 tree_offset: segment.offset,
             };
             for (index, node) in tree.nodes.iter().enumerate() {
-                // CreateTree's mesh branches (23AB20..23AC98): categories 0
-                // and 2, types 1 and 8; SSF+0x1C bits 0x4080 go to the shadow
-                // classes instead.
+                // Mesh nodes: categories 0 and 2, types 1 and 8; SSF+0x1C
+                // bits 0x4080 make shadow objects instead.
                 if !node.is_mesh() || node.shadow_flags().map_or(true, |flags| flags != 0) {
                     continue;
                 }
@@ -564,9 +532,9 @@ impl DepthModel {
                     }
                     modifier = Some(candidate);
                 }
-                // CWaveModifier::ApplyModifier 26D0C0 stores each vertex's
-                // cell height in its y (vertex +4); the normal-wave variant
-                // moves no vertex. A wave that does not read is left out.
+                // A height wave stores each vertex's cell height in its y
+                // (vertex +4); the normal-wave variant moves no vertex. A wave
+                // that does not read is left out.
                 physique::NODE_WAVE => {
                     let cells = candidate
                         .referenced_segment(segments)
@@ -619,8 +587,8 @@ impl DepthModel {
         }
         let node = &tree.nodes[index];
         let render_flags = read_u32(node.data, 0, 0x1c).unwrap_or(0);
-        // CPolygonObject::IsTransparent 20B128..20B1BC over the SPF header:
-        // +0x54 bit 0 is bucket 8; with +4 set, +0x3C 5 is 8 and 6 is 11.
+        // Transparency over the SPF header: +0x54 bit 0 is bucket 8; with +4
+        // set, +0x3C 5 is 8 and 6 is 11.
         let after_store = fps::transparency_header(segment).is_ok_and(|header| {
             header.flags_54 & 1 != 0 || (header.field_04 != 0 && matches!(header.kind_3c, 5 | 6))
         });
@@ -759,7 +727,7 @@ struct TreePlace<'s, 'a> {
 /// One palette entry in column form (`SkinMatrix`).
 pub type SkinColumns = [[f32; 4]; 4];
 
-/// `SkinMatrix::from_engine_rows` (lycoris_assets::skin): MakeBoneMatrix's
+/// `SkinMatrix::from_engine_rows` (lycoris_assets::skin): the bone matrix's
 /// three computed rows at each stage, the fourth kept, then transposed.
 #[must_use]
 pub fn skin_matrix(inverse_mesh: &Matrix, bone: &Matrix, inverse_bind: &Matrix) -> SkinColumns {
@@ -862,9 +830,9 @@ impl MeshSkin {
 pub type WaveHeights<'a> = (u32, &'a [[f32; 4]]);
 
 impl DepthMesh {
-    /// The vertices in the source's frame after the wave modifiers'
-    /// ApplyModifier (26D0C0: vertex y = the cell's height). A wave without
-    /// a published grid leaves its vertices as stored.
+    /// The vertices in the source's frame after the wave modifiers (vertex
+    /// y = the cell's height). A wave without a published grid leaves its
+    /// vertices as stored.
     #[must_use]
     pub fn waved_positions(&self, grids: &[WaveHeights<'_>]) -> Option<Vec<[f32; 3]>> {
         let mut positions = self.positions.clone();
@@ -934,9 +902,9 @@ impl DepthMesh {
 
     /// Paint this mesh's records in order: each record's block updates the
     /// carried VU state, and the triangles of the records that write Z (q8.w
-    /// carried, OR the object's VU 0x0F.y) go to `out` when some block can
-    /// see them. `object_zmsk` is PrepareForRendering's VU 0x0F.y. Without
-    /// `positions` (a mesh no block sees) only the state is carried.
+    /// carried, OR the object's ZMSK lane) go to `out` when some block can
+    /// see them. `object_zmsk` is the object's lane. Without `positions` (a
+    /// mesh no block sees) only the state is carried.
     pub fn paint(
         &self,
         textures: &[Arc<AlphaPlane>],
@@ -968,7 +936,7 @@ impl DepthMesh {
             if carry.zmsk_lane || object_zmsk {
                 continue;
             }
-            // VU 0x29.z is taken as 0 (fix-autofocus-c.md): zero culls.
+            // The face-test lane is taken as 0: zero culls.
             let single_sided = carry.two_sided == Some(0);
             let texture = match carry.textured {
                 Some(true) => match &carry.texture {
@@ -1027,8 +995,8 @@ impl DepthMesh {
 
 /// The VU1 and GS state a record without its own block draws with: what the
 /// last block painted before it left in VU memory and the GS. The frame
-/// starts with the draw environment's ZBUF (no mask, SetDrawEnviroment
-/// 1291A0); the face switch, PRIM and TEX0 before any block are not known.
+/// starts with the draw environment's ZBUF (no mask); the face switch, PRIM
+/// and TEX0 before any block are not known.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CarryState {
     pub zmsk_lane: bool,
@@ -1076,10 +1044,10 @@ impl FaceAlpha {
     }
 }
 
-/// How retail draws one triangle of a surface.
+/// How one triangle of a surface is drawn.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Face {
-    /// `_$ncnlnf_loop` culls it unless it turns counter-clockwise on screen.
+    /// Culled unless it turns counter-clockwise on screen.
     pub single_sided: bool,
     /// `None`: no alpha test is applied (the inputs are not known).
     pub alpha: Option<FaceAlpha>,

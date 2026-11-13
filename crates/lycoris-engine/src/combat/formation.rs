@@ -1,5 +1,5 @@
-//! USA Link manager (395030, 395520, 3C5490) and regulation points.
-//! Animation completion is supplied by the native motion owner; no substitute
+//! The battle Link (formation) manager and regulation points.
+//! Animation completion is supplied by the motion owner; no substitute
 //! delay advances the start cut-in or a member's summon.
 
 use super::effects::EffectActor;
@@ -48,7 +48,7 @@ pub struct FormationActor {
     pub control_id: u32,
     pub previous_control: Option<u32>,
     pub control_locked: bool,
-    /// Return from the active control's InitByFormationManager. The caller
+    /// Return from the active control's formation-manager initialization. The caller
     /// obtains this from the actual controller, including locked controllers.
     pub formation_init_result: i32,
     pub skill: u8,
@@ -94,7 +94,7 @@ pub fn member_rules(id: i32, leader: bool) -> FormationMemberRules {
             value.attack_not_move = 2;
             value.prohibit_chain_attack = true;
         }
-        // USA 3C33D8 supplies zero for followers, correcting the early doc.
+        // Followers get zero.
         4 => {
             value.attack_not_move = if leader { 2 } else { 0 };
             value.untargetable = leader;
@@ -149,9 +149,9 @@ pub enum FormationCommand {
         slot: u8,
         assigned: bool,
     },
-    /// Manager::Start3C6200 runs after all slots are populated, before the
-    /// cut-in's AddMemberEffect. False is the unconditional DeleteMember /
-    /// DeleteThis fallback, including removal before `started` becomes true.
+    /// The manager's start runs after all slots are populated, before the
+    /// cut-in adds member effects. False is the unconditional member/manager
+    /// deletion fallback, including removal before `started` becomes true.
     MemberInitialization {
         actor: ActorId,
         active: bool,
@@ -175,8 +175,8 @@ pub enum FormationCommand {
         actor: ActorId,
         amount: f32,
     },
-    /// Process (USA 0x3C5534..0x3C5540) calls the conversation manager's
-    /// DeleteShowing(true): only a showing line ends; waiting lines stay.
+    /// The manager's process deletes the conversation manager's showing line:
+    /// only a showing line ends; waiting lines stay.
     DeleteShowingBanter,
     Pause {
         leader: ActorId,
@@ -209,7 +209,7 @@ pub enum FormationCommand {
         actor: ActorId,
         active: bool,
     },
-    /// Surround AddMemberEffect creates its area once for the live leader.
+    /// Surround's member effect creates its area once for the live leader.
     /// Its PRS synchronizer snapshots these member slots at initialization.
     CreateSurroundArea {
         actor: ActorId,
@@ -228,7 +228,7 @@ pub enum FormationCommand {
         radius: f32,
     },
     /// A shockwave's creation result must be acknowledged before applying
-    /// its Volty cost; an allocation or native effect-init failure costs zero.
+    /// its Volty cost; an allocation or effect-init failure costs zero.
     Shockwave {
         leader: ActorId,
         position: [f32; 3],
@@ -237,7 +237,7 @@ pub enum FormationCommand {
         sub_type: i32,
         cost: f32,
     },
-    /// Native broken Link recoil, emitted only for an unforced deletion.
+    /// Broken Link recoil, emitted only for an unforced deletion.
     BreakRecoil {
         actor: ActorId,
         speed: f32,
@@ -305,10 +305,10 @@ pub struct FormationController {
 pub struct FormationFrame {
     pub sync: f32,
     pub battle_halting: bool,
-    /// Timer of the native pause task; None means no pause owner exists.
+    /// Timer of the pause task; None means no pause owner exists.
     pub pause_timer: Option<f32>,
     pub ground_height: Option<f32>,
-    /// The leader's current attack target (Surround IsTargetBesiege3C3D10).
+    /// The leader's current attack target (for Surround's besiege test).
     pub leader_target: Option<ActorId>,
 }
 
@@ -316,7 +316,8 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-/// GetPointLineSide3C3CA0: the sign of the XZ cross product (b-a)x(c-a).
+/// The side of a line a point is on: the sign of the XZ cross product
+/// (b-a)x(c-a).
 fn point_line_side(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> i8 {
     let cross = (b[0] - a[0]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[0] - a[0]);
     if cross > 0.0 {
@@ -372,7 +373,7 @@ pub fn eligible_members(
     }
     let mut members = Vec::new();
     for actor in actors {
-        // SieveByQueer shifts by (q-1), excluding all ten native ailments.
+        // The ailment sieve shifts by (q-1), excluding all ten ailments.
         if actor.team != leader.team
             || !actor.native_order
             || (1..=10).contains(&actor.ailment)
@@ -637,8 +638,8 @@ impl FormationManager {
                 }
             }
         }
-        // Native Surround destructor3C4198 deletes its owned class after the
-        // base manager has removed member effects. Removing a follower alone
+        // Surround's destructor deletes its owned class after the base
+        // manager has removed member effects. Removing a follower alone
         // leaves this class alive (its synchronizer owns the original slots).
         if let Some(handle) = self.surround_area.take() {
             output
@@ -665,7 +666,7 @@ impl FormationManager {
         let leader = *fact(actors, self.leader.actor)?;
         let mut output = FormationOutput::default();
         // Guard refunds four points per new guarded contact before the common
-        // manager runs, including a zero-damage contact (USA3C34A0..34C4).
+        // manager runs, including a zero-damage contact.
         if self.id == 4 && self.state == FormationState::Active {
             for slot in 0..4 {
                 if let Some(member) = self.members[slot]
@@ -795,7 +796,7 @@ impl FormationManager {
         Ok(output)
     }
 
-    /// IsTargetBesiege3C3D10: the target stands on no member edge's positive
+    /// The besiege test: the target stands on no member edge's positive
     /// side (p0-p1-p3-p2 for four members, p0-p1-p2 otherwise). An absent
     /// member's point is zero, the root-less default.
     fn target_besieged(
@@ -837,8 +838,8 @@ impl FormationManager {
         let leader = fact(actors, self.leader.actor)?;
         match self.id {
             2 => {
-                // Surround Process3C4040 stores IsTargetBesiege at +0x90 every
-                // active Run; followers keep attacking only while it holds.
+                // Surround stores the besiege test every active frame;
+                // followers keep attacking only while it holds.
                 self.surround_besiege = self.target_besieged(actors, frame.leader_target)?;
                 let mut show = self.surround_besiege;
                 for member in self.members.iter().flatten() {
@@ -886,7 +887,7 @@ impl FormationManager {
                             let height = frame.ground_height.ok_or_else(|| {
                                 invalid("Line shockwave requires source-backed terrain height")
                             })?;
-                            // Line CheckShockwaveMake 3C39B8..3C3B34: radius
+                            // Line's shockwave: radius
                             // `sqrt.s` of the `sub.s` XZ deltas + 300; centre
                             // `add.s` then `mul.s` 0.5, Y = -85 + ground;
                             // cost 6 * (cvt(100 - min(save, 100)) / 100).
@@ -1192,8 +1193,8 @@ impl FormationController {
             slot: 0,
             assigned: true,
         });
-        // USA395C88 calls Start only after a follower was admitted. Start
-        // visits native slots0..3, independently of the admission order.
+        // Start is called only after a follower was admitted. Start visits
+        // slots 0..3, independently of the admission order.
         for member in manager.members.iter().flatten() {
             output
                 .commands
@@ -1222,15 +1223,15 @@ impl FormationController {
     }
 }
 
-/// Affine MoveBox matrix stored in engine row-vector order. Geometry consumes
+/// Affine move-box matrix stored in engine row-vector order. Geometry consumes
 /// the model node transform actually sampled by the motion owner.
 #[derive(Debug, Clone, Copy)]
 pub struct FormationGeometry<'a> {
     pub manager: &'a FormationManager,
     pub actors: &'a [FormationActor],
     pub move_box: [[f32; 4]; 4],
-    /// Wave's GetDistanceTo 3D3D60 to the previous member's collision
-    /// shortest point, supplied by the collision owner; None falls back to
+    /// Wave's distance to the previous member's collision shortest point,
+    /// supplied by the collision owner; None falls back to
     /// the centre distance.
     pub wave_distance: Option<f32>,
 }
@@ -1390,10 +1391,9 @@ impl FormationGeometry<'_> {
                     .find_map(|slot| self.manager.members[slot])
                     .ok_or_else(|| invalid("Wave has no previous member"))?;
                 let previous = fact(self.actors, previous.actor)?;
-                // Wave _GetRegulationPoint 3CA810..3CA898: gap `add.s`
-                // 15 + (20 + own radius), + previous radius; GetPlacementFrom
-                // 3D3B20 for the side; `abs.s`/`c.lt.s` 3pi/4; `c.le.s`
-                // gap <= GetDistanceTo 3D3D60.
+                // Wave's regulation point: gap `add.s` 15 + (20 + own radius),
+                // + previous radius; `placement_from` for the side;
+                // `abs.s`/`c.lt.s` 3pi/4; `c.le.s` gap <= the distance.
                 let gap = ee::add(ee::add(15.0, ee::add(20.0, actor.radius)), previous.radius);
                 let dx = ee::sub(actor.position[0], previous.position[0]);
                 let dz = ee::sub(actor.position[2], previous.position[2]);
@@ -1453,10 +1453,10 @@ impl FormationGeometry<'_> {
     }
 }
 
-/// CBtlNativatorUtility::GetPlacementFrom 3D3B20: atan2f of the `sub.s`
-/// deltas own - other, fmodf both angles by 2pi (`add.s` 2pi below zero; the
-/// bearing twice, 3D3BA0 and 3D3C4C), d = bearing - yaw (yaw - bearing,
-/// negated, when negative), 2pi - d above pi with the sign flipped.
+/// The placement angle of `own` from `other`: atan2f of the `sub.s` deltas
+/// own - other, fmodf both angles by 2pi (`add.s` 2pi below zero; the bearing
+/// twice), d = bearing - yaw (yaw - bearing, negated, when negative), 2pi - d
+/// above pi with the sign flipped.
 pub(crate) fn placement_from(own: [f32; 3], other: [f32; 3], other_yaw: f32) -> f32 {
     use crate::world::fall_ground::{atan2f, fmodf};
     let tau = f32::from_bits(0x40c9_0fdb);
@@ -1492,7 +1492,7 @@ pub fn dist_per_time(root_motion: Option<([f32; 3], f32)>) -> io::Result<f32> {
     let Some((delta, duration)) = root_motion else {
         return Ok(8.0);
     };
-    // CalculateDistPerTime 3CC6DC..3CC71C: VU0 (x*x + y*y) + z*z, VSQRT,
+    // Distance per time: VU0 (x*x + y*y) + z*z, VSQRT,
     // `div.s` by the max frame with no test (a zero frame gives +/-Fmax).
     let rate = ee::div(crate::vu0::length([delta[0], delta[1], delta[2]]), duration);
     // The EE's exponent-255 +/-Fmax word stands as the host's finite maximum.
@@ -1607,7 +1607,7 @@ mod tests {
         assert_eq!(manager.state, FormationState::Ready);
         let ready = manager.tick(&actors, frame(), &mut random).unwrap();
         assert_eq!(manager.state, FormationState::CutIn);
-        // USA 0x3C5540: the ready link ends only the showing banter line.
+        // The ready link ends only the showing banter line.
         assert!(
             ready
                 .commands
@@ -1666,7 +1666,7 @@ mod tests {
         }));
     }
     #[test]
-    fn ailment_breaks_during_positioning_and_native_guard_followers_keep_movement() {
+    fn ailment_breaks_during_positioning_and_guard_followers_keep_movement() {
         let (mut manager, mut actors) = setup(4);
         actors[1].ailment = 6;
         manager
@@ -1851,7 +1851,7 @@ mod tests {
     fn default_pacing_and_source_root_motion_are_distinct() {
         assert_eq!(dist_per_time(None).unwrap(), 8.0);
         assert_eq!(dist_per_time(Some(([3.0, 0.0, 4.0], 2.0))).unwrap(), 2.5);
-        // 3CC71C `div.s` divides even a zero frame: no refusal.
+        // `div.s` divides even a zero frame: no refusal.
         assert!(
             dist_per_time(Some(([3.0, 0.0, 4.0], 0.0)))
                 .unwrap()
@@ -1865,8 +1865,8 @@ mod placement_tests {
     use super::*;
 
     #[test]
-    fn usa_placement_from_is_signed_and_folds_like_the_navigator_utility() {
-        // GetPlacementFrom 3D3B20: own due +X of a +Z-facing other is +pi/2.
+    fn placement_from_is_signed_and_folds_like_the_navigator_utility() {
+        // Own due +X of a +Z-facing other is +pi/2.
         // Due -X the bearing wraps to 3pi/2, so d = 3pi/2 > pi folds to
         // 2pi - d with the sign flipped: -pi/2.
         let east = placement_from([10.0, 0.0, 0.0], [0.0; 3], 0.0);

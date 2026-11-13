@@ -1,6 +1,6 @@
 use super::window::{WindowInput, WindowSe, WindowSeReason};
 
-/// The party-select managers' `CCharaFaceIcon` sheet (declared here so the
+/// The party-select managers' face-icon sheet (declared here so the
 /// message module list stays untouched; the file sits beside this one).
 #[path = "face_icon_sheet.rs"]
 pub mod face_icon_sheet;
@@ -80,7 +80,7 @@ impl CampFinish {
     #[must_use]
     pub const fn presses_for_policy(self) -> bool {
         match self {
-            // The money card's own `Work` never ends it either: the script
+            // The money card's own step never ends it either: the script
             // frames it out. A stand-in press would only snap the roll.
             Self::CardDwell | Self::MoneyRoll => false,
             Self::CardAnimation | Self::PointCursor | Self::PartySelect => true,
@@ -133,7 +133,7 @@ pub const CAMP_PROGRAMS: &[CampProgram] = &[
 
         run_result: None,
         card: None,
-        content: "the candidate list is character ids 1..304 whose character data+0x10 bit 4 is set (create party list USA); the selected four are reflected through release party, add party and swap party",
+        content: "the candidate list is character ids 1..304 whose character record has bit 4 of its flags set; the selected four are reflected through release party, add party and swap party",
     },
     CampProgram {
         window: 24,
@@ -177,7 +177,7 @@ pub const CAMP_PROGRAMS: &[CampProgram] = &[
             se_bank: 0,
             se_id: 15,
         }),
-        content: "the party's money is [chara record + 0x68] of the 880-byte record get abstraction character number selects, read identically, and, and rolled onto the card by set number eight digits wide",
+        content: "the party's money is [chara record + 0x68] of the 880-byte record the abstracted character number selects, rolled onto the card eight digits wide",
     },
     CampProgram {
         window: 23,
@@ -196,7 +196,7 @@ pub const CAMP_PROGRAMS: &[CampProgram] = &[
             se_bank: 0,
             se_id: 11,
         }),
-        content: "the friend's name is set chara name over get chara parameter data(1) (, called) indexed by the chara id on set parameter stored at window+0x3C, and the caption is camp message 62 through set camp msg over message data 7 (shop msg)",
+        content: "the friend's name is the character parameter record's name for the chara id the window was given, and the caption is camp message 62 from message data 7 (shop messages)",
     },
     CampProgram {
         window: 20,
@@ -303,8 +303,7 @@ pub struct CampCard {
     /// The card's animation clock since it was created, held as bits so the
     /// state is `Eq`. It drives the drawn entry and keeps running.
     clock_bits: u32,
-    /// `card+0xD4`, the dwell timer. It counts only once the card has
-    /// settled (USA394B24..394B84).
+    /// The dwell timer. It counts only once the card has settled.
     #[serde(default)]
     dwell_bits: u32,
 
@@ -335,18 +334,16 @@ impl CampCard {
         f32::from_bits(self.clock_bits)
     }
 
-    /// `card+0xD4`.
+    /// The dwell timer.
     #[must_use]
     pub fn dwell(&self) -> f32 {
         f32::from_bits(self.dwell_bits)
     }
 
-    /// CEvItemGetCard::Work (USA394AD0) and CFrendGetCard::Work (USA391390),
-    /// one body. While an animation moves nothing is read and the timer does
-    /// not count (394AE0..394B0C). Settled, held Cross closes
-    /// (394B14..394B1C); otherwise a timer below 600 adds gfSyncCount and one
-    /// at 600 closes (394B24..394B84). `close` is that held Cross, or the
-    /// queued or policy press.
+    /// The item-get and friend-get cards' shared step. While an animation
+    /// moves nothing is read and the timer does not count. Settled, held Cross
+    /// closes; otherwise a timer below 600 adds the sync count and one at 600
+    /// closes. `close` is that held Cross, or the queued or policy press.
     fn work(&mut self, sync: f32, settled: bool, close: bool) {
         if !self.working {
             return;
@@ -376,9 +373,8 @@ impl CampCard {
     }
 }
 
-/// The Run's pad words a card's own `Work` reads from Radi itself: held
-/// (Radi+0x528) and new-press (Radi+0x54E). The manager passes them every
-/// Run; nothing reading them consumes them.
+/// The Run's pad words a card reads itself: held and new-press. The manager
+/// passes them every Run; nothing reading them consumes them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CardPad {
     pub held: u16,
@@ -388,23 +384,23 @@ pub struct CardPad {
 #[serde_with::serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CampStyleWindow {
-    /// `+0x0C`.
+    /// The show state.
     pub show: i32,
-    /// `+0x10`.
+    /// The frame state.
     pub frame: i32,
 
     pub result: i32,
-    /// `+0x18`.
+    /// The window's index number.
     pub index_number: i32,
-    /// `+0x1C`.
+    /// The window's item number.
     pub item_num: i32,
-    /// `+0x20`.
+    /// The window's emotion number.
     pub emotion_num: i32,
-    /// `+0x24`, the running maximum of the manager's element count.
+    /// The running maximum of the manager's element count.
     pub peak: i32,
-    /// `+0x34`: bit 0 data loaded, bit 1 suspended, bit 2 load check armed.
+    /// Bit 0 data loaded, bit 1 suspended, bit 2 load check armed.
     pub flags: u8,
-    /// `+0x28`, the state ptmf.
+    /// The base state machine's current state.
     pub state: BaseState,
 
     pub manager_elements: i32,
@@ -454,8 +450,8 @@ pub struct CampStyleWindow {
 
     pub warp_location_code: u32,
     pub warp_region: Option<u8>,
-    /// USA3A7F90 base display ownership for town/castle. The world Warp
-    /// variant has its separate admitted-icon controller below.
+    /// The town or castle base display. The world Warp variant has its
+    /// separate admitted-icon controller below.
     pub warp_base: Option<crate::world::game_mode::MapCamp>,
     pub warp_base_seed: Option<crate::world::game_mode::MapCamp>,
     pub warp_cursor: u8,
@@ -482,8 +478,8 @@ pub struct CampStyleWindow {
     warp_move_frames_bits: u32,
 
     pub warp_table_index: i8,
-    /// World display `+0x1FC`: the live selection-ring child. Its creation,
-    /// not a held hover or a raw cursor change, owns the point sound.
+    /// The world display's live selection-ring child. Its creation, not a
+    /// held hover or a raw cursor change, owns the point sound.
     pub warp_ring_active: bool,
     /// The session's calibrated left-stick words and whether the pad reports
     /// an analog position, refreshed before each Run.
@@ -502,18 +498,18 @@ pub struct CampStyleWindow {
     pub money_status: i32,
 
     pub party: [u16; super::camp_windows::PARTY_SLOTS],
-    /// `[manager+0x115C]`, how many of those four slots are filled.
+    /// How many of those four slots are filled.
     pub party_len: u8,
 
     pub cursor_row: u8,
-    /// The four selected ids as `manager+0x1138 + 8i` holds them for window
-    /// 13. This remains separate from the four-row page currently drawn.
+    /// The four selected ids as the manager holds them for window 13. This
+    /// remains separate from the four-row page currently drawn.
     pub selected_party: [u16; super::camp_windows::PARTY_SLOTS],
 
     party_protected: [bool; super::camp_windows::PARTY_SLOTS],
 
     pub original_party: [u16; super::camp_windows::PARTY_SLOTS],
-    /// Config's fifth party word is outside the retail selector's four rows.
+    /// Config's fifth party word is outside the selector's four rows.
     pub party_extra: u16,
 
     #[serde_as(as = "[_; 305]")]
@@ -522,19 +518,19 @@ pub struct CampStyleWindow {
     #[serde_as(as = "[_; 305]")]
     pub recruited_raw: [u16; 305],
     pub recruited_len: u16,
-    /// Live drawn values and native non-drawn sort keys, indexed by character.
+    /// Live drawn values and the game's non-drawn sort keys, indexed by character.
     #[serde_as(as = "[_; 305]")]
     pub party_roster: [super::camp_windows::PartyRosterEntry; 305],
     /// Absolute cursor index in the candidate list, including Remove at zero.
     pub selector_index: u16,
-    /// Absolute index of the first visible friends-list row. The native
+    /// Absolute index of the first visible friends-list row. The
     /// scroll manager changes it only when the cursor crosses a page edge.
     pub selector_first: u16,
     /// Which of the two main list cursors or the confirmation prompt owns input.
     pub party_focus: super::camp_windows::PartyFocus,
     /// Current-party row: slots 0..3, then End at 4.
     pub party_cursor: u8,
-    /// `manager+0x1168`, cycled modulo eight by L1/R1.
+    /// The party sort mode, cycled modulo eight by L1/R1.
     pub party_sort_mode: u8,
     /// Confirmation row: Yes at zero, No at one.
     pub party_confirm_cursor: u8,
@@ -549,9 +545,8 @@ pub struct CampStyleWindow {
     party_sort_press: i8,
     party_sort_press_clock_bits: u32,
     party_cursor_clock_bits: u32,
-    /// `CPartySelectSortTypeWindow` (manager `+0x1184`)'s two
-    /// `CCampDispChangeIcon`s (`+0xD0`/`+0xD4`): the clock since its Run
-    /// (USA39CF44..39D000) created them, `None` while they are deleted.
+    /// The sort-type window's two change icons: the clock since its Run
+    /// created them, `None` while they are deleted.
     #[serde(default)]
     party_sort_icon_bits: Option<u32>,
     /// The sort-type window's entry 0x186 and exit 0x188 durations.
@@ -560,33 +555,32 @@ pub struct CampStyleWindow {
     pub current_character: u16,
     pub selector_seeded: bool,
     pub party_change_taken: bool,
-    /// What this Run answered (USA `CCampStyleWindowBase::Run` 3175F0):
-    /// `CRadiSceneAfter::Run` (2C4CF8..2C4D44) deletes a window whose Run
-    /// answers non-zero. Reset at the start of every Run.
+    /// What this Run answered: the scene deletes a window whose Run answers
+    /// non-zero. Reset at the start of every Run.
     #[serde(default)]
     pub run_answer: bool,
-    /// `CMoneyWindowManager+0x2AC`: set by winFrameOut (USA393700..393708),
-    /// cleared by winFrameIn (3937B0).
+    /// The money window's frame-out latch: set by its frame-out, cleared by
+    /// its frame-in.
     #[serde(default)]
     pub money_frame_out: bool,
-    /// `CEventChrInOutWindowManager+0x11E3`: set only by winFrameIn's two
-    /// abort arms (USA3A0030, 3A0090).
+    /// The event character in/out abort flag, set only by the frame-in's two
+    /// abort arms.
     #[serde(default)]
     pub chr_abort: bool,
-    /// `CEvItemGetWindowManager+0x60C` while its state `+0x5FC` is 4:
-    /// winFrameIn stores 2 for an empty list (USA3976DC..3976E4).
+    /// The event item-get manager's countdown while its state is 4: the
+    /// frame-in stores 2 for an empty list.
     #[serde(default)]
     pub event_item_empty_count: Option<i8>,
-    /// The select arm's two `CPartyChrParamWindow` cards (USA3A0300,
-    /// 3A04C0) and its `CPartyArrow` (3A0418), with their clocks.
+    /// The select arm's two character parameter cards and its arrow, with
+    /// their clocks.
     #[serde(default)]
     pub chr_select_children: Option<ChrSelectChildren>,
-    /// The party-select managers' `CCharaFaceIcon` at `+0x1188` (windows 13
-    /// and 20), constructed with the manager (3A26F0).
+    /// The party-select managers' face-icon sheet (windows 13 and 20),
+    /// constructed with the manager.
     #[serde(default)]
     pub face_sheet: FaceIconSheet,
-    /// Window 13's `CPartyChrParamWindow` (`+0x1180`): its face sprite and
-    /// its `+0xF0` AttatchFaceIcon delay (Update 39DE94, Run 39DA7C..39DAB4).
+    /// Window 13's character parameter card: its face sprite and its
+    /// face-attach delay.
     #[serde(default)]
     pub party_info_face: FaceSprite,
     #[serde(default)]
@@ -594,37 +588,31 @@ pub struct CampStyleWindow {
 }
 
 /// The event character in/out select arm's children beside the list and the
-/// prompt (USA `CEventChrInOutWindowManager::winFrameIn` 3A0300..3A052C):
-/// the member's parameter card (`+0xF8 = 0`, `+0xEC` the member under the
-/// list cursor), the arrow (`+0xD0 = 0`, `+0xD1 = 1`) and the joiner's
-/// parameter card (`+0xF8 = 1`, `+0xEC` = `manager+0x1160`). The face icons
-/// (`InitFaceIcon(0xC0, 0x40, 0x10)` 3A015C, the joiner and every member,
-/// 3A01E4..3A02D4) are what both cards draw their portraits from.
+/// prompt: the member's parameter card (showing the member under the list
+/// cursor), the arrow and the joiner's parameter card. Both cards draw their
+/// portraits from the face-icon sheet (0xC0, 0x40, 0x10), which holds the
+/// joiner and every member.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ChrSelectChildren {
-    /// The joiner, `manager+0x1160`.
+    /// The joiner.
     pub joiner: u16,
-    /// The member the left card shows (`+0xEC`).
+    /// The member the left card shows.
     pub member: u16,
     member_clock_bits: u32,
     joiner_clock_bits: u32,
     arrow_clock_bits: u32,
     prompt_clock_bits: u32,
-    /// Set once state_select (3A0AE0..3A0B68) or winFrameOut (39FE78)
-    /// deleted them: the prompt's DeleteThis and DeleteSelectWindows 39FD90
-    /// start every exit together. The arrow's DeleteThis (39E590) only
-    /// hides it.
+    /// Set once the select state or the frame-out deleted them: every exit
+    /// starts together. Deleting the arrow only hides it.
     exit_clock_bits: Option<u32>,
     /// Which children are still manager elements: bit 0 the prompt, 1 the
-    /// member card, 2 the joiner card, 3 the arrow. CCampWindow::Run 320960
-    /// destroys a deleted child (+0xB8 bit 1) in the first Run its animation
-    /// no longer moves (320BA4..320BC8).
+    /// member card, 2 the joiner card, 3 the arrow. A deleted child is
+    /// destroyed in the first Run its animation no longer moves.
     pub alive: u8,
-    /// The member card's +0xF0: Update stores 2 after UpdateFaceIcon
-    /// (39DE80..39DE9C); Run counts it down and at 0 calls the manager's
-    /// AttatchFaceIcon (39DA7C..39DAB4), which is empty for this manager
-    /// (39FC80).
+    /// The member card's face-attach delay: an update with a new face stores
+    /// 2; each Run counts it down, and at 0 the manager attaches the face
+    /// (which does nothing for this manager).
     pub member_face_delay: u16,
     /// The member card's and the joiner card's face sprites on the
     /// manager's sheet ([`CampStyleWindow::face_sheet`]).
@@ -632,9 +620,8 @@ pub struct ChrSelectChildren {
     pub joiner_face: FaceSprite,
 }
 
-/// CPartyChrParamWindow::Update USA39DCAC..39DE9C: a member with a personal
-/// record (GetAbstractionCharacterNumber below 0x131, 39DC6C) and not 0 gets
-/// UpdateFaceIcon and `+0xF0 = 2`.
+/// A member with a personal record (character number below 0x131) and not 0
+/// redraws its face and takes a face-attach delay of 2.
 fn member_face_delay(member: u16) -> Option<u16> {
     (1..0x131).contains(&member).then_some(2)
 }
@@ -655,16 +642,16 @@ impl ChrSelectChildren {
         self.exit_clock_bits.map(f32::from_bits)
     }
 
-    /// DeleteSelectWindows and the prompt's DeleteThis.
+    /// Start every child's exit.
     fn delete(&mut self) {
         if self.exit_clock_bits.is_none() {
             self.exit_clock_bits = Some(0.0f32.to_bits());
         }
     }
 
-    /// One Run of the children's own CCampWindow::Run clocks.
+    /// One Run of the children's own clocks.
     fn advance(&mut self, sync: f32) {
-        // CPartyChrParamWindow::Run 39DA7C..39DAB8 (member card, +0xF8 0).
+        // The member card counts its face-attach delay down.
         if self.alive & chr_select_child::MEMBER != 0 && self.member_face_delay != 0 {
             self.member_face_delay -= 1;
         }
@@ -844,9 +831,8 @@ impl CampStyleWindow {
         }
     }
 
-    /// The `+0x77` face selector of `character`'s personal record, when it
-    /// has one (GetAbstractionCharacterNumber below 0x131, as the card's
-    /// Update reads it at 39DC6C and SetFaceIcon at 32596C).
+    /// The face selector of `character`'s personal record, when it has one
+    /// (character number below 0x131).
     fn face_record(&self, character: u16) -> Option<u8> {
         (1..0x131).contains(&character).then(|| {
             self.party_character_info(character)
@@ -854,13 +840,11 @@ impl CampStyleWindow {
         })
     }
 
-    /// The face part of `CPartyChrParamWindow::Update` USA39DB10 for a card
-    /// on `character`: a member card (`+0xF8 == 0`) calls the manager's
-    /// UpdateFaceIcon (vt+0x1C0 = 3A1750: ResetUsedFlag, DrawFaceIcon) and
-    /// stores `+0xF0 = 2` (39DE78..39DE9C); every card then calls
-    /// SetFaceIcon(character, 0) (39E01C). A card with no record or with
-    /// character 0 takes the other arm (39DCC0) and neither. Answers the new
-    /// `+0xF0` for a member card.
+    /// The face part of a parameter card's update on `character`: a member
+    /// card resets the sheet's used flags, draws the face and takes a
+    /// face-attach delay of 2; every card then sets its face icon. A card
+    /// with no record or with character 0 does neither. Answers the new delay
+    /// for a member card.
     fn chr_param_update_face(
         sheet: &mut FaceIconSheet,
         sprite: &mut FaceSprite,
@@ -913,8 +897,7 @@ impl CampStyleWindow {
                 }
             }
         }
-        // CPartySelectSortTypeWindow::Init 39D140 (setup 0x184, entry 0x186)
-        // and DeleteThis 39D040 (exit 0x188), made by window 13's winFrameIn.
+        // Window 13's sort-type window: setup 0x184, entry 0x186, exit 0x188.
         if program.window == 13 {
             let read_duration = |base: u16| -> std::io::Result<Option<u16>> {
                 let limits = lycoris_formats::paf::Limits::default();
@@ -941,11 +924,10 @@ impl CampStyleWindow {
         Ok(())
     }
 
-    /// `CPartySelectSortTypeWindow` (window 13's manager `+0x1184`): made by
-    /// winFrameIn (USA3A1E68..3A1EE0, `+0xDC` = 1, then `+0xD8` = the sort
-    /// mode and Update) beside the other party-select windows, deleted by
-    /// winFrameOut (3A1BF0..3A1C0C; DeleteThis 39D040 plays exit 0x188 and
-    /// stops its change icons at once). Its clock is the manager's.
+    /// Window 13's sort-type window: made by the frame-in with the current
+    /// sort mode beside the other party-select windows, deleted by the
+    /// frame-out (which plays exit 0x188 and stops its change icons at once).
+    /// Its clock is the manager's.
     #[must_use]
     pub fn party_sort_type(&self) -> Option<super::camp_windows::PartySortTypeSnapshot> {
         let row = self.program?;
@@ -973,12 +955,10 @@ impl CampStyleWindow {
         ))
     }
 
-    /// winRun USA3A2158..3A21C4: while the drop ask (now list `+0x110`) is
-    /// live the sort window's change icons are deleted (`+0xD0`/`+0xD4`
-    /// DeleteThis, stopped at once); otherwise `+0xDC` = 1 and the window's
-    /// Run (39CEE0..39D000) creates the missing ones once no animation of
-    /// its own moves (CheckAnimMoving(-1), `+0x94` == `+0x98`): its entry
-    /// 0x186 has ended.
+    /// While the drop prompt is live the sort window's change icons are
+    /// deleted (stopped at once); otherwise the window creates the missing
+    /// ones once no animation of its own moves, that is once its entry 0x186
+    /// has ended.
     fn run_party_sort_icons(&mut self, sync: f32) {
         if self.party_focus == super::camp_windows::PartyFocus::Confirm || self.card_exiting {
             self.party_sort_icon_bits = None;
@@ -1052,9 +1032,9 @@ impl CampStyleWindow {
         self.set_party_roster_entries(&entries, &[], current_character);
     }
 
-    /// `entries` are the friends list in CreatePartyList 3A1900 order;
-    /// `members` only give current-party members off that list an info row,
-    /// since CPartyChrParamWindow::Update 39DB10 reads any personal record.
+    /// `entries` are the friends list in party-list order; `members` only
+    /// give current-party members off that list an info row, since the
+    /// parameter card reads any personal record.
     pub fn set_party_roster_entries(
         &mut self,
         entries: &[super::camp_windows::PartyRosterEntry],
@@ -1358,8 +1338,8 @@ impl CampStyleWindow {
                 self.on_hide();
                 true
             }
-            // `+0x3C`, `+0x44`, `+0x40`, `+0x50`, `+0x48`, `+0x4C`: readers and
-            // the per-class parameter, none of which moves the base's state.
+            // Readers and the per-class parameter, none of which moves the
+            // base's state.
             5 | 6 | 7 | 13 | 1000 | 1001 => true,
 
             8 => {
@@ -1418,7 +1398,7 @@ impl CampStyleWindow {
             return;
         };
         if row.window == 2 {
-            // CMoneyWindowManager::winFrameIn USA3937B0.
+            // The money window's frame-in clears its frame-out latch.
             self.money_frame_out = false;
         }
         if row.window == 18 {
@@ -1429,14 +1409,12 @@ impl CampStyleWindow {
                 .position(|id| *id == self.warp_point)
                 .and_then(|index| u8::try_from(index).ok());
             self.warp_table_index = default.map_or(-1, |index| index as i8);
-            // CRadiMapDispBase::Init 3A8410 runs SetSpriteStatus before
-            // SetCursorPoints (3A8444). SetSpriteStatus (3A6CBC..3A6DEC)
-            // clears the free cursor's hold, builds the ring at the current
-            // point's icon with no sound call and places the cursor there, so
-            // SetCursorPoints' SetMove(current, 0) settles it. Work then finds
-            // the ring already built: opening the map makes no snap sound.
-            // A current point SetCursorPoints does not add loses the ring on
-            // the first Work, silently, as the hover branch below does.
+            // Opening the map builds the ring at the current point's icon
+            // with no sound and places the cursor there before the cursor
+            // points are set, so the first step finds the ring already built:
+            // opening the map makes no snap sound. A current point that is not
+            // a cursor point loses the ring on the first step, silently, as
+            // the hover branch below does.
             self.warp_ring_active = default.is_some();
 
             self.warp_cursor_position_bits = None;
@@ -1462,37 +1440,28 @@ impl CampStyleWindow {
             } else {
                 CAMP_RESULT_RUNNING
             };
-            // CEvItemGetWindowManager::winFrameIn USA3976D0..397700: an empty
-            // list takes state 4 with +0x60C = 2 and result 1; otherwise
-            // state 0 (397708).
+            // An empty list takes state 4 with a countdown of 2 and result 1;
+            // otherwise state 0.
             self.event_item_empty_count = (self.event_items_len == 0).then_some(2);
             return;
         }
 
         if row.window == 13 {
             self.variant = super::camp_windows::PARTY_LIST_VARIANT;
-            // winFrameIn 3A1D9C..3A1E04 adds a fresh CPartyNowListWindow
-            // after the friends list and selects it. CCampWindowManager::Add
-            // 38D5D8 runs its Init, which stores point id 2 at +0xD4
-            // (39F318..39F324) before SetCursorPoints 39EDF0 adds slots 0..3
-            // as ids 1..4, so ReflectCursorPointID 31DD00 settles on the
-            // second slot whatever the party size, and OnCursorMoveStart
-            // 39ED90 shows that slot's member. SetWorking(true) 39E7F0 would
-            // aim at the first empty slot (End when full), but it returns
-            // early: the CCampCursorStopWindow ctor already set +0xD8
-            // (31DF54).
+            // The frame-in adds a fresh current-party list after the friends
+            // list and selects it. Its cursor starts on point id 2 before
+            // slots 0..3 become ids 1..4, so it settles on the second slot
+            // whatever the party size and shows that slot's member; it does
+            // not aim at the first empty slot.
             self.party_focus = super::camp_windows::PartyFocus::CurrentParty;
             self.party_cursor = 1;
-            // The info card (3A1CA0..3A1D10) is added before the lists. Its
-            // Init 39E3D0 calls CreateFaceIcon (3A1820: InitFaceIcon(0x80,
-            // 0x40, 0x10), four entries, and the sheet's first DrawFaceIcon,
-            // which only starts the face file's load) and AttatchFaceIcon
-            // (3A1730: UpdateIcon). The character that first draw names
-            // (`+0xEC` or 1, 39E428..39E474) only matters for the request.
-            // Init's own Update on that `+0xEC` (`+0x1158 ? [+0x2EC +
-            // 4*[+0x7B0]] : 0`, 3A1CB0..3A1CCC) is not modelled: it draws a
-            // face the next Update replaces before any UpdateIcon. SetSelect
-            // 3A1E04 then reaches Update for the slot's member.
+            // The info card is added before the lists. It sets up the face
+            // sheet (0x80, 0x40, 0x10; four entries), whose first draw only
+            // starts the face file's load, and attaches it. The character
+            // that first draw names only matters for the request. The card's
+            // own first update is not modelled: it draws a face the next
+            // update replaces before any attach. Selecting the list then
+            // updates the card for the slot's member.
             self.face_sheet.init(0x80, 0x40);
             self.face_sheet.draw(1, self.face_record(1).unwrap_or(0));
             self.face_sheet.update_icon();
@@ -1547,23 +1516,18 @@ impl CampStyleWindow {
             };
             self.chr_select_children = None;
             if arm == ChrInOutArm::Select {
-                // The select arm (USA3A0140..3A055C) adds the member's
-                // CPartyChrParamWindow, the CPartyNowListWindow, the
-                // CPartyArrow, the prompt CEventChrInOutCmt(0, 0) and the
-                // joiner's CPartyChrParamWindow, all at once. The list's Init
-                // (39F318) puts its cursor on point id 2, the second slot,
-                // and SetSelect(true) 3A040C reaches OnCursorMoveStart
-                // 39ED90, whose SwitchChrParam 39E700 shows that slot's
-                // member (SwitchChrParamWindow 3A16BC: +0xEC).
+                // The select arm adds the member's parameter card, the
+                // current-party list, the arrow, the prompt and the joiner's
+                // parameter card, all at once. The list's cursor starts on
+                // point id 2, the second slot, and selecting the list shows
+                // that slot's member on the member card.
                 self.party_focus = super::camp_windows::PartyFocus::CurrentParty;
                 self.party_cursor = 1;
                 let member = self.selected_party[usize::from(self.party_cursor)];
-                // winFrameIn 3A0150..3A02F4, before the children: the sheet
-                // (InitFaceIcon(0xC0, 0x40, 0x10) 3A015C, six entries), the
-                // joiner's face (3A01E4: the sheet's first DrawFaceIcon, so it
-                // only starts the face file's load), each member of Radi's
-                // party table up to +0x115C (3A0200..3A02D4) and UpdateIcon
-                // (3A02F0), which copies their colours.
+                // Before the children: the face sheet (0xC0, 0x40, 0x10; six
+                // entries), the joiner's face (the sheet's first draw, so it
+                // only starts the face file's load), each party member's face,
+                // and the attach that copies their colours.
                 let joiner_variant = self.face_record(self.character).unwrap_or(0);
                 let members: Vec<(u16, u8)> = self
                     .party()
@@ -1577,10 +1541,9 @@ impl CampStyleWindow {
                     self.face_sheet.draw(member, variant);
                 }
                 self.face_sheet.update_icon();
-                // The member card's Init (CreateFaceIcon / AttatchFaceIcon
-                // are empty for this manager, 39FC90 / 39FC80) and the Update
-                // SetSelect(true) 3A040C reaches for the slot's member; the
-                // joiner card (+0xF8 = 1) only calls SetFaceIcon.
+                // The member card's update for the slot's member (its own
+                // face set-up does nothing for this manager); the joiner card
+                // only sets its face icon.
                 let mut member_face = FaceSprite::default();
                 let mut joiner_face = FaceSprite::default();
                 let member_record = self.face_record(member);
@@ -1608,18 +1571,16 @@ impl CampStyleWindow {
                     joiner_face,
                     ..ChrSelectChildren::default()
                 });
-                // CCampWindowManager::Add 38D550 for each of the four. The
-                // cursor CreateCursor 3A02F8 adds (38D4B0) and its orbit
-                // (CCampCursor::Init 31FF98) stay elements for good
-                // (DeleteCursor 38D6E0 only plays PAF 0x168), and
-                // CCampStyleWindowBase::Run 317760..31776C raises the finish
-                // threshold to 2 while the manager has that cursor (+0x2A4),
-                // so the port counts neither and keeps the threshold at 0.
+                // One manager element for each of the four. The cursor and
+                // its orbit stay elements for good (deleting the cursor only
+                // plays PAF 0x168), and the finish threshold rises to 2 while
+                // the manager has that cursor, so the port counts neither and
+                // keeps the threshold at 0.
                 self.manager_elements = self.manager_elements.saturating_add(4);
             }
             if arm == super::camp_windows::ChrInOutArm::Abort {
                 self.result = CAMP_RESULT_RUNNING;
-                // USA3A0030 / 3A0090: +0x11E3 = 1 beside state_end.
+                // The abort flag is set beside the end state.
                 self.chr_abort = true;
                 return;
             }
@@ -1752,7 +1713,7 @@ impl CampStyleWindow {
                     .is_none()))
     }
 
-    /// Called only after the world commits the requested native mutation.
+    /// Called only after the world commits the requested mutation.
     pub fn resolve_event_party(&mut self) {
         if self.event_party.pending.take().is_some() {
             self.event_party.phase = super::event_party::Phase::End;
@@ -1766,10 +1727,9 @@ impl CampStyleWindow {
         .then_some(self.event_party.outgoing)
     }
 
-    /// CPartyNowListWindow::OnCursorMoveStart USA39ED90 -> SwitchChrParam
-    /// 39E700: the member card shows the slot's `+0x1138` member, or 0 past
-    /// `+0x115C` (39E710..39E72C); SwitchChrParamWindow 3A16BC stores it at
-    /// the card's +0xEC and re-runs its Update (no new animation).
+    /// A cursor move on the current-party list: the member card shows the
+    /// slot's member, or 0 past the filled slots, and re-runs its update (no
+    /// new animation).
     fn switch_chr_param(&mut self) {
         let slot = usize::from(self.party_cursor);
         let member = if slot < usize::from(self.party_len) {
@@ -1780,7 +1740,7 @@ impl CampStyleWindow {
         let record = self.face_record(member);
         if let Some(children) = &mut self.chr_select_children {
             children.member = member;
-            // SwitchChrParamWindow 3A16BC runs Update again.
+            // The card runs its update again.
             if let Some(delay) = member_face_delay(member) {
                 children.member_face_delay = delay;
             }
@@ -1794,12 +1754,10 @@ impl CampStyleWindow {
         }
     }
 
-    /// Window 13's info card Run, after the cursor element's (CreateCursor
-    /// 3A1C8C adds the cursor before the card, and CCampWindowManager::Run
-    /// 38DA30 runs the elements in that order): `CPartyChrParamWindow::Run`
-    /// 39DA7C..39DAB4 counts `+0xF0` down and at 0 calls the manager's
-    /// AttatchFaceIcon (3A1730: UpdateIcon), so a face Update drew is shown
-    /// from the Run after it.
+    /// Window 13's info card Run, after the cursor element's (the cursor is
+    /// added first, and elements run in order): the card counts its
+    /// face-attach delay down and at 0 attaches the sheet, so a face an
+    /// update drew is shown from the Run after it.
     fn run_party_info_face(&mut self) {
         if self.party_info_face_delay == 0 {
             return;
@@ -1812,8 +1770,8 @@ impl CampStyleWindow {
 
     /// The select arm's children run every Run. Once deleted, each leaves
     /// the manager (and its element count) in the first Run its own exit no
-    /// longer moves (CCampWindow::Run 320A90..320BC8): the prompt after PAF
-    /// 374, the cards after 258 and 386, the arrow (no exit) at once.
+    /// longer moves: the prompt after PAF 374, the cards after 258 and 386,
+    /// the arrow (no exit) at once.
     fn run_chr_select_children(&mut self, sync: f32) {
         use super::camp_windows::{
             CHR_SELECT_JOINER_INFO_VARIANT, CHR_SELECT_MEMBER_INFO_VARIANT,
@@ -1859,10 +1817,9 @@ impl CampStyleWindow {
     fn run_event_party(&mut self, sync: f32, input: Option<WindowInput>, se: &mut Vec<WindowSe>) {
         use super::camp_windows::PartyFocus;
         use super::event_party::{Action, Phase};
-        // CEventChrInOutWindowManager::winRun USA3A0BCC..3A0BFC: with no
-        // state member (state_end 3A0610 nulled it) the window answers
-        // +0x11E3, which only the abort arms set. So an abort answers 1 one
-        // Run after the Run whose state_end published result 1.
+        // With no state left (the end state cleared it) the window answers
+        // its abort flag, which only the abort arms set. So an abort answers
+        // 1 one Run after the Run whose end state published result 1.
         if self.event_party.phase == Phase::Done && self.chr_abort {
             self.run_answer = true;
             return;
@@ -1897,10 +1854,9 @@ impl CampStyleWindow {
         let mut sound = None;
         match self.event_party.phase {
             Phase::Select => match input {
-                // CPartyNowListWindow::SetCursorPoints 39EE48..39EE98 links
-                // the points without a wrap: at an end there is no
-                // neighbour, the cursor does not move, and no move start
-                // (OnCursorMoveStart 39ED90 → SwitchChrParam) or sound runs.
+                // The list's points do not wrap: at an end there is no
+                // neighbour, the cursor does not move, and no card switch or
+                // sound runs.
                 Some(WindowInput::Up) if self.party_cursor > 0 => {
                     self.party_cursor -= 1;
                     self.switch_chr_param();
@@ -1940,8 +1896,8 @@ impl CampStyleWindow {
                         if self.party_confirm_exit_choice == 1 {
                             self.event_party.outgoing =
                                 self.selected_party[usize::from(self.party_edit_slot)];
-                            // state_select 3A0AE0..3A0B68: the prompt's
-                            // DeleteThis and DeleteSelectWindows.
+                            // The select state deletes the prompt and the
+                            // select windows.
                             if let Some(children) = &mut self.chr_select_children {
                                 children.delete();
                             }
@@ -1968,18 +1924,16 @@ impl CampStyleWindow {
                             self.party_confirm_cursor = 1;
                             sound = Some(0);
                         }
-                        // CPartyDropAskWindow::OnPush USA39D738..39D7A4: Cross
-                        // answers 1 on point 1, else 2, and plays OK unless
-                        // +0xE8 (IsChrInOutWindow, 1 for this manager at
-                        // 3A2BD0) is set and the answer is 1: the event
-                        // window's Yes is silent.
+                        // Cross answers 1 on point 1, else 2, and plays OK
+                        // unless this is the character in/out window and the
+                        // answer is 1: the event window's Yes is silent.
                         Some(WindowInput::Confirm) if self.party_confirm_cursor == 0 => {
                             self.party_confirm_exiting = true;
                             self.party_confirm_exit_choice = 1;
                             self.party_confirm_exit_clock_bits = 0.0f32.to_bits();
                         }
-                        // Cross on No (39D780) plays OK; Circle (39D7B0..39D7DC)
-                        // answers 2 with the Cancel sound.
+                        // Cross on No plays OK; Circle answers 2 with the
+                        // Cancel sound.
                         Some(choice @ (WindowInput::Confirm | WindowInput::Cancel)) => {
                             self.party_confirm_exiting = true;
                             self.party_confirm_exit_choice = 2;
@@ -1991,7 +1945,7 @@ impl CampStyleWindow {
                 }
             }
             Phase::In | Phase::Out | Phase::Breakup => {
-                // The native branch requires BOTH settled animation and Cross.
+                // This branch requires BOTH settled animation and Cross.
                 let has_notice = self.card.is_some()
                     && !(self.event_party.phase == Phase::In
                         && self.event_party.incoming == 0
@@ -2059,7 +2013,7 @@ impl CampStyleWindow {
         }
         self.frame = camp_state::OFF;
         if self.program.is_some_and(|row| row.window == 2) {
-            // CMoneyWindowManager::winFrameOut USA393700..393708.
+            // The money window's frame-out sets its latch.
             self.money_frame_out = true;
         }
         if self.program.is_some_and(|row| row.window == 18) {
@@ -2074,8 +2028,8 @@ impl CampStyleWindow {
         if self.program.is_some_and(|row| row.window == 24) {
             self.manager_elements = self.manager_elements.saturating_sub(1);
         }
-        // CEventChrInOutWindowManager::winFrameOut USA39FE78..39FE9C:
-        // DeleteSelectWindows and the prompt's DeleteThis.
+        // The event character in/out frame-out deletes the select windows
+        // and the prompt.
         if let Some(children) = &mut self.chr_select_children {
             children.delete();
         }
@@ -2119,7 +2073,7 @@ impl CampStyleWindow {
     }
 
     /// [`Self::run_input_with_pads`] with the Run's real held and new-press
-    /// words for the cards that read Radi directly (windows 24, 23 and 2).
+    /// words for the cards that read the pad directly (windows 24, 23 and 2).
     pub fn run_input_with_card_pad(
         &mut self,
         sync: f32,
@@ -2129,8 +2083,7 @@ impl CampStyleWindow {
         list_pad: (u16, u16),
         card_pad: CardPad,
     ) -> bool {
-        // CCampStyleWindowBase::Run USA3175F0: a suspended window (+0x34
-        // bit 1, 317690..3176A4) answers 0; the rest is set below.
+        // A suspended window (flags bit 1) answers 0; the rest is set below.
         self.run_answer = false;
         let before = *self;
 
@@ -2155,8 +2108,8 @@ impl CampStyleWindow {
                 self.card = None;
                 self.card_exiting = false;
                 self.manager_elements = self.manager_elements.saturating_sub(1);
-                // USA391800..58: a recruitment card publishes its answer
-                // after its exit settles. The base sees the retired child
+                // A recruitment card publishes its answer after its exit
+                // settles. The base sees the retired child
                 // and publishes idle on the following Run.
                 if let Some(row) = self.program
                     && row.finish == CampFinish::CardDwell
@@ -2177,8 +2130,8 @@ impl CampStyleWindow {
             replacement.advance(sync);
             // `pressed` (maybe the all-fresh MAX) only gives the directions'
             // freshness; the owned list's L2/R2 and Square come from the
-            // cursor's real (new-press, repeat) words, with CCampCursor::Run's
-            // direction mask (USA31EF60..31EF78).
+            // cursor's real (new-press, repeat) words, with the camp cursor's
+            // direction mask.
             let pad = super::list_navigation::camp_cursor_words(
                 (pressed & 0x00f0) | list_pad.0,
                 list_pad.1,
@@ -2211,8 +2164,8 @@ impl CampStyleWindow {
             }
         }
         // Icon PAFs belong to manager children, which keep running while
-        // winRun is gated by a fade or an accepted answer. They retire only
-        // at frame-out (USA3A4E80,3A6AB0,3A4F10).
+        // the manager is gated by a fade or an accepted answer. They retire
+        // only at frame-out.
         if self.program.is_some_and(|row| row.window == 18)
             && self.state == BaseState::Run
             && self.frame == camp_state::ON
@@ -2225,11 +2178,11 @@ impl CampStyleWindow {
         }
         self.step_state(sync, input, list_pad, card_pad, se);
         // The select arm's children are manager elements too: they run on
-        // through a fade or a frame-out (CCampWindowManager::Run 38DA10).
+        // through a fade or a frame-out.
         if self.is_event_party() && self.state == BaseState::Run {
             self.run_chr_select_children(sync);
         }
-        // CRadiCastleFloorNumberDisp::Run 0x3A56F0, a manager child like the icons.
+        // The castle floor-number display, a manager child like the icons.
         if self.program.is_some_and(|row| row.window == 18)
             && self.state == BaseState::Run
             && self.frame == camp_state::ON
@@ -2267,8 +2220,8 @@ impl CampStyleWindow {
         match self.state {
             BaseState::Init => {
                 if !self.has_manager {
-                    // basestate_Init USA3178CC..3178EC: SettingManager
-                    // fails, the state answers -1 and the list deletes it.
+                    // Setting the manager up fails: the state answers -1 and
+                    // the list deletes it.
                     self.run_answer = true;
                     return;
                 }
@@ -2297,7 +2250,7 @@ impl CampStyleWindow {
         self.win_run_with_pad(sync, input, (0, 0), CardPad::default(), se);
     }
 
-    /// The per-class `winRun`, dispatched on [`CampProgram::finish`].
+    /// The per-class manager step, dispatched on [`CampProgram::finish`].
     fn win_run_with_pad(
         &mut self,
         sync: f32,
@@ -2309,15 +2262,14 @@ impl CampStyleWindow {
         let Some(row) = self.program else {
             return;
         };
-        // CMoneyWindowManager::winRun USA3937E0..3937F8: once winFrameOut
-        // latched +0x2AC the card is not run; the window answers 1 when the
-        // manager's element count (+8) is back at 0.
+        // Once the frame-out latch is set the card is not run; the window
+        // answers 1 when the manager's element count is back at 0.
         if row.window == 2 && self.money_frame_out {
             self.run_answer = self.manager_elements == 0;
             return;
         }
-        // CEvItemGetWindowManager::winRun USA397734 / 397A78..397A90: state
-        // 4 counts +0x60C down and answers 1 once it is negative.
+        // State 4 counts the empty-list countdown down and answers 1 once it
+        // is negative.
         if row.window == 24
             && let Some(count) = self.event_item_empty_count.as_mut()
         {
@@ -2326,7 +2278,7 @@ impl CampStyleWindow {
             return;
         }
         // A completed dwell owns its authored exit until the animation
-        // finishes. Do not re-run Work or advance the next reward row.
+        // finishes. Do not re-run the card or advance the next reward row.
         if self.card_exiting {
             return;
         }
@@ -2359,7 +2311,7 @@ impl CampStyleWindow {
             if self.event_items_cursor < self.event_items_len {
                 self.event_item_grant_pending = true;
             } else {
-                // winRun stage0 retries every queued row before presenting
+                // Stage 0 retries every queued row before presenting
                 // the remaining rewards in the replacement list.
                 let mut remaining = 0usize;
                 for index in 0..usize::from(self.event_items_len) {
@@ -2371,9 +2323,8 @@ impl CampStyleWindow {
                 self.event_items_len = remaining as u8;
                 self.event_items_cursor = 0;
                 self.event_item_refused = remaining != 0;
-                // CEvItemGetWindowManager::winRun USA3977A0..3977B8: the
-                // leftover rewards open the replacement lists
-                // (CreateListWindow) with PlayWinMoveSound (+0x2A8 vt+0x4C).
+                // The leftover rewards open the replacement lists with the
+                // window-move sound.
                 if remaining != 0 {
                     se.push(WindowSe {
                         bank: 0,
@@ -2408,19 +2359,18 @@ impl CampStyleWindow {
         }
         match row.finish {
             CampFinish::CardDwell => {
-                // CheckAnimMoving and card+0x94 == +0x98 (USA394AE0..394B0C,
-                // 3913A0..3913CC): the entry has run out and no animation
-                // change is pending. A card with no source duration has no
+                // Settled: the entry has run out and no animation change is
+                // pending. A card with no source duration has no
                 // entry to wait for.
                 let settled = entry_duration
                     .is_none_or(|duration| card.clock() >= f32::from(duration))
                     && card.animation_current == card.animation_target;
-                // Radi+0x528 & 0x4000 (USA394B14, 3913D4), read by the card
-                // itself. `skip` is the queued or policy press.
+                // Held Cross (0x4000), read by the card itself. `skip` is the
+                // queued or policy press.
                 let close = skip || card_pad.held & CARD_SKIP_PAD_BIT != 0;
                 card.work(sync, settled, close);
             }
-            // Window20 has its native phase owner above. The remaining
+            // Window20 has its own phase owner above. The remaining
             // point-cursor preview still waits on its policy/session button.
             CampFinish::CardAnimation | CampFinish::PointCursor => {
                 card.accumulate(sync);
@@ -2443,9 +2393,8 @@ impl CampStyleWindow {
                     }
                     return;
                 }
-                // CMoneyWindowBase::Work USA38CE9C..38CEB4: only while the
-                // shown amount differs from the party's, new-press Cross
-                // (Radi+0x54E & 0x4000) snaps the roll. The word is read
+                // Only while the shown amount differs from the party's,
+                // new-press Cross (0x4000) snaps the roll. The word is read
                 // directly and nothing is consumed. `skip` is the queued or
                 // policy press.
                 if self.money_shown != self.money_target
@@ -2481,9 +2430,9 @@ impl CampStyleWindow {
             return;
         }
         if row.finish == CampFinish::CardDwell {
-            // CEvItemGetCard::DeleteThis selects PAF184 (USA394BC0), and
-            // CFrendGetCard exits with PAF424 (USA391800). Both keep their
-            // child in the manager while that animation is drawing.
+            // The item-get card exits with PAF 184 and the friend-get card
+            // with PAF 424. Both keep their child in the manager while that
+            // animation is drawing.
             self.card_exiting = true;
             self.card_exit_clock_bits = 0.0f32.to_bits();
             return;
@@ -2527,11 +2476,9 @@ impl CampStyleWindow {
             } else {
                 [0; 2]
             };
-            // CRadiCastleMapDisp::OnPush USA3A5CF4..3A5D2C: while the floor
-            // number display (+0x12C) still plays its slide (CheckAnimMoving,
-            // or +0x94 != +0x98 with the next one queued) the castle takes no
-            // push at all: no floor step and none of the base display's
-            // Circle, R1 or L1 (3A7D10).
+            // While the floor-number display still plays its slide (or has
+            // the next one queued) the castle takes no push at all: no floor
+            // step and none of the base display's Circle, R1 or L1.
             let floor_moving = self.warp_region == Some(2)
                 && base.floor_number.as_ref().is_some_and(|number| {
                     number.slide().is_some_and(|(_, clock)| {
@@ -2539,7 +2486,7 @@ impl CampStyleWindow {
                     })
                 });
             if base.run_cursor(axis, sync) && !floor_moving {
-                // USA3A7D10: Circle or R1 exits; L1 returns to userdata1.
+                // Circle or R1 exits; L1 returns to the first user point.
                 // Cross has no base-display arm.
                 match input {
                     Some(WindowInput::Cancel | WindowInput::NextTab) => {
@@ -2552,11 +2499,9 @@ impl CampStyleWindow {
                         });
                     }
                     Some(WindowInput::PreviousTab) => base.shortcut_move(),
-                    // CRadiCastleMapDisp::OnPush 0x3A5CC0 (the field copy of
-                    // camp 0x4158D0): Up/Down step the shown floor; the push
-                    // plays CCampSound PlayWinMoveSound (vt+0x4C, id 15).
-                    // A new-press step wraps (3A5D34..3A5DB0), a repeat step
-                    // clamps (3A5DB8..); a queued press counts as new.
+                    // Up/Down step the shown floor; the push plays the
+                    // window-move sound (id 15). A new-press step wraps, a
+                    // repeat step clamps; a queued press counts as new.
                     Some(direction @ (WindowInput::Up | WindowInput::Down))
                         if self.warp_region == Some(2)
                             && base.step_floor(
@@ -2644,7 +2589,7 @@ impl CampStyleWindow {
             }
             Some(WindowInput::Cancel) => {
                 self.result = CAMP_RESULT_DONE;
-                // USA3A6830 vtable15D5AC+0x0C ->38C6D0, bank0/id2.
+                // The cancel sound, bank 0 id 2.
                 se.push(WindowSe {
                     bank: 0,
                     id: 2,
@@ -2657,14 +2602,14 @@ impl CampStyleWindow {
                     && index < usize::from(self.warp_selected_len)
                 {
                     self.result = super::warp::result_for_point(self.warp_selected[index]);
-                    // USA3A6888, sound vtable+8 ->38C690, bank0/id1.
+                    // The confirm sound, bank 0 id 1.
                     se.push(WindowSe {
                         bank: 0,
                         id: 1,
                         reason: WindowSeReason::Confirm,
                     });
                 } else {
-                    // USA3A6864, sound vtable+0x10 ->38C710, bank0/id3.
+                    // The open sound, bank 0 id 3.
                     se.push(WindowSe {
                         bank: 0,
                         id: 3,
@@ -2683,10 +2628,9 @@ impl CampStyleWindow {
         } else {
             -1
         };
-        // USA3A6300..6444 constructs the ring once while +0x1F8 is valid,
-        // and deletes it when the settled point disappears. The sound call
-        // at3A6400 dispatches vtable15D5AC+38 ->38C990: bank0/id0 with the
-        // ordinary window operands (0, NULL, 0, 112, 64, 0).
+        // The ring is built once while a point is settled, and deleted when
+        // the settled point disappears. Building it plays bank 0 id 0 with
+        // the ordinary window operands (0, NULL, 0, 112, 64, 0).
         if self.warp_table_index >= 0 {
             if !self.warp_ring_active {
                 self.warp_ring_active = true;
@@ -2759,7 +2703,7 @@ impl CampStyleWindow {
         )
     }
 
-    /// The settled free-cursor floats, or `None` while native memory has not
+    /// The settled free-cursor floats, or `None` while they have not
     /// been written.
     #[must_use]
     pub fn warp_cursor_position(&self) -> Option<[f32; 2]> {
@@ -2803,22 +2747,19 @@ impl CampStyleWindow {
         let previous_focus = self.party_focus;
 
         let mut input_se = None;
-        // CPartySelectList::OnPush USA39F4F0 is an else-if chain on the new
-        // press: Cross 39F520 and Circle 39F610 return before the fits guard
-        // 39F660 and L2/R2 39F670/39F6B0. Past ten rows SetCursorPoints binds
-        // the ICampScroll (39F818) and CCampCursor::Run 31F1A0/31F238 pages on
-        // the repeat word after OnPush, unless an accepted Cross or Circle
-        // stopped the window (SetWorking(false)); a warning Cross keeps the
-        // page. L1/R1 sort in the manager's winRun (3A21CC), which precedes
-        // the cursor, so a sort and a page share the Run. Pages play the
-        // cursor sound (+14).
+        // The new press is an else-if chain: Cross and Circle return before
+        // the fits guard and L2/R2. Past ten rows the cursor's scroller pages
+        // on the repeat word afterwards, unless an accepted Cross or Circle
+        // stopped the window; a warning Cross keeps the page. L1/R1 sort in
+        // the manager, which runs before the cursor, so a sort and a page
+        // share the Run. Pages play the cursor sound.
         use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
-        // CCampCursor::Run's direction mask (USA31EF60..31EF78) on the live
-        // words; L1/R1 and L2/R2 survive it.
+        // The camp cursor's direction mask on the live words; L1/R1 and L2/R2
+        // survive it.
         let (pressed, repeated) = super::list_navigation::camp_cursor_words(pressed, repeated);
-        // winRun copies Radi+0x54E to +0x2C8 (USA3A1F28) and sorts on its L1
-        // (3A21E8), else R1 (3A2218), before the cursors run, so a sort and a
-        // cursor push from one Run's words both act. A queued tab stands for
+        // The manager copies the new-press word and sorts on its L1, else R1,
+        // before the cursors run, so a sort and a cursor push from one Run's
+        // words both act. A queued tab stands for
         // the same press.
         let sort = if pressed & crate::pad::L1 != 0 || input == Some(WindowInput::PreviousTab) {
             Some(false)
@@ -2862,7 +2803,7 @@ impl CampStyleWindow {
         } else {
             shoulder_page_bound(bound, pressed, repeated)
         };
-        // A page takes the Run's directions (31EF78, 31F1C8).
+        // A page takes the Run's directions.
         let input = match input {
             Some(WindowInput::Up | WindowInput::Down) if page.is_some() => None,
             other => other,
@@ -2982,7 +2923,7 @@ impl CampStyleWindow {
                 reason,
             });
         }
-        // Only the warning Cross (IsNowJoint or out of range) keeps the list.
+        // Only the warning Cross (already joined or out of range) keeps the list.
         let kept = !pushed || matches!(input_se, Some((3, _)));
         if let Some((next, fresh)) = page
             && page_survives(bound, pushed, kept)
@@ -3010,8 +2951,7 @@ impl CampStyleWindow {
         if info_character != previous_info {
             self.party_info_character = info_character;
             self.party_info_clock_bits = 0.0f32.to_bits();
-            // SwitchChrParamWindow 3A16B8..3A16C8 / 3A16F8..3A1708: the info
-            // card's Update on the new character.
+            // The info card's update on the new character.
             let record = self.face_record(info_character);
             if let Some(delay) = Self::chr_param_update_face(
                 &mut self.face_sheet,
@@ -3077,7 +3017,7 @@ impl CampStyleWindow {
         self.warp_fade_working = fade;
     }
 
-    /// Install native map-disp selected point IDs, in source record order.
+    /// Install the map display's selected point IDs, in source record order.
     pub fn set_warp_selected(&mut self, ids: &[u16]) {
         self.warp_selected = [0; 24];
         let len = ids.len().min(24);
@@ -3251,15 +3191,15 @@ impl CampStyleWindow {
         state.party_cursor = self.party_cursor;
         state.current_character = self.current_character;
         if panel == Some(super::camp_windows::PartyPanel::Info) {
-            // CPartyChrParamWindow::Update 39DB10 fills from +0xEC.
+            // The card fills from its character.
             state.info = self.party_character_info(character);
         }
         Some(state)
     }
 
-    /// The select arm's children (USA3A0300..3A052C): the prompt (PAF 370),
-    /// the member's and the joiner's CPartyChrParamWindow and the arrow. The
-    /// arrow is hidden at once when deleted (CPartyArrow::DeleteThis 39E5C8).
+    /// The select arm's children: the prompt (PAF 370), the member's and the
+    /// joiner's parameter cards and the arrow. The arrow is hidden at once
+    /// when deleted.
     fn chr_select_cards(&self) -> [Option<super::camp_windows::CampCardState>; 4] {
         use super::camp_windows::{
             CHR_SELECT_ARROW_VARIANT, CHR_SELECT_JOINER_INFO_VARIANT,
@@ -3313,7 +3253,7 @@ impl CampStyleWindow {
                     )
                 })
                 .flatten(),
-            // CPartyArrow::DeleteThis 39E5C8 hides it at once.
+            // Deleting the arrow hides it at once.
             (live(chr_select_child::ARROW) && !exiting)
                 .then(|| {
                     self.chr_select_child_card(
@@ -3392,8 +3332,8 @@ impl CampStyleWindow {
                 0,
             )
             .map(|mut card| {
-                // CPartyChrParamWindow::Update 39E01C: the portrait is the
-                // manager's sheet cell SetFaceIcon last chose.
+                // The portrait is the manager's sheet cell the card's face
+                // icon last chose.
                 card.face_from_sheet = true;
                 card.face = self.party_info_face.shown(&self.face_sheet);
                 card
@@ -3435,7 +3375,7 @@ impl CampStyleWindow {
             .map(|row| row.finish.input())
     }
 
-    /// The button this class's own `winRun` reads, whether or not the policy
+    /// The button this class's own manager step reads, whether or not the policy
     /// may supply it. A **session** press always reaches the window.
     #[must_use]
     pub fn session_input(&self) -> Option<WindowInput> {
@@ -3489,16 +3429,14 @@ impl CampStyleWindow {
     }
 
     /// The push this class makes of the Run's real (new-press, repeat) words,
-    /// which it reads from Radi itself and does not consume. The cursor
-    /// windows (party select 13, the event chr in/out list and confirm 20,
-    /// the event item lists 24) go through CCampCursor::Run
+    /// which it reads itself and does not consume. The cursor windows (party
+    /// select 13, the event chr in/out list and confirm 20, the event item
+    /// lists 24) go through the camp cursor
     /// ([`super::list_navigation::camp_cursor_input`]); window 20's notices
-    /// test the +0x2C8 copy of Radi+0x54E & 0x4000 that winRun makes
-    /// (USA3A0BC0..3A0BC8; state_inchrdisp 3A0884, state_outchrdisp 3A099C,
-    /// state_partybreakup 3A06CC), the same Cross that push names. The warp
-    /// window takes CCampFreeCursor::Run's unmasked words (31C674..31C6A8).
-    /// The cards read the words in their own `Work` ([`CardPad`]), so they
-    /// get no push here.
+    /// test the manager's copy of new-press Cross (0x4000), the same Cross
+    /// that push names. The warp window takes the free cursor's unmasked
+    /// words. The cards read the words themselves ([`CardPad`]), so they get
+    /// no push here.
     #[must_use]
     pub fn pad_input(&self, pressed: u16, repeated: u16) -> Option<WindowInput> {
         if self.program.is_some_and(|row| row.window == 18) {
@@ -3511,13 +3449,11 @@ impl CampStyleWindow {
         None
     }
 
-    /// The warp OnPush chains on CCampFreeCursor::Run's words. A town or
-    /// castle base: CRadiCastleMapDisp::OnPush (castle, region 2) tests the
-    /// new-press Up (USA3A5D38), new-press Down (3A5D78), then the repeat
-    /// Up/Down (3A5DB8..), and only otherwise reaches CRadiMapDispBase::OnPush
-    /// (3A7D2C: Circle or R1 leaves, else 3A7D68 L1 snaps home). The world
-    /// display: CRadiWarpMapDisp::OnPush tests Circle (3A6810), else Cross
-    /// (3A6848), else R1 (3A68D4) or L1 (3A68DC), R1 first (3A6940).
+    /// The warp push chains on the free cursor's words. A town or castle base:
+    /// the castle (region 2) tests new-press Up, new-press Down, then the
+    /// repeat Up/Down, and only otherwise reaches the base display (Circle or
+    /// R1 leaves, else L1 snaps home). The world display tests Circle, else
+    /// Cross, else R1 or L1, R1 first.
     fn warp_pad_input(&self, pressed: u16, repeated: u16) -> Option<WindowInput> {
         use crate::pad::{CIRCLE, CROSS, DOWN, L1, R1, UP};
         if self.warp_base.is_some() {
@@ -3552,10 +3488,9 @@ impl CampStyleWindow {
         }
     }
 
-    /// Whether this class's card reads the pad words from Radi itself and so
-    /// leaves the Run's input for the windows after it: CEvItemGetCard::Work
-    /// (USA394B14), CFrendGetCard::Work (USA3913D4) and CMoneyWindowBase::Work
-    /// (USA38CEAC) test the global words and clear nothing.
+    /// Whether this class's card reads the pad words itself and so leaves the
+    /// Run's input for the windows after it: the item-get, friend-get and
+    /// money cards test the global words and clear nothing.
     #[must_use]
     pub fn card_reads_pad_words(&self) -> bool {
         match self.program {
@@ -3592,8 +3527,8 @@ impl CampStyleWindow {
 
     #[must_use]
     pub fn accepting_input(&self) -> bool {
-        // USA397720's replacement children own their cursor and input after
-        // the transient reward card retires; card.working is no longer the gate.
+        // The replacement children own their cursor and input after the
+        // transient reward card retires; card.working is no longer the gate.
         if let Some(replacement) = &self.event_item_replacement {
             return !self.suspended() && replacement.accepting_input();
         }
@@ -3677,7 +3612,7 @@ pub struct MapNameWindow {
     pub control: u32,
 
     pub characters: [u16; 2],
-    /// `+0x1C4`, the plate X `Show` resolved.
+    /// The plate X that showing the window resolved.
     pub plate_x: i16,
 
     pub plate_y: i16,
@@ -3687,93 +3622,90 @@ pub struct MapNameWindow {
     pub frames: u32,
 
     pub packet: u16,
-    /// A kind-5 parameter has supplied the native position sentinels.
+    /// A kind-5 parameter has supplied the position sentinels.
     pub parameter_set: bool,
 
     pub phase: NamePlatePhase,
 
     wipe_bits: u32,
-    /// `prim+0x16C` chasing `prim+0x170`, the plate's alpha ramp.
+    /// The plate's alpha ramp, chasing its target.
     plate_ramp_bits: u32,
-    /// `prim+0x174` chasing `prim+0x178`, the text's.
+    /// The text's alpha ramp, chasing its target.
     text_ramp_bits: u32,
-    /// `prim+0x1AC`, the hold countdown.
+    /// The hold countdown.
     hold_bits: u32,
 
-    /// The exit pause this window counted in `gfSyncCount` units before the
-    /// audit; no longer read (`exit_delay` is retail's call count). Kept so
-    /// states saved before the change still name every field.
+    /// Unused (the exit waits `exit_delay` steps); kept so saved states still
+    /// name every field.
     pause_bits: u32,
 
     pub live_map: u32,
 
     pub widescreen: bool,
-    /// `prim+0x198`: the `Process` calls `Disappear` (USA 2F54B8) waits
-    /// before the exit ramps are armed.
+    /// The plate steps the exit waits before its ramps are armed.
     exit_delay: u32,
-    /// `prim+0x170`, the plate ramp's target; 0 once it is reached.
+    /// The plate ramp's target; 0 once it is reached.
     plate_target_bits: u32,
-    /// `prim+0x178`, the text ramp's.
+    /// The text ramp's target.
     text_target_bits: u32,
-    /// The sprite's `+0x38`, written only while the wipe is short of 12.
+    /// The sprite's width, written only while the wipe is short of 12.
     width: u16,
-    /// The alphas `Process` last wrote to the sprite's left and right corners.
+    /// The alphas the plate step last wrote to the sprite's left and right corners.
     plate_alpha: [u8; 2],
-    /// The alphas `Process` last wrote to the glyph sprites and their shadows.
+    /// The alphas the plate step last wrote to the glyph sprites and their
+    /// shadows.
     text_alpha: u8,
     shadow_alpha: u8,
-    /// `prim+0x17C`/`+0x180`, `SetPosition` 2F5870 from `Disp`.
+    /// The plate's position, set when it is drawn.
     anchor: [i16; 2],
-    /// `prim+0x1B1` bit 0, latched by `Init` 2F6218 from `param+7`.
+    /// The plate's side, latched from the parameter when it is drawn.
     anchor_mirror: bool,
-    /// `prim+0x1B1` bit 3, `SetShow` 2F5370; message 0x0D answers it.
+    /// The plate's shown bit; message 0x0D answers it.
     show_bit: bool,
-    /// The rest of the kind-5 parameter message 7 copies to `+0x1BC`.
+    /// The rest of the kind-5 parameter that message 7 copies.
     pub text: MapNameText,
-    /// The text the last `Disp` (USA 2F6554..2F65A0) set on the primitive.
+    /// The text the last draw set on the plate.
     drawn_text: MapNameText,
 }
 
-/// Who sent window 5 its kind-5 parameter. Retail keeps no such word: both
-/// senders name a message-data slot. The port resolves the two slots through
-/// different assets, so the plate carries which one it was.
+/// Who sent window 5 its kind-5 parameter. Both senders name a message-data
+/// slot, but the port resolves the two slots through different assets, so
+/// the plate carries which one it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum MapNameSource {
-    /// `CRadiScript::Command_1b` (USA 2CA858..2CA990): always a simple
-    /// packet of the slot `AttachMessageData` 2C7B80 answered.
+    /// Script command 0x1B: always a simple packet of the script's attached
+    /// message data.
     #[default]
     Script,
-    /// `CTalk::_CbNameWindow` (USA 2F2814, `cmd[4]` bit 3): the speaker's
-    /// name, or packet `cmd[8]` of the talk's own slot (`CTalk+0xB5`).
+    /// A talk name window (talk command byte 4 bit 3): the speaker's name, or
+    /// packet `cmd[8]` of the talk's own message slot.
     Talk,
 }
 
-/// What `CNameWindowPrimitive::Disp` (USA 2F6554..2F65A0) draws window 5's
-/// text from: `SetTextSimple(param+0x12, param+0x14)` when `param+0x10` is
-/// set, else `SetTextCharaName(param+0x04, param+0x06)`.
+/// What window 5 draws its text from: a simple packet (slot and packet) when
+/// `simple` is set, else the character's name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct MapNameText {
     pub source: MapNameSource,
-    /// `param+0x10`.
+    /// Draw a simple packet rather than a character name.
     pub simple: bool,
-    /// `param+0x12`, the message-data slot.
+    /// The message-data slot of the simple packet.
     pub simple_file: u16,
-    /// `param+0x14`.
+    /// The simple packet.
     pub packet: u16,
-    /// `param+0x04`/`+0x06`.
+    /// The character whose name is drawn.
     pub character: u16,
     pub variant: u8,
-    /// `param+0x16`: `_SetText` 2F5A30 replaces the name with three
-    /// Shift-JIS 81 48 marks.
+    /// Replace the name with three Shift-JIS 81 48 marks.
     pub anonymous: bool,
-    /// The words `SetTextCharaName` 2F5DB0 reads from the speaker's personal
-    /// record, copied when the talk command ran.
+    /// The name words read from the speaker's personal record, copied when
+    /// the talk command ran.
     pub name: Option<[u16; 16]>,
 }
 
 pub mod name_plate {
-    /// `+0x170`'s entry target and the wipe's length in `gfSyncCount` units.
+    /// The plate ramp's entry target and the wipe's length in sync units.
     pub const WIPE_UNITS: f32 = 12.0;
 
     pub const WIDTH_PER_UNIT: f32 = 21.333334;
@@ -3794,15 +3726,13 @@ pub mod name_plate {
 
     pub const TEXT_SHADOW_SHARE: f32 = 0.4;
 
-    /// The old exit pause in `gfSyncCount` units; retail counts `Process`
-    /// calls instead ([`EXIT_DELAY`]).
+    /// An exit pause in sync units; unused, the exit waits [`EXIT_DELAY`]
+    /// steps instead.
     pub const EXIT_PAUSE: f32 = 4.0;
-    /// USA `Disappear` 2F54B8 (`+0x198 = 4`): `Process` calls before the
-    /// exit ramps are armed; the fourth call arms them and takes their
-    /// first step.
+    /// Plate steps before the exit ramps are armed; the fourth step arms
+    /// them and takes their first step.
     pub const EXIT_DELAY: u32 = 4;
-    /// USA `CFieldMapNameDispWindow::Show` 390780 (`lui 0x4270`, `param+0x28`
-    /// -> `prim+0x1A0`): the plate and text exit ramps' length.
+    /// The plate and text exit ramps' length (60.0).
     pub const EXIT_UNITS: f32 = 60.0;
 
     pub const TEXT_OFFSET: [i32; 2] = [20, -6];
@@ -3830,7 +3760,7 @@ pub mod name_plate {
 pub enum NamePlatePhase {
     #[default]
     Dead,
-    /// 1, `Init` has run.
+    /// 1, the plate has been set up.
     Created,
 
     Entering,
@@ -3841,7 +3771,7 @@ pub enum NamePlatePhase {
 }
 
 impl NamePlatePhase {
-    /// The word `+0x1C` holds, which `Run` and message 5 read.
+    /// The state word, which the window's Run and message 5 read.
     #[must_use]
     pub const fn word(self) -> i32 {
         match self {
@@ -3858,10 +3788,10 @@ impl NamePlatePhase {
 pub struct MapNameSnapshot {
     pub map: u32,
     pub phase: NamePlatePhase,
-    /// `+0x1C4`/`+0x1C6` — the plate's fixed origin.
+    /// The plate's fixed origin.
     pub x: i16,
     pub y: i16,
-    /// Whether `+0x1C3` mirrored it.
+    /// Whether the side flag mirrored it.
     pub mirror: bool,
     /// The wipe's current width in plane units, `0..=256`.
     pub width: i32,
@@ -3869,12 +3799,12 @@ pub struct MapNameSnapshot {
     pub plate_alpha: [u8; 2],
     /// The glyph run's alpha, `0..=128`, held as bits so the snapshot is `Eq`.
     text_alpha_bits: u32,
-    /// The packet the script's kind-5 parameter named (`param+0x14`).
+    /// The packet the script's kind-5 parameter named.
     pub packet: u16,
-    /// The shadow sprites' alpha, 0.4 of the glyphs' (USA 2F4EF8).
+    /// The shadow sprites' alpha, 0.4 of the glyphs'.
     #[serde(default)]
     pub shadow_alpha: u8,
-    /// What `Disp` drew the text from; a talk-routed name is not the map's.
+    /// What the plate drew the text from; a talk-routed name is not the map's.
     #[serde(default)]
     pub text: MapNameText,
 }
@@ -3887,18 +3817,16 @@ impl MapNameSnapshot {
 }
 
 impl MapNameWindow {
-    /// A script's kind-5 parameter (USA `CRadiScript::Command_1b`
-    /// 2CA858..2CA95C), copied whole by message 7.
+    /// A script's kind-5 parameter (command 0x1B), copied whole by message 7.
     pub fn set_parameter(&mut self, parameter: Option<&super::window::WindowParam>) {
         if let Some(param) = parameter.and_then(super::window::NameDispParam::from_script) {
             self.set_name_parameter(&param, MapNameSource::Script);
         }
     }
 
-    /// Message 7 (USA `SendMessage` 390820..3908C0): a kind-5 parameter is
-    /// copied whole to `+0x1BC`. `source` says whose slot `param+0x12` names:
-    /// a script's attached data, or the talk's own file when
-    /// `CTalk::_CbNameWindow` (USA 2F2814) picked window 5.
+    /// Message 7: a kind-5 parameter is copied whole. `source` says whose
+    /// slot the parameter names: a script's attached data, or the talk's own
+    /// file when a talk name window picked window 5.
     pub fn set_name_parameter(
         &mut self,
         param: &super::window::NameDispParam,
@@ -3923,11 +3851,10 @@ impl MapNameWindow {
         self.parameter_set = true;
     }
 
-    /// The parameter `CTalk::_CbNameWindow` sends window 5 (USA 2F2814,
-    /// `cmd[4]` bit 3): `param` is the one it builds for either window
-    /// (2F282C..2F299C), and for window 5 its y is -0x8000, `Show`'s default
-    /// (2F2940..2F295C), unless the Voice Only arm already put the plate at
-    /// 0xB8 (2F292C).
+    /// The parameter a talk name window sends window 5 (talk command byte 4
+    /// bit 3): `param` is the one it builds for either window, and for window
+    /// 5 its y is -0x8000, the default position, unless the Voice Only arm
+    /// already put the plate at 0xB8.
     pub fn set_talk_name_parameter(
         &mut self,
         name: &super::NameWindow,
@@ -3944,14 +3871,12 @@ impl MapNameWindow {
         true
     }
 
-    /// USA `CFieldMapNameDispWindow::Show` 3906A0. The displayed map must be
-    /// in 1..=999 (3906B4..3906C0). Only the sentinels take defaults: x
-    /// -0x8000 becomes -300, 107 further out in widescreen, negated by the
-    /// side flag (3906D4..390720); y -0x8000 becomes -208 (390728..390738);
-    /// frames 0xFFFF become 120 (390740..390750). The constructor
-    /// (301604..30160C) zeroes all three, so a window shown with no
-    /// parameter sits at (0, 0) and holds until it is hidden. Every Show
-    /// redraws through `Disp`.
+    /// Shows the plate. The displayed map must be in 1..=999. Only the
+    /// sentinels take defaults: x -0x8000 becomes -300, 107 further out in
+    /// widescreen, negated by the side flag; y -0x8000 becomes -208; frames
+    /// 0xFFFF become 120. A new window holds zeros in all three, so one shown
+    /// with no parameter sits at (0, 0) and holds until it is hidden. Every
+    /// show redraws the plate.
     pub fn show(&mut self, map: u32, widescreen: bool, mirror: bool) -> bool {
         if map == 0 || map >= MAP_NAME_MAX_MAP {
             return false;
@@ -3976,9 +3901,8 @@ impl MapNameWindow {
         true
     }
 
-    /// USA `CNameWindowPrimitive::Clear` 2F65D0: `SetShow(false)`, the helper
-    /// and the text are released, the anchor, both targets, the state word
-    /// and the exit delay are zeroed (2F6680..2F669C).
+    /// Hides the plate, releases the helper and the text, and zeroes the
+    /// anchor, both targets, the state word and the exit delay.
     fn clear_plate(&mut self) {
         self.show_bit = false;
         self.hidden = true;
@@ -3990,8 +3914,8 @@ impl MapNameWindow {
         self.countdown = self.phase.word();
     }
 
-    /// USA `CNameWindowPrimitive::SetShow` 2F5370: `+0x1B1` bit 3, and the
-    /// helper's and the text's visible bits while they exist.
+    /// Sets the plate's shown bit, and the helper's and the text's visible
+    /// bits while they exist.
     fn set_show(&mut self, show: bool) {
         self.show_bit = show;
         if self.phase != NamePlatePhase::Dead {
@@ -3999,14 +3923,12 @@ impl MapNameWindow {
         }
     }
 
-    /// USA `CNameWindowPrimitive::Disp` 2F64D0 as `Show` 390758..390788
-    /// calls it: `Init` 2F6180 (`Clear`, the side's alpha base and slope, the
-    /// hold `+0x1AC` = the parameter's frames, a zero-width sprite with
-    /// alpha-0 corners, a fresh helper that is born visible (`CPrimitiveHelper`
-    /// ctor 30E1BC..30E1D4), state 1), the text ramp's end 24.0 and the
-    /// exit ramp 60.0, `SetPosition`, the text, then `Appear` 2F54D0 from
-    /// state 1: targets 12.0 and 24.0, wipe and plate ramp 0, text ramp
-    /// -8.0, state 2, no delay.
+    /// Draws the plate as showing does: set-up (clear, the side's alpha base
+    /// and slope, the hold = the parameter's frames, a zero-width sprite with
+    /// alpha-0 corners, a fresh helper that is born visible, state 1), the
+    /// text ramp's end 24.0 and the exit ramp 60.0, the position, the text,
+    /// then the appear step from state 1: targets 12.0 and 24.0, wipe and
+    /// plate ramp 0, text ramp -8.0, state 2, no delay.
     fn disp(&mut self) {
         self.clear_plate();
         self.anchor_mirror = self.mirror;
@@ -4029,8 +3951,8 @@ impl MapNameWindow {
         self.countdown = self.phase.word();
     }
 
-    /// USA `CNameWindowPrimitive::Disappear` 2F54A0: states 2 and 3 become
-    /// state 4 with a four-call delay; any other state is left alone.
+    /// States 2 and 3 become state 4 with a four-step delay; any other state
+    /// is left alone.
     fn disappear(&mut self) {
         if matches!(
             self.phase,
@@ -4042,8 +3964,8 @@ impl MapNameWindow {
         }
     }
 
-    /// USA `CFieldMapNameDispWindow::Hide` 390650: an appearing or shown
-    /// plate leaves through `Disappear`; any other state is `Clear`ed.
+    /// An appearing or shown plate leaves through the exit delay; any other
+    /// state is cleared.
     pub fn hide(&mut self) {
         if matches!(
             self.phase,
@@ -4055,11 +3977,10 @@ impl MapNameWindow {
         }
     }
 
-    /// One ramp of USA `CNameWindowPrimitive::Process` (the plate's at
-    /// 2F4BA0, the text's at 2F4E18): a positive target is climbed to and a
-    /// negative one is its span counted down to zero; reaching either end
-    /// zeroes the target. The count-down ends only once the ramp has gone
-    /// below zero (`c.lt.s`, 2F4BFC / 2F4E6C), one call after it reads 0.
+    /// One ramp of the plate step (the plate's or the text's): a positive
+    /// target is climbed to and a negative one is its span counted down to
+    /// zero; reaching either end zeroes the target. The count-down ends only
+    /// once the ramp has gone below zero, one step after it reads 0.
     /// Returns the ramp and the span its alpha divides by.
     fn chase(ramp_bits: &mut u32, target_bits: &mut u32, sync: f32) -> (f32, f32) {
         use crate::camera_runtime::r5900;
@@ -4084,17 +4005,15 @@ impl MapNameWindow {
         (ramp, span)
     }
 
-    /// USA `CNameWindowPrimitive::Process` 2F4A70, one Run; `sync` is
-    /// `gfSyncCount`. The arithmetic is the EE's: `mul.s` truncates toward
-    /// zero and `div.s` rounds to nearest (the console dumps'
-    /// model, `findings/ee-division-rounding.md`), so 128 / 24 is 0x40AAAAAB
-    /// and the text settles at alpha 128.
+    /// One plate step per Run; `sync` is the sync count. The arithmetic is
+    /// the EE's: `mul.s` truncates toward zero and `div.s` rounds to nearest,
+    /// so 128 / 24 is 0x40AAAAAB and the text settles at alpha 128.
     pub fn process(&mut self, sync: f32) {
         use crate::camera_runtime::r5900;
-        // 2F4A84..2F4AD8: the exit delay counts calls, not `gfSyncCount`,
-        // and nothing else runs until it ends. Its last call sets the wipe
-        // to 12.0, both ramps to the exit length (`+0x1A0`, 60.0) and both
-        // targets to its negative, then falls into the ramps below.
+        // The exit delay counts steps, not sync units, and nothing else runs
+        // until it ends. Its last step sets the wipe to 12.0, both ramps to
+        // the exit length (60.0) and both targets to its negative, then falls
+        // into the ramps below.
         if self.exit_delay != 0 {
             self.exit_delay -= 1;
             if self.exit_delay != 0 {
@@ -4106,10 +4025,9 @@ impl MapNameWindow {
             self.plate_target_bits = (-name_plate::EXIT_UNITS).to_bits();
             self.text_target_bits = (-name_plate::EXIT_UNITS).to_bits();
         }
-        // 2F4AE0..2F4DFC: the wipe, then the plate's corner alphas. The
-        // sprite's width is written only while the wipe is short of 12.0
-        // (2F4B08..2F4B94), so a plate hidden mid-wipe keeps the width it
-        // had reached.
+        // The wipe, then the plate's corner alphas. The sprite's width is
+        // written only while the wipe is short of 12.0, so a plate hidden
+        // mid-wipe keeps the width it had reached.
         if f32::from_bits(self.plate_target_bits) != 0.0 {
             let mut wipe = f32::from_bits(self.wipe_bits);
             if wipe < name_plate::WIPE_UNITS {
@@ -4124,7 +4042,7 @@ impl MapNameWindow {
             self.wipe_bits = wipe.to_bits();
             let (ramp, span) =
                 Self::chase(&mut self.plate_ramp_bits, &mut self.plate_target_bits, sync);
-            // 2F4C10..2F4D20: corners 0 and 2 take `ramp * (base / span)`;
+            // Corners 0 and 2 take `ramp * (base / span)`;
             // corners 1 and 3 `ramp * ((base + slope * wipe) / span)`.
             let side = usize::from(self.anchor_mirror);
             let base = f32::from(name_plate::PLATE_ALPHA[side]);
@@ -4136,8 +4054,8 @@ impl MapNameWindow {
             );
             self.plate_alpha = [left as i32 as u8, right as i32 as u8];
         }
-        // 2F4E00..2F519C: the glyph sprites' alpha `(128 / span) * max(ramp,
-        // 0)` and their shadows' 0.4 of it (2F4EF8, `0x3ECCCCCD`).
+        // The glyph sprites' alpha `(128 / span) * max(ramp, 0)` and their
+        // shadows' 0.4 of it (`0x3ECCCCCD`).
         if f32::from_bits(self.text_target_bits) != 0.0 {
             let (ramp, span) =
                 Self::chase(&mut self.text_ramp_bits, &mut self.text_target_bits, sync);
@@ -4147,18 +4065,17 @@ impl MapNameWindow {
             self.shadow_alpha =
                 r5900::mul(name_plate::TEXT_SHADOW_SHARE, alpha as f32) as i32 as u8;
         }
-        // 2F5248..2F5328.
+        // The state step.
         let settled = f32::from_bits(self.plate_target_bits) == 0.0
             && f32::from_bits(self.text_target_bits) == 0.0;
         match self.phase {
-            // 2F5270..2F52A0: both ramps home; `SetShow(true)`.
+            // Both ramps home: shown.
             NamePlatePhase::Entering if settled => {
                 self.phase = NamePlatePhase::Holding;
                 self.set_show(true);
             }
-            // 2F52B0..2F52DC: a hold of zero or less never leaves by itself
-            // (`c.le.s`, 2F52BC); a positive one counts `gfSyncCount` down
-            // and calls `Disappear` once it is spent.
+            // A hold of zero or less never leaves by itself; a positive one
+            // counts the sync count down and starts the exit once spent.
             NamePlatePhase::Holding => {
                 let hold = f32::from_bits(self.hold_bits);
                 if hold > 0.0 {
@@ -4169,16 +4086,16 @@ impl MapNameWindow {
                     }
                 }
             }
-            // 2F52F0..2F5320: `SetShow(false)` and `Clear`.
+            // Hidden and cleared.
             NamePlatePhase::Leaving if settled => self.clear_plate(),
             _ => {}
         }
         self.countdown = self.phase.word();
     }
 
-    /// The plate as the overlay consumes it: the primitive's own anchor,
-    /// side and text as `Disp` latched them, and the width and alphas the
-    /// last `Process` wrote. Nothing while the helper is released or hidden.
+    /// The plate as the overlay consumes it: the plate's own anchor, side and
+    /// text as the draw latched them, and the width and alphas the last step
+    /// wrote. Nothing while the helper is released or hidden.
     #[must_use]
     pub fn snapshot(&self) -> Option<MapNameSnapshot> {
         if self.phase == NamePlatePhase::Dead || self.hidden {
@@ -4199,22 +4116,18 @@ impl MapNameWindow {
         })
     }
 
-    /// One Run at `gfSyncCount` 1.0; see [`Self::run_sync`].
+    /// One Run at sync count 1.0; see [`Self::run_sync`].
     pub fn run(&mut self) -> i32 {
         self.run_sync(1.0)
     }
 
-    /// USA `CFieldMapNameDispWindow::Run` 3905C0: a suspended window
-    /// (`+0x1F0` bit 0) and one whose primitive is at state 0 answer 0;
-    /// otherwise `Process` runs, whether or not `SetShow` hid the plate, and
-    /// the window answers 1 once the state word is back at 0. `sync` is
-    /// `gfSyncCount`.
+    /// A suspended window and one whose plate is at state 0 answer 0;
+    /// otherwise the plate steps, whether or not it is hidden, and the window
+    /// answers 1 once the state word is back at 0. `sync` is the sync count.
     ///
-    /// The map-change answer, 3905F4..390600 (1 without `Process` once the
-    /// displayed map `gpBackGround+4` differs from the one `Show` stored at
-    /// `+0x1EC`), is taken by the window manager's Run before it calls this;
-    /// `CRadiSceneAfter::Run` (USA2C4CF8..2C4D44) deletes a window whose Run
-    /// answers non-zero.
+    /// The map-change answer (1 without a step once the displayed map differs
+    /// from the one shown) is taken by the window manager's Run before it
+    /// calls this; the scene deletes a window whose Run answers non-zero.
     pub fn run_sync(&mut self, sync: f32) -> i32 {
         if self.suspended {
             return 0;
@@ -4228,10 +4141,10 @@ impl MapNameWindow {
         i32::from(self.phase == NamePlatePhase::Dead)
     }
 
-    /// USA `CFieldMapNameDispWindow::SendMessage` 3907A0 (jump table
-    /// 3C04B0): 3 and 4 are `SetShow`, 5 publishes the result, 7 stores the
-    /// parameter, 8 and 9 set and clear the suspend bit, 0x0B is `Show`,
-    /// 0x0C `Hide`, 0x0D the status; 6, 10 and anything else answer 0.
+    /// Window messages: 3 and 4 set the shown bit, 5 publishes the result, 7
+    /// stores the parameter, 8 and 9 set and clear the suspend bit, 0x0B
+    /// shows, 0x0C hides, 0x0D answers the status; 6, 10 and anything else
+    /// answer 0.
     pub fn send(&mut self, message: i32) -> bool {
         match message {
             3 => {
@@ -4271,8 +4184,7 @@ impl MapNameWindow {
         }
     }
 
-    /// Message 0x0D (USA 390928..390998): bit 0 is the primitive's shown bit
-    /// (`+0x1B9` bit 3), bit 1 the suspend bit.
+    /// Message 0x0D: bit 0 is the plate's shown bit, bit 1 the suspend bit.
     #[must_use]
     pub const fn window_status(&self) -> i32 {
         (self.show_bit as i32) | ((self.suspended as i32) << 1)

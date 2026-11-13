@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn native_queries_share_owner_but_apply_distinct_effect_masks() {
+fn queries_share_an_owner_but_apply_distinct_effect_masks() {
     let manager = SpecialEffectCollection {
         equipment_owned: false,
         run_halt: 0,

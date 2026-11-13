@@ -59,7 +59,7 @@ fn cleanup_flag_22() -> Arc<[u8]> {
 }
 
 #[test]
-fn detach_stop_runs_mode_3_cleanup_and_preserves_native_slot_gates() -> io::Result<()> {
+fn detach_stop_runs_mode_3_cleanup_and_preserves_slot_gates() -> io::Result<()> {
     let payload = endless();
     let mut host = Scripts::default();
     for key in [(1, 1), (3, 23), (3, 257), (3, 297), (3, 298)] {

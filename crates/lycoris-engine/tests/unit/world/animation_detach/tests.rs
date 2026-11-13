@@ -66,8 +66,8 @@ fn detaching_a_running_cached_sub_jumps_to_zero_in_mode0_cleanup() -> io::Result
         20.0,
         true,
     )?;
-    // DetachData 28E82C frees the row the sub ran; 28E848's mode0 loop then
-    // calls DeleteThis through the freed row.
+    // Detaching the data frees the row the sub ran; the mode 0 loop then
+    // deletes through the freed row.
     let error = world
         .detach_animation_slots_with_scripts(&mut EmptyAssets, None, id, 1 << 3)
         .unwrap_err();

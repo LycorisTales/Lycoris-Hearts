@@ -1,4 +1,4 @@
-//! USA walked-exit consumer. Contact comes from the completed floor query.
+//! Walked-exit consumer. Contact comes from the completed floor query.
 use super::{EventAssets, PendingScriptStart, World, map_change};
 use crate::{
     actors::ActorId,
@@ -17,8 +17,8 @@ pub struct FieldTransition {
     pub attach_data_held: bool,
 }
 
-/// USA equipment manager +330/+33A: five character identities, each owning
-/// two independent counted model and linked-animation references.
+/// One of the equipment manager's five character identities, each owning two
+/// independent counted model and linked-animation references.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct PartyWeaponPreload {
@@ -46,11 +46,11 @@ impl World {
         if let Some(transition) = self.field_transition {
             return self.advance_field_transition(assets, player, transition);
         }
-        // Everything below is CGame::ChangeMap 3872F0. Its only callers are
-        // CharacterControlByJoyPad's kick branch (3881C8) and its tail
-        // (388C10, skipped when CheckAround started a talk); this Run's
-        // `run_field_control` records whether it reached one. Taken first so
-        // a Run without field control never sees a stale request.
+        // Everything below is the map change. It is reached only from the
+        // pad control's kick branch and its tail (skipped when a talk
+        // started); this Run's `run_field_control` records whether it reached
+        // one. Taken first so a Run without field control never sees a stale
+        // request.
         if !std::mem::take(&mut self.application.field_game.change_map) {
             return Ok(());
         }
@@ -100,7 +100,7 @@ impl World {
                     option: stage.preload_only,
                 },
             )?;
-            // USA writes current map, not destination, into cfg+84A here.
+            // The entry context takes the current map, not the destination, here.
             self.entry_context.set_map(map as u16);
             self.entry_context.set_stand(u32::from(stage.entrance));
         }
@@ -130,8 +130,8 @@ impl World {
         Ok(())
     }
 
-    /// USA387508..387604: use exit+250 stand yaw, fall back to exit,
-    /// smooth rotate by yaw+PI, and request EzLasting3 unless pending motion2.
+    /// Uses stand exit+250's yaw, falling back to stand exit, smooth-rotates
+    /// by yaw+PI, and requests lasting Ez motion 3 unless motion 2 is pending.
     fn prepare_walked_exit(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -171,8 +171,8 @@ impl World {
             .actors
             .find(u32::from(self.policy.current_character), 0);
         if let Some(hero) = hero {
-            // Native checks the pending immediate/lasting motion byte, not
-            // the running clip. Field lasting is the owned pending path.
+            // The pending immediate/lasting motion byte is checked, not the
+            // running clip. Field lasting is the owned pending path.
             let motion2 = self.actors.get(hero).is_some_and(|actor| {
                 actor
                     .animation
@@ -195,8 +195,8 @@ impl World {
         Ok(())
     }
 
-    /// USA296490: five party slots, up to two equipped kind1 weapons each.
-    /// Native sorts the two modeling entities before submitting selector1 loads.
+    /// Five party slots, up to two equipped kind 1 weapons each. The two
+    /// modelling entities are sorted before the selector 1 loads are submitted.
     pub(super) fn preload_field_party_weapons(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -223,8 +223,8 @@ impl World {
                 continue;
             }
             let Some(person) = seed.state.people.get(u32::from(character)) else {
-                // USA29659C skips the weapon walk when the personal record
-                // is absent. An unchanged character retains its old slots.
+                // The weapon walk is skipped when the personal record is
+                // absent. An unchanged character retains its old slots.
                 if self.field_party_weapon_preloads[slot].character == character {
                     wanted[slot].weapons = self.field_party_weapon_preloads[slot].weapons;
                 }
@@ -308,8 +308,8 @@ impl World {
                     );
                 }
                 if character != 0 {
-                    // USA296718 ignores the native admission result, then
-                    // stores the selector. Preserve that refusal behavior.
+                    // The load's admission result is ignored, then the
+                    // selector is stored. Preserve that refusal behavior.
                     self.model_resources.load_model(
                         Key {
                             character,
@@ -338,7 +338,7 @@ impl World {
         }
     }
 
-    /// Step2's busy bit0 arm enters Step3, not the time/schedule Step4.
+    /// Step 2's busy bit-0 arm enters step 3, not the time/schedule step 4.
     fn advance_field_transition(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -347,13 +347,13 @@ impl World {
     ) -> io::Result<()> {
         match transition.state {
             1 => {
-                // USA384648: every state1 Run enables DataCenter fast.
+                // Every state 1 Run enables fast data loading.
                 self.model_resources.set_fast(true);
-                // USA384658 consumes Step2's pending map-request bit before
-                // either waiting on the fade or trying ChangeMap.
+                // Step 2's pending map-request bit is consumed before either
+                // waiting on the fade or trying the map change.
                 self.application.flags_174 &= !1;
-                // USA 384664..3846C0 records a held existing fade once, then
-                // permits it; an active fade must first reach its endpoint.
+                // A held existing fade is recorded once, then permitted; an
+                // active fade must first reach its endpoint.
                 let working = self.fade.get(0).map_or(0, |fade| fade.working()) & 3;
                 if working == 3 && !transition.fade_seen_held {
                     transition.fade_seen_held = true;
@@ -361,13 +361,13 @@ impl World {
                     transition.fade_seen_held = false;
                     transition.state = match map_change::change_map(self, 1, 0x7f) {
                         map_change::ChangeMapResult::Started => {
-                            // USA384728: a successful ChangeMap releases the
-                            // scene camera hold; a refused request does not.
+                            // A successful map change releases the scene
+                            // camera hold; a refused request does not.
                             self.clock_environment.camera_halted = false;
                             transition.attach_data_held = true;
                             2
                         }
-                        // Native 3846F8 handles every refused start by exiting.
+                        // Every refused start exits.
                         _ => 5,
                     };
                 }
@@ -396,27 +396,27 @@ impl World {
                 }
             }
             4 => {
-                // USA3847E0..384818 permits early return only if the authored
-                // script has cleared99. A busy map plus99 always holds.
+                // Early return is permitted only if the authored script has
+                // cleared flag 99. A busy map plus flag 99 always holds.
                 let flag99 = self
                     .session_seed
                     .as_ref()
                     .is_some_and(|seed| seed.state.flags.get(99));
                 let low6 = self.background_mode_low6();
                 if low6 == 0 || !flag99 {
-                    // Step3 registers now; the host reads disc29 before the next Run.
+                    // Step 3 registers now; the host reads disc29 before the next Run.
                     self.request_battle_preload_application_task();
                     transition.state = 5;
                 }
             }
             5 => {
                 self.model_resources.set_fast(false);
-                // USA384910 re-enables ordinary field control at Step3's tail.
+                // Ordinary field control is re-enabled at step 3's tail.
                 self.application.flags_176 |= 8;
                 self.field_transition = None;
                 return Ok(());
             }
-            _ => return Err(io::Error::other("invalid USA Step3 field transition state")),
+            _ => return Err(io::Error::other("invalid step 3 field transition state")),
         }
         self.field_transition = Some(transition);
         Ok(())

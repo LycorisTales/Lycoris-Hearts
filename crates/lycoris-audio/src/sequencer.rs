@@ -6,7 +6,7 @@ use std::{io, mem::size_of};
 mod lfo;
 use lfo::{CsmRandom, LfoState};
 
-/// `Csm_ .rodata 0x59CC`: 108 halfwords, one per folded note index. The SPU2
+/// The synth driver's pitch table: 108 halfwords, one per folded note index. The SPU2
 /// plays the sample at `48000 * TABLE[n] / 0x1000` Hz.
 pub const PITCH_TABLE: [u16; 108] = [
     0x0085, 0x008d, 0x0096, 0x009f, 0x00a8, 0x00b2, 0x00bd, 0x00c8, 0x00d4, 0x00e1, 0x00ee, 0x00fc,
@@ -20,34 +20,34 @@ pub const PITCH_TABLE: [u16; 108] = [
     0x85f0, 0x8de0, 0x9650, 0x9f40, 0xa8b8, 0xb2c0, 0xbd68, 0xc8a8, 0xd498, 0xe138, 0xeea0, 0xfcd0,
 ];
 
-/// `Csd_` accumulates this many units per tick.
+/// The sequence driver accumulates this many units per tick.
 pub const TICK_UNIT: u32 = 0x1_0000;
-/// The tempo the increment is expressed against (`Csd_ 0x004CE8`).
+/// The tempo the increment is expressed against.
 pub const TEMPO_REFERENCE: u32 = 75;
-/// Slot `+0x10`, the retime controller's value at init (`Csd_ 0x004D04`).
+/// The retime controller's value at slot init.
 pub const DEFAULT_RETIME: u8 = 64;
-/// `Csm_` track records, `.bss 0x6D40` stride `0x3C` to the end of `.bss`.
+/// The synth driver's track records.
 pub const TRACK_RECORDS: usize = 128;
-/// `Csd_` sequence slots, `0x0101B0` stride `0x90`.
+/// The sequence driver's sequence slots.
 pub const SEQUENCE_SLOTS: usize = 48;
 /// SPU2 voices, 24 per core.
 pub const VOICE_COUNT: usize = 48;
-/// `Csd_`'s note-off table.
+/// The sequence driver's note-off table.
 pub const NOTE_OFF_ENTRIES: usize = 64;
-/// `Csd_ 0x000C40`: a fifth `0x7C` is ignored.
+/// Loop nesting depth: a fifth `0x7C` is ignored.
 pub const LOOP_DEPTH: usize = 4;
 /// Commands one track may run inside one tick before the run is cut short.
 /// The module has no such limit; a zero-delay `0x7C`/`0x7D 0` pair would spin
-/// for ever, so this port bounds it and says so.
+/// for ever, so it is bounded here and reported.
 pub const COMMANDS_PER_TICK: usize = 4096;
 
-/// `Csd_`'s per-slot ramp records, `slot+0x20 + 16*i` for `i` in `0..7`
-/// (`Csd_ 0x00039C`-`0x000478`, the memset of 112 bytes at `0x004D28`).
+/// The sequence driver's per-slot ramp records, seven 16-byte records cleared
+/// together when a slot starts.
 pub const SLOT_RAMPS: usize = 7;
 
 pub const VOLUME_RAMP: usize = 6;
-/// The value the volume ramp settles at (`Csd_ 0x004D5C` writes `0x7F` as the
-/// play-path target).
+/// The value the volume ramp settles at (the play path writes `0x7F` as its
+/// target).
 pub const VOLUME_RAMP_FULL: i16 = 0x7f;
 
 fn invalid(message: &str) -> io::Error {
@@ -75,7 +75,7 @@ pub fn ticks_per_frame_units(tempo: u8, retime: u8) -> u32 {
     tick_increment(tempo, retime)
 }
 
-/// `Csm_ sub_000E64` `0x000FC4`-`0x000FF0`: fold by octaves into `0 < n < 84`.
+/// Fold by octaves into `0 < n < 84`.
 fn fold_note(mut note: i32) -> i32 {
     while note <= 0 {
         note += 12;
@@ -86,7 +86,7 @@ fn fold_note(mut note: i32) -> i32 {
     note
 }
 
-/// `Csm_ sub_000E64` `0x00100C`-`0x001078`.
+/// The pitch for a note from the pitch table.
 ///
 /// `note` is the already-summed integer index and `fine` the signed
 /// sixty-fourths accumulator `a2`; the sign of `a2` picks which neighbour the
@@ -108,13 +108,13 @@ pub fn pitch_from_table(note: i32, fine: i32) -> u16 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SeParams {
-    /// Unused by `Csm_`'s track record; carried so a report can show it.
+    /// Unused by the track record; carried so a report can show it.
     pub p5: i32,
-    /// Track `+0x27`, a level factor.
+    /// A level factor.
     pub p6: u8,
-    /// Track `+0x2C`, a pan offset around `0x40`.
+    /// A pan offset around `0x40`.
     pub p7: u8,
-    /// Track `+0x1A`, a pitch offset in units of `12/128` semitone.
+    /// A pitch offset in units of `12/128` semitone.
     pub p8: i16,
 }
 
@@ -127,8 +127,8 @@ pub struct PlaySe {
     pub id: u32,
 
     pub packed: u32,
-    /// Whether Command75 selected a character (mode 1) or background (mode 2) node.
-    /// Resolved sources carry native stereo gains; unresolved sources retain
+    /// Whether command 0x75 selected a character (mode 1) or background (mode
+    /// 2) node. Resolved sources carry stereo gains; unresolved sources retain
     /// the explicit positional diagnostic.
     pub positional: bool,
     pub spatial: Option<lycoris_engine::world::audio::SpatialVolume>,
@@ -146,7 +146,7 @@ pub enum DropReason {
     NoZone,
     /// The zone's sample offset is outside its bank's ADPCM area.
     NoBody,
-    /// Every voice was busy and none had a worse priority (`Csm_ 0x003988`).
+    /// Every voice was busy and none had a worse priority.
     NoVoice,
 }
 
@@ -161,7 +161,7 @@ pub enum VoiceEvent {
         note: u8,
         velocity: u8,
         /// The 14-bit program the note resolved through, so a report can name
-        /// what `Csm_ sub_002E30` actually found.
+        /// what the program lookup actually found.
         program: u16,
         /// Byte offset of the chosen zone inside its bank's container.
         zone_offset: usize,
@@ -171,7 +171,7 @@ pub enum VoiceEvent {
     KeyOff { voice: usize },
     /// The voice was taken for a more important note and must stop at once.
     Stolen { voice: usize },
-    /// A dirty pitch bit rewrote a live voice (`Csm_ sub_00048C`).
+    /// A dirty pitch bit rewrote a live voice.
     Retune { voice: usize, pitch: u16 },
     /// A dirty level bit rewrote a live voice.
     Relevel { voice: usize, voll: i16, volr: i16 },
@@ -186,7 +186,7 @@ pub enum VoiceEvent {
     SequenceEnd { sequence: usize },
 }
 
-/// A behaviour the module has and this port does not.
+/// A behaviour the module has and this sequencer does not.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Diagnostic {
@@ -199,39 +199,38 @@ pub struct Diagnostic {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TrackRecord {
-    /// `+0x00`: bit 3 mute, bit 4 keyboard pan, bit 5 portamento.
+    /// Bit 3 mute, bit 4 keyboard pan, bit 5 portamento.
     pub flags: u16,
     pub spatial: Option<lycoris_engine::world::audio::SpatialVolume>,
-    /// `+0x08`: `C0`'s low 14 bits, controller `0x20`'s bits 14..18.
+    /// `C0`'s low 14 bits, controller `0x20`'s bits 14..18.
     pub program: u32,
-    /// `+0x10..+0x17`.
+    /// The ADSR keep/override pair.
     pub adsr: AdsrOverride,
     pub bend: i16,
     pub p8: i16,
     pub bend_range: u8,
     pub p8_range: u8,
     pub detune: i8,
-    /// `+0x1F`, summed into the fine accumulator beside the detune.
+    /// Summed into the fine accumulator beside the detune.
     pub fine_offset: i8,
-    /// Controllers01..04: native track +20/+22/+23/+24.
+    /// Controllers 0x01..0x04 set the LFO delay, depth, speed and fade.
     pub lfo_delay: u16,
     pub lfo_depth: u8,
     pub lfo_speed: u8,
     pub lfo_fade: u8,
-    /// Controllers0D/17: native track +31/+32.
+    /// Controllers 0x0D/0x17 set the random fine and velocity.
     pub random_fine: u8,
     pub random_velocity: u8,
     pub volume: u8,
     pub expression: u8,
     pub p6: u8,
-    /// `+0x28`, controller `0x10` (`Csm_ 0x002240`). No sequence record in
-    /// either corpus sends it; `Csd_`'s ramp 2 does, seeded `0x7F`
-    /// (`Csd_ 0x004D48`).
+    /// Controller `0x10`. No sequence record on either disc sends it; the
+    /// sequence driver's ramp 2 does, seeded `0x7F`.
     pub level_a: u8,
-    /// `+0x29`, controller `0x12` (`Csm_ 0x0022AC`). This is the **sequence
-    /// volume**: `Csd_`'s ramp 6 broadcasts it to every track of a slot once a
-    /// frame, and a `StopSe` fade is exactly that ramp walking to zero. It
-    /// enters the level at [`Synth::volumes`]' third stage.
+    /// Controller `0x12`, the **sequence volume**: the sequence driver's ramp
+    /// 6 broadcasts it to every track of a slot once a frame, and a `StopSe`
+    /// fade is exactly that ramp walking to zero. It enters the level at
+    /// [`Synth::volumes`]' third stage.
     pub level_b: u8,
     pub pressure: u8,
     pub pan: u8,
@@ -246,13 +245,13 @@ pub struct TrackRecord {
     pub priority: u8,
     /// Which loaded bank the sequence came from.
     pub bank: usize,
-    /// `+0x02`: bit 0 pitch, bit 1 level, bit 2 ADSR, bit 3 override.
+    /// Dirty bits: bit 0 pitch, bit 1 level, bit 2 ADSR, bit 3 override.
     pub dirty: u8,
     used: bool,
 }
 
 impl Default for TrackRecord {
-    /// `Csm::14` `0x004428`'s initial values.
+    /// The synth driver's initial track values.
     fn default() -> Self {
         Self {
             flags: 0,
@@ -302,45 +301,45 @@ impl TrackRecord {
     }
 }
 
-/// `Csm_` voice record, `0x5CC0 + 0x48 * voice`; the fields the pitch, level and
-/// pan routines read.
+/// The synth driver's voice record: the fields the pitch, level and pan
+/// routines read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 struct VoiceRecord {
     active: bool,
     sequence: usize,
     track: usize,
-    /// `+0x02`.
+    /// The note playing.
     note: u8,
-    /// `+0x03`.
+    /// The note's velocity.
     velocity: u8,
-    /// `+0x13`/`+0x14`, advanced once per Csm frame and seeded at note-on.
+    /// Advanced once per synth frame and seeded at note-on.
     portamento_counter: u8,
     start_note: u8,
     /// Articulation `+0x08`, used when the zone has flag 0x40.
     zone_portamento_time: u8,
-    /// `+0x23`, the zone's fine tune.
+    /// The zone's fine tune.
     zone_fine: i8,
-    /// `+0x22`, the zone's coarse tune.
+    /// The zone's coarse tune.
     zone_coarse: i8,
-    /// `+0x0A`, the zone's flag byte; bits 0..1 are the velocity curve.
+    /// The zone's flag byte; bits 0..1 are the velocity curve.
     zone_flags: u8,
-    /// `+0x20`/`+0x21`.
+    /// The left and right volumes.
     volume_left: u8,
     volume_right: u8,
-    /// `+0x24`, seeded from the articulation level.
+    /// Seeded from the articulation level.
     art_level: u8,
-    /// `+0x25`, the articulation pan.
+    /// The articulation pan.
     art_pan: u8,
-    /// `+0x16`, the wet-route byte.
+    /// The wet-route byte.
     wet: u8,
-    /// `+0x17`, the reverb split's level factor.
+    /// The reverb split's level factor.
     level_factor: u8,
-    /// `+0x09`, the signed random fine byte stored at31F8/321C.
+    /// The signed random fine byte stored at note-on.
     random_fine: i8,
     lfo: LfoState,
-    /// `+0x26`, the modulation output. No articulation in either corpus carries
-    /// a modulation list, so it stays zero.
+    /// The modulation output. No articulation on either disc carries a
+    /// modulation list, so it stays zero.
     modulation: i16,
 }
 
@@ -357,7 +356,7 @@ struct StartVoice {
     velocity: u8,
 }
 
-/// What one [`LevelRamp::step`] did, which is `Csd_ sub_04AC`'s return value.
+/// The sequence driver's level ramps and what one [`LevelRamp::step`] did.
 pub use lycoris_engine::native_audio_ramp::{LevelRamp, RampState};
 
 /// One `0x7C` frame: where to jump back to and how many passes are left.
@@ -365,7 +364,7 @@ pub use lycoris_engine::native_audio_ramp::{LevelRamp, RampState};
 #[serde(default)]
 struct LoopFrame {
     pc: usize,
-    /// `Csd_ 0x000C94` stores `0xFF` as "not yet initialised".
+    /// `0xFF` means "not yet initialised".
     counter: u8,
 }
 
@@ -379,13 +378,13 @@ struct TrackCursor {
     stack: [LoopFrame; LOOP_DEPTH],
     depth: usize,
     counter: u16,
-    /// Csd track +21/+22: probability and signed cumulative gate drift.
+    /// Gate humanising: probability and signed cumulative gate drift.
     gate_probability: u8,
     gate_drift: i8,
     ended: bool,
 }
 
-/// One scheduled note-off, `Csd_`'s 64-entry table.
+/// One scheduled note-off in the 64-entry table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct PendingNoteOff {
     track: usize,
@@ -393,7 +392,7 @@ struct PendingNoteOff {
     remaining: u32,
 }
 
-/// One `Csd_` sequence slot.
+/// One sequence slot.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct SequenceSlot {
     id: usize,
@@ -410,22 +409,23 @@ struct SequenceSlot {
     retime: u8,
     increment: u32,
     accumulator: u32,
-    /// Ramp 6, `slot+0x80`: `Csm_` controller `0x12` into every track's
-    /// `+0x29`. A `StopSe` fade walks it to zero.
+    /// Ramp 6: controller `0x12` into every track's sequence volume. A
+    /// `StopSe` fade walks it to zero.
     volume: LevelRamp,
-    /// Csd ramp0 -> Csm controller0E/p6. Zero mutes without tearing down.
+    /// Ramp 0: controller 0x0E, the track's `p6`. Zero mutes without tearing
+    /// down.
     field_volume: LevelRamp,
 
     restore_volume: u8,
     pushed: bool,
-    /// `[slot+0x00]`'s bit 31: the slot is stopping and the **next** frame's
-    /// walk tears it down (`Csd_ 0x0000FC`-`0x000120`).
+    /// The slot's stop bit: the slot is stopping and the **next** frame's
+    /// walk tears it down.
     stop_pending: bool,
     tracks: Vec<TrackCursor>,
     note_offs: Vec<PendingNoteOff>,
 }
 
-/// What one `Csd_` sequence slot holds, for status reports.
+/// What one sequence slot holds, for status reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SequenceInfo {
     pub id: usize,
@@ -445,28 +445,28 @@ pub struct SequenceInfo {
     pub increment: u32,
     pub tracks: usize,
     pub pending_note_offs: usize,
-    /// Ramp 6's current value, `0..=0x7F`: the sequence volume every track's
-    /// `+0x29` carries into [`Synth::volumes`]' third stage.
+    /// Ramp 6's current value, `0..=0x7F`: the sequence volume every track
+    /// carries into [`Synth::volumes`]' third stage.
     pub volume: i16,
     /// A fade is walking the volume ramp down, or a zero-fade stop is waiting
     /// for the next frame.
     pub stopping: bool,
 }
 
-/// The IOP sound driver: `Csd_`'s sequence slots over `Csm_`'s tracks, voices
-/// and free-voice ring.
+/// The IOP sound driver: the sequence driver's slots over the synth driver's
+/// tracks, voices and free-voice ring.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Synth {
     tracks: Vec<TrackRecord>,
     voices: Vec<VoiceRecord>,
-    /// `Csm_ 0x6AC4`-`0x6AF4`: a 49-slot byte ring of released voices, read at
-    /// `[0x6AFC]` and written at `[0x6AF8]`. Empty when the two meet.
+    /// A 49-slot byte ring of released voices with separate read and write
+    /// cursors. Empty when the two meet.
     free: std::collections::VecDeque<usize>,
     sequences: Vec<Option<SequenceSlot>>,
-    /// `[0x6A8C..0x6A8F]`: speaker mode, master fine, master level, master
-    /// coarse. Every savestate reads `0, 0, 0x7F, 0`.
+    /// Speaker mode, master fine, master level, master coarse; normally
+    /// `0, 0, 0x7F, 0`.
     pub speaker_mode: u8,
     pub master_fine: i8,
     pub master_level: u8,
@@ -477,7 +477,7 @@ pub struct Synth {
     accuracy_gap: Option<(&'static str, String)>,
     /// The caller owns admitted physical wet cores and consumes Mixer buses.
     qualified_reverb: bool,
-    /// USA Csm BSS6A4C/6A4E; Csd ordinal35 imports this same generator.
+    /// The synth driver's random generator, which the sequence driver shares.
     csm_random: CsmRandom,
 }
 
@@ -492,9 +492,8 @@ impl Synth {
         Self {
             tracks: vec![TrackRecord::default(); TRACK_RECORDS],
             voices: vec![VoiceRecord::default(); VOICE_COUNT],
-            // `Csm_ 0x00431C`-`0x004358` fills `[0x6AC5 + i] = i` for i in
-            // 0..47 and starts the read cursor there, so a fresh driver hands
-            // out 0, 1, ... 47 and thereafter release order.
+            // The ring starts filled with 0..47 in order, so a fresh driver
+            // hands out 0, 1, ... 47 and thereafter release order.
             free: (0..VOICE_COUNT).collect(),
             sequences: vec![None; SEQUENCE_SLOTS],
             speaker_mode: 0,
@@ -515,16 +514,16 @@ impl Synth {
     pub fn diagnostics(&self) -> &[Diagnostic] {
         &self.diagnostics
     }
-    /// Enable only after the caller admits the actual native reverb profile
+    /// Enable only after the caller admits the actual reverb profile
     /// and consumes the physical wet buses. This does not admit unrelated
     /// system, random or modulation commands.
     pub fn set_qualified_reverb(&mut self, enabled: bool) {
         self.qualified_reverb = enabled;
     }
-    /// USA Csm2AF8..2B10 stores speaker6A8C and sets global volume-dirty8.
-    /// Frame594..5B4 applies that write to every keyed voice. Retain it as
-    /// each used track's equivalent volume-dirty2 until the next driver wake.
-    /// SB preserves the entire low byte; the source does not mask it to two bits.
+    /// Stores the speaker mode and sets the global volume-dirty bit, which the
+    /// next frame applies to every keyed voice; it is kept as each used
+    /// track's volume-dirty bit until the next driver wake. The whole low byte
+    /// is stored, not masked to two bits.
     pub fn set_native_speaker_mode(&mut self, mode: u8) {
         self.speaker_mode = mode;
         for track in &mut self.tracks {
@@ -564,8 +563,8 @@ impl Synth {
             stopping: sequence.stop_pending || sequence.volume.running(),
         })
     }
-    /// Csd FindHandle compares the unmarked incarnation, so a volume fade
-    /// remains query-live until its actual frame sets stop_pending/bit31.
+    /// The handle lookup compares the unmarked incarnation, so a volume fade
+    /// remains query-live until its actual frame sets `stop_pending`.
     pub fn native_handle_active(&self, slot: usize) -> bool {
         self.sequences
             .get(slot)
@@ -573,8 +572,8 @@ impl Synth {
             .is_some_and(|sequence| !sequence.stop_pending)
     }
 
-    /// Sequences of one type currently playing, the count `Csd_ 0x000604` takes
-    /// when a newcomer starts.
+    /// Sequences of one type currently playing, the count the same-type policy
+    /// takes when a newcomer starts.
     pub fn playing_of_kind(&self, kind: u16) -> usize {
         self.sequences
             .iter()
@@ -837,7 +836,7 @@ impl Synth {
 
     /// Start one sequence record, the `PlaySe` path.
     ///
-    /// Returns the `Csd_` slot it took, or `None` when no slot or no track
+    /// Returns the sequence slot it took, or `None` when no slot or no track
     /// range was free. The container is parsed here, once per sound; a note-on
     /// afterwards costs a program lookup and a slice.
     pub fn play_se(&mut self, banks: &SeBankSet, request: &PlaySe) -> io::Result<Option<usize>> {
@@ -869,7 +868,7 @@ impl Synth {
         let mut cursors = Vec::new();
         cursors.try_reserve(usize::from(record.track_count))?;
         for index in 0..record.track_offsets.len() {
-            // Csd_ 0x000890 skips a null stream and 0x0010B4 counts it as ended.
+            // A null stream is skipped and counts as ended.
             if record.track_absent(index) {
                 cursors.push(TrackCursor {
                     commands: Vec::new(),
@@ -912,8 +911,8 @@ impl Synth {
             );
             return Ok(None);
         };
-        // Csd_ PlaySe calls the same-type policy at 0x004C94, after
-        // selecting a free sequence slot and before reserving track records.
+        // The same-type policy runs after selecting a free sequence slot and
+        // before reserving track records.
         if !self.admit_sequence_kind(record.field_06, record.field_08) {
             return Ok(None);
         }
@@ -971,8 +970,9 @@ impl Synth {
         Ok(Some(slot))
     }
 
-    /// Actual Csi/Csd PlaySe argument7 seeds Csm track's initial reverb lock
-    /// and send. The EE bound path sets bit7; the unbound path supplies zero.
+    /// The play request's seventh argument seeds the track's initial reverb
+    /// lock and send. The EE bound path sets bit 7; the unbound path supplies
+    /// zero.
     /// No note executes until frame(), so this runs before its first key-on.
     pub fn play_native_se(
         &mut self,
@@ -988,8 +988,8 @@ impl Synth {
                 .and_then(Option::as_ref)
                 .ok_or_else(|| invalid("admitted native sequence was not published"))?;
             if reverb & 0x80 != 0 {
-                // Csm TrackInit0x4558..0x4578 only overrides the cold
-                // track when argument7 carries the bit7 trigger.
+                // Track init only overrides the cold track when the seventh
+                // argument carries the bit 7 trigger.
                 for cursor in &sequence.tracks {
                     let track = &mut self.tracks[cursor.record];
                     track.reverb_lock = 1;
@@ -1000,10 +1000,10 @@ impl Synth {
         Ok(slot)
     }
 
-    /// Csd_ 0x000604..0x000708: bound same-type polyphony. Type zero
-    /// bypasses the limit; positive types below 0x300 allow type/16 voices
-    /// (at least one). The comparison uses signed priority bytes and retains
-    /// the first strictly greatest priority, unlike Csm_'s SPU voice stealing.
+    /// Bound same-type polyphony. Type zero bypasses the limit; positive types
+    /// below 0x300 allow type/16 voices (at least one). The comparison uses
+    /// signed priority bytes and retains the first strictly greatest
+    /// priority, unlike the synth driver's SPU voice stealing.
     fn admit_sequence_kind(&mut self, kind: u16, priority: u8) -> bool {
         if kind == 0 {
             return true;
@@ -1043,13 +1043,13 @@ impl Synth {
             return false;
         }
         if let Some(slot) = victim {
-            // Native marks bit31; the next frame tears down the older slot.
+            // The stop bit is set; the next frame tears down the older slot.
             self.begin_stop(slot, 0);
         }
         true
     }
 
-    /// First-fit run of free `Csm_` track records.
+    /// First-fit run of free track records.
     fn reserve_tracks(&self, count: usize) -> Option<usize> {
         if count == 0 || count > TRACK_RECORDS {
             return None;
@@ -1076,9 +1076,9 @@ impl Synth {
         self.stop_se((class & 7) << 28, 0x7000_0000, fade)
     }
 
-    /// USA2DDFF0/2DDF70 excludes class5; driver12DD50/12DC90 is idempotent
-    /// per live handle. New SE have no push latch and remain audible in Camp.
-    /// RPC21 -> Csi574 -> Csd512C writes ramp0 target/duration, not ramp6.
+    /// Excludes class 5; pushing is idempotent per live handle. New SE have
+    /// no push latch and remain audible in Camp. The push request writes ramp
+    /// 0's target/duration, not ramp 6's.
     pub fn stack_se(&mut self, pushed: bool, fade: u32) -> usize {
         let mut matched = 0;
         for sequence in self.sequences.iter_mut().flatten() {
@@ -1099,8 +1099,9 @@ impl Synth {
         matched
     }
 
-    /// Csi/Csd operate on one resolved incarnation. EE already performs its
-    /// class gate; repeating the manager-wide class5 exclusion here is wrong.
+    /// The driver operates on one resolved incarnation. The EE already
+    /// performs its class gate; repeating the manager-wide class 5 exclusion
+    /// here would be wrong.
     pub fn stack_native_se(&mut self, slot: usize, pushed: bool, fade: u16) -> io::Result<()> {
         let sequence = self
             .sequences
@@ -1126,7 +1127,7 @@ impl Synth {
         Ok(())
     }
 
-    /// Native StopSe targets a resolved handle, even when multiple sequences
+    /// `StopSe` targets a resolved handle, even when multiple sequences
     /// have the same SE key. Ramp/zero-stop processing remains frame-driven.
     pub fn stop_native_se(&mut self, slot: usize, fade: u16) -> io::Result<()> {
         if self.sequences.get(slot).and_then(Option::as_ref).is_none() {
@@ -1197,9 +1198,9 @@ impl Synth {
         self.events.push(VoiceEvent::SequenceEnd { sequence: slot });
     }
 
-    // --- the free-voice ring, `Csm_ sub_0038D0` ----------------------------
+    // --- the free-voice ring ------------------------------------------------
 
-    /// Push a voice back on the ring, `Csm_ sub_0036F4` `0x0037B4`.
+    /// Push a voice back on the ring.
     fn release_voice(&mut self, voice: usize) {
         if let Some(record) = self.voices.get_mut(voice) {
             if !record.active {
@@ -1212,7 +1213,7 @@ impl Synth {
         }
     }
 
-    /// `Csm_ sub_0038D0`: pop the free ring; when it is empty, find the voice
+    /// Pop the free ring; when it is empty, find the voice
     /// whose track priority byte is numerically greatest — ties resolved to the
     /// **highest** voice index, because the scan keeps updating on `>=` — and
     /// steal it only when the new note's priority is strictly smaller.
@@ -1251,13 +1252,13 @@ impl Synth {
     }
 
     /// One 60 Hz engine frame: advance every sequence clock, run the ticks it
-    /// crosses, then recompute the dirty voices as the frame routine does
-    /// (`Csm::7` `0x0001B4`). Returns every event of this frame, in order,
+    /// crosses, then recompute the dirty voices as the synth driver's frame
+    /// routine does. Returns every event of this frame, in order,
     /// including any [`Self::begin_frame`] left in place.
     pub fn frame(&mut self, banks: &SeBankSet) -> &[VoiceEvent] {
         for slot in 0..self.sequences.len() {
-            // `Csd_ 0x0000FC`-`0x000120`: the walk reads `[slot+0x00]` first,
-            // and a negative word — the stop bit — runs the teardown instead
+            // The walk reads the slot's first word first, and a negative
+            // word — the stop bit — runs the teardown instead
             // of the slot's frame. A stop set during this frame is therefore
             // seen here, before any tick of it runs.
             if self
@@ -1269,9 +1270,9 @@ impl Synth {
                 self.end_sequence(slot);
                 continue;
             }
-            // `Csd_ 0x00012C`: `sub_0224` steps the seven ramps before the
-            // tick loop. Ramp0 is the retained PushSE/PopSE volume, ramp6
-            // the separate stop fade. Only ramp6 reaching zero tears down.
+            // The seven ramps step before the tick loop. Ramp 0 is the
+            // retained SE push/pop volume, ramp 6 the separate stop fade.
+            // Only ramp 6 reaching zero tears down.
             self.step_field_volume_ramp(slot);
             self.step_volume_ramp(slot);
             let Some(sequence) = self.sequences.get_mut(slot).and_then(Option::as_mut) else {
@@ -1296,13 +1297,12 @@ impl Synth {
         &self.events
     }
 
-    /// `Csd_ sub_0224`'s ramp-6 arm, `0x0003B0`-`0x000468`.
+    /// The ramp-6 step.
     ///
     /// While the ramp is running — and once more on the frame it lands — the
-    /// value goes to every track of the slot as controller `0x12`
-    /// (`Csm_ 0x0022AC`: track `+0x29`, dirty bit 1). When it lands on target
-    /// zero the slot's stop bit is set (`0x0003D8`-`0x0003F4`), which the next
-    /// frame's walk turns into a teardown.
+    /// value goes to every track of the slot as controller `0x12` (the
+    /// sequence volume, dirty bit 1). When it lands on target zero the slot's
+    /// stop bit is set, which the next frame's walk turns into a teardown.
     fn step_volume_ramp(&mut self, slot: usize) {
         let Some(sequence) = self.sequences.get_mut(slot).and_then(Option::as_mut) else {
             return;
@@ -1339,7 +1339,7 @@ impl Synth {
         }
     }
 
-    /// `Csd_ 0x000154..0x000160`: expire prior gates before processing tracks.
+    /// Expire prior gates before processing tracks.
     /// A newly scheduled gate must not lose a tick on its own note-on frame.
     fn sequence_tick(&mut self, banks: &SeBankSet, slot: usize) {
         let track_count = match self.sequences.get(slot).and_then(Option::as_ref) {
@@ -1413,11 +1413,11 @@ impl Synth {
                 if velocity == 0 {
                     self.note_off(slot, track, note);
                 } else if gate == 0 {
-                    // `Csd_` turns a zero gate into status `0x91`, which selects
+                    // A zero gate becomes status `0x91`, which selects
                     // only zones whose flag bit 7 is set.
                     self.note_on(banks, slot, track, note, velocity, true);
                 } else {
-                    // Csd0B04 calls0ED0 before refreshing even a repeated note.
+                    // The gate is humanised before refreshing even a repeated note.
                     let gate = self.humanise_gate(slot, track, gate);
                     if !self.refresh_gate(slot, track, note, gate) {
                         self.note_on(banks, slot, track, note, velocity, false);
@@ -1456,15 +1456,15 @@ impl Synth {
                 let Some(record) = self.track_record_mut(slot, track) else {
                     return;
                 };
-                // `Csm_ 0x002888`: the low 14 bits replace the program's low
-                // bits and the ADSR mask pair is reset (`0x002E3C`-`0x002E6C`).
+                // The low 14 bits replace the program's low bits and the
+                // ADSR mask pair is reset.
                 record.program = (record.program & !0x3ff) | u32::from(program);
                 record.adsr.reset();
                 record.dirty |= 0x0c;
             }
             CommandKind::ChannelPressure { data1, .. } => {
                 if let Some(record) = self.track_record_mut(slot, track) {
-                    // `Csm_ 0x002928` takes the first data byte masked to seven
+                    // Pressure takes the first data byte masked to seven
                     // bits, not the second.
                     record.pressure = data1 & 0x7f;
                     record.dirty |= 0x02;
@@ -1515,8 +1515,8 @@ impl Synth {
         )
     }
 
-    /// `Csd_ .rodata 0x5B30`: the six controllers `Csd_` handles itself and
-    /// never forwards to `Csm_`.
+    /// The six controllers the sequence driver handles itself and never
+    /// forwards to the synth driver.
     fn sequencer_control(&mut self, slot: usize, track: usize, kind: Sequencer, value: u8) {
         match kind {
             Sequencer::Retime => {
@@ -1554,7 +1554,7 @@ impl Synth {
                 }
                 if cursor.stack[top].counter == 0 {
                     // `0x7D 0` never leaves: the counter stays zero and the
-                    // handler jumps back every pass (`Csd_ 0x000D3C`).
+                    // handler jumps back every pass.
                     cursor.pc = cursor.stack[top].pc;
                     return;
                 }
@@ -1586,11 +1586,12 @@ impl Synth {
             .get_mut(track)
     }
 
-    /// `Csm_ .rodata 0x5820`, one word per controller number `0x00..0x6A`.
+    /// The synth driver's controller table, one entry per controller number
+    /// `0x00..0x6A`.
     fn controller(&mut self, slot: usize, track: usize, controller: u8, value: u8) {
         if let Some(record) = self.track_record_mut(slot, track) {
             // The eight ADSR controllers edit the keep/override pair rather
-            // than a register (`Csm_ 0x0023A0`..`0x002588`).
+            // than a register.
             if record.adsr.write(controller, value) {
                 record.dirty |= 0x0c;
                 return;
@@ -1622,33 +1623,33 @@ impl Synth {
                 }
                 0x0d => record.random_fine = value,
                 0x17 => record.random_velocity = value,
-                // The five registers `Csd_`'s own ramps drive. No SEQW record
-                // in either corpus sends them, but the sequence-level fade and
-                // the `PlaySe` operands arrive as exactly these messages
-                // (`Csd_ .rodata 0x5AF8`), so the handlers are the module's.
+                // The five registers the sequence driver's own ramps drive. No
+                // SEQW record on either disc sends them, but the sequence-level
+                // fade and the `PlaySe` operands arrive as exactly these
+                // messages, so the handlers are the module's.
                 0x0e => {
-                    // `Csm_ 0x0021E8`: track `+0x27`, which is `p6`.
+                    // The track's `p6`.
                     record.p6 = value;
                     record.dirty |= 0x02;
                 }
                 0x0f => {
-                    // `Csm_ 0x002214`: track `+0x2C`, which is `p7`.
+                    // The track's `p7`.
                     record.p7 = value;
                     record.dirty |= 0x02;
                 }
                 0x10 => {
-                    // `Csm_ 0x002240`: track `+0x28`.
+                    // The track's `level_a`.
                     record.level_a = value;
                     record.dirty |= 0x02;
                 }
                 0x11 => {
-                    // `Csm_ 0x00226C`: track `+0x1F`, the fine offset, as
+                    // The track's fine offset, as
                     // `value - 0x40`; this one sets the pitch dirty bit.
                     record.fine_offset = (i16::from(value) - 0x40) as i8;
                     record.dirty |= 0x01;
                 }
                 0x12 => {
-                    // `Csm_ 0x0022AC`: track `+0x29`, the sequence volume.
+                    // The track's `level_b`, the sequence volume.
                     record.level_b = value;
                     record.dirty |= 0x02;
                 }
@@ -1696,8 +1697,9 @@ impl Synth {
 
     // --- notes --------------------------------------------------------------
 
-    /// USA Csd0ED0: signed word guards, then chance and (only at zero
-    /// drift) direction draws through imported Csm50F0. Wrap native word/byte stores.
+    /// Gate humanising: signed word guards, then chance and (only at zero
+    /// drift) direction draws through the shared random generator. Word and
+    /// byte stores wrap.
     fn humanise_gate(&mut self, slot: usize, track: usize, gate: u32) -> u32 {
         let Some(cursor) = self
             .sequences
@@ -1795,7 +1797,7 @@ impl Synth {
         self.key_off_record(record, note);
     }
 
-    /// `Csm_ 0x001C84`: every voice of that track playing that note keys off.
+    /// Every voice of that track playing that note keys off.
     fn key_off_record(&mut self, record: usize, note: u8) {
         for index in 0..self.voices.len() {
             let voice = self.voices[index];
@@ -1806,7 +1808,7 @@ impl Synth {
         }
     }
 
-    /// `Csm_ 0x001CA0`: allocate one voice per matching zone, in chain order,
+    /// Allocate one voice per matching zone, in chain order,
     /// doubling for a partial reverb send.
     fn note_on(
         &mut self,
@@ -1874,7 +1876,7 @@ impl Synth {
                 velocity,
             };
             if (1..=0x7e).contains(&send) {
-                // `Csm_ 0x001DA8`-`0x001EA8`: the wet-routed voice first.
+                // The wet-routed voice first.
                 self.start_voice(banks, &start, &zone, 0x7f, send);
                 self.start_voice(banks, &start, &zone, 0, 0x7f - send);
             } else {
@@ -1927,7 +1929,7 @@ impl Synth {
             });
             return;
         };
-        // Csm30E8..321C executes only after allocation succeeds. Zone
+        // The voice setup runs only after allocation succeeds. Zone
         // admission already used the original velocity; wet/dry calls each draw.
         let track_state = self.tracks[record];
         let mut velocity = velocity;
@@ -1951,7 +1953,7 @@ impl Synth {
             velocity,
             portamento_counter: 0,
             start_note: self.tracks[record].last_note,
-            // Default articulation at Csm .rodata 0x57E8 has byte +8 = 4.
+            // The default articulation's portamento time is 4.
             zone_portamento_time: zone.articulation.portamento_time.unwrap_or(4),
             zone_fine: zone.fine,
             zone_coarse: zone.coarse,
@@ -2022,13 +2024,13 @@ impl Synth {
         }
     }
 
-    /// The frame routine's dirty-bit recompute (`Csm_ sub_00048C`).
+    /// The frame routine's dirty-bit recompute.
     fn refresh_dirty_voices(&mut self) {
         for index in 0..self.voices.len() {
             if !self.voices[index].active {
                 continue;
             }
-            // Csm 0x000504 calls sub_000754 before this voice's dirty writes.
+            // Portamento steps before this voice's dirty writes.
             self.step_portamento(index);
             let dirty = self.tracks[self.voices[index].track].dirty;
             if dirty & 0x01 != 0 {
@@ -2047,8 +2049,8 @@ impl Synth {
                     volr,
                 });
             }
-            // Native Csm frame6AC follows the ordinary pitch/level/ADSR
-            // writes. This walk is per audio frame, independent of Csd ticks.
+            // The LFO step follows the ordinary pitch/level/ADSR writes. This
+            // walk is per audio frame, independent of sequence ticks.
             let track = self.tracks[self.voices[index].track];
             if let Some(pitch) = self.voices[index].lfo.step(
                 track.lfo_depth,
@@ -2067,7 +2069,7 @@ impl Synth {
         }
     }
 
-    /// Csm sub_000754: disabled slides retain their counter; enabling a slide
+    /// Portamento: disabled slides retain their counter; enabling a slide
     /// resumes it. The comparison is inclusive, so the last step reaches
     /// limit + 1 and writes the exact target pitch.
     fn step_portamento(&mut self, index: usize) {
@@ -2086,9 +2088,9 @@ impl Synth {
         }
     }
 
-    // --- `Csm_` arithmetic --------------------------------------------------
+    // --- synth driver arithmetic -------------------------------------------
 
-    /// `Csm_ sub_000E64`. Every shift truncates toward zero, as the module's
+    /// A voice's pitch and note. Every shift truncates toward zero, as the module's
     /// `bgez`/`addiu` bias pairs spell out.
     fn pitch_and_note(&self, index: usize) -> (u16, u8) {
         let voice = self.voices[index];
@@ -2112,7 +2114,7 @@ impl Synth {
             + steps;
         let pitch_note = fold_note(note) as u8;
         let target = i32::from(pitch_from_table(note, fine));
-        // Csm 0x001084..0x001200: the start pitch excludes bend, fine tune
+        // The start pitch excludes bend, fine tune
         // and track transpose. MIPS signed DIV truncates toward zero.
         let limit = if voice.zone_flags & 0x40 != 0 {
             Some(voice.zone_portamento_time)
@@ -2144,13 +2146,13 @@ impl Synth {
         }
     }
 
-    /// Csd0x51E8 writes the matching live slot's spatial word and reverb byte.
-    /// Its frame0x0330..0x0394 broadcasts controller5C only for bit7 set;
-    /// an untriggered byte leaves the track send and lock intact. Already
-    /// keyed VoiceRecord wet routes and split level factors remain retained.
+    /// Writes the matching live slot's spatial word and reverb byte. Its frame
+    /// broadcasts controller 0x5C only for bit 7 set; an untriggered byte
+    /// leaves the track send and lock intact. Already keyed voice wet routes
+    /// and split level factors remain retained.
     pub fn update_native_spatial(&mut self, volume: lycoris_engine::world::audio::SpatialVolume) {
         for sequence in self.sequences.iter().flatten() {
-            // Csd FindHandle0x05BC excludes the bit31-marked incarnation.
+            // The handle lookup excludes the stopping incarnation.
             if sequence.stop_pending {
                 continue;
             }
@@ -2168,7 +2170,7 @@ impl Synth {
         }
     }
 
-    /// `Csm_ sub_00126C` then the non-positional pan at `0x001660`-`0x001898`.
+    /// The voice level, then the non-positional pan.
     fn volumes(&self, index: usize) -> (i16, i16) {
         let voice = self.voices[index];
         let track = self.tracks[voice.track];
@@ -2198,7 +2200,7 @@ impl Synth {
             14,
         );
 
-        // Csm_ 0x0014AC..0x0015A8: packed positional stereo bypasses
+        // Packed positional stereo bypasses
         // articulation pan/zone speaker factors and multiplies each channel
         // by the shared level / 128. Mode 0 takes magnitudes; mode 1 is mono.
         if let Some(spatial) = track.spatial {
@@ -2234,9 +2236,9 @@ impl Synth {
         };
         let placed = (i32::from(track.p7) + skew - 0x40).clamp(0, 0x7f);
         if self.speaker_mode == 3 {
-            // Csm_ 0x1778..0x181C: Headphones uses the original 128-entry
-            // per-voice pan curve at0x5C38, with /128 instead of Stereo's /64.
-            // Packed positional volumes above bypass this curve, as native.
+            // Headphones uses the 128-entry per-voice pan curve
+            // ([`HEADPHONE_PAN_TABLE`]), with /128 instead of Stereo's /64.
+            // Packed positional volumes above bypass this curve.
             return (
                 shift_toward_zero(
                     i32::from(HEADPHONE_PAN_TABLE[(0x7f - placed) as usize])
@@ -2254,7 +2256,7 @@ impl Synth {
                 .min(0x3fff) as i16,
             );
         }
-        // Csm_ 0x1650: ordinary Mono uses fixed90 for each speaker factor,
+        // Ordinary Mono uses a fixed 90 for each speaker factor,
         // rather than retaining the Stereo pan or using its centre position.
         let (pan_left, pan_right) = if self.speaker_mode == 1 {
             (90, 90)
@@ -2281,8 +2283,7 @@ mod native_wet_tests;
 #[path = "../tests/unit/sequencer/native_lfo.rs"]
 mod native_lfo_tests;
 
-/// Retail Csm_ .rodata0x5C38, identical in English/Japanese releases.
-/// Extraction/IOP command audit: docs/native_settings_iop_output_audit.json.
+/// The Headphones pan curve, identical in the English and Japanese releases.
 const HEADPHONE_PAN_TABLE: [u8; 128] = [
     0, 3, 6, 9, 12, 15, 18, 22, 25, 28, 31, 34, 37, 40, 43, 47, 50, 53, 56, 59, 62, 65, 68, 71, 74,
     77, 80, 83, 86, 89, 92, 95, 98, 101, 104, 106, 109, 112, 115, 118, 121, 123, 126, 129, 132,

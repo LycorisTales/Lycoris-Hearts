@@ -66,8 +66,8 @@ fn fade_in_state() -> FocusDepthState {
 }
 
 /// The resolved frame parameters must be the live filter's own: the focus
-/// plane's `+0x4B0`, the behind layer's `128/128, r 0.93612, alpha 72` and
-/// the outer front layer's `64/128, r 2.69963`.
+/// plane's scaled depth, the behind layer's `128/128, r 0.93612, alpha 72`
+/// and the outer front layer's `64/128, r 2.69963`.
 #[test]
 fn fade_in_frame_focus_matches_the_savestate() {
     let clip = perspective(38.4, 16_770_000.0);
@@ -75,30 +75,30 @@ fn fade_in_frame_focus_matches_the_savestate() {
         panic!("the fade-in camera has depth of field on");
     };
     assert!((focus.focal - 3.733_333_3).abs() < 1e-5);
-    // `filter+0x4B0 = 18.98306` and `+0x6DC = 151.8645`.
+    // Scaled focus 18.98306 and focus index 151.8645.
     assert!(
         (focus.plan.focus_scaled - 18.983_06).abs() < 5e-3,
-        "+0x4B0 {}",
+        "focus scaled {}",
         focus.plan.focus_scaled
     );
     assert!(
         (focus.plan.focus_index - 151.864_5).abs() < 5e-2,
-        "+0x6DC {}",
+        "focus index {}",
         focus.plan.focus_index
     );
     let Some(behind) = focus.plan.behind.as_ref() else {
-        panic!("filter+0x4C8 = 2");
+        panic!("the behind layer is on");
     };
     assert_eq!(behind.blur.scale, 128);
     assert_eq!(behind.blur.alpha, 72);
     assert!((behind.blur.radius - 0.936_12).abs() < 1e-3);
     let Some(outer) = focus.plan.front_outer.as_ref() else {
-        panic!("filter+0x4CC = 2");
+        panic!("the outer front layer is on");
     };
-    assert_eq!(outer.blur.scale, 64, "layer 0x578 +0x18");
+    assert_eq!(outer.blur.scale, 64, "outer front blur scale");
     assert!(
         (outer.blur.radius - 2.699_63).abs() < 1e-2,
-        "layer 0x578 +0x24 {}",
+        "outer front blur radius {}",
         outer.blur.radius
     );
     // The frame's blur is the near side's, not the far side's.

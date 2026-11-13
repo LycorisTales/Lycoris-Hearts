@@ -39,12 +39,12 @@ impl AttachMode {
 pub struct TalkRmfRequest {
     pub attach_mode: AttachMode,
 
-    /// AttachMessageData's character: word0 with argument bit0, otherwise
-    /// the caller's default (USA2D990C..2D992C).
+    /// The attached message's character: word0 with argument bit0, otherwise
+    /// the caller's default.
     pub character: SpeakerEntry,
     pub explicit_character: bool,
-    /// RmfStart's t1/t2, always `SCR_DATA+0x10`/`+0x12` (USA2D997C/2D9984);
-    /// it replaces every character-0 speaker (2EC330..2EC340).
+    /// The slot's default speaker, always passed when the talk starts; it
+    /// replaces every character-0 speaker.
     pub speaker_default: SpeakerEntry,
 
     pub packet: u16,
@@ -55,8 +55,8 @@ pub struct TalkRmfRequest {
 }
 
 impl TalkRmfRequest {
-    /// `SCR_DATA+0x10`/`+0x12` are the caller's, because the interpreter owns
-    /// the slot and this module does not.
+    /// The slot default is the caller's, because the interpreter owns the
+    /// slot and this module does not.
     pub fn decode(command: &DecodedCommand, slot_default: SpeakerEntry) -> io::Result<Self> {
         if command.opcode != 0x89 {
             return Err(unexpected(command.opcode, 0x89));

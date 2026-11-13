@@ -1,4 +1,4 @@
-//! CheckCondition_07 through the shared parameter getters (playtest item 24).
+//! Condition 7 through the shared parameter getters.
 use super::*;
 use crate::world::{EventAssets, PlaybackPolicy};
 use lycoris_core::GameBuild;

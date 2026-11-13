@@ -238,7 +238,7 @@ fn deleting_a_persons_character_clears_its_slot_and_lets_all_check_recreate_it()
     assert_eq!(
         (p.phase, p.reaction, p.percent_bounds, p.through_state),
         (0, 0, [0, 0], 0),
-        "CharacterRelease 2854B0 runs DeleteCharacterSlot 29C1F0"
+        "releasing the character deletes its person slot"
     );
     assert_eq!(p.includes[0], (1 << 24) | 3001);
     assert!(world.actors.find(3001, 10).is_none());

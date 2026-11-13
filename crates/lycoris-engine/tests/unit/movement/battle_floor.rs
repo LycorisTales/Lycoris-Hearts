@@ -58,8 +58,8 @@ fn follow(attribute: u32) -> FloorFollow {
 fn battle_probe_finds_floor_above_the_current_root() -> io::Result<()> {
     let mut terrain = Terrain::default();
     let mut follow = follow(2);
-    // Actual GPU08 Ant motion16/counter39 root, before this missing owner was
-    // implemented. Source2A7DC0 supplies the law; capture supplies only input.
+    // A captured GPU08 Ant root (motion 16, counter 39); the capture supplies
+    // only the input.
     let request = input([364.85913, 30.622437, 228.53835], [0.0, 10.0, 0.0]);
     let result = character_run_battle(
         &mut follow,

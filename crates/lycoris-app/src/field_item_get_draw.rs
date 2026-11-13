@@ -60,9 +60,9 @@ pub fn draw_field_item_get(
     )
 }
 
-/// [`draw_field_item_get`] with the text pool's answers for
-/// `CItemGetCard::Update` USA392B30's messages (object 5 the item name,
-/// object 6 the caption): no slot -> left out, dropped glyphs no sprite.
+/// [`draw_field_item_get`] with the text pool's answers for the item-get card's
+/// messages (object 5 the item name, object 6 the caption): no slot -> left
+/// out, dropped glyphs no sprite.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_field_item_get_pooled(
     items: &mut Vec<OverlayItem>,
@@ -153,9 +153,8 @@ pub fn draw_field_item_get_pooled(
         let plate_width = sprites::scaled_extent(plate.size[0], plate.scale[0]);
         let plate_x = i32::from(plate.position[0]) + i32::from(shift[0]);
         let mut number_geometry = None;
-        // CItemGetCard::Update 392B30: parameter 0 shows the name (object
-        // 5) and hides the mark; any other value shows the number (object 3,
-        // eight digits) and the mark (392C50..392CFC).
+        // Parameter 0 shows the name (object 5) and hides the mark; any other
+        // value shows the number (object 3, eight digits) and the mark.
         let tail_width = if state.abstraction == 0 {
             name_width
         } else {
@@ -178,9 +177,8 @@ pub fn draw_field_item_get_pooled(
             }
         };
         let japan = font.build() == GameBuild::Japan;
-        // USA CItemGetCard::InitTextPos 392630: the EE's float centring and
-        // truncating conversions (field_item_get::*_text_positions). The
-        // Japan arm keeps its own row (no JP disassembly read).
+        // The EE's float centring and truncating conversions
+        // (field_item_get::*_text_positions). The Japan arm keeps its own row.
         let mut usa_number_x = None;
         let [caption_x, value_x] = if japan {
             item_get_row_positions(
@@ -222,7 +220,7 @@ pub fn draw_field_item_get_pooled(
                 tail_width,
             )
         };
-        // 3926CC..3926D4 / 3927D4: a parameter other than 0 and 1 leaves
+        // A parameter other than 0 and 1 leaves
         // every object where the setup put it.
         let repositions = japan || state.abstraction <= 1;
         for run in runs.iter_mut().filter(|_| repositions) {
@@ -235,7 +233,7 @@ pub fn draw_field_item_get_pooled(
         }
         if let Some((mut number, marker, value, full, first)) = number_geometry {
             let number_x = if !repositions {
-                // Not moved by InitTextPos: the setup's place.
+                // Not moved by the text-position reset: the setup's place.
                 i32::from(number.position[0]) + i32::from(shift[0])
             } else {
                 value_x

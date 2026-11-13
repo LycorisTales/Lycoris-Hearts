@@ -10,7 +10,9 @@ pub enum Light {
 }
 
 /// Runtime fields used by the sideways branch, kept distinct until their scene
-/// owners supply them. Formula: (object +0x850 * object +0x78) / camera +0x278.
+/// owners supply them. The distance is `object_850 * object_78 / camera_278`:
+/// the object's distance factor times its culling depth, over the camera's
+/// projection scale.
 #[derive(Debug, Clone, Copy)]
 pub struct SidewaysDistance {
     pub object_850: f32,
@@ -19,12 +21,12 @@ pub struct SidewaysDistance {
 }
 
 /// The caller selects the branch actually reached during frustum culling.
-/// Early exits retain the previous +0x78; this is not an unconditional per-tick
-/// update. Matrix rows are the prepared culling transform loaded into vf24..27
-/// at 0x2072D0, expressed in the Rust row convention.
+/// Early exits retain the previous depth; this is not an unconditional per-tick
+/// update. Matrix rows are the prepared culling transform (VU vf24..27),
+/// expressed in the Rust row convention.
 pub enum ShadowDepthUpdate<'a> {
     Preserve,
-    /// Object flag 0x400 path: 0x2074F8 copies local position to +0x70.
+    /// Object flag 0x400 path: the local position is taken as is.
     LocalPosition([f32; 3]),
 
     BoundingSphere {
@@ -33,8 +35,8 @@ pub enum ShadowDepthUpdate<'a> {
     },
 }
 
-/// Recover only the depth lane consumed by shadow preparation. VU instructions
-/// at 0x355698..0x3556B0 transform the center with implicit W=1. The later
+/// Recover only the depth lane consumed by shadow preparation. The VU
+/// transforms the center with implicit W=1. The later
 /// perspective divide affects XY only; radius does not enter Z. Host f32
 /// accumulation is not a claim of bit-exact VU arithmetic.
 pub fn update_shadow_depth(previous: f32, update: ShadowDepthUpdate<'_>) -> io::Result<f32> {
@@ -94,8 +96,8 @@ impl PreparedShadowCamera {
         Self::from_engine_fields(&crate::skin::inverse_rotate_matrix(world), projection)
     }
 
-    /// 0x2071F0..0x2072DC: diagonal(scale,scale,1,1) times camera +0x2C0,
-    /// transposed into VU columns. Store the equivalent Rust row convention.
+    /// diagonal(scale,scale,1,1) times the camera's inverse view, transposed
+    /// into VU columns. Store the equivalent Rust row convention.
     pub fn from_engine_fields(
         inverse_view: &MatrixRows,
         projection: &CameraProjectionFields,
@@ -214,8 +216,7 @@ impl VolumeShadowState {
         self.flat_direction_threshold = source.flat_direction_threshold;
         self.sideways_object_850 = source.sideways_object_850;
     }
-    /// 0x244070 constructor, followed by 0x24F578 FSS volume branch. This does
-    /// not fabricate a constructor value for +0x834 (not written there): loaded
+    /// A volume shadow as constructed and then loaded from its FSS node. The
     /// projection mode comes from the supplied FSS parameters.
     pub fn from_loaded(parameters: lycoris_formats::ssf::VolumeShadowParameters) -> Self {
         Self {
@@ -275,8 +276,7 @@ pub trait HeightProvider {
 
 /// Presence reflects the background's installed height interface. Nonzero
 /// modes check it even when the sideways branch will not sample terrain.
-/// A missing interface is an explicit diagnostic boundary for the engine's
-/// SetError path at 0x242DD0..0x242E00.
+/// A missing interface is reported as an error.
 pub fn prepare_projection_with_provider(
     parameters: &lycoris_formats::ssf::VolumeShadowParameters,
     current_plane: [f32; 4],
@@ -400,7 +400,7 @@ pub fn prepare_plane(
     }
 }
 
-/// Debug 0x242F50..0x24311C. No terrain queries or ground-plane bias occur here.
+/// The sideways plane. No terrain queries or ground-plane bias occur here.
 /// Direction is the prepared light vector; do not normalize its displacement.
 pub fn sideways_plane(
     caster_position: [f32; 3],
@@ -450,8 +450,8 @@ pub fn sideways_plane(
     ])
 }
 
-/// Shadow caller's zero-roll case of precious_sincosf, evaluated in host f32.
-/// Constants come from avFirstSinTbl's initializer, not host trigonometry.
+/// Shadow caller's zero-roll case of the game's precise sincos, evaluated in host f32.
+/// Constants come from the first sine table's initializer, not host trigonometry.
 /// VU exceptional values, pipeline flags and rounding parity remain unverified.
 pub fn shadow_zero_roll() -> [f32; 2] {
     crate::trig::zero_sincos()
@@ -563,7 +563,7 @@ pub fn plane_from_points(points: [[f32; 3]; 3]) -> io::Result<[f32; 4]> {
     Ok(plane)
 }
 
-/// The flat-ground branch at debug 0x243128..0x243268. Caller has already
+/// The flat-ground branch. Caller has already
 /// selected this branch from the light direction and runtime threshold.
 /// Height provider must use the real terrain/query state; no fallback floor.
 pub fn flat_ground_plane(
@@ -645,7 +645,7 @@ pub struct LightSelection {
 pub struct HeightFade {
     pub plane: [f32; 4],
     pub shadow_world_position: [f32; 3],
-    /// Object +0x858, used as a multiplier, not a divisor.
+    /// The authored height-fade scale, used as a multiplier, not a divisor.
     pub scale: f32,
 }
 
@@ -658,7 +658,7 @@ pub enum ColourRateUpdate {
     Suppress,
 }
 
-/// Authored +0x91/+0x94 branches at debug 0x243270..0x243410.
+/// The authored +0x91/+0x94 colour-rate branches.
 /// Plane and position are runtime values, not the authored plane by default.
 pub fn prepare_colour_rate(
     parameters: &lycoris_formats::ssf::VolumeShadowParameters,
@@ -687,7 +687,7 @@ pub fn prepare_colour_rate(
     })
 }
 
-/// Debug 0x2432A0..0x2433E8, with host finite-f32 arithmetic in instruction order.
+/// The weighted colour rate, with host finite-f32 arithmetic in instruction order.
 /// None means the engine's colour-rate gate suppresses the shadow submission.
 /// This is before resolve_alpha's separate GS alpha quantization.
 pub fn colour_rate(
@@ -759,7 +759,7 @@ fn finish_colour_rate(mut rate: f32, fade: Option<HeightFade>) -> io::Result<Opt
 }
 
 /// Select prepared lights and accumulate eligible negative weights into the
-/// object's base rate, flooring after each addition (debug 0x2439C0..0x243A00).
+/// object's base rate, flooring after each addition.
 /// This still excludes visibility, secondary-object lifetime and plane setup.
 pub fn prepare_lights(
     lights: &[CandidateLight],
@@ -836,8 +836,8 @@ pub fn select_lights(
             }
         }
     }
-    // 0x243ACC bypasses both sorting and the limit clamp when fewer than two
-    // entries survived. Preserve this branch, including a zero configured limit.
+    // Fewer than two survivors bypass both sorting and the limit clamp,
+    // including a zero configured limit.
     if indices.len() >= 2 {
         indices.truncate(usize::from(node_limit.min(global_limit)));
     }
@@ -845,9 +845,9 @@ pub fn select_lights(
 }
 
 /// One selected light's colour-rate outcome, in slot order. A suppressed entry
-/// still occupies its slot: the engine truncates the selection (0x243B48 /
-/// USA 0x22FA38) before any rate is evaluated (0x243190 / USA 0x22F190), so a
-/// light rejected by the colour-rate gate never frees its slot for a weaker one.
+/// still occupies its slot: the selection is truncated before any rate is
+/// evaluated, so a light rejected by the colour-rate gate never frees its slot
+/// for a weaker one.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShadowSubmission {
     pub light_index: usize,
@@ -855,7 +855,7 @@ pub struct ShadowSubmission {
 }
 
 /// Selection, shared-rate accumulation and per-survivor colour rate in the
-/// engine's order (render-evidence-decisions.md section 2, cap before rejection).
+/// engine's order (the cap comes before rejection).
 /// `runtime_plane_for` supplies each surviving light's prepared plane and the
 /// shadow's world position; it is only called for selected indices.
 pub fn prepare_shadow_submissions(
@@ -892,7 +892,8 @@ pub fn prepare_shadow_submissions(
 #[derive(Debug, Clone, Copy)]
 pub struct CounterSetup {
     pub destination_alpha_test: bool,
-    /// Object +0x839 or +0x83A, not a universal unconditional clear.
+    /// Either of the object's two prime flags, not a universal unconditional
+    /// clear.
     pub prime_seven: bool,
 }
 
@@ -940,7 +941,7 @@ pub fn resolve_rgb(source: [u8; 3], destination: [u8; 3], alpha: u8) -> io::Resu
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProgrammableColourRate {
-    /// `+0x570`, `+0x900`, `+0x910` in that order. The one-slot family leaves
+    /// The three programmable colour rates in order. The one-slot family leaves
     /// slots 1 and 2 at the identity, which is bit-exactly what not having the
     /// fields does: an IEEE multiply by 1.0 is exact.
     pub slots: [[f32; 4]; PROGRAMMABLE_COLOUR_RATE_SLOTS],
@@ -1004,9 +1005,9 @@ pub fn final_colour_rate(base_w: f32, programmable: &ProgrammableColourRate) -> 
 }
 
 /// RGBAQ alpha byte; GS blend unit uses 128, not 255, for a coefficient of one.
-/// Input is the **final** colour-rate W the engine reads at `+0x58C`: light
-/// weighting and fade in the caller, then [`final_colour_rate`]'s programmable
-/// slots. Passing `+0x56C` alone is only correct while every slot is identity.
+/// Input is the final colour-rate W: light weighting and fade in the caller,
+/// then [`final_colour_rate`]'s programmable slots. Passing the base rate alone
+/// is only correct while every slot is identity.
 pub fn resolve_alpha(colour_rate: f32) -> io::Result<u8> {
     if !colour_rate.is_finite() {
         return Err(io::Error::new(
@@ -1115,7 +1116,7 @@ pub fn volume_vertices(
 }
 
 /// Plane is (nx,ny,nz,d), with n dot position + d = 0.
-/// Finite ordinary arithmetic uses host f32, not exceptional PS2 float semantics.
+/// Finite ordinary arithmetic uses host f32, not exceptional EE float semantics.
 pub fn flatten_matrix(light: Light, plane: [f32; 4]) -> io::Result<MatrixRows> {
     let unsupported = || {
         io::Error::new(

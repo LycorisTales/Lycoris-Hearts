@@ -263,7 +263,7 @@ fn cold_explicit_attach_refuses_pending_model_and_warm_attach_qualifies_without_
 }
 
 #[test]
-fn particle_life_uses_previous_draw_count_and_restores_active_state_until_native_deletion()
+fn particle_life_uses_previous_draw_count_and_restores_active_state_until_deletion()
 -> io::Result<()> {
     const DT: f32 = f32::from_bits(0x3c88_8889);
     for variant in [0, 9] {

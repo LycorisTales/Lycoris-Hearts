@@ -21,8 +21,8 @@ fn item_records_preserve_unknown_bytes_and_check_extent() -> std::io::Result<()>
     assert!(table.record(2).is_err());
     assert!(table.record(u32::MAX).is_err());
     assert!(ItemParameters::parse(&bytes, 1).is_err());
-    // A trailing partial record is trimmed, not refused (the ReMiX table is 16
-    // bytes short of whole records): one record stays addressable, the second is
+    // A trailing partial record is trimmed, not refused (a modded table can
+    // stop short of whole records): one record stays addressable, the second is
     // refused by number; a table with no whole record is an error.
     let trimmed = ItemParameters::parse(&bytes[..55], 2)?;
     assert!(trimmed.record(0).is_ok());

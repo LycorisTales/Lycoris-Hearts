@@ -1,4 +1,4 @@
-//! Live USA Link managers and synchronous formation commands.
+//! Live Link managers and synchronous formation commands.
 use super::*;
 use crate::{
     combat::{
@@ -28,8 +28,8 @@ fn native_result(result: io::Result<()>) -> io::Result<i32> {
     }
 }
 
-/// CBtlFormationPauseTask::Initialize/Run (3C5290/3C5200). Its timer is
-/// independent of motion and summon completion; the native constructor sets75.
+/// The formation pause task. Its timer is independent of motion and summon
+/// completion; the constructor sets 75.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FormationPause {
@@ -647,7 +647,7 @@ impl World {
             .rushing = value;
         Ok(())
     }
-    /// USA3C4F70 clears Character+10 X/Z only for action status13/15.
+    /// Clears the character's attack displacement X/Z only for action status 13/15.
     pub(super) fn battle_clear_attack_displacement(&mut self, actor: ActorId) -> io::Result<()> {
         let status = self
             .battle
@@ -666,15 +666,15 @@ impl World {
         Ok(())
     }
     /// The four source Wave slots already own their summon storage inside the
-    /// bounded manager. Reserving a slot never increments the base ForStart count.
+    /// bounded manager. Reserving a slot never increments the base start count.
     pub(super) fn battle_reserve_wave_summon(&mut self, actor: ActorId) -> io::Result<()> {
         if self.battle.character(actor).is_none() {
             return Err(invalid("Wave summon reservation actor absent"));
         }
         Ok(())
     }
-    /// USA3865D0 chooses category0 before1 and consumes one native random
-    /// draw for the first nonempty category. No category returns attack0.
+    /// Chooses category 0 before 1 and consumes one random draw for the first
+    /// nonempty category. No category returns attack 0.
     pub(super) fn battle_select_formation_attack(
         &self,
         actor: ActorId,
@@ -748,9 +748,9 @@ impl World {
                 return Ok(());
             };
             let mut actions = std::mem::take(&mut manager.actions);
-            // DeleteMember(int) 3C5D58..3C5D74 runs the link's own
-            // DeleteMemberEffect only for a started manager (+0x13 == 1);
-            // before that it clears the member flags alone (delete_member).
+            // Deleting a member runs the link's own member-delete effect only
+            // for a started manager; before that it clears the member flags
+            // alone (delete_member).
             let result = if slot == 0 || !manager.started {
                 Ok(())
             } else {
@@ -790,10 +790,10 @@ impl World {
             .plugins
             .get(&id)
             .ok_or_else(|| invalid("formation member has no plugin owner"))?;
-        // FormationManager calls the selected Param virtuals +DC/+E0
-        // (USA3C58B4/3C58E0). Base and Shot return zero (3AC880/3AC890),
-        // including a freshly created actor awaiting its parameter plugin.
-        // Only Standard reads personal life+58/+59; enemies return zero.
+        // The formation manager calls the selected parameter plugin's skill
+        // getters. Base and Shot return zero, including a freshly created
+        // actor awaiting its parameter plugin. Only Standard reads the
+        // personal record's skill and level; enemies return zero.
         let (skill, skill_level) = match plugin.ids[3] {
             0x400 | 0x402 => (0, 0),
             0x401 => {
@@ -824,7 +824,7 @@ impl World {
         Ok(FormationActor {
             identity: super::battle_effects::effect_identity(character),
             team: character.team,
-            // Character+10's live upper nibble changes with ChangeLeader;
+            // The character's live leader nibble changes with a leader change;
             // authored order flags describe only its initial value.
             rank: u8::from(character.leader),
             native_order: plugin.attached,
@@ -1108,8 +1108,9 @@ impl World {
         let actors = self.battle_formation_actors()?;
         let snapshot = manager.clone();
         let output = manager.delete(forced, &actors)?;
-        // Navigator Exit still reads original members and regulation points;
-        // SummonFinished writes the actual live manager before final release.
+        // The navigator's exit still reads original members and regulation
+        // points; the summon's finish writes the live manager before final
+        // release.
         self.battle.formations.managers.insert(index, snapshot);
         let result = self.battle_apply_formation_output_runtime(assets, output, runtime);
         let live = self.battle_take_formation_snapshot(leader)?;
@@ -1131,9 +1132,9 @@ impl World {
             .ok_or_else(|| invalid("synchronous formation callback retired its manager"))?;
         Ok(self.battle.formations.managers.remove(index))
     }
-    /// ActionStandard::CharacterDeleted 399B78..399B94 on the leader `leader`:
-    /// its formation manager's CharacterDeleted (vt+84 +10, base 399BD0).
-    /// DeleteBtlCharacter 390DE8 reaches it in the leader's slot turn.
+    /// The standard action's character-deleted handler on the leader `leader`:
+    /// its formation manager's own handler runs. Deleting a battle character
+    /// reaches it in the leader's slot turn.
     pub(super) fn battle_formation_character_deleted_for(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1168,7 +1169,7 @@ impl World {
         }
         Ok(())
     }
-    /// Native ActionStandard::Process tail3993E8, after its tactics sequencer.
+    /// The standard action's process tail, after its tactics sequencer.
     pub(super) fn battle_formation_run_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1203,10 +1204,9 @@ impl World {
         let mut actions = std::mem::take(&mut manager.actions);
         let frame = FormationActionFrame {
             sync,
-            // USA3C0F64/6C/74 reads SquareSP+410/+414/+418 before a
-            // local store. The caller3993FC passes no seed; these lanes are
-            // ActionSP-10..-8, outside its frame, and contain prior-call
-            // scratch. Initialize the portable centroid sum explicitly so a
+            // The Square link reads three accumulator lanes before any local
+            // store, and its caller passes no seed, so they would hold stale
+            // stack scratch. Start the centroid sum at zero explicitly so a
             // normal Square Link cannot depend on host stack contents.
             square_accumulator: Some([0.0; 3]),
         };
@@ -1305,8 +1305,8 @@ impl World {
             &mut BattleFormationRuntime::Random(random),
         )
     }
-    /// USA manager.Start3C6230..62D8: delete tactics, withdraw every matching
-    /// source modifier, then set AE bit3 and Action+2CD. The immutable overlay
+    /// The manager's start: delete tactics, withdraw every matching source
+    /// modifier, then set the action's formation bits. The immutable overlay
     /// slice is already admitted for battle; this edge performs no source I/O.
     fn battle_initialize_formation_member(
         &mut self,
@@ -1331,8 +1331,8 @@ impl World {
             for kind in types {
                 for group in [0, 1, 9, 0xb] {
                     let id = u32::from(kind) | (group << 12);
-                    // Character.AbortSpecialEffect389A40..60 retries the
-                    // manager's first-match removal until no match remains.
+                    // Aborting a special effect retries the manager's
+                    // first-match removal until no match remains.
                     while self.battle.effects.contains(
                         self.battle_effect_identity(actor)?,
                         id,
@@ -1355,7 +1355,7 @@ impl World {
             .is_some_and(|p| p.ids[2] == 0x301);
         if let Some(character) = self.battle.character_mut(actor) {
             character.teammate_collision_disabled = active;
-            // Base Action.SetFormationMember2 USA39F300 is a literal no-op.
+            // The base action's second formation-member setter does nothing.
             if standard_action {
                 character.action.formation_active = active;
             }
@@ -1618,8 +1618,8 @@ impl World {
                     )?;
                 }
                 C::CollisionRadius { actor, radius } => {
-                    // USA3C35DC/3C3650: absent Collision is inert; otherwise
-                    // Guard changes cached Collision+104, independently of Walk.
+                    // An absent collision is inert; otherwise Guard changes
+                    // the cached collision radius, independently of Walk.
                     self.battle_set_move_collision_radius(actor, radius)?;
                 }
                 C::Shockwave {

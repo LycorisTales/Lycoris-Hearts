@@ -1,16 +1,14 @@
-//! DualSense HD haptics: the PS2 two-motor request rendered as voice-coil audio.
+//! DualSense HD haptics: the DualShock two-motor request rendered as voice-coil audio.
 //!
 //! Over USB the DualSense is also a four-channel audio endpoint; channels 3/4
 //! drive its left/right actuators. `native_haptics` streams this renderer to
 //! it in WASAPI exclusive mode, which bypasses the shared mixer and its
-//! endpoint volume (Windows ships that endpoint at 0%). Retail only ever asks for "large motor
-//! 0..255, small motor on/off" (CVibPlayer), so this module models those two
-//! eccentric-mass motors as waveforms instead of replaying the rumble bytes:
-//! - the large (left) motor is a low body whose pitch rises with its speed;
-//! - the small (right) motor is a fixed fast buzz.
-//!
-//! Amplitudes ramp per sample (no clicks), the oscillators keep phase across
-//! changes, and silence is exact zero, so a stopped request leaves no hum.
+//! endpoint volume (Windows ships that endpoint at 0%). The game only asks for
+//! "large motor 0..255, small motor on/off", so the two motors are modelled as
+//! waveforms: the large (left) one a low body whose pitch rises with its
+//! speed, the small (right) one a fixed fast buzz. Amplitudes ramp per sample
+//! (no clicks), the oscillators keep phase across changes, and silence is
+//! exact zero, so a stopped request leaves no hum.
 use std::{
     f32::consts::TAU,
     sync::{
@@ -37,7 +35,7 @@ const CROSS_FEED: f32 = 0.35;
 const ATTACK_SECONDS: f32 = 0.008;
 const RELEASE_SECONDS: f32 = 0.040;
 
-/// One retail request plus the user's strength, packed for an atomic handoff.
+/// One game request plus the user's strength, packed for an atomic handoff.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct HapticTarget {
     pub large: u8,

@@ -1,6 +1,6 @@
-//! The native manual-pause sign, sampled from resident `ucSystemTextureDat`.
-//! USA `PauseProcess` 0x2C4998..4A10: slot0, PSMT4HL, palette3, DECAL RGBA,
-//! linear filtering, priority5; the scene counter owns the four-frame timing.
+//! The game's manual-pause sign, sampled from the resident system texture
+//! page: slot 0, PSMT4HL, palette 3, DECAL RGBA, linear filtering, priority 5;
+//! the scene counter owns the four-frame timing.
 use crate::live_message::{MAX_OVERLAY_ASSET_BYTES, MAX_PAGE_BYTES, MAX_PAGE_TEXELS};
 use lycoris_core::GameBuild;
 use lycoris_engine::world::pause::PauseSprite;
@@ -26,8 +26,8 @@ pub(crate) struct PauseArtwork {
 impl PauseArtwork {
     pub(crate) fn load(build: GameBuild) -> io::Result<Self> {
         let page = paf::read_system_page(build, MAX_OVERLAY_ASSET_BYTES)?;
-        // GetTpage(0, ..., TCC=1, TFX=1, CSA=3, PSM=0x24). The original
-        // 8-bit page's low nibbles select this sixteen-colour CLUT window.
+        // Page 0 with TCC=1, TFX=1, CSA=3, PSM=0x24: the 8-bit page's low
+        // nibbles select this sixteen-colour CLUT window.
         let binding = paf::TexturePage::from_word(0x0033_2400).binding(paf::PSMT8H);
         let rgba = page.rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
         Ok(Self {
@@ -65,14 +65,14 @@ impl PauseArtwork {
                 sequence,
                 space: Space::Plane,
                 rect: SIGN_RECT,
-                // The native CreateSPRT colour argument is zero. DECAL uses
-                // the palette's own RGB/alpha instead of modulating it.
+                // The sprite colour is zero. DECAL uses the palette's own
+                // RGB/alpha instead of modulating it.
                 corners: [0; 4],
                 texture: Some(TextureRef {
                     key: TEXTURE_KEY,
                     uv,
                 }),
-                // Context2's inherited ALPHA_2=0x44, confirmed in Pause.p2s.
+                // Context 2's inherited ALPHA_2=0x44.
                 alpha: GsAlpha::from_raw(0x44),
                 blend: BlendMode::Alpha,
                 scale: ColourScale::Modulate128,

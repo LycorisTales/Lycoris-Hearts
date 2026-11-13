@@ -50,9 +50,9 @@ fn moving_character_turns_at_its_authored_speed() -> io::Result<()> {
     plugins.catalog.motions.insert(3);
     world.battle.plugins.insert(id, plugins);
     let mut random = EngineRandom::from_seed(17);
-    // The native Move plugin issues this same direction on successive frames.
+    // The game's Move plugin issues this same direction on successive frames.
     // Each request must preserve a constant authored angular step, including
-    // after SetCharaPostureSmooth resets its own speed-limit mode.
+    // after a smooth posture set resets its own speed-limit mode.
     for step in 1..=6 {
         world.battle_move_direction(&mut Assets, id, [1.0, 0.0, 0.0], &mut random)?;
         let posture = world.actors.get_mut(id).unwrap().rotate.run(1.0);
@@ -112,16 +112,16 @@ fn backstep_facing_gate_uses_wrapped_live_bearing_and_ignores_stale_rotate_targe
     catalog.motions.insert(10);
     let mut random = EngineRandom::from_seed(1);
 
-    // Source398180 wraps 350 degrees against a target at0, yielding10.
-    // A completed RotateClass capture still reports0 and must not start it.
+    // The direction difference wraps 350 degrees against a target at 0,
+    // yielding 10. A completed rotate capture still reports 0 and must not
+    // start it.
     world.actors.get_mut(owner).unwrap().placement.posture.yaw = 350.0f32.to_radians();
     world.battle_rotation_difference(owner)?;
     let angle = world.battle.plugins[&owner].direction_difference;
-    // Stepped through the retail chain: CQuaternion::Euler 1EA830 of the
-    // posture, ToEuler 1EA360 (asinf/fast acos), then GetDirectionDif
-    // 398180's atan2f/fmodf fold. About 10 degrees; the exact word depends on
-    // those EE routines (and on the division rounding model), not on host
-    // trigonometry.
+    // Stepped through the posture's quaternion, its Euler angles (asinf/fast
+    // acos), then the direction difference's atan2f/fmodf fold. About 10
+    // degrees; the exact word depends on those EE routines (and on the
+    // division rounding model), not on host trigonometry.
     let expected = |yaw_degrees: f32| {
         let quaternion = crate::dynamics::root_quaternion([0.0, yaw_degrees.to_radians(), 0.0]);
         let yaw = crate::particles::frame::quaternion_to_euler(quaternion)[1];
@@ -148,8 +148,8 @@ fn backstep_facing_gate_uses_wrapped_live_bearing_and_ignores_stale_rotate_targe
             .any(|effect| matches!(effect, ActionEffect::MotionRequest { action_kind: 6, .. }))
     );
 
-    // Once the live facing is within the native5-degree threshold, an old
-    // RotateClass target180 degrees away cannot keep the backstep pending.
+    // Once the live facing is within the 5-degree threshold, an old rotate
+    // target 180 degrees away cannot keep the backstep pending.
     let actor = world.actors.get_mut(owner).unwrap();
     actor.placement.posture.yaw = 358.0f32.to_radians();
     actor
@@ -184,7 +184,7 @@ fn backstep_facing_gate_uses_wrapped_live_bearing_and_ignores_stale_rotate_targe
 }
 
 #[test]
-fn escape_first_tick_enables_native_standard_action_invincibility() -> io::Result<()> {
+fn escape_first_tick_enables_standard_action_invincibility() -> io::Result<()> {
     for (action_plugin, expected) in [(0x301, 6), (0x300, 4)] {
         let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
         let crate::actors::CreateOutcome::Created(id) = world.actors.create(1, 0, None, 0)? else {
@@ -232,7 +232,7 @@ fn escape_first_tick_enables_native_standard_action_invincibility() -> io::Resul
             1
         );
         assert!(world.battle.plugins[&id].movement.is_moving());
-        // The native write belongs to phase0, not every later Process call.
+        // The write belongs to phase 0, not every later process call.
         world
             .battle
             .character_mut(id)
@@ -312,7 +312,7 @@ fn movement_stop_checks_the_targets_own_grab_instead_of_its_holder() -> io::Resu
         assert_eq!(movement.result, MovementResult::TargetHeld);
         assert!(!movement.is_moving());
     }
-    // A target held by someone else does not satisfy Action.IsSucking.
+    // A target held by someone else does not satisfy the sucking test.
     let target_character = world.battle.character_mut(target).unwrap();
     target_character.action.grab = None;
     target_character.held_by = Some(owner);
@@ -332,7 +332,7 @@ fn movement_stop_checks_the_targets_own_grab_instead_of_its_holder() -> io::Resu
 fn battle_camera_angles_use_libm_atan2f_and_ee_adds() {
     use crate::{fall_control::ee, world::fall_ground::atan2f};
     let pi = f32::from_bits(0x4049_0fdb);
-    // GetPlayerAngle 3893D8/389408: atan2f(x, z), z == 0 takes y, add.s pi.
+    // The player angle: atan2f(x, z), z == 0 takes y, add.s pi.
     assert_eq!(
         battle_camera_player_yaw([1.0, 0.0, 3.0]).to_bits(),
         ee::add(pi, atan2f(1.0, 3.0)).to_bits()
@@ -341,7 +341,7 @@ fn battle_camera_angles_use_libm_atan2f_and_ee_adds() {
         battle_camera_player_yaw([1.0, 2.0, 0.0]).to_bits(),
         ee::add(pi, atan2f(1.0, 2.0)).to_bits()
     );
-    // GetTargetAngle 38956C: a length below 1 (VSQRT) fails.
+    // The target angle: a length below 1 (VSQRT) fails.
     assert_eq!(battle_camera_target_yaw([0.0; 3], [0.5, 9.0, 0.5]), None);
     assert_eq!(
         battle_camera_target_yaw([0.0; 3], [3.0, 9.0, 4.0]).map(f32::to_bits),
@@ -356,8 +356,8 @@ fn direction_difference_folds_libm_angles_with_ee_arithmetic() {
         world::fall_ground::{atan2f, fmodf},
     };
     let tau = f32::from_bits(0x40c9_0fdb);
-    // GetDirectionDif 3981EC atan2f(target - own), fmodf by 2pi (398238/39827C),
-    // add.s 2pi below zero, then 2pi - d above pi (398304).
+    // The direction difference: atan2f(target - own), fmodf by 2pi, add.s 2pi
+    // below zero, then 2pi - d above pi.
     let bearing = ee::add(fmodf(atan2f(-1.0, -1.0), tau), tau);
     let expected = ee::sub(tau, ee::sub(bearing, 0.5));
     assert_eq!(
@@ -370,12 +370,11 @@ fn direction_difference_folds_libm_angles_with_ee_arithmetic() {
 #[test]
 fn look_at_posture_follows_cvector_look_at() {
     use crate::world::fall_ground::atan2f;
-    // CVector::LookAt 1EAF78..1EAF98: pitch atan2f(-y, horizontal), yaw
-    // atan2f(x, z).
+    // Look-at angles: pitch atan2f(-y, horizontal), yaw atan2f(x, z).
     let posture = look_at_posture([3.0, 0.0, 4.0]);
     assert_eq!(posture.yaw.to_bits(), atan2f(3.0, 4.0).to_bits());
     assert_eq!(posture.pitch.to_bits(), atan2f(-0.0, 5.0).to_bits());
-    // 1EAF2C..1EAF68: x*x and z*z both zero pitch by -pi/2 for y >= 0.
+    // x*x and z*z both zero pitch by -pi/2 for y >= 0.
     let straight = look_at_posture([0.0; 3]);
     assert_eq!(straight.pitch.to_bits(), 0xbfc9_0fdb);
     assert_eq!(straight.yaw, 0.0);

@@ -60,7 +60,7 @@ impl World {
     }
 
     /// D0 can synchronously detach global scripts while replacing a plugin or
-    /// deleting a character. Execute before borrowing the calling SCR_DATA.
+    /// deleting a character. Execute before borrowing the calling script data.
     pub(super) fn battle_script_command_with_interpreter(
         &mut self,
         assets: &mut dyn EventAssets,

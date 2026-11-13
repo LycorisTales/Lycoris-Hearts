@@ -34,9 +34,9 @@ fn spf_sets_visibility_before_installing_parent_and_replaces_flags() -> std::io:
     // A later terrain visibility call sees the newly installed hidden parent.
     set_local(&mut nodes, 1, 1.0, 2)?;
     assert_ne!(nodes[1].object_flags & 0x40, 0);
-    // CreateTree's shadow branches (USA 23AB44 volume, 23AC98 projected)
-    // rejoin the ordinary SPF path at 23ADC0: a shadow-flagged record loads
-    // the same visibility fields instead of being refused.
+    // The shadow branches (volume and projected) rejoin the ordinary SPF
+    // path: a shadow-flagged record loads the same visibility fields instead
+    // of being refused.
     bytes[0x1c] |= 0x80;
     load_spf_visibility(
         &mut nodes,
@@ -68,11 +68,11 @@ fn record(category: u8, node_type: u8, parent: i32, attributes: u32, local: f32)
     bytes
 }
 
-/// CSsfHandler::CreateTree USA 23C0C8 (type 10 CParticleEmitter): only
-/// SetStandardParameter and the `+0x6c` ORs for attributes 0x10/0x20/0x40/8;
-/// no SetVisibility, so `+0x200` keeps CHierarchicalObject's 1.0 (1CEFF0) and
-/// a mesh child under it inherits 1.0, not the record's +0x20. Map 671's
-/// P_electoro01 (attributes 0x1004, parent EVA_stand01) is this class.
+/// A type 10 particle emitter takes only the standard parameter and the
+/// object flag ORs for attributes 0x10/0x20/0x40/8, with no visibility store,
+/// so its visibility keeps the hierarchy default 1.0 and a mesh child under it
+/// inherits 1.0, not the record's +0x20. Map 671's P_electoro01 (attributes
+/// 0x1004, parent EVA_stand01) is this class.
 #[test]
 fn particle_emitter_loads_standard_parameters_without_set_visibility() -> std::io::Result<()> {
     use lycoris_assets::{transform::ScaleFlagMode, visibility::load_object_visibility};
@@ -101,7 +101,7 @@ fn particle_emitter_loads_standard_parameters_without_set_visibility() -> std::i
     assert_eq!(nodes[1].object_flags, 0x10 | 0x80 | 0x100 | 0x200 | 0x20);
     assert_eq!(nodes[1].parent, Some(0));
     assert_eq!(nodes[1].hierarchy_flags, 0x200);
-    // 23C210: a non-zero payload byte +0x2c adds bit 4.
+    // A non-zero payload byte +0x2c adds bit 4.
     let mut nodes = [VisibilityNode::plain_hierarchy(); 2];
     load_with(&mut nodes, &emitter, 1)?;
     assert_eq!(
@@ -113,8 +113,8 @@ fn particle_emitter_loads_standard_parameters_without_set_visibility() -> std::i
     load_with(&mut nodes, &record(0, 12, 0, 0, 0.0), 1)?;
     assert_eq!(nodes[1].object_flags, 0x10);
 
-    // Type 12 (23C648), category 1 types 4/7 (23A770/23A800) and type 5
-    // (23BF40): parent and hierarchy flags only.
+    // Type 12, category 1 types 4/7 and type 5: parent and hierarchy flags
+    // only.
     for (category, node_type) in [(0, 12), (2, 5), (1, 4), (1, 7)] {
         let mut nodes = [VisibilityNode::plain_hierarchy(); 2];
         load(&mut nodes, &record(category, node_type, 0, 0xff, 0.0))?;
@@ -123,20 +123,20 @@ fn particle_emitter_loads_standard_parameters_without_set_visibility() -> std::i
         assert_eq!(nodes[1].parent, Some(0));
     }
 
-    // Type 8 (23B3A8): SetStandardParameter (23B868) before SetVisibility
-    // (23B874), so the hidden parent is already inherited at load.
+    // Type 8: the standard parameter before the visibility store, so the
+    // hidden parent is already inherited at load.
     let mut nodes = [VisibilityNode::plain_hierarchy(); 2];
     nodes[0].local = 0.0;
     load(&mut nodes, &record(0, 8, 0, 8 | 1, 1.0))?;
     assert_eq!(nodes[1].object_flags, 0x20 | 2 | 0x40);
 
-    // A class CreateTree builds no hierarchical object for still degrades.
+    // A class the tree builds no hierarchical object for still degrades.
     assert!(load(&mut nodes, &record(0, 3, 0, 0, 1.0)).is_err());
     Ok(())
 }
 
-/// CreateTree 23C0C8..23C0F8 forms the payload address as package base +
-/// record `+0x08` + 0x10, then reads `+0x2c` at 23C210.
+/// The payload address is the package base + record `+0x08` + 0x10, and its
+/// `+0x2c` byte is read.
 #[test]
 fn emitter_payload_byte_reads_package_offset_plus_header_and_2c() {
     use lycoris_assets::visibility::emitter_payload_byte;

@@ -111,11 +111,11 @@ fn can_tactics(
 }
 
 #[test]
-fn usa_character_deleted_skips_the_deleted_slots_own_comthink() -> io::Result<()> {
+fn character_deleted_skips_the_deleted_slots_own_comthink() -> io::Result<()> {
     let source = TacticsSource::new().finish();
     let (mut world, [jack, ganz, _, _], _) = party(source)?;
-    // DeleteBtlCharacter 390DE8: `beq s2, s5` skips the deleted slot, so its
-    // own ComThink (which would need the shared RNG) is never called.
+    // Deleting a battle character skips the deleted slot (`beq s2, s5`), so
+    // its own AI think (which would need the shared RNG) is never called.
     world.battle_ai_character_deleted_for(&mut NoAssets, ganz, ganz, None)?;
     assert!(
         world
@@ -126,14 +126,14 @@ fn usa_character_deleted_skips_the_deleted_slots_own_comthink() -> io::Result<()
 }
 
 #[test]
-fn usa_can_tactics_follows_promotion_and_demotion_without_rewriting_spawn_orders() -> io::Result<()>
-{
+fn can_tactics_follows_promotion_and_demotion_without_rewriting_spawn_orders() -> io::Result<()> {
     let (mut world, [jack, ganz, _, _], mut interpreter) = party(TacticsSource::new().finish())?;
     assert!(can_tactics(&mut world, &mut interpreter, jack)?);
     assert!(!can_tactics(&mut world, &mut interpreter, ganz)?);
 
-    // ChangeLeader389F60 updates live Character+10. GetStatusParam3DB2D0
-    // reads that same byte, including for an originally unranked party member.
+    // Changing the leader updates the live leader byte, and the status
+    // parameter getter reads that same byte, including for an originally
+    // unranked party member.
     world.battle_change_leader_with_scripts(&mut NoAssets, Some(&mut interpreter), ganz, true)?;
     assert_eq!(world.battle.character(ganz).unwrap().order.flags.role(), 0);
     assert_eq!(world.battle.character(jack).unwrap().order.flags.role(), 1);
@@ -147,10 +147,10 @@ fn usa_can_tactics_follows_promotion_and_demotion_without_rewriting_spawn_orders
 }
 
 #[test]
-fn usa_deletion_draws_the_comthink_repick_before_the_drop_roll() -> io::Result<()> {
-    // DeleteBtlCharacter 390DA0: (A) other slots' CharacterDeleted (ComThink
-    // 3D8410 re-picks its cure target with Random(count)) before (C)
-    // CBtlAcquisition::CharacterDeleted 3830B0 (AddNormal 383CB8 Random(100)).
+fn deletion_draws_the_comthink_repick_before_the_drop_roll() -> io::Result<()> {
+    // Deleting a battle character runs (A) the other slots' deletion handlers
+    // (the AI think re-picks its cure target with Random(count)) before (C) the
+    // acquisition's deletion handler (the normal drop's Random(100)).
     let source = TacticsSource::new().finish();
     let (mut world, [_, ganz, deleted, other], _) = party(source)?;
     {

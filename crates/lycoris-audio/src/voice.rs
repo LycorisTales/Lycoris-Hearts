@@ -3,7 +3,7 @@ use lycoris_formats::seqw::Adsr;
 
 /// Pitch register step for playback at the SPU2's own 48000 Hz output rate.
 pub const PITCH_UNITY: u32 = 0x1000;
-/// `Csm_ sub_000E64` `0x00106C` and PCSX2 `UpdatePitch` both clamp here.
+/// The highest pitch value; the sound driver and the SPU2 both clamp here.
 pub const PITCH_MAX: u16 = 0x3fff;
 /// Envelope ceiling, PCSX2's `ADSR_MAX_VOL`.
 pub const ENVELOPE_MAX: i32 = 0x7fff;
@@ -14,7 +14,7 @@ const FIFO: usize = 32;
 
 /// The 256-phase, 4-tap Gaussian interpolation table the SPU2 resamples with.
 ///
-/// Hardware constant; see the module header for its provenance. Row `p` holds
+/// A hardware constant. Row `p` holds
 /// the four taps for interpolation phase `p`. The table is symmetric
 /// (`row[p][k] == row[255 - p][3 - k]`) and every row sums to `0x7F80`, which
 /// the tests check rather than trusting the transcription.
@@ -299,9 +299,9 @@ struct PhaseSpec {
 
 /// The SPU2 ADSR generator over one voice.
 ///
-/// Built from the two raw registers, so the keep/override masks (`Csm_` track
-/// `+0x10..+0x17`) are applied *before* this sees them — this type never edits
-/// a register, it only runs one.
+/// Built from the two raw registers, so the sound driver's keep/override masks
+/// are applied before this sees them; this type never edits a register, it
+/// only runs one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Envelope {
     attack: PhaseSpec,
@@ -439,7 +439,7 @@ impl Envelope {
     }
 }
 
-/// The register set one key-on installs, already resolved by `Csm_`.
+/// The register set one key-on installs, already resolved by the sound driver.
 ///
 /// `body_bank`/`body_start` name the block chain rather than borrowing it, so a
 /// voice outlives any one borrow of the bank set; the mixer hands the slice in
@@ -454,11 +454,11 @@ pub struct VoiceKeyOn {
     pub pitch: u16,
     pub adsr1: u16,
     pub adsr2: u16,
-    /// `Csm_ sub_00126C`'s `VOLL`/`VOLR`, each `0..=0x3FFF`.
+    /// The driver's `VOLL`/`VOLR`, each `0..=0x3FFF`.
     pub voll: i16,
     pub volr: i16,
-    /// Csm VoiceRecord+0x16 is nonzero: this voice also contributes to its
-    /// physical core's wet bus. Native dry VMIXL/R remains enabled.
+    /// The voice record's reverb flag is set: this voice also contributes to its
+    /// physical core's wet bus. The dry VMIXL/R route remains enabled.
     pub wet: bool,
 }
 
@@ -592,8 +592,8 @@ impl Voice {
     pub fn next_block(&self) -> usize {
         self.next_block
     }
-    /// Retune a live voice, which is what the frame routine's pitch dirty bit
-    /// does (`Csm_ sub_00048C`).
+    /// Retune a live voice, which is what the driver's per-frame pitch dirty
+    /// bit does.
     pub fn set_pitch(&mut self, pitch: u16) {
         self.key.pitch = pitch.min(PITCH_MAX);
     }
@@ -685,7 +685,7 @@ impl Voice {
         self.render_into_buses(body, out, None)
     }
 
-    /// One sample advance supplies both native routes. The mixer owns equally
+    /// One sample advance supplies both routes. The mixer owns equally
     /// sized preallocated buffers; a second render would advance the decoder
     /// and envelope twice and produce the wrong wet signal.
     pub(crate) fn render_into_buses(
@@ -716,11 +716,11 @@ impl Voice {
     }
 }
 
-/// The value the SPU2 actually multiplies by for a `Csm_` `VOLL`/`VOLR`.
+/// The value the SPU2 actually multiplies by for a driver `VOLL`/`VOLR`.
 ///
-/// PCSX2 `V_VolumeSlide::RegSet`: in fixed-volume mode the register holds half
-/// the volume, so the applied value is the sign-extended register doubled.
-/// `Csm_` never sets the sweep bit, so this is the whole story for these voices.
+/// In fixed-volume mode the register holds half the volume, so the applied
+/// value is the sign-extended register doubled. The driver never sets the
+/// sweep bit, so this is the whole story for these voices.
 pub fn volume_register(value: i16) -> i16 {
     value.wrapping_shl(1)
 }

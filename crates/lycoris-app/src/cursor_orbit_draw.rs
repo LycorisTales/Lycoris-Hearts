@@ -1,4 +1,4 @@
-//! Rendering only: cursor owners retain and advance the USA orbit per Run.
+//! Rendering only: cursor owners retain and advance the orbit each frame.
 use lycoris_engine::cursor_orbit::CursorOrbit;
 use lycoris_render::{
     blend::{BlendMode, GsAlpha},
@@ -24,7 +24,7 @@ pub(crate) fn draw(
         }
         let [px, py] = segment.from.map(i32::from);
         let [nx, ny] = segment.to.map(i32::from);
-        // USA 2FD430..498: two plane units across the dominant direction.
+        // Two plane units across the dominant direction.
         let corners = if (nx - px).abs() < (ny - py).abs() {
             [[px - 1, py], [px + 1, py], [nx + 1, ny], [nx - 1, ny]]
         } else {

@@ -137,7 +137,7 @@ fn mesh_volume(
             normals,
         });
     }
-    // The polygon object's own CreateTree matrix; Emit births through it.
+    // The polygon object's own tree matrix; emission births through it.
     let object = matrices.get(node_index).copied().flatten().map(|matrix| {
         lycoris_engine::particles::MeshObject {
             node: tree_base + node_index,
@@ -147,9 +147,9 @@ fn mesh_volume(
     Ok(Some(Arc::new(MeshVolume { records, object })))
 }
 
-/// The clock one track samples. A play-table row (background+0x72C) holds
-/// the object pointer PlayAnimation resolved, so a row drives only the track
-/// bound to that node; a same-named copy elsewhere in the tree stays halted.
+/// The clock one track samples. A play-table row holds the object the play
+/// command resolved, so a row drives only the track bound to that node; a
+/// same-named copy elsewhere in the tree stays halted.
 fn track_frame(
     node: Option<usize>,
     name: &[u8],
@@ -347,9 +347,7 @@ fn apply_transform(
         }
         (PoseKind::Scale, Sample::Vector(value)) => local.scale = value,
         _ => {
-            return Err(unsupported(
-                "SetValue0x002340B0 transform sample class mismatch",
-            ));
+            return Err(unsupported("transform sample class mismatch"));
         }
     }
     Ok(())
@@ -500,9 +498,8 @@ fn sample_pose_with_camera<'a>(
             ) {
                 continue;
             };
-            let value = try_sample_channel(channel, frame, scratch).map_err(|error| {
-                unsupported(format!("map transform SetValue0x002340B0: {error:?}"))
-            })?;
+            let value = try_sample_channel(channel, frame, scratch)
+                .map_err(|error| unsupported(format!("map transform sample: {error:?}")))?;
             apply_transform(kind, value, &mut locals[node], euler)?;
         }
     }
@@ -551,7 +548,7 @@ fn sample_pose_with_camera<'a>(
             .parent
             .map(|parent| {
                 matrices[parent].ok_or_else(|| {
-                    unsupported("MakeMatrix 0x001E0FE0 map particle parent unresolved")
+                    unsupported("map particle emitter's parent matrix is unresolved")
                 })
             })
             .transpose()?;
@@ -661,7 +658,7 @@ pub(crate) fn sample_with_camera(
         };
         let translated = |mut matrix: skin::MatrixRows, applies: bool| {
             if applies {
-                // Particle matrices are transposed for the native integrator.
+                // Particle matrices are transposed for the integrator.
                 // Start from the immutable loader matrix on every Run.
                 for axis in 0..3 {
                     matrix[3][axis] += position[axis];
@@ -827,8 +824,8 @@ pub(crate) fn sample_with_camera(
     Ok(output)
 }
 
-/// This Run's world matrix of the slot's volume-11 polygon object, read from
-/// the same evaluated tree as its emitter (Emit refreshes it at 1FA828).
+/// This frame's world matrix of the slot's volume-11 polygon object, read from
+/// the same evaluated tree as its emitter (emission refreshes it).
 fn mesh_frame(
     entry: &lycoris_engine::particles::ParticleTreeEmitter,
     matrices: &[Option<NodeMatrices>],
@@ -1104,13 +1101,13 @@ pub(crate) fn decode(
         {
             let segment_index = node.referenced_segment(&segments)?.ok_or_else(|| {
                 unsupported(format!(
-                    "CreateTree 0x00250AA0 particle node {index} has no LCTP segment"
+                    "map particle tree node {index} references no LCTP emitter segment"
                 ))
             })?;
             let emitter_segment = &segments[segment_index];
             if emitter_segment.magic != fisp::EMITTER_MAGIC {
                 return Err(unsupported(format!(
-                    "CreateTree 0x00250AA0 node {index} references non-LCTP segment"
+                    "map particle node {index} references a non-LCTP segment"
                 )));
             }
             let mut parameter_notes = Vec::new();
@@ -1118,13 +1115,13 @@ pub(crate) fn decode(
                 parameters::decode(emitter_segment.payload(), &mut parameter_notes)?.ok_or_else(
                     || {
                         unsupported(format!(
-                            "CreateParticles 0x00248490 node {index} refused: {parameter_notes:?}"
+                            "particle creation for node {index} refused: {parameter_notes:?}"
                         ))
                     },
                 )?;
             let mesh = mesh_volume(&tree, &segments, &parameters, tree_base, &matrices)?;
             diagnostics.extend(parameter_notes.into_iter().map(|note| {
-                format!("map {map} node {index} CreateParticles 0x00248490: {note:?}")
+                format!("map {map} node {index} particle emitter parameters: {note:?}")
             }));
             if parameters.partner_node >= 0 {
                 parameters.partner_node = parameters
@@ -1133,7 +1130,7 @@ pub(crate) fn decode(
                     .ok_or_else(|| unsupported("particle partner node overflow"))?;
             }
             let emitter_matrix = matrices[index]
-                .ok_or_else(|| unsupported("CreateTree 0x00250AFC particle matrix unresolved"))?;
+                .ok_or_else(|| unsupported("map particle emitter's world matrix is unresolved"))?;
             let parent = if parameters.follow_node {
                 hierarchy.parents[index].and_then(|parent| matrices[parent])
             } else {
@@ -1146,10 +1143,9 @@ pub(crate) fn decode(
                 node.authored_render_flags()?,
                 mode,
             )?;
-            // CreateTree stores the engine's +0x6C from the node (23C250..
-            // 23C2C4) and links a following engine's +0x208 to the parent
-            // node's object (23C324..23C350), whose matrix the facing gate
-            // reads with 0x4000.
+            // The engine takes its object flags from the node and links a
+            // following engine to the parent node's object, whose matrix the
+            // facing gate reads with 0x4000.
             parameters.clip_out.object_flags = node.object_flags()?;
             let parent_gate = ssf::OBJECT_FACING_GATE | ssf::OBJECT_FACING_USES_PARENT;
             if parameters.clip_out.object_flags & parent_gate == parent_gate {
@@ -1196,7 +1192,7 @@ pub(crate) fn decode(
                 | (if attributes & 0x20 != 0 { 0x100 } else { 0 })
                 | (if attributes & 0x40 != 0 { 0x200 } else { 0 })
                 | (if *emitter_segment.payload().get(0x2c).ok_or_else(|| {
-                    unsupported("CreateTree 0x00250BE8 LCTP camera-frame byte missing")
+                    unsupported("map particle LCTP segment has no camera-frame byte")
                 })? != 0
                 {
                     0x4
@@ -1227,7 +1223,7 @@ pub(crate) fn decode(
     }
     if emitters.len() > 256 {
         return Err(unsupported(
-            "CreateTree 0x00250AA0 map particle emitter budget exceeds 256",
+            "map particle trees exceed the 256-emitter budget for one map",
         ));
     }
     let content_digest = lycoris_core::digest::Digest::digest_hex(&package);
@@ -1266,8 +1262,8 @@ fn material(
     fisp::LoopMode,
 )> {
     if matches!(segment.payload().get(fisp::EMITTER_MODE), Some(0 | 2)) {
-        // Native POINT and broad-line engines are complete without textures.
-        // Their render consumer reads SetAttribute's authored state directly.
+        // POINT and broad-line engines are complete without textures.
+        // Their render consumer reads the authored attribute state directly.
         return Ok((None, Vec::new(), fisp::LoopMode::Restart));
     }
     let limits = fisp::Limits::default();
@@ -1291,10 +1287,10 @@ fn material(
     })?;
     let fis_offset = chain
         .fis
-        .ok_or_else(|| unsupported("AttachTexture 0x002159A0 particle image missing"))?;
+        .ok_or_else(|| unsupported("particle texture image missing"))?;
     let offset = chain
         .fisp
-        .ok_or_else(|| unsupported("AttachTexture 0x002159A0 particle FISP missing"))?;
+        .ok_or_else(|| unsupported("particle texture FISP missing"))?;
     let pack = fisp::parse(package, offset, limits)?;
     let fisp::Selection::Element(index) = pack.select(texture.texture_id) else {
         return Err(unsupported(format!(

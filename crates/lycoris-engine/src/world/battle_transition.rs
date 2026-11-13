@@ -61,12 +61,10 @@ impl BattleTransition {
             .or_else(|| self.native_reset_parameter_ready.then_some(1))
     }
 
-    /// Radi+0x31C, read by CheckCondition_15 (USA 2C84C0). It is BSS, and
-    /// CRadiApp::Startup (2B6770) and MainLoop (2B5538) both run
-    /// ResetParameter, which zeroes it (2B4BE0), before any field script on
-    /// every boot route, debug ones included. Title AtFirstProcMain (382F14)
-    /// and field Command16 (2CBDDC) clear it again; only the battle overlay
-    /// writes a result.
+    /// The battle finish word script condition 15 reads. It is zeroed at
+    /// startup and by every main-loop reset, before any field script on every
+    /// boot route, debug ones included. The title's first pass and field script
+    /// command 0x16 clear it again; only battle writes a result.
     pub fn script_condition_finish_word(&self) -> Option<u16> {
         match self.last_request.as_ref().map(|request| request.result) {
             Some(BattleTransitionResult::Completed(word)) => Some(word),
@@ -196,7 +194,7 @@ impl World {
                 if let Some(runtime) = self.battle.runtime.as_mut() {
                     runtime.configure(settings);
                 }
-                // USA2CBFD8..2CC00C writes the return event even while the
+                // The return event is written even while the
                 // participant/settings lock is held.
                 if let Some(seed) = self.session_seed.as_mut() {
                     seed.state
@@ -297,7 +295,7 @@ impl World {
         Ok(())
     }
 
-    /// CRadiScene::ChangeGameMode owns battle entry and authored field return.
+    /// Owns battle entry and authored field return.
     pub(crate) fn apply_battle_transition(
         &mut self,
         origin: RequestOrigin,
@@ -312,7 +310,8 @@ impl World {
                 );
                 return true;
             }
-            // ChangeGameMode2C2E64 first rejects an existing Scene+28 request.
+            // A change is rejected first while a scene request is already
+            // pending.
             let accepted = self.battle.scene_mode == 0
                 && self.game_mode.pending == 0
                 && self.background_mode_low6() == 0
@@ -327,11 +326,12 @@ impl World {
             };
             seed.state.set_config_event_flag(0, accepted);
             if accepted {
-                // Command_0a 2CD4F8 sets config flag 99 after an accepted change.
+                // Script command 0x0A sets config flag 99 after an accepted
+                // change.
                 seed.state.set_config_event_flag(99, true);
                 self.field_transition_flags.push((99, true));
-                // USA2C2F68 stores pending mode1/stage0. Its Scene task runs
-                // before BattleMain, including while script8001/1 is live.
+                // Store pending mode 1, stage 0. The scene task runs before the
+                // battle's main pass, including while script 8001/1 is live.
                 self.battle.scene_mode = 1;
                 self.game_mode.stage = 0;
                 self.application.flags_174 &= !0x0c;
@@ -343,8 +343,8 @@ impl World {
         if command.opcode != 0x0a || !matches!(command.argument & 0x3f, 2 | 6) {
             return false;
         }
-        // USA 2C2F18..2C2F64 rejects nonzero Radi+174 bits2..3 and clears
-        // config flag0. It never starts or queues combat in Step4.
+        // Nonzero app-flag bits 2..3 reject the change and clear config flag 0.
+        // It never starts or queues combat in step 4.
         if self.map.time_transition.is_some()
             || self.application.flags_174 & 0x0c != 0
             || self.game_mode.pending != 0
@@ -383,7 +383,7 @@ impl World {
             .remove(&self.slot_defaults);
         self.application.flags_174 &= !0x0c;
         self.application.flags_176 &= !0x20;
-        // ChangeGameMode 2C2F80 sets flag 0, then Command_0a 2CD4F8 flag 99.
+        // The mode change sets flag 0, then script command 0x0A sets flag 99.
         self.field_transition_flags.push((0, true));
         self.field_transition_flags.push((99, true));
         if let Some(seed) = &mut self.session_seed {

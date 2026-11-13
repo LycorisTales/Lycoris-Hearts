@@ -16,10 +16,10 @@ fn invalid(message: String) -> io::Error {
 
 pub const EMPTY_RADIUS: f32 = 10000.0;
 
-/// VU quadword 0, the `MINI` ceiling `_$Vu1ShaderColorRateEnter` clamps an
-/// element colour against at VU slot `0x2B1` — the same 255 the vertex kernel
-/// uses (`crate::lighting::VERTEX_COLOUR_MAXIMUM`), kept here so the particle
-/// path states its own constant with its own instruction.
+/// VU quadword 0, the `MINI` ceiling the colour-rate stage clamps an element
+/// colour against: the same 255 the vertex kernel uses
+/// (`crate::lighting::VERTEX_COLOUR_MAXIMUM`), kept here so the particle path
+/// states its own constant.
 pub const ELEMENT_COLOUR_MAXIMUM: f32 = 255.0;
 
 #[must_use]
@@ -30,15 +30,15 @@ pub fn line_tail_element_colour(mut historical: [f32; 4], alpha_step: f32) -> [f
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EngineShading {
-    /// `SSFPARTICLE+0x2E`: `engine+0xAEA`, VU 97 lane y.
+    /// The emitter payload's `+0x2E`, the lit flag.
     pub lit: bool,
-    /// `SSFPARTICLE+0x58`: `engine+0xAE0`, VU 100 lane y.
+    /// The emitter payload's `+0x58`, the light rate.
     pub light_rate: f32,
     /// VU quadwords 5..8.
     pub colours: [[f32; 4]; 4],
     /// VU quadword 19.
     pub ambient: [f32; 4],
-    /// VU quadword 13 before `RecalcColorRate` overwrites its `xyz`.
+    /// VU quadword 13 before the colour-rate recalculation overwrites its `xyz`.
     pub base_colour: [f32; 4],
 }
 
@@ -90,20 +90,13 @@ pub fn camera_billboard_axes(view: &[[f32; 4]; 4]) -> ([f32; 3], [f32; 3]) {
 /// FNV-1a over everything one picture's particle draws put on screen.
 ///
 /// This is the **identity** a consumer keys its uploaded particle content on.
-/// It has to be derived from the drawn values themselves — an address is not an
-/// identity, because a page freed by one tick can be handed back to the next,
-/// and because a page that is still alive says nothing about whether the
-/// picture that was uploaded from it is the picture this tick wants. Every
-/// field [`crate::particle_draw::DrawElement`] contributes to a vertex is
-/// folded, plus the per-engine state that selects the pipeline and the image,
-/// plus each owner's package digest — so two ticks collide here only if their
-/// pictures are the same picture.
-///
-/// Floats enter as **bit patterns**, the same rule `TickSnapshot::digest`
-/// states: a particle that moved by a signed zero is a different particle.
-///
-/// `label` is deliberately absent: it is a diagnostic string built from the
-/// source address and the node, and nothing in it reaches a pixel.
+/// It is derived from the drawn values themselves, not an address (a freed
+/// page can be handed back): every field [`crate::particle_draw::DrawElement`]
+/// contributes to a vertex, the per-engine state that selects the pipeline
+/// and the image, and each owner's package digest, so two ticks collide only
+/// if their pictures are the same. Floats enter as **bit patterns**, as in
+/// `TickSnapshot::digest`. `label` is absent: it is a diagnostic string and
+/// nothing in it reaches a pixel.
 #[must_use]
 pub fn draw_digest<'a, I>(sources: I) -> u64
 where
@@ -277,10 +270,10 @@ pub enum ElementShape {
         width: f32,
         tail_alpha_step: f32,
     },
-    /// `vu1_spriteparticle_renderer`: the camera-facing quad
+    /// The sprite renderer: the camera-facing quad
     /// `R(theta)·diag(Sx, Sy)` builds around the element's own point.
     Sprite,
-    /// `vu1_3dspriteparticle_renderer`: program 9 expands the same texture
+    /// The 3-D sprite renderer: program 9 expands the same texture
     /// quad through element-local axes derived from `(theta, Sx, Sy)`, without
     /// reading a camera basis. See [`crate::particle_sprite3d::quad_corners`].
     Sprite3D,
@@ -294,22 +287,21 @@ pub enum ElementShape {
 
         tail_alpha_step: f32,
     },
-    /// `vu1_lineparticle_renderer` (program 4, `_$prnf_loop` DEBUG 392730):
-    /// one GS LINESTRIP + IIP through every element's stream vertices, head
-    /// first, each vertex its own `FTOI0` colour, no texture. The first vertex
-    /// of each element is stored with ADC (`fcset 0xFFFFFF` before it), so
-    /// elements never join. Each [`DrawElement`] is one segment: `centre` to
-    /// `tail`, one native pixel wide.
+    /// The line renderer (program 4): one GS LINESTRIP + IIP through every
+    /// element's stream vertices, head first, each vertex its own `FTOI0`
+    /// colour, no texture. The first vertex of each element is stored with
+    /// ADC, so elements never join. Each [`DrawElement`] is one segment:
+    /// `centre` to `tail`, one native pixel wide.
     LineStrip,
-    /// `vu1_filterspriteparticle_renderer` (program 8, `_$prnf_loop` DEBUG
-    /// 386788): a camera-facing square of half size quad lane w, turned by
-    /// `R(theta)` and scaled by `(Sx, Sy)`, textured with the FilterTexture
-    /// capture at `ST/Q = m_vClipToUvScale * (uv_scale * Sx, uv_scale * Sy) *
-    /// clip.xy / clip.w + m_vClipToUvOffset + uv_offset`.
+    /// The filter sprite renderer (program 8): a camera-facing square of half
+    /// size quad lane w, turned by `R(theta)` and scaled by `(Sx, Sy)`,
+    /// textured with the filter-texture capture at `ST/Q = clip_to_uv_scale *
+    /// (uv_scale * Sx, uv_scale * Sy) * clip.xy / clip.w + clip_to_uv_offset +
+    /// uv_offset`.
     FilterSprite {
-        /// Engine `+0xA70`/`+0xA74` (both `SSFPARTICLE+0x224`).
+        /// The UV scale, from the emitter payload's `+0x224`.
         uv_scale: f32,
-        /// Engine `+0xA78`/`+0xA7C`.
+        /// The UV offset, from the emitter payload's `+0x228`/`+0x22C`.
         uv_offset: [f32; 2],
     },
 }
@@ -346,7 +338,7 @@ impl ElementShape {
             Some(Renderer::SpriteLine) => (
                 Self::Sprite,
                 Some(format!(
-                    "particles.line-without-tail: renderer 4 selects vu1_spritelineparticle_renderer (make tag jump table debug, program 7) but SSFPARTICLE+0x1C is {connection}; particle engine run skips preprocedure below 2 so the element publishes one stream vertex and there is no segment to stretch. Drawn as a sprite"
+                    "particles.line-without-tail: renderer 4 selects the sprite-line renderer (program 7) but the particle node's connection count is {connection}; the particle engine skips its pre-step below 2, so the element publishes one stream vertex and there is no segment to stretch. Drawn as a sprite"
                 )),
             ),
             Some(Renderer::Sprite3D) => (Self::Sprite3D, None),
@@ -423,10 +415,10 @@ pub struct EngineDraw {
     pub sphere_complete: bool,
 
     pub elements: Vec<DrawElement>,
-    /// `SSFPARTICLE+0x2E`, this engine's lit flag, carried so the consumer that
+    /// The emitter payload's `+0x2E`, this engine's lit flag, carried so the consumer that
     /// owns the light manager can build its LIGHTSTATE.
     pub lit: bool,
-    /// `SSFPARTICLE+0x58`, the light rate.
+    /// The emitter payload's `+0x58`, the light rate.
     pub light_rate: f32,
 
     pub position: [f32; 3],
@@ -460,7 +452,7 @@ impl EngineDraw {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DrawElement {
-    /// The stored position carried through the live engine matrix `+0x90`.
+    /// The stored position carried through the live engine world matrix.
     pub centre: [f32; 3],
 
     pub tail: Option<[f32; 3]>,
@@ -471,10 +463,10 @@ pub struct DrawElement {
     /// Renderer 4's tail colour after its alpha decrement, the VU colour-rate
     /// stage and the record RGBA. `None` for a one-vertex sprite.
     pub tail_colour: Option<[f32; 4]>,
-    /// The pool's own element colour, before the sprite record modulates it —
-    /// the value `_$Vu1ShaderColorRateEnter` scales in place (VU slot `0x2AD`).
-    /// Retained because the clamp at slot `0x2B1` sits **between** the two
-    /// multiplies, so the product cannot be rescaled after the fact.
+    /// The pool's own element colour, before the sprite record modulates it:
+    /// the value the colour-rate stage scales in place. Retained because the
+    /// clamp sits **between** the two multiplies, so the product cannot be
+    /// rescaled after the fact.
     pub element_colour: [f32; 4],
 
     pub tail_element_colour: Option<[f32; 4]>,
@@ -618,7 +610,7 @@ pub struct PackEntry {
     pub textured: bool,
     pub image: Option<ParticleImage>,
     pub bounds: BoundsInputs,
-    /// How `SSFPARTICLE+0x1D` expands this node's elements.
+    /// How the emitter payload's `+0x1D` expands this node's elements.
     pub shape: ElementShape,
     /// The `FISP` render passes the element authors. Only pass 0 is submitted;
     /// see [`prepare_pack`].
@@ -628,30 +620,29 @@ pub struct PackEntry {
     pub zmsk: Option<bool>,
 }
 
-/// What `CParticleEngine::IsTransparent` (USA 202260..202328) reads.
+/// What the engine's paint bucket choice reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct TransparencyInputs {
-    /// Engine `+0x210` != 0, written by `SetExtendTransparent` (USA 1FF9F0).
+    /// Extended transparency is set.
     pub extend_transparent: bool,
-    /// Engine `+0x59D` bit 4.
+    /// The runtime layer bit (renderer flag bit 4).
     pub runtime_layer: bool,
-    /// Engine `+0x6C` bit 0x1000, from the FSS node's `+0x1C`.
+    /// Forced transparency, from the FSS node's `+0x1C`.
     pub forced_transparent: bool,
-    /// Engine `+0xAED`, `SSFPARTICLE+0x1D`.
+    /// The renderer, the emitter payload's `+0x1D`.
     pub renderer: u8,
-    /// Engine `+0xAEE` != 0; see [`transparent_gate`].
+    /// The transparency gate is set; see [`transparent_gate`].
     pub transparent: bool,
-    /// Engine `+0xAEC`, `SSFPARTICLE+0x6E`.
+    /// The layer, the emitter payload's `+0x6E`.
     pub layer: u8,
 }
 
-/// The paint bucket `CParticleEngine::IsTransparent` stores to `+0x60`.
+/// The paint bucket an engine draws in.
 ///
-/// USA 202260..202328, in its own order: the default `(+0x210 != 0) ? 2 : 0`
-/// (202260..20226C), `+0x59D & 0x10` → 10 (202270), `+0x6C & 0x1000` → 7
-/// (202290), `+0xAED == 5` → 8 (2022A8), `+0xAEE == 0` → the default (2022C0),
-/// then the layer 0 → 1, 1 → 5, 2 → 2, 3 → 3 and anything else the default
-/// (2022CC..202320).
+/// Decided in this order: the default `extend_transparent ? 2 : 0`,
+/// `runtime_layer` → 10, `forced_transparent` → 7, renderer 5 → 8, no
+/// `transparent` gate → the default, then the layer 0 → 1, 1 → 5, 2 → 2,
+/// 3 → 3 and anything else the default.
 #[must_use]
 pub fn transparent_bucket(inputs: TransparencyInputs) -> u8 {
     let default = if inputs.extend_transparent { 2 } else { 0 };
@@ -679,22 +670,21 @@ pub fn transparent_bucket(inputs: TransparencyInputs) -> u8 {
 /// The two readings the engine takes of a `FISP` element's `+0x0C` bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ElementTransparency {
-    /// A non-zero byte among the element's own passes (`+0x01` of them), the
-    /// loop `SetAttribute` runs at USA 2004B4..2004F0.
+    /// A non-zero byte among the element's own passes (`+0x01` of them), as
+    /// the attribute setup reads them.
     pub any_pass: bool,
-    /// A non-zero byte among `+0x0C..+0x0F` whatever the pass count, the four
-    /// loads `PrepareForRendering` makes at USA 201FE0..202008.
+    /// A non-zero byte among `+0x0C..+0x0F` whatever the pass count, as
+    /// rendering preparation reads them.
     pub any_of_four: bool,
 }
 
-/// Engine `+0xAEE`, the gate `IsTransparent` tests before the layer.
+/// The transparency gate the paint bucket choice tests before the layer.
 ///
-/// `SetAttribute` (USA 2004A8..200500) stores 1 for an attached `FISP` element
-/// with a non-zero pass byte, and the blend index (`SSFPARTICLE+0x2F`) for an
-/// engine with no element. An element whose pass bytes are all zero stores
-/// nothing: the constructor (202BE0) never writes `+0xAEE` and the allocation
-/// is not cleared, so the console's byte is not a function of the package and
-/// this returns `None`.
+/// The attribute setup stores 1 for an attached `FISP` element with a
+/// non-zero pass byte, and the blend index (emitter payload `+0x2F`) for an engine
+/// with no element. An element whose pass bytes are all zero stores nothing,
+/// and the gate is never initialised, so its value is not a function of the
+/// package and this returns `None`.
 #[must_use]
 pub fn transparent_gate(element: Option<ElementTransparency>, blend_index: u8) -> Option<bool> {
     match element {
@@ -706,17 +696,12 @@ pub fn transparent_gate(element: Option<ElementTransparency>, blend_index: u8) -
 
 /// `ZBUF_1.ZMSK` of a particle engine's draws.
 ///
-/// Every particle renderer's first chunk (`_$Vu1SpriteParticleRendererFirst`
-/// slots 19..34, the same in the Dot, Line, BroadLine, SpriteLine, FilterSprite
-/// and 3DSprite programs) reads VU 0x0F lane y and VU 0x61 lane w, ORs them and
-/// emits VU 0x42 when the result is non-zero, VU 0x41 otherwise. Those two
-/// quads are the camera's prebuilt `ZBUF_1` pairs with ZMSK 1 and ZMSK 0
-/// (`CCamera::CCamera` USA 1B5474..1B54D8, unpacked from `+0x5D0` to VU 0x30).
-///
-/// VU 0x0F lane y is packet `+0x104`: with an element, any of its four `+0x0C`
-/// bytes; without one, engine `+0x210` (`PrepareForRendering` USA
-/// 201FC8..2020D4). VU 0x61 lane w is the state block's `+0x2C`, which
-/// `SetAttribute` sets for a non-zero blend index (USA 200524..200530).
+/// Every particle renderer's first chunk reads VU 0x0F lane y and VU 0x61
+/// lane w, ORs them and emits VU 0x42 when the result is non-zero, VU 0x41
+/// otherwise: the camera's prebuilt `ZBUF_1` pairs with ZMSK 1 and ZMSK 0.
+/// VU 0x0F lane y is, with an element, any of its four `+0x0C` bytes, and
+/// without one the extended transparency; VU 0x61 lane w is set by the
+/// attribute setup for a non-zero blend index.
 #[must_use]
 pub fn depth_write_masked(
     element: Option<ElementTransparency>,
@@ -732,7 +717,7 @@ pub fn depth_write_masked(
 
 /// The filter sprite's four strip corners before `R(theta)·diag(Sx, Sy)`.
 ///
-/// `_$prnf_loop` (DEBUG 3867A0..386840) loads quad lane w as `h` and builds
+/// The filter program loads quad lane w as `h` and builds
 /// `(-h,-h) (h,-h) (-h,h) (h,h)` (`subw.xy` / `addw.xy` and the two lane
 /// swaps), the same strip order a sprite record's corners take.
 #[must_use]
@@ -744,30 +729,24 @@ pub fn filter_corners(half_size: f32) -> [[f32; 2]; 4] {
 /// The filter sprite's per-element clip-space UV scale relative to the
 /// identity screen mapping: `uv_scale * (Sx, Sy)`.
 ///
-/// `_$prnf_loop` (DEBUG 386850..386890) multiplies VU 0x26 (packet `+0x270`,
-/// `m_vClipToUvScale.xy * (+0xA70, +0xA74)`, prepare for rendering USA
-/// 202040..20207C) by the element's own `Sx` and `Sy` before forming
-/// `ST = scale * clip.xy + offset * clip.w` with `Q = clip.w`.
+/// The filter program multiplies the engine's UV scale (the capture's
+/// clip-to-UV scale times `uv_scale`) by the element's own `Sx` and `Sy`
+/// before forming `ST = scale * clip.xy + offset * clip.w` with `Q = clip.w`.
 #[must_use]
 pub fn filter_uv_scale(uv_scale: f32, rotation: [f32; 3]) -> [f32; 2] {
     [uv_scale * rotation[1], uv_scale * rotation[2]]
 }
 
-/// The filter sprite's UV offset (`+0xA78`/`+0xA7C`) as a shift in native
-/// GS pixels, for the CFilterTexture capture mode in force.
+/// The filter sprite's UV offset as a shift in native GS pixels, for the
+/// filter-texture capture mode in force.
 ///
-/// `CFilterTexture::PrepareForRendering` (USA 1C3080) sets
-/// `m_vClipToUvScale = (2045 / W, 2045 / H)` and `m_vClipToUvOffset = (0.5,
-/// 0.5)` (1C3214..1C3270), `W`/`H` being the draw buffer's `+0x3C6C/+0x3C6E`
-/// (576 x 416, the same words SetDefaultCameraPara USA 27B060 centres the
-/// camera window on). Mode 0 then replaces both (1C3298..1C334C) with
-/// `4090 / 2048` and `W / 2048`, `H / 2048`; modes 1, 2 and any other byte keep
-/// them. The camera's ClipMatrix (USA 1EB970, window centred on 2048 by
-/// SetDefaultCameraPara) puts the clip box at 2045 GS pixels from the centre,
-/// so ST lands on the screen pixel under the vertex: in mode 0 one UV unit is
-/// 1024 GS pixels (the capture's TEX0 TW = TH = 10, header bytes `+0x7E/+0x7F`
-/// at 1C31C8..1C31D8 and 1C3330..1C3338, packed by TransTexture USA 20E1C8..
-/// 20E214), otherwise one UV unit is the whole `W` x `H` screen.
+/// The capture's clip-to-UV scale is `(2045 / W, 2045 / H)` and its offset
+/// `(0.5, 0.5)`, `W` x `H` being the 576 x 416 draw buffer. Mode 0 replaces
+/// both with `4090 / 2048` and `W / 2048`, `H / 2048`; modes 1, 2 and any
+/// other byte keep them. The camera's clip box lies 2045 GS pixels from the
+/// centre, so ST lands on the screen pixel under the vertex: in mode 0 one UV
+/// unit is 1024 GS pixels (the capture's TEX0 TW = TH = 10), otherwise one UV
+/// unit is the whole `W` x `H` screen.
 #[must_use]
 pub fn filter_uv_offset_pixels(uv_offset: [f32; 2], capture_mode: u8) -> [f32; 2] {
     let unit = if capture_mode == 0 {
@@ -779,8 +758,8 @@ pub fn filter_uv_offset_pixels(uv_offset: [f32; 2], capture_mode: u8) -> [f32; 2
 }
 
 /// One LINESTRIP segment between two consecutive stream vertices of one
-/// element, each with its own untextured colour (`ftoi0` of the stream colour,
-/// DEBUG 392718 / 392780; no record RGBA).
+/// element, each with its own untextured colour (`ftoi0` of the stream
+/// colour; no record RGBA).
 #[must_use]
 pub fn line_segment(start: &SpriteElement, end: &SpriteElement) -> DrawElement {
     DrawElement {
@@ -811,12 +790,11 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
             continue;
         }
         if matches!(node.parameters.renderer, 0 | 1 | 2 | 5) {
-            // These native classes attach no FISP/FIS. SetAttribute's own
+            // These classes attach no FISP/FIS; the attribute setup's own
             // ALPHA table is their material. TME remains clear except for
-            // renderer 5, whose SetFilterTexture (USA 2023B0) clears +0x618
-            // and binds the FilterTexture capture instead (InitFilterTexturePage
-            // 1FFAA0); its +0x6F0 packet carries only TEX0, because the filter
-            // program sends VU 0x2E1..0x2E3 alone (DEBUG 3865D0..386600).
+            // renderer 5, which binds the filter-texture capture instead; its
+            // packet carries only TEX0, because the filter program sends VU
+            // 0x2E1..0x2E3 alone.
             let state = facts
                 .get(index)
                 .and_then(|entry| entry.blend)
@@ -833,9 +811,9 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
                     continue;
                 }
             };
-            // With no element SetAttribute stores the blend index itself to
-            // +0xAEE (USA 200500), so index 0 keeps IsTransparent's default
-            // bucket whatever the layer says.
+            // With no element the attribute setup stores the blend index
+            // itself as the gate, so index 0 keeps the default bucket
+            // whatever the layer says.
             let bucket = transparent_bucket(TransparencyInputs {
                 extend_transparent: false,
                 runtime_layer: false,
@@ -846,8 +824,8 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
             });
             let filter = node.parameters.renderer == 5;
             let shape = if filter {
-                // CreateParticles USA 235BA8..235BC4: +0xA70 = +0xA74 =
-                // SSFPARTICLE+0x224, +0xA78/+0xA7C = +0x228/+0x22C.
+                // Both UV scales are the emitter payload's +0x224; the UV offset is
+                // +0x228/+0x22C.
                 ElementShape::FilterSprite {
                     uv_scale: node.parameters.filter.uv_scale,
                     uv_offset: node.parameters.filter.uv_offset,
@@ -892,12 +870,13 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
             continue;
         };
         let element = facts.get(index).and_then(|entry| entry.element);
-        // An element is attached, so SetAttribute's element arm decides +0xAEE.
+        // An element is attached, so the attribute setup's element arm
+        // decides the gate.
         let transparent = match element.map(|element| transparent_gate(Some(element), 0)) {
             Some(Some(gate)) => gate,
             Some(None) => {
                 notes.push(format!(
-                    "particles.transparent-gate-unwritten: {} node {node_index}: every FISP pass byte (+0x0C) is zero, so set attribute (USA 2004B4) stores nothing to engine +0xAEE and is transparent (USA 2022C0) reads a byte no code wrote; drawn in its layer's bucket",
+                    "particles.transparent-gate-unwritten: {} node {node_index}: every FISP pass byte (+0x0C) is zero, so nothing writes the engine's transparency gate and the bucket choice reads an unwritten byte; drawn in its layer's bucket",
                     pack.source_address
                 ));
                 true
@@ -961,7 +940,7 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
         };
         if zmsk.is_none() {
             notes.push(format!(
-                "particles.zmsk-unresolved: {} node {node_index}: neither the element's +0x0C bytes nor authored selector {selector:?} resolved ZBUF_1.ZMSK (particle renderer first chunk, VU 0x0F.y | VU 0x61.w); depth is masked for every blended equation instead",
+                "particles.zmsk-unresolved: {} node {node_index}: neither the element's +0x0C bytes nor authored selector {selector:?} resolved ZBUF_1.ZMSK; depth is masked for every blended equation instead",
                 pack.source_address
             ));
         }
@@ -985,7 +964,7 @@ pub fn prepare_pack(pack: &MapParticlePack) -> io::Result<PackDraw> {
             && vertices > 2
         {
             notes.push(format!(
-                    "particles.line-tail-length: {} node {node_index} publishes {vertices} stream vertices (SSFPARTICLE+0x1C, Alloc debug); this port keeps one previous position per element, so only the first segment of the ribbon is drawn",
+                    "particles.line-tail-length: {} node {node_index} publishes {vertices} stream vertices (the particle node's connection count); one previous position is kept per element, so only the first segment of the ribbon is drawn",
                     pack.source_address
             ));
         }
@@ -1033,7 +1012,7 @@ pub fn blend_mode(index: u8) -> io::Result<BlendMode> {
             io::Error::new(
                 io::ErrorKind::Unsupported,
                 format!(
-                    "SSFPARTICLE+0x2F blend index {index} is outside the 11-entry ALPHA_1 table that set attribute indexes"
+                    "the particle node's blend index {index} is outside the 11-entry ALPHA_1 table"
                 ),
             )
         })?;
@@ -1044,7 +1023,7 @@ pub fn blend_mode(index: u8) -> io::Result<BlendMode> {
 #[derive(Debug, Clone, Copy, Default)]
 struct SourceFacts {
     radius: Option<f32>,
-    /// `SSFPARTICLE+0x2F`, the `ALPHA_1` index.
+    /// The emitter payload's `+0x2F`, the `ALPHA_1` index.
     blend: Option<u8>,
     /// The selected `FISP` element's `+0x0C` bytes, when its header resolved.
     element: Option<ElementTransparency>,
@@ -1055,7 +1034,7 @@ fn source_facts(pack: &MapParticlePack, notes: &mut Vec<String>) -> Vec<SourceFa
         Ok(facts) if facts.len() == pack.tree.len() => facts,
         Ok(facts) => {
             notes.push(format!(
-                "particles.source-rewalk-partial: {} has {} tree entries but its FSS walk found {}, so neither SSFPARTICLE+0x2F nor engine +0xAA0 (attach texture debug) could be read back and its engines draw nothing",
+                "particles.source-rewalk-partial: {} has {} tree entries but its FSS walk found {}, so neither the particle node's blend index nor the element header's radius term could be read back and its engines draw nothing",
                 pack.source_address,
                 pack.tree.len(),
                 facts.len()
@@ -1104,7 +1083,7 @@ fn walk_source_facts(
                 Ok(header) => header,
                 Err(error) => {
                     notes.push(format!(
-                        "particles.bounds-partial: {} node {node_index}: the FISP element header (attach texture debug) did not resolve ({error}), so engine +0xAA0 is 0 in its sort sphere",
+                        "particles.bounds-partial: {} node {node_index}: the FISP element header did not resolve ({error}), so its radius term is 0 in its sort sphere",
                         pack.source_address
                     ));
                     None
@@ -1152,8 +1131,8 @@ fn element_radius(
     let Some(element) = parsed.elements.get(index) else {
         return Ok(None);
     };
-    // PrepareForRendering loads exactly +0x0C..+0x0F (USA 201FE0..202008),
-    // which is not the pass-count slice SetAttribute walks.
+    // Rendering preparation loads exactly +0x0C..+0x0F, which is not the
+    // pass-count slice the attribute setup walks.
     let any_of_four = element
         .offset
         .checked_add(0x0c)
@@ -1357,7 +1336,7 @@ pub fn map_draws_of(
     }
     if report_unbound && bound < sprites.len() {
         notes.push(format!(
-            "particles.unbound-engines: {} of {} published live element(s) belong to engines with no published material owner (an actor tree or a opcode 0x38 emitter, search particle debug); they are counted and not drawn",
+            "particles.unbound-engines: {} of {} published live element(s) belong to engines with no published material owner (an actor tree or an opcode 0x38 emitter); they are counted and not drawn",
             sprites.len() - bound,
             sprites.len()
         ));

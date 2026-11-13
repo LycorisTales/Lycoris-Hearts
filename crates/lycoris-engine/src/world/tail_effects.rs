@@ -1,4 +1,4 @@
-//! CChrEffectManager / CTailEffectObjectRadi production owner (USA).
+//! Character effect manager and tail effect production owner.
 use super::{EventAssets, World};
 use crate::{
     actors::ActorId,
@@ -19,10 +19,10 @@ use std::io;
 pub struct TailRuntime {
     pub effects: TailStore,
     pub textures: TextureRegistry,
-    /// Tail task identity -> the shared native object-manager admission key.
+    /// Tail task identity -> the shared object-manager admission key.
     pub registrations: BTreeMap<u64, u64>,
     pub draws: Vec<TailDraw>,
-    /// CMosaicEffectRadi objects in creation order, and their drawables.
+    /// Mosaic effects in creation order, and their drawables.
     pub mosaics: Vec<crate::tail_effects::CharacterMosaic>,
     pub mosaic_draws: Vec<crate::tail_effects::MosaicDraw>,
 }
@@ -72,8 +72,8 @@ fn unsupported(reason: &'static str) -> io::Error {
 }
 
 impl World {
-    /// Source layouts do not register textures until CreateTree attaches the
-    /// model's actual SPF/particle handlers (230174 / 2026B8).
+    /// Source layouts do not register textures until the tree attaches the
+    /// model's actual SPF/particle handlers.
     pub(super) fn tail_model_attached(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -88,8 +88,8 @@ impl World {
             None
         };
         self.tails.textures.attach(id, layout.as_deref())?;
-        // SettingCharacter281990..2819D4 creates the qualified ground class
-        // and enables its F0 bit0 after source model admission. The separate
+        // Setting up the character creates the qualified ground class and
+        // enables its flag bit 0 after source model admission. The separate
         // clone callback leaves its ground-class slot empty.
         if let Some(actor) = self.actors.get_mut(id).filter(|actor| {
             actor.data_attached
@@ -108,8 +108,8 @@ impl World {
         }
         Ok(())
     }
-    /// CharacterDetach293CE0 mask1 and CharacterRelease293C60 both destroy
-    /// every ordinary effect in the character's group.
+    /// Detaching (mask 1) and releasing a character both destroy every
+    /// ordinary effect in the character's group.
     pub(super) fn release_tail_effects(&mut self, id: ActorId) {
         self.tails.effects.release(id);
         self.reconcile_tail_registrations();
@@ -140,9 +140,9 @@ impl World {
         let Some(actor) = self.actors.get(id) else {
             return Ok(None);
         };
-        // Command37 2CF058..2CF080: a NULL name is CCharacter+5C, which
-        // exists before AttachData as a lone object; a name needs the
-        // handler (+0x58) for SearchName.
+        // A NULL name is the character's root object, which exists before the
+        // data is attached as a lone object; a name needs the model's handler
+        // for the name search.
         if !actor.data_attached {
             return Ok(matches!(name, NodeName::None).then_some(TailAnchor::LONE_ROOT));
         }
@@ -160,9 +160,9 @@ impl World {
                 "tail anchor model has no prepared hierarchy identity",
             ));
         };
-        // A NULL name selects CCharacter+5C (2CF064). CreateObject312F38
-        // binds that pointer to the first category3/type0 hierarchy object.
-        // Named SearchName preserves the first match and never falls back.
+        // A NULL name selects the character's root object, bound to the first
+        // category 3 / type 0 hierarchy object. A named search keeps the first
+        // match and never falls back.
         let source = model
             .layout
             .nodes
@@ -182,9 +182,8 @@ impl World {
                 }
             });
         let Some((node, source)) = source else {
-            // CCharacter+5C (2CF064) is never NULL: with no category3/type0
-            // node, CreateObject 312F38 never took handler+0xB0, so +5C is
-            // the lone object outside the model.
+            // The root object is never NULL: with no category 3 / type 0 node
+            // it is the lone object outside the model.
             return Ok(matches!(name, NodeName::None).then_some(TailAnchor::LONE_ROOT));
         };
         let anchor = TailAnchor {
@@ -204,8 +203,9 @@ impl World {
             .actors
             .get(id)
             .ok_or_else(|| io::Error::other("tail owner was retired before its group"))?;
-        // Tail Run reads the retained hierarchy matrix (+5C/+20), including
-        // its unchanged value while the display manager is halted/hidden.
+        // The tail run reads the root object's kept hierarchy matrix,
+        // including its unchanged value while the display manager is
+        // halted/hidden.
         let root_matrix = actor.hierarchy_root();
         let root = [root_matrix[0][3], root_matrix[1][3], root_matrix[2][3]];
         let halted = actor.halt_mask != 0;
@@ -229,9 +229,9 @@ impl World {
                 ));
             }
         }
-        // LoadSpf/Hierarchy map SSF attributes8 to object+6C bit20. The
-        // similarly numbered raw attribute20 maps to object100, not this gate.
-        // Run 2EA3DC..2EA3F8 reads the lone +5C's own +6C/+200 the same way.
+        // Loading maps SSF attribute 8 to object flag bit 20. The similarly
+        // numbered raw attribute 20 maps to another field, not this gate. The
+        // run reads the lone root object's own flags the same way.
         let visibility = if anchors[0].is_lone_root() {
             if actor.root_draw_flags_6c & 0x20 != 0 {
                 actor.root_visibility_200
@@ -261,8 +261,8 @@ impl World {
             .ok_or_else(|| unsupported("tail bound hierarchy is no longer present"))?;
         let mut points = [[0.0; 3]; 2];
         for (point, anchor) in points.iter_mut().zip(anchors) {
-            // AddNextPoint 314D10..314D78: MakeMatrix, then +9C/+AC/+BC. The
-            // lone +5C has no parent, so that is its own +20.
+            // Adding a point builds the matrix, then reads its translation. The
+            // lone root object has no parent, so that is its own matrix.
             if anchor.is_lone_root() {
                 *point = root;
                 continue;
@@ -312,13 +312,12 @@ impl World {
                     nodes,
                     param,
                 } => {
-                    // Command37 checks each NULL result immediately (2CF090),
-                    // before the equal-pointer allocation refusal at2EA6F0.
-                    // A named node SearchName misses returns -1 (2CF09C), and a
-                    // NULL CreateTailObject returns 0 (2CF1A0); neither applies
-                    // the settings that follow.
-                    // CCharacter+5C (2CF064) is never NULL: before AttachData,
-                    // or with no category3/type0 node, it is the lone object
+                    // Each NULL result is checked immediately, before the
+                    // equal-pointer allocation refusal. A named node the search
+                    // misses returns -1, and a NULL tail object returns 0;
+                    // neither applies the settings that follow. The root object
+                    // is never NULL: before the data is attached, or with no
+                    // category 3 / type 0 node, it is the lone object
                     // TailAnchor::LONE_ROOT. Only a name can miss.
                     let mut anchors = [None; 2];
                     for (anchor, name) in anchors.iter_mut().zip(nodes) {
@@ -330,9 +329,9 @@ impl World {
                     let [Some(first), Some(second)] = anchors else {
                         return Ok(false);
                     };
-                    // One object at both ends (the lone +5C twice included):
-                    // CreateTailObject 2EA6E4 returns NULL, so Command37
-                    // returns 0 (2CF1A0) without the settings.
+                    // One object at both ends (the lone root twice included):
+                    // the tail object is NULL, so the command returns 0 without
+                    // the settings.
                     if first.object == second.object {
                         return Ok(false);
                     }
@@ -343,9 +342,9 @@ impl World {
                         .map(|name| self.tails.textures.search([name.0, name.1]))
                         .transpose()?
                         .flatten();
-                    // Preflight both native admission owners before publishing
-                    // the new ring. A failed texture/registration allocation
-                    // must not leave a half-created character effect.
+                    // Preflight both admission owners before publishing the new
+                    // ring. A failed texture/registration allocation must not
+                    // leave a half-created character effect.
                     let serial = self.tails.effects.next_creation_serial();
                     let mut textures = self.tails.textures.clone();
                     textures.attach_tail(serial, texture.as_ref())?;
@@ -368,8 +367,8 @@ impl World {
                     if !created {
                         return Ok(false);
                     }
-                    // MakeSpf314B88 admits its real SPF object after the
-                    // direct packet's texture handler has been attached.
+                    // The real SPF object is admitted after the direct packet's
+                    // texture handler has been attached.
                     self.tails.textures = textures;
                     self.object_registration = registrations;
                     self.tails.registrations.insert(serial, registration);
@@ -419,7 +418,7 @@ impl World {
                     },
                 ),
                 ChrEffect::SetSecondRecordFlag { value } => {
-                    // Command37/FF does not allocate a ground record.
+                    // Command 0x37 subcommand 0xFF does not allocate a ground record.
                     if let Some(actor) = self.actors.get_mut(id).filter(|actor| {
                         actor.data_attached
                             && actor.clone_of.is_none()
@@ -428,18 +427,18 @@ impl World {
                         actor.ground_effect_enabled = *value;
                     }
                 }
-                // Command37 2CF4D0..2CF560: SearchName (CCharacter+5C for a
-                // NULL name); a missing node returns -1 before allocation.
+                // The name search (the root object for a NULL name); a
+                // missing node returns -1 before allocation.
                 ChrEffect::CreateMosaic {
                     id: effect_id,
                     name,
                     level: shape,
                 } => {
-                    // Both refusals return before the settings (2CF510 / 2CF550).
+                    // Both refusals return before the settings.
                     let Some(anchor) = self.tail_anchor(assets, id, name)? else {
                         return Ok(false);
                     };
-                    // InitObject 306610 refuses any shape but 0 and 1.
+                    // Shapes other than 0 and 1 are refused.
                     if *shape > 1 {
                         return Ok(false);
                     }
@@ -454,7 +453,7 @@ impl World {
                     mosaic.lone_root = anchor.is_lone_root();
                     self.tails.mosaics.push(mosaic);
                 }
-                // 2CF618..2CF758: every mosaic of this id in the group.
+                // Every mosaic of this id in the group.
                 ChrEffect::MosaicSettings {
                     id: effect_id,
                     settings,
@@ -494,8 +493,8 @@ impl World {
         }
         Ok(true)
     }
-    /// Independent CTailEffectObjectRadi task, default level9 (2EA0D0).
-    /// App pause leaves both ring and draw admission untouched.
+    /// Independent tail effect task, default level 9. App pause leaves both
+    /// ring and draw admission untouched.
     pub(crate) fn run_character_tails(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         let paused = self.in_game_pause.last_mask != 0;
         if !paused {
@@ -524,8 +523,8 @@ impl World {
             }
         }
         self.run_character_mosaics(assets)?;
-        // ApplyModifier is a Draw-preparation owner, independent of the
-        // camera. Freeze keeps the last point ring and native mesh intact.
+        // The modifier is a draw-preparation owner, independent of the
+        // camera. Freeze keeps the last point ring and mesh intact.
         self.reconcile_tail_registrations();
         let mut draws = self
             .tails
@@ -545,17 +544,16 @@ impl World {
 }
 
 impl World {
-    /// CMosaicFilter::Run 3063C0: with an anchor object, place the filter at
-    /// `node + normalize(eye - node) * distance`; then count +0x275 down and
-    /// clear the hide flag at zero. The base Run follows (CFrameFilter).
+    /// Places each anchored filter at `node + normalize(eye - node) * distance`,
+    /// then counts its warm-up down and shows it at zero; the frame filter run
+    /// follows.
     fn run_character_mosaics(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         let eye = self.camera_system.frame.as_ref().map(|frame| frame.eye);
         for index in 0..self.tails.mosaics.len() {
             let mosaic = self.tails.mosaics[index];
-            // The lone CCharacter+5C has no parent: its world translation is
-            // its own +20, the retained hierarchy root the tail Run reads.
-            // Without a model SetCharaPosition 28AE28 still sets +5C to the
-            // character position.
+            // The lone root object has no parent: its world translation is its
+            // own matrix, the kept hierarchy root the tail run reads. Without a
+            // model, positioning the character still moves the root object.
             let node = if mosaic.lone_root {
                 self.actors.get(mosaic.owner).map(|actor| {
                     if actor.data_attached {

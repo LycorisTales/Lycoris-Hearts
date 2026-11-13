@@ -25,9 +25,9 @@ impl Vector3 {
     pub fn plus(self, other: Self) -> Self {
         Self::new(self.x + other.x, self.y + other.y, self.z + other.z)
     }
-    /// Bit patterns, for a digest. Signed zero is *not* normalised:
-    /// `runtime-tests-audit.md` records bitwise equality assertions including
-    /// `-0.0` rows, so a digest that folded them would hide a real difference.
+    /// Bit patterns, for a digest. Signed zero is *not* normalised: tests
+    /// assert bitwise equality including `-0.0` rows, so a digest that folded
+    /// them would hide a real difference.
     pub fn bits(self) -> [u32; 3] {
         [self.x.to_bits(), self.y.to_bits(), self.z.to_bits()]
     }
@@ -83,19 +83,9 @@ impl Placement {
 
     /// The placement a world matrix stands for: its translation column and the
     /// Euler triple [`Placement::matrix`] would rebuild that rotation from.
-    ///
-    /// This is the port's own decomposition, not an engine routine: the engine
-    /// keeps `[obj+0x90]` as a matrix and never converts it back, while this
-    /// session publishes position plus an Euler triple. It is exact for every
-    /// matrix `Placement::matrix` produces (the round trip is pinned by
-    /// `the_placement_matrix_round_trips_through_its_euler_triple`), and a
-    /// scaled or sheared input loses that scale, because [`Placement`] has
-    /// nowhere to carry it.
-    ///
-    /// `root_matrix` composes `normalize(qz * (qx * qy))` with `qx` about
-    /// `(-1, 0, 0)`, `qy` about `(0, -1, 0)` and `qz` about `(0, 0, 1)`, and
-    /// `quaternion_rows` writes the **transposed** Hamilton form. Inverting
-    /// that matrix:
+    /// Exact for every matrix `Placement::matrix` produces; a scaled or sheared
+    /// input loses that scale. Inverting `root_matrix`'s transposed Hamilton
+    /// form of `normalize(qz * (qx * qy))`:
     ///
     /// ```text
     /// pitch = atan2(-m[1][2], hypot(m[1][0], m[1][1]))
@@ -136,9 +126,9 @@ impl Placement {
 #[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AttachedTransform {
-    /// `[obj+0x20]` / `[obj+0x30]`, in the attach node's frame.
+    /// The local placement, in the attach node's frame.
     pub local: Placement,
-    /// `[obj+0x90]`, the last world placement the fold published.
+    /// The last world placement the fold published.
     pub world: Placement,
     /// Whether the fold has published a world for this record yet.
     pub resolved: bool,

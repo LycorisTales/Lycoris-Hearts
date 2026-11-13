@@ -1,4 +1,4 @@
-//! Native texture database AttachOnly230150 / SearchTextureGlobal269CD0.
+//! Texture database attach and global search orders.
 //! The loader prepares immutable entries; World supplies actual renderer birth
 //! order. Source-cache insertion order is never a texture lookup order.
 use super::TailTexture;
@@ -21,7 +21,7 @@ pub struct TextureHandler {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TextureDatabaseLayout {
-    /// CreateTree order, then the handler's forward SPFTEXTURE order.
+    /// Tree creation order, then the handler's forward SPFTEXTURE order.
     pub handlers: Vec<TextureHandler>,
 }
 impl TextureDatabaseLayout {
@@ -45,7 +45,7 @@ impl TextureDatabaseLayout {
                         continue;
                     }
                     for entry in texture::entries(&bytes, source, 65_536)? {
-                        // SearchTextureGlobal ignores named/indirect entries.
+                        // The global search ignores named/indirect entries.
                         // Only local FIS storage is an independently registered
                         // image; a copied SPFTEXTURE does not add another owner.
                         if entry.kind == 1 || entry.kind == 4 {
@@ -202,7 +202,7 @@ impl TextureRegistry {
             }
             None => Vec::new(),
         };
-        // ClosePacket1BF464 registers the direct SPF even without a texture.
+        // Closing the packet registers the direct SPF even without a texture.
         self.attach_owner(
             TextureOwner::Tail(serial),
             Some(&TextureDatabaseLayout {
@@ -232,7 +232,7 @@ impl TextureRegistry {
         });
     }
     pub fn search(&self, name: [u32; 2]) -> io::Result<Option<Arc<TailTexture>>> {
-        // Reverse global registration, forward texture entries (269CD0).
+        // Reverse global registration, forward texture entries.
         for (_, handler) in self.handlers.iter().rev() {
             let Some(handler) = handler else {
                 return Err(io::Error::new(

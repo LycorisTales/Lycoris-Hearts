@@ -3,13 +3,11 @@
 //! The interpreter owns script state only. Everything that touches the world —
 //! actors, cameras, dialogue, audio, effects, map loading — leaves as a request
 //! carrying the decoded command, so a trace records the exact command order for
-//! every opcode even where the semantics are not ported yet.
+//! every opcode even where the semantics are not implemented yet.
 //!
-//! Only the fields this port has *evidence* for are decoded into named
-//! members. The rest travel as the operand words the engine's handler would
-//! read, under [`super::DecodedCommand`]; inventing a field layout for a
-//! handler nobody has transcribed would be exactly the "recorded guess" the
-//! migration plan forbids.
+//! Only fields with a known meaning are decoded into named members. The rest
+//! travel as the operand words the handler would read, under
+//! [`super::DecodedCommand`], rather than as a guessed field layout.
 use super::{
     DecodedCommand,
     table::{CommandFamily, CommandRoute},
@@ -21,9 +19,9 @@ use super::{
 pub struct RequestOrigin {
     pub tick: u64,
     pub slot: usize,
-    /// The slot's `SCR_DATA+0x00` low nibble.
+    /// The low nibble of the slot's mode word.
     pub mode: u8,
-    /// The slot's `SCR_DATA+0x04`.
+    /// The slot's script number.
     pub script: u32,
 }
 
@@ -142,10 +140,10 @@ pub enum EngineRequest {
 }
 
 impl EngineRequest {
-    /// Route a command this port only decodes to its family request.
+    /// Route a command that is only decoded to its family request.
     ///
-    /// `0x16`-`0x18` are grouped with `0xD0`-`0xD6` because the audit lists
-    /// them together as the battle/party set; every other range follows
+    /// `0x16`-`0x18` are grouped with `0xD0`-`0xD6` because together they form
+    /// the battle/party set; every other range follows
     /// [`CommandFamily`].
     pub fn from_family(origin: RequestOrigin, command: DecodedCommand) -> Self {
         if matches!(command.opcode, 0x16..=0x18) {
@@ -230,7 +228,7 @@ impl EngineRequest {
         }
     }
 
-    /// The opcode route behind this request; this is not native completion.
+    /// The opcode route behind this request; this is not its completion.
     pub fn route(&self) -> Option<CommandRoute> {
         self.command().map(|command| command.info().route)
     }

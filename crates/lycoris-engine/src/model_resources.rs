@@ -1,4 +1,4 @@
-//! USA DataCenter model2AC960/animation2ABB70 admission and model2AC110 development.
+//! Model and animation admission, and model development.
 //! Source I/O remains explicit; this owns counters, placeholders and decoded buffers.
 use crate::{
     character_files::SourceSpan,
@@ -124,7 +124,7 @@ impl ModelResources {
     pub fn set_fast(&mut self, fast: bool) {
         self.fast = fast;
     }
-    /// Uses the retained DataCenter byte0 bit0 set by field/map producers.
+    /// Uses the retained fast-run bit that field/map producers set.
     pub fn run(&mut self, locator: &mut impl Locator) -> io::Result<()> {
         self.run_models(self.fast, locator)
     }
@@ -268,7 +268,7 @@ impl ModelResources {
             data: if placeholder { None } else { source.packed },
         }
     }
-    /// Native signed result -1 refused,0 pending,1 ready. Flags10 action coupling
+    /// Signed result: -1 refused, 0 pending, 1 ready. Flags-10 action coupling
     /// requires the shared action owner and is explicitly unsupported here.
     pub fn load_model(
         &mut self,
@@ -317,7 +317,7 @@ impl ModelResources {
                 return Ok(-1);
             }
         }
-        // Existing model always calls this with from_model=false (2ACB00).
+        // An existing model always calls this with from_model=false.
         let linked = self.load_animation(
             Key {
                 character: key.character,
@@ -348,8 +348,9 @@ impl ModelResources {
         });
         Ok(0)
     }
-    /// USA2ABB70. Supplied model data only replaces a status80 placeholder.
-    /// Missing node with supplied data returns2 after metadata lookup; no node is created.
+    /// Loads an animation. Supplied model data only replaces a status-0x80
+    /// placeholder. A missing node with supplied data returns 2 after metadata
+    /// lookup; no node is created.
     pub fn load_animation(
         &mut self,
         key: Key,
@@ -434,10 +435,10 @@ impl ModelResources {
         }
         complete(&mut node.file, data)
     }
-    /// USA2AD348..2AD378: normal Run stops after the first eligible model,
-    /// even when its development is unfinished. Fast Run visits every eligible
-    /// model in append order. The caller owns the DataCenter fast bit; this is
-    /// only the model-list portion of Run (not the separate cache aging).
+    /// A normal run stops after the first eligible model, even when its
+    /// development is unfinished. A fast run visits every eligible model in append
+    /// order. The caller owns the fast bit; this is only the model-list portion of
+    /// the run (not the separate cache aging).
     pub fn run_models(&mut self, fast: bool, locator: &mut impl Locator) -> io::Result<()> {
         for index in 0..self.models.len() {
             if self.models[index].file.status & 0x0c == 0 {
@@ -477,7 +478,7 @@ impl ModelResources {
         self.models.insert(index, node);
         result
     }
-    /// GetCharaModelingData: missing=-1, not developed=-2. Null model buffers
+    /// Model lookup: missing=-1, not developed=-2. Null model buffers
     /// remain distinguishable from an absent entry or an unfinished read.
     pub fn get_model(&self, key: Key) -> Result<&ModelNode, i32> {
         let node = self.model(key).ok_or(-1)?;
@@ -554,20 +555,19 @@ fn release<T>(
         if key.selector != 0 {
             break;
         }
-        // Native unlink changes current to its successor before loop increment.
+        // Unlinking changes current to its successor before the loop increment.
         index += 1;
     }
 }
-/// `block` runs from a member to the end of the loaded packet (see
-/// `PacketOwner::member`). `CDecompress::Decode` (USA 0x12B480) takes only a
-/// source pointer, so a stream that outruns the packet reads on into memory
-/// `CFileObject::LoadFile` (0x304850) never wrote: the output then ends with
-/// the last byte the loaded input decodes to (`slz::decode_loaded_prefix`).
-/// A header the packet's end cuts is itself unknowable, so that member alone
-/// loads nothing, the console's path for a member without a header
-/// (0x2AC1D4, 0x2AC254, 0x2AC374..0x2AC3AC, 0x2AC4BC..0x2AC4F0).
 /// A model member's SLZ/SLE stream, decoded; `None` when `block` holds none.
-/// Disc readers rebuild a member a snapshot names with this same function.
+/// `block` runs from a member to the end of the loaded packet (see
+/// `PacketOwner::member`). The decoder takes only a source pointer, so a
+/// stream that outruns the packet reads on into memory the load never wrote:
+/// the output then ends with the last byte the loaded input decodes to
+/// (`slz::decode_loaded_prefix`). A header the packet's end cuts is itself
+/// unknowable, so that member alone loads nothing, as a member without a
+/// header does. Disc readers rebuild a member a snapshot names with this same
+/// function.
 pub fn decoded(block: &[u8]) -> io::Result<Option<Arc<[u8]>>> {
     if !matches!(block.get(..3), Some(b"SLZ") | Some(b"SLE")) || block.len() < 16 {
         return Ok(None);
@@ -622,10 +622,9 @@ struct PacketOwner<'a, L> {
     locator: &'a mut L,
 }
 impl<L: Locator> PacketOwner<'_, L> {
-    /// The packet and a member's offset in it. `GetKodsAddress` (USA
-    /// 0x304DD0) yields a bare pointer into the loaded packet and the decoders
-    /// take no input length, so a member's bytes run on through the members
-    /// after it to the end of the packet.
+    /// The packet and a member's offset in it. A member lookup yields a bare
+    /// pointer into the loaded packet and the decoders take no input length, so a
+    /// member's bytes run on through the members after it to the end of the packet.
     fn member(&self, index: u8) -> io::Result<Option<(Arc<[u8]>, usize)>> {
         let Some(data) = &self.node.file.data else {
             return Ok(None);
@@ -706,13 +705,11 @@ impl<L: Locator> DevelopmentOwner for PacketOwner<'_, L> {
             return Ok(false);
         }
         // A stream that outruns the packet still decodes and is published:
-        // DevelopCharaModelingData stores the buffer once GetCompHeader and
-        // new[] succeed (0x2AC3B4..0x2AC3BC, 0x2AC4F0..0x2AC4F4), ignores the
-        // immediate decode's result (0x2AC418..0x2AC420), and its publish arm
-        // hands every stored animation buffer to LoadCharaAnimationDataMain
-        // (0x2AC640..0x2AC688), which replaces the status-0x82 placeholder
-        // (0x2ABBE4..0x2ABC40) that IsAnmLoading (0x2AB8E0) waits on. Only the
-        // output the unloaded tail would write is unknowable (`decoded`,
+        // development stores the buffer once the header and allocation
+        // succeed, ignores the immediate decode's result, and its publish arm
+        // hands every stored animation buffer to the animation loader, which
+        // replaces the status-0x82 placeholder the loading wait checks. Only
+        // the output the unloaded tail would write is unknowable (`decoded`,
         // `SplitDecoder::new`).
         if split {
             if self.node.work.split.is_some() {
@@ -789,7 +786,7 @@ impl<L: Locator> DevelopmentOwner for PacketOwner<'_, L> {
 }
 
 impl crate::world::World {
-    /// Host I/O boundary; decoding and publication wait for SceneAfter.
+    /// Host I/O boundary; decoding and publication wait for the after-scene step.
     pub fn prepare_pending_shared_model_reads(
         &mut self,
         assets: &mut dyn crate::world::EventAssets,
@@ -830,7 +827,7 @@ impl crate::world::World {
         }
         Ok(())
     }
-    /// USA SceneAfter2C4F08 reaches this tail on both pause branches.
+    /// The after-scene step reaches this tail on both pause branches.
     pub fn run_shared_model_resources(
         &mut self,
         assets: &mut dyn crate::world::EventAssets,

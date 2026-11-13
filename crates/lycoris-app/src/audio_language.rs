@@ -19,8 +19,7 @@ type ValidationKey = (
 );
 static VALIDATED: OnceLock<Mutex<HashMap<ValidationKey, ValidatedAudioSource>>> = OnceLock::new();
 
-/// Native event IDs37..40 select these crowd-vocal programs. Contextual
-/// classification and exact selective sample census are documented separately.
+/// Event IDs 37..40 select these crowd-vocal programs.
 pub const EVENT_VOCAL_PROGRAMS: [u16; 4] = [4133, 4134, 4135, 4136];
 pub const EVENT_VOCAL_BANKS: [u32; 5] = [515060, 654040, 658040, 658060, 658070];
 
@@ -31,7 +30,7 @@ pub enum AudioLanguage {
     Japanese,
 }
 
-/// Coverage for admitted native movie requests. The USA-exclusive attract
+/// Coverage for admitted game movie requests. The USA-exclusive attract
 /// montage has an inseparable, unmapped foreground and no Japanese asset;
 /// omitting that optional request avoids inventing a translated soundtrack.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,7 +111,7 @@ pub struct ResolvedAudioLanguage {
 }
 
 /// Reads the base disc, never the mods layer: a mod must not change which
-/// language (or UNDUB) the game is identified as.
+/// voice language the game is identified as.
 pub fn identify_language(path: &Path) -> io::Result<AudioLanguage> {
     let source = open_base_source(path, DEFAULT_READ_LIMIT)?;
     let identity = build::identify(source.as_ref())?;
@@ -131,9 +130,10 @@ const ENGLISH_SILENT_BYTES: u64 = 30_720;
 
 /// The language of the voices a source carries. The Japanese release speaks
 /// Japanese. A USA build speaks English unless its story voices are the
-/// Japanese release's (an "UNDUB" disc: the USA game with the Japanese voice
+/// Japanese release's (an UNDUB romhack: the USA game with the Japanese voice
 /// files): the lines the USA release leaves silent are then spoken, which
-/// their lengths in the sound index show without reading a body.
+/// their lengths in the sound index show without reading a body. Only the
+/// voice language follows; the game is still the USA release.
 pub fn voice_language(source: &dyn AssetSource, build: GameBuild) -> Option<AudioLanguage> {
     let language = AudioLanguage::from_build(build)?;
     if language == AudioLanguage::Japanese {
@@ -173,7 +173,7 @@ pub enum VoiceMix {
     /// Everyone speaks the chosen language.
     #[default]
     Whole,
-    /// ReMiX's Mixed: humans English, non-humans Japanese.
+    /// Humans English, non-humans Japanese.
     Mixed,
     /// The opposite: humans Japanese, non-humans English.
     MixedInverse,
@@ -215,7 +215,7 @@ impl VoiceMix {
 /// language of voices with no row, on a game whose own voices are `active`.
 ///
 /// - One language: everyone, the rest included.
-/// - Mixed (ReMiX): humans English, non-humans and Genius Japanese; the rest
+/// - Mixed: humans English, non-humans and Genius Japanese; the rest
 ///   English. Mixed-Inverse is the opposite on every count.
 /// - Custom: a row is Japanese when the player set it so, else English; the
 ///   rest keep the game's own voices.
@@ -276,7 +276,7 @@ pub fn voice_plan(
 }
 
 /// Preparation-only policy for a captured request's primary route. Replay and
-/// listening use the same source; newer preferences cannot alter native waits.
+/// listening use the same source; newer preferences cannot alter the game's waits.
 pub fn policy_for_primary_source(
     active: &Path,
     primary: Option<&Path>,
@@ -324,11 +324,11 @@ pub fn validate_alternate_source(
                 "The active game's audio language is unsupported",
             )
         })?;
-    let language = voice_language(alternate_source.as_ref(), alternate_identity.build)
-        .ok_or_else(|| {
+    let language =
+        voice_language(alternate_source.as_ref(), alternate_identity.build).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,
-                "The supplied source is not a supported English or Japanese Radiata Stories release",
+                "The supplied source is not a supported English or Japanese release of the game",
             )
         })?;
     if active_language == language {
@@ -389,7 +389,7 @@ pub fn validate_alternate_source(
         &alternate_index,
         &mut coverage,
     )?;
-    // Native ending SAC bodies are entirely authored BGM. The other admitted
+    // The ending movies' SAC bodies are entirely authored BGM. The other admitted
     // movie soundtracks match across releases. The exclusive USA title
     // montage's unmapped foreground is handled by a declared request policy,
     // never by presenting its original soundtrack as Japanese speech.

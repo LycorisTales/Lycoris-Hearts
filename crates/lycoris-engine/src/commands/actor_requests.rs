@@ -40,7 +40,7 @@ pub struct WalkCollisionOverride {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AttributeSetup {
     pub actor: ActorRef,
-    /// The argument word, `SCR_DATA`'s first handler operand.
+    /// The argument word, the script slot's first handler operand.
     pub flags: u32,
 
     pub through_clone_when_present: bool,
@@ -127,8 +127,8 @@ pub struct LifeTriggerEntry {
 pub struct LifeController {
     pub actor: ActorRef,
     /// Legacy field name: this is the any/all selector, NOT a delete inhibit.
-    /// True means all conditions must settle (USA298110); false means any.
-    /// The decoder retains argument bit4 here for Command35 integration.
+    /// True means all conditions must settle; false means any. The decoder
+    /// keeps argument bit 4 here for command 0x35.
     pub inhibit_delete: bool,
     /// The mask word; bits 5-31 name no arm and consume no operand.
     pub mask: u32,

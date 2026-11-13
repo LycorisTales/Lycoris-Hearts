@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn native_fourth_card_uses_eight_draws_then_returns_generated_face_result() {
+fn fourth_card_uses_eight_draws_then_returns_generated_face_result() {
     // A retained RNG state selects face2 three times; final candidate0 wins.
     let mut table = [0; 56];
     table[2] = 2;
@@ -52,8 +52,8 @@ fn native_fourth_card_uses_eight_draws_then_returns_generated_face_result() {
     assert_eq!(window.result, -1, "closed card releases the script wait");
 }
 
-/// CLotteryCard::Work USA391C1C..391C6C: Cross comes from the new-press word
-/// (Radi+0x54E & 0x4000) and is read only once the card has settled.
+/// The lottery card reads Cross from the new-press word, and only once the card
+/// has settled.
 #[test]
 fn new_press_cross_reveals_a_settled_card() {
     let mut random = EngineRandom::from_seed(1);

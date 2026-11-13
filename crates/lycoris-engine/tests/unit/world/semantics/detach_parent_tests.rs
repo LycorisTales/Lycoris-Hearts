@@ -105,7 +105,7 @@ fn a_keep_world_attach_rebases_before_a_local_write_in_the_same_run() -> io::Res
     Ok(())
 }
 
-/// The child's world after the handler update AttachParent runs (vtable+60).
+/// The child's world after the handler update that applies the parent attachment.
 fn child_world(world: &mut World, stick: ActorId) -> io::Result<Placement> {
     world.refresh_bone_attached_world(&mut NoAssets, stick)?;
     Ok(world.actors.get(stick).unwrap().placement)
@@ -113,8 +113,8 @@ fn child_world(world: &mut World, stick: ActorId) -> io::Result<Placement> {
 
 #[test]
 fn a_rider_tilts_with_its_mounts_body_slope() -> io::Result<()> {
-    // Escort (map 13), goat2: the rider's +0x208 is the cart, and its +0x90
-    // repeats the cart's slope-tilted rows (rotate Run 29F3A8 -> 28B100).
+    // Escort (map 13), goat2: the rider's link is the cart, and its world
+    // matrix repeats the cart's slope-tilted rows.
     let (mut world, stick) = held_stick()?;
     let Some(Attachment::CharacterBone {
         parent, transform, ..

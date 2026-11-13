@@ -5,7 +5,7 @@ use crate::{
 };
 use lycoris_core::GameBuild;
 
-// Original USA0023/kind5, row823, all28 bytes. Kernel fixtures deliberately
+// The USA disc's 0023/kind5 row 823, all 28 bytes. Kernel fixtures deliberately
 // use a separate empty PAF owner; the opt-in case below loads actual PAF5.
 const ROW823: [u8; 28] = [
     0, 0, 7, 0, 0x33, 0, 0x16, 0x90, 90, 0, 0, 0, 0x32, 0, 0, 0, 0x19, 0, 0, 0, 0x70, 0xd6, 7, 0,
@@ -166,7 +166,7 @@ fn quantity(world: &World, index: u32) -> u8 {
 }
 
 #[test]
-fn native_signed_recovery_caps_in_branch_order_without_reviving_state10() {
+fn signed_recovery_caps_in_branch_order_without_reviving_state10() {
     let life = CampUseLife {
         hp: 89,
         base: 189,
@@ -246,8 +246,8 @@ fn inventory(world: &mut World) -> &mut crate::inventory::PersonalInventory {
         .unwrap()
         .inventory
 }
-/// Hands an applied child to the list: TargetDone, then ActionWork's
-/// result4 Run, then List Work's SetItemData405C90 Run.
+/// Hands an applied child to the list: TargetDone, then the action window's
+/// result-4 Run, then the list's item-data Run.
 fn finish_use(world: &mut World, mut child: CampItemUse, flags: &mut EventFlags) -> io::Result<()> {
     child.phase = CampUsePhase::TargetDone;
     world.game_mode.menu.items_use = Some(child);
@@ -265,7 +265,7 @@ fn all_target_recovery_writes_every_hp_at_once_and_an_outside_write_stays() -> i
     flags.set(437, true);
     let mut child = kernel_child(&world, &flags, 0)?;
     child.all = true;
-    // Port limitation (P24 cleanup Finish unowned) still refuses before any write.
+    // The unowned cleanup Finish still refuses before any write.
     world.special_effects.as_mut().unwrap().owners.push(
         super::super::special_effects::CharacterEffects {
             character: 2,
@@ -283,20 +283,20 @@ fn all_target_recovery_writes_every_hp_at_once_and_an_outside_write_stays() -> i
     assert_eq!(world.special_effects, manager);
     world.special_effects.as_mut().unwrap().owners.clear();
     let sounds = world.audio_requests.len();
-    // Work409CE4: ItemConsumeEffect writes both lives (89 + 90 = 179), then
-    // 409DC0 plays CampSound vt+18 (UseItem, 94). The item is still there.
+    // The work step's item effect writes both lives (89 + 90 = 179), then the
+    // camp's UseItem sound (94) plays. The item is still there.
     world.apply_camp_use_recovery(&mut child)?;
     assert_eq!((hp(&world, 1), hp(&world, 2)), (179, 179));
     assert_eq!(camp_sounds(&world, sounds), vec![CampSound::UseItem.id()]);
     assert_eq!(child.phase, CampUsePhase::EffectVisible);
     assert_eq!(quantity(&world, 0), 2);
-    // Another HP writer while the Use is on screen: retail has no lease, so
-    // it writes and nothing undoes either side.
+    // Another HP writer while the Use is on screen: there is no lease, so it
+    // writes and nothing undoes either side.
     world.require_camp_use_write_access(Some(2), "test HP writer")?;
     set_hp(&mut world, 2, 5);
     let sounds = world.audio_requests.len();
     finish_use(&mut world, child, &mut flags)?;
-    // SetItemData405C90: SetPossessionItem(823, -1), flag 0x1B5 cleared.
+    // The list's item data: possession (823, -1), flag 0x1B5 cleared.
     assert_eq!((hp(&world, 1), hp(&world, 2)), (179, 5));
     assert_eq!(quantity(&world, 0), 1);
     assert!(!flags.get(437));
@@ -312,10 +312,10 @@ fn set_item_data_removes_one_from_a_stack_that_changed_after_the_effect() -> io:
     let mut child = kernel_child(&world, &flags, 0)?;
     world.apply_camp_use_recovery(&mut child)?;
     assert_eq!(hp(&world, 1), 179);
-    // The old port saw a different first stack, undid the HP and warned.
-    // 405E98 just calls SetPossessionItem(item, -1) on whatever is there.
+    // Whatever stack is there loses one item (possession (item, -1)); nothing
+    // is undone and nothing warns.
     inventory(&mut world).second[0] = ItemInfo([0x37, 3, 3, 0]);
-    // LastAsk Yes set SetNoExitShortCat(true); List Work 4065E4 clears it.
+    // LastAsk Yes set the no-exit shortcut; the list's work step clears it.
     world.game_mode.menu.no_exit_shortcut = true;
     let sounds = world.audio_requests.len();
     finish_use(&mut world, child, &mut flags)?;
@@ -332,7 +332,7 @@ fn set_item_data_returns_before_removal_and_flag_437_for_a_kept_row() -> io::Res
     let (mut world, mut flags) = kernel_world([1, 0, 0, 0, 0])?;
     flags.set(437, true);
     let mut child = kernel_child(&world, &flags, 0)?;
-    // 405DA4..405DB0: +15 bit 0x40 clear returns before 405EE0's flag loop.
+    // Item byte +15 bit 0x40 clear returns before the flag loop.
     child.selection.parameter[0x15] &= !0x40;
     world.apply_camp_use_recovery(&mut child)?;
     finish_use(&mut world, child, &mut flags)?;
@@ -346,7 +346,7 @@ fn set_item_data_deletes_the_whole_row_for_parameter_16_bit_10() -> io::Result<(
     let (mut world, mut flags) = kernel_world([1, 0, 0, 0, 0])?;
     flags.set(437, true);
     let mut child = kernel_child(&world, &flags, 0)?;
-    // 405E6C..405E80: DeletePossessionItem(row index), not SetPossessionItem.
+    // Deletes the possession at the row index rather than setting it to -1.
     child.selection.parameter[0x16] |= 0x10;
     world.apply_camp_use_recovery(&mut child)?;
     finish_use(&mut world, child, &mut flags)?;
@@ -376,7 +376,7 @@ fn owner_change_keeps_the_applied_effect_and_the_unremoved_item() -> io::Result<
 fn tactics_book_learns_its_tactic_at_item_consume_effect() -> io::Result<()> {
     let (mut world, mut flags) = kernel_world([1, 0, 0, 0, 0])?;
     let mut child = kernel_child(&world, &flags, 0)?;
-    // Kind6 mode1 row with SE0x9056 and value 5 (+8).
+    // Kind 6, mode 1 row with SE 0x9056 and value 5 (+8).
     let parameter = &mut child.selection.parameter;
     parameter[0x14] = 0x60;
     parameter[0x15] = (parameter[0x15] & !0x38) | (1 << 3);
@@ -386,8 +386,8 @@ fn tactics_book_learns_its_tactic_at_item_consume_effect() -> io::Result<()> {
     assert!(!flags.get(0x3b6 + 5));
     let sounds = world.audio_requests.len();
     world.apply_camp_use_book(&mut child, &mut flags, 1.0)?;
-    // Work409CE4 -> SE0x56 sets config flag 0x3B6+value at once, before the
-    // list removes the book; 409DC0 plays the grow sound (vt+1C, 18).
+    // The work step's SE 0x56 sets config flag 0x3B6+value at once, before the
+    // list removes the book; then the grow sound (18) plays.
     assert!(flags.get(0x3b6 + 5));
     let seed_flags = &world.session_seed.as_ref().unwrap().state.flags;
     assert!(seed_flags.get(0x3b6 + 5));
@@ -442,7 +442,7 @@ fn target_circle_and_lastask_circle_or_no_preserve_all_persistent_domains() -> i
         } else {
             crate::pad::CIRCLE
         };
-        // LastAsk OnPush408450: Cross on No plays CampSound+8 (OK).
+        // LastAsk: Cross on No plays the camp's OK sound.
         let expected = if matches!(control, CancelControl::LastAskNo) {
             CampSound::Ok
         } else {
@@ -514,12 +514,12 @@ fn prefix_i16(world: &World, id: u32, offset: usize) -> i16 {
 }
 
 #[test]
-fn usa_846_evasion_berry_is_a_field_only_grow_use_with_the_native_target_rule() -> io::Result<()> {
+fn item_846_evasion_berry_is_a_field_only_grow_use_with_its_target_rule() -> io::Result<()> {
     let (mut world, mut flags) = kernel_world([1, 2, 0, 0, 0])?;
     let state = &mut world.session_seed.as_mut().unwrap().state;
     state.people.get_mut(1).unwrap().inventory.second[0] = ItemInfo([0x4e, 3, 2, 0]);
     state.people.get_mut(1).unwrap().prefix_mut()[0x1c..0x1e].copy_from_slice(&40i16.to_le_bytes());
-    // 41A8C0: an evasion already at 999 makes character 2 an invalid target.
+    // An evasion already at 999 makes character 2 an invalid target.
     state.people.get_mut(2).unwrap().prefix_mut()[0x1c..0x1e]
         .copy_from_slice(&999i16.to_le_bytes());
     let selection = world.capture_camp_use_selection(0, &flags)?;
@@ -576,39 +576,39 @@ fn usa_846_evasion_berry_is_a_field_only_grow_use_with_the_native_target_rule() 
 }
 
 #[test]
-fn battle_item_use_mode_follows_the_retail_branches() {
-    // USA CRadiCampBasic::BtlItemUse 40ED80..40EE98.
+fn battle_item_use_mode_follows_form_effect_and_target() {
+    // The camp's battle item use.
     const NONE: u32 = u32::MAX;
     // Byte +0x15 bits 3..5 of 4 or 5: s3 = 2 for target -1, else 1.
     assert_eq!(battle_item_use_target_type(4, 0x9016, NONE), 2);
     assert_eq!(battle_item_use_target_type(5, 0x9016, 1), 1);
     assert_eq!(battle_item_use_target_type(5, 0x907c, 1), 1);
-    // Any other form is 3; 40EE90 `andi v1, s4, 0xfff` == 0x7C makes it 4.
+    // Any other form is 3; `andi v1, s4, 0xfff` == 0x7C makes it 4.
     assert_eq!(battle_item_use_target_type(0, 0x9016, 1), 3);
     assert_eq!(battle_item_use_target_type(0, 0x907c, 1), 4);
     assert_eq!(battle_item_use_target_type(3, 0xb07c, 0), 4);
-    // 40EDC0..40EE08: target -1 branches to 40EED8 without the 0x7C test.
+    // Target -1 branches past the 0x7C test.
     assert_eq!(battle_item_use_target_type(0, 0x907c, NONE), 3);
     assert_eq!(battle_item_use_target_type(0, 0x9016, NONE), 3);
 }
 
-// CCampItemPartyStatus::SetCursorPoints USA40A990 and OnPush 40A480, followed
-// by CCampCursor::Run 31F360..31F4E8 (points: two party cards and the enemy).
+// The item party status cursor points and push, followed by the camp cursor's
+// Run (points: two party cards and the enemy).
 #[test]
-fn use_target_cursor_follows_the_retail_links() {
+fn use_target_cursor_follows_the_point_links() {
     use crate::pad::{DOWN, LEFT, RIGHT, UP};
-    // One target at a time: Up/Down ring every point (40AA78..40AAA4).
+    // One target at a time: Up/Down ring every point.
     assert_eq!(target_cursor_step(false, 3, Some(2), 0, 0, 0, UP), (2, 1));
     assert_eq!(target_cursor_step(false, 3, Some(2), 2, 0, 0, DOWN), (0, 1));
-    // Left leads every other point to the enemy (40AAD4); Right does not.
+    // Left leads every other point to the enemy; Right does not.
     assert_eq!(target_cursor_step(false, 3, Some(2), 1, 0, 0, LEFT), (2, 1));
     assert_eq!(
         target_cursor_step(false, 3, Some(2), 1, 0, 0, RIGHT),
         (1, 0)
     );
-    // On the enemy, a new Right returns to +0x124 (id 2 = card 1) and the
-    // links are skipped (31F364); with +0x124 still 0 it plays Cursor and the
-    // enemy's Right link (40AAEC) leads to point 0 with a second Cursor.
+    // On the enemy, a new Right returns to the saved point (id 2 = card 1) and
+    // the links are skipped; with the saved point still 0 it plays Cursor and
+    // the enemy's Right link leads to point 0 with a second Cursor.
     assert_eq!(
         target_cursor_step(false, 3, Some(2), 2, 2, RIGHT, RIGHT),
         (1, 1)
@@ -617,22 +617,21 @@ fn use_target_cursor_follows_the_retail_links() {
         target_cursor_step(false, 3, Some(2), 2, 0, RIGHT, RIGHT),
         (0, 2)
     );
-    // A held Right (repeat word only) is not OnPush's press.
+    // A held Right (repeat word only) is not a press for the push handler.
     assert_eq!(
         target_cursor_step(false, 3, Some(2), 2, 2, 0, RIGHT),
         (0, 1)
     );
-    // A one-card ring links the point to itself: Cursor, no move (31F3CC).
+    // A one-card ring links the point to itself: Cursor, no move.
     assert_eq!(target_cursor_step(false, 1, None, 0, 0, 0, DOWN), (0, 1));
-    // All targets (40AB10): card 0 and the enemy, Down/Right there, Up/Left back.
+    // All targets: card 0 and the enemy, Down/Right there, Up/Left back.
     assert_eq!(target_cursor_step(true, 3, Some(2), 0, 0, 0, RIGHT), (2, 1));
     assert_eq!(target_cursor_step(true, 3, Some(2), 2, 0, 0, UP), (0, 1));
     assert_eq!(target_cursor_step(true, 3, Some(2), 0, 0, 0, UP), (0, 0));
     assert_eq!(target_cursor_step(true, 3, None, 0, 0, 0, DOWN), (0, 0));
 }
 
-// Card OnPush USA40D620 tests Cross (40D670) before Circle (40D6E8); LastAsk
-// OnPush 408390 tests Cross (4083E4) before Circle (408488).
+// The card's push tests Cross before Circle, and so does LastAsk's.
 #[test]
 fn use_cross_wins_over_circle_in_the_same_run() -> io::Result<()> {
     let (world, flags) = kernel_world([1, 0, 0, 0, 0])?;
@@ -648,21 +647,21 @@ fn use_cross_wins_over_circle_in_the_same_run() -> io::Result<()> {
     assert_eq!(child.phase, CampUsePhase::Asking);
     let mut child = kernel_child(&world, &flags, 0)?;
     child.phase = CampUsePhase::Asking;
-    // Cross on Yes: result 2, no sound (SetNoExitShortCat, 408438).
+    // Cross on Yes: result 2, no sound (the no-exit shortcut).
     assert_eq!(child.input(both, both, 0, 1.0), None);
     assert_eq!(child.ask.as_ref().unwrap().result, 2);
     let mut child = kernel_child(&world, &flags, 0)?;
     child.phase = CampUsePhase::Asking;
     child.ask.as_mut().unwrap().yes = false;
-    // Cross on No: result 1 with OK (408458), not Circle's Cancel.
+    // Cross on No: result 1 with OK, not Circle's Cancel.
     assert_eq!(child.input(both, both, 0, 1.0), Some(CampSound::Ok));
     assert_eq!(child.ask.as_ref().unwrap().result, 1);
     Ok(())
 }
 
-// SetItemData USA405C90 mode 4 in battle: a consumed row (+15 bit 0x40) calls
-// SetDirectEnd (405EC4), plays OK (405ED8) and clears flag 0x1B5; a kept row
-// returns at 405DB0 and Camp stays on the list (List Work 406584..4065EC).
+// The list's item data, mode 4 in battle: a consumed row (+15 bit 0x40) ends
+// the camp directly, plays OK and clears flag 0x1B5; a kept row returns early
+// and Camp stays on the list.
 #[test]
 fn battle_set_item_data_ends_camp_only_for_a_consumed_row() -> io::Result<()> {
     use super::super::game_mode::CampRequest;
@@ -692,9 +691,9 @@ fn battle_set_item_data_ends_camp_only_for_a_consumed_row() -> io::Result<()> {
     Ok(())
 }
 
-// OnCursorMoveStart USA40A560: leaving a party point plays 0x106 on it and
-// keeps its id in +0x124 (40A61C); reaching the enemy runs MoveRight on every
-// card (40A6B8): a party card's 0x10C (40CE40), the enemy's 0x1F0 (40CAE0).
+// Starting a cursor move: leaving a party point plays 0x106 on it and saves
+// its id; reaching the enemy moves every card right: a party card's 0x10C,
+// the enemy's 0x1F0.
 #[test]
 fn use_target_move_to_the_enemy_slides_every_card() -> io::Result<()> {
     let (world, flags) = kernel_world([1, 2, 3, 0, 0])?;

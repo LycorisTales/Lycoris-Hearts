@@ -1,7 +1,7 @@
 //! Immutable combat inputs admitted at the session preparation boundary.
 //!
 //! The engine does not read the disc. The production asset provider fills this
-//! snapshot from the native parameter, technique and character AI archives.
+//! snapshot from the game's parameter, technique and character AI archives.
 //! Every mutable combat cursor belongs to World and is checkpointed there.
 
 use lycoris_formats::apc::{ApcFile, ApcGroup};
@@ -12,7 +12,7 @@ use std::{collections::BTreeMap, io, sync::Arc};
 #[serde(default)]
 pub struct BattleSourceTables {
     pub source_revision: String,
-    /// Content digest of the admitted tables and their native addressing.
+    /// Content digest of the admitted tables and their in-game addressing.
     pub content_digest: [u8; 32],
     #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub person_parameters: Arc<[u8]>,
@@ -29,26 +29,26 @@ pub struct BattleSourceTables {
     #[serde_as(as = "crate::snapshot::Shared")]
     pub skill_effects: Arc<[[u32; 6]]>,
     pub hero_weapon_thresholds: [[u16; 11]; 4],
-    /// Resident step0_00 USA 0x372680: four rows of five u16 flag bases.
+    /// Hero combo presets: four rows of five u16 flag bases.
     pub hero_combo_presets: [[u16; 5]; 4],
-    /// Resident stOrder 0x372630, excluding the terminating character-zero row.
+    /// Permanent character orders, excluding the terminating character-zero row.
     pub permanent_character_orders: Vec<[u16; 4]>,
-    /// ActionStandard::Attach addresses USA3F3410 with the RCAD four-bit
-    /// weight selector. Rows11..15 retain its actual adjacent-data reads.
+    /// Fall coefficients, indexed by the RCAD four-bit weight selector. Rows
+    /// 11..15 hold the adjacent data those selectors read.
     pub fall_coefficients: [[u32; 2]; 16],
-    /// USA step1_02 3F2E08..3F2F20: native battle window object descriptors.
+    /// Battle window object descriptors.
     #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub battle_window_descriptors: Arc<[u8]>,
-    /// USA step1_02 3F2CC0..3F3D68: battle UI literals and pointer tables.
+    /// Battle UI literals and pointer tables.
     #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub battle_window_native: Arc<[u8]>,
-    /// USA disc31 step2_01 401480..401680: Results descriptors and state PMFs.
+    /// Results descriptors and state PMFs.
     #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub results_window_native: Arc<[u8]>,
-    /// Decoded native OtherData4 member2, the Results skill-name RMF container.
+    /// Decoded OtherData4 member 2, the Results skill-name RMF container.
     #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub results_skill_names: Arc<[u8]>,
-    /// USA step1_02 3F1CB0: MakePutEffect's seven immutable descriptors.
+    /// The put-effect's seven immutable descriptors.
     pub put_effect_descriptors: [[u32; 4]; 7],
     /// Original OtherData2 members used by battle menus and descriptions.
     #[serde_as(as = "BTreeMap<_, crate::snapshot::SharedBytes>")]
@@ -77,8 +77,8 @@ impl BattleSourceTables {
             })
     }
 
-    /// USA ParamStandard::Initialize scans from id-1000, stopping at a zero
-    /// key, and retries variant zero only after the requested variant misses.
+    /// Scans from id-1000, stopping at a zero key, and retries variant zero
+    /// only after the requested variant misses.
     pub fn enemy(&self, character: u16, variant: u8) -> io::Result<&[u8; 0x6c]> {
         let start = character.checked_sub(1000).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "battle enemy id below 1000")

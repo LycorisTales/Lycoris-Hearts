@@ -1,21 +1,22 @@
-//! Script character/item indirection, debug 2E5470 and 2E4FE0.
+//! Script character/item indirection.
 use crate::{defaults::ScriptDefaults, event_values::ScriptValues};
 use std::io;
 
-/// Session config fields at830 and834+4*i; no implicit save-game defaults.
+/// The session config's current character and party slots; no implicit
+/// save-game defaults.
 pub struct CommonCharacters {
     pub current: u16,
     pub party: [u16; 5],
 }
 
 impl CommonCharacters {
-    /// IsJoinParty28C910 after common abstraction. Empty slots can match zero.
+    /// Party membership after common abstraction. Empty slots can match zero.
     pub fn contains_resolved(&self, character: u32) -> bool {
         self.party
             .iter()
             .any(|&member| u32::from(member) == character)
     }
-    /// Common helper2C0BA0. Person key is byte57 after owner lookup, with
+    /// Common character indirection. The person key is read after owner lookup, with
     /// missing person ordered as signed -1. All five party slots participate,
     /// including zero slots. The owner handles any recursive abstraction.
     pub fn resolve(
@@ -42,15 +43,14 @@ impl CommonCharacters {
                 }
                 Ok(u32::from(ordered[(number - 9907) as usize].0))
             }
-            // USA 2A8924..2A8928: no arm above 9911, the number is unchanged.
+            // No arm above 9911: the number is unchanged.
             _ => Ok(number),
         }
     }
 }
 
-/// GetAbstractionItemNumber (USA 2C74E0). 9900..9909 read the caller's locals;
-/// above that it returns -1 and leaves the number (2C7538), and no caller
-/// tests the return, so the raw number is the item.
+/// Item-number indirection: 9900..9909 read the caller's locals; any other
+/// number is left as is and is the item itself.
 pub fn item(number: u32, values: &ScriptValues) -> io::Result<u32> {
     match number {
         9900..=9909 => Ok(values.local[(number - 9900) as usize]),
@@ -81,7 +81,7 @@ pub fn character(
         9950..=9952 | 9970..=9971 => {
             (number, variant) = external(number)?;
         }
-        // USA 2C7A80: 9963..9969 and numbers above 9971 resolve to (0, 0).
+        // 9963..9969 and numbers above 9971 resolve to (0, 0).
         _ => {
             number = 0;
             variant = 0;

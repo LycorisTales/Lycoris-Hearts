@@ -1,4 +1,4 @@
-//! Native Mission1 and ItemGet10 effects crossing the camp/window boundary.
+//! Mission (window 1) and item get (window 10) effects crossing the camp/window boundary.
 use super::{EventAssets, World};
 use crate::message::{AttachMode, SpeakerEntry, TalkRmfRequest, field_item_get, mission_window};
 use lycoris_formats::item_parameters::ItemParameters;
@@ -24,13 +24,12 @@ fn resolve_window_item_parameter(
     }
 }
 
-/// USA Command_1b windows 4 (2CADF8..2CAE44), 20 (2CAE50..2CAEEC) and 23
-/// (2CAF08..2CAF54): word1's low half goes through
-/// CRadiScript::GetAbstractionCharacterNumber 2C7840 with the caller's
-/// SCR_DATA before the window parameter stores it, so zero names the calling
-/// script's own character. Window 4 starts the variant at zero and keeps the
-/// resolved one at +6; windows 20 and 23 keep only the number at +4. The
-/// card's SetCharaName 3238D0 (via CFrendGetCard::Update 3914F8) rejects zero.
+/// Window command 0x1b for windows 4, 20 and 23: word 1's low half is resolved
+/// as a script character number with the caller's script data before the
+/// window parameter stores it, so zero names the calling script's own
+/// character. Window 4 starts the variant at zero and keeps the resolved one;
+/// windows 20 and 23 keep only the number. The card's character name rejects
+/// zero.
 fn resolve_window_character_parameter(
     parameter: &mut crate::message::WindowParam,
     defaults: &crate::defaults::ScriptDefaults,
@@ -58,7 +57,7 @@ fn resolve_window_character_parameter(
 }
 
 impl World {
-    /// Command_1b's script-side operand abstraction, before SetParameter.
+    /// The window command's script-side operand abstraction, before the parameter is set.
     pub(super) fn resolve_window_parameter(
         &self,
         parameter: &mut crate::message::WindowParam,
@@ -109,7 +108,8 @@ impl World {
         );
     }
 
-    /// Before Mission Open11 or IndexNumber6. Config+45C is script global19.
+    /// Before the Mission open (message 11) or index number 6. The config's
+    /// mission word is script global 19.
     pub(super) fn prepare_mission_window(
         &mut self,
         current: Option<u32>,
@@ -132,7 +132,7 @@ impl World {
             .set_mission_session(&rows, current.unwrap_or(saved_current));
     }
 
-    /// Immediately after OnSetParameter7, before a later same-Run poll.
+    /// Immediately after the parameter is set (message 7), before a later same-Run poll.
     pub(super) fn apply_field_item_get_grant(&mut self) -> io::Result<()> {
         let Some(request) = self.messages.windows.take_item_get_grant() else {
             return Ok(());
@@ -202,7 +202,7 @@ impl World {
             person
                 .inventory
                 .set_possession_item(&table, u32::from(item), i32::from(count))?;
-        // Native accepts partial/existing consumable stacks; individual refusals
+        // Partial/existing consumable stacks are accepted; individual refusals
         // and new stacks without a slot remain for the replacement list.
         let accepted = remainder >= 0
             || (!individual

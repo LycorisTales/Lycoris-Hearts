@@ -1,6 +1,6 @@
-//! Radi+0x580, the byte that lets CRadiPad::ReadPad (USA2BDE20) OR the left
-//! stick's directions into the held word (2BE0F8..2BE188), through real pad
-//! samples and the windows that save, set and restore it.
+//! The stick-as-D-pad byte, which lets the pad read OR the left stick's
+//! directions into the held word, through real pad samples and the windows
+//! that save, set and restore it.
 use super::*;
 use crate::{
     message::{
@@ -73,7 +73,7 @@ fn stick(y: u8) -> Ps2PadState {
     }
 }
 
-/// Start the mission list (CMissionManager) with three rows and frame it in.
+/// Start the mission list with three rows and frame it in.
 fn open_mission(session: &mut PlaybackSession) {
     let tick = session.world.tick();
     let windows = &mut session.world.messages.windows;
@@ -99,7 +99,7 @@ fn mission_cursor(session: &PlaybackSession) -> usize {
     }
 }
 
-/// CRadiScript::CheckCondition_03 (USA2C9DD0) asked for D-pad Down, on the
+/// Script condition 0x03 asked for D-pad Down, on the
 /// held word and then on the new-press word (byte 2 bit 1).
 fn script_sees_down(session: &PlaybackSession) -> [bool; 2] {
     [u32::from(DOWN), u32::from(DOWN) | 0x0002_0000].map(|word0| {
@@ -126,7 +126,7 @@ fn field_stick_sets_no_direction_bit_while_radi_580_is_clear() -> io::Result<()>
         assert_eq!(
             session.world.pad.held & DIRECTIONS,
             0,
-            "ReadPad USA2BE0FC skips the fold while pad+0x58 is zero"
+            "the pad read skips the fold while the stick-as-D-pad byte is zero"
         );
         assert_eq!(session.world.pad.edge & DIRECTIONS, 0);
         assert_eq!(session.world.pad.stick_directions, 0);
@@ -137,7 +137,7 @@ fn field_stick_sets_no_direction_bit_while_radi_580_is_clear() -> io::Result<()>
         );
 
         // The same held sample folds once the byte is set, and the first
-        // folded Run is a new press (2BE244..2BE260).
+        // folded Run is a new press.
         *session.world.stick_as_dpad_mut() = 1;
         session.run()?;
         assert_eq!(session.world.pad.held & DIRECTIONS, DOWN);
@@ -167,7 +167,7 @@ fn stick_moves_a_window_cursor_and_frame_out_restores_radi_580() -> io::Result<(
         assert_eq!(
             *session.world.stick_as_dpad_mut(),
             1,
-            "CMissionManager::winFrameIn USA38F438..38F44C saved 0 and wrote 1"
+            "framing the mission window in saved 0 and wrote 1"
         );
         assert_eq!(mission_cursor(&session), 0);
 
@@ -181,8 +181,8 @@ fn stick_moves_a_window_cursor_and_frame_out_restores_radi_580() -> io::Result<(
             "the stick's folded Down edge moved the list cursor"
         );
 
-        // winFrameOut USA38F380..38F388 writes the saved byte back; from the
-        // next ReadPad the stick is no direction again.
+        // Closing the window writes the saved byte back; from the next pad
+        // read the stick is no direction again.
         session.set_pad_state(stick(128));
         session.run()?;
         let tick = session.world.tick();

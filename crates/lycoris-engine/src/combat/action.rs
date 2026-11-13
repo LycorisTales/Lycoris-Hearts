@@ -1,4 +1,4 @@
-//! USA action/plugin and motion-controller state (0x396C90, 0x398590).
+//! Action/plugin and motion-controller state.
 //! Motion starts require source availability. Their end/branch/countdown events
 //! come from the field animation driver; no fallback animation timer is invented.
 use super::character::fold_actor;
@@ -102,13 +102,13 @@ pub struct AttackProperties {
 pub trait ActionSource {
     fn motion_exists(&self, motion: u8) -> bool;
     fn attack_properties(&self, motion: u8) -> Option<AttackProperties>;
-    /// SetPose temporarily selects the actual animation-set slot3. Its
+    /// Posing temporarily selects the actual animation-set slot 3. Its
     /// presence cannot be inferred from a similarly numbered main motion.
     fn pose_motion_exists(&self, _motion: u8) -> bool {
         false
     }
-    /// Native CCharacterAnim+0xC0, including zero when that owner exists but
-    /// has no playing motion. None means the animation owner is absent.
+    /// The animation owner's playing motion, including zero when that owner exists
+    /// but has no playing motion. None means the animation owner is absent.
     fn playing_motion(&self) -> Option<u8> {
         None
     }
@@ -147,8 +147,8 @@ impl ActionSource for ActionCatalog {
     }
 }
 
-/// Explicit arguments to USA SetMotionDirect2(391380). The base and variant
-/// retain the native u8 encoding; slowdown tests the base before encoding.
+/// Explicit arguments to a direct motion set. The base and variant keep their
+/// u8 encoding; slowdown tests the base before encoding.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DirectMotionRequest {
     pub motion: u8,
@@ -156,9 +156,9 @@ pub struct DirectMotionRequest {
     pub action_kind: u8,
     pub slot: Option<u8>,
     pub speed: f32,
-    /// None uses GetCompensationFrame for this actual motion transition.
+    /// None uses the compensation frame for this actual motion transition.
     pub compensation: Option<f32>,
-    /// Zero selects the source clip's full duration; SetBend holds frame1.
+    /// Zero selects the source clip's full duration; a bend holds frame 1.
     pub end_frame: f32,
     pub repeats: i32,
     pub restart: bool,
@@ -172,7 +172,7 @@ impl DirectMotionRequest {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ActionEffect {
     DirectMotion(DirectMotionRequest),
-    /// SetIdleForce stops the real main animation before storing idle.
+    /// Forcing idle stops the real main animation before storing idle.
     ResetMotion,
     MotionRequest {
         motion: u8,
@@ -249,8 +249,8 @@ pub enum ActionEffect {
     ReviveFinished,
 }
 
-/// Native events translated by the source FAS/EVD owner, never by elapsed-time
-/// guesses. Kind values use the 19-byte USA status table, not motion numbers.
+/// Events translated by the source FAS/EVD owner, never by elapsed-time
+/// guesses. Kind values use the 19-byte status table, not motion numbers.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ActionAnimationEvent {
     ChangeKind(u8),
@@ -281,9 +281,9 @@ pub struct ActionParameters {
     pub attack_guards: u32,
 }
 
-/// USA399494..399668 admission reads the live parameter virtuals and the
-/// native retained class pointer. The visual owner supplies presence only
-/// after an actual effect was created; no elapsed-time substitute is valid.
+/// Admission reads the live parameter getters and the retained class pointer.
+/// The visual owner supplies presence only after an actual effect was created;
+/// no elapsed-time substitute is valid.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FullVoltyAuraFacts {
     pub team: u8,
@@ -318,7 +318,7 @@ pub struct ActionFrameFacts {
     pub delta: f32,
     pub attach_status: u8,
     pub target: Option<ActorId>,
-    /// Active Move.IsMoving takes precedence over its retained GetStopStatus.
+    /// An active move's moving state takes precedence over its retained stop status.
     pub approach: ApproachStatus,
     pub detouring: bool,
     pub direction_difference: f32,
@@ -332,7 +332,7 @@ pub struct ActionFrameFacts {
     pub grabbed_victim_allowed: bool,
     pub grabbed_victim_pad_controlled: bool,
     pub grabbed_victim_struggle: f32,
-    /// Battle task (GetProcessTask(4)) +0x1C, the conversation manager.
+    /// Whether the battle task has its conversation manager.
     pub conversation_manager: bool,
 }
 impl Default for ActionFrameFacts {
@@ -401,18 +401,18 @@ pub struct ActionState {
     pub base_status: u8,
     pub animation_type: u8,
     pub pending_kind: Option<u8>,
-    /// Motion-controller+10 overrides the current kind for interrupt lookup.
-    /// It is independent of the queued successor at +0E.
+    /// Overrides the current kind for interrupt lookup. It is independent of the
+    /// queued successor.
     pub interrupt_kind_override: Option<u8>,
     pub priority_floor: Option<u8>,
     pub frozen: bool,
-    /// Motion-controller+14: the final freeze-mask bit was removed.
+    /// The final freeze-mask bit was removed.
     pub unfreeze_requested: bool,
-    /// Motion-controller+12 holds a damage clip when no down clip exists.
+    /// Holds a damage clip when no down clip exists.
     pub no_down_freeze: bool,
-    /// Motion-controller+2A: constructor idle request, cleared by Process.
+    /// Constructor idle request, cleared by the next process.
     pub initial_idle_request: bool,
-    /// Motion-controller+2B: a direct request was admitted (even a duplicate).
+    /// A direct request was admitted (even a duplicate).
     pub direct_motion_requested: bool,
     pub motion_locked: bool,
     pub motion_attribute: u32,
@@ -463,7 +463,7 @@ pub struct ActionState {
     pub charge_elapsed: f32,
     pub charge_needed: f32,
     pub miracle_cooldown: f32,
-    /// Action+2E0, a 32-bit count (USA 0x397430 `lw`, 0x39744C `sw`).
+    /// A 32-bit count.
     pub prayer_count: u32,
     pub item_state: u8,
     pub item: Option<ItemUse>,
@@ -482,13 +482,13 @@ pub struct ActionState {
     pub prohibit_conversation: u8,
     pub fake_death: bool,
     pub last_bustup_base_signal: f32,
-    /// IsDamageToTarget compares this timestamp to the current battle clock.
+    /// The damage-to-target check compares this timestamp to the current battle clock.
     pub damage_to_target_time: f32,
     pub freeze_flags: u8,
     pub use_fb_request: bool,
     pub attack_speed: f32,
     pub damage_yaw: f32,
-    /// Native DoAttack(-3) writes the selected runtime set before later checks.
+    /// An attack request (-3) writes the selected runtime set before later checks.
     /// The World consumes this write even when the request returns -1.
     pub runtime_set_write: Option<(u8, u8)>,
 }
@@ -642,15 +642,15 @@ impl ActionState {
             _ => None,
         })
     }
-    /// USA399638..399644 writes300 only after Initialize returned >=0.
+    /// Writes 300 only after the aura's initialization returned >= 0.
     pub fn full_volty_aura_created(&mut self) {
         self.volty_cooldown = 300.0;
     }
     pub fn full_volty_aura_deleted(&mut self) {
         self.volty_cooldown = 0.0;
     }
-    /// This subtraction follows creation/deletion in the same native Process.
-    /// Source399670..399690 retains a negative overshoot until a later write.
+    /// This subtraction follows creation/deletion in the same process, and keeps
+    /// a negative overshoot until a later write.
     pub fn advance_full_volty_cooldown(&mut self, delta: f32) -> io::Result<()> {
         if !delta.is_finite() || delta < 0.0 || !self.volty_cooldown.is_finite() {
             return Err(invalid("invalid full-Volty aura clock"));
@@ -670,8 +670,8 @@ impl ActionState {
                 .unwrap_or(0xff)
         }
     }
-    /// CheckComboBranch39EB70 checks the authored marker before the control
-    /// callback is allowed to request a successor.
+    /// Checks the authored marker before the control callback is allowed to
+    /// request a successor.
     pub fn check_combo_branch(&self, id: u8) -> bool {
         let next = if self.chain_volty {
             10
@@ -860,8 +860,8 @@ impl ActionState {
         if matches!(old, 9 | 10) {
             self.charge_state = if new == 11 { 5 } else { 0 };
             if new == 11 && self.prayer {
-                // USA ChangeStatus 0x397430..39744C: +2E0 is a word (lw/sw)
-                // that counts up only while unsigned-below 0x7FFFFFFF.
+                // The prayer count is a word that counts up only while
+                // unsigned-below 0x7FFFFFFF.
                 if self.prayer_count < 0x7fff_ffff {
                     self.prayer_count += 1;
                 }
@@ -984,8 +984,8 @@ impl ActionState {
         Ok(effects)
     }
 
-    /// USA393D30 retains up to24 distinct targets and raises a duplicate's
-    /// rate only when the new signed rate is greater.
+    /// Keeps up to 24 distinct targets and raises a duplicate's rate only when the
+    /// new signed rate is greater.
     pub fn queue_sudden_death(&mut self, actor: ActorId, rate: i32) -> bool {
         if let Some(old) = self
             .sudden_death
@@ -1013,8 +1013,8 @@ impl ActionState {
         self.pending_kind = Some(1);
         Ok(effects)
     }
-    /// USA DoFakeDown 0x39ADB0; this gesture is separate from the AI's
-    /// DoDamageMotionOnly + SetFakeDeath command.
+    /// A fake down; this gesture is separate from the AI's damage-motion-only plus
+    /// fake-death command.
     pub fn do_fake_down(
         &mut self,
         parameters: ActionParameters,
@@ -1058,8 +1058,8 @@ impl ActionState {
         self.stop_attack_move(forced, &mut effects);
         Ok(effects)
     }
-    /// _SetIdle392F50 is also called directly by SetGetUp when its clip is
-    /// absent. It stores the group request without the SetIdle interrupt gate.
+    /// The get-up also queues idle directly when its clip is absent. It stores the
+    /// group request without the idle interrupt gate.
     fn queue_idle(
         &mut self,
         parameters: ActionParameters,
@@ -1123,8 +1123,8 @@ impl ActionState {
         self.stop_attack_move(true, &mut effects);
         Ok(effects)
     }
-    /// The motion part of USA DoDamageMotionOnly39B110. The World bridge owns
-    /// the native Fall inertia writes after this source-backed motion succeeds.
+    /// The motion part of a damage-motion-only request. The World bridge owns the
+    /// fall inertia writes after this source-backed motion succeeds.
     pub fn do_damage_motion_only(
         &mut self,
         magnitude: f32,
@@ -1230,7 +1230,7 @@ impl ActionState {
         if !parameters.live || self.public_status() != 10 {
             return Err(refused("get up requires a live down character"));
         }
-        // SetGetUp392214 releases the missing-down freeze before checking
+        // Getting up releases the missing-down freeze before checking
         // whether the get-up request can interrupt. Other freeze bits survive.
         if self.no_down_freeze {
             let old = self.freeze_flags;
@@ -1240,7 +1240,7 @@ impl ActionState {
             }
             self.no_down_freeze = false;
         }
-        // DoGetUp39AEAC clears fake death after SetGetUp, including a
+        // Getting up clears fake death after the get-up request, including a
         // refused motion request. The initial live/down gates still retain it.
         self.fake_death = false;
         if !self.can_interrupt(14) {
@@ -1255,12 +1255,12 @@ impl ActionState {
         } else {
             self.pending_kind = Some(1);
         }
-        // SetGetUp3922D4 consumes the stored damage side after either success.
+        // Getting up consumes the stored damage side after either success.
         self.damage_side = 0xff;
         Ok(effects)
     }
-    /// The movement owner resolves the actual native motion variant and speed
-    /// from motion attributes and revisions; animation still owns root motion.
+    /// The movement owner resolves the actual motion variant and speed from
+    /// motion attributes and revisions; animation still owns root motion.
     pub fn do_forward(
         &mut self,
         motion: u8,
@@ -1279,8 +1279,8 @@ impl ActionState {
         if !self.can_interrupt(3) {
             return Err(refused("move motion unavailable"));
         }
-        // SetMove392D00 submits a native motion-group request without probing
-        // literal clip3; the group's attributes may select clip4 or clip2.
+        // Moving submits a motion-group request without probing literal
+        // clip 3; the group's attributes may select clip 4 or clip 2.
         let _ = (parameters, source);
         self.priority_floor = Some(3);
         effects.push(ActionEffect::MotionRequest {
@@ -1293,8 +1293,8 @@ impl ActionState {
         Ok(effects)
     }
 
-    /// USA392470/39F060: a looping bend replays once its first two stiffness
-    /// intervals expire; the World retains that motion-controller timer.
+    /// A looping bend replays once its first two stiffness intervals expire; the
+    /// World retains that motion-controller timer.
     pub fn do_bend(
         &mut self,
         side: u8,
@@ -1346,8 +1346,8 @@ impl ActionState {
                 return Err(refused("grab loop has no victim"));
             }
             let mut effects = Vec::new();
-            // 392948..3929BC increments the actual playing motion, then
-            // decomposes its low byte into native base/variant operands.
+            // This increments the actual playing motion, then decomposes its
+            // low byte into base/variant operands.
             let motion = source
                 .playing_motion()
                 .ok_or_else(|| refused("grab attack animation owner absent"))?
@@ -1414,8 +1414,8 @@ impl ActionState {
                 || properties.target_filter == 1
                 || !matches!(properties.class, 0 | 1)
                 || self.attack_not_move == 2;
-            // USA399FEC..39A01C checks the gauge only before an
-            // approach; an in-place request reaches SetAttack directly.
+            // The gauge is checked only before an approach; an in-place
+            // request reaches the attack directly.
             if !in_place && volty && parameters.volty < 10 {
                 return Err(refused("Volty attack cannot pay10"));
             }
@@ -1520,8 +1520,8 @@ impl ActionState {
         random: &mut EngineRandom,
     ) -> io::Result<Vec<ActionEffect>> {
         if self.prohibit_attack {
-            // USA DoMagicCharge 39A654..39A660: +2CE is set to 1 only while
-            // it is 0 (`bnez` skips the store).
+            // The link refusal is set to 1 only while it is 0 (`bnez` skips
+            // the store).
             if self.link_refusal == 0 {
                 self.link_refusal = 1;
             }
@@ -1721,7 +1721,7 @@ impl ActionState {
         }
     }
 
-    /// ResetAction39EE60 uses ResetMotion393080, which preserves the running
+    /// Resetting the action resets the motion, which preserves the running
     /// animation and its script. The world clears the separate group latch.
     pub fn reset_action(&mut self) -> Vec<ActionEffect> {
         let mut effects = Vec::new();
@@ -1731,9 +1731,9 @@ impl ActionState {
         self.freeze_flags &= !1;
         self.unfreeze_requested = false;
         self.no_down_freeze = false;
-        // ResetMotion writes controller+29; Action.kind/+29 and its public
-        // base status/+281 change through the next ordinary Process callback.
-        // Constructor-idle+2A and direct-request+2B remain untouched.
+        // The motion reset locks the controller; the action's kind and its public
+        // base status change through the next ordinary process callback. The
+        // constructor-idle and direct-request flags remain untouched.
         self.motion_locked = true;
         effects
     }
@@ -1769,8 +1769,8 @@ impl ActionState {
         self.advance_latches(facts)?;
         self.advance_requests_before_colour(facts, parameters, source, random)
     }
-    /// USA3985E0..398640 precedes MotionController.Process and SetIdle.
-    /// The production owner calls this before advancing that controller.
+    /// Runs before the motion controller's process and idle. The production owner
+    /// calls this before advancing that controller.
     pub(crate) fn advance_latches(&mut self, facts: ActionFrameFacts) -> io::Result<()> {
         if !facts.delta.is_finite()
             || facts.delta < 0.0
@@ -1788,14 +1788,14 @@ impl ActionState {
             2 => 0,
             value => value,
         };
-        // USA 0x3985F0..398604: `lbu` +2C5, decrement and `sb` only while
+        // Load the guard latch byte, decrement and store only while
         // 0 < value, so the byte stops at 0.
         self.guard_latch = self.guard_latch.saturating_sub(1);
         if !self.guard_refreshed {
             self.guard_succeeded = false;
         }
         self.guard_refreshed = false;
-        // USA 0x39861C..39863C: +2AC is lowered by an EE `sub.s` while
+        // The post-get-up window is lowered by an EE `sub.s` while
         // above 0 and stored without a clamp.
         tick_unclamped(&mut self.post_get_up_window, facts.delta);
         Ok(())
@@ -1822,8 +1822,8 @@ impl ActionState {
                 self.attack_phase = 2;
             }
         } else if self.attack_phase == 2 && facing_ready(facts, self.attack_target) {
-            // USA398800 skips this block after phase1 writes phase2. Facing
-            // and SetAttack are considered on the following Process only.
+            // This block is skipped once the first approach step hands over to
+            // the second. Facing and the attack are considered on the following process only.
             if self.attack_volty {
                 self.special_attack = 0xff;
             }
@@ -1849,20 +1849,19 @@ impl ActionState {
                 self.charge_state = 2;
             }
         }
-        // USA398A40 deliberately falls through to SetMagicCharge398A50:
-        // arrival starts charging immediately, unlike a physical attack.
+        // This deliberately falls through to the magic charge: arrival
+        // starts charging immediately, unlike a physical attack.
         if self.charge_state == 2 {
             let kind = if self.prayer { 10 } else { 9 };
-            // SetMagicCharge391FF0 requires motion-attribute+10 bit2. Native
-            // Init sets that bit only when both charge13 and casting14 exist.
+            // The magic charge requires motion-attribute bit 2, which is set
+            // only when both charge motion 13 and casting motion 14 exist.
             if source.motion_exists(13)
                 && source.motion_exists(14)
                 && self.start_motion(kind, 13, 0.0, parameters, source, &mut effects)
             {
                 self.charge_state = 3;
-                // USA 0x398A78..398ADC: both lines need the conversation
-                // manager (battle task +0x1C); without it no Random(100) is
-                // drawn.
+                // Both lines need the conversation manager; without it no
+                // Random(100) is drawn.
                 if facts.conversation_manager {
                     if self.prayer {
                         effects.push(ActionEffect::Conversation(0xd7));
@@ -1874,8 +1873,8 @@ impl ActionState {
                 self.stop_attack_move(true, &mut effects);
             }
         }
-        // USA398AE8 skips the state3 facing write after starting the
-        // charge. States3/4 execute only when present at block entry.
+        // The state-3 facing write is skipped after starting the charge.
+        // States 3/4 execute only when present at block entry.
         if matches!(initial_charge_state, 3 | 4) {
             self.rotation_time = 0.01;
         }
@@ -1900,8 +1899,8 @@ impl ActionState {
                 }
             }
         }
-        // USA398C60: a throw still turning toward its target keeps rotating
-        // (+0x28C = FLT_MAX) until facing; the throw itself waits a Process.
+        // A throw still turning toward its target keeps rotating (at FLT_MAX
+        // turn speed) until facing; the throw itself waits a process.
         if self.item_state == 1 {
             if facing_ready(facts, self.attack_target) {
                 self.item_state = 2;
@@ -1957,10 +1956,8 @@ impl ActionState {
         if self.public_status() == 10 {
             self.down_time += facts.delta;
         }
-        // USA 0x3990B8..399128: +2A0 (counter source), +2A4 (counter
-        // window) and +2A8 (revenge window) are each lowered by `sub.s`
-        // while above 0, with no clamp (CheckGuardCounter 0x399C40 names
-        // the three offsets).
+        // The counter source, counter window and revenge window are each
+        // lowered by `sub.s` while above 0, with no clamp.
         for timer in [
             &mut self.guard_counter_source,
             &mut self.guard_counter_window,
@@ -2000,7 +1997,7 @@ impl ActionState {
             self.juggle_count = 0;
             self.juggle_time = 0.0;
         }
-        // USA DyingProcess 0x393F90: down, ten ticks, lineC8, fade, deletion.
+        // Dying: down, ten ticks, line C8, fade, deletion.
         match self.dying_stage {
             1 if self.public_status() == 10 => {
                 self.dying_time = 10.0;
@@ -2028,8 +2025,8 @@ impl ActionState {
         }
         Ok(effects)
     }
-    /// The production owner processes the native colour controller between
-    /// these halves, then refreshes its readiness facts for revival.
+    /// The production owner processes the colour controller between these halves,
+    /// then refreshes its readiness facts for revival.
     pub fn advance_after_colour(
         &mut self,
         facts: ActionFrameFacts,
@@ -2255,7 +2252,7 @@ impl ActionState {
     }
 }
 
-/// Native motion-controller facts used by USA391570. Combo compensation is a
+/// Motion-controller facts used by the motion blend. Combo compensation is a
 /// separate APC lookup; this function supplies the ordinary motion blends.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -2321,9 +2318,9 @@ pub fn attack_motion(id: u8) -> u8 {
         .wrapping_add(50u8.wrapping_mul(id / 10))
 }
 
-/// USA3851C0 replaces the two Jack APC owners' five combo bytes at attachment.
-/// Each prepared u16 is a base for four individual config flags. The nibble
-/// value15 and a zero base both produce the native FF end-of-chain sentinel.
+/// Replaces the two Jack APC owners' five combo bytes at attachment. Each
+/// prepared u16 is a base for four individual config flags. The nibble value
+/// 15 and a zero base both produce the FF end-of-chain sentinel.
 pub fn reflect_hero_combo(
     owner: u16,
     style: u8,
@@ -2337,7 +2334,7 @@ pub fn reflect_hero_combo(
     let row = style
         .checked_sub(1)
         .and_then(|index| presets.get(usize::from(index)))
-        .ok_or_else(|| invalid("hero APC style lies outside the four USA source preset rows"))?;
+        .ok_or_else(|| invalid("hero APC style lies outside the four source preset rows"))?;
     Ok(row.map(|base| {
         if base == 0 {
             return u8::MAX;
@@ -2361,11 +2358,11 @@ fn facing_ready(facts: ActionFrameFacts, target: Option<ActorId>) -> bool {
 }
 fn tick_positive(timer: &mut f32, delta: f32) {
     if *timer > 0.0 {
-        // USA 0x398DB8..398DE8 (+2E4): `sub.s`, then 0 when below 0.
+        // `sub.s`, then 0 when below 0.
         *timer = crate::camera_runtime::r5900::sub(*timer, delta).max(0.0);
     }
 }
-/// `if 0 < t { t = t - gfSyncCount }` as an EE `sub.s`, no lower clamp.
+/// `if 0 < t { t = t - sync }` as an EE `sub.s`, no lower clamp.
 fn tick_unclamped(timer: &mut f32, delta: f32) {
     if *timer > 0.0 {
         *timer = crate::camera_runtime::r5900::sub(*timer, delta);

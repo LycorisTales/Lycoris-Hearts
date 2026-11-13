@@ -1,6 +1,6 @@
-//! USA step2_01 battle-results manager (3F64D0..3F7CAC).
+//! The battle-results manager.
 //! Settlement is complete before admission. This owner animates the retained
-//! native reflection records and performs only explicit inventory swaps.
+//! reflection records and performs only explicit inventory swaps.
 use super::{
     presentation::BattlePafWindow,
     reward_results::{ReflectionRecord, ResultInventoryRow},
@@ -19,7 +19,7 @@ use std::{collections::BTreeMap, io, mem::size_of, sync::Arc};
 pub const RESULTS_NATIVE_BASE: u32 = 0x401480;
 pub const SKILL_TEXT: u32 = 0x40002;
 pub const TECHNIQUE_TEXT_BASE: u32 = 0x10000;
-/// CCampStyleBtlWindowManagerBase's native texture slot getters.
+/// The battle window manager's texture slots.
 pub const RESULTS_ITEM_TEXTURE_SLOT: u32 = 0x27;
 pub const RESULTS_FACE_TEXTURE_SLOT: u32 = 0x19;
 
@@ -51,7 +51,7 @@ pub enum ResultsPanel {
     Growth(u8, u8),
     Ailment(u8),
     SkillLevel(u8),
-    /// CSkillLevelUpWindow+D8: the new star's CCampPlayPafAnim 0xD2.
+    /// The skill level-up window's new star effect (PAF 0xD2).
     SkillStar(u8),
     Link,
     Skill,
@@ -88,8 +88,8 @@ impl ResultsPanel {
             Self::Inventory => 0x94,
             Self::ItemInfo => 0xc2,
             Self::Ask => 0x102,
-            // CPrimPafAnim and QueerIcon DeleteThis stop their tracks and
-            // mark deletion immediately (USA319990,3F0970).
+            // Deleted PAF animations and ailment icons stop their tracks and
+            // mark deletion immediately.
             _ => return None,
         })
     }
@@ -308,8 +308,8 @@ pub struct ResultCharacter {
     pub ailment: u8,
     pub controlled_hero: bool,
     pub party_leader: bool,
-    /// Index is the current displayed level: GetNextExp(level) addresses the
-    /// native threshold for level+1. Level99 is always zero.
+    /// Index is the current displayed level: the entry is the experience
+    /// threshold for level + 1. Level 99 is always zero.
     #[serde_as(as = "[_; 100]")]
     pub next_experience: [i32; 100],
     pub reflection: Option<ReflectionRecord>,
@@ -354,8 +354,8 @@ pub enum ResultsCommand {
 }
 pub trait ResultsPresentationHost {
     fn paf(&mut self, member: u16) -> io::Result<Arc<Paf>>;
-    /// Native Play accepts an absent animation. Results' generic ScrollMan
-    /// requests PAF0, which the retail slot24 archive does not populate.
+    /// Playing accepts an absent animation. The results' generic scroll
+    /// requests PAF 0, which the slot 24 archive does not populate.
     fn optional_paf(&mut self, member: u16) -> io::Result<Option<Arc<Paf>>> {
         self.paf(member).map(Some)
     }
@@ -364,8 +364,8 @@ pub trait ResultsPresentationHost {
     fn execute(&mut self, command: ResultsCommand) -> io::Result<()>;
     fn swap(&mut self, index: u32, incoming: ItemInfo) -> io::Result<Option<ItemInfo>>;
     fn inventory(&mut self) -> io::Result<Vec<ResultInventoryRow>>;
-    /// IsLive uses the current parameter virtual; HP/ailment are the native
-    /// PersonalData fields read by CBtlEndChrStatusWindow::Update.
+    /// Liveness uses the current parameter; HP and ailment are the personal
+    /// data fields the status window reads.
     fn character_status(
         &mut self,
         character: u32,
@@ -403,9 +403,9 @@ impl Card {
         });
         let stats = reflection.map_or(source.stats, |r| r.initial_stats.map(i32::from));
         let experience = (source.experience as i32).wrapping_sub(total);
-        // InitChrData USA3F9F08..3F9F50: with a record (+0x1C4) the remaining
-        // is GetNextExp(level) - (+0x140, the total before the battle); with
-        // none it is GetNextExp(+0x25) - the personal total +0x50 now.
+        // With a reflection record the remaining is the next threshold minus
+        // the total before the battle; with none it is the threshold for the
+        // personal level minus the personal total now.
         let base = if source.reflection.is_some() {
             experience
         } else {
@@ -439,17 +439,15 @@ impl Card {
         if self.remaining > 0 {
             return false;
         }
-        // CountDownExp 3FA200 calls UpdateChrData 3F97B0. Without a record
-        // (+0x1C4) it goes on only while the remaining, unsigned, is below
-        // the personal total +0x50 (3F988C..3F98B0): only exactly 0.
+        // Without a record the count-down goes on only while the remaining,
+        // unsigned, is below the personal total: only exactly 0.
         if self.source.reflection.is_none() && self.remaining as u32 >= self.source.experience {
             return false;
         }
-        // 3F99C0..3F9B4C: each pass first adds GetNextExp(level + 1) -
-        // GetNextExp(level), then returns without a record (3F9A04), applies
-        // the next growth row when one is left (level + 1, stats, the HP cap
-        // +0xC and 999), or with the rows used up passes again at the same
-        // level until the remaining is positive.
+        // Each pass first adds the gap to the next threshold, then returns
+        // without a record, applies the next growth row when one is left
+        // (level + 1, stats, the HP cap and 999), or with the rows used up
+        // passes again at the same level until the remaining is positive.
         while self.remaining <= 0 {
             let current = self.level as usize;
             let thresholds = &self.source.next_experience;
@@ -464,7 +462,7 @@ impl Card {
             };
             let Some(growth) = record.levels.get(self.growth).map(|row| row.growth) else {
                 if span <= 0 {
-                    // Retail would loop here for ever; the port stops.
+                    // A zero span would loop here for ever; stop instead.
                     break;
                 }
                 continue;
@@ -481,8 +479,8 @@ impl Card {
                 break;
             }
         }
-        // A record opens the CLevelUpWindow (3F98C8..3F99B8) and the pass
-        // ends in SetLevelUpData (3F9B50..3F9B70), with or without a level.
+        // A record opens the level-up window and the pass ends by setting the
+        // level-up data, with or without a level.
         true
     }
 }
@@ -526,8 +524,8 @@ struct ScrollBar {
     member: u16,
     once: bool,
     paused: bool,
-    // GetObject(2) returns the shared null sprite for retail PAF4's one
-    // object pool. Retain those writes without inventing a drawable object.
+    // Object 2 is the shared null sprite for PAF 4's one-object pool. Retain
+    // those writes without inventing a drawable object.
     null_slider: Primitive,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -575,7 +573,7 @@ pub struct ResultsWindowManager {
     cards: Vec<Card>,
     levels: BTreeMap<u8, LevelPanel>,
     skill_timers: BTreeMap<u8, f32>,
-    /// CSkillLevelUpWindow+E4: star object 3's colour captured by Init.
+    /// Star object 3's colour, captured when the skill level-up window opens.
     skill_colours: BTreeMap<u8, u32>,
     learn_timer: f32,
     learn_id: u8,
@@ -604,8 +602,8 @@ pub struct ResultsWindowManager {
 impl Default for ResultsWindowManager {
     fn default() -> Self {
         Self {
-            // CCampStyleWindowBase ctor317CB0 stores display mode2 (show)
-            // before initialization; frame state and readiness are separate.
+            // A new window stores display mode 2 (show) before
+            // initialization; frame state and readiness are separate.
             shown: true,
             stopped: false,
             pending_frame: false,
@@ -656,7 +654,7 @@ impl ResultsWindowManager {
     pub fn admit(&mut self, native: Arc<[u8]>, text: BTreeMap<u32, Arc<[u8]>>) -> io::Result<()> {
         if native.len() != 0x200 {
             return Err(invalid(
-                "results native descriptor extent differs from USA overlay31",
+                "results native descriptor block is not 0x200 bytes",
             ));
         }
         for panel in [
@@ -705,8 +703,8 @@ impl ResultsWindowManager {
         self.ailment_native = native;
         Ok(())
     }
-    /// winLoading (USA3F7A98..3F7AA8) publishes readiness before the
-    /// script requests FrameIn. This does not create children or pause play.
+    /// Loading publishes readiness before the script requests the frame-in.
+    /// This does not create children or pause play.
     pub fn finish_loading(&mut self, experience: i32) -> io::Result<()> {
         if self.result != -2 {
             return Ok(());
@@ -722,8 +720,8 @@ impl ResultsWindowManager {
             self.increment = 1;
         }
         self.result = 0;
-        // winLoading3F790C attaches the generated face atlas in slot25.
-        // Clear/FrameOut leave it attached; only winEnd3F7634 detaches it.
+        // Loading attaches the generated face atlas in slot 25. Clearing and
+        // the frame-out leave it attached; only the window's end detaches it.
         self.face_icons_attached = true;
         Ok(())
     }
@@ -747,9 +745,9 @@ impl ResultsWindowManager {
         {
             return Err(invalid("results rows exceed native allocation"));
         }
-        // CGetItemListWindow::SetData (3F8558..85C0) groups all acquired
-        // records by ID, including the obtained/leftover split. Its SB stores
-        // the sum as one byte rather than applying the acquisition cap.
+        // The acquired-item list groups all acquired records by ID, including
+        // the obtained/leftover split, and stores the sum as one byte rather
+        // than applying the acquisition cap.
         let mut display_items: Vec<DisplayItem> = Vec::new();
         for row in &facts.drops {
             if let Some(previous) = display_items
@@ -817,7 +815,7 @@ impl ResultsWindowManager {
             )?
         }
         for slot in 0..self.cards.len() {
-            // Init calls Update before the entry animation has finished;
+            // Initialization runs the update before the entry animation has finished;
             // leader/down visibility must not wait for the first idle Run.
             self.update_card_visuals(slot as u8, sync, host)?;
         }
@@ -871,8 +869,8 @@ impl ResultsWindowManager {
         if !self.windows.contains_key(&panel) {
             return Ok(());
         }
-        // The native owner clears its active pointer immediately, while its
-        // linked child still owns its old text and plays DeleteThis's exit.
+        // The owner clears its active pointer immediately, while its
+        // linked child still owns its old text and plays its deletion exit.
         let draws = self.draws(panel);
         let mut window = self
             .windows
@@ -952,10 +950,10 @@ impl ResultsWindowManager {
         self.framing = !self.closing.is_empty();
         Ok(())
     }
-    /// DetachTexture releases the source file but leaves the GS texture page
-    /// and each child sprite's PR_TPAGE intact (USA30B8A0/310130). All retail
-    /// Results exit PAFs preserve their cached page words. Retain those admitted
-    /// images until the last DeleteThis child is removed, without a source read.
+    /// Detaching a texture releases the source file but leaves the GS texture
+    /// page and each child sprite's page word intact, and every results exit
+    /// PAF keeps its cached page words. Retain those admitted images until the
+    /// last deleting child is removed, without a source read.
     pub fn retain_exit_textures(&mut self, textures: Vec<BattleWindowTexture>) {
         if self.closing.is_empty() {
             return;
@@ -976,8 +974,8 @@ impl ResultsWindowManager {
         &self.closing_textures
     }
     pub fn request_frame_in(&mut self) {
-        // CCampWindowManager's frame state prevents a repeated FrameIn from
-        // capturing Radi580 after this owner has already changed it to one.
+        // The window manager's frame state keeps a repeated frame-in from
+        // capturing the shared state after this owner has changed it to one.
         if !self.frame_active && !self.pending_frame && !self.framing {
             self.pending_frame = true;
             self.framing = true;
@@ -1034,9 +1032,9 @@ impl ResultsWindowManager {
             [position[0].wrapping_add(offset), position[1]],
             host.wide(),
         );
-        // CCampPlayPafAnim's single track retains the stat anchor copied by
-        // PlayPafSequence30A12C..38 into sequence+54/+56. Later absolute
-        // records (growth PAF D2 frame33) still use that per-sequence offset.
+        // A PAF animation's single track keeps the stat anchor copied into its
+        // sequence when it starts. Later absolute records (growth PAF D2
+        // frame 33) still use that per-sequence offset.
         if !matches!(
             panel,
             ResultsPanel::Growth(_, _) | ResultsPanel::SkillStar(_)
@@ -1091,7 +1089,7 @@ impl ResultsWindowManager {
             closing.window.run(sync);
         }
     }
-    /// CSkillLevelUpWindow::Run 3FC8B4..3FCA1C: once the 30-unit wait ends,
+    /// Once the skill level-up window's 30-unit wait ends,
     /// stars below the new level take 0x80006480 (0x80053264 at level 5),
     /// the rest keep the original colour, and a 0xD2 effect plays at the
     /// newly gained star (object level+2).
@@ -1214,10 +1212,10 @@ impl ResultsWindowManager {
                 host,
             )?;
         }
-        // Growth is a CCampPlayPafAnim with timer FLT_MAX (USA3FB0B4..CC).
-        // Run3198D4..EC leaves its finished PAF alone; GetEmptyEffect3FB160
-        // or the level window's DeleteThis owns later retirement. Keep the
-        // authored terminal visibility while waiting for that parent cleanup.
+        // Growth is a PAF animation with timer FLT_MAX: a finished one is left
+        // alone, and the next empty-effect lookup or the level window's
+        // deletion owns later retirement. Keep the authored terminal
+        // visibility while waiting for that parent cleanup.
         for slot in 0..self.cards.len() {
             let panel = ResultsPanel::Party(slot as u8);
             if self.idle(panel) {
@@ -1616,7 +1614,7 @@ impl ResultsWindowManager {
             self.windows.remove(&ResultsPanel::Ailment(slot));
             return Ok(());
         }
-        // Update3FAB4C..3FAB88 defers the child while the card moves. Object
+        // The update defers the child while the card moves. Object
         // 14's entry pose is still beside the experience row; only its final
         // pose is the portrait's lower-left anchor.
         if moving {
@@ -1642,15 +1640,15 @@ impl ResultsWindowManager {
                 .windows
                 .get_mut(&ResultsPanel::Ailment(slot))
                 .ok_or_else(|| invalid("results ailment window absent"))?;
-            // CBtlQueerIcon::Init3F0A4C..3F0A88 puts object2 one priority
-            // ahead of object1, as in the tactics party display.
+            // The ailment icon puts object 2 one priority ahead of object 1,
+            // as in the tactics party display.
             for (object, priority) in [(0, depth), (1, depth.wrapping_sub(1))] {
                 if let Some(p) = window.primitive_mut(object) {
                     p.depth = Some(priority);
                 }
             }
         }
-        // Update3FAC40 also refreshes an existing child if the state changes.
+        // The update also refreshes an existing child if the state changes.
         super::tactics_presentation::TacticsWindowManager::set_ailment_icon(
             &self.ailment_native,
             self.windows
@@ -1845,7 +1843,7 @@ impl ResultsWindowManager {
                 } else if cross && self.skill_timers.values().all(|timer| *timer == f32::MAX) {
                     for slot in self.skill_timers.keys().copied().collect::<Vec<_>>() {
                         self.close(ResultsPanel::SkillLevel(slot), sync, host)?;
-                        // DeleteThis3FCA50 deletes the star effect at +D8.
+                        // Deleting the window deletes its star effect.
                         self.close(ResultsPanel::SkillStar(slot), sync, host)?;
                     }
                     self.skill_timers.clear();
@@ -1903,7 +1901,7 @@ impl ResultsWindowManager {
                 self.update_item_icons();
             }
         }
-        // Native manager state runs before the child window bodies. A hold
+        // The manager's state runs before the child window bodies. A hold
         // finishing during this Run can be accepted only by a later Run.
         self.run_panels(sync, host)?;
         Ok(())
@@ -2002,7 +2000,7 @@ impl ResultsWindowManager {
             self.update_selection_icons(true);
             return Ok(());
         }
-        // State_ItemChoice precedes child OnPush. Decisions made by a child
+        // The item-choice state precedes the children's push handlers. Decisions made by a child
         // therefore change the owning selector only on the following Run.
         if let Some(decision) = self.selection_decision.take() {
             match decision {
@@ -2021,9 +2019,9 @@ impl ResultsWindowManager {
                     let row = self.facts.inventory[self.inventory.selected];
                     let incoming = self.facts.leftovers[self.discard.selected].item;
                     if let Some(previous) = host.swap(row.inventory_index, incoming)? {
-                        // CMyItemListWindow rebuilds its inventory rows after
-                        // ChangeItemInfo. The discard row copies only four
-                        // possession bytes, preserving its native flags.
+                        // The inventory list rebuilds its rows after an item
+                        // change. The discard row copies only four
+                        // possession bytes, preserving its own flags.
                         let rows = host.inventory()?;
                         if rows.len() > 110 {
                             return Err(invalid(
@@ -2135,12 +2133,10 @@ impl ResultsWindowManager {
             host,
         )?;
         let old = selection;
-        // Neither OnPush (CSelectionItemListWindowBase 3FEAD0, CDiscardItem-
-        // ListWindow 3FDC40) tests L2/R2, so a list that fits has no page.
-        // SetCursorPoints 3FF0A4/3FF0D0 binds the ICampScroll only past the
-        // visible rows; CCampCursor::Run 31F1A0/31F238 then pages on the
-        // repeat word, after Up at the top row / Down at the bottom row
-        // (31F050/31F0F8) and after OnPush.
+        // Neither list's press handler tests L2/R2, so a list that fits has
+        // no page. The scroll is bound only past the visible rows; the cursor
+        // then pages on the repeat word, after Up at the top row or Down at
+        // the bottom row and after the press handler.
         let bound = count > visible;
         let edge = bound
             && !selection.cancel
@@ -2152,8 +2148,8 @@ impl ResultsWindowManager {
         } else {
             None
         };
-        // OnPush acts first. Only its warning Cross (an unavailable row)
-        // leaves the cursor point, hold (+470) and work flag (+D8) alone; the
+        // The press handler acts first. Only its warning Cross (an unavailable
+        // row) leaves the cursor point, hold and work flag alone; the
         // other Cross/Circle branches stop the window, move to End or open
         // the caution child, so the page is not taken.
         let mut warned = false;
@@ -2246,14 +2242,14 @@ impl ResultsWindowManager {
         }
         self.update_selection_icons(active);
         if warned {
-            // This Run's OnPush already played its warning before the page.
+            // This Run's push handler already played its warning before the page.
         } else if repeat & pad::CIRCLE != 0 {
             if active {
                 self.play(ResultsPanel::Inventory, 0x9a, sync, host)?;
                 self.selection_decision = Some(SelectionDecision::CancelInventory);
                 host.execute(ResultsCommand::Sound(ResultsSound::Cancel))?;
             } else if !selection.cancel {
-                // Circle from a row moves to the native End cursor point;
+                // Circle from a row moves to the End cursor point;
                 // only a second decision there opens the caution question.
                 self.discard.cancel = true;
                 host.execute(ResultsCommand::Sound(ResultsSound::Cancel))?;
@@ -2557,9 +2553,9 @@ impl ResultsWindowManager {
             }
             ResultsPanel::Volty => {
                 let weapon = self.learn_id;
-                // State_VoltyGet passes (weapon << 4) | 10 to the child
-                // (USA3F6D14..1C); SetTecMsg selects packet 2 * 10
-                // (USA323D3C..44), independently of the weapon type.
+                // The volty-get state passes (weapon << 4) | 10 to the child;
+                // the technique message selects packet 2 * 10, independently
+                // of the weapon type.
                 packet(&mut result, 3, TECHNIQUE_TEXT_BASE + u32::from(weapon), 20);
                 packet(&mut result, 4, 5, 5);
                 result.push(ResultDraw {
@@ -2948,12 +2944,11 @@ fn selector_key(panel: ResultsPanel) -> Option<u8> {
 fn native_i32(value: f32) -> Option<i32> {
     value.is_finite().then_some(value as i32)
 }
-/// Discard 3FD030/3FD460 and the generic item-list 31D0B0/31D3A0 pagers,
-/// reached only through a bound list's ICampScroll on the repeat word. Each
-/// wrap (into or out of the discard End point, or around the inventory)
-/// needs a fresh press (Radi+54E & 100/200); a page and the end-row-first
-/// step do not. These callbacks update all rows immediately and move the
-/// cursor without playing a one-row scroll.
+/// The discard and generic item-list pagers, reached only through a bound
+/// list's scroll on the repeat word. Each wrap (into or out of the discard
+/// End point, or around the inventory) needs a fresh press; a page and the
+/// end-row-first step do not. These callbacks update all rows immediately
+/// and move the cursor without playing a one-row scroll.
 fn page_selection(
     selection: &mut Selection,
     count: usize,
@@ -3065,9 +3060,9 @@ fn hide(primitive: &mut Primitive, hidden: bool) {
 }
 fn glyph_pose(pose: Paf, draws: &[ResultDraw]) -> Paf {
     let mut pool = pose.evaluate(0.0, [0; 2]);
-    // SetMsg/SetNumber retain hidden template sprites but separately show the
-    // rendered glyph helper (USA3252B8/32308C). Preserve the template's seed
-    // for static art; publish the effective glyph visibility for active rows.
+    // Messages and numbers keep hidden template sprites but separately show
+    // the rendered glyph helper. Preserve the template's seed for static art;
+    // publish the effective glyph visibility for active rows.
     for draw in draws {
         if let ResultDrawValue::Health { value, .. } = draw.value {
             if let Some(primitive) = draw
@@ -3076,9 +3071,9 @@ fn glyph_pose(pose: Paf, draws: &[ResultDraw]) -> Paf {
                 .and_then(|index| pool.primitives.get_mut(usize::from(index)))
                 && primitive.size.is_some_and(|size| size[0] != 0)
             {
-                // SetGauge321B90 caches width before the value test, then
-                // shows a nonzero value or hides zero. Retail Party PAF72
-                // writes its gauge width once; entry74/exit76 move it only.
+                // A gauge caches its width before the value test, then shows
+                // a nonzero value or hides zero. Party PAF 72 writes its gauge
+                // width once; entry 74 and exit 76 only move it.
                 hide(primitive, value == 0);
             }
             continue;
@@ -3090,8 +3085,8 @@ fn glyph_pose(pose: Paf, draws: &[ResultDraw]) -> Paf {
                 | ResultDrawValue::Number { .. }
                 | ResultDrawValue::Item { .. }
                 | ResultDrawValue::Description { .. }
-                // SetWeaponIcon325AFC and SetItemIcon325CAC explicitly
-                // clear bit31 for the populated authored icon object.
+                // Weapon and item icons clear bit 31 for the populated
+                // authored icon object.
                 | ResultDrawValue::Weapon(_)
                 | ResultDrawValue::ItemIcon { .. }
         ) && let Some(primitive) = draw

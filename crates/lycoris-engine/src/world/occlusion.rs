@@ -1,34 +1,28 @@
-//! CObjectManager::OcclusionCulling (USA 1F38B0): objects the frustum pass
-//! kept that hide behind an occluder (an FSS type-0x1F node) get +0x6C bit
-//! 0x10 too.
+//! Occlusion culling: objects the frustum pass kept that hide behind an
+//! occluder (an FSS type-0x1F node) get the culled flag 0x10 too.
 //!
-//! - CSsfHandler::CreateTree (23DDA8..23DE50) builds a COccluder for every
-//!   category-0/2 node of type 0x1F: the referenced segment's f32 +0 and +4
-//!   become the half extents +0x210/+0x214, byte +8 the one-sided flag
-//!   +0x21C; CalcPlane 1F5B60 lays the quad (±w, 0, ±h) in local XZ;
-//!   SetStandardParameter gives it the node's channels and tree parent.
-//!   Every tree goes to gpObjectManager (AttachData_Main 2758F0), staged
-//!   slots included, and MakeOccluderList checks no flag, so a staged map's
-//!   occluders occlude too.
-//! - MakeOccluderList 1F5930 (in manager order, CManager::Add 12BB90 appends)
-//!   runs MakeMatrix and MakeOccluder 1F5BD0 on each and keeps at most 26
-//!   accepted ones not nearer than the near plane; 128 occluders keep none.
-//! - Each listed object (not `& 0x459`, no +0x80 camera) at least as deep as
-//!   the nearest occluder is tested by VU0 micro 0x1AB against the occluders
-//!   in list order; the first hit sets the bit.
+//! - Every category-0/2 node of type 0x1F builds an occluder: the referenced
+//!   segment's f32 +0 and +4 are its half extents and byte +8 its one-sided
+//!   flag; the quad (±w, 0, ±h) lies in local XZ under the node's channels and
+//!   tree parent. Every map tree registers its occluders, staged slots included.
+//! - The occluder list (in manager order) keeps at most 26 accepted occluders
+//!   not nearer than the near plane; 128 occluders keep none.
+//! - Each listed object (not `& 0x459`, no own camera) at least as deep as the
+//!   nearest occluder is tested against the occluders in list order; the first
+//!   hit sets the flag.
 use super::*;
 use crate::dynamics::{Matrix, inverse_rotate, multiply, quaternion_rows, transform_point};
 use lycoris_core::frustum::FrustumPlanes;
 use lycoris_formats::{chain, ssf};
 
-/// 1F59B0 `slti v0, s1, 0x80`: the 128th occluder makes the list empty.
+/// The 128th occluder makes the list empty.
 const OCCLUDER_CAPACITY: usize = 0x80;
-/// 1F5AF8 `slti at, s2, 0x1a`: nine VU0 qwords each from qword 8.
+/// Nine VU0 qwords each from qword 8.
 const LISTED_CAPACITY: usize = 0x1A;
-/// 1F59F0 / 1F5DA0: the depth both minimums start from (1e30).
+/// The depth both minimums start from (1e30).
 const FAR_DEPTH: f32 = f32::from_bits(0x7149_F2CA);
 const OCCLUDER_TYPE: u8 = 0x1F;
-/// `+0x20C` bits that make MakeMatrix keep the parent's scale.
+/// Scale-flag bits that make the matrix keep the parent's scale.
 const INHERIT_SCALE_FLAGS: u16 = 0x01C0;
 const LIMIT: usize = 65_536;
 const IDENTITY: Matrix = [
@@ -38,8 +32,8 @@ const IDENTITY: Matrix = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
-/// A sphere ViewFrustumCulling kept this Run and appended to +0x43A0
-/// (1F4588..1F45B4, 1F45CC..1F45F8): a character mesh's world sphere.
+/// A sphere the frustum pass kept this frame and appended to its list: a
+/// character mesh's world sphere.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct KeptSphere {
     pub(super) actor: ActorId,
@@ -56,33 +50,33 @@ pub(crate) struct OccluderCacheEntry {
     occluders: std::sync::Arc<Vec<Occluder>>,
 }
 
-/// One COccluder after MakeMatrix.
+/// One occluder after its matrix is made.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Occluder {
-    /// +0x210: PLCO f32 +0.
+    /// Half width: PLCO f32 +0.
     pub(crate) half_width: f32,
-    /// +0x214: PLCO f32 +4.
+    /// Half depth: PLCO f32 +4.
     pub(crate) half_depth: f32,
-    /// +0x21C: PLCO byte +8 nonzero.
+    /// PLCO byte +8 nonzero.
     pub(crate) one_sided: bool,
-    /// +0x90 rows.
+    /// World matrix rows.
     pub(crate) world: Matrix,
 }
 
-/// What MakeOccluderList reads from the main camera.
+/// What the occluder list reads from the main camera.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct OcclusionCamera {
-    /// +0x9C/+0xAC/+0xBC (1F59F4..1F5A14).
+    /// The eye position.
     eye: [f32; 3],
-    /// +0x2C0: InverseRotateMatrix of +0x90 (MakeCameraMatrix 1B4F84).
+    /// The view rotation: the inverse rotation of the camera's world matrix.
     view: Matrix,
-    /// CObjectManager+0x4360 as rows: +0x2C0 with rows 0 and 1 times +0x278
-    /// (ViewFrustumCulling 1F3E0C..1F3ED8).
+    /// The view rotation with rows 0 and 1 scaled by the projection scale, as the
+    /// frustum pass uses it.
     scaled: Matrix,
-    /// 0x37EF58/0x37EF60: half the +0x290..+0x2A0 window.
+    /// Half the viewport window's width.
     half_width: f32,
     half_height: f32,
-    /// 0x37EF68/0x37EF70: +0x298 and +0x2A8.
+    /// The near distance.
     near: f32,
     far: f32,
 }
@@ -111,18 +105,17 @@ impl OcclusionCamera {
         }
     }
 
-    /// Object +0x84: micro 0x16C's camera-space centre depth less the radius
-    /// (vf8.z, 1F4578..1F4580).
+    /// An object's depth: its camera-space centre depth less the radius.
     fn depth(&self, centre: [f32; 3], radius: f32) -> f32 {
         transform_point(&self.view, centre)[2] - radius
     }
 }
 
-/// An accepted occluder as MakeOccluder uploads it to VU0: the four world
-/// corners, then the four edge normals and the plane normal.
+/// An accepted occluder as uploaded to VU0: the four world corners, then the
+/// four edge normals and the plane normal.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct ListedOccluder {
-    /// +0x218: the corners' least camera depth.
+    /// The corners' least camera depth.
     pub(crate) depth: f32,
     pub(crate) points: [[f32; 3]; 4],
     pub(crate) normals: [[f32; 3]; 5],
@@ -144,7 +137,7 @@ impl World {
         let Some(frame) = self.camera_system.frame else {
             return Ok(());
         };
-        // Their +0x80 holder makes OcclusionCulling skip them (1F397C).
+        // Their own camera holder makes occlusion culling skip them.
         let held = self.specified_camera_engines();
         let engines: Vec<(usize, [f32; 3], f32)> = self
             .particles
@@ -200,10 +193,9 @@ impl World {
         Ok(())
     }
 
-    /// The occluders of every attached map tree, in slot order (AttachData_Main
-    /// passes gpObjectManager for every slot, 2758F0). Slot 0's background
-    /// Root position moves its tree's Root. Each scene's list is built once
-    /// per Root shift.
+    /// The occluders of every attached map tree, in slot order. Slot 0's
+    /// background Root position moves its tree's Root. Each scene's list is built
+    /// once per Root shift.
     fn attached_occluders(&mut self, assets: &mut dyn EventAssets) -> io::Result<Vec<Occluder>> {
         let shift = self.map.root_position_before_animation();
         let maps: Vec<(usize, u32)> = self
@@ -243,7 +235,7 @@ impl World {
     }
 }
 
-/// CreateTree's occluders of one package, in tree order.
+/// The tree build's occluders of one package, in tree order.
 pub(crate) fn tree_occluders(
     package: &[u8],
     shift: Option<background_vibration::RootPosition>,
@@ -262,7 +254,7 @@ pub(crate) fn tree_occluders(
         let Ok(hierarchy) = tree.hierarchy() else {
             continue;
         };
-        // A tree without the +0x9E word forces the inherit bits.
+        // A tree without the authored scale-flag word forces the inherit bits.
         let inherit = !tree
             .commands
             .iter()
@@ -287,13 +279,13 @@ pub(crate) fn tree_occluders(
     }
 }
 
-/// The 23A724/23A72C categories, then type 0x1F (23AA08).
+/// Category 0/2 nodes of the occluder type 0x1F.
 fn is_occluder(node: &ssf::Node<'_>) -> bool {
     matches!(node.category(), 0 | 2) && node.node_type() == OCCLUDER_TYPE
 }
 
-/// 23DDAC..23DE28: the segment payload at the node's +8 offset, read
-/// without a magic check (PLCO in every USA tree).
+/// The segment payload at the node's +8 offset, read without a magic check
+/// (PLCO in every tree on the disc).
 fn plane_shape(package: &[u8], node: &ssf::Node<'_>) -> Option<(f32, f32, bool)> {
     let offset = usize::try_from(node.segment_offset().ok()?).ok()?;
     let payload = package.get(offset.checked_add(16)?..)?;
@@ -305,8 +297,8 @@ fn plane_shape(package: &[u8], node: &ssf::Node<'_>) -> Option<(f32, f32, bool)>
     Some((float(0)?, float(4)?, *payload.get(8)? != 0))
 }
 
-/// MakeMatrix (CHierarchicalObject 1CEAF0) down the node's parent chain from
-/// its tree's Root, with every node's authored channels.
+/// The hierarchy matrix down the node's parent chain from its tree's Root,
+/// with every node's authored channels.
 pub(super) fn node_world(
     tree: &ssf::Tree<'_>,
     parents: &[Option<usize>],
@@ -356,7 +348,7 @@ pub(super) fn node_world(
     world
 }
 
-/// The channels CreateTree leaves: a light (2) keeps unit scale, type 5 none.
+/// The channels the tree build leaves: a light (2) keeps unit scale, type 5 none.
 fn created_channels(node_type: u8, authored: ssf::TransformChannels) -> ssf::TransformChannels {
     match node_type {
         5 => ssf::TransformChannels {
@@ -372,8 +364,8 @@ fn created_channels(node_type: u8, authored: ssf::TransformChannels) -> ssf::Tra
     }
 }
 
-/// CHierarchicalObject::MakeMatrix as `lycoris_assets::transform::compose_node`
-/// ports it: `(base, world)`, children composing with `base`.
+/// The hierarchy matrix as `lycoris_assets::transform::compose_node` builds it:
+/// `(base, world)`, children composing with `base`.
 fn make_matrix(
     local: ssf::TransformChannels,
     pivot: ssf::TransformChannels,
@@ -425,8 +417,8 @@ fn make_matrix(
     Some((base, world))
 }
 
-/// COccluderManager::MakeOccluderList 1F5930: the accepted occluders in
-/// manager order and their least depth (+0x278, CObjectManager+0x4350).
+/// The occluder list: the accepted occluders in manager order and their least
+/// depth.
 #[allow(
     clippy::neg_cmp_op_on_partial_ord,
     reason = "c.lt.s keeps an unordered depth"
@@ -441,7 +433,7 @@ pub(crate) fn make_occluder_list(
         return (listed, nearest);
     }
     for occluder in occluders {
-        // 1F5ABC..1F5AC8: one nearer than +0x298 is dropped.
+        // One nearer than the near distance is dropped.
         if let Some(entry) = make_occluder(occluder, camera)
             && !(entry.depth < camera.near)
         {
@@ -457,19 +449,19 @@ pub(crate) fn make_occluder_list(
     (listed, nearest)
 }
 
-/// COccluder::MakeOccluder 1F5BD0. `None` is a rejected occluder.
+/// Makes one occluder. `None` is a rejected occluder.
 #[allow(
     clippy::neg_cmp_op_on_partial_ord,
     reason = "the c.le.s/bc1t outcode branches send unordered values outside"
 )]
 fn make_occluder(occluder: &Occluder, camera: &OcclusionCamera) -> Option<ListedOccluder> {
     let (w, h) = (occluder.half_width, occluder.half_depth);
-    // CalcPlane 1F5B60 (+0x220..+0x258) through +0x90 (micro 0x3E's columns).
+    // The plane quad through the world matrix (micro 0x3E's columns).
     let points = [[-w, 0.0, -h], [w, 0.0, -h], [w, 0.0, h], [-w, 0.0, h]]
         .map(|corner| transform_point(&occluder.world, corner));
     let eye = camera.eye;
-    // VOPMULA/VOPMSUB 1F5C90..1F5CC0: the four planes through the eye and an
-    // edge, then the quad's own plane.
+    // VOPMULA/VOPMSUB: the four planes through the eye and an edge, then the
+    // quad's own plane.
     let mut normals = [
         cross(sub(points[1], points[0]), sub(points[0], eye)),
         cross(sub(points[2], points[1]), sub(points[1], eye)),
@@ -479,7 +471,7 @@ fn make_occluder(occluder: &Occluder, camera: &OcclusionCamera) -> Option<Listed
     ]
     .map(normalize);
     let projected = points.map(|point| transform_point(&camera.scaled, point));
-    // 1F5D3C..1F5D6C: the camera-space face normal's z.
+    // The camera-space face normal's z.
     let f = sub(projected[1], projected[0]);
     let g = sub(projected[2], projected[0]);
     let facing = f[0] * g[1] - g[0] * f[1];
@@ -487,8 +479,7 @@ fn make_occluder(occluder: &Occluder, camera: &OcclusionCamera) -> Option<Listed
     for corner in &projected {
         depth = corner[2].min(depth);
     }
-    // 1F5DFC..1F5E28: a quad facing away flips every normal; a one-sided one
-    // is rejected.
+    // A quad facing away flips every normal; a one-sided one is rejected.
     if !(facing <= 0.0) {
         for normal in &mut normals {
             *normal = normal.map(|value| value * -1.0);
@@ -497,9 +488,8 @@ fn make_occluder(occluder: &Occluder, camera: &OcclusionCamera) -> Option<Listed
             return None;
         }
     }
-    // 1F5E44..1F61C8: a corner inside the window accepts; otherwise every
-    // corner outside one common side rejects. 1F601C divides the fourth
-    // corner by the third's z.
+    // A corner inside the window accepts; otherwise every corner outside one
+    // common side rejects. The fourth corner is divided by the third's z.
     let mut common = 0x3F_u8;
     for (index, corner) in projected.iter().enumerate() {
         let divisor = if index == 3 {
@@ -538,10 +528,9 @@ fn make_occluder(occluder: &Occluder, camera: &OcclusionCamera) -> Option<Listed
     })
 }
 
-/// OcclusionCulling 1F3988..1F3A30 for one listed object. Each occluder's
-/// depth gate reads the first listed occluder's +0x218: the loop's next
-/// pointer load (1F39F4) lands in the register `cfc2` overwrites, so a0
-/// keeps list[0].
+/// The occlusion test for one listed object. Each occluder's depth gate reads
+/// the first listed occluder's depth: the loop's next pointer load lands in the
+/// register a `cfc2` overwrites, so the first entry's depth is kept.
 pub(crate) fn hidden(
     listed: &[ListedOccluder],
     nearest: f32,

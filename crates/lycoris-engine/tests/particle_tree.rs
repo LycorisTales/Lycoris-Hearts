@@ -96,8 +96,8 @@ fn allocation_refusal_rolls_back_every_new_pool() -> io::Result<()> {
     Ok(())
 }
 
-/// CreateTree's second pass (USA 23EC48..23EC7C) attaches a together emitter
-/// to its partner's +0x3E4 in node order; a null one leaves it engineless.
+/// The tree's second pass attaches a together emitter to its partner's
+/// particle engine in node order; a null one leaves it engineless.
 #[test]
 fn together_emitters_take_their_partners_engine_in_node_order() -> io::Result<()> {
     use lycoris_engine::particles::NO_ENGINE;
@@ -117,7 +117,7 @@ fn together_emitters_take_their_partners_engine_in_node_order() -> io::Result<()
         assert_eq!(world.emitters[*index].engine, NO_ENGINE);
     }
     assert_eq!(world.engines.len(), 1);
-    // Run returns before the clock (1FED14): an engineless emitter never ages.
+    // Run returns before the clock: an engineless emitter never ages.
     world.emitters[created[3]].parameters.rate = 120.0;
     world.tick(1.0 / 60.0);
     assert_eq!(world.emitters[created[3]].age, 0.0);
@@ -254,7 +254,7 @@ fn put_f32(payload: &mut [u8], at: usize, value: f32) {
 fn a_dying_particle_bursts_into_its_inherit_target() -> io::Result<()> {
     // Node 1: the rocket. Life mode 0 (age) with a 0.5 s parameter, the
     // inherit block enabled onto node 2 with 80 particles, position and colour
-    // inherited (flag bits 1 and 8, exactly 407/2's `+0x71`/`+0x74`).
+    // inherited (flag bits 1 and 8, exactly map 407/2's `+0x71`/`+0x74`).
     let mut rocket = shaped_emitter(1, 10, |payload| {
         payload[parameters::offsets::LIFE_MODE] = 0;
         put_f32(payload, parameters::offsets::LIFE_PARAM, 0.5);
@@ -339,7 +339,7 @@ fn a_dying_particle_bursts_into_its_inherit_target() -> io::Result<()> {
 }
 
 /// The other half of the same law: a live element hands particles to the
-/// repeat emitter every `SSFPARTICLE+0x90` seconds, which is how 407/2's
+/// repeat emitter every SSF particle record `+0x90` seconds, which is how 407/2's
 /// `P_FwC` comet head fills the 300-slot `P_FwD` trail with an authored rate
 /// of zero.
 #[test]
@@ -498,7 +498,7 @@ fn show_map(world: &mut lycoris_engine::world::World, map: u32) {
     }));
 }
 
-/// DeleteData (USA 275150) deletes the slot's tree with its particle engines:
+/// Deleting a slot's data deletes its tree with its particle engines:
 /// the picture may still name the map, but no slot holds it.
 #[test]
 fn a_deleted_map_slot_takes_its_particles_with_it() -> io::Result<()> {

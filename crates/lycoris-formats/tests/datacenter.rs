@@ -104,10 +104,9 @@ fn entries(region: &lycoris_formats::datacenter::Region) -> Vec<(usize, u64, u64
         .map(|entry| (entry.slot, entry.offset, entry.bytes))
         .collect()
 }
-/// `GetKodsAddress` (USA 0x304DFC..0x304E10) answers -1 for a slot at or past
-/// the count. ReMiX's groups 3 and 4 stop short of their last entities' entry
-/// tables (entities 3186 and 4297); those kinds have no entries, the entity
-/// still reads.
+/// The `Kods` address lookup answers -1 for a slot at or past the count.
+/// A modded group can stop short of its last entity's entry tables; those
+/// kinds have no entries, the entity still reads.
 #[test]
 fn entry_tables_past_the_group_count_are_absent() -> io::Result<()> {
     let header = kods(&[0, 4, 8, 8, 8, 8, 8, 8, 8, 8]);
@@ -124,9 +123,9 @@ fn entry_tables_past_the_group_count_are_absent() -> io::Result<()> {
     assert!(regions[1].entries.is_empty());
     Ok(())
 }
-/// `GetCharacterFileIndex` (USA 0x2A9D60..0x2A9D74) gives up on an empty kind
-/// before it reads the kind's entry table. ReMiX entity 59 has a table for its
-/// empty kind 5 whose entry spans 85 sectors; it is never read.
+/// The character file lookup gives up on an empty kind before it reads the
+/// kind's entry table, so a table a packer left for an empty kind is never
+/// read.
 #[test]
 fn an_empty_kind_has_no_entries_whatever_table_it_names() -> io::Result<()> {
     let header = kods(&[0, 4, 4, 4, 4, 4, 4, 4, 4, 4]);
@@ -139,12 +138,11 @@ fn an_empty_kind_has_no_entries_whatever_table_it_names() -> io::Result<()> {
     assert!(regions[1].entries.is_empty());
     Ok(())
 }
-/// `GetCharacterFileDatas` (USA 0x2A9DD0) bounds no entry, and
-/// `GetKodsDataOffset` (0x304BB0..0x304BB4) sizes one from the next slot
-/// unchecked. An entry that would read past the file (a sentinel end, a
-/// backwards end, an end past the file) is absent alone; one that leaves its
-/// kind but stays in the file is read where it lies. ReMiX entity 182's kind 5
-/// ends with a sentinel slot after its last end.
+/// The character file data read bounds no entry, and the `Kods` data offset
+/// sizes one from the next slot unchecked. An entry that would read past the
+/// file (a sentinel end, a backwards end, an end past the file) is absent
+/// alone; one that leaves its kind but stays in the file is read where it
+/// lies. A modded kind can end with a sentinel slot after its last end.
 #[test]
 fn entries_past_the_file_fail_alone() -> io::Result<()> {
     // Kind 0: 0..8, kind 1: 8..12, kind 2: 12..16 in a 16-byte file.

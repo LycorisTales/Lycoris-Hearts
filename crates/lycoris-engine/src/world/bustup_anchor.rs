@@ -1,4 +1,4 @@
-//! CTalkBustup::SetPosition, USA 002EF650..002EF7B0.
+//! Bust-up anchor placement: where each talk portrait's clone stands.
 use super::{EventAssets, World};
 use crate::animation_colour::{
     ColourDestination, ControllerInterface, ControllerTarget, ModelColourState,
@@ -20,10 +20,10 @@ fn has_interface(model: &ModelColourState, node: usize, selector: u8) -> bool {
 
 impl World {
     /// The portrait owns its camera anchor after the clone animation writes
-    /// local channels. Store the native local changes in the existing applied
+    /// local channels. Store the local changes in the existing applied
     /// hierarchy so publication, complement captures and checkpoints agree.
-    /// Every live bust-up's SetPosition at once; the Run applies only the
-    /// calls the console makes ([`Self::apply_bustup_set_positions`]).
+    /// Every live bust-up's placement at once; the Run applies only the calls
+    /// the game makes ([`Self::apply_bustup_set_positions`]).
     #[cfg(test)]
     pub(super) fn run_bustup_anchors(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         let clones: Vec<_> = self
@@ -37,11 +37,10 @@ impl World {
         self.run_bustup_anchors_for(assets, &clones)
     }
 
-    /// The `SetPosition` calls (USA2EF650) the bust-ups made since the last
-    /// drain, in call order: SetDefaultCloneParam's (2F0378, from Init and
-    /// from a slot move's ReInit) inside the callback that made them, and
-    /// Process's (2EFDE8), which an erase delay skips (2EFD28..2EFD80).
-    /// Answers whether any ran.
+    /// The placement calls the bust-ups made since the last drain, in call
+    /// order: the default clone parameters' (from init and from a slot move's
+    /// re-init) inside the callback that made them, and the update's, which an
+    /// erase delay skips. Answers whether any ran.
     pub(super) fn apply_bustup_set_positions(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -54,7 +53,7 @@ impl World {
         Ok(true)
     }
 
-    /// `SetPosition` for each of `clones` whose bust-up is still live.
+    /// Places each of `clones` whose bust-up is still live.
     fn run_bustup_anchors_for(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -97,8 +96,8 @@ impl World {
             });
             let mut follow = bustup.position_scale >= 1.0;
             let mut reset_rotation = bustup.position_flag;
-            // A clone samples at its source's counter. Its CharacterAnim ring
-            // is not advanced independently (USA 28CAD8..28CB24).
+            // A clone samples at its source's counter. Its animation ring is
+            // not advanced independently.
             let frame = actor
                 .animation
                 .clone_source
@@ -108,7 +107,7 @@ impl World {
                 && let Some(model) = actor.animation.colours.as_ref()
                 && model.main_entries.is_some()
             {
-                // GetPlayingAnimationSignal returns zero when slot10/axis0
+                // The playing animation signal is zero when slot 10/axis 0
                 // has no interface, otherwise the sampled scalar plus 0.01.
                 let signal = if let Some(node) = anchor_object
                     && has_interface(model, node, 10)
@@ -152,8 +151,8 @@ impl World {
                     local.rotation,
                 );
             } else {
-                // SetDefaultCloneParam uses the clone hierarchy root when
-                // the selected model has no named BustupBase.
+                // The default clone placement uses the clone hierarchy root when
+                // the selected model has no named bust-up base node.
                 if follow {
                     actor.placement.position.y = y;
                 }
@@ -165,13 +164,13 @@ impl World {
         Ok(())
     }
 
-    /// CHierarchicalObject::MakeMatrix 1CEB4C builds an attached child's
-    /// world from its parent's node when the child is drawn, so a weapon that
-    /// CreateCloneCharacter copies along with a bust-up is in the portrait's
-    /// hand on its first frame. This port folds attachments once per Run, at
-    /// the Differ stage, before the message phase creates the clone and moves
-    /// its anchor; without this the copy keeps its source's field placement
-    /// for one frame. Fold the portraits' descendants again, parents first.
+    /// An attached child's world is built from its parent's node when the
+    /// child is drawn, so a weapon copied along with a bust-up clone is in the
+    /// portrait's hand on its first frame. This port folds attachments once per
+    /// Run, at the Differ stage, before the message phase creates the clone and
+    /// moves its anchor; without this the copy keeps its source's field
+    /// placement for one frame. Fold the portraits' descendants again, parents
+    /// first.
     pub(super) fn fold_bustup_children(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         let mut parents: Vec<_> = self
             .messages

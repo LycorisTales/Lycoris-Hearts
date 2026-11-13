@@ -1,12 +1,12 @@
 use super::{CONSOLE_DRAW_TARGET, CONSOLE_SAMPLE_COUNT, CaptureTarget, SAMPLE_COUNT};
 
-/// The console draw target is 576x416 at 1x and nothing else. Every other
+/// The native draw target is 576x416 at 1x and nothing else. Every other
 /// picture is a 16:9 size, 64-pixel aligned, at 1, 2, 4 or 8 samples (the
 /// Anti-Aliasing and Resolution settings); the shadow volume, counter,
 /// stencil and resolve pipelines are built for the count the view was created
 /// with, so anything else is refused here rather than reaching a pipeline.
 #[test]
-fn only_the_gate_and_the_console_sample_counts_are_accepted() {
+fn only_the_gate_and_the_native_sample_counts_are_accepted() {
     let gate = CaptureTarget::default();
     assert_eq!(
         (gate.width, gate.height, gate.sample_count),
@@ -41,7 +41,7 @@ fn only_the_gate_and_the_console_sample_counts_are_accepted() {
         };
         assert!(target.validate().is_ok(), "{width}x{height} at {samples}x");
     }
-    // The console size only travels at 1x, and no other count is drawn.
+    // The native size only travels at 1x, and no other count is drawn.
     for (width, height, samples) in [
         (CONSOLE_DRAW_TARGET.0, CONSOLE_DRAW_TARGET.1, SAMPLE_COUNT),
         (CONSOLE_DRAW_TARGET.0, CONSOLE_DRAW_TARGET.1, 2),
@@ -101,7 +101,7 @@ fn light_filter_events_split_spans_before_their_draw_and_wait_at_span_ends() {
     assert_eq!(light_flush(&mut late, usize::MAX).len(), 1);
 }
 
-/// Fit to window's base (user, 2026-11-08): a window nearer 4:3 composes in
+/// Fit to window's base: a window nearer 4:3 composes in
 /// 4:3 and one nearer 16:9 in 16:9. A narrow band at their geometric mean
 /// (about 1.54:1) keeps the current base while a window is dragged across.
 #[test]

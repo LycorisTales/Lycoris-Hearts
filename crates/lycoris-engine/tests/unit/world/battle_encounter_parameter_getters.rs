@@ -1,4 +1,4 @@
-//! USA ACT300 source reads movement progress before declaring an NPC fight.
+//! The ACT300 script reads movement progress before declaring an NPC fight.
 use super::*;
 use crate::{
     accuracy::AccuracyPolicy,
@@ -74,7 +74,7 @@ fn interpreter() -> Interpreter {
 }
 
 fn authored_read(world: &mut World, interpreter: &mut Interpreter) -> io::Result<()> {
-    // Original e14#7.1/2/300 +2C; equivalent witnesses e18/e20/e22/e24.
+    // From e14#7.1/2/300 at +2C; e18/e20/e22/e24 author the same read.
     // Keep requester default0 and EventValue74 exactly as authored.
     let bytes = [
         0x0144_5645,
@@ -123,7 +123,7 @@ fn digest(world: &World, interpreter: &Interpreter) -> io::Result<String> {
 }
 
 #[test]
-fn encounter_progress_source_and_native_move_lifetime_replay_checkpoint() -> io::Result<()> {
+fn encounter_progress_source_and_move_lifetime_replay_checkpoint() -> io::Result<()> {
     let mut world = world();
     let id = actor(&mut world)?;
     path(&mut world, id)?;

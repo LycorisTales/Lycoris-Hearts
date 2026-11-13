@@ -1,7 +1,7 @@
-//! USA active Wave, Wide, Arrow and Square managers (3C4240, 3C2490,
-//! 3C1A20, 3C0D00), including Wave's summon owner (3C0320).
+//! Active Wave, Wide, Arrow and Square formation managers, including Wave's
+//! summon owner.
 //!
-//! Calls with native return values are synchronous. The host consumes prepared
+//! Calls with return values are synchronous. The host consumes prepared
 //! motion/terrain/effect resources, updates its owners and records commands; it
 //! must not manufacture successful allocations or defer a reply to another tick.
 
@@ -22,9 +22,9 @@ pub struct FormationActionFacts {
     pub attack_hits: u32,
     pub attack_guards: u32,
     pub attack_parameter: i32,
-    /// Native player character id and instance-low-byte comparison, not team.
+    /// Player character id and instance-low-byte comparison, not team.
     pub pad_controlled: bool,
-    /// Collision class +68 bit 3; absence of a collision class is false.
+    /// The collision class's wall bit (bit 3); absence of a collision class is false.
     pub touching_wall: bool,
     /// Sampled node Euler posture, preserving pitch/roll when changing yaw.
     pub posture: [f32; 3],
@@ -49,9 +49,8 @@ pub struct FormationCameraFacts {
 #[serde(default)]
 pub struct FormationActionFrame {
     pub sync: f32,
-    /// USA 3C0F64 reads sp+410 before a local initializing store; DEBUG has
-    /// the same read at 408B7C. A supplied native scratch value is preserved.
-    /// Otherwise the portable implementation initializes the sum to zero.
+    /// The Square manager reads its accumulator before initializing it. A
+    /// supplied scratch value is preserved; otherwise the sum starts at zero.
     pub square_accumulator: Option<[f32; 3]>,
 }
 
@@ -175,8 +174,8 @@ pub enum FormationActionCommand {
         yaw: f32,
         random_rotate: bool,
     },
-    /// SwitchMotionDirect with the owner's saved motion or current slot;
-    /// remaining parameters are the native zero/zero/zero/one values.
+    /// Direct motion switch with the owner's saved motion or current slot;
+    /// remaining parameters are zero/zero/zero/one.
     StopHitmark {
         effect: ActorId,
     },
@@ -206,7 +205,7 @@ pub enum FormationActionCommand {
         actor: ActorId,
     },
     AllocateHermite,
-    /// Three zero-tangent AddControlPoint calls, then CalcTangent(true,true).
+    /// Three zero-tangent control points, then tangents calculated (true, true).
     ConfigureHermite {
         controller: u32,
         times: [f32; 3],
@@ -246,7 +245,7 @@ pub enum FormationActionReply {
 
 pub trait FormationActionHost {
     fn actor(&self, actor: ActorId) -> io::Result<FormationActionFacts>;
-    /// Native SieveByEffect order. A deleted effect must disappear immediately.
+    /// Effect sieve order. A deleted effect must disappear immediately.
     fn effects(&self) -> &[FormationEffectFacts];
     fn execute(&mut self, command: FormationActionCommand) -> io::Result<FormationActionReply>;
 }
@@ -358,14 +357,13 @@ fn vector(value: [f32; 3]) -> io::Result<[f32; 3]> {
         Ok(value)
     }
 }
-// Wave 3C464C divides by the XZ length; Summon 3C0448 calls Normalize3,
-// whose RSQRT.S is at 1EB6C8. Neither has a zero-vector branch. EE division
-// and reciprocal-square-root saturate instead of producing IEEE infinity,
-// so multiplying their finite result by a zero lane leaves that lane zero.
-// This uses the same finite f32 representation as battle_geometry::ee_div;
-// PCSX2 FPU.cpp checkDivideByZero/RSQRT_S qualify the exponent-zero case.
-/// `div.s` 1 / length (3C464C): an EE quotient; a zero or denormal length
-/// gives the host's finite maximum standing in for the EE's +/-Fmax word.
+// Wave divides by the XZ length and the summon normalizes with RSQRT.S;
+// neither has a zero-vector branch. EE division and reciprocal-square-root
+// saturate instead of producing IEEE infinity, so multiplying their finite
+// result by a zero lane leaves that lane zero. This uses the same finite
+// f32 representation as battle_geometry::ee_div.
+/// `div.s` 1 / length: an EE quotient; a zero or denormal length gives the
+/// host's finite maximum standing in for the EE's +/-Fmax word.
 fn ee_normalization_reciprocal(length: f32) -> f32 {
     if length.to_bits() & 0x7f80_0000 == 0 {
         f32::MAX.copysign(length)
@@ -460,15 +458,13 @@ fn effect(host: &impl FormationActionHost, id: ActorId) -> Option<FormationEffec
         .find(|effect| effect.actor == id)
         .copied()
 }
-/// The managers' bearings (Square 3C10A8, Arrow 3C1B30/3C1D58, Wave
-/// 3C4518/3C4898): atan2f 121678 of the `sub.s` deltas to - from.
+/// The managers' bearings: atan2f of the `sub.s` deltas to - from.
 fn direction(to: [f32; 3], from: [f32; 3]) -> f32 {
     use crate::fall_control::ee;
     crate::world::fall_ground::atan2f(ee::sub(to[0], from[0]), ee::sub(to[2], from[2]))
 }
-/// Wave 3C4960..3C4A6C / Wide 3C2704..3C27E8: fmodf both yaws by 2pi
-/// (`add.s` 2pi below zero), the folded `sub.s` difference, `abs.s`, and
-/// `c.lt.s` against 5 degrees.
+/// fmodf both yaws by 2pi (`add.s` 2pi below zero), the folded `sub.s`
+/// difference, `abs.s`, and `c.lt.s` against 5 degrees.
 fn close_yaw(target: f32, current: f32) -> bool {
     crate::fall_control::ee::lt(
         super::control::folded_difference(target, current),
@@ -589,9 +585,8 @@ impl FormationActionState {
                                 let target = host.actor(target_id)?.actor.position;
                                 let yaw = direction(target, origin);
                                 let [cos, sin] = fast_sincos(yaw);
-                                // Wave Process 3C4530..3C4594: (0, -gap) turned
-                                // by fast_sincosf (`mula.s`/`madd.s`), `add.s`
-                                // the origin.
+                                // Wave: (0, -gap) turned by the fast sincos
+                                // (`mula.s`/`madd.s`), `add.s` the origin.
                                 use crate::fall_control::ee;
                                 let gap = ee::add(
                                     20.0,
@@ -612,9 +607,9 @@ impl FormationActionState {
                                     ),
                                 ];
                                 if slot == 0 {
-                                    // 3C45D8..3C46BC: `sub.s` point - own, Y
-                                    // zeroed, VU0 length (VSQRT), `div.s` 1 by
-                                    // it, `min.s` 550 then `max.s` 400.
+                                    // `sub.s` point - own, Y zeroed, VU0 length
+                                    // (VSQRT), `div.s` 1 by it, `min.s` 550 then
+                                    // `max.s` 400.
                                     let delta = [
                                         ee::sub(point[0], facts.actor.position[0]),
                                         0.0,
@@ -707,7 +702,7 @@ impl FormationActionState {
         manager: &mut FormationManager,
         host: &mut impl FormationActionHost,
     ) -> io::Result<()> {
-        // Exact retail table at 3F244C. State pairs 4/5 and 6/7 use these
+        // The exact direction table. State pairs 4/5 and 6/7 use these
         // offsets; pair 2/3 and pair 8/9 face the captured start yaw.
         const DIRECTIONS: [[u32; 2]; 4] = [
             [0x4006_0a92, 0xc006_0a92],
@@ -810,9 +805,9 @@ impl FormationActionState {
                 self.wide[slot].shockwave = false;
                 continue;
             }
-            // USA 3C2CFC indexes manager members by effect index, not by the
-            // outer member slot. Preserve this retail comparison rather than
-            // replacing it with an owner count for the attacking member.
+            // Manager members are indexed by effect index, not by the outer
+            // member slot. Keep this comparison rather than replacing it with an
+            // owner count for the attacking member.
             let count = host
                 .effects()
                 .iter()
@@ -852,7 +847,7 @@ impl FormationActionState {
                     },
                 )?;
             }
-            // Retail deducts this even if MakeShockWaveEffect returned null.
+            // This is deducted even if the shock-wave effect was not created.
             manager.carry -= link_cost(0.5, host.actor(manager.leader.actor)?.actor.save_volty);
         }
         self.clear_displacement(manager, host)
@@ -1118,11 +1113,9 @@ impl FormationActionState {
         host: &mut impl FormationActionHost,
         seed: Option<[f32; 3]>,
     ) -> io::Result<()> {
-        // USA 3C0D00 allocates 0x420 stack bytes, then 3C0F64/6C/74 read the
-        // accumulator at +0x410 without initializing it. The caller's frame
-        // also supplies no value: these addresses are outside its frame and
-        // depend on previous callees. Zero is the explicit portable default
-        // for this undefined native scratch, rather than an authored constant.
+        // The accumulator is read without being initialized, and the caller's
+        // frame supplies no value either. Zero is the explicit default for this
+        // undefined scratch, rather than an authored constant.
         let mut sum = seed.unwrap_or([0.0; 3]);
         vector(sum)?;
         let mut count = 0;
@@ -1148,16 +1141,16 @@ impl FormationActionState {
                         force: false,
                     },
                 )?;
-                // Square Process 3C0F80..3C0F88: `add.s` sum + position.
+                // Square: `add.s` sum + position.
                 let point = vector(host.actor(member.actor)?.actor.position)?;
                 for axis in 0..3 {
                     sum[axis] = crate::fall_control::ee::add(sum[axis], point[axis]);
                 }
             }
         }
-        // 3C0FBC..3C1048: `div.s` 1 / cvt(count) (a zero count divides too),
-        // `mul.s` the sum, then the radius `sqrt.s` of the `sub.s` XZ deltas
-        // centre - leader (z*z then x*x, `add.s` x*x + z*z).
+        // `div.s` 1 / cvt(count) (a zero count divides too), `mul.s` the sum,
+        // then the radius `sqrt.s` of the `sub.s` XZ deltas centre - leader
+        // (z*z then x*x, `add.s` x*x + z*z).
         use crate::fall_control::ee;
         let inverse = ee::div(1.0, ee::cvt_s_w(count as i32));
         self.square.center = vector(sum.map(|value| ee::mul(value, inverse)))?;
@@ -1381,7 +1374,7 @@ impl FormationActionState {
         self.sync_flags(manager);
         Ok(())
     }
-    /// Native CharacterDeleted subclass tail; invoke for effects as well as members.
+    /// Character-deleted subclass tail; invoke for effects as well as members.
     pub fn character_deleted(
         &mut self,
         manager: &mut FormationManager,
@@ -1421,13 +1414,11 @@ impl FormationActionState {
         manager: &mut FormationManager,
         host: &mut impl FormationActionHost,
     ) -> io::Result<()> {
-        // CBtlFormationManager::DeleteThis 3C61A0..3C61B4 runs DeleteMember
-        // for all four slots, and DeleteMember(int) 3C5D58..3C5D74 gives a
-        // started manager (+0x13 == 1) its own DeleteMemberEffect (vt+0x20)
-        // for the member: Wave's 3C4B70 releases the member's FunctionHalt
-        // (mask 0, signal 1, 3C4B8C..3C4BA0) and deletes its summon. Without
-        // it a formation ended in the middle of a member's wave left that
-        // member's controls halted: the leader could no longer move.
+        // Deleting the manager deletes all four member slots, and a started
+        // manager gives each member its own member-effect deletion: Wave
+        // releases the member's function halt (mask 0, signal 1) and deletes
+        // its summon. Without it a formation ended in the middle of a member's
+        // wave would leave that member's controls halted.
         if manager.started {
             for slot in 0..4u8 {
                 if manager.members[usize::from(slot)].is_some() {
@@ -1539,10 +1530,9 @@ impl WaveSummonState {
                         to: target,
                     },
                 )? {
-                    // FormationSummon::Process 3C0428..3C047C: `sub.s`
-                    // start - cross with Y zeroed, Normalize3 1EB6A0 (rsqrt.s
-                    // of (x*x + y*y) + z*z), `mul.s` by the radius, `add.s`
-                    // the cross point.
+                    // Summon: `sub.s` start - cross with Y zeroed, normalized
+                    // (rsqrt.s of (x*x + y*y) + z*z), `mul.s` by the radius,
+                    // `add.s` the cross point.
                     use crate::fall_control::ee;
                     let delta = [ee::sub(start[0], cross[0]), ee::sub(start[2], cross[2])];
                     let scale = ee::rsqrt(1.0, ee::length2([delta[0], 0.0, delta[1], 0.0]));
@@ -1555,7 +1545,7 @@ impl WaveSummonState {
                         ee::mul(ee::mul(delta[1], scale), facts.actor.radius),
                     );
                 }
-                // 3C0480..3C0558: `sqrt.s` of the start - target XZ deltas,
+                // `sqrt.s` of the start - target XZ deltas,
                 // remaining = 0.04 * d, middle = (start + target) * 0.5 with
                 // Y lowered by 0.7 * max(min(d, 1000), 100).
                 use crate::fall_control::ee;
@@ -1586,7 +1576,7 @@ impl WaveSummonState {
                     FormationActionReply::Controller(value) => value,
                     _ => {
                         return Err(invalid(
-                            "Wave summon requires a native CChrEffect pool reply",
+                            "Wave summon requires a character effect pool reply",
                         ));
                     }
                 };

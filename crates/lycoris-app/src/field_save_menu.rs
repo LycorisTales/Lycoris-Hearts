@@ -282,7 +282,7 @@ impl FieldSaveMenu {
         }
         let delta = self.last_tick.map_or(0, |previous| tick.0 - previous);
         self.last_tick = Some(tick.0);
-        // winLoading's fade in, from the caller's black, as the windows
+        // The loading window's fade in, from the caller's black, as the windows
         // come in; the close fade takes over if it starts first.
         if self.closing.is_none()
             && let Some(opening) = &mut self.opening
@@ -372,9 +372,9 @@ impl FieldSaveMenu {
             }
             self.last_request = Some(request.sequence);
         }
-        // USA388BC4 waits for the list and D8 frame-out controllers before
+        // The close waits for the list and frame-out controllers before
         // starting the 12-frame fade. Keep the original request identity while
-        // the source phase5 visual owns that wait.
+        // the menu visual owns that wait.
         let mut fade_started = false;
         if self.visual.settled()
             && let Some((sequence, result)) = self.pending_close.take()

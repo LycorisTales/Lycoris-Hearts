@@ -1,6 +1,6 @@
-//! Window19 host boundary. File IO and PAF/fade completion are external facts.
-//! USA field exit3AE0C8 sets result1,3AE0E8 starts fade,3ADC98 waits,
-//! and3ADB54 publishes the result. Completing a file write never closes it.
+//! Window 19 (save/load) host boundary. File IO and PAF/fade completion are
+//! external facts. Leaving the field sets result 1, starts the fade, waits for
+//! it, and publishes the result. Completing a file write never closes it.
 use super::super::save_load_window::{self as model, Mode, SaveLoadWindow, SlotKind, State};
 use std::io;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -22,7 +22,7 @@ pub struct SaveLoadRuntime {
     pub animation_settled: bool,
     pub animation_sequence: u64,
     pub result: i32,
-    /// Camp Load retains a completed result for60 frames before committing.
+    /// Camp Load retains a completed result for 60 frames before committing.
     pub caller_ready: bool,
     pub flags: u8,
 
@@ -62,7 +62,7 @@ impl SaveLoadRuntime {
                 requests.push(AudioRequestKind::BgmPause { bank, fade: 60 });
             }
         }
-        // USA3ADB58 skips restoration for loaded results2/3; ordinary exit
+        // Loaded results 2/3 skip BGM restoration; an ordinary exit
         // uses the exact pre-menu selector, even if another bank became active.
         if self.result != 0 && !self.bgm_resumed {
             self.bgm_resumed = true;
@@ -134,7 +134,8 @@ impl SaveLoadRuntime {
             )
     }
     pub(super) fn run(&mut self, pressed: u16, repeated: u16) {
-        // Source34/84 close completion advances the child without a new pad edge.
+        // A closing load or confirm completes and advances the child without a
+        // new pad edge.
         let closing = matches!(
             self.model.state(),
             State::CompletedLoadClosing { .. } | State::ConfirmClosing { .. }

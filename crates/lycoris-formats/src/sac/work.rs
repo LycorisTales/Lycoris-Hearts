@@ -1,7 +1,7 @@
 //! Bounded, portable SAC producer, reconstruction, return and small-ring work.
 //!
-//! The input is read whole and walked frame by frame as it plays, like the
-//! console's stream; nothing indexes or hashes it first. Every
+//! The input is read whole and walked frame by frame as it plays, like a
+//! stream; nothing indexes or hashes it first. Every
 //! operation clones a numeric checkpoint and commits after validation.
 use super::{
     EncodedStream, EntropyHistory, ExpandedChannels, StreamCursor,
@@ -139,8 +139,8 @@ impl QualifiedTables {
     }
 }
 
-/// One song as the console streams it: the whole body, walked a frame at a
-/// time as it plays.
+/// One song as it streams: the whole body, walked a frame at a time as it
+/// plays.
 pub struct PreparedSource {
     pub identity: SourceIdentity,
     input: Arc<[u8]>,
@@ -325,11 +325,11 @@ impl PreparedSource {
         }
         if next.producer.cursor.finished {
             if self.identity.loop_sequence == 0 {
-                // Csd 0x2D30/34 stops the producer and raises B1 after
+                // The driver stops the producer and raises its end flag after
                 // preparing the final frame. It leaves that admitted cell
                 // and any short reconstruction tail owned by the driver.
-                // Management imports B1 separately; EOF is not decoder
-                // failure, an immediate IsPlaying(false), or a padded block.
+                // Management imports the flag separately; EOF is not decoder
+                // failure, an immediate not-playing answer, or a padded block.
                 return Ok(());
             }
             let loop_cursor = self.loop_cursor()?;
@@ -537,7 +537,8 @@ pub struct ProducerState {
     pub loop_cycle: u64,
     pub loop_next: bool,
     pub input_end: u32,
-    /// Native Csd B1; source management/retirement is a separate owner.
+    /// The driver's end-of-stream flag; source management/retirement is a
+    /// separate owner.
     pub eof: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -602,7 +603,7 @@ pub struct Checkpoint {
     pub pending_return: Option<ReturnBlock>,
     pub transfer_pending: bool,
     pub return_submitted: bool,
-    /// Native planar blocks, including initially zeroed unread halves.
+    /// Planar blocks, including initially zeroed unread halves.
     #[serde_as(as = "lycoris_core::snapshot::SharedBytes")]
     pub ring: Arc<[u8]>,
     pub ring_origins: Vec<RingWrite>,
@@ -643,8 +644,8 @@ impl Checkpoint {
             ring,
             ring_origins: Vec::new(),
             ring_write: 0,
-            // Fresh midpoint first-on loads BASE at Csd 0x2148, then +0x800
-            // at 0x2198. The alternate first-on-at-wrap uses midpoint.
+            // A fresh midpoint first-on loads the ring base, then base +
+            // 0x800. The alternate first-on-at-wrap uses the midpoint.
             ring_read: 0x800,
             half_ready: [false; 2],
             first_on: false,
@@ -655,8 +656,8 @@ impl Checkpoint {
         }
     }
     pub fn producer_checkpoint(&self) -> io::Result<ProducerCheckpoint> {
-        // Csd export16 (5298..53B0) copies producer header/history/input
-        // under its critical section while transport/reconstruction continues.
+        // The driver's export copies producer header/history/input under
+        // its critical section while transport/reconstruction continues.
         // Its gate is the active producer phase, not an idle transfer/return.
         // Those packets remain owned by this live checkpoint; Pop restores
         // the producer future while discarding transport/PCM staging below.
@@ -671,9 +672,9 @@ impl Checkpoint {
         }
         Ok(saved)
     }
-    /// Start another producer on the existing native CSac/IOP ring owner.
-    /// USA manager 0x12F3A8 and Pop 0x12F508 use the same CSound+0x90
-    /// object. Play 0x13B3D0 reinitializes queues, not synthesis history.
+    /// Start another producer on the existing SAC/IOP ring owner. Manager
+    /// Play and Pop use the same sound object; a SAC Play reinitializes
+    /// queues, not synthesis history.
     pub fn restart_producer(&mut self, identity: &SourceIdentity) -> io::Result<()> {
         self.restore_producer(&ProducerCheckpoint {
             identity: identity.clone(),
@@ -694,7 +695,7 @@ impl Checkpoint {
         })
     }
     /// Restore the IOP producer while the sole EE synthesis/ring owner lives.
-    /// Csd 0x37C0..0x385C matches the requested source to the saved Push;
+    /// The driver matches the requested source to the saved Push;
     /// an intervening source does not change that admission. Table/arithmetic
     /// qualification must still agree, and the caller must bind the resulting
     /// checkpoint to the matching PreparedSource before executing lower work.
@@ -715,8 +716,8 @@ impl Checkpoint {
         next.first_on = false;
         next.ring_write = 0;
         next.ring_read = 0x800;
-        // Csd Play 0x4A9C/0x4AB8 calls 0x1644, which clears ring flags
-        // and resets cursors without clearing PCM. Keep its bytes and
+        // A driver Play clears ring flags and resets cursors without
+        // clearing PCM. Keep its bytes and
         // provenance until an actual return overwrites them.
         next.validate()?;
         *self = next;
@@ -923,8 +924,9 @@ impl Checkpoint {
                 .ok_or_else(|| invalid("SAC DMA source-frame counter overflow"))?;
             left -= count;
             if count == until_half {
-                // Csd 0x1770 samples BlockTransStatus after the actual half
-                // switch, frees the opposite half and checks the new half.
+                // The driver samples the block transfer status after the
+                // actual half switch, frees the opposite half and checks the
+                // new half.
                 let entered = self.ring_read as usize / HALF_BYTES;
                 self.half_ready[1 - entered] = false;
                 if !self.half_ready[entered] {

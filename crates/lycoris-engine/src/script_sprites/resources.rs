@@ -44,7 +44,7 @@ impl State {
             .as_ref()
             .map(|texture| texture.identity)
     }
-    /// Source preparation publishes decoded textures before Run. Native slot
+    /// Source preparation publishes decoded textures before the frame runs. Slot
     /// replacement and release still happen only for the requested slot.
     pub fn admit_prepared_texture(
         &mut self,
@@ -145,7 +145,7 @@ impl State {
                 let word = command.word(0)?;
                 let id = word as u16 as i16;
                 let index = (word >> 16) as u8;
-                // LoadTextureFile: id 0 detaches; failed host/disc loads leave the old slot.
+                // Loading a texture file: id 0 detaches; failed host/disc loads leave the old slot.
                 if id == 0 {
                     self.textures[slot] = None;
                 } else if let Some(image) = assets.script_texture(index, id)? {
@@ -181,13 +181,12 @@ impl State {
                         archive.member(usize::from(member), &paf::Limits::default())?
                     {
                         if first + usize::from(paf.primitive_count) < SLOTS_PER_GROUP {
-                            // USA Command_64 2D8178/2D8214: group 3's helper is
-                            // sprite (0,0)'s 0x50 size word and its sprites start
-                            // at 150, past the 0x5940-byte CRadiScript
-                            // (sprite_index); PlayPafSequence would drive them.
+                            // Group 3's helper aliases sprite (0,0)'s 0x50 size word and its
+                            // sprites start at 150, past the script's own sprite table
+                            // (sprite_index); only a PAF sequence would drive them.
                             if group >= GROUP_COUNT {
                                 return Err(unsupported(
-                                    "opcode 0x64 group 3 plays a PAF sequence on sprites in heap memory past the 0x5940-byte CRadiScript",
+                                    "opcode 0x64 group 3 plays a PAF sequence on sprites past the script's own sprite table",
                                 ));
                             }
                             let backwards = paf.attribute & 0x2000 != 0;
@@ -235,8 +234,8 @@ impl State {
                 });
             }
             0x69 => {
-                // USA Command_69 2D79D0: helper[arg&7]+0xC = arg>>3. Helper
-                // 5 is sprite (0,0)'s GS packet pointer (2D79E4).
+                // The helper command stores arg>>3 in helper[arg&7]'s fourth word.
+                // Helper 5 is sprite (0,0)'s GS packet pointer.
                 let index = usize::from(command.argument & 7);
                 if index == 5 {
                     self.store_packet_descriptors(command.argument >> 3)?;

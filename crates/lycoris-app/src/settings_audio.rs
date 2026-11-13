@@ -1,8 +1,8 @@
 //! The initial-settings sound owner, driven by the host's 60 Hz menu Run.
 //!
-//! USA CInitialSetting::state_Loading (0x417FB0) owns BGM 0x26 only
-//! during New Game. Camp Settings retains the caller's music and opening SE
-//! decoder through its native fade and the paused-world audio hold.
+//! Initial settings own BGM 0x26 only during New Game. Camp Settings retains
+//! the caller's music and opening SE
+//! decoder through its own fade and the paused-world audio hold.
 
 use crate::{
     audio_lane::{AudioLane, AudioOptions, SettingsMusicHold},
@@ -17,7 +17,7 @@ use std::{
     sync::mpsc::{Receiver, TryRecvError},
 };
 
-/// Flau's file vocals (character 5): PlaySe bank -2 is kind 1 and bank -3
+/// Flau's file vocals (character 5): SE bank -2 is kind 1 and bank -3
 /// is kind 2, each alias `id * 10000 + 5` holding one short line. Speaker
 /// Settings plays one of them from where Flau stands.
 const FLAU_VOICES: [(i32, u32); 14] = [
@@ -37,7 +37,7 @@ const FLAU_VOICES: [(i32, u32); 14] = [
     (-3, 330005),
 ];
 
-/// USA CCampSound (0x2F78C0..0x2F8F40), resident KEEPSE bank zero.
+/// Camp menu sounds, from the resident KEEPSE bank zero.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuSound {
     Cursor,
@@ -82,7 +82,7 @@ pub struct SettingsAudio {
     sounds: Vec<MenuSound>,
     /// Speaker Settings: Flau's lines to start, each with its 3D volume.
     voices: Vec<(i32, u32, SpatialVolume)>,
-    /// The game source, for the banks a retained native owner must bind.
+    /// The game source, for the banks a retained game sound owner must bind.
     source: PathBuf,
     assets: Option<lycoris_session_assets::SourceAssets>,
     voice_seed: u64,
@@ -90,14 +90,14 @@ pub struct SettingsAudio {
 }
 
 impl SettingsAudio {
-    /// The title selection already published its native cue. Keep that same
+    /// The title selection already published its cue. Keep that same
     /// decoder, queued PCM and publication stream through initial Settings.
     pub fn from_title_audio(mut lane: AudioLane, source: &Path) -> io::Result<Self> {
         lane.continue_from_next_tick()?;
         lane.set_title_sound_paused(false)?;
         let prepared_title_music = if lane.retained_title_sound().is_some() {
             use lycoris_engine::world::EventAssets;
-            // Initial Settings selects a new SAC (USA417FB0); the
+            // Initial Settings selects a new SAC; the
             // retained owner still owns the source clock and KEEP0.
             // Prepare immutable bytes only, without creating a service.
             let (mut assets, _, _) = lycoris_session_assets::SourceAssets::open(source)?;
@@ -124,8 +124,8 @@ impl SettingsAudio {
     }
 
     pub(crate) fn retain_caller_music(&mut self, hold: Option<SettingsMusicHold>) {
-        // This is the caller's existing decoder, including the native Camp
-        // TopConfirm already sounding before the Settings child was admitted.
+        // This is the caller's existing decoder, including Camp's confirm
+        // sound already playing before the Settings child was admitted.
         self.caller_music = hold;
     }
 
@@ -209,8 +209,8 @@ impl SettingsAudio {
         if self.closed {
             return Ok(());
         }
-        // USA418000 waits for RadiSound+68 before replacing title
-        // music. Ordinary Sound Runs still finish the pending stop.
+        // Loading waits for the music transition to go idle before replacing
+        // title music. Ordinary Sound Runs still finish the pending stop.
         let opening_ready = !self.opening_pending
             || self.close_ticks.is_some()
             || self.retained_music_transition_idle()?;
@@ -223,7 +223,7 @@ impl SettingsAudio {
         let mut publication = menu_audio_publication(
             self.tick,
             start_bgm,
-            // USA417F5C stops only after Settings selected its music.
+            // The exit stops only after Settings selected its music.
             // A retained admission still waiting for Idle is not owned.
             self.new_game && stopping && self.prepared_title_music.is_none(),
             std::mem::take(&mut self.sounds),
@@ -301,8 +301,8 @@ impl SettingsAudio {
         Ok(())
     }
 
-    /// A retained native owner plays file vocals only once their bank is
-    /// bound (the session does this after each Run, session_bgm.rs); the
+    /// A retained game sound owner plays file vocals only once their bank is
+    /// bound (the session does this after each Run); the
     /// ordinary menu lane loads them on demand by itself.
     fn bind_voice_banks(&mut self) -> io::Result<()> {
         use lycoris_engine::world::EventAssets;
@@ -341,8 +341,8 @@ impl SettingsAudio {
     }
 
     fn finish_effects_before_eof(&mut self) -> io::Result<()> {
-        // USA417EC4 keeps Exit2 alive until the owned native stop
-        // completes its release/callback phases after the fade.
+        // The second exit state stays alive until the owned stop completes
+        // its release/callback phases after the fade.
         if !self.retained_music_transition_idle()? {
             return Ok(());
         }
@@ -374,8 +374,8 @@ impl SettingsAudio {
         Ok(())
     }
 
-    /// USA state_Exit (0x417F20) stops only its own New Game BGM, over 45 Run
-    /// frames. After the native visual fade, keep the independent menu clock
+    /// The exit stops only its own New Game BGM, over 45 Run frames. After
+    /// the game's visual fade, keep the independent menu clock
     /// alive until its real effects and released voices finish. EOF then drains
     /// the queued final PCM before the paused caller can resume.
     pub fn close(&mut self) {

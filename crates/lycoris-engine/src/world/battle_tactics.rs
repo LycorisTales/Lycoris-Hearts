@@ -1,4 +1,4 @@
-//! Area08 tactics window and its independent SaveEnv ownership.
+//! Area08 tactics window and its own saved clock environment.
 //! All tables, PAF sequences and text are admitted before Run.
 use super::*;
 use crate::{
@@ -241,8 +241,8 @@ impl TacticsPresentationHost for AnalysisBridge<'_> {
 }
 
 impl World {
-    /// Setup321210 gets the chosen layout's raw Kods alias, then stores its
-    /// low signed halfword as X offset. No second table/loading => zero.
+    /// The chosen layout's raw Kods alias, whose low signed halfword is the X
+    /// offset. No second table, or nothing loaded, gives zero.
     pub(super) fn battle_tactics_paf_offset(&self, member: u16) -> io::Result<i16> {
         if !self.display_option().widescreen() {
             return Ok(0);
@@ -269,11 +269,10 @@ impl World {
     pub(super) fn battle_analysis_window_message(&mut self, message: u32) -> io::Result<i32> {
         self.battle_analysis_window_message_with_scripts(&mut NoAssets, None, message)
     }
-    /// Start constructs the manager; winInit 3E1B70 calls SetPause(true)
-    /// 3E15C0, whose 3E161C DeleteShowing(true) 3BDA20 finishes a showing
-    /// banter line. FinishShow 3BD1C0 stops that line's mode-13 script through
-    /// the global gpCScript (StopScript 2C5E90), so the caller supplies the
-    /// live interpreter. winSetParam 3E1A00 only stores the subject.
+    /// Message 1 constructs the manager and pauses the battle menu, which
+    /// finishes a showing banter line. Finishing it stops that line's mode-13
+    /// script through the global script owner, so the caller supplies the
+    /// live interpreter. Setting the parameter only stores the subject.
     pub(super) fn battle_analysis_window_message_with_scripts(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -293,9 +292,9 @@ impl World {
             return Ok(self.messages.obi_window_result);
         }
         if message == 2 {
-            // SendMessage301200 unlinks and destroys the process after End.
-            // Its manager destructor deletes all linked children immediately
-            // (317F60/30FC70), including any prior FrameOut exits.
+            // Message 2 unlinks and destroys the process after End. Its
+            // manager destructor deletes all linked children immediately,
+            // including any prior frame-out exits.
             self.set_battle_menu_pause(false, 0, 4)?;
             self.battle.presentation.analysis = None;
             self.battle.presentation.analysis_result = -1;
@@ -447,10 +446,10 @@ impl World {
         self.battle.presentation.analysis = Some(manager);
         result
     }
-    /// Inquire_ListTacticsWindowIsDoing 3E31E0: the tactics window's message5
-    /// status 2, else a live Analyze window whose message5 status is still 0
-    /// (an absent window answers -1). IsBattleHalting holds the BattleLoop
-    /// clock on either, so Analyze also stops clock-driven Auto Cure.
+    /// Whether the tactics window is busy: its message-5 status is 2, else a
+    /// live Analyze window's message-5 status is still 0 (an absent window
+    /// answers -1). The battle loop's clock holds on either, so Analyze also
+    /// stops clock-driven Auto Cure.
     pub(crate) fn battle_tactics_window_doing(&self) -> bool {
         self.battle
             .presentation
@@ -465,7 +464,7 @@ impl World {
                 .is_some_and(|manager| manager.result == 0)
     }
 
-    /// Pad's 3EA/3EB messages have null parameters; QuickMenu reads live pad.
+    /// The pad's 3EA/3EB messages have null parameters; the quick menu reads the live pad.
     pub(crate) fn battle_tactics_command(
         &mut self,
         _assets: &mut dyn EventAssets,
@@ -606,7 +605,7 @@ impl World {
             };
             self.application.flags_176 &= !0x20;
             if owner == 0x15 {
-                // PauseWait USA3E63BC..3E63CC (step1_02).
+                // The pause sets stick-as-D-pad.
                 *self.stick_as_dpad_mut() = 1;
             }
             self.map.world_clock.enabled = false;
@@ -636,7 +635,7 @@ impl World {
             }
             self.restore_character_halts(saved.actor_halts, 8);
             if owner == 0x15 {
-                // PauseWait USA3E645C..3E6464.
+                // The resume restores it.
                 *self.stick_as_dpad_mut() = saved.pause_byte;
             }
             if owner == 4 {
@@ -707,7 +706,7 @@ impl World {
             instance,
             actor,
             hp,
-            // UpdatePartyChrState preserves the previous gauge value until
+            // The party state update preserves the previous gauge value until
             // the next HP transition; unchanged Runs do not replace it.
             previous_hp: previous.map_or(hp, |row| {
                 if row.hp == hp {
@@ -778,7 +777,7 @@ impl World {
             && !halting
             && facts.analysis_result == -1
             && hero.is_some_and(|c| matches!(c.action.public_status(), 0..=2));
-        // Window IsCanUseItem asks the ailment controller alone, before DoUseItem.
+        // The window's can-use check asks the ailment controller alone, before use.
         facts.can_item = hero.is_some_and(|c| ailment_can_item(c.ailment));
         facts.can_tactics = hero.is_some_and(|c| {
             c.action.tactic.is_none()

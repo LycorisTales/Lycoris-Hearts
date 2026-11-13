@@ -189,7 +189,7 @@ fn room_waits_for_real_completion_rows_and_stop_before_play_owns_one_handle() {
 }
 
 #[test]
-fn retail_profile_folds_the_constant_module_witnesses() {
+fn disc_profile_folds_the_constant_module_witnesses() {
     let rows: [[i16; 8]; 8] = [
         [5, 0x1fff, 0, 0, 1, 126, 5000, -31072],
         [1, 0x1fff, 0, 0, 1, 126, 1000, 20000],

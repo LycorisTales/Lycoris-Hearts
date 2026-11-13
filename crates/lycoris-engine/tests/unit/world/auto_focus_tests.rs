@@ -3,7 +3,7 @@ use crate::camera_runtime::r5900;
 
 const DRAW: [i32; 2] = [576, 416];
 
-/// A camera at the origin looking down +z with the retail depth words.
+/// A camera at the origin looking down +z with the game's depth words.
 fn projection() -> ScreenProjection {
     let (near, far) = (10.0, 100_000.0);
     let terms = screen_depth_terms(
@@ -70,7 +70,7 @@ fn a_plane_at_the_focus_point_snaps_the_focus_to_its_distance() {
     assert!(expected_z.abs_diff(gs_depth(projection.terms, 990.0)) <= 1);
     let mut auto_focus = enabled(1);
     assert!(auto_focus.enabled && auto_focus.skip && auto_focus.snap);
-    // The constructor's +0x89: the first Run only requests.
+    // A new auto focus: the first run only requests.
     let request = |points| request_depth(&projection, DRAW, points, &surfaces);
     assert_eq!(auto_focus.run(request, Some(projection.terms), 1.0), None);
     let written = auto_focus.run(request, Some(projection.terms), 1.0);
@@ -88,13 +88,13 @@ fn nothing_at_the_focus_point_reads_the_cleared_far_plane() {
     // 320 units, the outer points at most 164 pixels out.
     let aside = quad([5000.0, -1000.0], [7000.0, 1000.0], 990.0);
     let surfaces = [aside];
-    // GsSetDefClear (1252A0) clears Z to 0; no draw raises it.
+    // The default clear sets Z to 0; no draw raises it.
     assert_eq!(request_depth(&projection, DRAW, 5, &surfaces), Some(0));
     let mut auto_focus = enabled(1);
     let request = |points| request_depth(&projection, DRAW, points, &surfaces);
     assert_eq!(auto_focus.run(request, Some(projection.terms), 1.0), None);
-    // Z 0 through the inverse ScreenMatrix is the far plane (100000), which
-    // Run clamps to 50000 (1B3670).
+    // Z 0 through the inverse screen matrix is the far plane (100000), which
+    // the run clamps to 50000.
     assert_eq!(
         auto_focus.run(request, Some(projection.terms), 1.0),
         Some(DISTANCE_CEILING)
@@ -208,7 +208,7 @@ fn passing_the_target_stops_on_it() {
     let terms = projection().terms;
     let z = gs_depth(terms, 1005.0);
     let target = distance_from_depth(terms, z);
-    // A positive velocity inside the braking gap is kept (1B3708), then the
+    // A positive velocity inside the braking gap is kept, then the
     // integration passes the target and snaps onto it.
     let mut auto_focus = measuring(1000.0, 100.0, z);
     assert_eq!(auto_focus.run(|_| Some(z), Some(terms), 1.0), Some(target));
@@ -472,7 +472,7 @@ fn a_cut_out_texel_lets_the_ray_through() {
         true,
         block_state(false, 1, true),
     );
-    // TEST_1 ATST GREATER 0, AFAIL KEEP (camera +0x3C0 0x0005000D, 1B5548):
+    // TEST_1 ATST GREATER 0, AFAIL KEEP (the camera's 0x0005000D):
     // alpha 0 at the hit writes no Z.
     let clear = painted(&near, &[plane(0)], false, &mut CarryState::default());
     assert_eq!(clear.triangles.len(), 2);
@@ -501,11 +501,11 @@ fn a_cut_out_texel_lets_the_ray_through() {
 }
 
 #[test]
-fn a_back_face_is_not_hit_where_retail_culls_it() {
+fn a_back_face_is_not_hit_where_it_is_culled() {
     let projection = projection();
     let wall_z = gs_depth(projection.terms, 990.0);
     for (reversed, two_sided, drawn) in [
-        // Clockwise on screen with q0xE.x = 0: `_$ncnlnf_loop` ADCs it.
+        // Clockwise on screen with quadword 0xE x = 0: the renderer ADCs it.
         (false, 0, false),
         (true, 0, true),
         // Non-zero takes `_$ncnlnfts_entry`, no face test.
@@ -550,8 +550,8 @@ fn a_record_without_a_block_draws_with_the_last_painted_block() {
 
 #[test]
 fn a_faded_object_writes_no_depth() {
-    // CPolygonObject2::CalcColorRate 307DD0 sets +0x210 for alpha below 1,
-    // and PrepareForRendering 20CEF4 raises VU 0x0F.y for every record.
+    // The colour rate sets extended transparency for alpha below 1, and
+    // rendering raises VU 0x0F.y for every record.
     let mesh = quad_mesh(
         [-1000.0, -1000.0],
         [1000.0, 1000.0],
@@ -592,7 +592,7 @@ fn an_invisible_node_is_skipped() {
         .push(request(b"Tree".as_slice(), 0.0, false), 16)
         .unwrap();
     assert!(!map_node_hidden(&visibility, 0, &mesh));
-    // SetVisibilityWithChild reaches the leaf; another slot does not count.
+    // The with-child visibility reaches the leaf; another slot does not count.
     visibility
         .push(request(b"Tree".as_slice(), 0.0, true), 16)
         .unwrap();
@@ -608,8 +608,8 @@ fn an_invisible_node_is_skipped() {
 #[test]
 fn a_waved_vertex_is_hit_at_its_displaced_position() {
     let projection = projection();
-    // Stored far below the focus blocks; CWaveModifier::ApplyModifier
-    // (26D0C0) writes each vertex's y from its cell.
+    // Stored far below the focus blocks; the wave modifier writes each
+    // vertex's y from its cell.
     let mut mesh = quad_mesh(
         [-1000.0, 5000.0],
         [1000.0, 7000.0],

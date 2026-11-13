@@ -1,13 +1,13 @@
-//! The touch controls' icons (plan §6): white, softly shaded silhouettes cut
+//! The touch controls' icons: white, softly shaded silhouettes cut
 //! from the item icon page of the user's own disc (file 189 Kods member 36),
 //! read off the main thread at attach. Nothing read from the disc ships; the
 //! one new shape, the Lock-on crosshair, is drawn into an empty tile of the
 //! page with the brush texture of a real tile, so it passes through the same
-//! path as the disc's icons. A tile that comes out empty is drawn as the PS2
-//! button it sends instead.
+//! path as the disc's icons. A tile that comes out empty is drawn as the
+//! controller button it sends instead.
 use std::{io, path::Path, thread::JoinHandle};
 
-/// The page's tiles the layouts use (§6 "Picked icons").
+/// The page's tiles the layouts use.
 pub(crate) mod tile {
     pub const ATTACK: u8 = 0;
     /// The drawn crosshair, in an empty slot.
@@ -290,7 +290,7 @@ fn blur(values: &mut [f32], radius: usize) {
 }
 
 /// One tile as a 128×128 icon, straight RGBA: white, shaded pale grey where
-/// the brush is light, with a soft shadow below (§6 "How it is drawn").
+/// the brush is light, with a soft shadow below.
 /// `None` when the tile holds no shape.
 fn silhouette(alpha: &[u8; TILE * TILE]) -> Option<Vec<[u8; 4]>> {
     if !alpha.iter().any(|&value| value >= 40) {

@@ -2,7 +2,7 @@
 //!
 //! The synthetic fixtures build a freeze and a privileged register page by
 //! hand, so every expected pixel can be recomputed from the register values
-//! without a console.
+//! without hardware.
 use lycoris_formats::gs::Layout;
 use lycoris_formats::gs_frame::{
     self, FramebufferFormat, GsFreeze, PRIVILEGED_BYTES, PrivilegedRegisters, freeze_bytes,

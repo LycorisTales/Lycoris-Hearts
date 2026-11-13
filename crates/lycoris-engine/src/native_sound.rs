@@ -1,8 +1,8 @@
-//! USA EE sound administration and the source-owned IOP sound-work boundary.
+//! EE sound administration and the source-owned IOP sound-work boundary.
 //!
-//! `CSoundManager::Sync` checks sixty EE administration rows, independently of
-//! Csd's forty-eight sequence slots. Completion comes from an admitted IOP
-//! query, never from a length estimate or an EE frame counter.
+//! The sound manager's sync checks sixty EE administration rows, independently
+//! of the sequence driver's forty-eight sequence slots. Completion comes from
+//! an admitted IOP query, never from a length estimate or an EE frame counter.
 use crate::{
     bgm_service::BgmClockCredit,
     world::audio::{SeParams, SpatialVolume},
@@ -21,7 +21,7 @@ pub struct RoomParameters {
     pub depth: i16,
     pub delay: i16,
     pub feedback: i16,
-    /// Native LH, followed by CVT.S.W at USA12F644..12F6B4.
+    /// Loaded as signed halfwords (LH), then converted with CVT.S.W.
     pub distance_curve: [i16; 4],
 }
 
@@ -31,8 +31,8 @@ pub struct NativeSoundProfile {
 }
 
 impl NativeSoundProfile {
-    /// The constant retail driver profile (USA and Japan share the same
-    /// boot room table at 0x146960). Only the built-in room table is checked.
+    /// The constant driver profile (the USA and Japanese executables share
+    /// the same room table). Only the built-in room table is checked.
     pub fn retail(room_table: &[u8]) -> io::Result<Self> {
         if room_table.len() != 128 {
             return Err(invalid(
@@ -60,7 +60,7 @@ impl NativeSoundProfile {
             let fields: [i16; 8] =
                 std::array::from_fn(|i| i16::from_le_bytes([row[i * 2], row[i * 2 + 1]]));
             if fields != expected[index] {
-                return Err(invalid("boot 0x146960 sound-room table identity mismatch"));
+                return Err(invalid("sound-room table differs from the built-in rows"));
             }
             rooms[index] = RoomParameters {
                 mode: fields[0],
@@ -212,12 +212,11 @@ pub fn bank_content_sha256(bytes: &Arc<Vec<u8>>) -> [u8; 32] {
 }
 
 impl NativeSoundBankAdmission {
-    /// A file source (PlaySe banks -1/-2/-3) whose datacenter entry has no
-    /// body. USA GetSoundDatas returns -1 both when GetKodsIndexFromAlias finds
-    /// no alias (2A9148) and when GetKodsDataOffset sizes the slot as zero
-    /// (2A9174), and PlaySe then returns -1 before any CSoundManager call
-    /// (2DE4B8): no Csd RPC, no handle, nothing sounds. The admission carries
-    /// that answer so the queued Play can retire silently.
+    /// A file source (SE banks -1/-2/-3) whose datacenter entry has no body.
+    /// The sound-data lookup fails both when no slot has the alias and when
+    /// the slot's size is zero, and the SE play then returns -1 before any
+    /// sound-manager call: no driver RPC, no handle, nothing sounds. The
+    /// admission carries that answer so the queued Play can retire silently.
     pub fn absent(slot: i32, kind: u8, alias: u32) -> Self {
         let bytes: Arc<Vec<u8>> = Arc::new(Vec::new());
         Self {
@@ -242,7 +241,7 @@ impl NativeSoundBankAdmission {
 
     fn validate_with_hashes(&self, hashes: &BankContentHashCache) -> io::Result<()> {
         // Only a file source can be absent; a resident, map or keep bank
-        // with no body has no native ReadyData equivalent.
+        // with no body has no bank-readiness equivalent in the game.
         let absent_outside_file = self.bytes.is_empty()
             && (!matches!(self.slot, -3..=-1) || self.vocal.is_some() || self.alternate.is_some());
         if absent_outside_file
@@ -292,12 +291,13 @@ pub struct NativeSePlay {
     pub positional: bool,
     pub spatial: Option<SpatialVolume>,
     pub params: SeParams,
-    /// Play RPC word7: bit7 locks the spatial send, low7 is Csm's split.
+    /// Play RPC word 7: bit 7 locks the spatial send, the low 7 bits are the
+    /// sound driver's split.
     pub reverb: u8,
 }
 
-/// Exact immutable source for LoadSoundData12EB50. Preparation alone does
-/// not retire the ReadyData queue; an admitted source credit must select it.
+/// Exact immutable source for a sound-data load. Preparation alone does not
+/// retire the bank-readiness queue; an admitted source credit must select it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeBankLoad {
     pub request: u64,
@@ -329,11 +329,13 @@ impl NativeBankLoad {
 pub struct NativeBankTransfer {
     pub source: NativeBankLoad,
     /// 1 waiting for manager idle; 2 queued; 3 actual source completion;
-    /// 4 native Sync retired task4, awaiting RadiSound's count/DC publication.
+    /// 4 the manager's sync retired task 4, awaiting the sound object's
+    /// count/DC publication.
     pub stage: u8,
 }
 
-/// Writes actually made to SPU2 by Csm/libsd, at an admitted IOP wake.
+/// Writes actually made to SPU2 by the sound driver and libsd, at an admitted
+/// IOP wake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NativeReverbWrite {
     SetEffectAttr {
@@ -357,7 +359,7 @@ pub enum NativeReverbWrite {
 pub struct StampedNativeReverbWrite {
     pub iop_frame: u64,
     pub service_serial: u64,
-    /// Exact cut within this 800-frame native credit, including a DMA callback.
+    /// Exact cut within this 800-frame sound credit, including a DMA callback.
     pub sample_offset: u16,
     pub core: u8,
     pub write: NativeReverbWrite,
@@ -379,7 +381,7 @@ pub enum NativeSoundCommand {
         fade: u16,
     },
     Spatial(SpatialVolume),
-    /// Source IsPlayIop2 request: at most fifteen actual admitted rows.
+    /// Source playing-state request: at most fifteen actual admitted rows.
     Query {
         request: u64,
         rows: Vec<(u64, i32)>,
@@ -391,7 +393,8 @@ pub enum NativeSoundCommand {
     QueryReverb {
         request: u64,
     },
-    /// Csm F000 writes the complete low byte to its speaker-mode field.
+    /// Sound-driver command F000 writes the complete low byte to its
+    /// speaker-mode field.
     Speaker {
         mode: u8,
     },
@@ -436,7 +439,7 @@ pub enum NativeSoundReceipt {
     },
 }
 
-/// Genuine SPU2 output from one accepted native sound credit. Silence and
+/// Genuine SPU2 output from one accepted sound credit. Silence and
 /// reverb tails still own all 800 hardware frames; they are not a missing DMA.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -534,14 +537,14 @@ pub struct NativeSoundBankRecovery {
     pub action: &'static str,
 }
 
-/// Immutable checkpoint of the audio crate's genuine Csd/Csm/voice driver.
+/// Immutable checkpoint of the audio crate's sequence, sound and voice driver.
 /// Advancing clones its numeric state and consumes an existing clock credit;
 /// mutable provider caches and devices cannot influence this result.
 pub trait NativeSoundWork: fmt::Debug + Send + Sync {
     fn profile(&self) -> &NativeSoundProfile;
     fn iop_frame(&self) -> u64;
     fn bank_prepared(&self, request: NativeSePlay) -> bool;
-    /// ReadyData commands can arrive on held credits before immutable bank
+    /// Bank-readiness commands can arrive on held credits before immutable bank
     /// preparation. Their original identity remains a joined source demand.
     fn pending_bank_load_demands(&self) -> Vec<NativeBankLoad> {
         Vec::new()
@@ -591,16 +594,17 @@ pub trait NativeSoundWork: fmt::Debug + Send + Sync {
 pub struct SeAdminRow {
     pub admin: u64,
     pub native_index: u32,
-    /// Actual physical bank byte returned by GetSEInfo, distinct from packed identity.
+    /// Actual physical bank byte the SE info returns, distinct from packed identity.
     pub bank: i32,
-    /// Retained binding identity until the actual native completion query retires this row.
+    /// Retained binding identity until the actual completion query retires this row.
     pub spatial_token: Option<u64>,
     pub packed: u32,
     pub handle: Option<i32>,
-    /// +2: stop requested before the asynchronous Play callback.
+    /// Stop requested before the asynchronous Play callback.
     pub stop_pending: bool,
     pub stop_fade: u16,
-    /// Native administration+1C; Push/Pop are per started incarnation.
+    /// The administration row's push flag; Push/Pop are per started
+    /// incarnation.
     pub pushed: bool,
 }
 
@@ -614,19 +618,21 @@ pub struct SeQuery {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeSoundControl {
     pub profile: NativeSoundProfile,
-    /// RadiSound+E0: -1 idle, 0x100 accepted/waiting, otherwise requested room.
+    /// The requested room: -1 idle, 0x100 accepted/waiting, otherwise the room.
     pub pending_room: i32,
-    /// Manager+354/+355, constructor room FF.
+    /// The manager's current room, FF when constructed.
     pub room: u8,
     pub room_stage: u8,
     pub distance_curve: [i16; 4],
     #[serde_as(as = "[_; SE_ADMIN_ROWS]")]
     pub rows: [Option<SeAdminRow>; SE_ADMIN_ROWS],
-    /// Manager+451 resides in USA gBios BSS and survives hidden-source plays.
+    /// The bound reverb lives outside the manager and survives hidden-source
+    /// plays.
     pub bound_reverb: u8,
-    /// CRadiSound+E9 suppresses only new Play, not existing voices or DSP.
+    /// The new-play gate suppresses only new Play, not existing voices or DSP.
     pub play_gate: u8,
-    /// Selected speaker byte, mirrored into Csm by an ordered source command.
+    /// Selected speaker byte, mirrored into the sound driver by an ordered
+    /// source command.
     pub speaker_mode: u8,
     pub allocation_cursor: u8,
     pub query_cursor: u8,
@@ -646,11 +652,11 @@ impl NativeSoundControl {
             pending_room: -1,
             room: 0xff,
             room_stage: 0,
-            // Constructor1315F0..FC, before a room changes these floats.
+            // The constructed values, before a room changes these floats.
             distance_curve: [1, 126, 100, 2500],
             bound_reverb: 0,
             play_gate: 0,
-            // USA Csm Init409C clears6A40..6D3B, including speaker6A8C.
+            // The sound driver's init clears its state, the speaker included.
             speaker_mode: 0,
             rows: [None; SE_ADMIN_ROWS],
             allocation_cursor: 0,
@@ -667,10 +673,10 @@ impl NativeSoundControl {
     pub fn request_room(&mut self, argument: u8) {
         self.pending_room = i32::from(argument & 15);
     }
-    /// ResetSoundSystem2DF1BC/1DC resets RadiSound's request and new-play
-    /// gate. The separate CSoundManager administration and current reverb
+    /// The sound-system reset resets the sound object's request and new-play
+    /// gate. The separate sound-manager administration and current reverb
     /// operation survive, as do the source driver's voices and effect RAM.
-    /// USA2DF2C4..D0 clears D8 and frees DC before ReadyData admission.
+    /// The count is cleared and the DC buffer freed before bank readiness.
     pub fn reset_radi_sound(&mut self) {
         self.pending_room = 0;
         self.play_gate = 0;
@@ -696,7 +702,7 @@ impl NativeSoundControl {
         self.bank_transfer = Some(NativeBankTransfer { source, stage: 1 });
         Ok(true)
     }
-    /// Native task4 clears only after CSound's exact ReadyData source retires.
+    /// Task 4 clears only after the exact bank-readiness source retires.
     /// The portable source service supplies that completion at a credited
     /// binding boundary; this does not claim physical SIF transfer timing.
     pub fn sync_bank_load(&mut self, manager_task: &mut u8) -> Vec<NativeSoundCommand> {
@@ -717,8 +723,8 @@ impl NativeSoundControl {
         }
         if transfer.stage == 3 && *manager_task == 4 {
             *manager_task = 0;
-            // Run2DDE10..5C publishes count/DC before room admission2DDE60.
-            // Keep that completion even if the following SetRoom starts task9.
+            // The run publishes count/DC before room admission. Keep that
+            // completion even if the following room set starts task 9.
             transfer.stage = 4;
         }
         Vec::new()
@@ -802,7 +808,7 @@ impl NativeSoundControl {
         }
         commands
     }
-    /// USA2DE150 compares GetSEInfo's bank byte before FadeoutSEIndex.
+    /// Compares the SE info's bank byte before fading the SE out.
     pub fn stop_bank(&mut self, bank: i32, fade: u16) -> Vec<NativeSoundCommand> {
         let mut commands = Vec::new();
         for row in self
@@ -864,7 +870,7 @@ impl NativeSoundControl {
                             handle: *handle,
                             fade: row.stop_fade,
                         };
-                        // USA12EF50/58 retires the EE row on the pending Stop path.
+                        // The pending Stop path retires the EE row.
                         self.rows[index] = None;
                         return Ok(vec![command]);
                     }
@@ -956,7 +962,7 @@ impl NativeSoundControl {
                             .get(usize::from(self.room))
                             .ok_or_else(|| {
                                 invalid(
-                                    "native room request indexes outside the qualified USA table",
+                                    "native room request indexes outside the eight-row room table",
                                 )
                             })?;
                     let request = self.identity()?;
@@ -997,8 +1003,9 @@ impl NativeSoundControl {
         }
         if self.pending_query.is_none() {
             let mut rows = Vec::new();
-            // Sync12F8C4 loads +334, but never writes it. The scan advances
-            // only its local register; recurring queries start at the same row.
+            // The sync loads the query cursor but never writes it. The scan
+            // advances only its local register; recurring queries start at the
+            // same row.
             let mut cursor = usize::from(self.query_cursor);
             for _ in 0..SE_ADMIN_ROWS {
                 let index = cursor;
@@ -1024,7 +1031,8 @@ impl NativeSoundControl {
         Ok(commands)
     }
 
-    /// RadiSoundRun2DDE60. SetRoom is attempted after the music control stage.
+    /// The sound object's run. The room set is attempted after the music
+    /// control stage.
     pub fn run_room(
         &mut self,
         manager_task: &mut u8,

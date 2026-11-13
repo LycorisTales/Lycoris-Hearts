@@ -29,8 +29,9 @@ impl World {
             .character(actor)
             .is_some_and(|character| !character.hp_writable)
         {
-            // Base/Shot SetQueerState is an empty virtual. An inactive
-            // Standard control belongs to its cached parameter, not this call.
+            // The base and shot parameters ignore an ailment request. An
+            // inactive Standard control belongs to its cached parameter, not
+            // this call.
             return Ok(());
         }
         self.battle_delete_ailment_control(assets, actor)?;
@@ -219,10 +220,9 @@ impl World {
                         .get(&actor)
                         .ok_or_else(|| io::Error::other("poison Standard status absent"))?
                         .level();
-                    // USA QueerControlPoison::Process 0x3B28B8..3B2910 calls
-                    // GetPoisonDamageValue 0x387F10 only when timer - sync is
-                    // at or below 0: the level is read first, then exactly one
-                    // Random(3) (0x387F78), and the amount is
+                    // The poison control reads the poison damage only when
+                    // timer - sync is at or below 0: the level is read first,
+                    // then exactly one Random(3), and the amount is
                     // (int)(level / 5.0 + roll + 0.99).
                     let amount = crate::combat::ailments::poison_damage(
                         u32::from(level),
@@ -306,7 +306,7 @@ impl World {
         Ok(next)
     }
 
-    /// The map retains the live native owner across every script callback. Only
+    /// The map retains the live owner across every script callback. Only
     /// fields written by the visual operation are merged afterward; a recursive
     /// neglect/Run write is not overwritten by a stale whole-controller clone.
     fn battle_apply_live_ailment_ops(
@@ -431,10 +431,10 @@ impl World {
                     value,
                     immediate,
                 } => {
-                    // SetPaletteMorph3B5190: PlayPaletteMorphAnimWithChild(0,
-                    // index, 0|30, current, value, NULL). A model whose
-                    // texture modifiers own its palettes takes the same
-                    // per-node rates as a script's unnamed palette play.
+                    // Palette morph with children (0, index, 0|30, current,
+                    // value, null). A model whose texture modifiers own its
+                    // palettes takes the same per-node rates as a script's
+                    // unnamed palette play.
                     let duration = if immediate { 0.0 } else { 30.0 };
                     let mut owned = Vec::new();
                     for id in self.battle_ailment_children(actor) {
@@ -492,7 +492,7 @@ impl World {
                         .battle
                         .character(actor)
                         .is_some_and(|character| character.attach_status >= 4);
-                    // USA2E4834 calls Radi.IsJoinParty(number); owning a
+                    // Party membership is asked of the party itself; owning a
                     // persistent person record does not imply party membership.
                     let party_member = self.battle.character(actor).is_some_and(|character| {
                         self.session_seed.as_ref().is_some_and(|seed| {
@@ -594,7 +594,7 @@ impl World {
         Ok(())
     }
 
-    /// Native GetChildrenClass recursion includes every attached child kind.
+    /// The children search recursion includes every attached child kind.
     pub(super) fn battle_ailment_children(&self, actor: ActorId) -> Vec<ActorId> {
         self.actors.descendants_native(actor)
     }
@@ -619,10 +619,10 @@ impl World {
             .get(&actor)
             .is_some_and(|plugin| plugin.ids[0] == 0x102)
         {
-            // Confusion DeleteThis 3B4A7C..3B4AC4: SieveBySameTeam(-2)
-            // inverted, CheckCanComThinkTargetSearcher(true), then the first
-            // of SortByDistanceNear 3B6F80 (QuickSort 3BAAF0 on VU0 lengths
-            // origin - candidate; ties resolve as that sort leaves them).
+            // Confusion's end: the same-team sieve (-2) inverted, the AI target
+            // check (true), then the nearest by distance (the searcher's quick
+            // sort on VU0 lengths origin - candidate; ties resolve as that sort
+            // leaves them).
             use crate::fall_control::ee;
             let mut candidates: Vec<(ActorId, f32)> = self
                 .battle
@@ -650,9 +650,9 @@ impl World {
     }
 }
 
-/// CheckCanComThinkTargetSearcher 3D58E0 with `true`: AttachStatus 4,
-/// Targetable, not KO (Queer 0x200), not sucking (SieveBySucker inverted:
-/// the holder's own grab), and ActionStatus not 10.
+/// The AI target check with `true`: attach status 4, targetable, not KO
+/// (ailment 0x200), not sucking (the holder's own grab), and action status
+/// not 10.
 fn ailment_targetable(character: &crate::combat::character::BattleCharacter) -> bool {
     character.attach_status >= 4
         && character.targetable()
@@ -661,9 +661,8 @@ fn ailment_targetable(character: &crate::combat::character::BattleCharacter) -> 
         && character.action.public_status() != 10
 }
 
-/// CBtlCharacterSearcher QuickSort 3BAAF0 for SortByDistanceNear: first
-/// element pivot, two/three element networks, swaps only on a strict
-/// `c.lt.s`.
+/// The character searcher's quick sort for nearest-first: first element pivot,
+/// two/three element networks, swaps only on a strict `c.lt.s`.
 fn searcher_distance_sort(values: &mut [(ActorId, f32)]) {
     use crate::fall_control::ee;
     let pair = |values: &mut [(ActorId, f32)], a: usize, b: usize| {
@@ -700,10 +699,10 @@ mod searcher_sort_tests {
     use super::*;
 
     #[test]
-    fn usa_quicksort_pivot_partition_reorders_equal_nearest_distances() {
-        // QuickSort 3BAAF0: pivot 5 moves B(1) then C(1) ahead, swaps the
-        // pivot with C, then the two-element network keeps [C, B]: the
-        // nearest pick is C, not the first-in-pool B.
+    fn quicksort_pivot_partition_reorders_equal_nearest_distances() {
+        // Pivot 5 moves B(1) then C(1) ahead, swaps the pivot with C, then the
+        // two-element network keeps [C, B]: the nearest pick is C, not the
+        // first-in-pool B.
         let id = |index| ActorId {
             index,
             generation: 1,

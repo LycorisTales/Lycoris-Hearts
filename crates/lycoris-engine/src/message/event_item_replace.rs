@@ -1,4 +1,5 @@
-//! Event reward overflow lists: UpdateItemData3CBD20, SwapItem3CBFE0.
+//! Event reward overflow lists: the incoming rewards beside the owned items,
+//! and the swaps between them.
 use super::window::WindowInput;
 use crate::inventory::{ItemInfo, PersonalInventory, special_bank};
 use lycoris_formats::item_parameters::ItemParameters;
@@ -35,7 +36,7 @@ pub struct Replacement {
     pub scroll_clock_bits: u32,
 
     pub owned_layout_reset: bool,
-    /// USA3978B0/3978EC and397940/3979A0 change both list selections.
+    /// Switching focus changes both list selections.
     pub focus_from_owned: bool,
     pub focus_owned: bool,
     pub focus_changed: bool,
@@ -49,33 +50,29 @@ pub struct Replacement {
     pub exiting: bool,
     pub confirm_closing: bool,
     pub leave_after_confirm: bool,
-    /// MyItemList +0x10C, CPresentDtlCmtWindow: its item and entry clock.
-    /// The incoming list's own detail (NewItemList +0xEC, the same class)
-    /// shares it: only the list with the cursor can open one.
+    /// The owned list's item detail window: its item and entry clock. The
+    /// incoming list's own detail (the same kind of window) shares it: only
+    /// the list with the cursor can open one.
     detail: Option<(u16, u32)>,
     /// A closed detail playing its exit, with its exit clock.
     detail_exit: Option<(u16, u32)>,
     /// An earlier closed detail still playing its exit: it stays in the
-    /// manager until then (CCampWindowManager), so it still counts for the
-    /// Square guard (395330 / 396340).
+    /// window manager until then, so it still counts for the Square guard.
     #[serde(default)]
     detail_exit_older: Option<(u16, u32)>,
-    /// NewItemList +0xF0, CEvItemGetCaution (PAF 468/470/472, packet 69 on
+    /// The incoming list's caution window (PAF 468/470/472, packet 69 on
     /// object 3 at pitch 28): its entry clock while it is open.
     #[serde(default)]
     caution: Option<u32>,
-    /// A closed caution playing its exit 472 (CCampCommentWindowBase::
-    /// DeleteThis 31ACB0), with its exit clock.
+    /// A closed caution playing its exit 472, with its exit clock.
     #[serde(default)]
     caution_exit: Option<u32>,
 }
-/// CEvItemGetCaution::GetInitID / GetEntryID / GetExitID (USA394750,
-/// 394740, 394730).
+/// The caution window's init, entry and exit PAF ids.
 pub const CAUTION_PAFS: [u16; 3] = [468, 470, 472];
-/// CEvItemGetCaution::Update USA3947A0 / 3947CC: packet 0x45 on object 3,
-/// ChangeLinesPitch(0x1C).
+/// The caution window's message: packet 0x45 on object 3, line pitch 0x1C.
 pub const CAUTION_PACKET: u16 = 69;
-/// The CCampDtlCmtWinBase card's exit (camp items member 8) lasts 9 frames.
+/// The detail card's exit (camp items member 8) lasts 9 frames.
 const DETAIL_EXIT_FRAMES: f32 = 9.0;
 impl Replacement {
     pub fn new(
@@ -152,7 +149,7 @@ impl Replacement {
         self.keep_owned_visible(false);
         Ok(())
     }
-    /// Every live CPresentDtlCmtWindow: the open one (item, entry clock)
+    /// Every live item detail window: the open one (item, entry clock)
     /// and the closing ones (item, `f32::MAX`, exit clock), oldest last.
     #[must_use]
     pub fn details(&self) -> Vec<(u16, f32, Option<f32>)> {
@@ -167,19 +164,17 @@ impl Replacement {
             )
             .collect()
     }
-    /// CCampDtlCmtWinBase::GetSingleID (field copy USA39CAA0) answers 1 and
-    /// CCampWindow::GetSingleID (38CC10) 0, so the lists' Square guard
-    /// (NewItemList 3952E8..395338, MyItemList 3962EC..396340) counts the
-    /// detail windows in the manager, closing ones included, and opens a new
-    /// one only below 2.
+    /// Detail windows identify as single windows and other camp windows do
+    /// not, so both lists' Square guard counts the detail windows in the
+    /// manager, closing ones included, and opens a new one only below 2.
     #[must_use]
     pub fn live_details(&self) -> usize {
         usize::from(self.detail.is_some())
             + usize::from(self.detail_exit.is_some())
             + usize::from(self.detail_exit_older.is_some())
     }
-    /// Close the open detail (CCampDtlCmtWinBase::DeleteThis 31B7E0 plays
-    /// its exit); an earlier closing one keeps playing beside it.
+    /// Close the open detail (deleting it plays its exit); an earlier closing
+    /// one keeps playing beside it.
     fn close_detail(&mut self) {
         if let Some((item, _)) = self.detail.take() {
             if self.detail_exit.is_some() {
@@ -189,7 +184,7 @@ impl Replacement {
         }
     }
     /// The open detail (item, entry clock), else the closing one (item,
-    /// `f32::MAX`, exit clock), for the shared CCampDtlCmtWinBase card.
+    /// `f32::MAX`, exit clock), for the shared detail card.
     #[must_use]
     pub fn detail(&self) -> Option<(u16, f32, Option<f32>)> {
         self.detail
@@ -228,9 +223,10 @@ impl Replacement {
         }
     }
     /// The draw and cursor paths consume the same authored list composition.
-    /// USA395D10 uses442/444;394DD0 uses452/454. Each lasts five frames;
-    /// the shared six-frame cursor transition gates a subsequent list switch.
-    /// Reset436 is already in the owned-selected pose, unlike entry430/432.
+    /// The incoming list uses PAF 442/444 and the owned list 452/454. Each
+    /// lasts five frames; the shared six-frame cursor transition gates a
+    /// subsequent list switch. Reset 436 is already in the owned-selected
+    /// pose, unlike entry 430/432.
     pub fn list_pafs(&self, incoming: bool) -> (u16, [Option<(u16, f32)>; 5]) {
         let base = if incoming { 446 } else { 430 };
         let reset = !incoming && self.owned_layout_reset;
@@ -325,7 +321,7 @@ impl Replacement {
         }
         if self.scroll_from.is_some() {
             self.scroll_clock_bits = (self.scroll_clock() + sync).to_bits();
-            // USA396AE4..EC installs PAF438/440; both authored tracks last9.
+            // PAF 438/440 are installed; both authored tracks last 9.
             if self.scroll_clock() >= 9.0 {
                 self.scroll_from = None;
                 self.owned_layout_reset = true;
@@ -334,9 +330,8 @@ impl Replacement {
         if self.exiting && self.panel_clock() >= 9.0 {
             self.finished = true;
         }
-        // CEvLastAskWindow's entry 476 (Init 39452C) and, once answered, its
-        // exit 478 (DeleteThis 3943D0), which only draws: the list has
-        // already taken the answer.
+        // The final ask window's entry 476 and, once answered, its exit 478,
+        // which only draws: the list has already taken the answer.
         if self.phase == Phase::ConfirmLeave || self.confirm_closing {
             self.confirm_clock_bits = (self.confirm_clock() + sync).to_bits();
             if self.confirm_closing && self.confirm_clock() >= 9.0 {
@@ -344,22 +339,20 @@ impl Replacement {
             }
         }
     }
-    /// USA CEvItemGet_NewItemList::OnPush 3951D0/395560: the End stop opens
-    /// CEvLastAskWindow, whose Init 39453C puts the cursor on point 1
-    /// (`+0xD4 = 1`), the answer that leaves (CPresentAskWindow::OnPush
-    /// 399A54: point 1 is result 1).
+    /// The incoming list's End stop opens the final ask window, which starts
+    /// with the cursor on point 1, the answer that leaves (point 1 is
+    /// result 1).
     fn open_confirmation(&mut self) {
         self.phase = Phase::ConfirmLeave;
         self.confirm_clock_bits = 0;
         self.confirm_closing = false;
         self.leave_yes = true;
     }
-    /// USA CPresentAskWindow::OnPush 399AA0/399AD4 only clears the child's
-    /// working byte (SetWorking 38DC80), and CEvItemGet_NewItemList::Work
-    /// 394FB0 acts on it in its next call: result 1 stops the list with
-    /// result 2 (394FE0..394FF4), anything else puts the cursor back on the
-    /// End stop (395000..395020); either way the child's DeleteThis 3943D0
-    /// only starts its exit 478, which plays out beside the list.
+    /// The ask window's answer only clears the child's working byte, and the
+    /// incoming list acts on it in its next call: result 1 stops the list
+    /// with result 2, anything else puts the cursor back on the End stop;
+    /// either way deleting the child only starts its exit 478, which plays
+    /// out beside the list.
     fn close_confirmation(&mut self, leave: bool) {
         self.confirm_closing = true;
         self.confirm_clock_bits = 0;
@@ -381,8 +374,8 @@ impl Replacement {
             .first()
             .copied()
     }
-    /// USA3950C0/396180 read the cursor's press word; common31D664/31D7E4
-    /// permits endpoint wrapping on a new directional press only. `pad` is
+    /// Both lists read the cursor's press word; the common cursor permits
+    /// endpoint wrapping on a new directional press only. `pad` is
     /// the cursor's (new-press, repeat) pair, which pages the owned list.
     /// Returns the bank-0 sounds in order (a warning Cross can precede a page).
     pub fn input_with_pads(&mut self, input: Option<WindowInput>, pad: (u16, u16)) -> Vec<u32> {
@@ -397,8 +390,8 @@ impl Replacement {
             self.leave_yes,
         );
         if self.phase == Phase::Owned {
-            // USA3961C0/3964A0: an open detail takes the OnPush. Every fresh
-            // button except R3 closes it, silently, and releases the cursor.
+            // An open detail takes the press. Every fresh button except R3
+            // closes it, silently, and releases the cursor.
             if self.detail.is_some() {
                 if pressed & 0xfffb != 0 {
                     self.close_detail();
@@ -408,9 +401,8 @@ impl Replacement {
             return self.input_owned(input, pressed, repeated, before);
         }
         if self.phase == Phase::Incoming {
-            // CEvItemGet_NewItemList::OnPush USA3955F0..39563C: an open
-            // detail (+0xEC) takes the push; every fresh button except R3
-            // closes it, releases the cursor and plays OK.
+            // In the incoming list an open detail takes the press; every fresh
+            // button except R3 closes it, releases the cursor and plays OK.
             if self.detail.is_some() {
                 if pressed & 0xfffb != 0 {
                     self.close_detail();
@@ -418,8 +410,8 @@ impl Replacement {
                 }
                 return Vec::new();
             }
-            // 395650..39569C: an open caution (+0xF0) closes on Cross or
-            // Circle, releases the cursor and plays OK.
+            // An open caution closes on Cross or Circle, releases the cursor
+            // and plays OK.
             if self.caution.is_some() {
                 if pressed & (crate::pad::CROSS | crate::pad::CIRCLE) != 0 {
                     self.caution = None;
@@ -428,11 +420,10 @@ impl Replacement {
                 }
                 return Vec::new();
             }
-            // Square (3952B8), tested after Cross and before Circle: on the
-            // End stop it warns (3952CC..3952D4); on a reward whose item is
-            // not 0 it opens CPresentDtlCmtWindow, holds the cursor and
-            // plays OK (395378..3953F4). The rows' item table is read for
-            // index <= count (395340..395378).
+            // Square, tested after Cross and before Circle: on the End stop it
+            // warns; on a reward whose item is not 0 it opens the item detail,
+            // holds the cursor and plays OK. The rows' item table is read for
+            // index <= count.
             if pressed & crate::pad::CROSS == 0 && pressed & crate::pad::SQUARE != 0 {
                 if self.incoming_cursor >= self.incoming_len {
                     return vec![3];
@@ -469,22 +460,20 @@ impl Replacement {
                     self.select_owned(true);
                     sound = Some(1);
                 }
-                // USA 395418..3954B8: Circle away from the End stop (point
-                // 6) only jumps the cursor to it, with the Cancel sound.
+                // Circle away from the End stop (point 6) only jumps the
+                // cursor to it, with the Cancel sound.
                 WindowInput::Cancel if self.incoming_cursor < self.incoming_len => {
                     self.incoming_cursor = self.incoming_len;
                     sound = Some(2);
                 }
-                // USA 395128..395258 and 3954C0..3955E8: on the End stop
-                // Cross and Circle do the same. With IsCanEnd 396BA0 the
-                // ask window opens with the OK sound (395248, 3955D8).
+                // On the End stop Cross and Circle do the same. When the list
+                // may end, the ask window opens with the OK sound.
                 WindowInput::Confirm | WindowInput::Cancel if self.can_leave => {
                     self.open_confirmation();
                     sound = Some(1);
                 }
-                // Without it CEvItemGetCaution opens (395148..395180,
-                // 3954D4..395510), holds the cursor (+0x470) and plays the
-                // Warning sound (3951B4, 395544).
+                // Otherwise the caution window opens, holds the cursor and
+                // plays the Warning sound.
                 WindowInput::Confirm | WindowInput::Cancel => {
                     self.caution = Some(0f32.to_bits());
                     self.caution_exit = None;
@@ -517,13 +506,12 @@ impl Replacement {
             .into_iter()
             .collect()
     }
-    /// CEvItemGet_MyItemList::OnPush USA396180 is an else-if chain on the new
-    /// press: Cross 3961CC, Circle 396290 and Square 3962E0 return before the
-    /// fits guard 396410 and L2/R2 396420/396460. Past eight rows
-    /// SetCursorPoints binds the ICampScroll (396638) and CCampCursor::Run
-    /// pages on the repeat word after OnPush; its OnScrollEnd plays reset 436.
-    /// An accepted Cross and Circle stop the window (SetWorking(false)); a
-    /// warning Cross keeps the page.
+    /// The owned list's press handling is an else-if chain on the new press:
+    /// Cross, Circle and Square return before the fits guard and L2/R2. Past
+    /// eight rows the camp scroll pages, and the camp cursor pages on the
+    /// repeat word after the press; the scroll's end plays reset 436. An
+    /// accepted Cross and Circle stop the window; a warning Cross keeps the
+    /// page.
     fn input_owned(
         &mut self,
         input: Option<WindowInput>,
@@ -542,7 +530,7 @@ impl Replacement {
         };
         let mut sounds = Vec::new();
         let (pushed, kept) = match input {
-            // A page takes the Run's directions (31EF78, 31F1C8).
+            // A page takes the frame's directions.
             Some(WindowInput::Up | WindowInput::Down) if page.is_some() => (false, true),
             Some(button @ (WindowInput::Up | WindowInput::Down)) if self.owned_len != 0 => {
                 let down = button == WindowInput::Down;
@@ -576,8 +564,8 @@ impl Replacement {
                     (true, true)
                 }
             }
-            // USA396200..396280: an index at or past the count warns;
-            // SetCursorPoints keeps one point on an empty list (396570).
+            // An index at or past the count warns; an empty list keeps one
+            // cursor point.
             Some(WindowInput::Confirm) => {
                 sounds.push(3);
                 (true, true)
@@ -588,12 +576,11 @@ impl Replacement {
                 sounds.push(2);
                 (true, false)
             }
-            // Square 3962E0..396400: a nonzero item at the cursor opens
-            // CPresentDtlCmtWindow, holds the cursor (+470) and plays +D0 vt8.
-            // The guard is `index <= count` (0x396358), so the row one past
-            // the list reads as empty.
-            // 3962EC..396340: with two detail windows already in the
-            // manager the Square returns silently.
+            // Square: a nonzero item at the cursor opens the item detail,
+            // holds the cursor and plays sound 1. The guard is
+            // `index <= count`, so the row one past the list reads as empty.
+            // With two detail windows already in the manager the Square
+            // returns silently.
             _ if pressed & crate::pad::SQUARE != 0 && self.live_details() >= 2 => (true, true),
             _ if pressed & crate::pad::SQUARE != 0 => {
                 let item = self
@@ -661,8 +648,9 @@ impl Replacement {
         Ok(true)
     }
 }
-/// ChangeItemInfo2A9870 forbids either special bank and existing stackable IDs.
-/// The list additionally checks IsCanRelease3CAB70 before requesting this swap.
+/// The item change forbids either special bank and existing stackable IDs.
+/// The list additionally checks that the item can be released before
+/// requesting this swap.
 pub fn swap(
     inventory: &mut PersonalInventory,
     table: &ItemParameters<'_>,

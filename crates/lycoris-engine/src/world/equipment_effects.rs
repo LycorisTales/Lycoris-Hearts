@@ -1,6 +1,6 @@
-//! USA equipment-effect ownership used by the field camp.
-//! Execute2E02F0, Abort2E4970, ParamUp2E92A0/2E9580, and
-//! SetItemEquipmentSpecialEffect2DFA70. Battle activation is a separate owner.
+//! Equipment-effect ownership used by the field camp: executing and aborting
+//! effects, parameter raises, and applying an item's equipment effects.
+//! Battle activation is a separate owner.
 use super::special_effects::{CharacterEffects, SpecialEffectCollection, SpecialEffectElement};
 use crate::{game_state::PersistentGameState, personal::PersonalData};
 use std::io;
@@ -28,21 +28,21 @@ fn hp_ceiling(p: &PersonalData) -> i32 {
     let sum = i32_at(p, 4).wrapping_add(i32_at(p, 8));
     if sum < 0 { 0 } else { sum.min(i32_at(p, 12)) }
 }
-/// USA2E0EE0..2E0F74: signed add, the ceiling first, then the zero floor.
+/// Signed add, the ceiling first, then the zero floor.
 fn recover_hp(p: &mut PersonalData, gain: i32) {
     let limit = hp_ceiling(p);
     let hp = i32_at(p, 0).wrapping_add(gain);
     let hp = if limit < hp { limit } else { hp.max(0) };
     p.prefix_mut()[0..4].copy_from_slice(&hp.to_le_bytes());
 }
-/// USA2E1860..2E19B8: signed halfword add, >=1000 stores 999, <0 stores 0.
+/// Signed halfword add, >=1000 stores 999, <0 stores 0.
 fn raise_stat(p: &mut PersonalData, offset: usize, amount: i32) {
     let stat = i16_at(p, offset).wrapping_add(amount);
     let stat = if stat >= 1000 { 999 } else { stat.max(0) };
     p.prefix_mut()[offset..offset + 2].copy_from_slice(&(stat as i16).to_le_bytes());
 }
 
-/// USA2E8DE0/2E8FC0 shared Init/Run transition. Runtime is the full stored
+/// The day/night transition shared by Init and Run. Runtime is the full stored
 /// amount and the active byte; unsigned DIVU matters for negative clock words.
 fn update_time_window(
     effect: &mut SpecialEffectElement,
@@ -75,7 +75,7 @@ fn update_time_window(
     }
 }
 
-/// USA2E9190: Finish observes the latch, not the current clock window.
+/// Finish observes the latch, not the current clock window.
 fn finish_time_window(effect: &SpecialEffectElement, person: Option<&mut PersonalData>) {
     if effect.runtime[1] != 0
         && let Some(person) = person
@@ -87,7 +87,7 @@ fn finish_time_window(effect: &SpecialEffectElement, person: Option<&mut Persona
     }
 }
 
-/// USA2E62B8..2E6418. Runtime floats are previous hero distance and the
+/// HP recovery while walking. Runtime floats are previous hero distance and the
 /// accumulated difference. One HP per threshold, discarded excess, no loop.
 fn update_walking_hp(
     effect: &mut SpecialEffectElement,
@@ -120,20 +120,19 @@ fn update_walking_hp(
     effect.runtime[1] = 0;
 }
 
-/// The field ExecuteSpecialEffect_Main owns this form: it is never admitted
-/// with config 220 clear, is an immediate row, or creates an owned class.
+/// The field effect execution owns this form: it is never admitted with flag
+/// 220 clear, is an immediate row, or creates an owned class.
 pub(super) fn supported(id: u32) -> bool {
     !super::special_effects::execute_admitted(id, false) || field_immediate(id) || owned_class(id)
 }
 
-/// Field rows that write at once and create no element (2E06D0, 2E07D0,
-/// 2E0D78, 2E0F78, 2E16A0, 2E27B0, 2E2A58).
+/// Field rows that write at once and create no element.
 fn field_immediate(id: u32) -> bool {
     matches!(id & 0xfff, 0x0a..=0x13 | 0x16 | 0x17 | 0x2c..=0x34 | 0x56 | 0x5c)
 }
 
-/// All branches admitted here have been followed through their USA vtables.
-/// Pure battle effects still have live field records; no battle application is
+/// Effect classes whose field Init/Run/Finish behaviour is fully known. Pure
+/// battle effects still have live field records; no battle application is
 /// claimed by retaining them. Unowned field Run/Init classes remain refused.
 fn owned_class(id: u32) -> bool {
     if super::status_effects::is_status(id) {
@@ -142,33 +141,33 @@ fn owned_class(id: u32) -> bool {
     let low = id & 0xfff;
     match id >> 12 {
         5 => matches!(low, 1..=9 | 0x14),
-        // ChangeKickSE 79, StealUp 7D and AvoidSymbol 7E (vtables 156590,
-        // 156570, 156550) inherit the empty Run 2E4CE0.
+        // The kick sound change 79, steal-up 7D and symbol-avoid 7E inherit
+        // an empty Run.
         2 => {
             matches!(low, 0x19..=0x1d | 0x1f..=0x20 | 0x23..=0x24 | 0x26..=0x29 | 0x36..=0x37 | 0x39 |
             0x3b..=0x3c | 0x3e..=0x45 | 0x49..=0x4e | 0x58 | 0x6c | 0x71..=0x79 | 0x7d..=0x7e |
             0x80 | 0x82)
         }
-        // AutoCureHP2 (vtable 1568F0): Run 2E86F0 ends it with 220 clear.
+        // The second auto-cure-HP class: Run ends it with flag 220 clear.
         9 => low == 0x38,
         12 => matches!(low, 0x18..=0x1d | 0x1f..=0x20 | 0x23..=0x24 | 0x26..=0x29 |
             0x36..=0x37 | 0x3e..=0x3f | 0x49..=0x4e | 0x58 | 0x62..=0x70 | 0x81),
-        // Script markers (D5): 5D/60/61/80 are plain CSEElementBase (Init
-        // 2E4780 returns 0, Run 2E4700 and Finish 2E4770 are empty); 4C, 4E
-        // and 5E only store the value at Init and touch GetBtlChr, which is
-        // null in the field (2E7690/2E7700, 2E7430/2E74A0, 2E7070/2E70D0).
+        // Script markers (D5): 5D/60/61/80 are plain base elements (Init
+        // returns 0, Run and Finish are empty); 4C, 4E and 5E only store the
+        // value at Init and touch the battle character, which is null in the
+        // field.
         14 => matches!(low, 0x4c | 0x4e | 0x5d | 0x5e | 0x60 | 0x61 | 0x80),
         _ => false,
     }
 }
 
-/// Native globals the field ExecuteSpecialEffect_Main reaches outside the
-/// manager and its life data. Category C skill rows reach neither.
+/// Globals the field effect execution reaches outside the manager and its
+/// life data. Category C skill rows reach neither.
 #[derive(Default)]
 pub(super) struct FieldEffectHost<'a> {
-    /// The shared Random 1239F0, drawn only by grow row 0x34 (2E1808/2E1820).
+    /// The shared Random, drawn only by grow row 0x34.
     pub(super) random: Option<&'a mut crate::rng::EngineRandom>,
-    /// The 2082 person-form owner of values 1 and 2 (2E4020/2E4200).
+    /// The 2082 person-form owner of values 1 and 2.
     pub(super) forms: Option<super::person_form::PersonForms<'a>>,
 }
 
@@ -180,15 +179,15 @@ impl<'a> FieldEffectHost<'a> {
         Self { random, forms }
     }
 
-    /// Person 45's +77 model as the last 2082 form wrote it.
+    /// Person 45's model byte as the last 2082 form wrote it.
     pub(super) fn written_form(&self) -> Option<u8> {
         self.forms.as_ref().and_then(|forms| forms.written)
     }
 }
 
 impl SpecialEffectCollection {
-    /// USA2E4970 with maskFFFF and signed-1 parameter: first match, or
-    /// all live records for ID0. Caller stages state/manager for atomic errors.
+    /// Abort with mask 0xFFFF and parameter -1: first match, or all live
+    /// records for ID 0. Caller stages state/manager for atomic errors.
     pub(super) fn abort_field_id(
         &mut self,
         state: &mut PersistentGameState,
@@ -198,8 +197,8 @@ impl SpecialEffectCollection {
         self.abort_field_owner_id(state, (character, 0), id)
     }
 
-    /// Abort2E4970 for one number/instance owner; numbers >=305 also compare
-    /// the instance (2E44E0..2E4508) and have no field life data to restore.
+    /// Abort for one number/instance owner; numbers >=305 also compare the
+    /// instance and have no field life data to restore.
     pub(super) fn abort_field_owner_id(
         &mut self,
         state: &mut PersistentGameState,
@@ -228,8 +227,8 @@ impl SpecialEffectCollection {
         Ok(())
     }
 
-    /// USA2E43E8..4474: equipment categories2..7 stack; other categories
-    /// remove one 0/1/9/B record in that exact order before Init.
+    /// Equipment categories 2..7 stack; other categories remove one 0/1/9/B
+    /// record in that exact order before Init.
     pub(super) fn replace_field_categories(
         &mut self,
         state: &mut PersistentGameState,
@@ -273,15 +272,15 @@ impl SpecialEffectCollection {
             })
             .collect::<io::Result<Vec<_>>>()?;
         let status = person.prefix()[0x54];
-        // USA2DFB88..2DFBE8: each equipped item's +6 word goes through the
-        // whole ExecuteSpecialEffect_Main, so 372F60 and the type rows may
-        // return -1 before any element exists.
+        // Each equipped item's effect word goes through the whole effect
+        // execution, so the admission table and the type rows may return -1
+        // before any element exists.
         for (id, value) in effects {
             self.execute_equipment_effect(state, character, id, value, host)?;
         }
         if status != 0 {
-            // USA2DFC18..2DFC4C: any saved byte is cleared and dispatched as
-            // 0x9000|byte with -1.0, e.g. 10 reaches the 0A cure row.
+            // Any saved status byte is cleared and dispatched as 0x9000|byte
+            // with -1.0, e.g. 10 reaches the 0A cure row.
             state.people.get_mut(character).unwrap().prefix_mut()[0x54] = 0;
             self.execute_equipment_effect(
                 state,
@@ -307,8 +306,8 @@ impl SpecialEffectCollection {
         self.execute_character_skill(state, character, skill, rank)
     }
 
-    /// DisplaySkillSpEffect also applies a candidate without changing the
-    /// equipped skill/progress bytes (USA319B70, GetSkillStatusDiff319C80).
+    /// The skill preview also applies a candidate without changing the
+    /// equipped skill/progress bytes.
     pub(super) fn execute_character_skill(
         &mut self,
         state: &mut PersistentGameState,
@@ -341,8 +340,8 @@ impl SpecialEffectCollection {
         state: &mut PersistentGameState,
         character: u32,
     ) -> io::Result<()> {
-        // DisarmSkillSpEffect319B20 and SwapSkillData3FA330 use the
-        // manager's first masked match, not a character-wide group abort.
+        // Disarming and swapping a skill use the manager's first masked
+        // match, not a character-wide group abort.
         let old = self
             .for_character(character, 0)
             .into_iter()
@@ -366,11 +365,11 @@ impl SpecialEffectCollection {
         self.execute_field_effect(state, (character, 0), id, value, host)
     }
 
-    /// USA ExecuteSpecialEffect_Main 2E02F0 on the field manager: admission,
-    /// the immediate rows, then tail 2E43E8 and the class Init. `owner` is
-    /// the target number and instance; GetLifeData 2E5440 finds no field
-    /// record for numbers >=305, so their Init writes no life data. Only the
-    /// Random-drawing 0x34 row and the 2082 forms read `host`.
+    /// Effect execution on the field manager: admission, the immediate rows,
+    /// then the category tail and the class Init. `owner` is the target
+    /// number and instance; numbers >=305 have no field life record, so their
+    /// Init writes no life data. Only the Random-drawing 0x34 row and the
+    /// 2082 forms read `host`.
     pub(super) fn execute_field_effect(
         &mut self,
         state: &mut PersistentGameState,
@@ -383,8 +382,8 @@ impl SpecialEffectCollection {
             return Ok(());
         }
         let low = id & 0xfff;
-        // 2E3FA0..2E3FC0: only value0 news ForConeria; 1/2 transform person
-        // 45 below; any other value reaches the tail empty.
+        // Only value 0 creates the Coneria element; 1/2 transform person 45
+        // below; any other value reaches the tail empty.
         if low == 0x82 && value != 0 && !matches!(value, 1 | 2) {
             return Ok(());
         }
@@ -394,9 +393,9 @@ impl SpecialEffectCollection {
             )));
         }
         if low == 0x82 && value != 0 {
-            // 2E4020 (1) / 2E4200 (2) rewrite literal person45 and re-enter
-            // this manager through SetEquipedItemByIndex, then reach tail
-            // 2E43E8 with no element; category 2 aborts nothing there.
+            // Forms 1 / 2 rewrite literal person 45 and re-enter this manager
+            // through equipping by index, then reach the category tail with
+            // no element; category 2 aborts nothing there.
             return super::person_form::execute_person_form(state, Some(&mut *self), value, host);
         }
         if super::status_effects::is_status(id) {
@@ -421,16 +420,16 @@ impl SpecialEffectCollection {
             element.runtime[0] = value;
         }
         if matches!(id >> 12, 2 | 12) && matches!(low, 0x26..=0x29) {
-            // USA2E8C00: +18 type byte, +1C full amount.
+            // Runtime: the type byte, then the full amount.
             element.runtime = [[3, 2, 4, 1][(low - 0x26) as usize], value];
         }
         if matches!(id, 0x2037 | 0xc037) {
-            // Constructor2E1D24 and Init2E8860; field Run returns before reading.
+            // Set by the constructor and Init; field Run returns before reading.
             element.runtime = [(-1f32).to_bits(), value];
         }
 
         if id == 0xc081 {
-            // USA2E5B00/2E5C50 use the full signed word, not a halfword.
+            // Init and Finish use the full signed word, not a halfword.
             element.runtime[0] = value;
             if let Some(person) = state.people.get_mut(character) {
                 for offset in [0x16, 0x1a, 0x1e, 0x22] {
@@ -440,27 +439,27 @@ impl SpecialEffectCollection {
             }
         }
         if id == 0x2077 {
-            // USA2E6520: always set the flag, then wrapping ADDIU count+1.
+            // Always set the flag, then a wrapping count + 1.
             state.set_config_event_flag(914, true);
             self.hunter_count = self.hunter_count.wrapping_add(1);
         }
         if id == 0x2079 {
-            // USA2E6100: the two-bit field 0x378..0x379 takes 1, then count+1.
+            // The two-bit field 0x378..0x379 takes 1, then count+1.
             state.set_config_event_flag(0x378, true);
             state.set_config_event_flag(0x379, false);
             self.kick_count = self.kick_count.wrapping_add(1);
         }
         if id == 0x207e {
-            // USA2E5E70: flag 0x1CB, then count+1.
+            // Flag 0x1CB, then count+1.
             state.set_config_event_flag(0x1cb, true);
             self.avoid_count = self.avoid_count.wrapping_add(1);
         }
         if id == 0x207d {
-            // USA2E5F50: +18 keeps the value word for BtlStart 2E5F60.
+            // Runtime keeps the value word for the battle start.
             element.runtime[0] = value;
         }
         if id == 0x9038 {
-            // Case 2E1D48..2E1DAC: +1C = -1.0; Init 2E51A4 stores FLT_MAX.
+            // The second runtime word is -1.0; initialisation stores FLT_MAX in the first.
             element.runtime = [f32::MAX.to_bits(), (-1f32).to_bits()];
         }
         if matches!(id, 0x2023 | 0x2024 | 0xc023 | 0xc024) {
@@ -469,8 +468,8 @@ impl SpecialEffectCollection {
             update_time_window(&mut element, state.people.get_mut(character), clock);
         }
         if id == 0x2039 {
-            // USA2E84B0 is LHU, not LH. The setting is additive and only
-            // literal character1 changes it, irrespective of current hero.
+            // The amount is an unsigned halfword. The setting is additive and
+            // only literal character 1 changes it, irrespective of current hero.
             let amount = i32::from(value as u16);
             element.runtime[0] = amount as u32;
             if character == 1 && amount != 0 {
@@ -483,7 +482,7 @@ impl SpecialEffectCollection {
         if let Some(person) = state.people.get_mut(character) {
             if id >> 12 != 5 {
                 let mut amount = value as i16 as i32;
-                // ParamUp stores the amount actually applied, not merely its
+                // A parameter raise stores the amount actually applied, not merely its
                 // authored percent. Finish subtracts that saved amount.
                 if let Some(offset) = match low {
                     0x1b => Some(0x14),
@@ -510,16 +509,16 @@ impl SpecialEffectCollection {
                 }
             }
         } else if matches!(low, 0x19..=0x1d | 0x1f | 0x20 | 0x58 | 0x6c | 0x71) {
-            // ParamUp Init 2E92DC..2E92E4 stores (s16)value before its NULL
-            // GetLifeData test; no percent base or bonus write follows.
+            // A parameter raise's Init stores (s16)value before its missing
+            // life-data test; no percent base or bonus write follows.
             element.runtime[0] = value as i16 as i32 as u32;
         }
         self.push_owner_element(owner, element);
         Ok(())
     }
 
-    /// 2E44C8..2E458C: the first manager keyed on the number (and instance
-    /// for numbers >=305), else a new one at the tail with this instance.
+    /// The first manager keyed on the number (and instance for numbers
+    /// >=305), else a new one at the tail with this instance.
     fn push_owner_element(&mut self, owner: (u32, u32), element: SpecialEffectElement) {
         let (character, variant) = owner;
         let index = self
@@ -537,9 +536,9 @@ impl SpecialEffectCollection {
         self.owners[index].elements.push(element);
     }
 
-    /// The field arms (config 220 clear) of the heal, grow, tactic and
+    /// The field arms (flag 220 clear) of the heal, grow, tactic and
     /// dumpling rows. A nonzero instance, or a number without a field record,
-    /// skips the life writes (2E0E48, 2E1080, 2E16D0, 2E2B80).
+    /// skips the life writes.
     fn execute_field_immediate(
         &mut self,
         state: &mut PersistentGameState,
@@ -552,7 +551,7 @@ impl SpecialEffectCollection {
         let amount = value as i32;
         let low = id & 0xfff;
         if (0x0a..=0x13).contains(&low) {
-            // 2E06D0/2E07D0: Abort ailment(s) in 0/9/B/E on the target.
+            // Abort ailment(s) in categories 0/9/B/E on the target.
             let ailments = if low == 0x13 { 1..10 } else { low - 9..low - 8 };
             for ailment in ailments {
                 for category in [0, 0x9000, 0xb000, 0xe000] {
@@ -562,21 +561,21 @@ impl SpecialEffectCollection {
             return Ok(());
         }
         if low == 0x56 {
-            // 2E27E0..2E2828: the value's low byte below 50 sets 0x3B6+byte.
+            // The value's low byte below 50 sets flag 0x3B6+byte.
             if (value & 0xff) < 0x32 {
                 state.set_config_event_flag(0x3b6 + (value & 0xff), true);
             }
             return Ok(());
         }
         if low == 0x5c {
-            // 2E2A70..2E2AD8: the same parameter re-dispatched as F000|17.
+            // The same parameter re-dispatched as F000|17.
             self.execute_field_effect(state, owner, (id & 0xf000) | 0x17, value, host)?;
         }
         if variant != 0 {
             return Ok(());
         }
         if low == 0x5c {
-            // 2E2B8C..2E2C74: a party member's gauge is hero 1's +24 byte.
+            // A party member's gauge is hero 1's personal byte 0x24.
             let gauge_owner = if state
                 .config
                 .party()
@@ -599,16 +598,16 @@ impl SpecialEffectCollection {
         };
         match low {
             0x16 => recover_hp(person, amount),
-            // 2E1148..2E1170: value times the clamped ceiling, signed /100.
+            // Value times the clamped ceiling, signed /100.
             0x17 => {
                 let gain = amount.wrapping_mul(hp_ceiling(person)) / 100;
                 recover_hp(person, gain);
             }
             _ => {
-                // 2E16A0: grow rows. 0x34 picks a stat below 999 by Random,
-                // or Random(5)+0x2C when none is (0x2D writes nothing). Every
-                // caller draws the one global Random 1239F0 (2E1808/2E1820),
-                // whether a script, an equipped item or a status byte.
+                // Grow rows. 0x34 picks a stat below 999 by Random, or
+                // Random(5)+0x2C when none is (0x2D writes nothing). Every
+                // caller draws the one global Random, whether a script, an
+                // equipped item or a status byte.
                 let mut grow = low;
                 if grow == 0x34 {
                     let random = host.random.as_deref_mut().ok_or_else(|| {
@@ -631,8 +630,8 @@ impl SpecialEffectCollection {
                     0x2f => raise_stat(person, 0x1c, amount),
                     0x30 => raise_stat(person, 0x20, amount),
                     0x31 => {
-                        // 2E19E0..2E1AB4: base+amount capped by +C, then HP
-                        // only re-clamped into the new ceiling.
+                        // Base+amount capped by the maximum, then HP only
+                        // re-clamped into the new ceiling.
                         let base = i32_at(person, 4).wrapping_add(amount);
                         let cap = i32_at(person, 12);
                         let base = if cap < base { cap } else { base.max(0) };
@@ -651,7 +650,7 @@ impl SpecialEffectCollection {
         Ok(())
     }
 
-    /// USA2E4A10..2E4A74: exact masked ID and the authored parameter;
+    /// Exact masked ID and the authored parameter;
     /// one match only, including when identical accessories have two records.
     pub(super) fn abort_equipment_effect(
         &mut self,
@@ -663,8 +662,8 @@ impl SpecialEffectCollection {
         self.abort_owner_effect(state, (character, 0), id, value)
     }
 
-    /// Abort2E4970 finds the record before any Finish runs, so an ID with no
-    /// live record (one 372F60 or a type row never created) is a no-op.
+    /// Abort finds the record before any Finish runs, so an ID with no live
+    /// record (one the admission table or a type row never created) is a no-op.
     fn abort_owner_effect(
         &mut self,
         state: &mut PersistentGameState,
@@ -691,8 +690,8 @@ impl SpecialEffectCollection {
         else {
             return Ok(());
         };
-        // Only 2082 value 0 news an element (2E3FC8), so a 1/2 form has no
-        // record for Abort2E4970 to find.
+        // Only 2082 value 0 creates an element, so a 1/2 form has no record
+        // for the abort to find.
         if !self.equipment_owned || !owned_class(id) || state.flags.get(220) {
             return Err(io::Error::other(format!(
                 "P24 unowned equipment effect removal {id:#06x}"
@@ -704,7 +703,7 @@ impl SpecialEffectCollection {
             return Ok(());
         }
         if id == 0x2077 {
-            // USA2E64A0: a positive remaining count leaves independent script
+            // A positive remaining count leaves independent script
             // flag writes alone. Only signed <=0 clears it and clamps count.
             self.hunter_count = self.hunter_count.wrapping_sub(1);
             if self.hunter_count <= 0 {
@@ -713,7 +712,7 @@ impl SpecialEffectCollection {
             }
         }
         if id == 0x2079 {
-            // USA2E6070: only a signed count <=0 writes 0 to 0x378..0x379.
+            // Only a signed count <=0 writes 0 to 0x378..0x379.
             self.kick_count = self.kick_count.wrapping_sub(1);
             if self.kick_count <= 0 {
                 state.set_config_event_flag(0x378, false);
@@ -722,7 +721,7 @@ impl SpecialEffectCollection {
             }
         }
         if id == 0x207e {
-            // USA2E5DF0: only a signed count <=0 clears 0x1CB.
+            // Only a signed count <=0 clears 0x1CB.
             self.avoid_count = self.avoid_count.wrapping_sub(1);
             if self.avoid_count <= 0 {
                 state.set_config_event_flag(0x1cb, false);
@@ -742,7 +741,7 @@ impl SpecialEffectCollection {
             add_hp(person, amount);
         }
         if id == 0x2039 && character == 1 && effect.runtime[0] != 0 {
-            // USA2E8638..2E8654 also substitutes 120 during removal; it
+            // Removal also substitutes 120 for a zero setting; it
             // subtracts the stored amount rather than resetting the setting.
             let current = state.config.hero_speed_setting();
             state.set_hero_speed_setting(
@@ -763,14 +762,14 @@ impl SpecialEffectCollection {
                 _ => {}
             }
         }
-        effect.id = 0; // Native Run reclaims the finished element later.
+        effect.id = 0; // Run reclaims the finished element later.
         Ok(())
     }
 }
 
-/// ExecuteSkillSpecialEffect 2DF830 reads the value word at row base +
-/// `rank * 4` (2DF8CC..2DF908) with no bound: the flags hold a 3-bit rank, so
-/// ranks 6 and 7 read on into the next 24-byte row.
+/// A skill effect reads the value word at row base + `rank * 4` with no
+/// bound: the flags hold a 3-bit rank, so ranks 6 and 7 read on into the next
+/// 24-byte row.
 pub(crate) fn skill_rank_value(rows: &[[u32; 6]], skill: u8, rank: u8) -> Option<u32> {
     let word = usize::from(skill.checked_sub(1)?) * 6 + usize::from(rank);
     rows.get(word / 6).map(|row| row[word % 6])
@@ -787,9 +786,10 @@ impl super::World {
         self.run_field_equipment_effects_with_random(flags, assets, &mut random)
     }
 
-    /// USA level2 task, after Scene's clock update and before SceneAfter's script.
-    /// Battle lifetimes and query-only imported managers are not owned here.
-    /// ForConeria's Run re-enters Execute, so it shares the global Random.
+    /// The level-2 task, after the scene's clock update and before the
+    /// after-scene script. Battle lifetimes and query-only imported managers
+    /// are not owned here. The Coneria element's Run re-enters execution, so
+    /// it shares the global Random.
     pub(crate) fn run_field_equipment_effects_with_random(
         &mut self,
         flags: &crate::flags::EventFlags,
@@ -839,8 +839,8 @@ impl super::World {
             .set_world_clock(self.map.world_clock);
         if !paused && self.special_effects.as_ref().unwrap().run_halt == 0 {
             let clock = self.map.world_clock.current();
-            // USA2E4AFC/2E4C7C save the next links before the callback. Add is
-            // tail insertion30FD80. Indices remain stable until final cleanup.
+            // The next links are saved before the callback, and adding is tail
+            // insertion. Indices remain stable until final cleanup.
             let mut owner =
                 (!self.special_effects.as_ref().unwrap().owners.is_empty()).then_some(0);
             while let Some(oi) = owner {
@@ -882,8 +882,8 @@ impl super::World {
                             update_time_window(effect, state.people.get_mut(character), clock);
                         }
                         if id == 0x9038 {
-                            // AutoCureHP2 Run 2E86F0..2E8720 returns 1 with 220
-                            // clear; its base Finish 2E4770 is empty.
+                            // The second auto-cure-HP class's Run returns 1 with
+                            // flag 220 clear; its base Finish is empty.
                             effect.id = 0;
                         }
                         if id == 0x2078
@@ -903,7 +903,7 @@ impl super::World {
         self.cleanup_field_equipment_effects()
     }
 
-    /// One remaining field owner of the same native global manager. Classes
+    /// One remaining field owner of the same global manager. Classes
     /// have their own readiness/220 gates; there is no blanket battle exclusion.
     pub(super) fn run_remaining_field_effect_owner(
         &mut self,
@@ -1051,12 +1051,13 @@ impl super::World {
                     }
                 }
                 0x2082 => self.run_global_person_form_equipment(assets, interpreter)?,
-                // AutoCureHP2 Run 2E86F0..2E8720 ends it while 220 is clear.
+                // The second auto-cure-HP class's Run ends it while flag 220
+                // is clear.
                 0x9038 if !interpreter.flags.get(220) => {
                     self.field_effect_runtime_mut(owner, index)?.id = 0;
                 }
                 // The other admitted field classes inherit no-op Run, or are
-                // field-created LifeSpan/QueerState classes whose battle hooks
+                // field-created life-span/odd-state classes whose battle hooks
                 // have not run. Finite battle-only classes are never exported.
                 _ => {}
             }
@@ -1076,7 +1077,7 @@ impl super::World {
             .ok_or_else(|| io::Error::other("field SE callback lost its retained element"))
     }
 
-    /// Field runtime[1] is the native selected-element pointer represented by
+    /// Field runtime[1] is the selected-element pointer represented by
     /// list index+1, not an ailment number. Abort tombstones retain that index
     /// until unconditional cleanup translates every surviving pointer.
     fn run_remaining_field_auto_cure(
@@ -1170,7 +1171,7 @@ impl super::World {
                                 commands,
                             },
                         )?;
-                        // All native Finish hooks ran before this tombstone.
+                        // All Finish hooks ran before this tombstone.
                         self.field_effect_runtime_mut(owner, matching)?.id = 0;
                     }
                 }
@@ -1185,8 +1186,8 @@ impl super::World {
         Ok(())
     }
 
-    /// CureHpWalk queries task2 and direct field hero/party state, never task4
-    /// or flag220 (USA2E6200/2E6274/2E62A0).
+    /// Walking HP recovery queries task 2 and direct field hero/party state,
+    /// never task 4 or flag 220.
     pub(super) fn effect_walking_distance(
         &self,
         flags: &crate::flags::EventFlags,
@@ -1250,7 +1251,7 @@ impl super::World {
         self.battle_mirror_personal_life_lane(character, 0, 4)
     }
 
-    /// Native instance-zero StatusParameter borrows this exact personal lane.
+    /// The instance-zero status parameter borrows this exact personal lane.
     /// Refresh raw cached/retired objects and HP getter views; no action, q10,
     /// damage credit, cure display or RNG is part of this direct-life writer.
     pub(super) fn battle_mirror_personal_life_lane(

@@ -1,5 +1,5 @@
-//! USA field QueerState ownership: dispatch2E0460, Init2E98F0,
-//! Run2E9D70, Finish2E9F20. Battle admission is checked at World boundaries.
+//! Field ailment state ownership: dispatch, start, per-frame run and finish.
+//! Battle admission is checked at World boundaries.
 use super::{
     World,
     special_effects::{CharacterEffects, SpecialEffectCollection, SpecialEffectElement},
@@ -37,7 +37,7 @@ impl SpecialEffectCollection {
         id: u32,
         value: u32,
     ) -> io::Result<()> {
-        // USA category table372F60 sends0/B through flag220 admission.
+        // The category table sends categories 0 and 0xB through battle admission.
         if matches!(id >> 12, 0 | 11) {
             return Err(io::Error::other(
                 "P24 status category requires native battle admission",
@@ -45,9 +45,9 @@ impl SpecialEffectCollection {
         }
         let (character, variant) = target;
         let low = id & 0xfff;
-        // GetTgetQueer 2DFFB0..2E0040 reads 0 for a number >=305 (no record).
+        // The current ailment reads 0 for a number >= 305 (no record).
         let current = state.people.get(character).map_or(0, |p| p.prefix()[0x54]);
-        // USA2E04A4,2E0538..0568: same status and protected5/10 do not replace.
+        // The same status and the protected 5 and 10 are not replaced.
         if u32::from(current) == low || matches!(current, 5 | 10) {
             return Ok(());
         }
@@ -70,9 +70,10 @@ impl SpecialEffectCollection {
                 effect.runtime[0] = 1;
             }
         }
-        // runtime[0] is applied+29; runtime[1] is active+28. Field-created
-        // records have active0, so native Run returns0 without field expiry.
-        // Init 2E98F0 writes +54 and the penalty only through a field record.
+        // runtime[0] is the applied flag; runtime[1] is the active flag.
+        // Field-created records are inactive, so their run returns 0 without
+        // field expiry. Only a field record writes the ailment byte and the
+        // penalty at start.
         let index = self
             .owners
             .iter()

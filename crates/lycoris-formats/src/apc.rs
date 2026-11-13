@@ -1,14 +1,13 @@
-//! Immutable retail attack data (`0CPA`), before the battle runtime's Attach transforms.
+//! Immutable attack data (`0CPA`), before the battle runtime's Attach transforms.
 //!
-//! USA `CBtlAttackParamManager::MakeAttackParam` (0x3846C0) reads counted groups
-//! from +0x40. Group byte spans delimit their compe table, set headers and
-//! 0x3C parameter records. Reserved bytes and the file's trailing suffix have
-//! no interpretation here. Values named by offsets have no traced semantic name.
+//! Counted groups are read from +0x40. Group byte spans delimit their compe table, set
+//! headers and 0x3C parameter records. Reserved bytes and the file's trailing suffix
+//! have no interpretation here. Values named by offsets have no known meaning.
 use crate::reader::Reader;
 use lycoris_core::DiskIndex;
 use std::io;
 
-/// LoadTechniqueData's storage index, shared by folder and ISO sources.
+/// The technique data's storage index, shared by folder and ISO sources.
 pub const TECHNIQUE_DATA_FILE: DiskIndex = DiskIndex(183);
 
 fn invalid(message: impl Into<String>) -> io::Error {
@@ -107,7 +106,7 @@ pub struct ApcParameter {
     /// 0xFFFF becomes f32::MAX (once per victim), rather than a literal timer.
     pub rehit_lock_frames: u16,
     pub value_0e: u8,
-    /// Native damage math has a default branch, so unknown values stay addressable.
+    /// The damage math has a default branch, so unknown values stay addressable.
     pub damage_type: u8,
     /// Attach computes min(value, 10.0) * 20.0.
     pub value_10: f32,
@@ -131,7 +130,8 @@ pub struct ApcSet {
     pub element: u8,
     /// Attach converts 0xFFFF to 1.0e9 and other values to f32.
     pub value_04: u16,
-    /// Header +6; any nonzero class skips GetDamageValue's physical hit roll.
+    /// Header +6; any nonzero class skips the damage calculation's physical hit
+    /// roll.
     pub attack_class: u8,
     pub target_filter: u8,
     pub value_08: u16,
@@ -217,7 +217,7 @@ pub struct ApcGroup {
 }
 
 impl ApcGroup {
-    /// Missing set IDs between first_set and set_end are native null entries.
+    /// Missing set IDs between first_set and set_end are null entries.
     pub fn set(&self, id: u16) -> Option<&ApcSet> {
         self.sets.iter().find(|set| set.id == id)
     }
@@ -234,14 +234,14 @@ impl ApcGroup {
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ApcRevengeData {
-    /// Authored bytes retained; USA Init does not match these against a tag.
+    /// Authored bytes retained; init does not match these against a tag.
     pub keys: [u8; 3],
     pub rates: [u8; 13],
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ApcFile {
-    /// The retail reader checks the upper 24 bits (0x20A), not the low byte.
+    /// The reader checks the upper 24 bits (0x20A), not the low byte.
     pub version: u32,
     /// Optional word at the file-relative pointer in APC_HEAD +0x0C.
     pub value_0c: Option<u32>,
@@ -343,8 +343,8 @@ impl ApcFile {
         self.counts
     }
 
-    /// USA callback3B0E20 executes before group-key selection. One header
-    /// record supplies all thirteen rates via Init3AE640; no key filter applies.
+    /// The revenge callback runs before group-key selection. One header record
+    /// supplies all thirteen rates; no key filter applies.
     pub fn revenge(&self) -> Option<&ApcRevengeData> {
         self.revenge.as_ref()
     }
@@ -377,8 +377,8 @@ impl ApcFile {
         )
     }
 
-    /// USA MakeAttackParam's ordered wildcard selection. Each specific key has
-    /// its own latch: after matching one, later wildcards for that key are skipped.
+    /// Ordered wildcard selection. Each specific key has its own latch: after
+    /// matching one, later wildcards for that key are skipped.
     pub fn select(&self, keys: [u8; 3]) -> Option<&ApcGroup> {
         let mut selected = None;
         let mut specific = [false; 2];

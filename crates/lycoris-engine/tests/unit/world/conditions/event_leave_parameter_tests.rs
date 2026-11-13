@@ -38,7 +38,7 @@ fn live_person_conditions_use_runtime_fields_without_an_actor() {
 }
 
 #[test]
-fn native_condition0d_reads_owned_schedule_halfwords() -> std::io::Result<()> {
+fn condition0d_reads_owned_schedule_halfwords() -> std::io::Result<()> {
     use crate::game_state::{ITEM_PARAMETER_BYTES, SessionSeed};
     use std::sync::Arc;
 

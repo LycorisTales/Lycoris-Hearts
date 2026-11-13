@@ -2,27 +2,10 @@
 //!
 //! A `.lycostate` stores the whole session state at its saved tick and loads
 //! it without replaying input. Encoding and the shared-`Arc` helpers live in
-//! [`lycoris_core::snapshot`] (re-exported here) so the formats crate's decoder
-//! state can use them too; this module adds what only the engine knows: the
-//! native sound driver, which lives behind a trait object implemented by the
-//! audio crate.
-//!
-//! Field annotations use `serde_with`:
-//!
-//! ```ignore
-//! #[serde_with::serde_as]
-//! #[derive(Clone, serde::Serialize, serde::Deserialize)]
-//! struct Example {
-//!     #[serde_as(as = "crate::snapshot::Shared")]
-//!     model: Arc<Model>,
-//!     #[serde_as(as = "Option<crate::snapshot::SharedBytes>")]
-//!     file: Option<Arc<[u8]>>,
-//!     #[serde_as(as = "Vec<crate::snapshot::Shared>")]
-//!     pages: Vec<Arc<Page>>,
-//!     #[serde_as(as = "[_; 256]")]
-//!     table: [u32; 256],
-//! }
-//! ```
+//! [`lycoris_core::snapshot`] (re-exported here, with an example of the
+//! `serde_with` field annotations); this module adds what only the engine
+//! knows: the sound driver, which lives behind a trait object implemented by
+//! the audio crate.
 pub use lycoris_core::snapshot::{
     Shared, SharedBytes, StaticName, StaticStr, decode, encode, intern, read_context, writing,
 };
@@ -40,7 +23,7 @@ use std::{any::Any, io, sync::Arc};
 
 /// What engine-specific deserializers need while a session snapshot loads.
 pub struct EngineReadContext {
-    /// The fresh session's cold native sound driver. A saved driver is rebuilt
+    /// The fresh session's cold sound driver. A saved driver is rebuilt
     /// through [`NativeSoundWork::restore_snapshot`] on it, so its immutable
     /// profile is shared with the live service rather than stored.
     pub sound: Option<Arc<dyn NativeSoundWork>>,

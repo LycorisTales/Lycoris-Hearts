@@ -56,9 +56,9 @@ fn sort_fixture(special: &[(u16, u8)], normal: &[(u16, u8)]) -> std::io::Result<
     PersonalInventory::from_personal_bytes(&bytes)
 }
 
-// CItemDataSort::ItemSort 3F6FA0 / ShellSortUpper 3F7060 over keys indexed by
-// item number. The gap-1 pass meets index1 (special) against index2 (normal);
-// the swap is refused, the keys stay, and each bank ends in key order.
+// The item sort's shell sort over keys indexed by item number. The gap-1 pass
+// meets index 1 (special) against index 2 (normal); the swap is refused, the
+// keys stay, and each bank ends in key order.
 #[test]
 fn item_data_sort_orders_each_bank_by_its_item_keys() -> std::io::Result<()> {
     let mut keys = vec![0u16; 8];

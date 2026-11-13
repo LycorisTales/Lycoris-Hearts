@@ -1,4 +1,4 @@
-//! Immutable sound-bank admission used by the scene's CheckLoading(0x40).
+//! Immutable sound-bank admission used by the scene's loading check (0x40).
 use lycoris_audio::bank::SeBank;
 use lycoris_core::digest::Digest;
 use lycoris_engine::world::SoundBankAdmission;
@@ -51,9 +51,9 @@ impl Cache {
             .find(|entry| entry.kind == u32::from(kind))
             .ok_or_else(|| io::Error::other("combat sound kind has no index descriptor"))?;
         let table = self.index.as_ref().unwrap().table(entry)?;
-        // USA GetSoundDatas returns -1 for a zero-sized slot (2A9174) exactly
-        // as for an absent alias (2A9148); LoadEventSeFile and
-        // LoadBattleVoiceFile then load nothing. Both are "no source" here.
+        // A zero-sized slot answers exactly like an absent alias, and the
+        // event sound and battle voice loads then load nothing. Both are
+        // "no source" here.
         let range = table
             .slot_of(alias)
             .ok()

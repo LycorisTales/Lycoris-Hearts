@@ -11,7 +11,7 @@ pub const CONSTRUCTED_OBJECT_FLAGS: u16 = 0x01ff;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScaleFlagMode {
-    /// `+0x9E` set: the node's authored word reaches `+0x20C` unchanged.
+    /// Keep-authored mode: the node's authored scale-flag word reaches the object unchanged.
     Authored,
 
     ForceInherit,
@@ -37,13 +37,12 @@ pub struct NodeMatrices {
     pub world: MatrixRows,
 }
 
-/// The local or pivot channels CSsfHandler::CreateTree leaves on the object
-/// it creates for one node. The CLight branch (type 2, USA 23B8B0..23BC64)
-/// copies position, posture, pivot position and pivot posture, but unlike
-/// SetStandardParameter (2328A0) it never calls SetScale or writes the pivot
-/// scale +0x1F0, so a light keeps the constructor's unit scale whatever the
-/// tree authors. A scaled light would otherwise scale its cached +0x250
-/// direction and widen every spot cone (GetSpotIntension 1DD0E0).
+/// The local or pivot channels the tree build leaves on the object it creates
+/// for one node. A light (type 2) copies position, posture, pivot position and
+/// pivot posture, but unlike the standard parameter path it never sets the
+/// scale or the pivot scale, so a light keeps the constructor's unit scale
+/// whatever the tree authors. A scaled light would otherwise scale its cached
+/// direction and widen every spot cone.
 pub fn created_transform(node_type: u8, authored: TransformChannels) -> TransformChannels {
     match node_type {
         5 => TransformChannels {
@@ -59,30 +58,24 @@ pub fn created_transform(node_type: u8, authored: TransformChannels) -> Transfor
     }
 }
 
-/// CSsfHandler::CreateTree's position rule for a CLodGroup and its
-/// CLodObject members (USA 23B7C8..23B868):
-/// - a type-8 member is first SetPosition'd to its authored `+0x34`; while
-///   its parent's `+0x210` is still 0 the parent absorbs that position
-///   (CLodGroup::AbsorbPosition 1E6C10: `+0x20 += p`, `+0x210 = 1`), so the
-///   group carries its first member's offset in node order;
-/// - the member's `+0x820` is then its own authored position, and
-///   SetStandardParameter's SetPosition stores `+0x20 = p - +0x820`
-///   (CLodObject::SetPosition 23F810/23FBE0): every member sits at the
-///   group's origin, whatever position it was authored at.
+/// The tree build's position rule for a LOD group and its LOD object members:
+/// - a type-8 member is first placed at its authored `+0x34`; while its parent
+///   has absorbed nothing yet, the parent (only a LOD group) absorbs that
+///   position, so the group carries its first member's offset in node order;
+/// - the member then keeps its own authored position and stores
+///   `position - authored`: every member sits at the group's origin.
 ///
-/// Later SetPosition writes (animation channels) keep the same rule: a member
-/// subtracts its authored position from the value, and a group's write
-/// replaces `+0x20`, absorbed offset included (CBaseObject::SetPosition).
-/// On the USA disc only maps 20 and 940 have groups; 940's two members are
-/// authored 3,100 units apart and both draw at the first one's spot.
-/// Only a CLodGroup parent absorbs here: the native check reads `+0x210` of
-/// any parent, a field no other class's member ever reaches on the disc.
+/// Later position writes (animation channels) keep the same rule: a member
+/// subtracts its authored position, and a group's write replaces its position,
+/// absorbed offset included. On the USA disc only maps 20 and 940 have groups;
+/// 940's two members are authored 3,100 units apart and both draw at the
+/// first one's spot.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum LodPlacement {
     None,
-    /// A CLodObject (category 0/2, type 8).
+    /// A LOD object (category 0/2, type 8).
     Member,
-    /// A CLodGroup and the authored position of its first member.
+    /// A LOD group and the authored position of its first member.
     Group([f32; 3]),
 }
 
@@ -107,7 +100,7 @@ impl LodPlacement {
         Ok(Self::None)
     }
 
-    /// The node's local channels from `authored` (as CreateTree reads them),
+    /// The node's local channels from `authored` (as the tree build reads them),
     /// with `pose` writing any later channels on top.
     pub fn apply(
         self,
@@ -154,13 +147,11 @@ pub fn created_local_transform(
     ))
 }
 
-/// CSsfHandler::CreateTree USA 23A854 gives a CLodGroup (category 1,
-/// type 7) SetStandardParameter, and 23EA40 sends its members (type 8)
-/// through the type-1 mesh path. Type 12 (23C648) builds a
-/// CParticleDeflectorSphere through SetStandardParameter; its MakeMatrix is
-/// CHierarchicalObject's own (vtable +0x60, 1CEAF0). So do a CProjector
-/// (type 0x14, 23D248; vtable 152330 +0x60 = 1CEAF0) and a CProjectBox
-/// (type 0x15, 23D308; vtable 152CF0 +0x60 = 1CEAF0).
+/// Whether a node's object composes the plain hierarchy matrix. A LOD group
+/// (category 1, type 7) gets the standard parameters and its members (type 8)
+/// take the type-1 mesh path; a particle deflector sphere (type 12), a
+/// projector (type 0x14) and a project box (type 0x15) use the plain
+/// hierarchy matrix as well.
 pub fn composes_hierarchy_matrix(category: u8, node_type: u8) -> bool {
     matches!(
         (category, node_type),
@@ -255,10 +246,10 @@ pub fn compose_node(
                     .all(|row| row[column].to_bits() & 0x7fff_ffff == 0)
                 && local.scale[column].is_finite()
             {
-                // USA VU106: RSQRT(1,+0) saturates Q to positive finite
-                // MAX; MULq preserves each exact signed zero. The CPU then
-                // reapplies local scale at1CEC50..58. Do not admit nonzero
-                // columns whose square merely underflowed on the host.
+                // VU RSQRT(1,+0) saturates Q to positive finite MAX; MULq
+                // preserves each exact signed zero. The CPU then reapplies local
+                // scale. Do not admit nonzero columns whose square merely
+                // underflowed on the host.
                 for row in base.iter_mut().take(3) {
                     row[column] *= local.scale[column];
                 }

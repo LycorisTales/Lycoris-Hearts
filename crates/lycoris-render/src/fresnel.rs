@@ -1,9 +1,8 @@
-//! Native VU1 add-shader selector 44: replace the emitted alpha byte.
+//! VU1 add-shader selector 44: replace the emitted alpha byte.
 //!
-//! USA eng's dispatch entry at 00356380 branches to VU slot 075C,
-//! uploaded from 00357828. The shader adds one to the view-space normal Z,
-//! limits it above by one, squares it, and writes parameter.x +
-//! parameter.w * square through FTOI0.w. It leaves RGB and UV untouched.
+//! The shader adds one to the view-space normal Z, limits it above by one,
+//! squares it, and writes parameter.x + parameter.w * square through FTOI0.w.
+//! It leaves RGB and UV untouched.
 
 use std::io;
 
@@ -16,7 +15,7 @@ pub struct Fresnel {
 }
 
 impl Fresnel {
-    /// Normals have already passed through the posed native world basis.
+    /// Normals have already passed through the posed world basis.
     /// VU reads the camera's forward row without normalising either input.
     pub fn alpha(self, normal_world: [f32; 3], view_rows: &[[f32; 4]; 4]) -> io::Result<u8> {
         let mut dot = 1.0f32;

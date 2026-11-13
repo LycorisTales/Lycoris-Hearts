@@ -2,7 +2,7 @@ use super::EngineRandom;
 use std::io;
 
 #[test]
-fn native_float_advances_the_integer_table_with_the_retail_unsigned_conversion() -> io::Result<()> {
+fn float_draw_advances_the_integer_table_with_an_unsigned_conversion() -> io::Result<()> {
     let mut table = [0; super::TABLE_WORDS];
     table[2] = 1;
     table[3] = 0x8000_0001;

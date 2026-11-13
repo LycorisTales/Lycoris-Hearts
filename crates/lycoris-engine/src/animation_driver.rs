@@ -25,8 +25,7 @@ pub use object_capture::ObjectFieldLayout;
 // Clip addressing
 // ---------------------------------------------------------------------------
 
-/// `(kind << 10) | entry` is the packed animation-set id
-/// (`animation-blending.md`, "Root motion, and the play table").
+/// `(kind << 10) | entry` is the packed animation-set id the play table uses.
 pub const ANIM_KIND_SHIFT: u32 = 10;
 /// The entry half of a packed set id.
 pub const ANIM_ENTRY_MASK: u32 = 0x3FF;
@@ -55,7 +54,7 @@ impl ClipAddress {
     pub fn entry(self) -> u32 {
         self.set & ANIM_ENTRY_MASK
     }
-    /// `GetKodsAddress(buffer, index * 2)`: the even Kods member holding the
+    /// Kods member `index * 2`, the even member holding the
     /// uncompressed FAS package. The odd member is the matching EVD.
     pub fn member(self) -> u32 {
         self.index.saturating_mul(2)
@@ -77,13 +76,12 @@ impl std::fmt::Display for ClipAddress {
     }
 }
 
-/// Whether `GetKodsAddress(source, member)` (USA 0x304DD0) answers -1: no
-/// Kods magic (304DD8..304DF4), a member at or past the count
-/// (304DF8..304E10), or the width's sentinel (304E40..304E58 for a word
-/// table, 304EA0..304EBC for a halfword one). Widths 2 and 3 answer the table
-/// pointer itself and an absolute table its raw entry, so neither is -1. A
-/// buffer cut short before the word asked for has no answer here; the console
-/// would read past the set, so that is not called absent.
+/// Whether looking up `member` in a Kods source answers -1: no Kods magic, a
+/// member at or past the count, or the width's sentinel (for a word or a
+/// halfword table). Widths 2 and 3 answer the table pointer itself and an
+/// absolute table its raw entry, so neither is -1. A buffer cut short before
+/// the word asked for has no answer here; a lookup would read past the set, so
+/// that is not called absent.
 pub(crate) fn kods_member_absent(source: &[u8], member: u32) -> bool {
     let read = |offset: usize, width: usize| {
         source.get(offset..offset + width).map(|bytes| {
@@ -184,7 +182,7 @@ pub fn counter_rotate_root_delta(step: [f32; 3], yaw: f32) -> [f32; 3] {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TrackPose {
     pub position: Option<[f32; 3]>,
-    /// `SetRotation`, the node's local quaternion, sign as stored.
+    /// The node's local rotation quaternion, sign as stored.
     pub rotation: Option<[f32; 4]>,
 
     pub scale: Option<[f32; 3]>,
@@ -218,7 +216,7 @@ pub struct TrackPose {
     pub light_intensity: Option<f32>,
 
     pub light_colour: [Option<f32>; 3],
-    /// SAF ids 16..18 replace the bound object's target roll (+0x214).
+    /// SAF ids 16..18 replace the bound object's target roll.
     pub target_roll: Option<f32>,
 
     pub uv_modifier: [Option<f32>; 2],
@@ -390,7 +388,7 @@ pub struct ActorPose {
     collision_writes: Vec<crate::animation_precreate::collision::CollisionWrite>,
 
     object_writes: Vec<ObjectWrite>,
-    /// Native per-channel colour writes, consumed before main/sub overlay.
+    /// Per-channel colour writes, consumed before main/sub overlay.
     colour_writes: Vec<crate::animation_colour::ColourWrite>,
     frame: f32,
     blend: f32,
@@ -902,10 +900,10 @@ impl ActorPose {
                 lanes += 1;
             }
             if row.colour_rate_written {
-                // SetValue37..39 copies RGB while retaining renderer+0x57C;
-                // SetValue42..44 writes only +0x57C. Both controllers target
-                // the same node, so only the sampled lanes replace its value.
-                // A zero mask is the older whole-quad provider contract.
+                // Value ids 37..39 copy RGB while keeping the fourth lane; ids
+                // 42..44 write only that lane. Both controllers target the same
+                // node, so only the sampled lanes replace its value. A zero
+                // mask is the older whole-quad provider contract.
                 let mask = if row.colour_rate_lanes == 0 {
                     0x0f
                 } else {
@@ -1098,7 +1096,7 @@ pub struct TrackMorphWrite {
     pub weight: f32,
 }
 
-/// One sampled modifier channel before native owner resolution.
+/// One sampled modifier channel before owner resolution.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModifierWrite {
     pub track: usize,
@@ -1133,8 +1131,7 @@ pub struct StampedTransform {
     pub rotation: [f32; 4],
     pub scale: [f32; 3],
     /// True once some applied pose has written this track. A track no clip has
-    /// touched keeps the authored transform, which is what the console holds in
-    /// `obj+0x20/+0x30/+0x40`.
+    /// touched keeps the authored transform.
     pub stamped: bool,
 }
 
@@ -1276,7 +1273,7 @@ impl PoseSnapshot {
         self.object_fields.clear();
     }
     /// Forget every stamp; the stored transforms stay, because a track an
-    /// earlier clip drove keeps that value on the console.
+    /// earlier clip drove keeps that value.
     pub fn clear_stamps(&mut self) {
         for entry in &mut self.entries {
             entry.stamped = false;
@@ -1570,7 +1567,7 @@ pub struct PoseRequest<'a> {
 }
 
 /// A source-qualified sampled SAF channel whose live actor publication
-/// currently loses a native write. The provider reports the actual sampled
+/// currently loses a write. The provider reports the actual sampled
 /// track; the animation driver applies the session's strict/preview policy.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1591,7 +1588,7 @@ pub struct PoseOutcome {
     pub blended: usize,
     pub unbound: usize,
     pub cuts: usize,
-    /// Cuts caused by confirmed missing native complement branches.
+    /// Cuts caused by confirmed missing complement branches.
     pub confirmed_cuts: usize,
 }
 
@@ -1619,10 +1616,10 @@ pub enum AnimationStage {
     Dynamics,
     /// The particle hook, `crates/lycoris-engine/src/particles.rs`.
     ///
-    /// `particles.md` §2 rule 6 puts the emitter at task level 6 and the engine
-    /// at 7, so **all** emitters precede **all** engines and both sit outside
-    /// the character walk; the stage is last here because that is where a
-    /// character-driven emitter would read its bones.
+    /// Emitters run at task level 6 and engines at 7, so **all** emitters
+    /// precede **all** engines and both sit outside the character walk; the
+    /// stage is last here because that is where a character-driven emitter
+    /// would read its bones.
     Particles,
 }
 
@@ -1684,7 +1681,7 @@ pub enum AnimationDiagnostic {
     },
     /// The `(now motion, requested motion)` pair falls outside the twelve
     /// transition sub-tables read out of the overlay, so the blend length comes
-    /// from `[msd+0x374]` alone.
+    /// from the default transition length alone.
     EzTransitionRowUnknown {
         now: u8,
         requested: u8,
@@ -1848,7 +1845,7 @@ impl AnimationDiagnostic {
     pub fn message(&self) -> String {
         match self {
             Self::SlotUnset { actor, slot, index } => format!(
-                "animation-set slot {slot} (animation number {index}) on actor slot {} holds no set: nothing in this session loaded one (opcode 0x20 flags bit {} in this event or an earlier one, the hero's field load, or a person's map entry, CheckMapInOut 3BE118..3BE1B0), so the clip has no address. The console refuses the same request: SetAnimation 28E0D0 and SetSubAnimation 28DE78 ask IsAnimOn 28D760, whose GetKodsAddress 304DD0 answers -1 for a null set, so nothing plays there either. A session started cold in the middle of an event chain lacks the sets its predecessor loaded; the event's own debug block reloads them",
+                "animation-set slot {slot} (animation number {index}) on actor slot {} holds no set: nothing in this session loaded one (opcode 0x20 flags bit {} in this event or an earlier one, the hero's field load, or a person's map entry), so the clip has no address. The game refuses the same request: a null set has no clip address, so nothing plays there either. A session started cold in the middle of an event chain lacks the sets its predecessor loaded; the event's own debug block reloads them",
                 actor.index,
                 u32::from(*slot) + 2
             ),
@@ -1866,13 +1863,13 @@ impl AnimationDiagnostic {
                 actor.index
             ),
             Self::ParkRefused { actor, reason } => format!(
-                "SetAnimation refused the block for actor slot {}: {reason}. The console's SetAnimation returns -1 for the same reason (USA {}), so the request is dropped there too",
+                "set animation refused the block for actor slot {}: {reason}. The game's set animation fails the same {} and drops the request too",
                 actor.index,
                 match reason {
-                    ParkError::SlotOutOfRange => "28E09C..28E0A8",
-                    ParkError::ZeroIndex => "28E0B0..28E0C4",
-                    ParkError::Duplicate => "28E0E8..28E154",
-                    ParkError::RingFull => "28E1B8..28E1D0",
+                    ParkError::SlotOutOfRange => "slot check",
+                    ParkError::ZeroIndex => "index check",
+                    ParkError::Duplicate => "duplicate check",
+                    ParkError::RingFull => "ring capacity check",
                 }
             ),
             Self::EzUnresolved {
@@ -1881,11 +1878,11 @@ impl AnimationDiagnostic {
                 group,
                 kinds,
             } => format!(
-                "the Ez arm resolved no clip for request {request:#04x} group {group} on actor slot {}, which holds animation sets of kind(s) {kinds:?}: either GetEzMotion 2BB820 has no table row (the debug build raises an error for requests of 0x42 and up; USA returns with its outputs unwritten) or no held set is of the row's kind, so SetMSActiveSlotByType 2BB8E0, which matches animId >> 10 against 1 (field) or 3 (battle), has no slot to make active. This session drops the request. The console zeroes the active slot and still records it (SwitchMotionEzLasting 2BB750..2BB770, SwitchMotionEz 2BB7DC..2BB7FC), and SetProcessor 2BB1B0 runs it only when slot 0's set is kind 1 or 3: kind 5, the event set a cutscene's opcode 0x20 loads, has no processor and no Ez motion table. In-battle scripts (disk 187) expect the battle's kind 3 set, and a session started cold lacks the sets a predecessor event loaded",
+                "the Ez arm resolved no clip for request {request:#04x} group {group} on actor slot {}, which holds animation sets of kind(s) {kinds:?}: either the Ez motion table has no row (requests of 0x42 and up have none) or no held set is of the row's kind (animation id >> 10 must be 1 for field or 3 for battle), so no slot can be made active. This session drops the request. The game zeroes the active slot and still records it, and runs it only when slot 0's set is kind 1 or 3: kind 5, the event set a cutscene's opcode 0x20 loads, has no processor and no Ez motion table. In-battle scripts (disk 187) expect the battle's kind 3 set, and a session started cold lacks the sets a predecessor event loaded",
                 actor.index
             ),
             Self::EzTransitionRowUnknown { now, requested } => format!(
-                "the field transition sub-table has no row for now-motion {now} requested {requested}; rows past the twelve read out of are UNKNOWN, so the blend length comes from [msd+0x374] alone"
+                "the field transition sub-table has no row for now-motion {now} requested {requested}; only twelve sub-tables are known, so the blend length comes from the default transition length alone"
             ),
             Self::RootProxyUnidentified { address } => format!(
                 "no track of {address} carries a whole position channel, so the root proxy the \
@@ -1900,9 +1897,9 @@ impl AnimationDiagnostic {
                     .to_owned(),
                 AnimationStage::Collision => "chr collision manager needs a movement::GroundQuery over the displayed map's landscape, which this headless session does not load; the floor follow is not run"
                     .to_owned(),
-                AnimationStage::Dynamics => "connect dynamics manager run has a producer, and this world drove none: no live actor resolved a rig, so no package reaching this session carries an FSS node whose type byte is 0x17 with NDNC tables behind it (dynamics.md integration contract)"
+                AnimationStage::Dynamics => "the dynamics stage has a producer, and this world drove none: no live actor resolved a rig, so no package reaching this session carries an FSS node whose type byte is 0x17 with NDNC tables behind it"
                     .to_owned(),
-                AnimationStage::Particles => "particle emitter run and particle engine run have a producer, and this world drove none: no opcode 0x38 named an emitter that search particle resolved, and no opcode of the 0x60-0x6F effect family is established as reaching one (particles.md section 7)"
+                AnimationStage::Particles => "the particle emitter and engine stages have a producer, and this world drove none: no opcode 0x38 named an emitter that resolved, and no opcode of the 0x60-0x6F effect family is established as reaching one"
                     .to_owned(),
                 other => format!("{other:?} has no producer in this session"),
             },
@@ -1913,7 +1910,7 @@ impl AnimationDiagnostic {
                 actor.index
             ),
             Self::ClipRefusedAbsent { actor, address } => format!(
-                "set animation refuses {address} on actor slot {}: slot {}'s set holds no Kods member {}, so IsAnimOn 28D760 fails (GetKodsAddress 304DD0 answers -1) and the console's SetAnimation 28E0D0 or SetSubAnimation 28DE78 returns -1 before the request reaches the ring; nothing plays there either. This session refuses a direct request the same way, before its ring and direct-count writes; a processor block, or one queued while its set was still loading, is dropped when its switch comes up rather than retried on every later Run",
+                "set animation refuses {address} on actor slot {}: slot {}'s set holds no Kods member {}, so the game's set animation and set sub animation fail before the request reaches the ring; nothing plays there either. This session refuses a direct request the same way, before its ring and direct-count writes; a processor block, or one queued while its set was still loading, is dropped when its switch comes up rather than retried on every later Run",
                 actor.index,
                 address.slot,
                 address.index * 2
@@ -1945,7 +1942,7 @@ impl AnimationDiagnostic {
                 actor.index
             ),
             Self::SubComplementUnsampled { actor, address } => format!(
-                "the sub animation {address} on actor slot {} is inside its own complement region (counter < 0). set sub animation stamps set auto complement through [anim+0x94] — the **main** controller (,) — so the second controller holds no complement points, and this port evaluates it at the negative counter with no snapshot, which is what set values does with an unstamped list",
+                "the sub animation {address} on actor slot {} is inside its own complement region (counter < 0). Starting a sub animation stamps the auto complement on the **main** controller, so the second controller holds no complement points and is evaluated at the negative counter with no snapshot, as an unstamped list is",
                 actor.index
             ),
             Self::SubWrapExhausted { actor, address } => format!(
@@ -1957,7 +1954,7 @@ impl AnimationDiagnostic {
             Self::ColourWriteUnowned { actor, address, reason } => format!(
                 "actor slot {} clip {address} colour write refused: {reason}", actor.index),
             Self::SubColourRateQuadReplaced { actor, address } => format!(
-                "the sub animation {address} on actor slot {} drives renderer object+0x570 (ids 37..39 / 42..44). The engine's four lanes are written independently and this session's row carries one written flag for the quad, so the second controller replaces all four lanes rather than the ones it sampled",
+                "the sub animation {address} on actor slot {} drives the renderer's colour-rate quad (ids 37..39 / 42..44). The engine's four lanes are written independently and this session's row carries one written flag for the quad, so the second controller replaces all four lanes rather than the ones it sampled",
                 actor.index
             ),
             Self::SubRootTrackRefused { actor, address } => format!(
@@ -2007,20 +2004,20 @@ pub struct BattlePendingTransition {
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ActorAnimation {
-    /// Native animation+90 halt bits, independent of Character's global halt.
+    /// Animation halt bits, independent of Character's global halt.
     pub halt_flags_90: u8,
-    /// Native renderer constructor globals captured at actual model admission,
+    /// Renderer constructor globals captured at actual model admission,
     /// before any attach callback can change them or colour facts arrive.
     pub renderer_constructors: Option<crate::animation_colour::RendererConstructors>,
     /// Exact set bytes captured at the load edge, independent of cache mode.
     #[serde_as(as = "[Option<crate::snapshot::SharedBytes>; 8]")]
     pub(crate) loaded_sources: [Option<std::sync::Arc<[u8]>>; 8],
-    /// Native mode1 bare rows or mode2 constructed controllers and their lifetime.
+    /// Mode 1 bare rows or mode 2 constructed controllers and their lifetime.
     pub(crate) precreated_sources: [Option<crate::animation_precreate::PrecreatedSourceTable>; 8],
-    /// CMotionSwitchData+334[slot]: `None` is the null CMotionAtrb pointer
-    /// (constructor 2BBE3C); `Some` is the +8 bit0 MakeMotionAtrb 2BB960 last
-    /// computed, IsAnimOn(slot, -1, 7) on the set data attached then. Neither
-    /// detach nor a pending load clears it; only a kind 1/3 attach rewrites it.
+    /// Per-slot motion attribute: `None` is a null attribute (as constructed);
+    /// `Some` is the bit last computed, whether the set data attached then
+    /// answers index 7. Neither detach nor a pending load clears it; only a
+    /// kind 1/3 attach rewrites it.
     pub(crate) motion_attributes: [Option<bool>; 8],
     /// Shared live renderer colour values written by SAF and AutoRate.
     pub colours: Option<crate::animation_colour::ModelColourState>,
@@ -2030,20 +2027,21 @@ pub struct ActorAnimation {
     pub texture_modifiers: crate::animation_texture_modifier::TextureModifierRuntimeState,
     /// Selected RTA volume fields written through collision-target SAF entries.
     pub collision_fields: crate::animation_precreate::collision::CollisionRuntimeState,
-    /// Actor-owned SCR_DATA and frame marker cursor, included in checkpoints.
+    /// Actor-owned script data and frame marker cursor, included in checkpoints.
     pub script: crate::animation_script::AnimationScript,
     pub script_reset: u64,
     /// Supported field lasting request, consumed before animation each Run.
     pub field_lasting: Option<FieldLasting>,
-    /// Native +0x354 immediate request, preferred to lasting for one Run.
+    /// Immediate field request, preferred to lasting for one update.
     pub field_immediate: Option<(u8, FieldLasting)>,
-    /// Native +364 request retained across negative blend frames.
+    /// Deferred field request retained across negative blend frames.
     pub field_deferred: Option<(u8, FieldLasting)>,
-    /// StartingProcess's selected flag4 stop, released by this Main's finish.
+    /// The start step's selected flag-4 stop, released by this Main's finish.
     pub field_pending_stop: Option<FieldStopTransition>,
-    /// Native Field processor byte+1; CheckNoMotion consumes it before inhibit.
+    /// Field processor countdown byte, consumed by the no-motion check before
+    /// inhibit.
     pub field_switch_countdown: u8,
-    /// Native battle processor byte+1 and saved +4..+9 transition. This is
+    /// Battle processor countdown byte and saved transition. This is
     /// independent of the field processor and survives its finish callback.
     pub battle_switch_countdown: u8,
     pub battle_pending_transition: Option<BattlePendingTransition>,
@@ -2068,7 +2066,7 @@ pub struct ActorAnimation {
     /// Source controller generations installed on this clone. None forces
     /// first construction; model invalidation/clone creation clears it.
     pub(crate) clone_controller_serials: Option<(u64, u64)>,
-    /// Native animation +08/+0C, independent of Character +50/+54.
+    /// The animation's clone source, independent of the character's own.
     /// Detaching animation clears these while the character may remain a clone.
     pub(crate) clone_source: Option<ActorId>,
     pub(crate) clone_next: Option<ActorId>,
@@ -2084,7 +2082,7 @@ pub struct ActorAnimation {
     pub root_delta: [f32; 3],
 
     pub root_delta_world_space: bool,
-    /// Native Fall Set/AddCharaDiffer uses the live rigid handler frame.
+    /// Fall's differ uses the live rigid handler frame.
     /// The consumer receives its current frame after Rotate, rather than
     /// freezing the producer's world vector or using a previous posture.
     pub root_delta_native_frame: bool,
@@ -2100,7 +2098,7 @@ pub struct ActorAnimation {
     raw_proxy_position_delta: [f32; 3],
 
     raw_proxy_rotation_delta: [f32; 4],
-    /// Stored differential-object +0x20/+0x30, independent of first-write latches.
+    /// Stored differential-object position, independent of first-write latches.
     stored_proxy_position: Option<[f32; 3]>,
     stored_proxy_posture: Option<[f32; 4]>,
 
@@ -2136,7 +2134,7 @@ pub struct ActorAnimation {
     pub sub_overlay: Overlay,
 
     pub(crate) sub_attached_for: Option<Option<u8>>,
-    /// CPolygonObject+0x7D0 UV-shift lanes keep their last written value
+    /// The polygon object's UV-shift lanes keep their last written value
     /// after the writing controller stops; keyed by track name/occurrence.
     pub(crate) retained_uv_shift: Vec<([u8; TRACK_NAME_BYTES], usize, [Option<f32>; 4])>,
 }
@@ -2274,11 +2272,10 @@ impl ActorAnimation {
     /// snapshots — the applied state and the copy frozen at the last switch —
     /// and the bounded clip log.
     ///
-    /// `playback-session.md` section 8 open item (d): the checkpoint budget
-    /// used to see none of this, because [`crate::checkpoint::WorldState`]
-    /// costed an actor at `size_of::<Actor>()` and the pose rows live behind
-    /// three `Vec`s. On `757/2` that is the difference between ~57 KiB and
-    /// ~0.5 MiB per checkpoint.
+    /// The checkpoint budget needs all of this:
+    /// [`crate::checkpoint::WorldState`] costs an actor at `size_of::<Actor>()`
+    /// and the pose rows live behind three `Vec`s. On `757/2` that is the
+    /// difference between ~57 KiB and ~0.5 MiB per checkpoint.
     pub fn retained_bytes(&self) -> usize {
         self.pose.retained_bytes()
             + self
@@ -2310,9 +2307,9 @@ impl ActorAnimation {
 }
 
 impl AnimationDriver {
-    /// SwitchMotionGrp writes only the logical immediate row and retains
-    /// motion_active_slot. drive_field_lasting resolves that live slot at
-    /// the later Main consumer; no clip/counter is installed here.
+    /// Switching a motion group writes only the logical immediate row and
+    /// retains motion_active_slot. drive_field_lasting resolves that live slot
+    /// at the later main consumer; no clip/counter is installed here.
     pub fn queue_motion_group(
         &mut self,
         actors: &mut ActorStore,
@@ -2465,8 +2462,8 @@ pub struct AnimationDriver {
     reported_once: Vec<(crate::snapshot::StaticName, u64)>,
 
     root_endpoint: ActorPose,
-    /// Scratch for the clamped root-proxy sample `$f23` names once the counter
-    /// has passed the running block's end frame.
+    /// Scratch for the clamped root-proxy sample once the counter has passed
+    /// the running block's end frame.
     root_clamped: ActorPose,
 }
 
@@ -2494,8 +2491,8 @@ impl AnimationDriver {
         true
     }
 
-    /// USA2BB3C0: fall override, one-Run restore, then the selected request
-    /// with flag40. A zero selected value leaves D4 unchanged. The virtual
+    /// Fall override, one-update restore, then the selected request with flag
+    /// 0x40. A zero selected value leaves the main speed unchanged. The virtual
     /// setter clears lasting speed even when an immediate request supplied it.
     fn apply_main_speed(&mut self, actors: &mut ActorStore, id: ActorId) {
         let Some(actor) = actors.get(id) else {
@@ -2577,9 +2574,9 @@ impl AnimationDriver {
             .push(AnimationDiagnostic::StageNotDriven(stage));
     }
 
-    /// SwitchMotionDirect 2BB490. A request SetAnimation refuses changes
-    /// nothing past the +0x35C clear: 2BB50C..2BB518 return before
-    /// +0x36C/+0x371, and the refusal precedes every ring write.
+    /// Direct motion switch. A request the animation setter refuses changes
+    /// nothing past the lasting-request clear: the setter returns before the
+    /// request fields are written, and the refusal precedes every ring write.
     pub(crate) fn park_direct(
         &mut self,
         actors: &mut ActorStore,
@@ -2589,7 +2586,7 @@ impl AnimationDriver {
         let Some(actor) = actors.get_mut(id) else {
             return false;
         };
-        // 2BB4B8 clears +0x35C before SetAnimation can refuse.
+        // The lasting request is cleared before the setter can refuse.
         actor.animation.field_lasting = None;
         let was_empty = actor.anim.running().is_none() && actor.anim.next_parked().is_none();
         if self.direct_clip_refused(actors, id, request) || !self.park(actors, id, request) {
@@ -2604,22 +2601,21 @@ impl AnimationDriver {
             }
             *count = count.wrapping_add(1);
             actor.animation.motion_status = 2;
-            // SwitchMotionDirect bypasses the processor. Native keeps no
-            // held next across clips (only SetAnimationToMotionSwitch2BCBC0
-            // touches +4, clearing it); each StartingProcess re-plans from
-            // the running clip, so a stop held for the replaced clip is void.
+            // A direct switch bypasses the processor. No held next survives
+            // across clips (only the motion-switch handoff touches it, clearing
+            // it); each starting pass re-plans from the running clip, so a stop
+            // held for the replaced clip is void.
             actor.animation.battle_pending_transition = None;
         }
         true
     }
 
-    /// SetAnimation 28E0D0..28E0E4 asks IsAnimOn(slot, -1, index) 28D760
-    /// before its dedupe (28E0E8), its replace-clear (28E160) and its
-    /// ring-full check (28E1B8), and returns -1 on its -1. IsAnimOn answers
-    /// -1 for slot 8 (28D7A8..28D7B4), and through GetKodsAddress 304DD0 for
-    /// a null set pointer or a set without Kods member `index * 2`. A slot
-    /// whose set is still loading has no bytes here yet: its block parks and
-    /// the switch decides ([`Self::take_switch_prepared`]).
+    /// The animation setter checks the set for the clip before its dedupe, its
+    /// replace-clear and its ring-full check, and returns -1 when that check
+    /// fails. The check fails for slot 8, a null set pointer or a set without
+    /// Kods member `index * 2`. A slot whose set is still loading has no bytes
+    /// here yet: its block parks and the switch decides
+    /// ([`Self::take_switch_prepared`]).
     fn direct_clip_refused(
         &mut self,
         actors: &ActorStore,
@@ -2629,15 +2625,15 @@ impl AnimationDriver {
         let Some(actor) = actors.get(id) else {
             return false;
         };
-        // 28E080..28E0C4 refuse a clone, a slot byte of 9 or more and a zero
-        // index before IsAnimOn; park reports those with their own reason.
+        // A clone, a slot byte of 9 or more and a zero index are refused before
+        // the set check; park reports those with their own reason.
         if actor.animation.clone_source.is_some()
             || request.slot >= crate::complement::MAX_SLOT
             || request.index == 0
         {
             return false;
         }
-        // 28E0B0..28E0B8 pass IsAnimOn the low 24 bits; 28D780 refuses zero.
+        // Only the low 24 bits are checked, and zero is refused.
         let index = request.index & 0x00FF_FFFF;
         let slot = usize::from(request.slot);
         if index == 0 || slot >= crate::actors::ANIMATION_SLOTS {
@@ -2645,7 +2641,7 @@ impl AnimationDriver {
         }
         let Some(set) = actor.animation_slot(request.slot) else {
             // An actor without a character file is a gap in this session's
-            // entity lookup, not a console state: nothing loads its sets
+            // entity lookup, not a game state: nothing loads its sets
             // here, so its block parks as before (take_switch_prepared drops
             // an empty slot's block only for an actor with a file, too).
             if actor.file.is_none() {
@@ -2700,7 +2696,7 @@ impl AnimationDriver {
         let Some(actor) = actors.get_mut(id) else {
             return false;
         };
-        // SetAnimation2A5120..2A5130 refuses an animation object with a source.
+        // An animation object with a source is refused.
         if actor.animation.clone_source.is_some() {
             return false;
         }
@@ -2730,7 +2726,7 @@ impl AnimationDriver {
         if !actor.anim.data_attached() || data.index == 0 {
             return Ok(false);
         }
-        // SetSubAnimation2A4E88..2A4E98 has the same native clone refusal.
+        // Sub-animations have the same clone refusal.
         if actor.animation.clone_source.is_some() {
             return Ok(false);
         }
@@ -2878,7 +2874,7 @@ impl AnimationDriver {
 
     /// One Run's character work, walking [`ENGINE_STAGES`] by index.
     ///
-    /// `sync` is `gfSyncCount` for this Run — the same value every timer and
+    /// `sync` is the sync count for this Run — the same value every timer and
     /// animation counter steps by.
     pub fn run(
         &mut self,
@@ -2898,7 +2894,7 @@ impl AnimationDriver {
                 AnimationStage::HeadLookApply => {
                     // `HeadLookOutput` carries rotations only and
                     // `NodeOverrides::apply_head_look` cannot reach a per-axis
-                    // position lane (`head-look.md`, D007). With no solve to
+                    // position lane. With no solve to
                     // apply there is nothing to write, and the published pose's
                     // lanes are the sampler's, untouched.
                 }
@@ -3092,8 +3088,8 @@ impl AnimationDriver {
         Ok(())
     }
 
-    /// Derived Main returns from base Main before these one-Run stores.
-    /// USA2BAFF0 calls base; 2BB068..2BB084 clears the represented requests.
+    /// The derived update returns from the base update before these one-update
+    /// stores, then clears the represented requests.
     pub(crate) fn clear_main_requests(actors: &mut ActorStore, id: ActorId) {
         if let Some(actor) = actors.get_mut(id) {
             actor.animation.motion_status = if actor.animation.direct_motion_count != 0 {
@@ -3279,7 +3275,7 @@ impl AnimationDriver {
             Self::clear_main_requests(actors, id);
             return Ok(false);
         }
-        // Source-less compatibility only. Shared actors ran the native
+        // Source-less compatibility only. Shared actors ran the
         // slot7 tail synchronously before attachment callbacks.
         self.attach_sub_animation(actors, assets, id)?;
         Ok(true)
@@ -3318,8 +3314,9 @@ impl AnimationDriver {
                     prepared.map(|phase| phase.endpoint),
                 );
             }
-            // Native s2 back-edge retains stack translation and complement
-            // contributions, but never advances the main clock a second time.
+            // The main loop's back edge retains stack translation and
+            // complement contributions, but never advances the main clock a
+            // second time.
             let Some(actor) = actors.get_mut(id) else {
                 return Ok(());
             };
@@ -3352,7 +3349,7 @@ impl AnimationDriver {
         .into_error())
     }
 
-    /// Native stack translation survives every s2 back-edge. Keep the addition
+    /// Stack translation survives every main-loop back edge. Keep the addition
     /// order shared by controller-only and interpreter-aware main execution.
     pub(crate) fn accumulate_main_translation(
         actors: &mut ActorStore,
@@ -3402,8 +3399,8 @@ impl AnimationDriver {
         Some(was_finished)
     }
 
-    /// Prepare the outgoing sample before ordinary private callbacks. Main's
-    /// evaluated f23 endpoint can differ from the live counter/overshoot.
+    /// Prepare the outgoing sample before ordinary private callbacks. The main
+    /// pass's evaluated endpoint can differ from the live counter/overshoot.
     pub(crate) fn prepare_actor_markers(
         &mut self,
         actors: &ActorStore,
@@ -3519,8 +3516,8 @@ impl AnimationDriver {
         self.commit_actor_transition(actors, assets, id, sync, was_finished, phase)
     }
 
-    /// Finish callback and ring selection precede the private StopScript in
-    /// native Main. The interpreter-aware World bridges that cleanup before
+    /// Finish callback and ring selection precede the private stop script in
+    /// the main pass. The interpreter-aware World bridges that cleanup before
     /// committing the incoming controller, with the outgoing sample retained.
     pub(crate) fn prepare_actor_transition(
         &mut self,
@@ -3533,8 +3530,9 @@ impl AnimationDriver {
             return Ok(None);
         };
         let serials = (actor.animation.switches, actor.animation.script_reset);
-        // Native s1/f24 were chosen before markers and the virtual callback.
-        // A caller that processes a cancelling frame seek bypasses this commit.
+        // The tick state and overshoot were chosen before markers and the
+        // virtual callback. A caller that processes a cancelling frame seek
+        // bypasses this commit.
         let provisional =
             prepared.map_or_else(|| actor.anim.transition_state(), |phase| phase.state);
         let overshoot = prepared.map_or_else(
@@ -3572,8 +3570,9 @@ impl AnimationDriver {
         if finish_callback && !prepared.is_some_and(|phase| phase.finish_invoked) {
             self.invoke_main_finish(actors, assets, id)?;
         }
-        // Native rereads the ring AFTER the virtual callback. s1 selects that
-        // callback independently of s2 and the queue's replacement eligibility.
+        // The ring is reread AFTER the virtual callback. The tick state selects
+        // that callback independently of the loop state and the queue's
+        // replacement eligibility.
         let Some(actor) = actors.get_mut(id) else {
             return Ok(None);
         };
@@ -3640,7 +3639,7 @@ impl AnimationDriver {
                     self.stats.clips_finished = self.stats.clips_finished.saturating_add(1);
                 }
                 if provisional != TickState::Playing {
-                    // Native samples/folds the endpoint before callbacks, then
+                    // The endpoint is sampled and folded before callbacks, then
                     // full-list publication applies the live counter to that
                     // endpoint baseline. A cancelled seek already owns its reset.
                     let (outgoing, position) = if let Some(phase) = prepared {
@@ -3821,8 +3820,8 @@ impl AnimationDriver {
                 .ok_or_else(|| io::Error::other("battle motion finish actor is no longer live"))?;
             let countdown = &mut actor.animation.battle_switch_countdown;
             if pending.is_some() {
-                // MotionFinished clears flag4 and checks the saved stop; the
-                // following SetAnimation checks it again (2BCFA0/2BCB40).
+                // Finishing a motion clears flag 4 and checks the saved stop;
+                // the following animation set checks it again.
                 plan.row.blend_flags &= !4;
                 plan = crate::animation_request_scheduler::battle_check_no_motion(
                     plan,
@@ -3926,11 +3925,10 @@ impl AnimationDriver {
                 else {
                     return Ok(());
                 };
-                // FinishedNextProcess2BD300 calls SetAnimationToMotionSwitch
-                // with no request: SetAnimation's flags are m_next+7|1
-                // (2BCCE4..2BCCF0), last written by StartingProcess2BD4C4
-                // from this Run's selected request (GetNext before Main),
-                // not the finished clip's own behaviour.
+                // Finishing hands over with no request: the setter's flags are
+                // the next request's flags with bit 0 set, last written by the
+                // starting pass from this update's selected request (taken
+                // before the main pass), not the finished clip's own behaviour.
                 let current = actor
                     .animation
                     .field_immediate
@@ -3967,7 +3965,7 @@ impl AnimationDriver {
         Ok(())
     }
 
-    /// Publish main pose/root, then secondary pose, then clone outputs. Native
+    /// Publish main pose/root, then secondary pose, then clone outputs. The
     /// main finish cleanup belongs after this phase, preserving final motion.
     pub(crate) fn publish_actor_tick(
         &mut self,
@@ -4070,8 +4068,8 @@ impl AnimationDriver {
         Ok(())
     }
 
-    /// Qualified source-less provider compatibility. Shared actors execute
-    /// the USA attachment tail synchronously and never enter this path.
+    /// Qualified source-less provider compatibility. Shared actors run the
+    /// attachment tail synchronously and never enter this path.
     fn attach_sub_animation(
         &mut self,
         actors: &mut ActorStore,
@@ -4272,7 +4270,7 @@ impl AnimationDriver {
         }
         // A partial write needs the attached model's persistent renderer
         // owner. With that owner, apply_colour_sample checks the ordered
-        // channel sidecar and writes only the native lanes before overlay.
+        // channel sidecar and writes only the authored lanes before overlay.
         if self.accuracy == crate::accuracy::AccuracyPolicy::Strict
             && colours.is_none()
             && (0..sub_pose.len()).any(|track| {
@@ -4374,7 +4372,7 @@ impl AnimationDriver {
             selected.source == crate::animation_request_scheduler::RequestSource::Immediate;
         let lasting = selected.request;
         let request = lasting.request;
-        // Deferred replay precedes the native protected-direct gate.
+        // Deferred replay precedes the protected-direct gate.
         if actor.animation.direct_motion_count != 0 && !selected.clear_direct_count {
             return Ok(false);
         }
@@ -4399,9 +4397,9 @@ impl AnimationDriver {
         } else {
             30
         };
-        // StartingProcess2BD38C..2BD3A8 takes m_now from the running clip
-        // whatever its slot; SetAnimationToMotionSwitch2BCC78..2BCCBC keeps
-        // it only when both its real index and slot match the next request.
+        // The starting pass takes the current motion from the running clip
+        // whatever its slot; the motion-switch handoff keeps it only when both
+        // its real index and slot match the next request.
         let same_slot = running.is_some_and(|block| block.slot == resolution.slot);
         let (now, now_group) = running
             .map(|block| ((block.index % stride) as u8, (block.index / stride) as u8))
@@ -4410,11 +4408,10 @@ impl AnimationDriver {
             return Ok(false);
         };
         if resolution.processor == EzProcessor::Battle {
-            // MotionSwitch_GetNext 2BB39C runs StartingProcess for the selected
-            // request every Run, and StartingProcess 2BD354..2BD474 rebuilds
-            // m_next from it. A stop held by an earlier request (flag 4,
-            // m_next+0xC) is not kept: only MotionFinished 2BCFA0 plays the
-            // m_next the latest Run left held.
+            // The starting pass runs for the selected request every update and
+            // rebuilds the next motion from it. A stop held by an earlier
+            // request (flag 4) is not kept: only a finished motion plays the
+            // next motion the latest update left held.
             let plan = crate::animation_request_scheduler::battle_motion_plan(
                 now,
                 now_group,
@@ -4527,8 +4524,8 @@ impl AnimationDriver {
             same_slot,
             lasting.pending_blend.and_then(pending_blend_flags),
         );
-        // MakeNext2BD200..2BD28C permits the crossing between walking group
-        // families3/4 for one check. Missing start2BC890..2BC95C owns two checks.
+        // Building the next motion permits the crossing between walking group
+        // families 3/4 for one check. A missing start owns two checks.
         let missing_start = now == 1
             && resolution.motion == 2
             && request.flags & 1 == 0
@@ -4552,7 +4549,7 @@ impl AnimationDriver {
                     resolution.motion,
                 )
                 .is_some_and(|row| matches!(row.start_motion, 5 | 6));
-            // No/single stop returns before the native countdown check.
+            // No/single stop returns before the countdown check.
             if requested_stop && (presence >> 2) & 3 <= 1 {
                 false
             } else if actor.animation.field_switch_countdown != 0 {
@@ -4573,17 +4570,17 @@ impl AnimationDriver {
                 state.pending_blend = None;
             }
         }
-        // The pending blend is already in the row; CheckNoMotion replaced it
-        // only where it rewrote the row (a missing start or stop).
+        // The pending blend is already in the row; the no-motion check replaced
+        // it only where it rewrote the row (a missing start or stop).
         let Some(plan) = plan else {
             return Ok(false);
         };
         let blend_flags = plan.row.blend_flags;
         let blend_frames = plan.row.blend_frames;
         if hold_stop {
-            // CheckNoMotion_MoveStop2BCAE0..2BCAFC inhibits SetAnimation until
-            // FinishedNextProcess clears flag4. Preserve this selected row;
-            // a lasting idle alone must not override the ordinary successor.
+            // The move-stop no-motion check inhibits the setter until the
+            // finish pass clears flag 4. Preserve this selected row; a lasting
+            // idle alone must not override the ordinary successor.
             actors.get_mut(id).unwrap().animation.field_pending_stop = Some(FieldStopTransition {
                 plan,
                 request_flags: request.flags,
@@ -4661,10 +4658,10 @@ impl AnimationDriver {
         self.drive_field_lasting(actors, assets, id, false)
     }
 
-    /// The processor's CheckNoMotion_Move 2BC890 stand-in for a parked block
-    /// whose clip resolved nothing. A direct request only reaches it when it
-    /// was queued while its set was still loading: with the set's bytes on
-    /// hand, [`Self::direct_clip_refused`] already refused it at park.
+    /// The processor's no-motion move for a parked block whose clip resolved
+    /// nothing. A direct request only reaches it when it was queued while its
+    /// set was still loading: with the set's bytes on hand,
+    /// [`Self::direct_clip_refused`] already refused it at park.
     fn no_motion_move(
         &mut self,
         actors: &mut ActorStore,
@@ -4748,10 +4745,10 @@ impl AnimationDriver {
         }
         let Some(address) = self.address_of(actors, id, parked) else {
             // An empty animation slot is a completed failed lookup, not an
-            // asynchronous load. USA GetSafController28C880 returns null;
-            // ChangeAnimation_sub28C2EC..28C32C consumes that queued request.
-            // Retrying it forever holds character waits (including Life) even
-            // when the outgoing animation is an otherwise settled loop.
+            // asynchronous load: the controller lookup returns null and the
+            // change consumes that queued request. Retrying it forever holds
+            // character waits (including Life) even when the outgoing animation
+            // is an otherwise settled loop.
             if let Some(actor) = actors.get_mut(id)
                 && actor.file.is_some()
                 && actor.animation_slot(parked.slot).is_none()
@@ -4994,10 +4991,9 @@ impl AnimationDriver {
         self.root_endpoint.prepare(actor.animation.pose.len())?;
         self.root_endpoint.controller_nonnegative_applied =
             actor.animation.main_pose.controller_nonnegative_applied();
-        // USA SetOneValue220290 and SetValues220100 both evaluate through
-        // SetValue2203F0, so the switch sample (28CD88..28CD98) of a clip
-        // still in its complement reads the ramp SetAutoComplement229B90
-        // stamped. The proxy baseline advanced along that ramp (28D400..28),
+        // Single- and multi-value sampling share one evaluation path, so the
+        // switch sample of a clip still in its complement reads the ramp the
+        // auto-complement stamped. The proxy baseline advanced along that ramp,
         // and an unblended endpoint would fold the snapshot-to-key0 span.
         let blending = frame < 0.0 && actor.anim.blend() > 0.0;
         let sampled = actor.animation.controller_source(address).sample(
@@ -5148,9 +5144,10 @@ impl AnimationDriver {
         let blend = if blending { actor.anim.blend() } else { 0.0 };
         let root_position_track = actor.animation.root_track;
         let root_rotation_track = actor.animation.root_rotation_track;
-        // Default +91 bit2-clear Main evaluates the full controller list at
-        // the live counter. Endpoint travel was folded separately before the
-        // marker/finish phase; it must not replace this final root sample.
+        // By default (halt bit 2 clear) the main pass evaluates the full
+        // controller list at the live counter. Endpoint travel was folded
+        // separately before the marker/finish phase; it must not replace this
+        // final root sample.
         let Some(actor) = actors.get_mut(id) else {
             return Ok(action);
         };
@@ -5450,20 +5447,20 @@ impl AnimationDriver {
         let Some(actor) = actors.get_mut(id) else {
             return;
         };
-        // USA28AE74/88 checks the live handler and differ bit only;
-        // the surrounding manager captured visibility/halt admission.
+        // Only the live handler and differ bit are checked; the surrounding
+        // manager captured visibility/halt admission.
         let applies = actor.render.differential_motion && actor.data_attached;
         let delta = actor.animation.root_delta;
         if applies && delta != [0.0; 3] {
-            // USA28AE90..28AFBC accumulates the original 3D delta length,
-            // before any matrix transform. At100000 it resets, not wraps.
+            // Accumulates the original 3D delta length, before any matrix
+            // transform. At 100000 it resets, not wraps.
             let distance = crate::movement::length3(delta);
             if distance != 0.0 {
                 let total = actor.walking_distance + distance;
                 actor.walking_distance = if total < 100_000.0 { total } else { 0.0 };
             }
 
-            // 28AF18..28AF94 transforms through the handler's +0x90 (slope too).
+            // Transformed through the handler's matrix (slope too).
             let world = actor
                 .animation
                 .world_root_delta_in_frame(&actor.world_matrix());
@@ -5473,9 +5470,9 @@ impl AnimationDriver {
         if applies {
             actor.animation.reflected_posture = actor.placement.posture;
         }
-        // ReflectCharaDiffer28B0D0 consumes the character translation differ
-        // even when the handler/differ application gate refused it.
-        // CharacterAnim's separate root_delta remains the next blend's input.
+        // Reflecting the differ consumes the character translation differ even
+        // when the handler/differ application gate refused it. CharacterAnim's
+        // separate root_delta remains the next blend's input.
         actor.animation.root_delta = [0.0; 3];
         actor.animation.root_delta_world_space = false;
         actor.animation.root_delta_native_frame = false;
@@ -5483,7 +5480,7 @@ impl AnimationDriver {
 
     /// Record the root proxy track a provider identified for a clip.
     ///
-    /// The engine reads `[anim+0x1A0]` out of the root proxy object; which FAS
+    /// The engine reads the root motion out of the root proxy object; which FAS
     /// track drives it is a property of the package, so the provider — which is
     /// the only side that has parsed the package — names it.
     pub fn set_root_track(&mut self, actors: &mut ActorStore, id: ActorId, track: Option<usize>) {
@@ -5530,7 +5527,7 @@ pub struct ResolvedClip {
     pub root_rotation_track: Option<usize>,
     /// The package's largest key time, for a report that wants to say why a
     /// clip ends when it does. `duration` is the play length and keys routinely
-    /// run past it (`animation-sampling.md`).
+    /// run past it.
     pub last_key_frame: f32,
 }
 
@@ -5572,7 +5569,7 @@ impl AnimationDriver {
         let mut state = crate::animation_colour::ModelColourState::new(layout)?;
         if let Some(birth) = renderer_constructors {
             state.initialize_renderer_constructors(birth);
-            // CCharacter.SetSsfData28BA00 follows CreateTree with false.
+            // A character's SSF tree is created with persistence off.
             state.set_persistence_all(false);
         }
         if state.layout.nodes.iter().any(|node| {
@@ -5750,7 +5747,7 @@ fn fold_rotation(left: Option<[f32; 4]>, right: Option<[f32; 4]>) -> Option<[f32
     }
 }
 
-/// Native marker bounds and outgoing motion retained across callbacks.
+/// Marker bounds and outgoing motion retained across callbacks.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct MainMarkerPhase {
     pub previous: f32,
@@ -5767,8 +5764,9 @@ impl MainMarkerPhase {
         self.state = TickState::Playing;
         self.reenter = false;
     }
-    /// Debug2A3FE4 changes s1 alone; saved f24/s2 survive a ring callback.
-    /// The ring reread at2A40A0 can also supply a finish-created successor.
+    /// A marker callback changes only the tick state; the saved frame values
+    /// survive it. Rereading the ring can also supply a finish-created
+    /// successor.
     pub(crate) fn reread_marker_ring(&mut self, anim: &crate::complement::CharacterAnim) {
         if anim.flags() & crate::complement::running_flags::RING_CLEARED != 0 {
             self.state = TickState::Switch(SwitchArm::ForcedReplace);

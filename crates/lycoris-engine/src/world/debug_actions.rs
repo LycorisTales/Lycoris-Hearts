@@ -1,5 +1,4 @@
-//! Debug-build step2_99 actions and their native field consumers.
-//! Evidence: inventory/pause-debug-2026-10-01/debug-runtime-evidence.md.
+//! Debug menu actions and their field consumers.
 use super::{
     EventAssets, SessionEvent, World, WorldHost, field_transition_runtime::FieldTransition,
 };
@@ -34,7 +33,7 @@ impl World {
             avoid_enemies,
             show_all_friends,
             show_processing_status: self.debug_runtime.native_flags & PROCESSING_STATUS_FLAG != 0,
-            // FuncKameGetRadiTime always reads clock zero, regardless of bit29.
+            // The time action always reads clock zero, regardless of bit 29.
             time: self.debug_clock_parts(),
             time_running: self.map.world_clock.running
                 [usize::from(self.map.world_clock.selected & 1)],
@@ -52,7 +51,7 @@ impl World {
         match command {
             DebugMenuCommand::ChangeMap(map) => self.debug_request_map(assets, map),
             DebugMenuCommand::ToggleHeroSpeed => {
-                // FuncKushiHeroSpeedChange458C20 writes saved event flag507.
+                // The hero speed change writes saved event flag 507.
                 let on = !interpreter.flags.get(507);
                 interpreter.flags.set(507, on);
                 if let Some(seed) = self.session_seed.as_mut() {
@@ -88,7 +87,7 @@ impl World {
             DebugMenuCommand::ExecuteScript { file, script } => {
                 self.debug_menu
                     .set_debug_script_selection(file, Some(script));
-                // FuncHoshiTestScriptRun454C00 deletes both slots only on bit19.
+                // The test script run deletes both slots only on bit 19.
                 if self.debug_runtime.native_flags & (1 << 19) != 0 {
                     for slot in 0..2 {
                         let released = self.delete_background_data(slot)?;
@@ -119,7 +118,7 @@ impl World {
                     0,
                     0.0,
                 )?;
-                // Native SetScriptNumber returns a slot >=0 only if still live.
+                // Starting a script returns a slot >= 0 only if still live.
                 if outcome.slot.is_some() {
                     interpreter.flags.set(8000, true);
                     if let Some(seed) = self.session_seed.as_mut() {
@@ -176,7 +175,7 @@ impl World {
                 .is_some_and(|seed| seed.state.flags.get(0) || seed.state.flags.get(99))
     }
 
-    /// FuncKushiMapChange45B3E0: only stage slot1 and raise bit12 here.
+    /// The map change: only stage slot 1 and raise bit 12 here.
     fn debug_request_map(&mut self, assets: &mut dyn EventAssets, map: u16) -> io::Result<()> {
         if self.map.displayed.is_none()
             || self.debug_runtime.native_flags & MAP_CHANGE_FLAG != 0
@@ -191,9 +190,9 @@ impl World {
         }
         self.debug_runtime.native_flags |= MAP_CHANGE_FLAG;
         if map == 0 {
-            // LoadData28B924..BAA8 reads maptest.dat for map0 while bit12 is
-            // set. It writes slot1's map1000 before the read, then clears
-            // bit12 on failure without deleting the prior slot resource.
+            // Loading reads maptest.dat for map 0 while bit 12 is set. It
+            // writes slot 1's map 1000 before the read, then clears bit 12 on
+            // failure without deleting the prior slot resource.
             let mut slots = self.map.slots.slots().clone();
             slots[1].map = 1000;
             self.map.slots = crate::background::BackgroundSlots::from_slots(slots);
@@ -223,7 +222,7 @@ impl World {
         )
     }
 
-    /// CGame::Step2 debug3B8678..3B876C consumes the request before Step3.
+    /// The game's step 2 consumes the request before step 3.
     /// Called at the same field boundary that owns walked exits.
     pub fn poll_debug_map_change(&mut self) {
         if self.debug_runtime.native_flags & MAP_CHANGE_FLAG == 0 {
@@ -316,14 +315,14 @@ impl World {
             actor.placement.posture = posture;
             actor.rotate.set_chara_posture(posture);
         }
-        // Native rearms rail even if the selected table entry is empty.
+        // The game rearms the rail even if the selected table entry is empty.
         if changed {
             self.pending_rail_arm = true;
         }
     }
 
-    /// FuncKushiStandPosList45A638..A68C explicitly runs these owners while
-    /// the field task remains paused. The caller also invokes this on exit.
+    /// The stand-position list runs these owners while the field task
+    /// remains paused. The caller also invokes this on exit.
     pub fn run_debug_stand_preview(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -390,7 +389,7 @@ impl World {
     fn debug_toggle_free_camera(&mut self) -> io::Result<()> {
         if self.debug_runtime.free_camera.take().is_some() {
             self.debug_runtime.native_flags &= !FREE_CAMERA_FLAG;
-            // The native destructor restores the previous active camera.
+            // The task's destructor restores the previous active camera.
             let input = self.camera_system.tick_input_for_option(
                 0.0,
                 self.camera_system.display_option,
@@ -433,9 +432,9 @@ impl World {
         Ok(())
     }
 
-    /// CDebugFreeCameraTask::Run456AF0. This task remains runnable during Pause.
-    /// Native level3 runs after SceneAfter's managers. Text is submitted before
-    /// controls, including when the previous-ready gate returns early.
+    /// The debug free camera task. It remains runnable during pause, at level
+    /// 3 after the scene's managers. Text is submitted before controls,
+    /// including when the previous-ready gate returns early.
     pub fn run_debug_free_camera(&mut self, pad: Ps2PadState, sync: f32) {
         let menu_ready = self.debug_menu.is_open();
         let paused = self.in_game_pause.holds_simulation();
@@ -479,14 +478,13 @@ impl World {
                 .unwrap_or(camera.eye);
             camera.target = self.camera_system.system.target().world_position();
             camera.lens = *self.camera_system.system.lens();
-            // 457144 branches directly to the task return. The adoption Run
-            // does not update previous-ready, repeat, movement or lens mode.
+            // The task returns directly. The adoption run does not update
+            // previous-ready, repeat, movement or lens mode.
             return;
         }
         let held = if pad.connected { pad.held } else { 0 };
-        // Task+30 is zero for FuncKushiFreeCamera. With previous ready4,
-        // every held button suppresses input until an all-buttons-up sample.
-        // This is the native protection against menu presses moving the copy.
+        // With the previous ready state 4, every held button suppresses input
+        // until an all-buttons-up sample, so menu presses do not move the copy.
         if camera.last_menu_ready && held != 0 {
             return;
         }
@@ -509,7 +507,7 @@ impl World {
                 camera.lens_mode = true;
             }
             if pulse & pad::R3 != 0 {
-                // Retail host0: fopen is allowed to fail. Retain the task's
+                // The host file open is allowed to fail. Retain the task's
                 // numbering effect and expose that unavailable host operation.
                 camera.export_number = camera.export_number.wrapping_add(1);
                 self.note_once("session.debug.free_camera_host_export", "The native free camera requested a host0 camera-position export; this runtime has no PS2 HostFS mount.".to_owned(), None);
@@ -517,14 +515,14 @@ impl World {
         }
     }
 
-    /// CDebugFreeCameraTarget::Run458450, native level12 after controls. Pause
-    /// does not gate the target. Changes compare lengths, not displacement.
+    /// The free camera target, at level 12 after controls. Pause does not gate
+    /// the target. Changes compare lengths, not displacement.
     pub fn run_debug_free_camera_target(&mut self) -> io::Result<()> {
         let Some(camera) = self.debug_runtime.free_camera.as_mut() else {
             return Ok(());
         };
-        // ObjectManagerKicker level10 caches this pose before Target level12
-        // changes its root quaternion; next Paint copies this cached matrix.
+        // The object manager (level 10) caches this pose before the target
+        // (level 12) changes its root quaternion; the next paint copies it.
         camera.cached_marker = DebugFreeCameraMarker {
             position: camera.target,
             quaternion: camera.marker_quaternion,
@@ -553,8 +551,9 @@ impl World {
         Ok(())
     }
 
-    /// Coherent next-Paint output: level8 camera and level10 cached marker
-    /// pose follow controls; target12's alpha is prepared on that next Paint.
+    /// Coherent next-paint output: the level 8 camera and level 10 cached
+    /// marker pose follow controls; the level 12 target's alpha is prepared on
+    /// that next paint.
     pub fn debug_free_camera_frame(&self) -> Option<DebugFreeCameraFrame> {
         self.debug_runtime
             .free_camera
@@ -568,7 +567,7 @@ impl World {
     }
 
     /// Replace only the visible active-camera output. The scene camera keeps
-    /// its native animation/rail state and is restored by the task destructor.
+    /// its own animation/rail state and is restored by the task destructor.
     pub fn publish_debug_camera_output(&mut self, sync: f32) -> io::Result<()> {
         let Some(camera) = self.debug_runtime.free_camera.as_mut() else {
             return Ok(());
@@ -602,7 +601,7 @@ impl World {
         Ok(())
     }
 
-    /// Lens on the active native camera, including the temporary copied camera.
+    /// Lens on the active game camera, including the temporary copied camera.
     pub fn active_camera_lens(&self) -> &crate::camera_runtime::CameraLens {
         self.debug_runtime
             .free_camera
@@ -623,7 +622,7 @@ fn vector_length(value: [f32; 3]) -> f32 {
     ((value[0] * value[0] + value[1] * value[1]) + value[2] * value[2]).sqrt()
 }
 
-/// CQuaternion::Euler1FD2B0 uses the native table trig and signed X/Y axes.
+/// The quaternion from Euler angles uses the table trig and signed X/Y axes.
 fn debug_marker_euler(euler: [f32; 3]) -> io::Result<[f32; 4]> {
     let normalize = |value: [f32; 4]| {
         let scale = 1.0

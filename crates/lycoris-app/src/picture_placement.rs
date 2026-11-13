@@ -1,25 +1,12 @@
-//! **One** placement rule for every picture the application shows.
+//! One placement rule for every picture the application shows: the picture is
+//! the largest box of its own aspect that fits the area it is given, centred
+//! in that area; what is left over is the letterbox.
 //!
-//! Before this module each picture kind placed its outer canvas independently.
-//! The 3-D cutscene picture centred that canvas only while fullscreen was on,
-//! and the movie left it wherever egui's cursor happened to be. The shared
-//! [`fit`] rule now centres the same 4:3 or 16:9 canvas in both hosts:
-//!
-//! > **The picture is the largest box of its own aspect that fits the area it
-//! > is given, centred in that area; what is left over is the letterbox.**
-//!
-//! That is the same sentence [`lycoris_render::view::letterbox_viewport`]
-//! implements for the *capture* path — the offscreen target's viewport
-//! restriction — and [`fit`] is asserted against it
-//! (`the_widget_fit_is_the_capture_viewport_rule`), so the picture the window
-//! shows and the picture a `--play-capture` writes are placed by the same
-//! arithmetic in points and in pixels.
-//!
-//! [`show`] draws a single texture into that outer placement. The 3-D presenter
-//! uses it with the source rectangle inside its offscreen target. Movies use
-//! [`fit`] for the same outer canvas, then draw the console's clipped forty-strip
-//! mesh inside it (`movie_view::movie_strips`); that engine geometry cannot be
-//! represented by one source rectangle.
+//! [`fit`] is asserted against [`lycoris_render::view::letterbox_viewport`],
+//! the capture path's viewport rule, so the window and a `--play-capture` place
+//! the picture by the same arithmetic. [`show`] draws a single texture into
+//! that placement; movies use [`fit`] for the outer canvas and draw their
+//! clipped forty-strip mesh inside it (`movie_view::movie_strips`).
 
 use egui::{Rect, Sense, Ui, Vec2, pos2, vec2};
 
@@ -27,7 +14,7 @@ use egui::{Rect, Sense, Ui, Vec2, pos2, vec2};
 /// texture pixels: `[x, y, width, height]`.
 ///
 /// The 3-D presenter renders into a 16:9 offscreen target and letterboxes the
-/// console's picture inside it, so its content rectangle is
+/// game picture inside it, so its content rectangle is
 /// [`content_rect`]'s. `None` means an unframed texture uses its whole raster.
 pub type ContentRect = Option<[u32; 4]>;
 
@@ -79,11 +66,8 @@ pub fn content_uv(texture: [u32; 2], content: ContentRect) -> Rect {
 
 /// One picture, placed.
 ///
-/// * `area` — what the layout gives the picture. Fullscreen viewing hands over
-///   the whole panel, so the bars are equal on all four sides; a windowed view
-///   hands over the full width and the picture's own height, so the read-outs
-///   that follow it keep their room. Which area is layout; the placement
-///   inside it is this function, and it is the same one either way.
+/// * `area` — what the layout gives the picture: the whole panel when
+///   fullscreen, or the full width and the picture's own height when windowed.
 /// * `aspect` — the outer canvas width:height: the 4:3 or 16:9 the user
 ///   selected.
 /// * `content` — see [`ContentRect`].

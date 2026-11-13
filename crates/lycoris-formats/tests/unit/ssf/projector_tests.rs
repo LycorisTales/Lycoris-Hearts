@@ -1,9 +1,9 @@
 use super::*;
 
-/// CSsfHandler::CreateTree USA 23D180..23D24C and its second pass
-/// 23EFE8..23F0F4: each parameter byte lands in its CProjector field, and a
-/// texture reference of kind 1 names a global texture while any other kind
-/// embeds the CTpfcFile 0x30 bytes into the reference.
+/// Building an SSF projector tree, in two passes: each parameter byte lands in
+/// its projector field, and a texture reference of kind 1 names a global
+/// texture while any other kind embeds the TPFC file's 0x30 bytes into the
+/// reference.
 #[test]
 fn a_projector_parameter_block_reads_every_createtree_field() {
     let mut payload = vec![0u8; 0x80];
@@ -25,7 +25,7 @@ fn a_projector_parameter_block_reads_every_createtree_field() {
     payload[0x2c] = 0;
     payload[0x2d] = 1;
     payload[0x2e] = 0;
-    // Reference kind 1 at +0x40: SearchTextureGlobal(+0x48, +0x4C).
+    // Reference kind 1 at +0x40: a global texture looked up by +0x48 and +0x4C.
     payload[0x44..0x46].copy_from_slice(&1u16.to_le_bytes());
     payload[0x48..0x4c].copy_from_slice(&0x1111_2222u32.to_le_bytes());
     payload[0x4c..0x50].copy_from_slice(&0x3333_4444u32.to_le_bytes());
@@ -62,7 +62,7 @@ fn a_projector_parameter_block_reads_every_createtree_field() {
         }
     );
 
-    // 23F08C: +0x2A non-zero takes the multipass texture and attaches none.
+    // A non-zero +0x2A takes the multipass texture and attaches none.
     payload[0x2a] = 2;
     let record = ProjectorRecord::parse(&payload, 0x1000).unwrap();
     assert_eq!(
@@ -70,14 +70,14 @@ fn a_projector_parameter_block_reads_every_createtree_field() {
         ProjectorTextureSource::Multipass { one_based_index: 2 }
     );
 
-    // 23F084: a zero +0x0C offset skips the texture, +0x2A included.
+    // A zero +0x0C offset skips the texture, +0x2A included.
     payload[0x0c..0x10].copy_from_slice(&0u32.to_le_bytes());
     let record = ProjectorRecord::parse(&payload, 0x1000).unwrap();
     assert_eq!(record.texture, ProjectorTextureSource::None);
 }
 
-/// MakeProjectionMatrix USA 217C70..217C98 reads the log2 width and height
-/// from `+0x0E`/`+0x0F` of the header the TPFC `+0x10`'s `+0x0C` points at.
+/// The projection matrix reads the log2 width and height from `+0x0E`/`+0x0F`
+/// of the header the TPFC `+0x10`'s `+0x0C` points at.
 #[test]
 fn a_tpfc_file_gives_its_log2_texture_size() {
     let mut package = vec![0u8; 0x80];
@@ -87,10 +87,9 @@ fn a_tpfc_file_gives_its_log2_texture_size() {
     assert_eq!(tpfc_size_log2(&package, 0x20).unwrap(), [7, 6]);
 }
 
-/// CTextureOrderAnimation::InitializeDirect USA 26A4E0 walks the TPFC chain
-/// to its FISA segment; SetTexture 26A3E0 picks the entry by subtracting
-/// durations from `frame mod total`, running odd cycles backwards in mode 1
-/// and holding the ends in mode 2.
+/// Texture order animation walks the TPFC chain to its FISA segment and picks
+/// the entry by subtracting durations from `frame mod total`, running odd
+/// cycles backwards in mode 1 and holding the ends in mode 2.
 #[test]
 fn a_projector_flip_book_selects_its_frame_like_settexture() {
     let mut package = vec![0u8; 0x60];

@@ -104,8 +104,8 @@ impl SaveLoadIo {
                         bytes,
                         decision,
                     } => store.save_native(slot, &bytes, decision).map(|outcome| {
-                        // The save file stays as a PS2 writes it; the active
-                        // mods are listed beside it.
+                        // The save file keeps the game's own format; the
+                        // active mods are listed beside it.
                         if outcome == SaveOutcome::Saved
                             && let Ok(path) = store.slot_path(slot)
                         {

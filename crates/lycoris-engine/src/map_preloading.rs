@@ -1,7 +1,7 @@
 //! Passive prediction from authored data, never a gameplay interpreter.
-//! USA Warp OnPush3A67F0 accepts a point; winRun3A46B8 publishes point+2.
+//! The warp window accepts a point and publishes its result (the point + 2).
 //! The caller copies that result, rejects cancel, subtracts a literal and
-//! seeks a marker whose first instruction requests a map (Command40).
+//! seeks a marker whose first instruction requests a map (command 0x40).
 use crate::commands::DecodedCommand as Command;
 use lycoris_formats::evd::Script;
 use std::sync::Arc;
@@ -43,8 +43,8 @@ fn window(c: &Command, message: u32) -> bool {
 
 /// Recognize a bounded result-to-marker slice. Every local and destination is
 /// discovered from the payload. Unsupported control/data flow is a hint miss;
-/// it cannot affect the actual script's later native load. No flags, locals,
-/// conditions, RNG, script cursor, window result or world state are modified.
+/// it cannot affect the script's later load. No flags, locals, conditions,
+/// RNG, script cursor, window result or world state are modified.
 pub fn warp_destination(payload: &[u8], start: usize, accepted: i32) -> Option<u32> {
     if accepted < 2 {
         return None;
@@ -85,7 +85,7 @@ pub fn warp_destination(payload: &[u8], start: usize, accepted: i32) -> Option<u
     }
     let cancel = read(next(&copy))?;
     let accept = read(next(&cancel))?;
-    // This is a structural proof of the accepted branch: the native result
+    // This is a structural proof of the accepted branch: the window result
     // is greater than 1, so the cancel equality cannot take it.
     if !comparison(&cancel, 2, local, 1) || !comparison(&accept, 2, 0x6000_0000 | local, 1) {
         return None;

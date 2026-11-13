@@ -1,6 +1,5 @@
-//! Live CGame start, after combat or a field reload outside it (GameMode 1
-//! with no live field row). USA step1_01 TaskStart385580,
-//! Step0 384ED0 and Step1 384B90; source preparation precedes Run.
+//! Live game start, after combat or a field reload outside it (game mode 1 with
+//! no live field row). Source preparation precedes the update.
 use super::*;
 use crate::message::window::Overlay;
 use crate::{
@@ -55,11 +54,12 @@ impl World {
                 "field restart requires completed person schedule data",
             ));
         }
-        // LoadCharaPutGroupData's completed source is the Step0 state1 gate.
+        // The completed character-placement group source is the first step's
+        // state-1 gate.
         let groups = assets.chara_put_groups()?.ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                "field restart requires completed CharaPutGroupData",
+                "field restart requires the completed character-placement group data",
             )
         })?;
         self.chara_put_manager.prepare(Some(&groups))?;
@@ -77,10 +77,9 @@ impl World {
             ));
         }
         self.application.flags_176 &= !0x78;
-        // TaskStart3855B4 zeroes the HeroProcess smoke accumulator.
+        // Task start zeroes the hero smoke accumulator.
         self.hero_speed_smoke_timer = 0.0;
-        // CGame::TaskStart 385598..3855B4 also zeroes +0x14/+0x18 (Step5)
-        // and the +0x24/+0x28 lockout timers.
+        // Task start also zeroes the step-5 timers and the lockout timers.
         self.application.field_game.task_start();
         self.field_transition = None;
         self.event_leave = crate::event_leave::EventLeaveManager::default();
@@ -89,7 +88,7 @@ impl World {
         Ok(())
     }
 
-    /// TaskEnd removes the field managers while leaving person records alive.
+    /// Ending the field task removes the field managers while leaving person records alive.
     pub fn battle_retire_field_task(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -97,7 +96,7 @@ impl World {
     ) -> io::Result<()> {
         self.retire_field_chara_put_manager();
         self.exit_field_effect_resources();
-        // USA385550 EnablePersonManager(false) follows CFieldEffectManager::Exit.
+        // Disabling the person manager follows the field effect manager's exit.
         self.release_person_character_slots(assets, interpreter)?;
         self.field_active = false;
         self.battle.field_boot = None;
@@ -129,14 +128,14 @@ impl World {
                         "field restart has no source-qualified native display dimensions",
                     )
                 })?;
-                // 384F14 SetDefaultCameraPara 27AF70 sizes the lens from
-                // DB+0x3C6C/+0x3C6E, the 576x416 draw buffer, not the display.
+                // The default camera parameters size the lens from the 576x416
+                // draw buffer, not the display.
                 *self.camera_system.system.lens_mut() =
                     crate::camera_runtime::CameraLens::background_defaults(
                         dimensions.draw[0] as i16,
                         dimensions.draw[1] as i16,
                     );
-                // 384F24 clears Radi+0x580, 384F4C Radi+0x177 bit1.
+                // Clear the stick-as-D-pad word and bit 1 of the app flags.
                 *self.stick_as_dpad_mut() = 0;
                 self.system_parameters =
                     system_parameters::SystemParameterState::from_app_flags_177(
@@ -160,43 +159,41 @@ impl World {
                         action: row[3],
                     }));
                 self.initialize_field_effect_resources(assets)?;
-                // 384FAC EnablePersonManager(true) only re-adds submanager
-                // 0x11. Schedules re-arm on the load route alone (3851A8);
-                // a battle return keeps each person's clock, and the map
-                // initializer's Command_41 (AllCheckMapInOut(1), 2D5AB0)
-                // recreates it at the stand saved on entry (2C3990..3B88).
+                // Enabling the person manager only re-adds its submanager.
+                // Schedules re-arm on the load route alone; a battle return
+                // keeps each person's clock, and the map initializer's script
+                // command 0x41 recreates it at the stand saved on entry.
                 self.initialize_person_records();
                 self.persons.retired = false;
                 self.field_active = true;
                 boot.stage = 1;
             }
             1 => {
-                // CharaPutGroupData is prepared separately from the outstanding
-                // hero/always-data files, which Step1 waits on below.
-                // USA384FE8 registers field class2 after its source load gate,
-                // on every state1 Run. A repeat re-links the listed manager
-                // after the last priority-0x80000000 member (2830B0, Insert
-                // 30FD60): the submanager list turns cyclic and the console
-                // never leaves its next walk.
+                // The character-placement groups are prepared separately from
+                // the outstanding hero/always-data files, which the next step
+                // waits on below. Field class 2 registers after its source load
+                // gate, on every state-1 update. A repeat re-links the listed
+                // manager after the last priority-0x80000000 member: the
+                // submanager list turns cyclic and its next walk never ends.
                 if self.chara_put_manager.registered() {
                     return Err(crate::accuracy::UnsupportedBehavior::new(
                         "FL02",
-                        "CGame Step0 state1 repeats AddCharacterSubManager on its listed CCharaPutManager; the console hangs in the cyclic submanager list",
+                        "field state 1 registers the already listed character-placement manager again; the game hangs walking the cyclic submanager list",
                         self.tick,
                     )
                     .into_error());
                 }
                 self.chara_put_manager.register();
-                // 384FF0..38502C reads and clears Radi+164 byte2 bit0;
-                // 385030..385044 sets DataCenter byte0 bit0.
+                // Read and clear config byte 2 bit 0; set the data center's
+                // byte 0 bit 0.
                 if let Some(seed) = self.session_seed.as_mut() {
                     boot.event_route = seed.state.config.bytes()[2] & 1 != 0;
                     seed.state.config.update_application_flag_byte(2, 1, 0)?;
                 }
                 self.model_resources.set_fast(true);
-                // 385048 routes on Radi+182: 1 new game, 2 load, 4 battle
-                // return. Every arm stores 3 (385348..385350); any other tag
-                // keeps Step0 at state1 (385068).
+                // Route on the game mode tag: 1 new game, 2 load, 4 battle
+                // return. Every arm stores 3; any other tag keeps the first
+                // step at state 1.
                 let tag = self.application.game_mode_tag;
                 self.application.game_mode_tag = 3;
                 if !matches!(tag, 1 | 2 | 4) {
@@ -205,9 +202,9 @@ impl World {
                 }
                 self.policy.hero_loaded_at_entry = true;
                 if tag == 1 {
-                    // 385070..3850A8: cfg+848/849 = 0/1, the 500/1 startup
-                    // event (+84C/+84E), then InitializeDefaultLiveFlags
-                    // 3813D0. HeroLoading waits for Step1 state0.
+                    // Config bytes 0x848/0x849 = 0/1, the 500/1 startup event,
+                    // then the default live flags. Hero loading waits for the
+                    // next step's state 0.
                     let config = &mut self
                         .session_seed
                         .as_mut()
@@ -249,7 +246,7 @@ impl World {
                         self.application.flags_174 |= 1;
                     }
                     if tag == 2 {
-                        // 385118/385158 SetConfigEventFlag(0, byte2 bit0).
+                        // Config event flag 0 takes byte 2 bit 0.
                         interpreter.flags.set(0, boot.event_route);
                         if let Some(seed) = self.session_seed.as_mut() {
                             seed.state.set_config_event_flag(0, boot.event_route);
@@ -257,16 +254,15 @@ impl World {
                     }
                     self.hero_loading(assets)?;
                     if tag == 2 {
-                        // 3851A8..385264 re-arms every scheduled person;
-                        // CTalk::LoadPrimitive 2EC6E0 is LoadPafFile(3, 2).
+                        // Re-arm every scheduled person; the talk primitives
+                        // load as PAF file (3, 2).
                         self.rearm_person_schedules();
                         self.application.request_talk_primitive();
                     } else {
-                        // 3852DC..385334, in this same Run: Radi+32C (the
-                        // initiating placement's life flag) goes through
-                        // SetLifeFlagState 381A10 after a list-1 result
-                        // (Radi+31C), and resets unless Radi+30B bit7 locks
-                        // the settings. A retained runtime holds the same word.
+                        // In this same update, the initiating placement's life
+                        // flag goes through the life-flag setter after a list-1
+                        // result, and resets unless the settings lock bit holds
+                        // it. A retained runtime holds the same word.
                         let setup = &mut self.battle_transition.preparation.decoded;
                         let flag = setup.settings.field_life_flag;
                         if flag != -1 {
@@ -299,7 +295,7 @@ impl World {
                 }
             }
             3 => {
-                // CheckLoading(0x3c): primitive texture, model, animation, BG.
+                // The load check, mask 0x3c: primitive texture, model, animation, BG.
                 let model_idle = self.model_reads_idle.ok_or_else(|| {
                     io::Error::other("field restart has no completed model-read readiness")
                 })?;
@@ -309,9 +305,9 @@ impl World {
                         .models()
                         .iter()
                         .any(|node| node.file.status & 0xf != 0)
-                    // IsAnmLoading2AB8E0 tests raw read bits 0..1, unlike
-                    // IsModLoading. Completed animation status4 is ready;
-                    // live actors' 0x3fc attachment bits still hold the gate.
+                    // Animation loading tests raw read bits 0..1, unlike model
+                    // loading. Completed animation status 4 is ready; live
+                    // actors' 0x3fc attachment bits still hold the gate.
                     || super::triggers::animations_loading(self)
                     || self
                         .actors
@@ -388,11 +384,11 @@ impl World {
                 if result.slot.is_some() {
                     self.application.flags_174 &= !1;
                     self.application.flags_176 |= 8;
-                    // USA384E74 releases the generic scene camera hold only
-                    // after SetScriptNumber accepted the authored event.
+                    // The generic scene camera hold is released only after the
+                    // authored event's script number was accepted.
                     self.clock_environment.camera_halted = false;
                     self.field_transition = None;
-                    // Step2 remains live: Command1C's map request must route
+                    // Step2 remains live: script command 0x1C's map request must route
                     // back into Step3, even after the battle scene has ended.
                     boot.stage = 6;
                 } else {
@@ -405,8 +401,8 @@ impl World {
                 self.battle.field_return = None;
             }
             6 => {
-                // USA384970..98C changes CGame Step2 to Step3 when Radi+174
-                // bit0 is set. Script liveness is not the completion predicate.
+                // Step 2 changes to step 3 when bit 0 of the app flags is set.
+                // Script liveness is not the completion predicate.
                 if self.application.flags_174 & 1 != 0 {
                     self.application.flags_176 &= !8;
                     self.begin_battle_return_step3();

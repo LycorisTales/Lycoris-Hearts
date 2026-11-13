@@ -45,7 +45,7 @@ fn a_clone_takes_the_sources_frame_and_no_root_motion() {
     );
     assert_eq!(
         cloned.animation.root_delta, [0.0; 3],
-        "0x002A1090: the clone's root-motion quadword stays zero"
+        "the clone's root-motion quadword stays zero"
     );
     let Some(origin) = store.get(source) else {
         panic!("the source is live");

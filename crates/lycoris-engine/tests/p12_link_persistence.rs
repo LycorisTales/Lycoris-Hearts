@@ -49,8 +49,8 @@ fn same_model_new_clip_keeps_link_and_world_restore_recovers_prior_candidate() -
     let original_digest = world.seeded_digest("snapshot".to_owned());
     let checkpoint = WorldState::capture(&world);
 
-    // A later same-model clip has no SetValue26. The native object retains
-    // the last valid +0x208 link rather than restoring its authored parent.
+    // A later same-model clip has no value-26 set. The object retains the last
+    // valid link rather than restoring its authored parent.
     let mut next = ActorPose::default();
     next.prepare(1)?;
     next.set_name(0, b"MoveBox");

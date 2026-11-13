@@ -1,8 +1,8 @@
 use super::*;
 #[test]
 fn manager_capture_precedes_bucket_eight_and_preserves_mixed_creation_order() {
-    // MakePaintingList0x00205E34..44 capture, bucket8 at+43C8, restore
-    // after it0x00205FCC. Sorted buckets outside8 remain untouched.
+    // The frame is captured just before sorted bucket 8 and restored after
+    // it. Sorted buckets other than 8 remain untouched.
     let objects = [
         (0, 0, 2),
         (7, 3, 9),

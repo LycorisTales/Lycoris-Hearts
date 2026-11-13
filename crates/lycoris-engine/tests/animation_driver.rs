@@ -20,7 +20,7 @@ use lycoris_engine::{
 };
 use std::io;
 
-/// Full World/driver Run consumes the pending Character+10 translation.
+/// A full World/driver update consumes the pending character translation.
 /// Verify that ownership separately while measuring the motion it applied.
 fn applied_root_step(actor: &Actor, before: [f32; 3]) -> [f32; 3] {
     assert_eq!(
@@ -46,7 +46,7 @@ fn create_with_set(id: u16, variant: u8, set_word: u32) -> Vec<u32> {
 
 use common::animation::animate;
 
-/// The same with argument bit 1, which carries `anim_float_a` — the blend `T`.
+/// The same with argument bit 1, which carries the blend `T`.
 fn animate_blended(
     id: u16,
     variant: u8,
@@ -406,7 +406,7 @@ impl EventAssets for TestAssets {
         _disk: lycoris_core::DiskIndex,
     ) -> io::Result<Option<PackageFacts>> {
         // The arithmetic pose fixture models a present RCAD with no Option
-        // class; an unanswered RCAD cannot qualify the native Option walk.
+        // class; an unanswered RCAD cannot qualify the Option walk.
         Ok(Some(
             self.facts.unwrap_or_else(common::no_optional_actor_facts),
         ))
@@ -1043,7 +1043,7 @@ fn two_parked_blocks_switch_in_ring_order_one_run_at_a_time() -> io::Result<()> 
 }
 
 // ---------------------------------------------------------------------------
-// The complement capture — engine evidence
+// The complement capture
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1186,7 +1186,7 @@ fn the_published_pose_keeps_per_axis_lanes_apart_from_whole_positions() -> io::R
     assert_eq!(lantern.pose.position_axis[0], None);
     assert_eq!(lantern.pose.position_axis[2], None);
     // The head-look stage runs between the pose and hierarchy evaluation and
-    // writes rotations only, so the lane survives it (`head-look.md`, D007).
+    // writes rotations only, so the lane survives it.
     assert!(
         session
             .diagnostics()
@@ -1308,7 +1308,7 @@ fn a_checkpoint_round_trip_restores_the_ring_cursors_and_complement() -> io::Res
 }
 
 // ---------------------------------------------------------------------------
-// The type-6 trigger — engine evidence
+// The type-6 trigger
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1320,7 +1320,7 @@ fn an_event_clip_holds_a_type_six_trigger_until_it_ends() -> io::Result<()> {
     words.extend(wait_trigger(6, 0x0001, selector(1141, 0)));
     words.extend(command(0x0f, 0, &[]));
     words.extend(command(0x00, 0, &[]));
-    // Five clip frames at `gfSyncCount == 1`.
+    // Five clip frames at a sync count of 1.
     let mut session = session_with(evd(&words), TestAssets::with_lengths(&[(2, 5.0)]))?;
     let mut released_at = None;
     for _ in 0..20 {
@@ -1343,7 +1343,7 @@ fn an_event_clip_holds_a_type_six_trigger_until_it_ends() -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Engine evidence — the Jack savestate
+// Loops, root travel and channel lanes
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1498,8 +1498,8 @@ fn a_forced_replace_inside_a_complement_folds_only_the_ramp_step() -> io::Result
             published.push(applied_root_step(actor, before_root_step));
         }
     }
-    // USA SetOneValue220290 reads the same complemented controller that
-    // SetValues220100 advanced the proxy along, so the switch folds one
+    // Single-value sampling reads the same complemented controller that
+    // multi-value sampling advanced the proxy along, so the switch folds one
     // 14-unit ramp step, never the unblended lane minus the ramp's value.
     let worst = published
         .iter()
@@ -1740,7 +1740,7 @@ fn a_main_switch_and_stop_animation_leave_the_sub_running_and_command_25_stops_i
         .ok_or_else(|| io::Error::other("no actor"))?;
     assert!(
         actor.animation.sub.running().is_none(),
-        "0x002F21B8 reaches StopSubAnimation (0x002A4BF0)"
+        "the stop reaches the sub animation"
     );
     assert!(
         actor.anim.running().is_some(),

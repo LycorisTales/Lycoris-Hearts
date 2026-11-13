@@ -86,15 +86,15 @@ fn a0(
     })
 }
 
-/// SetStsInvincible 39EA00..39EA18: bit 0 of Action+0x2C0 takes arg bit 7
-/// and the other bits stay.
+/// The invincibility setter: bit 0 of the action's status word takes arg
+/// bit 7 and the other bits stay.
 #[test]
 fn command_a0_mode_12_writes_the_status_invincible_bit() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     world.slot_defaults = (7, 0);
     let id = fighter(&mut world, 7, 0x301)?;
     action(&mut world, id).status_invincibility = 4;
-    // 2DA498: flag 220 clear ends the arm.
+    // Flag 220 clear ends the arm.
     a0(&mut world, &mut interpreter(false), 0x80 | 12, &[])?;
     assert_eq!(action(&mut world, id).status_invincibility, 4);
     let mut battle = interpreter(true);
@@ -102,14 +102,14 @@ fn command_a0_mode_12_writes_the_status_invincible_bit() -> io::Result<()> {
     assert_eq!(action(&mut world, id).status_invincibility, 5);
     a0(&mut world, &mut battle, 12, &[])?;
     assert_eq!(action(&mut world, id).status_invincibility, 4);
-    // The base Action's SetStsInvincible is empty.
+    // The base action's invincibility setter is empty.
     world.battle.plugins.get_mut(&id).unwrap().ids[2] = 0x300;
     a0(&mut world, &mut battle, 0x80 | 12, &[])?;
     assert_eq!(action(&mut world, id).status_invincibility, 4);
     Ok(())
 }
 
-/// MagicChargeCountDownStart 39ED50..39ED60: Action+0x2D2 moves 3 -> 4 and
+/// Starting the magic-charge countdown moves the charge state 3 -> 4 and
 /// any other state stays.
 #[test]
 fn command_a0_mode_13_starts_the_magic_countdown_from_state_three() -> io::Result<()> {
@@ -125,8 +125,8 @@ fn command_a0_mode_13_starts_the_magic_countdown_from_state_three() -> io::Resul
     Ok(())
 }
 
-/// 2DA250..2DA310: value 0xFF clears the collision attribute's top ten bits
-/// and takes the subject off every other battle character's re-hit locks.
+/// Value 0xFF clears the collision attribute's top ten bits and takes the
+/// subject off every other battle character's re-hit locks.
 #[test]
 fn command_a0_mode_11_detach_clears_collision_bits_and_other_rehit_locks() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
@@ -142,7 +142,7 @@ fn command_a0_mode_11_detach_clears_collision_bits_and_other_rehit_locks() -> io
     a0(&mut world, &mut interpreter(true), 11, &[0xff])?;
     assert_eq!(world.actors.get(subject).unwrap().floor.attribute, 3);
     assert!(action(&mut world, other).rehit_locks.is_empty());
-    // SieveByBtlChr's inverted set (3B9300..3B9310) leaves the subject out.
+    // The inverted battle-character sieve leaves the subject out.
     assert_eq!(action(&mut world, subject).rehit_locks.len(), 1);
     Ok(())
 }

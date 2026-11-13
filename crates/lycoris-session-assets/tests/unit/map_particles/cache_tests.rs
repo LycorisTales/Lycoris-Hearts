@@ -18,7 +18,7 @@ fn setting_map_00289e34_and_setonevalue_00233ff4_select_particle_clocks() {
         track_frame(None, b"P_fire", false, None, Some(12.0), &[]),
         None
     );
-    // A staged tree has no SAF clock: BackGroundProcess sets only slot 0.
+    // A staged tree has no SAF clock: the background update sets only slot 0.
     assert_eq!(
         track_frame(None, b"WLD_particle", true, None, None, &[]),
         None
@@ -45,8 +45,8 @@ fn setting_map_00289e34_and_setonevalue_00233ff4_select_particle_clocks() {
 
 #[test]
 fn play_table_row_drives_only_its_bound_node() {
-    // Map 68: EVA_Plight01 is authored twice; PlayAnimation resolved the copy
-    // at node 127, and the console leaves node 116's emitter at rate 0.
+    // Map 68: EVA_Plight01 is authored twice; playing the animation resolved
+    // the copy at node 127, and node 116's emitter stays at rate 0.
     let mut name = [0u8; 16];
     name[..12].copy_from_slice(b"EVA_Plight01");
     let objects = [lycoris_engine::world::map_object_animation::Frame {

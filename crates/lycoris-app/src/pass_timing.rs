@@ -1,17 +1,14 @@
 //! GPU time per render and compute pass, for finding what a higher
 //! resolution costs on a phone (`LYCORIS_GPU_PASS_TIMING=1`).
 //!
-//! Every pass writes a timestamp at its start and end
-//! (`timestamp_writes`). Apple GPUs support that, where timestamps inside an
-//! encoder (`gpu_timing`) are not. Each pass resolves its two values in its
-//! own encoder and reads them back after submission, so no frame waits.
-//! Switched off, a pass begins exactly as before.
+//! Every pass writes timestamps at its start and end (`timestamp_writes`,
+//! which Apple GPUs support where in-encoder timestamps are not) and reads
+//! them back after submission, so no frame waits.
 //!
-//! Every two seconds the log gets one `GPU passes` line: the game picture's
-//! size and samples, the frames shown and, per pass label, its GPU
-//! milliseconds per shown frame and passes per frame, largest first. A tile
-//! GPU overlaps neighbouring passes, so the parts can add up to more than a
-//! frame. Copies are not timed (Apple GPUs cannot time them).
+//! Every two seconds the log gets one `GPU passes` line: picture size and
+//! samples, frames shown and, per pass label, GPU milliseconds per shown frame
+//! and passes per frame, largest first. A tile GPU overlaps passes, so the
+//! parts can add up to more than a frame. Copies are not timed.
 use egui_wgpu::wgpu;
 use std::{
     collections::BTreeMap,

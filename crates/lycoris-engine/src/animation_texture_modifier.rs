@@ -1,4 +1,4 @@
-//! Selected-model SPF texture modifier ownership used by native SAF kind-2 rows.
+//! Selected-model SPF texture modifier ownership used by SAF kind-2 rows.
 //! This reader preserves the FPS attachment identity before any sampled value
 //! can be associated with a controller entry.
 use crate::animation_colour::ColourObjectId;
@@ -22,7 +22,7 @@ pub struct TextureModifierOwner {
     pub segment_offset: usize,
     pub record_offset: usize,
     pub slot: i32,
-    /// Native texture animation +0x3C, used by named palette AutoRate.
+    /// The texture animation's id, used by named palette AutoRate.
     pub id: u32,
     pub name: [u32; 2],
     pub value: TextureModifierValue,
@@ -90,7 +90,7 @@ impl TextureModifierLayout {
                                 scroll_record,
                             });
                         }
-                        Ok(None) => {} // Native attachment constructor finds no texture.
+                        Ok(None) => {} // The attachment constructor finds no texture.
                         Err(error) if error.kind() == io::ErrorKind::Unsupported => {
                             result
                                 .unresolved_names
@@ -241,7 +241,7 @@ pub struct PaletteLiveValue {
     pub value: f32,
 }
 
-/// One selected-model texture modifier in native attachment order. Record
+/// One selected-model texture modifier in attachment order. Record
 /// identity distinguishes duplicate slot/name attachments; `initial` is the
 /// constructor value and `value` is the retained live field after SAF or
 /// named script writes. UV records come from IDOM, with record_offset zero.
@@ -442,7 +442,7 @@ impl TextureModifierRuntimeState {
         let old = self.values[index];
         self.values[index] = match (write.type_id, old) {
             (30..=32, TextureModifierValue::Scroll { mut counters }) => {
-                // 234C08..234D60: signed half bias, cvt.w.s, axis low nibble.
+                // Signed half bias, cvt.w.s, axis low nibble.
                 counters[usize::from(binding.axis & 0xf != 0)] = biased_integer(value);
                 TextureModifierValue::Scroll { counters }
             }
@@ -511,9 +511,9 @@ impl TextureModifierRuntimeState {
         if !self.installed {
             return Err("selected-model SPF palette metadata unavailable");
         }
-        // SetPaletteMorphValue (USA 307D80..307DB0) walks every hook and writes
-        // each type-2 one with this +0x3C: a texture can carry several records
-        // for one index, e.g. a face CLUT split into two halves.
+        // Every hook is walked and each type-2 one with this id is written: a
+        // texture can carry several records for one index, e.g. a face CLUT
+        // split into two halves.
         let mut written = false;
         for (owner, value_slot) in self.layout.owners.iter().zip(self.values.iter_mut()) {
             if owner.mesh != mesh || owner.id != id {
@@ -530,9 +530,9 @@ impl TextureModifierRuntimeState {
         }
         Ok(written)
     }
-    /// Material consumers read the same live +0x5C fields that AM10 freezes.
-    /// The iterator preserves FPS record identity and native attachment order
-    /// for this exact FSS mesh object.
+    /// Material consumers read the same live values that AM10 freezes. The
+    /// iterator preserves FPS record identity and attachment order for this
+    /// exact FSS mesh object.
     pub fn palette_values_for_mesh(
         &self,
         mesh: ColourObjectId,

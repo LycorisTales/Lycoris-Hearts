@@ -4,7 +4,7 @@ use lycoris_engine::bgm_source::{BgmBoundary, BgmBoundaryKind};
 use lycoris_formats::sac::{pcm_window::OutputMarker, work};
 use std::sync::Arc;
 
-// These are transport fixtures. Retail source/table qualification and decoder
+// These are transport fixtures. Disc source/table qualification and decoder
 // PCM have separate source-owner tests; this adapter must never decode them.
 pub(crate) fn span(
     _attachment: u64,
@@ -214,7 +214,7 @@ fn timeline_uses_committed_pcm_once_without_legacy_gain_admission_or_hold_ramp()
     Ok(())
 }
 
-// This is a transport fixture, not a retail source qualification witness.
+// This is a transport fixture, not a disc source qualification witness.
 pub(crate) fn sound_batch(
     attachment: u64,
     serial: u64,

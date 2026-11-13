@@ -42,8 +42,9 @@ fn layer_coefficient_recurrence_and_authored_alpha_or_survive_checkpoint() -> io
 
 #[test]
 fn ninth_row_aliases_its_neighbours_and_any_coefficient_compiles() -> io::Result<()> {
-    // USA2D7B98: row 8 lands on +D8, +FC and +11C; rows past thirteen
-    // would write past the 0x130-byte object and stay refused.
+    // Row 8 lands on the image coefficient, the first y and the capture
+    // coefficient; rows past thirteen would write past the state and stay
+    // refused.
     let mut words = vec![0x9000_0000];
     for row in 0..9u32 {
         words.extend([
@@ -76,8 +77,8 @@ fn ninth_row_aliases_its_neighbours_and_any_coefficient_compiles() -> io::Result
 
 #[test]
 fn tenth_row_reads_its_y_from_the_dma_size_until_the_next_paint() -> io::Result<()> {
-    // USA2D7CFC: row 9's y lands on +120, which PrepareForRendering208B48
-    // replaces with its packet size (read as +0.0) once it has drawn.
+    // Row 9's y lands on the first tail word, which rendering replaces with
+    // its packet size (read as +0.0) once it has drawn.
     let mut words = vec![0xa000_0000];
     for row in 0..10u32 {
         words.extend([
@@ -101,8 +102,8 @@ fn tenth_row_reads_its_y_from_the_dma_size_until_the_next_paint() -> io::Result<
 
 #[test]
 fn rows_past_ten_store_the_tail_and_refuse_only_its_paint() -> io::Result<()> {
-    // Rows ten to twelve put their y on +124/+128/+12C; PrepareForRendering
-    // dereferences +12C first (207458), so only an enabled paint refuses.
+    // Rows ten to twelve put their y on the other tail words; rendering
+    // dereferences the last first, so only an enabled paint refuses.
     let mut words = vec![0xd000_0001];
     for row in 0..13u32 {
         words.extend([row, 0, (row as f32).to_bits()]);
@@ -126,7 +127,7 @@ fn rows_past_ten_store_the_tail_and_refuse_only_its_paint() -> io::Result<()> {
 
 #[test]
 fn packed_xyz2_refuses_exactly_where_a_vertex_spills() -> io::Result<()> {
-    // 208998..208A78: strip X runs 0x6E00+x..0x6E00+9216+x and Y
+    // Strip X runs 0x6E00+x..0x6E00+9216+x and Y
     // 0x7300+y..0x7300+6656+y; each must stay within 0..=0xFFFF.
     let mut state = PersistenceState::ordinary_main_loop();
     state.layer_offsets[0] = [(28159f32 / 16.0).to_bits(), (-1840f32).to_bits()];
@@ -144,8 +145,8 @@ fn packed_xyz2_refuses_exactly_where_a_vertex_spills() -> io::Result<()> {
 
 #[test]
 fn a_restart_count_extends_the_descriptor_only_once_nonzero() -> io::Result<()> {
-    // InitializePersist 2B5A40 restarts are counted for the +97 owner; the
-    // MainLoop's own setup keeps the 38-word descriptor.
+    // Persistence setup restarts are counted for the draw consumer; the main
+    // loop's own setup keeps the 38-word descriptor.
     let mut state = PersistenceState::ordinary_main_loop();
     assert_eq!(state.words().len(), STATE_WORDS);
     state.restarts = 2;

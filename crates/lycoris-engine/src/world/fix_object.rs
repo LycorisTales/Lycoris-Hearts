@@ -1,11 +1,11 @@
-//! CCharaFixObjectManager (USA r_charamanager.cpp). Command_3a 2CE610 fills
-//! one of a character's four CFixObject captures; CharacterRun 284A40 writes
-//! the captured hierarchy object's local position and rotation every Run, at
-//! sub-manager priority 0x9400 (after ReflectCharaDiffer, before the display
-//! manager). GetPriority 284980 returns 0x70009400, so CCharacterManager::Run
-//! (283644..2836E4) runs it only for a character whose handler is attached
-//! and drawn (0x40000000), that is not clipped out without a clone chain
-//! (0x20000000) and that is not halted (0x10000000).
+//! The character fix-object manager. Script command 0x3A fills one of a
+//! character's four fix-object captures; the character update writes the
+//! captured hierarchy object's local position and rotation every update, at
+//! sub-manager priority 0x9400 (after the character differ is reflected, before
+//! the display manager). Its priority word is 0x70009400, so the character
+//! manager runs it only for a character whose handler is attached and drawn
+//! (0x40000000), that is not clipped out without a clone chain (0x20000000) and
+//! that is not halted (0x10000000).
 use super::{EventAssets, World};
 use crate::{
     actors::ActorId,
@@ -25,40 +25,37 @@ fn unsupported(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, reason)
 }
 
-/// CFixObject+0x20: the captured object of the owning character.
+/// The captured object of the owning character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FixNode {
-    /// CCharacter+5C: a NULL name (2CE7D4), or the category-3 object
-    /// CSsfHandler2::CreateObject 312F38 binds to it. Its locals are the
-    /// character's own.
+    /// The character's root object: a NULL name, or the category-3 object the
+    /// handler binds to it. Its locals are the character's own.
     Root,
     /// One handler object, by its ordinal and raw name in the selected tree.
     Node { index: u32, name: [u8; 16] },
 }
 
-/// One 0xF0-byte CFixObject.
+/// One 0xF0-byte fix object.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FixObject {
-    /// +0x00 / +0x10: the object's local position and rotation when bound.
+    /// The object's local position and rotation when bound.
     pub saved_position: [f32; 3],
     pub saved_rotation: [f32; 4],
-    /// +0x20.
+    /// The captured node.
     pub node: Option<FixNode>,
-    /// +0x30, the CCharacterCapture. Its target (+0x00/+0x02), source matrix
-    /// (+0x50) and name (+0x90) follow.
+    /// The character capture: its target, source matrix and name follow.
     pub capture: CharacterCapture,
     pub target: (u16, u16),
     pub matrix: Matrix,
     pub name: [u8; 16],
 }
 
-/// CCharaFixObjectManager+0x20[character]: the four objects the first
-/// Command_3a allocates (2CE71C..2CE748); CharacterRelease 284990 destroys
-/// them with the character.
+/// The four objects the first script command 0x3A allocates per character; they
+/// are destroyed with the character.
 pub type FixObjects = Box<[FixObject; 4]>;
 
 impl Default for FixObject {
-    /// CFixObject::CFixObject 2CEB60.
+    /// A fresh fix object.
     fn default() -> Self {
         Self {
             saved_position: [0.0; 3],
@@ -73,7 +70,7 @@ impl Default for FixObject {
 }
 
 impl FixObject {
-    /// CCharacterCapture::Initialize 291A40. It does not write +0x10.
+    /// Initializes the capture. It does not write the position.
     fn initialize_capture(&mut self) {
         let position = self.capture.position_10;
         self.capture.reset();
@@ -83,32 +80,32 @@ impl FixObject {
         self.name = [0; 16];
     }
 
-    /// Command_3a 2CE800..2CEB28 on this object. `node` is the SearchName
-    /// result with that object's current locals. Returns the release's
-    /// vt+24/vt+38 restore (2CEAF4..2CEB14) when one is due.
+    /// Script command 0x3A on this object. `node` is the name search's result
+    /// with that object's current locals. Returns the release's
+    /// position/posture restore when one is due.
     pub fn command(
         &mut self,
         node: Option<(FixNode, [f32; 3], [f32; 4])>,
         setup: &CaptureSetup,
     ) -> io::Result<Option<(FixNode, [f32; 3], [f32; 4])>> {
-        // 2CE800..2CE814: the previous object is dropped without a restore.
+        // The previous object is dropped without a restore.
         if self.node.is_some() {
             self.initialize_capture();
             self.node = None;
         }
-        // 2CE818..2CE834: bind the new object and keep its +0x20/+0x30.
+        // Bind the new object and keep its position and rotation.
         if let Some((node, position, rotation)) = node {
             self.node = Some(node);
             self.saved_position = position;
             self.saved_rotation = rotation;
         }
-        // 2CE8B8..2CE974: SetPositionOffset(offset or zero, 0.0) stores the
-        // vector with w 0; +04 bit 6 rotates it by the source matrix.
+        // The position offset (offset or zero, rate 0.0) is stored with w 0;
+        // flag byte 4 bit 6 rotates it by the source matrix.
         self.capture.offset_20 = [setup.offset.x, setup.offset.y, setup.offset.z, 0.0];
         self.capture.flags_04 =
             (self.capture.flags_04 & !0x40) | (u8::from(setup.offset_flag) << 6);
-        // 2CE978..2CEA34: CQuaternion::Euler 1EA830 into +0x40; +05 bit 3
-        // selects Calculate's FPU product.
+        // The Euler posture offset; flag byte 5 bit 3 selects the calculation's
+        // FPU product.
         self.capture.posture_offset_40 = match setup.posture {
             Some(posture) => {
                 crate::particles::frame::euler_quaternion([posture.x, posture.y, posture.z])?
@@ -117,12 +114,13 @@ impl FixObject {
         };
         self.capture.flags_05 =
             (self.capture.flags_05 & !0x08) | (u8::from(setup.posture_flag) << 3);
-        // 2CEA38..2CEA5C: +06 bit 0 takes y from the background height.
+        // Flag byte 6 bit 0 takes y from the background height.
         self.capture.flags_06 = (self.capture.flags_06 & !0x01) | u8::from(setup.extra_flag);
         match &setup.operation {
             CaptureOperation::Connect { target, name } => {
-                // SetTargetCharacter 291140: halfword ids, strncpy 15 (or a
-                // zeroed name), kind 0, +05 bit 6 clear, unit matrix.
+                // Setting the target character: halfword ids, the name (up to
+                // 15 bytes, or zeroed), kind 0, flag byte 5 bit 6 clear, unit
+                // matrix.
                 self.target = (target.0 as u16, target.1 as u16);
                 self.name = match name {
                     NodeName::Inline(bytes) | NodeName::Default(bytes) => {
@@ -133,8 +131,8 @@ impl FixObject {
                 self.capture.flags_04 &= !0x03;
                 self.capture.flags_05 &= !0x40;
                 self.matrix = IDENTITY;
-                // 2CEA84..2CEAC8: a life of 1.0 that +05 bit 7 never counts
-                // down, and every position and posture axis.
+                // A life of 1.0 that flag byte 5 bit 7 never counts down, and
+                // every position and posture axis.
                 self.capture.life_0c = 1.0;
                 self.capture.flags_05 |= 0x80;
                 self.capture.enable_position(true, true, true);
@@ -142,7 +140,7 @@ impl FixObject {
                 Ok(None)
             }
             CaptureOperation::Release { restore_node } => {
-                // 2CEAD8: nothing is bound, so nothing is released.
+                // Nothing is bound, so nothing is released.
                 let Some(node) = self.node else {
                     return Ok(None);
                 };
@@ -156,11 +154,10 @@ impl FixObject {
         }
     }
 
-    /// CCharacterCapture::Capture 2918D0. `source` is the Capture_sub 291340
-    /// matrix, `None` when it returns -1; `ground` is gpBackGround's
-    /// GetHeight 273000, `None` when no landscape answers. Returns +05 bit 4.
-    /// The +A0/+A4 AutoRates only exist for a nonzero SetPositionOffset
-    /// rate, and Command_3a always passes 0.0.
+    /// The capture step. `source` is the source matrix, `None` when its lookup
+    /// fails; `ground` is the background height, `None` when no landscape
+    /// answers. Returns flag byte 5 bit 4. The auto-rates only exist for a
+    /// nonzero position-offset rate, and script command 0x3A always passes 0.0.
     pub fn capture(
         &mut self,
         source: Option<Matrix>,
@@ -172,12 +169,12 @@ impl FixObject {
             return Ok(false);
         }
         match source {
-            // 291588..2915D8: MakeMatrixEx's +0x90 and +05 bit 4.
+            // The source's world matrix and flag byte 5 bit 4.
             Some(matrix) => {
                 self.matrix = matrix;
                 self.capture.flags_05 |= 0x10;
             }
-            // 2919C8..2919DC: unit matrix, zero position, unit posture.
+            // Unit matrix, zero position, unit posture.
             None => {
                 self.matrix = IDENTITY;
                 self.capture.position_10 = [0.0; 4];
@@ -185,14 +182,14 @@ impl FixObject {
             }
         }
         self.calculate(ground)?;
-        // 2919E8..291A08: +05 bit 7 holds the life.
+        // Flag byte 5 bit 7 holds the life.
         if self.capture.flags_05 & 0x80 == 0 {
             self.capture.life_0c -= sync;
         }
         Ok(self.capture.flags_05 & 0x10 != 0)
     }
 
-    /// CCharacterCapture::Calculate 291600.
+    /// The capture's calculation.
     fn calculate(
         &mut self,
         ground: &mut dyn FnMut([f32; 3]) -> io::Result<Option<f32>>,
@@ -221,7 +218,7 @@ impl FixObject {
             };
             capture.position_10[1] = if capture.flags_04 & 0x10 != 0 {
                 let mut y = matrix[1][3];
-                // 291724..291750: GetHeight(&+0x10, NULL) replaces y.
+                // The background height replaces y.
                 if capture.flags_06 & 1 != 0
                     && let Some(height) =
                         ground([capture.position_10[0], y, capture.position_10[2]])?
@@ -234,7 +231,7 @@ impl FixObject {
             };
         }
         if capture.flags_04 & 0x80 != 0 {
-            // 29178C..2918BC: FromMatrix, the offset product, Normalize.
+            // Quaternion from the matrix, the offset product, normalized.
             let posture = crate::dynamics::quaternion_from_matrix(&matrix);
             let product = if capture.flags_05 & 0x08 == 0 {
                 vu_product(posture, capture.posture_offset_40)
@@ -285,8 +282,8 @@ impl FixObject {
     }
 }
 
-/// The VU0 row products of CharacterRun 284B24 and Calculate 291640: each
-/// lane sums its row in the order the ADDA/MADDA chain does.
+/// The VU0 row products of the character update and the calculation: each lane
+/// sums its row in the order the ADDA/MADDA chain does.
 fn vu_transform(matrix: &Matrix, vector: [f32; 4]) -> [f32; 3] {
     let row = |index: usize| -> [f32; 4] {
         std::array::from_fn(|lane| matrix[index][lane] * vector[lane])
@@ -301,7 +298,7 @@ fn vu_transform(matrix: &Matrix, vector: [f32; 4]) -> [f32; 3] {
     ]
 }
 
-/// CQuaternion::operator*= 1EAB90 (VU0): `this = other * this`.
+/// The VU0 quaternion product: `this = other * this`.
 fn vu_product(this: [f32; 4], other: [f32; 4]) -> [f32; 4] {
     let (a, b) = (this, other);
     let cross = [
@@ -318,7 +315,7 @@ fn vu_product(this: [f32; 4], other: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// Calculate 2917C8..2918B0: `offset * posture` on the FPU accumulator.
+/// `offset * posture` on the FPU accumulator.
 fn fpu_product(offset: [f32; 4], posture: [f32; 4]) -> [f32; 4] {
     let (o, q) = (offset, posture);
     [
@@ -329,8 +326,8 @@ fn fpu_product(offset: [f32; 4], posture: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// CharacterRun 284AA8..284BA4: the captured position (w 1.0) and posture,
-/// taken into the parent object's frame when the object has one (+0x208).
+/// The captured position (w 1.0) and posture, taken into the parent object's
+/// frame when the object has one.
 pub fn local_from_capture(
     position: [f32; 4],
     posture: [f32; 4],
@@ -339,12 +336,12 @@ pub fn local_from_capture(
     let Some(parent) = parent else {
         return ([position[0], position[1], position[2]], posture);
     };
-    // vcallms 0x5A is CMatrix::InverseMatrix 1EB640, keeping parent scale.
+    // vcallms 0x5A is the general matrix inverse, keeping parent scale.
     let inverse = crate::particles::math::transpose(&crate::particles::math::inverse(
         &crate::particles::math::transpose(&parent),
     ));
     let local = vu_transform(&inverse, [position[0], position[1], position[2], 1.0]);
-    // 284B84..284BA0: FromMatrix of the inverse, operator*=, Normalize.
+    // Quaternion from the inverse, multiplied, normalized.
     let parent_rotation = crate::dynamics::quaternion_from_matrix(&inverse);
     (
         local,
@@ -358,7 +355,7 @@ fn same_name(candidate: &[u8; 16], name: &[u8; 16]) -> bool {
 }
 
 impl World {
-    /// Command_3a 2CE610 after its decode (actor_semantics::command_3a) on
+    /// Script command 0x3A after its decode (actor_semantics::command_3a) on
     /// the resolved character `id`.
     pub(super) fn fix_object_command(
         &mut self,
@@ -382,8 +379,8 @@ impl World {
         Ok(true)
     }
 
-    /// 2CE778..2CE7FC: SearchName on the handler (+58), or CCharacter+5C for
-    /// a NULL name, with that object's current +0x20/+0x30.
+    /// A name search on the handler, or the character's root object for a NULL
+    /// name, with that object's current position and rotation.
     fn fix_object_node(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -415,7 +412,8 @@ impl World {
         else {
             return Ok(None);
         };
-        // The category-3 object found by name is CCharacter+5C itself.
+        // The category-3 object found by name is the character's root object
+        // itself.
         if tree
             .1
             .get(index)
@@ -453,9 +451,9 @@ impl World {
         ))
     }
 
-    /// The object's vt+20/+24 SetPosition and vt+34/+38 SetPosture. False
-    /// when a Node no longer belongs to the attached model: the console keeps
-    /// the freed object's pointer in +0x20.
+    /// The object's position and posture setters. False when a Node no longer
+    /// belongs to the attached model: the fix object then still points at the
+    /// freed object.
     fn fix_object_write(
         &mut self,
         id: ActorId,
@@ -497,9 +495,10 @@ impl World {
         }
     }
 
-    /// Capture_sub 291340, kind 0 (the only kind SetTargetCharacter leaves):
-    /// GetCharacterClass2, then the named object or CCharacter+5C, through
-    /// MakeMatrixEx's current parent chain. +05 bits 5/6 have no writer here.
+    /// The capture source, kind 0 (the only kind setting the target leaves):
+    /// the character class lookup, then the named object or the character's
+    /// root object, through the current parent chain. Flag byte 5 bits 5/6 have
+    /// no writer here.
     fn fix_object_source(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -509,7 +508,7 @@ impl World {
         if number == 0 {
             return Ok(None);
         }
-        // GetCharacterClass2 280EB0 with its 99xx pass, every Run.
+        // The character class lookup with its 99xx pass, every update.
         let Some(target) = self.find_character(u32::from(number), u32::from(variant)) else {
             return Ok(None);
         };
@@ -521,8 +520,8 @@ impl World {
         self.position_character_matrix(assets, target, name, &mut Vec::new())
     }
 
-    /// 284AC0..284B18: the object's parent (+0x208) after its MakeMatrix,
-    /// read at +0x90. CCharacter+5C's parent is the AttachParent target.
+    /// The object's parent after its matrix is made, read as its world matrix.
+    /// The root object's parent is the attach-parent target.
     fn fix_object_parent(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -576,14 +575,15 @@ impl World {
                 };
                 Ok(Some(match skeleton.parent(index as usize) {
                     Some(parent) => skeleton.render_world(parent as usize),
-                    // A top-level object hangs under CCharacter+5C.
+                    // A top-level object hangs under the character's root
+                    // object.
                     None => root,
                 }))
             }
         }
     }
 
-    /// CCharaFixObjectManager::CharacterRun 284A40 for one character.
+    /// The fix-object update for one character.
     pub(super) fn fix_object_run(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -599,11 +599,11 @@ impl World {
             else {
                 return Ok(());
             };
-            // 284A80: an empty +0x20 skips the object.
+            // An empty node skips the object.
             let Some(node) = object.node else {
                 continue;
             };
-            // Capture 291900 tests the life before Capture_sub runs.
+            // The life is tested before the source lookup runs.
             let source = if object.capture.life_0c <= 0.0 {
                 None
             } else {
@@ -623,7 +623,7 @@ impl World {
             if unanswered {
                 self.note_once(
                     "session.fix_object.ground_unresolved",
-                    "Command3A's capture +06 bit 0 replaces y with gpBackGround GetHeight and no landscape answered under this point, so the captured y stands".to_owned(),
+                    "opcode 0x3A's capture flag (+06 bit 0) replaces y with the ground height and no landscape answered under this point, so the captured y stands".to_owned(),
                     Some(0x3a),
                 );
             }
@@ -637,13 +637,13 @@ impl World {
                 if !self.fix_object_write(id, node, position, rotation) {
                     let fault = crate::accuracy::UnsupportedBehavior::new(
                         "IN01",
-                        "Command3A capture writes an object its character's model has freed (CFixObject+20 dangles)",
+                        "opcode 0x3A capture writes an object its character's model has freed (the fixed object's link dangles)",
                         self.tick,
                     );
                     self.accuracy_limitation(fault, "skip the dangling object's write")?;
                 }
             }
-            // 284BF0..284C18: the object's MakeMatrix; graphs pose lazily.
+            // The object's matrix; graphs pose lazily.
             if let Some(objects) = self
                 .actors
                 .get_mut(id)
@@ -655,8 +655,8 @@ impl World {
         Ok(())
     }
 
-    /// The per-character walk for stage lists without the native walk, with
-    /// the 0x70000000 admission the native walk captures per character.
+    /// The per-character walk for stage lists without the game's own walk, with
+    /// the 0x70000000 admission that walk captures per character.
     pub(super) fn fix_object_stage(
         &mut self,
         assets: &mut dyn EventAssets,

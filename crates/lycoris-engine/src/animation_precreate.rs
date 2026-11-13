@@ -6,15 +6,16 @@ use std::{io, sync::Arc};
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PrecreatedSourceTable {
-    /// One native slot retains the allocation backing every source pointer.
+    /// One slot retains the allocation backing every source pointer.
     #[serde_as(as = "crate::snapshot::SharedBytes")]
     source: Arc<[u8]>,
     /// Distinct controller rows even when multiple rows alias source bytes.
-    /// None is GetKodsAddress==-1, never an omitted/compacted row.
+    /// None is a row whose Kods address did not resolve, never an
+    /// omitted/compacted row.
     offsets: Vec<Option<usize>>,
-    /// Native slot+0x0C. A table exists only in mode 1 or 2.
+    /// The slot's mode. A table exists only in mode 1 or 2.
     mode: u8,
-    /// Native controller+0x6E and object lifetime, parallel to offsets.
+    /// Each controller's state and object lifetime, parallel to offsets.
     states: Vec<PrecreatedRowState>,
     /// Per-row logical bindings prepared during a qualified constructor call.
     /// Active main/sub bindings are separate and may select another row.
@@ -38,7 +39,7 @@ pub enum RowAcquisition {
     Missing,
     Constructed,
     Reused,
-    /// Native would dereference a deleted object still named by the table.
+    /// The game would dereference a deleted object still named by the table.
     Dangling,
 }
 impl PrecreatedSourceTable {
@@ -48,9 +49,9 @@ impl PrecreatedSourceTable {
         let mut offsets = Vec::new();
         offsets.try_reserve_exact(count).map_err(io::Error::other)?;
         for index in 0..count {
-            // GetKodsAddress (USA 0x304DD0) resolves each row on its own; a
-            // row pointing past the table's bytes has nothing here and stays
-            // missing rather than failing every other row.
+            // Each row's Kods address resolves on its own; a row pointing past
+            // the table's bytes has nothing here and stays missing rather than
+            // failing every other row.
             offsets.push(table.internal_address(index * 2).ok().flatten());
         }
         let mut states = Vec::new();
@@ -112,7 +113,7 @@ impl PrecreatedSourceTable {
                 "cached controller table contains a deleted object",
             ));
         }
-        // Host/provider refusal is not a native false return. Stage all rows
+        // Host/provider refusal is not the game's false return. Stage all rows
         // so a typed unsupported result cannot publish half a mode change.
         let mut candidate = self.clone();
         for index in 0..candidate.offsets.len() {
@@ -137,7 +138,7 @@ impl PrecreatedSourceTable {
         Ok(())
     }
     /// The production construction path also retains the exact per-row
-    /// logical bindings and raw HFAS flags. None is a native failed constructor;
+    /// logical bindings and raw HFAS flags. None is a failed constructor;
     /// Unsupported is a host qualification stop before publishing any rows.
     pub fn prepare_mode2_qualified(
         &mut self,
@@ -198,10 +199,10 @@ impl PrecreatedSourceTable {
             let Some(offset) = candidate.offsets[index] else {
                 continue;
             };
-            // A row a stopped cached sub freed (StopSubAnimation 28DB90) gets
-            // CreateControllers on the freed object (28E6A0), whose own
-            // allocations may land in that block: what it builds is
-            // unknowable, so the row stays deleted and the others are built.
+            // A row a stopped cached sub freed would get its controllers
+            // created on the freed object, whose own allocations may land in
+            // that block: what it builds is unknowable, so the row stays
+            // deleted and the others are built.
             if candidate.states[index] == PrecreatedRowState::Deleted {
                 continue;
             }
@@ -226,10 +227,9 @@ impl PrecreatedSourceTable {
         Ok(())
     }
 
-    /// Mode 2 -> 1 (28E5F8..28E624) calls CSafController::DeleteControllers
-    /// directly on every row. On a row a stopped cached sub freed,
-    /// ~CSafController zeroed +0x40 (22BEE0), so it returns at once
-    /// (229AB8..229ABC) and the row stays deleted.
+    /// Mode 2 -> 1 deletes the controllers directly on every row. A row a
+    /// stopped cached sub freed already had its controller list cleared, so
+    /// the deletion returns at once and the row stays deleted.
     pub fn downgrade_to_mode1(&mut self) -> io::Result<()> {
         self.states.iter_mut().for_each(|state| {
             if *state == PrecreatedRowState::ComponentsReady {

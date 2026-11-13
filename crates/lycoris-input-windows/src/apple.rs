@@ -239,7 +239,7 @@ fn connected() -> Vec<Pad> {
     unsafe {
         for controller in GCController::controllers().to_vec() {
             if controller.extendedGamepad().is_none() {
-                // A micro gamepad (Siri Remote) has no PS2-sized layout.
+                // A micro gamepad (Siri Remote) lacks the full pad layout.
                 continue;
             }
             let category = controller.productCategory().to_string();

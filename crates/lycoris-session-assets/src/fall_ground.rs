@@ -1,4 +1,4 @@
-//! Preparation-qualified RLF ownership for a native Fall query transaction.
+//! Preparation-qualified RLF ownership for a Fall query transaction.
 use crate::{
     LANDSCAPE_EDGES, LANDSCAPE_GROUPS, LANDSCAPE_QUERY_TRIANGLES, LANDSCAPE_TRIANGLES,
     LandscapeCache, SourceAssets, field_landscape,
@@ -20,7 +20,7 @@ use lycoris_formats::rlf;
 use std::{io, sync::Arc};
 
 /// A missing archive installs no proof. Absent geometry is recorded only after
-/// inspecting the exact archive's native attachment5 pointer/sentinel.
+/// inspecting the exact archive's attachment5 pointer/sentinel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PreparedMetadata {
     pub map: u32,
@@ -241,8 +241,8 @@ impl PreparedGroundSource for Source {
         })?;
         let mut lines = Vec::new();
         lines.try_reserve_exact(count).map_err(io::Error::other)?;
-        // CLandscapeLineIterator::Next 1B66A0..1B66F8: the 16-byte vertex
-        // (all four words) `vadd.xyzw` the group offset, whose w is 0.
+        // The landscape line iterator: the 16-byte vertex (all four words)
+        // `vadd.xyzw` the group offset, whose w is 0.
         let vertex = |index: u16| -> io::Result<[f32; 4]> {
             let reader = Reader::new(parsed.vertices);
             let start = usize::from(index) * 16;
@@ -255,8 +255,8 @@ impl PreparedGroundSource for Source {
             }
             Ok(point)
         };
-        // USA1B6530..1B6778: first group0, then remaining groups, each edge in
-        // source order. Iterator attribute points to that group's header.
+        // First group 0, then the remaining groups, each edge in source order.
+        // The iterator's attribute points to that group's header.
         for (index, group) in parsed.groups.iter().enumerate() {
             let state = self
                 .states
@@ -269,11 +269,11 @@ impl PreparedGroundSource for Source {
             for edge in edges {
                 let a = vertex(u16::from_le_bytes([edge[0], edge[1]]))?;
                 let b = vertex(u16::from_le_bytes([edge[2], edge[3]]))?;
-                // 1B66A8: the group origin is added with VU0 `vadd`.
+                // The group origin is added with VU0 `vadd`.
                 use lycoris_engine::vu0::add;
                 let start = [add(a[0], state.origin[0]), add(a[2], state.origin[2])];
                 let end = [add(b[0], state.origin[0]), add(b[2], state.origin[2])];
-                // The offset's w lane is 0 (iterator +0x2C, 1B6638).
+                // The offset's w lane is 0.
                 let w = [add(a[3], 0.0), add(b[3], 0.0)];
                 if !start.into_iter().chain(end).all(f32::is_finite) {
                     return Err(gap("non-finite prepared battlefield line"));
@@ -297,9 +297,9 @@ impl PreparedGroundSource for Source {
                 "background group state count mismatch",
             ));
         }
-        // CBackGround::GetHeight 273000 in EE words, so an exponent-255
-        // coordinate gets the console's answer. Each group's refreshed state
-        // is written at its own query edge (2B3908..2B3974).
+        // The background height query in EE words, so an exponent-255
+        // coordinate gets the EE's answer. Each group's refreshed state is
+        // written at its own query edge.
         let states = &mut self.states;
         let (height, payload) =
             fall_ground::landscape_height(&landscape, point, LANDSCAPE_QUERY_TRIANGLES, |index| {
@@ -321,8 +321,8 @@ impl PreparedGroundSource for Source {
         from: NativeQuad,
         to: NativeQuad,
     ) -> io::Result<Option<lycoris_engine::movement::CrossSegment>> {
-        // USA2B3430..2B3794 has no refresh call: GetCross's preceding
-        // destination GetHeight already refreshed these retained group words.
+        // No refresh call here: the cross query's preceding destination height
+        // query already refreshed these retained group words.
         let landscape = rlf::parse(&self.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
         let index = usize::from(group);
         let Some(record) = landscape.groups.get(index) else {
@@ -332,7 +332,7 @@ impl PreparedGroundSource for Source {
             .states
             .get(index)
             .ok_or_else(|| gap("Fall retained group index is unavailable"))?;
-        // SearchCrossLine 2B3430 in EE words, like the height query.
+        // The cross-line search in EE words, like the height query.
         fall_ground::landscape_cross_line(
             record,
             landscape.vertices,

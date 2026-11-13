@@ -182,7 +182,7 @@ impl StaticTerrainScene {
     /// Scene owner must allocate a new generation whenever replacing a scene.
     /// Only the classes [`crate::transform::composes_hierarchy_matrix`] names
     /// plus the supplied category-3 root are instantiated; each loads its
-    /// visibility through [`visibility::load_object_visibility`]'s CreateTree
+    /// visibility through [`visibility::load_object_visibility`]'s tree-building
     /// branch (shadow-flagged type-1 objects included). `segments` is the
     /// tree's package chain, which particle-emitter records point into.
     pub fn from_tree(
@@ -370,8 +370,8 @@ impl StaticTerrainScene {
                 None => None,
             };
             let local = node.local_transform()?;
-            // CreateTree stores record +0x10 at CPolygonObject +0x590 for type 1
-            // (USA 23B370) and the type-8 CLodGroup member (23B888).
+            // Type 1 nodes and type-8 LOD-group members take record +0x10 as
+            // their light mask.
             if matches!(node.node_type(), 1 | 8) && node.shadow_flags()? == 0 {
                 light_masks[index] = Some(node.light_mask()?);
             }
@@ -932,7 +932,7 @@ impl StaticTerrainScene {
     }
 
     /// Ordinary frustum-culling branch only. Caller handles skipped objects and
-    /// flag 0x400's local-position branch, and retains the returned +0x78 value.
+    /// flag 0x400's local-position branch, and retains the returned depth.
     pub fn bounding_center_depth(
         &self,
         object: ObjectId,
@@ -990,7 +990,7 @@ impl StaticTerrainScene {
         Ok(id.index)
     }
 
-    /// Constructor state represented by this scene adapter (1E1440). This
+    /// Constructor state represented by this scene adapter. This
     /// allocates no polygon, renderer, motion subclass or scene-manager task.
     pub fn create_plain_hierarchy(&mut self) -> io::Result<ObjectId> {
         let index = self.reserve_dynamic_hierarchy()?;

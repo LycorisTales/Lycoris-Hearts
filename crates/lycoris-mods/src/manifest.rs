@@ -2,7 +2,7 @@
 //!
 //! Required keys fail the parse with an error that names the key (and the
 //! `[[replace]]` it sits in); unknown keys are kept as warnings so a manifest
-//! written for a newer port still loads what this one understands.
+//! written for a newer version still loads what this one understands.
 //!
 //! Keys for a release, features, items and new members:
 //!
@@ -26,7 +26,7 @@
 use std::{collections::BTreeMap, fmt};
 use toml_edit::{Item, TableLike};
 
-/// The newest manifest `format` this port reads.
+/// The newest manifest `format` this version reads.
 pub const FORMAT: u32 = 1;
 /// The manifest's file name inside a package.
 pub const MANIFEST_NAME: &str = "mod.toml";
@@ -59,8 +59,8 @@ pub struct FeatureSetting {
     pub max: i64,
 }
 
-/// Every feature setting this port reads. A mod that sets none leaves the
-/// feature's own default (Global Friend EXP: 50 percent, ReMiX's share).
+/// Every feature setting this version reads. A mod that sets none leaves the
+/// feature's own default (Global Friend EXP: 50 percent).
 pub const FEATURE_SETTINGS: [FeatureSetting; 1] = [FeatureSetting {
     feature: "global-friend-exp",
     key: "percent",
@@ -212,11 +212,11 @@ pub struct ModManifest {
     /// `items = "items.toml"`: changed and new items, one whole record each,
     /// compiled into the item tables (disc files 23 and 24) at load.
     pub items: Option<String>,
-    /// Keys this port does not know, and other things worth telling the author.
+    /// Keys this version does not know, and other things worth telling the author.
     pub warnings: Vec<String>,
 }
 
-/// A manifest the port refuses.
+/// A manifest that is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ManifestError {
     /// The key at fault, when there is one.

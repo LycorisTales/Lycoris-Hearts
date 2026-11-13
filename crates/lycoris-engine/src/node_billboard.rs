@@ -130,9 +130,10 @@ impl NodeBillboardState {
         }
     }
 
-    /// Type10's local posture writer belongs to CParticleEmitter::Run, rather
-    /// than the ordinary CSsfObject Run. The immutable model class snapshot
-    /// identifies these objects before the first generic billboard pass.
+    /// Type 10's local posture is written by the particle emitter's run,
+    /// rather than the ordinary scene object's. The immutable model class
+    /// snapshot identifies these objects before the first generic billboard
+    /// pass.
     pub fn defer_particle_nodes(&mut self, nodes: impl IntoIterator<Item = u32>) {
         for node in nodes {
             if let Some(live) = self.nodes.iter_mut().find(|live| live.source.node == node) {
@@ -271,7 +272,7 @@ impl NodeBillboardState {
         // A compensated parent that is itself a billboard (character 1152's
         // BillDummy01 over the orbs' discs, all axes) keeps the compensation:
         // its world rotation is then the identity and its billboard children
-        // face the camera in world space, as the console draws them. Its own
+        // face the camera in world space. Its own
         // billboard posture would turn them a second time.
         for parent in &self.compensation {
             overrides.set_rotation(parent.node, parent.rotation);
@@ -320,23 +321,21 @@ pub fn billboard_rotation(current: [f32; 4], camera: [f32; 3], attributes: u32) 
 }
 
 #[must_use]
-/// CVector::GetEuler 1EAC50 after its VU0 microprogram (vcallms 0x106):
-/// asinf 121660 of [1][2], neg.s, precious_cosf
-/// 1E8F70, `c.eq.s 0`, then fast_acosf 1E9B60 of each div.s quotient and the
-/// mul.s sign tests (`c.lt.s` for z, `c.le.s` for y).
+/// Euler angles of a matrix after the VU0 column normalisation: asinf of
+/// [1][2], neg.s, the precise cosine, `c.eq.s 0`, then the fast acos of each
+/// div.s quotient and the mul.s sign tests (`c.lt.s` for z, `c.le.s` for y).
 pub fn matrix_to_euler(matrix: &Matrix) -> [f32; 3] {
     use crate::fall_control::ee;
     use crate::particles::frame::fast_acos;
-    // 1EAC64..1EAC90: the rows go through VU0 micro 0x106 (each column
-    // normalised) and every read below is of that copy (sp+0x30).
+    // The rows go through the VU0 microprogram (each column normalised) and
+    // every read below is of that copy.
     let normalized = crate::vu0::micro_normalize_columns(matrix);
     let matrix = &normalized;
-    // 1EAC94..1EAC9C: asinf 121660 (__ieee754_asinf 11ED18) of the unclamped
-    // [1][2], then neg.s. |x| > 1 gives (x-x)/(x-x), the +Fmax register word
-    // 0x7FFFFFFF, negated to 0xFFFFFFFF; the port holds it as -f32::MAX
-    // (`libm_trig::held`). What VU0 precious_cosf 1E8F70 returns for that
-    // word is not modelled: `precious_sincos` refuses it and the port takes
-    // cosine 0, the `c.eq.s` arm that leaves y and z at 0.
+    // asinf of the unclamped [1][2], then neg.s. |x| > 1 gives (x-x)/(x-x),
+    // the +Fmax register word 0x7FFFFFFF, negated to 0xFFFFFFFF; it is held
+    // as -f32::MAX (`libm_trig::held`). The VU0 cosine of that word is not
+    // modelled: `precious_sincos` refuses it and cosine 0 is taken, the
+    // `c.eq.s` arm that leaves y and z at 0.
     let x = crate::libm_trig::held(ee::neg(crate::libm_trig::asinf(matrix[1][2])));
     let cosine_x = crate::head_look::precious_sincos(x).map_or(0.0, |[cosine, _]| cosine);
     if ee::eq(0.0, cosine_x) {

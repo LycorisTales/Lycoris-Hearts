@@ -31,7 +31,7 @@ fn free_cursor_integrates_sixteenths_and_clamps_asymmetrically() {
 }
 
 #[test]
-fn warp_names_use_area_priority_visibility_and_native_rounding() {
+fn warp_names_use_area_priority_visibility_and_rounding() {
     let mut points = vec![
         WarpNamePoint {
             map: 123,
@@ -82,7 +82,7 @@ fn selected_ids_are_authored_ids_and_respect_flags_and_limit() {
     assert_eq!(result_for_point(ids[1]), 5);
 }
 
-/// CCampFreeCursor::Run USA31C38C..31C3E0 with PAF member 2's object 1
+/// The camp free cursor with PAF member 2's object 1
 /// (42 x 42, scale 1.0): the clamp's half extent is 21.
 #[test]
 fn free_cursor_half_extent_comes_from_the_cursor_sprite() {

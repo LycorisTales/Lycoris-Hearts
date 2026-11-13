@@ -139,8 +139,9 @@ fn the_clip_matrix_maps_near_and_far_to_the_opengl_range() -> io::Result<()> {
 }
 
 /// The ten VU0 planes this module hands back are
-/// `FrustumPlanes::from_camera_fields` on the *resolved* state — and the
-/// resolution matters: with `+0x3DD` set the authored `+0x298` is stale.
+/// `FrustumPlanes::from_camera_fields` on the *resolved* state, and the
+/// resolution matters: with `flag_3dd` set the authored near
+/// (`viewport_290[2]`) is stale.
 #[test]
 fn the_frustum_planes_match_the_ported_vu0_construction() -> io::Result<()> {
     let state = recorded_state(0);
@@ -157,12 +158,12 @@ fn the_frustum_planes_match_the_ported_vu0_construction() -> io::Result<()> {
     let mine = camera.frustum_planes()?;
     assert_eq!(mine.points, direct.points);
     assert_eq!(mine.normals, direct.normals);
-    // Local point 4 carries `+0x298` as its z, so the stale state moves it.
+    // Local point 4 carries the near as its z, so the stale state moves it.
     let stale = state.frustum_planes(&world)?;
     assert_eq!(state.viewport_290[2], 100.);
     assert_eq!(resolved.viewport_290[2], camera.near());
     assert_ne!(stale.points[4], mine.points[4]);
-    // The far point (local 5) is unaffected: no auto rule touches `+0x2A8`.
+    // The far point (local 5) is unaffected: no auto rule touches the far.
     assert_eq!(stale.points[5], mine.points[5]);
     Ok(())
 }
@@ -186,7 +187,8 @@ fn the_near_plane_follows_the_auto_flag_both_ways() -> io::Result<()> {
         GameCamera::new(&authored, ScreenPlacement::default(), &hand_built_world())?;
     assert_eq!(authored_camera.near(), 100.);
     assert_eq!(authored_camera.far(), 16_700_000.);
-    // `+0x278` does not move: the payload only replaces the depth window.
+    // The focal scale does not move: the payload only replaces the depth
+    // window.
     assert_eq!(authored_camera.screen_scales(), camera.screen_scales());
     // The recorded map 6 / map 754 inspections carry exactly this pair with
     // `use_offsets == 0`, so their live near is the automatic one.
@@ -327,12 +329,12 @@ fn the_widescreen_zoom_reproduces_the_live_savestate_scales() -> io::Result<()> 
 
     close(wide_camera.screen_scales()[0], 703.4172, 4e-7, "16:9 sx")?;
     // `967.664` is the recorded screenshot reading to six figures; `sy` now
-    // carries the chopped `+0x27C`'s last bit, which moves it half an ulp.
+    // carries the chopped `ratio_27c`'s last bit, which moves it half an ulp.
     close(wide_camera.screen_scales()[1], 967.664, 5e-7, "16:9 sy")?;
     close(wide_camera.near(), 43.96358, 4e-7, "16:9 auto near")?;
     assert!(wide_camera.screen_scales()[0] < flat.screen_scales()[0]);
 
-    // The console's widescreen is anamorphic: the copy primitive fills all
+    // The game's widescreen is anamorphic: the copy primitive fills all
     // 448 lines in both modes, so the default policy letterboxes nothing even
     // at 16:9.
     assert_eq!(
@@ -520,17 +522,16 @@ fn ordinary_subcamera_uses_qualified_startup_draw_window_and_shared_gs_depth() -
     assert_eq!(state.viewport_2a0, [2336.0, 2256.0, 1800.0, 1.0]);
     assert_eq!(state.field_274, 1.0);
     assert_eq!(state.flag_3dd, 0);
-    // InitBgCamera 27ABE0..27ABF8: +0x3CC 0xFC0000, +0x3D0 0xFF7FFF, the
-    // words every dump that resolves gp2DCamera holds.
+    // The background camera's initial depth words, 0xFC0000 and 0xFF7FFF,
+    // which every dump that resolves the 2D camera holds.
     assert_eq!(sub.placement().depth_3cc, 16_515_072.0);
     assert_eq!(sub.placement().depth_3d0, 16_744_447.0);
     assert_eq!(
         sub.project_to_window([0.0; 3])?,
         Some([2048.0, 2048.0, 320.0])
     );
-    // USA1EBE70 MULA / 1EBE7C MSUB as separate chopped steps, `div.s`
-    // 1EBE80/1EBE88 rounded to nearest: the dumps' stored gp2DCamera words
-    // (ee-division-rounding.md "Screen matrix check").
+    // MULA and MSUB as separate chopped steps, `div.s` rounded to nearest:
+    // the dumps' stored 2D camera words.
     let screen = sub.screen_matrix()?;
     assert_eq!(screen[2][2].to_bits(), 0x4b7b_cb4b);
     assert_eq!(screen[2][3].to_bits(), 0x4bb9_4b16);
@@ -556,7 +557,7 @@ fn ordinary_subcamera_uses_qualified_startup_draw_window_and_shared_gs_depth() -
         sub.world(),
     )?;
     let ordinary_screen = ordinary.screen_matrix()?;
-    // +0x3CC 0 / +0x3D0 15728639: `div.s` 1EBE80 nearest (the truncated
+    // Depth words 0 / 15728639: `div.s` rounds to nearest (the truncated
     // quotient is 0xC961E1E0).
     assert_eq!(ordinary_screen[2][2].to_bits(), 0xc961_e1e1);
     assert_eq!(ordinary_screen[2][3].to_bits(), 0x4ec6_8786);
@@ -567,9 +568,9 @@ fn ordinary_subcamera_uses_qualified_startup_draw_window_and_shared_gs_depth() -
     Ok(())
 }
 
-/// MakeCameraMatrix 1B5050..1B51A8: a camera's stored +0x284/+0x288 centre
-/// and its +0x3CC/+0x3D0 words (through `cvt.s.w`) place the screen; a frame
-/// with no store keeps the placement the renderer always drew with.
+/// A camera's stored centre and its two depth words (through `cvt.s.w`) place
+/// the screen; a frame with no store keeps the placement the renderer always
+/// drew with.
 #[test]
 fn a_camera_frame_places_its_stored_centre_and_depth_words() -> io::Result<()> {
     use lycoris_engine::camera_runtime::{CameraSystem, TickInput};
@@ -621,9 +622,9 @@ fn the_fit_canvas_extends_one_axis_up_to_the_cap() {
 }
 
 /// The canvas widens the visible window and the culling planes while the
-/// focal length (+0x278), the near plane and the screen matrix stay retail.
+/// focal length, the near plane and the screen matrix stay unchanged.
 #[test]
-fn a_canvas_widens_the_window_at_the_retail_focal_length() -> io::Result<()> {
+fn a_canvas_widens_the_window_at_the_game_focal_length() -> io::Result<()> {
     use lycoris_render::view::CanvasExtent;
     let state = recorded_state(0);
     let world = hand_built_world();
@@ -639,7 +640,7 @@ fn a_canvas_widens_the_window_at_the_retail_focal_length() -> io::Result<()> {
     // NDC x halves: the same point lands half as far from the centre.
     let (narrow, broad) = (retail.window_projection()?, wide.window_projection()?);
     assert!((broad[0][0] * 2.0 - narrow[0][0]).abs() < 1e-6);
-    // No canvas: the planes are the retail ones bit for bit.
+    // No canvas: the planes are the base ones bit for bit.
     assert_eq!(
         format!(
             "{:?}",

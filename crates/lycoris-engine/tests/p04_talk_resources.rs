@@ -78,7 +78,7 @@ use lycoris_engine::{
 use std::io;
 
 fn authored_rmf() -> Arc<[u8]> {
-    // One USA/debug packet at +0x1C: one glyph and an End callback.
+    // One packet at +0x1C: one glyph and an End callback.
     let packet = [1_u32.to_le_bytes(), 0_u32.to_le_bytes()].concat();
     let mut rmf = vec![0_u8; 0x1c];
     rmf[..4].copy_from_slice(b"RMF1");

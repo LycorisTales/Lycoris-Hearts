@@ -174,8 +174,8 @@ pub struct EntityRebuild {
 /// do not load, an empty entry (it shares its position with the next entry,
 /// so new bytes there would belong to both), and an entry another entry or
 /// region starts or ends strictly inside (overlapping spans; none occur on the
-/// USA, Japan or ReMiX discs), and an entry another entry shares exactly (only
-/// the named entry may change; none occur on the three discs either). Tables
+/// USA or Japan discs), and an entry another entry shares exactly (only
+/// the named entry may change; none occur on either disc). Tables
 /// of kinds the decoders never read are kept as they are.
 pub fn replace_entries(
     file: &[u8],

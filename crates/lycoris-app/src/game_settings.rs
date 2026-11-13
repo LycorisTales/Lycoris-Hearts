@@ -13,13 +13,12 @@ pub(crate) enum AspectRatio {
     Standard4x3,
     #[default]
     Wide16x9,
-    /// Fit to window (plan `fit-to-window-plan.md`): the game runs as 4:3 or
-    /// 16:9, whichever the window suits, and the picture fills whatever
-    /// rectangle it is given.
+    /// Fit to window: the game runs as 4:3 or 16:9, whichever the window
+    /// suits, and the picture fills whatever rectangle it is given.
     FitWindow,
 }
 impl AspectRatio {
-    /// The engine's wide-display bit (`[Radi+0x164]` bit 1). Under Fit to
+    /// The engine's wide-display bit. Under Fit to
     /// window it is the base the window chose ([`crate::geometry_view::fit_base`]),
     /// which every settled resize redecides.
     #[must_use]
@@ -61,13 +60,13 @@ impl AspectRatio {
     }
 }
 
-/// The FMV aspect (plan §5.1): retail picks it from the aspect bit when a
-/// movie starts (PlayMovie 2BD904); the port follows its own setting.
+/// The FMV aspect, a setting of its own rather than the game aspect bit at
+/// the time a movie starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum MovieAspect {
     /// The movie as encoded.
     Standard4x3,
-    /// Retail's widescreen correction.
+    /// The game's own widescreen correction.
     Wide16x9,
 }
 
@@ -258,7 +257,7 @@ pub(crate) struct BaseAxisBinding {
     pub negative_key: Option<String>,
     pub positive_key: Option<String>,
 }
-/// One virtual PS2 pad per profile. Controller and keyboard columns share target
+/// One virtual game pad per profile. Controller and keyboard columns share target
 /// semantics; digital stick pairs output only -1/0/+1, never invented pressure.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Ps2Mapping {
@@ -822,10 +821,10 @@ pub(crate) const OUTPUT_DEVICE_SETTING: bool = !cfg!(target_os = "ios");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct GameSettings {
-    /// Transient native Camp draft. Persistence belongs to ConfigState/save.
+    /// Transient Camp Config draft. Persistence belongs to ConfigState/save.
     #[serde(skip)]
     pub vibration: bool,
-    /// Transient native Camp draft; persisted in ConfigState and normal saves.
+    /// Transient Camp Config draft; persisted in ConfigState and normal saves.
     #[serde(skip)]
     pub battle_camera_homing: bool,
     pub binding_version: u32,
@@ -836,11 +835,11 @@ pub(crate) struct GameSettings {
     pub aspect_ratio: AspectRatio,
     /// Fit to window: bars ease in while a script camera frames an event, so
     /// events keep the composition of the base the window chose, 4:3 or
-    /// 16:9 (plan §5 decision 2).
+    /// 16:9.
     #[serde(alias = "keep_events_16x9")]
     pub keep_events_framed: bool,
     /// None until chosen: the game aspect's own (Fit to window's base), so
-    /// nothing changes for existing players (plan §5.1).
+    /// nothing changes for existing players.
     pub movie_aspect: Option<MovieAspect>,
     /// Ignored, and its Display Mode row hidden, where the OS owns full
     /// screen ([`WINDOW_MODE_SETTING`]).
@@ -988,8 +987,8 @@ impl GameSettings {
             }
         }
         settings.binding_version = 3;
-        // A shortcut whose action was removed (Settings, 2026-11-06) stays
-        // in older files; drop it so the controls page shows no stray row.
+        // A shortcut whose action was removed stays in older files; drop it
+        // so the controls page shows no stray row.
         let known = |binding: &ActionBinding| game_actions::action(&binding.action).is_some();
         settings.keyboard_actions.retain(known);
         for profile in &mut settings.profiles {
@@ -1115,7 +1114,7 @@ impl GameSettings {
         self.binding_revision = self.binding_revision.wrapping_add(1);
         true
     }
-    /// Full Controls defaults return to the standard Simple PS2 map. Existing
+    /// Full Controls defaults return to the standard Simple pad map. Existing
     /// Advanced overrides stay saved as the inactive layer. The selected
     /// attached identity is preferred; otherwise an attached controller is
     /// selected explicitly by this reset.
@@ -1522,7 +1521,7 @@ fn resolve_mapping(
     // Application defaults remain reachable in Simple; Advanced explicitly
     // customizes them. Disabling a recording shortcut also applies in Simple,
     // so loading an older custom F7/F8 mapping cannot opt into recording.
-    // Application actions are evaluated once, outside the PS2 base mapping.
+    // Application actions are evaluated once, outside the base pad mapping.
     let mut actions: Vec<_> = inherited_actions(None, source)
         .into_iter()
         .filter(|a| game_actions::action(&a.action).is_some_and(|a| a.application.is_some()))

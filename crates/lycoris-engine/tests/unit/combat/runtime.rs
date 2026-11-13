@@ -394,7 +394,7 @@ fn operational_entry_waits_for_overlay_fade_packing_and_current_deletion() {
 }
 
 #[test]
-fn native_main_order_and_pause_preserve_elapsed() {
+fn main_order_and_pause_preserve_elapsed() {
     let (mut runtime, mut host) = loop_runtime();
     host.evidence.paused = true;
     assert!(
@@ -561,7 +561,7 @@ fn return_fades_and_starts_live_field_leaving_the_life_flag_to_step0() {
         runtime.run_scene_host(&mut host).unwrap();
         let field = runtime.run_scene_host(&mut host).unwrap();
         assert!(runtime.finished());
-        // CGame Step0 route4 owns the Radi+32C tail (USA3852DC..385334).
+        // The game step's route 4 owns the placement life-flag tail.
         assert!(!field.effects.iter().any(|effect| matches!(
             effect,
             BattleEffect::ClearFieldPlacementLifeFlag(_)
@@ -577,7 +577,7 @@ fn return_fades_and_starts_live_field_leaving_the_life_flag_to_step0() {
 }
 
 #[test]
-fn cloned_checkpoint_replays_effects_and_digest_accounts_for_hidden_native_state() {
+fn cloned_checkpoint_replays_effects_and_digest_accounts_for_hidden_state() {
     let (mut runtime, mut host) = loop_runtime();
     let saved = runtime.clone();
     let mut replay = saved.clone();
@@ -692,8 +692,8 @@ fn loading_holds_comthink_until_the_authored_intro_releases_battle_start() {
 
 #[test]
 fn queer_state_setup_flag_covers_state_start_through_battle_start() {
-    // USA 2E9B90..2E9D34: PMF table 351000..3510D0 is State_Start and
-    // State_LoadMapStart..State_BattleStart. No other task4 state matches.
+    // The setup states are Start and LoadMapStart..BattleStart. No other
+    // battle task state matches.
     use BattlePhase as P;
     let setup = [
         P::Start,

@@ -1,6 +1,6 @@
-//! Control100 and Move500 adapters for the existing character owners.
-//! Movement selects native animation input; horizontal position still comes
-//! from the authored root motion and CharacterMove/FloorFollow stages.
+//! Battle control (0x100) and move (0x500) plugin adapters for the existing
+//! character owners. Movement selects the animation input; horizontal position
+//! still comes from the authored root motion and the move/floor-follow stages.
 use super::{EventAssets, World, fall_ground::PreparedFallGround};
 use crate::{
     actors::ActorId,
@@ -77,7 +77,7 @@ impl MovementQuery for BattleMovementQuery {
         special_stop_2d(own.position, target.position, self.collision, &self.lines)
     }
     fn floor_height(&self, _owner: ActorId, position: [f32; 3]) -> io::Result<f32> {
-        // Command_GetGroundHeight38CA30..54 reads Collision+64 first.
+        // The ground-height query reads the collision class's floor first.
         // Only a missing class or its -10,000,000 sentinel queries terrain.
         if let Some(height) = self.cached_floor_height {
             return Ok(height);
@@ -96,7 +96,7 @@ impl MovementQuery for BattleMovementQuery {
 }
 
 impl World {
-    /// FunctionHalt belongs to the selected control object. Pad masks replace
+    /// The halt function belongs to the selected control object. Pad masks replace
     /// signal slots; ComThink and Formation turn mask&3F into a signal bit.
     #[expect(
         clippy::too_many_arguments,
@@ -145,7 +145,7 @@ impl World {
                     }
                 }
             }
-            // Native base and Escape inherit the no-op virtual method.
+            // The base and Escape controls inherit the no-op virtual method.
             0x100 | 0x103 => {}
             _ => return Err(invalid("unknown control FunctionHalt owner")),
         }
@@ -170,7 +170,7 @@ impl World {
         self.battle_selected_control_halt(assets, id, selected, mask, signal, interpreter, random)
     }
 
-    /// CControl::SendMessage(1) invokes FunctionHalt(payload,0), including an
+    /// Control message 1 halts the control with the payload, including an
     /// instantiated inactive control selected by an EVD command.
     pub(crate) fn battle_control_message(
         &mut self,
@@ -287,9 +287,9 @@ impl World {
             .ok_or_else(|| invalid("battle move plugin is absent"))?;
         let area = plugin.movement.start(id, request, extent)?;
         if let Some(area) = area {
-            // USA3A9AD4..3A9B38: physical MoveToCharaArea's begin callback
-            // calls Collision.SetCollisionSize before its first near query.
-            // The published range alone does not change the live mask4 RTA.
+            // A physical approach's begin callback sets the collision size
+            // before its first near query. The published range alone does not
+            // change the live mask-4 RTA.
             self.battle_set_collision_area(id, area.range, area.angle)?;
             let character = self
                 .battle
@@ -322,9 +322,9 @@ impl World {
                 target,
                 attack_motion,
             } => {
-                // USA399E60/399EA8 captures GetAttackParam(motion,0), then
-                // 39A048/39A060 passes that AP to MoveToCharaArea. The active
-                // motion's parameter selector stays -1 during approach.
+                // The motion's attack parameter (selector 0) is captured and
+                // passed to the approach. The active motion's parameter
+                // selector stays -1 during approach.
                 let attack = self.battle_attack_for_motion(id, attack_motion, 0)?;
                 let active = self.battle.formations.managers.iter().any(|manager| {
                     !manager.broken
@@ -363,7 +363,7 @@ impl World {
         Ok(true)
     }
 
-    /// Action +28C is the turn's lifetime, maintained by ActionState. The
+    /// The action's turn lifetime is maintained by its action state. The
     /// field controller receives an unbounded yaw capture with the action's
     /// own turn speed, never an interpolation duration.
     pub(crate) fn battle_rotate_to(
@@ -486,7 +486,7 @@ impl World {
         Ok(())
     }
 
-    /// Native Action300 keeps this request dormant while a finite facing
+    /// The action plugin keeps this request dormant while a finite facing
     /// timer takes precedence. Called after action effects have been applied.
     pub(crate) fn battle_rotation_run(&mut self, id: ActorId) -> io::Result<()> {
         let character = self
@@ -552,9 +552,10 @@ impl World {
     }
 
     pub(crate) fn battle_rotation_difference(&mut self, id: ActorId) -> io::Result<()> {
-        // USA398180 reads the live model positions and current owner yaw.
-        // Its target is Action+288, independent of the retained RotateClass
-        // capture or a later Param.SetTarget write.
+        // The direction difference reads the live model positions and the
+        // current owner yaw. Its target is the action's own target,
+        // independent of the retained rotate capture or a later parameter
+        // target write.
         let owner = self
             .actors
             .get(id)
@@ -570,9 +571,9 @@ impl World {
                 .actors
                 .get(target)
                 .ok_or_else(|| invalid("action facing target absent"))?;
-            // Model+20/+30 are local PRS even when an attachment has a
-            // different published world placement. A null model supplies
-            // the zero vectors at3981A8/3981C8/398208.
+            // The model's position and rotation are local PRS even when an
+            // attachment has a different published world placement. A null
+            // model supplies zero vectors.
             let own_position = if owner.data_attached {
                 owner.local_position()
             } else {
@@ -590,7 +591,7 @@ impl World {
                 } else {
                     crate::dynamics::root_quaternion([posture.pitch, posture.yaw, posture.roll])
                 };
-                // GetDirectionDif calls CQuaternion::ToEuler1EA360.
+                // The quaternion's Euler yaw.
                 crate::particles::frame::quaternion_to_euler(quaternion)[1]
             } else {
                 0.0
@@ -639,14 +640,14 @@ impl World {
         if character.action.can_rotate()
             && let Some(actor) = self.actors.get_mut(id)
         {
-            // DoMove 39AC68..39AC94: CQuaternion::LookAt of (x, 0, z).
+            // The move step looks at (x, 0, z).
             actor.rotate.set_chara_posture_smooth(look_at_posture([
                 direction[0],
                 0.0,
                 direction[2],
             ]));
-            // DoMove39ACC8..39ACE4 immediately restores the character's
-            // authored turn speed after SetCharaPostureSmooth. That setter
+            // The move step immediately restores the character's authored
+            // turn speed after the smooth posture set. That setter
             // clears the speed limit, so omitting this call changes every
             // moving AI turn into exponential interpolation.
             actor
@@ -667,9 +668,9 @@ impl World {
         )
     }
 
-    /// USA IsCanWalk2D3CD6A0 and SpecialStop3AA6F0 read field Collision+104.
-    /// CharacterWalk's authored radius belongs to the field walk shape and
-    /// may be absent while this independent collision class is present.
+    /// The walk and special-stop tests read the field collision class's walk
+    /// shape. The field walk's authored radius belongs to the field walk shape
+    /// and may be absent while this independent collision class is present.
     fn battle_walk_collision(&self, id: ActorId) -> io::Result<Option<WalkCollision>> {
         let Some(actor) = self.actors.get(id).filter(|actor| actor.collision_present) else {
             return Ok(None);
@@ -680,7 +681,7 @@ impl World {
         }))
     }
 
-    /// NotObstacleDirection3AAA34 reads each other field Collision+104 too.
+    /// Obstacle steering reads each other character's walk shape too.
     fn battle_steering_characters(&self) -> io::Result<Vec<SteeringCharacter>> {
         self.battle
             .characters
@@ -703,7 +704,7 @@ impl World {
             .collect()
     }
 
-    /// Called in native Move500 order, after Action300 and Param400. The action
+    /// Called in move-plugin order, after the action and parameter plugins. The action
     /// phase consumes the previous movement result; this phase publishes the
     /// result and direction for the next action tick.
     pub(crate) fn battle_movement_run(
@@ -746,9 +747,9 @@ impl World {
             .actors
             .get(id)
             .map(|actor| {
-                // NotObstacleDirection 3AC0A0..3AC304: conj(q) (0, 0, w, 0) q
-                // with the handler quaternion +0x30 and the model position's
-                // (+0x20) w lane, 1.0 for a placed handler.
+                // Obstacle steering's forward: conj(q) (0, 0, w, 0) q with the
+                // handler quaternion and the model position's w lane, 1.0 for
+                // a placed handler.
                 crate::combat::movement::model_forward(
                     super::fall_control::handler_quaternion(actor),
                     1.0,
@@ -768,8 +769,8 @@ impl World {
                             position: c.position,
                             attached: true,
                             live: c.live(),
-                            // Command_IsSucking38C890 reads Action+78, the
-                            // target's own grab victim, not its grab owner.
+                            // The sucking test reads the target's own grab
+                            // victim, not its grab owner.
                             holding_target: c.action.grab.is_some(),
                         },
                     )
@@ -816,7 +817,7 @@ impl World {
                 owner: id,
                 position: character.position,
                 public_status: character.action.public_status(),
-                // Fly.Process3A7F5C uses the same own IsSucking predicate.
+                // Flight uses the same own sucking predicate.
                 holding_target: character.action.grab.is_some(),
                 sync,
             },
@@ -855,12 +856,12 @@ impl World {
             if let Some([x, y, z]) = frame.set_position {
                 actor.set_local_position(crate::placement::Vector3::new(x, y, z));
             } else if frame.position_delta != [0.0; 3] {
-                // AdjustHeight3A7CD4 calls AddCharaDiffer(delta,0), whose
-                // 28B1A8..D8 branch adds to Character+10 in the model frame.
-                // Applying position here bypasses the later Fall/Collision
+                // Height adjustment adds the delta to the character's
+                // position differ in the model frame. Applying position here
+                // bypasses the later Fall/Collision
                 // owners, and incorrectly survives their differ replacement.
                 if actor.animation.root_delta_world_space {
-                    // Inverse of the handler +0x90 that Reflect 28AF38 applies.
+                    // Inverse of the handler matrix that reflection applies.
                     actor.animation.root_delta = crate::dynamics::transform_direction(
                         &crate::dynamics::inverse_rotate(&actor.world_matrix()),
                         actor.animation.root_delta,
@@ -881,7 +882,7 @@ impl World {
         Ok(())
     }
 
-    /// Native IsCanWalk2D, sharing the prepared floor cache and retained RLF
+    /// The 2-D walk test, sharing the prepared floor cache and retained RLF
     /// group positions with the field/fall pipeline.
     pub(crate) fn battle_can_walk(
         &mut self,
@@ -1032,8 +1033,8 @@ impl World {
                 .get(id)
                 .and_then(|actor| actor.default_rotation_speed);
             if let Some(actor) = self.actors.get_mut(id) {
-                // ControlPad::Process 3A3C70: CQuaternion::LookAt of the
-                // camera-relative stick, whose Y is zero (3A3560).
+                // The pad control looks at the camera-relative stick, whose Y
+                // is zero.
                 actor.rotate.set_chara_posture_smooth(look_at_posture([
                     direction[0],
                     0.0,
@@ -1076,8 +1077,8 @@ impl World {
                     },
                 ))?,
                 PadAction::Forward => {
-                    // Stick flick is the same native -1 variant preparation,
-                    // but DoForward receives magnitude1 even with a zero stick.
+                    // Stick flick is the same -1 variant preparation, but the
+                    // forward step receives magnitude 1 even with a zero stick.
                     let character = self
                         .battle
                         .character(id)
@@ -1174,8 +1175,8 @@ impl World {
             public_status: character.action.public_status(),
         };
         let candidates = self.battle_target_candidates(id, false)?;
-        // Reload the pad after a control-switching action, preserving native
-        // updates made by the plugin owner before SearchTarget.
+        // Reload the pad after a control-switching action, preserving
+        // updates made by the plugin owner before the target search.
         if let Some(current) = self
             .battle
             .plugins
@@ -1263,9 +1264,9 @@ impl World {
             .clone()
             .ok_or_else(|| invalid("selected Escape control has no prepared state"))?;
         let nearest = if escape.phase() == 0 {
-            // Escape::Process3A0D88 calls the active Action's +5C virtual
-            // before choosing a direction. ActionStandard39EA20 sets +2C0
-            // bit1; the base Action virtual is a no-op.
+            // Escape calls the active action's escape hook before choosing a
+            // direction. The standard action sets its flag bit 1 there; the
+            // base action's hook is a no-op.
             if self.battle.plugins[&id].ids[2] == 0x301 {
                 self.battle
                     .character_mut(id)
@@ -1384,7 +1385,7 @@ impl World {
             >> 6;
         let player_yaw = self.actors.get(id).map(|actor| {
             if !actor.data_attached {
-                // Native field character exists (+A4), but its model +5C is null.
+                // The field character exists, but its model is null.
                 return battle_camera_player_yaw([0.0, 0.0, 1.0]);
             }
             let posture = actor.local_posture();
@@ -1395,7 +1396,7 @@ impl World {
                 crate::dynamics::root_quaternion([posture.pitch, posture.yaw, posture.roll])
             };
             let [x, y, z, w] = quaternion;
-            // CQuaternion::GetLookAtVector1E9720, not an Euler yaw shortcut.
+            // The quaternion's look-at vector, not an Euler yaw shortcut.
             battle_camera_player_yaw([
                 2.0 * (x * z - w * y),
                 2.0 * (y * z + w * x),
@@ -1410,7 +1411,7 @@ impl World {
                 let position = if target.data_attached {
                     target.placement.position.as_array()
                 } else {
-                    // GetTargetAngle38947C..38948C uses a zero quad for null +5C.
+                    // A null model gives a zero quad.
                     [0.0; 3]
                 };
                 battle_camera_target_yaw(look_at, position)
@@ -1481,11 +1482,10 @@ impl World {
     }
 }
 
-/// CQuaternion::LookAt 1E9790 with roll 0 (DoMove 39AC90, ControlPad
-/// 3A3C70): CVector::LookAt 1EAEE0 from the origin, then Euler. A direction
-/// with x*x and z*z both zero pitches by -/+pi/2 (by the sign of y, `c.lt.s`)
-/// with yaw 0; otherwise pitch atan2f(-y, sqrt.s(x*x + z*z)) and yaw
-/// atan2f(x, z).
+/// A quaternion look-at with roll 0: a vector look-at from the origin, then
+/// Euler. A direction with x*x and z*z both zero pitches by -/+pi/2 (by the
+/// sign of y, `c.lt.s`) with yaw 0; otherwise pitch atan2f(-y, sqrt.s(x*x +
+/// z*z)) and yaw atan2f(x, z).
 fn look_at_posture(direction: [f32; 3]) -> Posture {
     use crate::fall_control::ee;
     let x = ee::sub(direction[0], 0.0);
@@ -1509,8 +1509,8 @@ fn look_at_posture(direction: [f32; 3]) -> Posture {
     }
 }
 
-/// SearchTarget 3A2764..3A27D0: the model's GetLookAtVector 1E9720, or
-/// (0, 0, 1) for a null model (3A2770..3A2780), then atan2f(x, z), with y in
+/// The target search's facing: the model's look-at vector, or (0, 0, 1) for a
+/// null model, then atan2f(x, z), with y in
 /// place of z when z is zero.
 fn search_target_facing(actor: Option<&crate::actors::Actor>) -> f32 {
     use crate::fall_control::ee;
@@ -1523,7 +1523,7 @@ fn search_target_facing(actor: Option<&crate::actors::Actor>) -> f32 {
                 crate::dynamics::root_quaternion([posture.pitch, posture.yaw, posture.roll])
             };
             let [x, y, z, w] = quaternion;
-            // Same GetLookAtVector form as GetPlayerAngle above.
+            // Same look-at vector form as the player angle above.
             [
                 2.0 * (x * z - w * y),
                 2.0 * (y * z + w * x),
@@ -1540,7 +1540,7 @@ fn search_target_facing(actor: Option<&crate::actors::Actor>) -> f32 {
     super::fall_ground::atan2f(look[0], denominator)
 }
 
-/// GetDirectionDif 398180..398334: atan2f of the `sub.s` deltas, fmodf of
+/// The direction difference: atan2f of the `sub.s` deltas, fmodf of
 /// both angles by 2pi with `add.s` 2pi below zero, the `sub.s` difference,
 /// `sub.s` 2pi - d above pi, and the absolute value.
 fn direction_difference(own: [f32; 2], target: [f32; 2], yaw: f32) -> f32 {
@@ -1570,9 +1570,9 @@ fn direction_difference(own: [f32; 2], target: [f32; 2], yaw: f32) -> f32 {
     f32::from_bits(difference.to_bits() & 0x7fff_ffff)
 }
 
-/// GetPlayerAngle3893C0..389410 uses the object's quaternion forward axis.
-/// The orbit eye lies on +sin/+cos, so both native follow policies add pi:
-/// atan2f 121678 (LIBM 11F0B8), then `add.s` pi + angle.
+/// The player angle uses the object's quaternion forward axis. The orbit eye
+/// lies on +sin/+cos, so both follow policies add pi: atan2f, then `add.s`
+/// pi + angle.
 fn battle_camera_player_yaw(look: [f32; 3]) -> f32 {
     use crate::fall_control::ee;
     let denominator = if ee::eq(look[2], 0.0) {
@@ -1586,9 +1586,9 @@ fn battle_camera_player_yaw(look: [f32; 3]) -> f32 {
     )
 }
 
-/// GetTargetAngle3894C8..3895A0 measures from the camera target's WORLD
-/// translation, not from the player's local position. Distances below1 fail.
-/// `sub.s` deltas, Y zeroed (389538), VU0 (x*x + 0) + z*z and VSQRT, `c.lt.s`
+/// The target angle measures from the camera target's WORLD translation, not
+/// from the player's local position. Distances below 1 fail.
+/// `sub.s` deltas, Y zeroed, VU0 (x*x + 0) + z*z and VSQRT, `c.lt.s`
 /// against 1, then atan2f and `add.s` pi.
 fn battle_camera_target_yaw(look_at: [f32; 3], target: [f32; 3]) -> Option<f32> {
     use crate::fall_control::ee;

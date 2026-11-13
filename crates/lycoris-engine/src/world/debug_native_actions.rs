@@ -1,5 +1,4 @@
-//! Debug step2_99 callbacks with native persistent and transient state owners.
-//! Evidence: inventory/pause-debug-2026-10-01/debug-helper-evidence.md.
+//! Debug menu callbacks with their persistent and transient state owners.
 use super::{
     World,
     clock::{DAY_TICKS, HOUR_TICKS, MINUTE_TICKS, SECOND_TICKS, TimeParts, TimeTransition},
@@ -46,9 +45,9 @@ impl World {
                     DebugClockComponent::Minute => parts.minute = value,
                     DebugClockComponent::Second => parts.second = value,
                 }
-                // FuncKameSetRadiTime470440 replaces clock0 with the four
-                // staged fields. It drops sub-second ticks and does not call
-                // FuncHoshiAdjustSchedule; that is a separate menu item.
+                // Setting the time replaces clock 0 with the four staged
+                // fields. It drops sub-second ticks and does not adjust the
+                // schedule; that is a separate menu item.
                 self.map.world_clock.counters[0] = parts
                     .day
                     .wrapping_mul(DAY_TICKS)
@@ -58,14 +57,14 @@ impl World {
                 self.publish_debug_clock_config();
             }
             DebugMenuCommand::SetTimeRunning(running) => {
-                // FuncKushiTimerOff458D40/On458D10 call the config setter
-                // with index=-1. Bit29 selects exactly one running bit.
+                // Timer off/on call the config setter with index -1. Bit 29
+                // selects exactly one running bit.
                 self.map.world_clock.set_running(-1, running);
                 self.publish_debug_clock_config();
             }
             DebugMenuCommand::StartNewDay => {
-                // FuncHoshiSetNewDay454B00 writes only cfg+848/+849 and
-                // app+174 bits2..3. The ordinary field Step2 consumes them.
+                // A new day writes only the config's two day bytes and the
+                // app's bits 2..3. The ordinary field Step2 consumes them.
                 if let Some(seed) = self.session_seed.as_mut() {
                     let transition = seed.state.config.target_time()[2];
                     seed.state.config.set_target_time(0, 1, transition);
@@ -98,7 +97,7 @@ impl World {
         Ok(())
     }
 
-    /// FuncKameGetRadiTime470530 reads clock0 regardless of selected clock.
+    /// Reading the time uses clock 0 regardless of the selected clock.
     /// Its divisions are unsigned, including for an imported high-bit value.
     pub(crate) fn debug_clock_parts(&self) -> TimeParts {
         let ticks = self.map.world_clock.counters[0] as u32;
@@ -111,8 +110,9 @@ impl World {
         }
     }
 
-    /// CGame::Run3B9A70..3B9B4C emits this only outside ordinary Step2.
-    /// Its second number is the substep times100 plus Background+14E8 low6.
+    /// The game loop emits this only outside ordinary Step2. Its second number
+    /// is the substep times 100 plus the low six bits of the background's
+    /// step word.
     pub(crate) fn debug_processing_field_step(&self) -> Option<(u32, u32)> {
         if !self.field_active
             || self.debug_runtime.native_flags & PROCESSING_STATUS_FLAG == 0
@@ -120,8 +120,8 @@ impl World {
         {
             return None;
         }
-        // Armed Step2 clock requests have not changed the CGame main step.
-        // The existing transition owners retain the native Step3/4 fields.
+        // Armed Step2 clock requests have not changed the game's main step.
+        // The existing transition owners retain the Step3/4 fields.
         let (step, substep) = if let Some(transition) = self
             .map
             .time_transition
@@ -166,8 +166,8 @@ impl World {
         self.debug_runtime.native_flags & SHOW_ALL_FRIENDS != 0
     }
 
-    /// InitFrendData3E15FC..161C forces displayed dictionary state2. Native
-    /// RefrectFrendData3E13F8..1400 skips reflection while this flag is set.
+    /// Friend-data initialization forces displayed dictionary state 2, and
+    /// reflection is skipped while this flag is set.
     pub(crate) fn debug_friend_dictionary_state(&self, state: u8) -> u8 {
         if self.debug_show_all_friends() {
             2

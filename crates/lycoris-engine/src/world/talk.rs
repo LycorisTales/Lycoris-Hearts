@@ -12,11 +12,10 @@ use std::{io, sync::Arc};
 /// the runtime allocate without limit.
 pub const MAX_PACKET_TOKENS: usize = 16_384;
 
-/// The Run's talk trigger. CTalk::Process (USA2EB310..2EB314) copies the
-/// new-press word (Radi+0x54E) to talk+0x10E and tests Cross on that copy
-/// (2EB354..2EB358, `_CbWaitTime` 2F2750..2F2754), so a direction or
-/// shoulder edge of the same Run does not take the press away. `run_input`
-/// stays for the queued and policy Confirm, which carry no pad word.
+/// The Run's talk trigger. The talk copies the new-press word and tests Cross
+/// on that copy (also for its wait-time callback), so a direction or shoulder
+/// edge of the same Run does not take the press away. `run_input` stays for
+/// the queued and policy Confirm, which carry no pad word.
 #[must_use]
 pub fn session_trigger(run_input: Option<crate::message::WindowInput>, pressed: u16) -> bool {
     pressed & crate::pad::CROSS != 0 || run_input == Some(crate::message::WindowInput::Confirm)
@@ -44,11 +43,11 @@ pub struct MessageStats {
     pub requests_reported: u64,
 }
 
-/// `CTalk::CalcuCamSide` 0x2EB8B0's inputs as rmf start found them, held
-/// until this Run's camera supplies the look that `MakeCameraMatrix` gives.
+/// The camera-side inputs as the RMF start found them, held until this Run's
+/// camera supplies its look.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PendingCameraSide {
-    /// The camera world matrix translation (0x2EB91C..0x2EB930).
+    /// The camera world matrix translation.
     pub eye: [f32; 3],
     /// Each speaker's world position, in the packet's speaker order.
     pub speakers: Vec<Option<[f32; 3]>>,
@@ -68,9 +67,8 @@ pub struct TalkState {
 
     pub stream_packet_index: u16,
     /// Where a taken Jump left the text reader inside `packet_bytes` when no
-    /// record of the packet's own walk starts there (`CTalk::_CbJump` USA
-    /// 2F1728 stores any address in MES_DATA+0x34); the records are then
-    /// walked from this byte.
+    /// record of the packet's own walk starts there (a jump may target any
+    /// address); the records are then walked from this byte.
     pub jump_stream: Option<usize>,
     pub attach_mode: AttachMode,
     /// Script number that supplied a live slot-2 RMF attachment.
@@ -160,13 +158,13 @@ impl TalkState {
         )?;
         self.diagnostics.extend(packet.diagnostics.iter().cloned());
         if packet.speaker_word & 0xFF >= MAX_SPEAKERS {
-            // `RmfStart` returns 0 here, before its speaker loop: no speaker
-            // is initialised and no window opens (`0x002EC304`-`0x002EC310`).
+            // The RMF start answers 0 here, before its speaker loop: no
+            // speaker is initialised and no window opens.
             return Ok(false);
         }
         self.runtime.config.file_slot = request.attach_mode.file_slot();
-        // RmfStart's default is the script's own SCR_DATA+0x10/+0x12 even
-        // when 0x89 attached an explicit character (USA2D997C..2D9984).
+        // The RMF start's default is the script's own character even when
+        // command 0x89 attached an explicit character.
         self.runtime.config.default_character = request.speaker_default;
         self.runtime.config.raise_obi = request.raise_obi;
 
@@ -180,7 +178,7 @@ impl TalkState {
 
         for speaker in &mut self.speakers {
             if speaker.character == 0 {
-                *speaker = request.speaker_default; // USA2EC330..2EC340
+                *speaker = request.speaker_default;
             } else if speaker.character == 0x26AC {
                 speaker.character = current_character;
             }
@@ -285,9 +283,8 @@ impl TalkState {
         result
     }
 
-    /// The Run's `CTalk::Process` (USA 2EB2F0, called by
-    /// `CRadiSceneAfter::Run` at 2C4D80, after the window list and before
-    /// the bust-ups). Clears the Run's events and diagnostics. Answers
+    /// The Run's talk process step (after the window list and before the
+    /// bust-ups). Clears the Run's events and diagnostics. Answers
     /// whether [`Self::put_text_with`] runs this Run; when it does not, the
     /// Run's work (an exit included) is already drained and published.
     pub fn process_with(
@@ -319,7 +316,7 @@ impl TalkState {
         };
         if self.runtime.process(self.pad, voice) {
             // The Process half's own events (the lip request) go out now;
-            // the publication is rebuilt by the PutText half.
+            // the publication is rebuilt by the put-text half.
             self.drain_events();
             self.snapshot = self.runtime.snapshot(tick);
             self.resolve_snapshot_speaker();
@@ -329,9 +326,8 @@ impl TalkState {
         false
     }
 
-    /// The Run's `PutText` for the talk's slot (`CRadiSceneAfter::Run`
-    /// USA2C4DC8..2C4DF4, after the bust-ups' Process at 2C4D98), with the
-    /// pad [`Self::process_with`] latched.
+    /// The Run's text output for the talk's slot (after the bust-ups' step),
+    /// with the pad [`Self::process_with`] latched.
     pub fn put_text_with(&mut self, tick: u64, voice: &mut dyn VoiceSink) -> io::Result<()> {
         let Some(bytes) = self.packet_bytes.clone() else {
             return Ok(());
@@ -376,7 +372,7 @@ impl TalkState {
         result
     }
 
-    /// The rest of a PutText a bust-up Create callback stopped
+    /// The rest of a put-text call a bust-up Create callback stopped
     /// ([`TalkRuntime::continue_put_text`]), once the world has made the
     /// clone.
     pub fn continue_put_text_with(
@@ -412,7 +408,7 @@ impl TalkState {
         Ok(())
     }
 
-    /// The end of one PutText call: a Create callback that stopped it hands
+    /// The end of one put-text call: a Create callback that stopped it hands
     /// its events over (the snapshot rebuilt for the world's routing), and
     /// the Run's talk work finishes only once the walk has really stopped.
     fn end_put_text(&mut self, tick: u64) {
@@ -527,14 +523,14 @@ impl TalkState {
             self.runtime.config.initial_style,
             MAX_PACKET_TOKENS,
         )?;
-        // USA 2F16A8/2F1700: a speaker-table mismatch is no error. _CbJump
-        // returns 0xFF through +0x1E0 without moving +0x34, so the text steps
-        // past the record exactly as on the false branch.
+        // A speaker-table mismatch is no error: the jump answers 0xFF without
+        // moving the stream cursor, so the text steps past the record exactly
+        // as on the false branch.
         if original.speakers != destination.speakers {
             return Ok(());
         }
         let relative = target - start;
-        // USA 2F1728 stores the target address itself in MES_DATA+0x34, and
+        // The jump stores the target address itself as the stream cursor, and
         // the reader decodes records from that byte. A target inside a
         // record (or between the header's records) walks a stream of its
         // own from there.
@@ -604,9 +600,8 @@ impl TalkState {
         Ok(())
     }
 
-    /// `CTalk+0xB5`: the file slot of the running message, -1 for none
-    /// (read by `CRadiMapDispBase::DrawMapName` USA4164A0 and `AttachData`
-    /// 2EC878).
+    /// The file slot of the running message, -1 for none (read by the map
+    /// display's name and by the data attach).
     #[must_use]
     pub fn file_slot(&self) -> i8 {
         if !self.runtime.window_open() {

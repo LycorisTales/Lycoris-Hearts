@@ -1345,7 +1345,7 @@ fn polygon_child_inherits_particle_parent_stored_and_animated_matrix() -> io::Re
 fn command32_scale_changes_evaluated_render_matrix() -> io::Result<()> {
     let mut package = build_package(&[NodeSpec::new("scaled_mesh", 1.0)])?;
     // This fixture's general-purpose nodes leave pivot lanes zero. Give this
-    // node the native identity pivot so its ordinary local scale reaches world.
+    // node the identity pivot so its ordinary local scale reaches world.
     let node_at = 16 + 12 + 4;
     put_u32(&mut package, node_at + 0x54 + 12, 1.0f32.to_bits())?;
     for axis in 0..3 {

@@ -6,7 +6,7 @@ pub const TRIGGER_SLOTS: usize = 8;
 /// Settling an unanswered wait is reported playback policy, not engine behavior.
 pub const DEFAULT_UNRESOLVED_HOST_TRIGGERS_HOLD: bool = false;
 
-/// The native fields of `RVTC_DATA`, plus host-only per-record progress.
+/// One wait trigger record's fields, plus host-only per-record progress.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TriggerRecord {
@@ -18,7 +18,7 @@ pub struct TriggerRecord {
     pub flags: u16,
     /// Word `+4`. For type 1 the engine decrements it in place.
     pub payload: u32,
-    /// Host-only preview/accounting state, not native RVTC_DATA bytes.
+    /// Host-only preview/accounting state, not part of the game's record.
     /// Kept per record for equal masks, replacement and checkpoint restoration.
     pub loading: LoadingProgress,
 }
@@ -92,7 +92,7 @@ pub fn character_wait_pending(flags: u16, predicates: CharacterWaitPredicates) -
     })
 }
 
-/// Query type-6 arms in the console's branch order, stopping at the first
+/// Query type-6 arms in their branch order, stopping at the first
 /// pending predicate. A host must not read a later owner after an earlier arm
 /// returned pending: those reads can have diagnostics or mutable side effects.
 /// Unknown answers are retained until all later arms have been checked,
@@ -131,7 +131,7 @@ pub struct ScriptQuery {
 pub struct TriggerKind {
     pub kind: u8,
     pub name: &'static str,
-    /// Whether this port decides the wait itself rather than asking the host.
+    /// Whether the engine decides the wait itself rather than asking the host.
     pub resolved_here: bool,
 }
 
@@ -244,7 +244,7 @@ impl CheckOutcome {
 
 pub trait TriggerHost {
     fn search_script_slot(&self, query: ScriptQuery, start: i32) -> Option<usize>;
-    /// Every type this port does not resolve. Returning `None` means "the host
+    /// Every type the engine does not resolve. Returning `None` means "the host
     /// does not own this subsystem", which becomes a diagnostic plus the
     /// explicit [`Self::unresolved_host_triggers_hold`] policy choice.
     fn check(&mut self, record: TriggerRecord) -> Option<bool> {

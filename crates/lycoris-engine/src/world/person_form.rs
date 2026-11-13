@@ -6,10 +6,9 @@ use crate::equipment::{EquipmentEffect, set_equipped_index};
 use crate::game_state::PersistentGameState;
 use std::io;
 
-// The step0_00 Shift-JIS literals CSEElement_ForConeria writes into person
-// 45's name, as little-endian byte pairs. USA 372FE0/372FC8 (debug
-// 3A4170/3A4158 holds the same bytes) are fullwidth Cornelia/Rachel; Japan
-// 372D50/372D48 are コーネリア and ナミ, the second form's Japanese name.
+// The Shift-JIS literals the Cornelia form effect writes into person 45's
+// name, as little-endian byte pairs: fullwidth Cornelia/Rachel on the USA
+// disc, コーネリア and ナミ (the second form's Japanese name) on the Japan disc.
 const USA_CORNELIA: &[u16] = &[
     0x6282, 0x8f82, 0x9282, 0x8e82, 0x8582, 0x8c82, 0x8982, 0x8182,
 ];
@@ -30,15 +29,15 @@ pub(super) fn person_form(
     }
 }
 
-/// What the 2082 forms read outside the manager: this build's literals,
-/// gpCTMessage's SJIS converter (2B9C30, the session font) and the item
-/// table SetEquipedItemByIndex 296900 reads.
+/// What the 2082 forms read outside the manager: this build's literals, the
+/// message system's SJIS converter (the session font) and the item table the
+/// equip-by-index step reads.
 pub(super) struct PersonForms<'a> {
     pub(super) build: lycoris_core::GameBuild,
     pub(super) assets: &'a mut dyn EventAssets,
     pub(super) items: std::sync::Arc<[u8]>,
-    /// Person 45's +77 model as the last form wrote it. The person record
-    /// is the same native byte, so the caller mirrors it after committing.
+    /// Person 45's model byte as the last form wrote it. The person record
+    /// holds the same byte, so the caller mirrors it after committing.
     pub(super) written: Option<u8>,
 }
 
@@ -57,12 +56,12 @@ impl<'a> PersonForms<'a> {
     }
 }
 
-/// ConvetStringFromSJIS 2B9C30 into the zeroed 0x20-byte name (2E40C8..2E4104).
+/// Converts SJIS into the zeroed 0x20-byte name.
 pub(super) fn encode_form_name(assets: &mut dyn EventAssets, name: &[u16]) -> io::Result<[u8; 32]> {
     let metrics = assets.glyph_metrics()?;
     let mut encoded = [0u8; 32];
     for (target, code) in encoded.chunks_exact_mut(2).zip(name) {
-        // The native converter emits record1 when neither SJIS table
+        // The converter emits record 1 when neither SJIS table
         // contains the requested character.
         let word = metrics
             .font()
@@ -73,10 +72,10 @@ pub(super) fn encode_form_name(assets: &mut dyn EventAssets, name: &[u16]) -> io
     Ok(encoded)
 }
 
-/// USA2E4020 (value 1) / 2E4200 (value 2) of the field
-/// ExecuteSpecialEffect_Main: literal person45's +77 model and name, then
-/// SetEquipedItemByIndex 296900 on the form's item with IsJoinParty's 0x100
-/// bit. Its Abort/Execute re-enter `manager` before the row's empty tail.
+/// The field special effect's person forms (value 1 / value 2): literal person
+/// 45's model and name, then equipping the form's item by index with the
+/// party-join 0x100 bit. Its Abort/Execute re-enter `manager` before the row's
+/// empty tail.
 pub(super) fn execute_person_form(
     state: &mut PersistentGameState,
     mut manager: Option<&mut SpecialEffectCollection>,
@@ -89,7 +88,7 @@ pub(super) fn execute_person_form(
     let Some((model, item, name)) = person_form(forms.build, value) else {
         return Ok(());
     };
-    // 2E409C: no life record for 45 skips the whole row.
+    // No life record for 45 skips the whole row.
     if state.people.get(45).is_none() {
         return Ok(());
     }
@@ -147,7 +146,7 @@ pub(super) fn execute_person_form(
 }
 
 impl World {
-    /// The person record mirrors the +77 model a 2082 form last wrote.
+    /// The person record mirrors the model byte a 2082 form last wrote.
     pub(super) fn publish_person_form(&mut self, written: Option<u8>) {
         if let Some(model) = written
             && let Some(person) = self.persons.get_mut(45)
@@ -173,7 +172,7 @@ impl World {
         FieldEffectHost::new(random, forms)
     }
 
-    /// USA2E5720..2E5A94: the controller always targets literal45, regardless
+    /// The controller always targets literal person 45, regardless
     /// of its owner. Same-model Runs leave both name and inventory untouched.
     pub(super) fn run_person_form_equipment(
         &mut self,
@@ -205,7 +204,7 @@ impl World {
         value: u32,
         random: Option<&mut crate::rng::EngineRandom>,
     ) -> io::Result<()> {
-        // USA2E4020/2E4200 always use literal45, without DEBUG's executor diagnostic.
+        // Values 1 and 2 always use literal person 45, with no executor diagnostic.
         if person_form(self.build, value).is_none() || self.session_seed.is_none() {
             return Ok(());
         }
@@ -218,7 +217,7 @@ impl World {
         execute_person_form(&mut state, manager.as_mut(), value, &mut host)?;
         let written = host.written_form();
         // Commit the shared personal model/name/inventory and effects together.
-        // Native Run writes personal data; it does not directly reload actors.
+        // Run writes personal data; it does not directly reload actors.
         self.session_seed.as_mut().unwrap().state = state;
         self.special_effects = manager;
         self.publish_person_form(written);

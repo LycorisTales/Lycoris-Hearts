@@ -31,8 +31,8 @@ fn event_camera_publishes_two_layers_a_side() {
     assert!((state.window_width - 576.0).abs() < f32::EPSILON);
 }
 
-/// CCameraManager::Run (1B5E5C..1B5EF4) and MakeCameraMatrix (1B506C,
-/// 1B5080) read the lens's stored +0x3D4, +0x3D8 and depth words.
+/// The camera manager and the camera matrix read the lens's stored focus and
+/// depth words.
 #[test]
 fn stored_dof_words_reach_the_layer_counts_ceiling_and_screen_depth() {
     let unstored = state(true, true);

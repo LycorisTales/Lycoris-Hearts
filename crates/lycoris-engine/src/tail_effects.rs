@@ -1,7 +1,7 @@
-//! USA CTailEffectObjectRadi / CTailEffectModifier (2EA370, 313A40..314F40).
+//! Tail (sword-trail) effects and character mosaics.
 //! The paired-point ring belongs to the effect, independently of the actor's
 //! motion controller. Draw vertices are retained: an invalid ring segment does
-//! not replace the vertices last written by ApplyModifier.
+//! not replace the vertices last written.
 use crate::{actors::ActorId, animation_colour::ColourObjectId};
 use std::{io, sync::Arc};
 
@@ -10,39 +10,38 @@ pub use textures::{
     NamedTexture, TextureDatabaseLayout, TextureHandler, TextureOwner, TextureRegistry,
 };
 
-/// `CMosaicFilter::SetMosaicLevel` (3065C0) CLAMP MINU/MINV by level; any
-/// level above 2 takes 2. REGION_REPEAT reads `coordinate & mask`.
+/// The mosaic's CLAMP MINU/MINV by level; any level above 2 takes 2.
+/// REGION_REPEAT reads `coordinate & mask`.
 pub const MOSAIC_TEXEL_MASKS: [u16; 3] = [0x1FD, 0x1F8, 0x3F0];
 
-/// CMosaicEffectRadi from `CChrEffectManager::CreateMosaicFilter` (2BACF0):
-/// a CMosaicFilter whose `InitObject(shape)` (306610) built a 16-segment
-/// fan (0) or a rectangle (1), anchored on a character node (+0x278).
+/// A character mosaic filter: a 16-segment fan (shape 0) or a rectangle
+/// (shape 1), anchored on a character node.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterMosaic {
     pub owner: ActorId,
-    /// +0x28A, the Command37 id the settings and delete arms search.
+    /// The id the command's settings and delete arms search.
     pub id: u16,
-    /// The anchor node's native name (CCharacter+5C for a NULL name).
+    /// The anchor node's name (all zero for the character's root object).
     pub node: [u8; 16],
-    /// +0x274.
+    /// 0 for the fan, 1 for the rectangle.
     pub shape: u8,
-    /// SetMosaicLevel's level; the constructor's default is 2.
+    /// The mosaic level; the default is 2.
     pub level: u8,
-    /// +0x27C: the pull from the node toward the camera eye (default 50).
+    /// The pull from the node toward the camera eye (default 50).
     pub distance: f32,
-    /// +0x26C / +0x270 half extents (both 0 until the settings arm).
+    /// Half extents; zero until the script sets them.
     pub half: [f32; 2],
-    /// +0x268 (constructor 1.0): alpha `128 * intensity`, blended unless 1.
+    /// Alpha is `128 * intensity`, blended unless 1 (default 1.0).
     pub intensity: f32,
-    /// InitObject sets object flag 0x40 and +0x275 = 2; Run clears the flag
-    /// when the counter reaches 0, so the second Run is the first drawn.
+    /// Starts at 2 with the filter hidden; each Run counts it down and shows
+    /// the filter at zero, so the second Run is the first drawn.
     pub warmup: u8,
     /// The shared object-manager admission key, for paint ordering.
     pub registration: u64,
     /// Run's last placement (node + eye direction * distance).
     pub position: Option<[f32; 3]>,
-    /// The anchor is [`TailAnchor::LONE_ROOT`]: CCharacter+5C outside the
-    /// model, whose world translation is its own +20.
+    /// The anchor is [`TailAnchor::LONE_ROOT`]: the character's root object
+    /// outside the model, whose world translation is its own.
     pub lone_root: bool,
 }
 
@@ -105,7 +104,7 @@ impl CharacterMosaic {
     }
 }
 
-/// One drawable character mosaic, as `PrepareForRendering` (306080) emits it.
+/// One drawable character mosaic, as render preparation emits it.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MosaicDraw {
     pub owner: ActorId,
@@ -138,7 +137,7 @@ impl Default for TailLimits {
     }
 }
 
-/// Immutable FIS selected by the native global texture database. An absent
+/// Immutable FIS selected by the global texture database. An absent
 /// lookup is an untextured tail, rather than a placeholder texture.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -167,10 +166,10 @@ pub struct TailAnchor {
 }
 
 impl TailAnchor {
-    /// CCharacter+5C when no category-3/type-0 node took it into the model:
-    /// CSsfHandler2::CreateObject 312F38 only hands handler+0xB0 to that
-    /// type, so the object stays a lone, unnamed CHierarchicalObject outside
-    /// every hierarchy. Its identity can equal no model object's.
+    /// The character's root object when no category-3/type-0 node took it
+    /// into the model: only that node type adopts it, so otherwise it stays a
+    /// lone, unnamed object outside every hierarchy. Its identity can equal no
+    /// model object's.
     pub const LONE_ROOT: Self = Self {
         object: ColourObjectId {
             tree_offset: usize::MAX,
@@ -195,9 +194,9 @@ pub struct TailParameters {
 }
 impl TailParameters {
     fn dimensions(self, limits: TailLimits) -> io::Result<(usize, usize)> {
-        // Native head and wrap arithmetic sign-extend a short (313CF4..D1C).
-        // MakeSpf computes width*length before its length==0 replacement; that
-        // zero layout has no safe finite strip loop, and is not authored here.
+        // Head and wrap arithmetic sign-extend a short. The strip size is
+        // computed as width*length before a zero length is replaced; that zero
+        // layout has no safe finite strip loop, and is not authored here.
         let width = usize::from(self.width);
         let subdivisions = usize::from(self.subdivisions);
         let segments = width * subdivisions;
@@ -224,11 +223,12 @@ impl TailParameters {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TailSettings {
-    /// Native Radi +850, command word bits26..27.
+    /// Command word bits 26..27.
     pub delete_when_invisible: Option<bool>,
-    /// CHierarchicalObject::EnableFog, command word bits28..29.
+    /// The object's fog switch, command word bits 28..29.
     pub fog: Option<bool>,
-    /// Object +6C bit1000, command word bits30..31. This is not no-draw.
+    /// The object's forced-transparent flag (0x1000), command word bits
+    /// 30..31. This is not no-draw.
     pub forced_transparent: Option<bool>,
 }
 
@@ -236,10 +236,10 @@ pub struct TailSettings {
 pub struct TailFrame {
     pub root: [f32; 3],
     pub points: [[f32; 3]; 2],
-    /// Anchor A's hierarchy +200 if its +6C bit20 is set, otherwise zero.
+    /// Anchor A's hierarchy visibility if its flag 0x20 is set, otherwise zero.
     pub visibility: f32,
     pub halted: bool,
-    /// Native CCharacter+58 SSF handler, independent of Collision+60.
+    /// The character has an SSF model handler, independent of its collision.
     pub model_present: bool,
     pub owner_no_render: bool,
 }
@@ -248,7 +248,7 @@ pub struct TailFrame {
 pub struct TailVertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],
-    /// Native 0..255 colour words; GS colour neutrality is 128.
+    /// 0..255 colour words; GS colour neutrality is 128.
     pub rgba: [u8; 4],
 }
 
@@ -310,14 +310,14 @@ impl TailHistory {
         self.centre = root;
         self.points.fill(points.map(|point| subtract(point, root)));
         self.valid.fill(false);
-        // Init3140C0 deliberately preserves +38 head and +3A live_count.
+        // Initialization deliberately preserves `head` and `live_count`.
     }
     fn set_centre(&mut self, root: [f32; 3]) {
         let delta = subtract(self.centre, root);
         if delta == [0.0; 3] {
             return;
         }
-        self.centre = root; // Native SQ313C18 before translating every pair.
+        self.centre = root; // Stored before translating every pair.
         for pair in &mut self.points {
             for point in pair {
                 *point = add(*point, delta);
@@ -325,7 +325,7 @@ impl TailHistory {
         }
     }
     fn add(&mut self, points: [[f32; 3]; 2], active: bool) {
-        // The native outgoing-valid test is head-4, not subdivisions or width.
+        // The outgoing-valid test is head-4, not subdivisions or width.
         let outgoing = (self.head + self.points.len() - 4) % self.points.len();
         let first_live = !self.valid[outgoing] && active && self.live_count == 0;
         match (self.valid[outgoing], active) {
@@ -341,9 +341,9 @@ impl TailHistory {
         if self.live_count == 0 {
             return;
         }
-        // 313E98..31407C constructs four .01-spaced keys independently for
-        // both edges, then fills the first two intervals. The native key's
-        // incoming/outgoing tangent uses its neighbouring two-key span.
+        // Four .01-spaced keys are built independently for both edges, then
+        // the first two intervals are filled. Each key's incoming/outgoing
+        // tangent uses its neighbouring two-key span.
         for edge in 0..2 {
             let keys = std::array::from_fn(|key| {
                 self.points[(self.head + key * self.subdivisions) % self.points.len()][edge]
@@ -365,9 +365,9 @@ impl TailHistory {
     }
 }
 
-/// Four native Hermite keys fitted with the same no-pivot inverse used by
-/// CVectorHermiteController::CalcTangent21D590. Its small-pivot floor matters
-/// for .01-spaced keys, so a generic Catmull-Rom interpolation is not equivalent.
+/// Four Hermite keys fitted with the vector Hermite controller's no-pivot
+/// tangent inverse. Its small-pivot floor matters for .01-spaced keys, so a
+/// generic Catmull-Rom interpolation is not equivalent.
 fn native_tangents(points: [[f32; 3]; 4]) -> [[f32; 3]; 4] {
     let times = [
         0.0,
@@ -502,7 +502,7 @@ impl TailEffect {
             subdivisions: usize::from(parameters.subdivisions),
         };
         history.initialize(frame.root, frame.points);
-        history.add(frame.points, true); // InitTailObject314C20 seeds one pair.
+        history.add(frame.points, true); // Creation seeds one pair.
         let mut vertices = Vec::with_capacity((segments - 1) * 4);
         let mut current_uv = texture.as_ref().map_or([0.0; 2], |texture| {
             [
@@ -574,7 +574,7 @@ impl TailEffect {
         }
         self.history.add(points, active);
     }
-    /// Returns true exactly when Radi::Run requests DeleteThis.
+    /// Returns true exactly when the effect asks to be deleted.
     pub fn run(&mut self, frame: TailFrame, paused: bool) -> bool {
         if paused {
             return false;
@@ -758,7 +758,7 @@ impl TailStore {
         frame: TailFrame,
         limits: TailLimits,
     ) -> io::Result<bool> {
-        // CreateTailObject2EA6F0 returns NULL for the same native node pointer.
+        // Both anchors on the same node object create no tail.
         if anchors[0].object == anchors[1].object {
             return Ok(false);
         }

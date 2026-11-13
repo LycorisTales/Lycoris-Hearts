@@ -1,11 +1,10 @@
 use super::*;
 
-/// CCharaFaceIcon::DrawFaceIcon 3168B0: the sheet's first call only starts
-/// the face file's load (3168DC..3168FC); the next, which reads the load
-/// status, compounds its face into entry 0 (GetEmptyIndex 316470), whose
-/// colours reach the texture only with UpdateIcon (316320). An entry nobody
-/// asked for since ResetUsedFlag (316430) is cleared by UpdateIcon, its texels
-/// staying behind.
+/// The sheet's first draw only starts the face file's load; the next, which
+/// reads the load status, compounds its face into the first empty entry
+/// (entry 0), whose colours reach the texture only on the icon update. An
+/// entry nobody asked for since the used flags were reset is cleared by the
+/// update, its texels staying behind.
 #[test]
 fn the_first_draw_only_requests_the_file_and_update_icon_shows_the_rest() {
     let mut sheet = FaceIconSheet::EMPTY;
@@ -19,7 +18,7 @@ fn the_first_draw_only_requests_the_file_and_update_icon_shows_the_rest() {
         (sheet.slots()[0].character, sheet.slots()[1].character),
         (2, 3)
     );
-    assert_eq!(sheet.shown(0), None, "no UpdateIcon yet");
+    assert_eq!(sheet.shown(0), None, "no icon update yet");
     sheet.update_icon();
     assert_eq!(
         (sheet.shown(0), sheet.shown(1)),
@@ -28,7 +27,7 @@ fn the_first_draw_only_requests_the_file_and_update_icon_shows_the_rest() {
     assert_eq!(sheet.face_icon_info(9, 1), None, "the joiner never drew");
 
     sheet.reset_used_flag();
-    assert_eq!(sheet.draw(3, 1), 0, "SearchFaceIconInfo: marked used");
+    assert_eq!(sheet.draw(3, 1), 0, "the lookup marks it used");
     sheet.update_icon();
     assert!(!sheet.slots()[0].occupied, "2 was not asked for: cleared");
     assert_eq!(sheet.face_icon_info(2, 1), None);
@@ -38,9 +37,9 @@ fn the_first_draw_only_requests_the_file_and_update_icon_shows_the_rest() {
     assert_eq!(sheet.shown(0), None, "4's texels under 2's colours");
 }
 
-/// A sheet with every entry occupied draws nothing (316ACC: GetEmptyIndex
-/// answers the count, DrawFaceIcon answers 1), and SetFaceIcon 325830 with no
-/// entry for the character leaves the sprite on its old cell (325984).
+/// A sheet with every entry occupied draws nothing (the empty-entry search
+/// answers the count and the draw answers 1), and setting a face icon with no
+/// entry for the character leaves the sprite on its old cell.
 #[test]
 fn a_full_sheet_draws_nothing_and_the_sprite_keeps_its_cell() {
     let mut sheet = FaceIconSheet::EMPTY;
@@ -63,5 +62,5 @@ fn a_full_sheet_draws_nothing_and_the_sprite_keeps_its_cell() {
         "the card shows 5's face"
     );
     sprite.set_face_icon(&mut sheet, 0, 0);
-    assert_eq!(sprite.cell, None, "character 0 hides the sprite (325864)");
+    assert_eq!(sprite.cell, None, "character 0 hides the sprite");
 }

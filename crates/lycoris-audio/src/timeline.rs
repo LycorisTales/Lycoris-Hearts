@@ -1,26 +1,15 @@
 //! One audio timeline: SE, BGM and dialogue voice on the same tick clock.
 //!
 //! [`AudioTimeline`] owns three schedules and three renderers and produces one
-//! interleaved stereo block per engine tick. It is *preparation-side*: every
-//! method here decodes, allocates on construction only, and blocks on nothing,
-//! so the whole thing runs on a bounded worker and a device callback only ever
-//! drains the finished PCM through [`crate::transport`]. Nothing in
-//! this module opens a file or a device: BGM inputs arrive through
-//! [`BgmLibrary`] and voice containers through [`VoiceLibrary`], both filled by
-//! the caller before the run.
+//! interleaved stereo block per engine tick. It runs on a bounded worker and
+//! blocks on nothing; a device callback only drains the finished PCM through
+//! [`crate::transport`]. BGM inputs arrive through [`BgmLibrary`] and voice
+//! containers through [`VoiceLibrary`], both filled by the caller.
 //!
-//! **Three diagnostics stay separate:**
-//! a *late event* is a request submitted for a tick already rendered; a
-//! *starvation* is this timeline having no audio to place in a block it must
-//! still fill; a *device underrun* is the transport's own missing-frame count
-//! and is only ever copied in from [`crate::device::DeviceStats`]. None is
-//! inferred from another and none is summed with another.
-//!
-//! **Checkpoints carry logical positions only.** [`AudioCheckpoint`] holds the
-//! tick, the sample position, the BGM decoder's delivered-frame position and
-//! the driver state needed to resume; it holds no device handle, no queue and
-//! no generation. [`AudioPositions`] is the small `Copy` record a
-//! `SessionCheckpoint` embeds.
+//! A late event (a request for a tick already rendered), a starvation (no audio
+//! for a block that must be filled) and a device underrun are separate counts.
+//! [`AudioCheckpoint`] carries logical positions only; [`AudioPositions`] is
+//! the small `Copy` record a `SessionCheckpoint` embeds.
 use crate::bank::SeBankSet;
 use crate::bgm_output::{
     BgmConsumerCut, BgmConsumerInspection, BgmDeliveryReceipt, NativeBgmConsumer,
@@ -52,7 +41,7 @@ use std::{collections::BTreeMap, io};
 pub const DEFAULT_SYNC_COUNT: f32 = 1.0;
 
 /// Physical dialogue future at a worker boundary. The digest covers ordered
-/// operations, prepared source identities, native ramps and both mixers. SE,
+/// operations, prepared source identities, driver ramps and both mixers. SE,
 /// BGM, host devices and transport queues are outside this scoped fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceFutureInspection {
@@ -192,8 +181,8 @@ pub struct AudioDiagnostics {
     /// This timeline never computes it.
     pub device_underrun_frames: u64,
     /// Ticks where SE and voice together wanted more than one SPU2's 48
-    /// voices, which is exactly where this port's split voice pools could
-    /// differ from the console's shared one.
+    /// voices, which is where the split voice pools could differ from a
+    /// single shared pool.
     pub voice_pool_over_capacity: u64,
     /// BGM requests naming a music id the library does not hold.
     pub bgm_music_unavailable: u64,
@@ -219,7 +208,7 @@ pub struct AudioPositions {
     pub voice_alias: Option<u32>,
 }
 
-/// A reached native sound operation whose consumer is absent in this service.
+/// A reached sound-driver operation whose consumer is absent in this service.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnsupportedAudioEffect {
     pub finding: &'static str,
@@ -433,7 +422,7 @@ impl<'a> AudioTimeline<'a> {
     pub fn voices(&self) -> &VoiceStream {
         &self.voices
     }
-    /// Semantic native dialogue future; attachment epochs and numeric serial
+    /// Semantic dialogue future; attachment epochs and numeric serial
     /// values are excluded after their ordering has been encoded in the queue.
     pub fn voice_future_digest(&self) -> [u8; 32] {
         let mut hash = Digest::new();
@@ -483,7 +472,7 @@ impl<'a> AudioTimeline<'a> {
         &self.se_synth
     }
 
-    /// Listener speaker mode changes only the native IOP SE pan law. Source
+    /// Listener speaker mode changes only the IOP SE pan law. Source
     /// positions, EE requests and logical clocks are unchanged.
     pub fn set_speaker_mode(&mut self, mode: u8) {
         self.se_synth.speaker_mode = mode & 3;
@@ -506,7 +495,7 @@ impl<'a> AudioTimeline<'a> {
     pub fn se_events(&self) -> &[VoiceEvent] {
         &self.se_events
     }
-    /// Behaviours a source has and this port does not, drained by the caller.
+    /// Behaviours a source has that this service lacks, drained by the caller.
     pub fn take_reports(&mut self) -> Vec<Diagnostic> {
         let mut reports = std::mem::take(&mut self.reports);
         reports.extend(self.se_synth.take_diagnostics());
@@ -518,7 +507,7 @@ impl<'a> AudioTimeline<'a> {
     pub fn observe_device_underruns(&mut self, frames: u64) {
         self.diagnostics.device_underrun_frames = frames;
     }
-    /// `gfSyncCount` per rendered tick, for a caller running a non-unit step.
+    /// The game's sync count per rendered tick, for a caller running a non-unit step.
     pub fn set_sync_count(&mut self, sync_count: f32) {
         self.sync_count = if sync_count.is_finite() && sync_count > 0.0 {
             sync_count
@@ -527,7 +516,7 @@ impl<'a> AudioTimeline<'a> {
         };
     }
 
-    /// Native scene state for a published Run. Kept on its tick so lookahead
+    /// Game scene state for a published Run. Kept on its tick so lookahead
     /// cannot duck an earlier block; checkpoints retain it.
     /// Returns false if that Run has already rendered; a late publication
     /// cannot change the master of a different Run.
@@ -612,7 +601,7 @@ impl<'a> AudioTimeline<'a> {
     }
 
     /// Consume a committed BGM dispatch without advancing a controller, SAC
-    /// decoder, native credit or ordinary EE request watermark.
+    /// decoder, IOP credit or ordinary EE request watermark.
     pub fn submit_bgm_dispatch(
         &mut self,
         dispatch: &BgmDispatch,
@@ -668,16 +657,16 @@ impl<'a> AudioTimeline<'a> {
         self.native_bgm.is_some()
     }
 
-    /// An active native DMA stream must have a complete committed PCM block
+    /// An active driver DMA stream must have a complete committed PCM block
     /// before physical rendering advances SE/dialogue or fills an endpoint.
-    /// Initial/stopped native silence and legacy streams remain renderable.
+    /// Initial/stopped driver silence and legacy streams remain renderable.
     pub fn native_bgm_ready_for_render(&self) -> bool {
         self.native_bgm
             .as_ref()
             .is_none_or(|consumer| consumer.render_ready(self.frames_in_next_tick()))
     }
 
-    /// Retained ordinary controls whose EE tick has not rendered. Native PCM
+    /// Retained ordinary controls whose EE tick has not rendered. Driver PCM
     /// may need another publication while an asset holds that tick; counting
     /// the actual queues bounds that extra admission independently of PCM.
     pub(crate) fn pending_ordinary_items(&self) -> usize {
@@ -693,7 +682,7 @@ impl<'a> AudioTimeline<'a> {
         })
     }
     /// Resume physical delivery under a newer epoch at the producer's cut,
-    /// after a delivery overrun. Only an installed native consumer rebinds.
+    /// after a delivery overrun. Only an installed `native_bgm` consumer rebinds.
     pub fn rebind_bgm_delivery(
         &mut self,
         attachment: u64,
@@ -939,7 +928,7 @@ impl<'a> AudioTimeline<'a> {
             return Err(io::Error::new(io::ErrorKind::Unsupported, fault));
         }
         // This block represents one media field even while the EE clock is
-        // held. Csd06's VBlank-woken control thread advances the Pop gain.
+        // held. The driver's VBlank-woken control thread advances the Pop gain.
         if self.native_bgm.is_none()
             && let Some(stream) = self.bgm.as_mut()
         {
@@ -967,7 +956,7 @@ impl<'a> AudioTimeline<'a> {
         if let Some(stream) = self.bgm.as_mut() {
             stream.run_pop_ramp_vblank()?;
         }
-        // USA SceneAfter branch 0x002C4C08 bypasses CRadiSound::Run.
+        // A held scene skips the sound manager's per-frame step.
         // Already-issued requests can still reach the IOP during that hold;
         // only the EE manager fade/admission step stops advancing.
         let step = if self.in_game_pause.scene_held {
@@ -1018,7 +1007,7 @@ impl<'a> AudioTimeline<'a> {
                     self.bgm_stopping = false;
                     None
                 } else {
-                    // Native source mismatch clears restore intent, retaining
+                    // A source mismatch clears restore intent, retaining
                     // the one saved checkpoint for a later matching source.
                     Some(BgmAction::Start {
                         bank,
@@ -1035,8 +1024,8 @@ impl<'a> AudioTimeline<'a> {
                 let register = self.bgm_schedule.state().register();
                 match self.bgm_library.source(music) {
                     Some(source) => {
-                        // Every request crosses the two traced EE admission
-                        // Runs. A tracked inactive Csd player also resets and
+                        // Every request crosses two EE admission Runs. An
+                        // inactive stream player also resets and
                         // fills its 0x18000-byte output ring before source
                         // sample zero reaches AutoDMA. Replacement reaches
                         // this action only after the old stream's fade and
@@ -1315,7 +1304,7 @@ impl<'a> AudioTimeline<'a> {
             }
         }
         lane.voices.render(&mut lane.block[..samples]);
-        // A missing successor adds no source. An earlier native fade continues
+        // A missing successor adds no source. An earlier driver fade continues
         // through its tail, including on the release without the new line.
         for (page_voice, alias) in missing {
             self.report(
@@ -1350,8 +1339,8 @@ impl<'a> AudioTimeline<'a> {
             ..SourceLevels::default()
         };
         for frame in block.iter_mut() {
-            // Csd_ 0x2014: only streamed PCM uses the Mono arithmetic mean.
-            // SE/dialogue already used Csm's native per-voice speaker factors.
+            // Only streamed PCM uses the Mono arithmetic mean; SE/dialogue
+            // already used the per-voice speaker factors.
             if self.se_synth.speaker_mode == 1 {
                 let mean = ((i32::from(frame[0]) + i32::from(frame[1])) / 2) as i16;
                 *frame = [mean; 2];
@@ -1501,7 +1490,7 @@ impl<'a> AudioTimeline<'a> {
     /// Continue at `tick` with no history: restore `pristine` (a checkpoint
     /// taken before this timeline rendered or scheduled anything), move the
     /// clock to `tick`'s first sample without rendering the ticks before it,
-    /// and, for a native BGM owner restored at `native_bgm`'s cut, install a
+    /// and, for a `native_bgm` owner restored at its cut, install a
     /// consumer that resumes after that cut. Libraries and cumulative
     /// diagnostics are kept; schedules, drivers and streams start empty.
     pub(crate) fn restart_from_snapshot(
@@ -1689,7 +1678,7 @@ fn saturate(accumulator: &[i32], out: &mut [i16]) -> SourceLevels {
     levels
 }
 
-/// The native core-1 master follows the saturated output sum. It changes
+/// The SPU2 core-1 master follows the saturated output sum. It changes
 /// emitted PCM, never the gain/envelopes or positions of individual sources.
 fn mix_into_master(
     accumulator: &mut [i32],

@@ -9,7 +9,7 @@ pub const fn focus_depth_node() -> FocusDepthNode {
     }
 }
 
-/// The `FocusDepth` arm's three constants.
+/// The focus-depth controller arm's three constants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FocusDepthNode {
     pub controller_kind: u8,
@@ -42,8 +42,8 @@ pub struct FocusOptics {
     pub reciprocal: f32,
 
     pub focus_distance: f32,
-    /// `filter+0x714`, the draw target's width in pixels. It cancels against
-    /// `range`, and is kept so the transcription is legible.
+    /// The draw target's width in pixels. It cancels against `range`, and is
+    /// kept so the transcription is legible.
     pub width: f32,
 }
 
@@ -86,9 +86,9 @@ impl FocusOptics {
         self.focal * self.focal / (self.f_value * denominator)
     }
 
-    /// Nominal blur radius at [`Self::reference_distance`], capped at25.
-    /// [`DofPlan::new`] applies the projection's U(1) bound and the over25
-    /// inverse before obtaining the actual `filter+0x4B4`.
+    /// Nominal blur radius at [`Self::reference_distance`], capped at 25.
+    /// [`DofPlan::new`] applies the projection's U(1) bound and the over-25
+    /// inverse before obtaining the actual maximum radius.
     #[must_use]
     pub fn maximum_radius(&self) -> f32 {
         self.blur_radius(self.reference_distance())
@@ -122,12 +122,12 @@ pub fn clut_shift(focus_z: f32, ceiling: u32) -> u32 {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayerBlur {
-    /// `layer+0x18`, the reduction in 128ths: `128` full resolution, `91`
-    /// (0.7109375) or `64` (half).
+    /// The reduction in 128ths: `128` full resolution, `91` (0.7109375) or
+    /// `64` (half).
     pub scale: u16,
-    /// `layer+0x24`, the Gaussian radius in the reduced buffer's pixels.
+    /// The Gaussian radius in the reduced buffer's pixels.
     pub radius: f32,
-    /// `layer+0x1F`, the composite alpha out of 128.
+    /// The composite alpha out of 128.
     pub alpha: u8,
 }
 
@@ -146,7 +146,7 @@ pub fn layer_blur(radius: f32, flag: bool) -> LayerBlur {
     const HIGH: f32 = f32::from_bits(0x407c_0fc1);
     if radius < LOW {
         let fraction = radius / LOW;
-        // The console converts through an unsigned cast, so the byte wraps
+        // The conversion goes through an unsigned cast, so the byte wraps
         // rather than saturating; at r < 1.2 the value is at most 128.5 and
         // the cast is exact.
         let alpha = (0.5 + 128.0 * fraction).clamp(0.0, 255.0) as u8;
@@ -281,13 +281,13 @@ pub struct DofLayerPlan {
     pub radius: f32,
 
     pub blur: LayerBlur,
-    /// `layer+0x04`..`+0x14`, the five z-index knots.
+    /// The five z-index knots.
     pub knots: [f32; 5],
 
     pub knot_radius: f32,
 
     pub foot_ratio: f32,
-    /// Which builder fills this layer's band, from `layer+0x21`.
+    /// Which builder fills this layer's band.
     pub builder: ClutBuilder,
 
     pub alpha_threshold: i32,
@@ -299,7 +299,7 @@ pub struct DofLayerPlan {
     pub mask_scale: u16,
 
     pub mask_radius: f32,
-    /// `layer+0x1D`, the gain the second mask stamp modulates the blurred mask
+    /// The gain the second mask stamp modulates the blurred mask
     /// by before the doubling and the DATE saturation — see [`mask_weight`],
     /// [`BEHIND_MASK_GAIN`] and [`FRONT_OUTER_MASK_GAIN`].
     pub mask_gain: u8,
@@ -323,10 +323,10 @@ pub struct DofPlan {
     pub behind_step: f32,
 
     pub front_step: f32,
-    /// `filter+0x6DC = filter+0x4B0 * 2^shift`, the focus plane's own index on
-    /// the behind side.
+    /// `focus_scaled * 2^shift`, the focus plane's own index on the behind
+    /// side.
     pub focus_index: f32,
-    /// `filter+0x4B0`, the focus plane's z over `2^16`.
+    /// The focus plane's z over `2^16`.
     pub focus_scaled: f32,
 
     pub behind_reference_index: f32,
@@ -498,7 +498,7 @@ impl DofPlan {
             blur: layer_blur(inner_radius, false),
 
             knots: [near_knot, near_knot, split_index, split_index, far_knot],
-            // `+0x0C` is the split index, and `inner_radius` is the radius
+            // The middle knot is the split index, and `inner_radius` is the radius
             // there.
             knot_radius: inner_radius,
             foot_ratio: front_foot(optics, &unscreen, near_knot, front_step, inner_radius),
@@ -531,7 +531,7 @@ impl DofPlan {
                 MAX_CLUT_INDEX,
                 MAX_CLUT_INDEX,
             ],
-            // `+0x0C` is the far knot; its direct radius may exceed the
+            // The middle knot is the far knot; its direct radius may exceed the
             // table ceiling at the first integer saturation crossing.
             knot_radius: far_knot_radius,
             foot_ratio: front_foot(optics, &unscreen, split_index, front_step, far_knot_radius),

@@ -1,4 +1,4 @@
-// Saved-next native traversal and synchronous portable Finish invariants.
+// Saved-next traversal and synchronous portable Finish invariants.
 #[test]
 fn saved_next_tail_admission_defers_only_the_original_last_callback() {
     let mut list = EffectRunList::new(vec![1, 2]);
@@ -23,7 +23,7 @@ fn saved_next_tail_admission_defers_only_the_original_last_callback() {
 }
 
 #[test]
-fn native_abort_finish_is_discharged_before_unconditional_empty_owner_cleanup() {
+fn abort_finish_is_discharged_before_unconditional_empty_owner_cleanup() {
     let s = subject();
     let mut manager = EffectManager::default();
     let mut random = EngineRandom::from_seed(7);
@@ -58,7 +58,7 @@ fn native_abort_finish_is_discharged_before_unconditional_empty_owner_cleanup() 
 
 #[test]
 fn move_speed_down_expires_by_its_battle_lifespan_and_restores_speed() -> io::Result<()> {
-    // Person 243 set 28 carries 0x1054 value 60 (file 183, USA and ReMiX).
+    // Person 243 set 28 carries 0x1054 value 60 (file 183 on the USA disc).
     let s = subject();
     let mut manager = EffectManager::default();
     let mut random = EngineRandom::from_seed(23);
@@ -91,7 +91,7 @@ fn move_speed_down_expires_by_its_battle_lifespan_and_restores_speed() -> io::Re
 
 #[test]
 fn defence_zero_moves_the_def_bonus_and_skips_formation_members() -> io::Result<()> {
-    // Defence0 Init2E71A0 / Finish2E7200; case2E2848 IsFormationMember2 skip.
+    // Defence 0's start and finish; a formation member is skipped.
     let s = subject();
     let mut manager = EffectManager::default();
     let mut random = EngineRandom::from_seed(29);
@@ -140,7 +140,7 @@ fn defence_zero_moves_the_def_bonus_and_skips_formation_members() -> io::Result<
 
 #[test]
 fn formation_member_skip_still_replace_aborts_the_existing_type() -> io::Result<()> {
-    // Case2E2028 reaches tail2E43E8 with s1 zero: 0xB03D strips 0x903D.
+    // The skip still reaches the replace tail: 0xB03D strips 0x903D.
     let s = subject();
     let mut manager = EffectManager::default();
     let mut random = EngineRandom::from_seed(31);
@@ -166,7 +166,7 @@ fn formation_member_skip_still_replace_aborts_the_existing_type() -> io::Result<
 
 #[test]
 fn ailment_btlstart_rearms_timer_and_threshold_but_keeps_struggle() -> io::Result<()> {
-    // QueerState BtlStart2E9A50 runs again for a second actor attachment.
+    // The ailment's battle start runs again for a second actor attachment.
     let s = subject();
     let mut manager = EffectManager::default();
     manager.execute_forced_ailment(&s, 3, -1.0, frame(10.0))?;
@@ -212,7 +212,7 @@ fn ailment_btlstart_rearms_timer_and_threshold_but_keeps_struggle() -> io::Resul
 
 #[test]
 fn absorb_heals_by_the_executor_damage_and_rejects_a_missing_executor() -> io::Result<()> {
-    // Case2E28E0: GetExecBtlChr, vt+124 below zero skips, NULL returns -1.
+    // A negative executor answer skips; a missing executor returns -1.
     let target = subject();
     let mut executor = subject();
     executor.identity.actor.index = 4;
@@ -295,8 +295,8 @@ fn genuine_btlstart_resets_auto_cure_clocks_without_reconstructing_elements() ->
     Ok(())
 }
 
-/// ExecuteSkillSpecialEffect 2DF8CC..2DF908 reads row + level * 4 with no
-/// bound: the 3-bit level 6 of row 1 is row 2's first word.
+/// The skill special effect reads row + level * 4 with no bound: the 3-bit
+/// level 6 of row 1 is row 2's first word.
 #[test]
 fn innate_skill_level_six_reads_into_the_next_row() {
     let s = subject();

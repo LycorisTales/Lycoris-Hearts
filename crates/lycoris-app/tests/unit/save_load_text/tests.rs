@@ -82,10 +82,9 @@ fn malformed_headers_and_truncated_records_are_rejected() {
     }
 }
 
-/// `TextOut` only sizes its sprite buffers from `packet+0` (USA
-/// 0x2B9A20..0x2B9A34); `PutText` draws the stream. A header that also
-/// counts spaces, as edited text often does, parses, and an edit writes the
-/// count of what it leaves.
+/// The header word only sizes the text's sprite buffers; drawing walks the
+/// stream. A header that also counts spaces, as edited text often does,
+/// parses, and an edit writes the count of what it leaves.
 #[test]
 fn header_glyph_count_is_not_checked_against_the_stream() {
     let mut raw = packet(&word_bytes(&[0x20, 1, 0x21]));

@@ -6,7 +6,7 @@ use std::io;
 pub enum AutoRateNodeClass {
     /// An independently allocated model renderer or particle engine.
     Renderer,
-    /// Native per-id overload performs no One call for this class.
+    /// The per-id overload makes no single-object call for this class.
     Ignored,
     /// A possible One target whose runtime renderer binding is unqualified.
     Unqualified { category: u8, node_type: u8 },
@@ -48,9 +48,9 @@ impl AutoRateModelLayout {
         Ok(Self { nodes })
     }
 
-    /// One FSS tree alone, in the entry order of the CSsfHandler2 built over
-    /// it: the background's map scene handler (gpBackGround+0x0C) that
-    /// Command_4d's by-name overloads walk.
+    /// One FSS tree alone, in the entry order of the scene handler built over
+    /// it: the background's map scene handler that command 0x4D's by-name
+    /// overloads walk.
     pub fn from_segment(segment: &chain::Segment<'_>) -> io::Result<Self> {
         let mut nodes = Vec::new();
         Self::push_segment(&mut nodes, segment)?;
@@ -122,7 +122,7 @@ impl AutoRateModelLayout {
                     .try_into()
                     .unwrap();
                 let child = u32::from_le_bytes(raw) as usize;
-                // GetChildArray 24D4D0 hands the list to the walk as it is; the
+                // The child list goes to the walk as it is; the
                 // child's own parent word is never compared with it, so a
                 // modded tree whose list and parent words disagree still walks
                 // its list. An index past the node array names no node.
@@ -149,9 +149,9 @@ impl AutoRateModelLayout {
         self.select_for(name, flags, AutoRateChannel::ColorRate)
     }
 
-    /// Name prefix/inversion followed by each selected entry's per-id One
+    /// Name prefix/inversion followed by each selected entry's per-id single-object
     /// interface. Bit25 recursively visits children in source order, retaining
-    /// duplicate visits when selectors overlap, as native repeated calls do.
+    /// duplicate visits when selectors overlap, as the game's repeated calls do.
     pub fn select_for(
         &self,
         name: [u8; 16],
@@ -166,7 +166,7 @@ impl AutoRateModelLayout {
         if length == 0 && inverse {
             return Ok(Vec::new());
         }
-        // 270440: a NULL/empty name walks every entry without recursing.
+        // A NULL/empty name walks every entry without recursing.
         let flags = if length == 0 {
             flags & !0x0200_0000
         } else {
@@ -188,9 +188,10 @@ impl AutoRateModelLayout {
         Ok(selected)
     }
 
-    /// Visibility per-id requires a nonnull handler entry+8 before both One
-    /// and recursive child visits. A type10 engine+0x3E4 null skips One but
-    /// still visits children; the World resolves that runtime pointer.
+    /// Visibility per id requires a handler entry with an object before both
+    /// the single and the recursive child visits. A type-10 engine with no
+    /// target skips the single visit but still visits children; the World
+    /// resolves that runtime pointer.
     pub fn select_visibility(
         &self,
         name: [u8; 16],

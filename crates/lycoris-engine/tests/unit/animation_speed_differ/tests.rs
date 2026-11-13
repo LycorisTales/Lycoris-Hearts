@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn checkpoint_and_digest_keep_native_rate() {
+fn checkpoint_and_digest_keep_the_rate() {
     let mut state = AnimationSpeedFromDiffer::default();
     state.set_rate(3.5);
     let saved = state;

@@ -1,7 +1,7 @@
 use super::*;
 
 // Test-only numerical libsd rows; the public constructor parses the embedded
-// USA tables. Source integration separately exercises that path.
+// tables. Source integration separately exercises that path.
 fn driver(secondary: bool) -> io::Result<NativeSoundDriver> {
     let effect = crate::reverb::tests::profile();
     let room = RoomParameters {
@@ -371,7 +371,7 @@ fn deferred_requests_keep_fifo_order_when_later_bank_is_prepared_first() -> io::
 }
 
 #[test]
-fn room_dma_preserves_native_partial_copy_and_descriptor_credit() {
+fn room_dma_preserves_partial_copy_and_descriptor_credit() {
     let (mut state, initial) = DmaClear::launch(0);
     assert_eq!(
         initial,
@@ -404,7 +404,7 @@ fn room_dma_preserves_native_partial_copy_and_descriptor_credit() {
 }
 
 #[test]
-fn usa_csm_speaker_change_refreshes_keyed_se_and_dialogue_in_both_lanes() -> io::Result<()> {
+fn csm_speaker_change_refreshes_keyed_se_and_dialogue_in_both_lanes() -> io::Result<()> {
     let mut voice = bank(-1, 1001, [0x13, 0x57, 0x79]);
     voice.alternate = Some(lycoris_engine::native_sound::NativeVocalBank {
         content_sha256: voice.content_sha256,
@@ -565,8 +565,8 @@ fn map_readydata_replacement_preserves_keyed_tail_until_exact_selection() -> io:
 
 #[test]
 fn absent_file_source_retires_its_play_silently_without_a_native_handle() -> io::Result<()> {
-    // Kind-3 alias 0 is a zero-sized slot in the ReMiX voice table; USA
-    // GetSoundDatas fails it, and PlaySe returns before any Csd RPC.
+    // Kind-3 alias 0 is a zero-sized slot in a modded voice table; the sound-data
+    // lookup fails it, and the play request returns before any driver call.
     let missing = play(-1, 0);
     let ask = |admin: u64, serial: u64| {
         (
@@ -615,8 +615,8 @@ fn absent_file_source_retires_its_play_silently_without_a_native_handle() -> io:
         (retired.output.sounding_se, retired.output.sounding_voice),
         (0, 0)
     );
-    // No native handle was consumed, and the mark left with its Plays: a
-    // later request asks its preparation again.
+    // No driver handle was consumed, and the mark left with its plays: a later
+    // request asks its preparation again.
     let keep = bank(0, 0, [0x77, 0x25, 0xb3]);
     let next = retired.next.bind_bank(&keep)?.advance(
         &credit(3),

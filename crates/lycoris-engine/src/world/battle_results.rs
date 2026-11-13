@@ -1,4 +1,4 @@
-//! Window3/task5 adapter for the immutable retail results inputs.
+//! Results window (window 3, task 5) adapter for the immutable results inputs.
 use super::*;
 use crate::{combat::results_presentation::*, interpreter::Interpreter, inventory::ItemInfo};
 use lycoris_formats::item_parameters::ItemParameters;
@@ -109,8 +109,8 @@ impl ResultsPresentationHost for ResultsBridge<'_> {
 }
 impl World {
     fn battle_request_results_sources(&mut self) {
-        // winInit3F7BC8 registers LoadWindowTexData(0,36,39). Its
-        // request rows do not own the battle-loaded PAF/texture slot24.
+        // Window init registers window texture data (0, 36, 39). Its
+        // request rows do not own the battle-loaded PAF/texture slot 24.
         self.battle
             .sources
             .textures
@@ -123,8 +123,8 @@ impl World {
         self.battle.sources.ready = false;
     }
     fn battle_clear_results_sources(&mut self, detach_faces: bool) -> io::Result<()> {
-        // Clear3F744C explicitly detaches item icons, then DeleteWindowData
-        // releases the manager's OtherData2/4 rows and parameter-kind5.
+        // Clearing explicitly detaches item icons, then deleting the window data
+        // releases the manager's other-data 2/4 rows and parameter kind 5.
         self.script_sprites
             .release_resource(0x60, RESULTS_ITEM_TEXTURE_SLOT as usize)?;
         self.battle
@@ -139,8 +139,8 @@ impl World {
         self.battle.sources.other_data.remove(&4);
         self.battle.sources.loaded_parameter_kinds.remove(&5);
         if detach_faces {
-            // InitFaceIcon used the owned (external=false) slot25 atlas;
-            // DetachFaceIconTexture316BD0 clears that slot only after End.
+            // The face icons used the owned (external=false) slot 25 atlas;
+            // detaching them clears that slot only after End.
             self.script_sprites
                 .release_resource(0x60, RESULTS_FACE_TEXTURE_SLOT as usize)?;
             self.battle
@@ -160,8 +160,8 @@ impl World {
             .as_ref()
             .ok_or_else(|| invalid("results persistent people absent"))?;
         let hero = u32::from(seed.state.config.current_character());
-        // CBtlEndChrStatusWindow::Update scans exactly the first four
-        // configuration flag bytes and uses the first active party entry.
+        // The status window scans exactly the first four configuration
+        // flag bytes and uses the first active party entry.
         let party_leader = seed.state.config.party_words()[..4]
             .iter()
             .find(|word| **word & (1 << 16) != 0)
@@ -212,10 +212,10 @@ impl World {
                         true,
                     )?
                     .info;
-                    // InitChrData searches team0 living characters in native
-                    // actor-slot order, independently of the matching order
-                    // record that created this status row. Only the configured
-                    // hero has the subsequent SieveByHero fallback.
+                    // Character data searches team 0's living characters in
+                    // actor-slot order, independently of the matching order record
+                    // that created this status row. Only the configured hero has the
+                    // subsequent hero-sieve fallback.
                     let actor = self
                         .battle
                         .characters
@@ -241,9 +241,9 @@ impl World {
                         character: order.character,
                         actor,
                         name: person.proper_name_words(),
-                        // USA3FA970 passes selector 0 to SetFaceIcon325830,
-                        // which resolves it from personal+0x77 at 32596C.
-                        // The renderer needs that resolved appearance selector.
+                        // Selector 0 goes to the face icon, which resolves it from the
+                        // personal record's appearance byte. The renderer needs that
+                        // resolved appearance selector.
                         variant: person.armor_model(),
                         level: bytes[0x25],
                         stats: [
@@ -351,9 +351,9 @@ impl World {
     }
     pub(super) fn battle_results_window_message(&mut self, message: u32) -> io::Result<i32> {
         if message == 1 {
-            // StartWindowProcess accepts IsOverlayRunning(5,false): the
-            // source-loaded readiness3 overlay and the null-task readiness4
-            // overlay both qualify. A request/pending/releasing row does not.
+            // Starting the window process accepts task 5 at readiness 3
+            // (source-loaded) or 4 (null task). A request/pending/releasing
+            // row does not.
             if self.battle.presentation.results.is_some()
                 || !matches!(self.application.task_readiness(5), 3 | 4)
             {
@@ -366,20 +366,20 @@ impl World {
             manager.resume_time = resume_time;
             self.battle.presentation.results = Some(manager);
             self.battle_request_results_sources();
-            // winInit3F7B58 requests DataCenter's face archive. Admission
-            // remains at prepare_battle_sources, before the next Run.
+            // Window init requests the face archive. Admission remains at
+            // prepare_battle_sources, before the next frame.
             self.battle.sources.face_icons_requested = true;
             self.window_list_changed();
             return Ok(self.messages.obi_window_result);
         }
         if message == 2 {
             if let Some(mut manager) = self.battle.presentation.results.take() {
-                // winEnd calls Clear, but SendMessage301200 then destroys
-                // this process and the manager's linked children immediately.
-                // No exit or cached texture page survives that destructor.
+                // Window end calls Clear, but the message then destroys this
+                // process and the manager's linked children immediately. No exit
+                // or cached texture page survives that destructor.
                 self.battle_clear_results_sources(manager.detach_face_icons())?;
                 self.battle.sources.face_icons_requested = false;
-                // Clear USA3F7420..3F7428 (step2_01).
+                // Clear restores the saved pause byte.
                 *self.stick_as_dpad_mut() = manager.saved_pause_byte();
                 self.application.flags_176 =
                     (self.application.flags_176 & !0x20) | (u8::from(manager.resume_time) << 5);
@@ -390,13 +390,13 @@ impl World {
         if message == 12
             && let Some(mut manager) = self.battle.presentation.results.take()
         {
-            // winFrameOut3F7650 clears active child pointers while their
-            // DeleteThis exit PAFs remain owned by the window manager.
+            // Frame-out clears active child pointers while their exit PAFs
+            // remain owned by the window manager.
             let result = manager.frame_out(|member| self.battle_revised_paf_member(0x18, member));
             if result.is_ok() {
                 manager.retain_exit_textures(self.battle_prepared_window_textures());
                 self.battle_clear_results_sources(false)?;
-                // winFrameOut 3F7658 calls Clear (3F7420..3F7428).
+                // Frame-out calls Clear.
                 *self.stick_as_dpad_mut() = manager.saved_pause_byte();
                 self.application.flags_176 =
                     (self.application.flags_176 & !0x20) | (u8::from(manager.resume_time) << 5);
@@ -464,8 +464,8 @@ impl World {
             if manager.result == -2 {
                 self.battle_delete_showing_conversation(assets, Some(interpreter), false)?;
                 // The authored ending polls result -2 before sending FrameIn.
-                // Native winLoading waits for its files and then stores zero
-                // (3F7AA8), without creating windows or changing Radi580.
+                // Loading waits for its files and then stores zero, without
+                // creating windows or changing the app's result word.
                 if self.battle.sources.face_icons_digest.is_none()
                     || !self.battle.sources.ready_pafs.contains(&0x18)
                     || !self.battle.sources.ready_textures.contains(&0x18)
@@ -485,8 +485,8 @@ impl World {
                 manager.admit_ailment_icons(tables.battle_window_native.clone())?;
                 manager.finish_loading(self.battle.acquisition.experience as i32)?;
                 self.battle.sources.loaded_parameter_kinds.insert(5);
-                // InitFaceIcon has retained the prepared pictures; the native
-                // file object is released at 3F7A10 rather than at FrameIn.
+                // The face icons have retained the prepared pictures; the file
+                // object is released here rather than at FrameIn.
                 self.battle.sources.face_icons_requested = false;
                 self.battle.sources.released_data_files.insert(0xb8);
             }
@@ -504,7 +504,7 @@ impl World {
                 let facts = self.battle_results_facts(assets)?;
                 manager.admit(tables.results_window_native.clone(), text)?;
                 manager.admit_ailment_icons(tables.battle_window_native.clone())?;
-                // winFrameIn USA3F7710..3F7720 saves this and writes 1.
+                // Frame-in saves this and writes 1.
                 let pause_byte = *self.stick_as_dpad_mut();
                 manager.frame_in(
                     facts,
@@ -555,12 +555,10 @@ impl World {
     }
 }
 
-/// The technique names the results page attaches, one per learned weapon.
-/// CBtlEndOtherData::GetTecMsg USA3F0440: an empty slot (GetData 31B9B0
-/// answers 0, 3F04A8..3F04B4, or no record matches, the walk 3F0558..3F0630
-/// falls out and 3F0638..3F0648 attaches a null message) gives the window
-/// no technique message and the results screen carries on; the name is
-/// left out. An archive that is not admitted yet stays a host error.
+/// The technique names the results page attaches, one per learned weapon. An
+/// empty slot (the lookup answers 0, or no record matches) gives the window no
+/// technique message and the results screen carries on; the name is left out.
+/// An archive that is not admitted yet stays a host error.
 fn results_technique_text(
     assets: &mut dyn EventAssets,
     hero: u16,

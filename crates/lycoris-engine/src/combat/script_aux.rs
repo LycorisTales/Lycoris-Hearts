@@ -1,5 +1,5 @@
-//! USA resident D1..D4/D6 and A0 operand layouts. Native pointer guards remain
-//! the world's responsibility. DEBUG captures do not define these rules.
+//! Operand layouts of the resident commands D1..D4/D6 and A0. Pointer guards
+//! remain the world's responsibility.
 use super::CharacterReference;
 use crate::commands::DecodedCommand;
 use std::io;
@@ -38,7 +38,7 @@ pub struct ScaleCommand {
 impl ScaleCommand {
     /// D1's inline name points into the current operand cursor. It does not
     /// advance that cursor: a present scale source reads the same first word.
-    /// Without bit 3 the source is the slot default pair (USA2DC7FC..2DC808).
+    /// Without bit 3 the source is the slot default pair.
     pub fn decode(command: &DecodedCommand, defaults: (u16, u16)) -> io::Result<Self> {
         let mut cursor = 0;
         let subject = reference(command, &mut cursor, 1, defaults)?;
@@ -148,7 +148,7 @@ impl MessageCommand {
                 target: CharacterReference::from_word(command.word(cursor + 2)?),
             }
         } else {
-            // USA2DB2C8 always constructs ParamBit32 and reads the next word.
+            // Always a 32-bit scalar parameter read from the next word.
             MessagePayload::Scalar(command.word(cursor)?)
         };
         Ok(Self {
@@ -162,8 +162,8 @@ impl MessageCommand {
     }
 }
 
-/// Group SendMessage3A4560's cache branch compares the boolean (id != 0),
-/// whereas its active branch compares the actual plugin id's low byte.
+/// A group message's cache branch compares the boolean (id != 0), whereas
+/// its active branch compares the actual plugin id's low byte.
 pub fn message_matches(active_only: bool, filter: u8, plugin: u16) -> bool {
     filter == 0
         || if active_only {
@@ -173,9 +173,9 @@ pub fn message_matches(active_only: bool, filter: u8, plugin: u16) -> bool {
         }
 }
 
-/// CopyCharacter290258 preserves attachment types1..3 and encodes the copied
+/// A character copy preserves attachment types 1..3 and encodes the copied
 /// parent's number and instance. Other types receive the fresh instance only.
-/// A missing parent for types1..3 is a native null dereference, not an identity.
+/// A missing parent for types 1..3 has no identity, so the result is `None`.
 pub fn copy_character_packed(
     source: u32,
     instance: u32,
@@ -189,9 +189,9 @@ pub fn copy_character_packed(
     }
 }
 
-/// USA2DC198 initializes ten stand IDs but USA2DC360 reads/sorts twenty.
-/// The second half has no authored value. The portable policy initializes it
-/// to an absent stand, never fabricating ten additional valid destinations.
+/// Ten stand IDs are initialized but twenty are read and sorted. The second
+/// half has no authored value, so it is initialized to an absent stand rather
+/// than ten made-up destinations.
 pub fn target_stand_scratch() -> [u32; 20] {
     std::array::from_fn(|index| {
         if index < 10 {
@@ -202,8 +202,8 @@ pub fn target_stand_scratch() -> [u32; 20] {
     })
 }
 
-/// USA2DC378 Shell sort: gap10,5,2,1. Equal distances swap (only left<right
-/// stops insertion); total_cmp/stable sort would change this native order.
+/// Shell sort with gaps 10, 5, 2, 1. Equal distances swap (only left < right
+/// stops insertion); total_cmp or a stable sort would change this order.
 pub fn sort_target_stands(stands: &mut [u32; 20], distances: &mut [f32; 20]) {
     let mut gap = 10;
     while gap > 0 {
@@ -243,13 +243,13 @@ pub enum MotionCommand {
     MagicCountdownStart,
 }
 impl MotionCommand {
-    /// A0B uses word bits24/25/26, not bits8/9/10. Explicit identities have
-    /// GetCharacterID's low-halfword / byte2 layout.
+    /// A0B uses word bits 24/25/26, not bits 8/9/10. Explicit identities have
+    /// the low-halfword / byte 2 layout of [`CharacterReference::from_word`].
     pub fn decode(command: &DecodedCommand) -> io::Result<Self> {
         let set = command.argument >> 7 != 0;
         Ok(match command.argument & 0x3f {
-            // USA FallStart 0x2B2B1C..30 copies four endpoints from input+4;
-            // operand0 is replaced with the live animation counter.
+            // Fall start copies four endpoints from operand words 1..4;
+            // operand 0 is replaced with the live animation counter.
             1 => Self::FallStart([
                 f32::from_bits(command.word(1)?),
                 f32::from_bits(command.word(2)?),
@@ -325,7 +325,7 @@ mod tests {
         }
     }
     #[test]
-    fn d1_inline_name_and_source_share_native_operand_cursor() -> io::Result<()> {
+    fn d1_inline_name_and_source_share_one_operand_cursor() -> io::Result<()> {
         let parsed =
             ScaleCommand::decode(&command(0xd1, 10, &[u32::from_le_bytes(*b"Bip\0")]), (1, 0))?;
         assert_eq!(parsed.name, ObjectName::Inline(b"Bip".to_vec()));
@@ -369,7 +369,7 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn d6_bit32_payload_is_unconditional_and_cache_filter_is_native_boolean() -> io::Result<()> {
+    fn d6_bit32_payload_is_unconditional_and_cache_filter_is_boolean() -> io::Result<()> {
         let parsed =
             MessageCommand::decode(&command(0xd6, 0, &[0x0401_0005, 0x1234_00fe]), (1, 0))?;
         assert_eq!(parsed.payload, MessagePayload::Scalar(0x1234_00fe));
@@ -410,7 +410,7 @@ mod tests {
     }
     #[test]
     fn a0_fall_skips_source_start_and_keeps_four_endpoints() -> io::Result<()> {
-        // Original USA Jack damage motions 16/66 carry five timing words.
+        // Jack's damage motions 16/66 carry five timing words.
         assert_eq!(
             MotionCommand::decode(&command(
                 0xa0,
@@ -492,7 +492,7 @@ mod tests {
         assert!(stands[10..].iter().all(|stand| *stand == u32::MAX));
     }
     #[test]
-    fn target_stand_sort_swaps_equal_native_distances() {
+    fn target_stand_sort_swaps_equal_distances() {
         let mut stands = target_stand_scratch();
         let original = stands;
         let mut distances = [f32::MAX; 20];

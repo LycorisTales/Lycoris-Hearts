@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn title_sound_publication_preserves_native_order_and_operands() {
+fn title_sound_publication_preserves_order_and_operands() {
     use lycoris_engine::{
         message::save_load_window::Sound,
         world::audio::{AudioRequestKind, SeParams},

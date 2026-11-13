@@ -45,7 +45,7 @@ fn debug_gate(displacement_words: u32) -> Vec<(u8, u8, Vec<u32>)> {
 }
 
 #[test]
-fn a_slot_zero_load_outside_a_debug_block_is_the_console_path() {
+fn a_slot_zero_load_outside_a_debug_block_is_the_normal_path() {
     let bytes = payload(&[(0x40, 0, vec![6]), (0x00, 0, vec![])]);
     let found = map_display_commands(&bytes, DECODE_LIMIT, MARKER_LIMIT);
     assert_eq!(found.len(), 1);
@@ -63,9 +63,9 @@ fn a_slot_zero_load_outside_a_debug_block_is_the_console_path() {
 }
 
 #[test]
-fn authored_preview_pose_uses_the_first_unconditional_retail_snap() {
+fn authored_preview_pose_uses_the_first_unconditional_snap() {
     // The first snap belongs to the script tester and must not seed a
-    // retail preview. The forward jump after the block skips only a nop,
+    // normal preview. The forward jump after the block skips only a nop,
     // so both of its paths reach the literal current-character snap.
     let mut commands = debug_gate(8);
     commands.push((0x40, 0, vec![317]));
@@ -93,7 +93,7 @@ fn authored_preview_pose_uses_the_first_unconditional_retail_snap() {
 }
 
 #[test]
-fn authored_preview_pose_refuses_a_snap_a_retail_branch_can_bypass() {
+fn authored_preview_pose_refuses_a_snap_a_branch_can_bypass() {
     let mut commands = debug_gate(3);
     commands.push((0x40, 0, vec![317]));
     commands.push((0x0f, 0, vec![]));

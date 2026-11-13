@@ -1,6 +1,6 @@
-//! CTailEffectObject::MakeSpf3144E0: retained four-vertex world-space strips.
-//! These use the scene's native paint/clip/material pipeline. They do not use
-//! a particle's camera-facing expansion or substitute the anchor centre.
+//! Tail effect strips: retained four-vertex world-space strips. These use the
+//! scene's ordinary paint/clip/material pipeline. They do not use a particle's
+//! camera-facing expansion or substitute the anchor centre.
 use super::*;
 use lycoris_engine::tail_effects::{TailDraw, TailTexture};
 
@@ -56,8 +56,8 @@ pub(super) fn append_content(
             bucket: bucket::assign(bucket::BucketInputs {
                 forced_transparent: draw.forced_transparent,
                 extend_transparent: bucket::extend_transparent_for(draw.alpha)?,
-                // ClosePacket1BF35C writes header+04=0x60 with bool1, and
-                // header+3C/+54 stay zero (1BF388 / 1BF3C4).
+                // The packet header's +04 is 0x60 with bool1, and its
+                // +3C/+54 stay zero.
                 header: Some(fps::TransparencyHeader {
                     field_04: 0x60,
                     kind_3c: 0,
@@ -70,10 +70,10 @@ pub(super) fn append_content(
             triangles: u32::try_from(draw.vertices.len() / 2).map_err(other)?,
             inherits_state: false,
             textured,
-            // MakeSpf314804 writes DSH_ATTRIBUTES+5=1. SetAttribute1BE9AC
-            // publishes it to the native two-sided lane of every strip.
+            // Strips set DSH_ATTRIBUTES byte 5 to 1, which marks every
+            // strip two-sided.
             two_sided: true,
-            // SetAttribute1BEA34..44 masks depth writes exactly for mode!=0.
+            // Depth writes are masked exactly for mode != 0.
             zmsk: Some(draw.transparent_mode != 0),
             lit: false,
             second_pass: false,

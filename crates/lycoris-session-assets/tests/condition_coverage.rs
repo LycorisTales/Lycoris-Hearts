@@ -1,5 +1,5 @@
 //! Source-data gate: every condition form the USA disc uses is either answered
-//! by the port or named in `condition_census::EXCEPTIONS` with its reason.
+//! by the engine or named in `condition_census::EXCEPTIONS` with its reason.
 //!
 //! Set `LYCORIS_CONDITION_CENSUS_OUT` to a file path to also write the full
 //! per-form census (TSV) there.

@@ -1,5 +1,4 @@
-// CLightFlare/CLightGlare level 0 (USA 0x1E0600 / 0x1E2D70): the frame
-// squashed to 256x256.
+// Light flare/glare level 0: the frame squashed to 256x256.
 // Unmasked: FBA_1=1 sets alpha bit 7. Masked (AE): the level was prefilled
 // black A=0, and TEST_1 0x3000D keeps only filtered texels with alpha > 0.
 struct Params {
@@ -45,8 +44,8 @@ fn frame_texel(point: vec2<i32>) -> vec4<i32> {
     let d = frame_texel(lower + vec2(1, 1));
     var filtered = (a * inverse.x * inverse.y + b * weight.x * inverse.y
         + c * inverse.x * weight.y + d * weight.x * weight.y) >> vec4<u32>(8u);
-    // _pad bit 0: the glare's prefill is RGBAQ 0x00FFFFFF (white, A=0)
-    // (0x1E2D70); the flare's is black. Bit 1: FBA_1 0 (the unmasked glare
+    // _pad bit 0: the glare's prefill is RGBAQ 0x00FFFFFF (white, A=0);
+    // the flare's is black. Bit 1: FBA_1 0 (the unmasked glare
     // keeps the frame's own alpha byte).
     if params.masked != 0u && filtered.a == 0 {
         if (params._pad & 1u) != 0u {

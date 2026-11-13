@@ -1,4 +1,4 @@
-//! Native battle window, target-cursor and fade adapters. Prepared resources
+//! Battle window, target-cursor and fade adapters. Prepared resources
 //! belong to the data centre; no disk reads are performed by window Run.
 use super::*;
 use crate::{
@@ -27,7 +27,7 @@ impl BattleColourHost for ColourHost<'_> {
         let Some(actor) = self.world.actors.get(self.actor) else {
             return Ok(());
         };
-        // Native AutoRate submanager is absent before data attachment.
+        // The auto-rate submanager is absent before data attachment.
         if !actor.data_attached {
             return Ok(());
         }
@@ -100,23 +100,23 @@ impl World {
             .ok_or_else(|| missing(format!("battle PAF {}/{member:#x} is absent", archive.id)))
     }
 
-    /// CCampWindow::RevisePafID320E60 chooses the adjacent widescreen
-    /// member only when that source PAF exists; the logical handle stays id.
+    /// A window's PAF revision chooses the adjacent widescreen member only
+    /// when that source PAF exists; the logical handle stays id.
     pub(super) fn battle_revised_paf_member(
         &self,
         slot: u32,
         member: u16,
     ) -> io::Result<Arc<paf::Paf>> {
-        // USA320E70..80 reads cfg+0 bit1. DisplayOption is the live
-        // journalled owner of that byte, including preference changes.
+        // Config byte 0 bit 1. DisplayOption is the live journalled owner
+        // of that byte, including preference changes.
         let wide = self.display_option().widescreen();
         if wide && let Some(next) = member.checked_add(1) {
             let archive = self.script_sprites.prepared_paf(slot).ok_or_else(|| {
                 missing(format!("battle PAF slot {slot:#x} has not been prepared"))
             })?;
-            // USA RevisePafID320EB4 probes an optional adjacent PAF.
-            // GetKodsAddress304E00..10 returns absent for index >= count;
-            // archive4 ends at0x114, so Volty CountUp has no wide0x115.
+            // Probe an optional adjacent PAF. The Kods lookup returns
+            // absent for index >= count; archive 4 ends at 0x114, so Volty
+            // CountUp has no wide 0x115.
             if usize::from(next) < archive.kods()?.count
                 && let Some(source) = archive.member(usize::from(next), &paf::Limits::default())?
             {
@@ -126,9 +126,9 @@ impl World {
         self.battle_paf_member(slot, member)
     }
 
-    /// CCampWindow::Setup321210..248 stores GetPafAlias30ACD0 of the revised
-    /// member in 16:9 and zero in 4:3 (321240), then adds it to the sequence
-    /// x offset. battle_tactics_paf_offset is this for the live bit.
+    /// Window setup stores the revised member's PAF alias in 16:9 and zero
+    /// in 4:3, then adds it to the sequence x offset.
+    /// battle_tactics_paf_offset is this for the live bit.
     pub(super) fn battle_paf_alias(&self, member: u16, wide: bool) -> io::Result<i16> {
         if !wide {
             return Ok(0);
@@ -154,15 +154,14 @@ impl World {
     }
 
     /// Port-only: host Settings can switch the aspect mid-battle and a
-    /// snapshot can resume under the other one. Retail changes bit 1 only in
-    /// Camp Config, where CConfigSetWindowMode::Decide 4198E0..92C renews
-    /// every open window. Each live battle window takes again what its
-    /// creation read from the bit: CCampWindow::Setup's sprite bit 27
-    /// (32119C) and alias offset (321210..258) for HUD, Volty and status
-    /// icons, and FenceIn's member 6 over 5 (2ED1D0..24C). Member 4 has no
-    /// id+1 member for those slot-0x18 windows (only 0xEB, the hit counter),
-    /// so they keep their sources; later plays revise live (RevisePafID
-    /// via PlayPafAnim 320704). Damage numbers read no bit at creation.
+    /// snapshot can resume under the other one. The game changes bit 1 only
+    /// in Camp Config, which renews every open window. Each live battle
+    /// window takes again what its creation read from the bit: the setup's
+    /// sprite bit 27 and alias offset for HUD, Volty and status icons, and
+    /// FenceIn's member 6 over 5. Member 4 has no id+1 member for those
+    /// slot-0x18 windows (only 0xEB, the hit counter), so they keep their
+    /// sources; later plays revise live. Damage numbers read no bit at
+    /// creation.
     pub(crate) fn renew_battle_windows_for_display(&mut self, widescreen: bool) {
         let presentation = &self.battle.presentation;
         // Each alias is read only when its window lives; one that cannot be
@@ -242,8 +241,8 @@ impl World {
         match effect {
             BattleEffect::CureEffect(identity) => {
                 if let Some(id) = self.battle.identity(*identity) {
-                    // Saint's Trophy at battle end is type1 (USA3CFB6C..78),
-                    // whose authored cure motion is4 rather than endured1.
+                    // Saint's Trophy at battle end is type 1, whose authored
+                    // cure motion is 4 rather than endured 1.
                     self.battle_cure_effect_with_scripts(
                         assets,
                         interpreter.as_deref_mut(),
@@ -261,7 +260,7 @@ impl World {
             }
             BattleEffect::CreateTargetCursors => {
                 if self.battle.presentation.cursors.is_none() {
-                    // Command/attack virtual GetCharaNumber callsites386F10/3877E0.
+                    // The command and attack cursors' character numbers.
                     self.battle.presentation.cursors =
                         Some([TargetCursor::new(0x1029), TargetCursor::new(0xfc3)]);
                 }
@@ -313,8 +312,8 @@ impl World {
         Ok(Some(BattleReply::Done))
     }
 
-    /// Same message contract as CRadiWindowManager. Battle managers own
-    /// their result words; readiness queries use native status bit2 only.
+    /// Same message contract as the window manager. Battle managers own
+    /// their result words; readiness queries use status bit 2 only.
     pub(super) fn battle_window_message(&mut self, number: u16, message: u32) -> io::Result<i32> {
         let result = self.battle_window_message_inner(number, message);
         self.window_list_changed();
@@ -351,8 +350,8 @@ impl World {
                 .windows
                 .entry(number)
                 .or_insert(BattleWindow {
-                    // HUD/Up/Volty use BaseCtor317CB0 show mode2;
-                    // Damage's direct constructor3019C0..C4 stores +78=1.
+                    // HUD/Up/Volty use the base constructor's show mode 2;
+                    // Damage's direct constructor stores shown = 1.
                     // Missing facade defaults remain distinct from Start.
                     shown: true,
                     result: -1,
@@ -363,9 +362,9 @@ impl World {
         if message == 2 {
             self.battle.presentation.windows.remove(&number);
             if number == 8 {
-                // SendMessage301200 calls winEnd and then the facade
-                // destructor. Hero's manager destructor3E3A00 reaches
-                // DeleteAllElements317F60, so no linked exit survives End2.
+                // End calls the window's end and then the facade destructor.
+                // Hero's manager destructor deletes all its elements, so no
+                // linked exit survives End 2.
                 self.battle.presentation.hud = None;
                 self.battle.presentation.retiring_huds.clear();
                 self.battle.presentation.hud_meters = HeroHudMeters::default();
@@ -378,8 +377,8 @@ impl World {
                 self.battle.presentation.status_icons = std::array::from_fn(|_| None);
             }
             if number == 0x1B {
-                // Volty's destructor3EFBF0 follows the same manager lifetime.
-                // FrameOut12 below still retains its authored child exit.
+                // Volty's destructor follows the same manager lifetime.
+                // FrameOut 12 below still retains its authored child exit.
                 self.battle.presentation.volty_damage = None;
                 self.battle.presentation.retiring_volty_damage.clear();
                 self.battle.presentation.volty_parameter = BattleVoltyParameter::default();
@@ -394,8 +393,8 @@ impl World {
         match message {
             3 => {
                 window.shown = true;
-                // OnShow317598 / OnHide3174F8 walks all manager-linked
-                // children, including those waiting for their exit to finish.
+                // Show and hide walk all manager-linked children, including
+                // those waiting for their exit to finish.
                 if number == 8 {
                     for hud in self
                         .battle
@@ -421,8 +420,8 @@ impl World {
             }
             4 => {
                 window.shown = false;
-                // OnShow317598 / OnHide3174F8 walks all manager-linked
-                // children, including those waiting for their exit to finish.
+                // Show and hide walk all manager-linked children, including
+                // those waiting for their exit to finish.
                 if number == 8 {
                     for hud in self
                         .battle
@@ -457,19 +456,19 @@ impl World {
             9 => window.stopped = false,
             10 => {
                 if number == 8 {
-                    // OnRestart3E4450 / winRestart3E38F0 deletes the old
-                    // child. OnFrameIn11 creates the replacement after Camp.
+                    // Restart deletes the old child. Frame-in 11 creates the
+                    // replacement after Camp.
                     self.delete_battle_hero_hud();
                     window.framing = -2;
                 }
                 if number == 0xE {
-                    // Direct damage SendMessage3E49A8: show, unhalt, Flush.
+                    // Direct damage restart: show, unhalt, flush.
                     window.shown = true;
                     window.stopped = false;
                     self.battle.presentation.damage_windows =
                         std::array::from_fn(|_| BattleDamageSlot::default());
                 }
-                // Other inherited OnRestart handlers (3E2DB0) do nothing.
+                // Other inherited restart handlers do nothing.
             }
             11 => {
                 window.framing = 1;
@@ -482,7 +481,7 @@ impl World {
             }
             12 => {
                 if number == 0xE {
-                    // Direct damage FrameOut3E49C0 only flushes its slots.
+                    // Direct damage frame-out only flushes its slots.
                     self.battle.presentation.damage_windows =
                         std::array::from_fn(|_| BattleDamageSlot::default());
                 }
@@ -502,8 +501,8 @@ impl World {
         Ok(self.messages.obi_window_result)
     }
 
-    /// ResetParameter2B4A78 destroys all window processes before releasing
-    /// PAF/texture stores2B4B18..34. Dedicated End restores each facade's
+    /// A parameter reset destroys all window processes before releasing the
+    /// PAF/texture stores. Dedicated End restores each facade's
     /// owned pause/time/texture state before its children are destroyed.
     pub(super) fn end_battle_presentation_windows_with_scripts(
         &mut self,
@@ -574,9 +573,9 @@ impl World {
         Ok(())
     }
     fn delete_battle_volty_damage(&mut self) -> io::Result<()> {
-        // Unlike Hero's deferred +F8 request, Volty DeleteThis3F0270
-        // calls PlayExitAnim immediately, even if its facade is stopped.
-        // PlayExitAnim320430..50 creates no animation for a hidden child.
+        // Unlike Hero's deferred exit request, Volty's delete plays its exit
+        // animation immediately, even if its facade is stopped. A hidden
+        // child gets no exit animation.
         let exit = self
             .battle
             .presentation
@@ -649,8 +648,8 @@ impl World {
                 self.battle.presentation.hud = Some(hud);
             }
         }
-        // BaseRun317690..6A8 returns before its manager/child Run when
-        // stopped. Global CPrimAnim handles still advance in run_primitives;
+        // The base run returns before its manager/child run when stopped.
+        // Global primitive animation handles still advance in run_primitives;
         // only the deferred Hero request and child destruction wait here.
         if self
             .battle
@@ -662,8 +661,8 @@ impl World {
             let mut retiring = std::mem::take(&mut self.battle.presentation.retiring_huds);
             for hud in &mut retiring {
                 if hud.exit_requested {
-                    // HeroRun3E400C processes DeleteThis's +F8 on its next
-                    // actual child Run. Hidden PlayExitAnim skips the PAF.
+                    // Hero's run processes the deferred exit request on its
+                    // next actual child run. A hidden exit skips the PAF.
                     hud.window.stop_all();
                     if hud.visible {
                         hud.window
@@ -684,15 +683,15 @@ impl World {
             .get(&0x1B)
             .is_some_and(|window| !window.stopped)
         {
-            // Volty starts its exit in DeleteThis itself, but CCampWindow
-            // Run320B98..BD0 owns destruction after the handle is finished.
+            // Volty starts its exit in its delete, but the window run owns
+            // destruction after the handle is finished.
             self.battle
                 .presentation
                 .retiring_volty_damage
                 .retain(|damage| !damage.window.idle());
         }
         // FenceIn's already-admitted talk archive is distinct from battle
-        // slot18. Missing source members retain the native no-create result.
+        // slot 0x18. Missing source members leave the window uncreated.
         if self.battle.presentation.fence.requested
             && self.battle.presentation.fence.window.is_none()
             && let Some(archive) = self.script_sprites.prepared_paf(3)
@@ -748,10 +747,10 @@ impl World {
         self.run_fade_with_random(sync, Some(random))
     }
 
-    /// Command67 mode2 (USA2D7FB0) and BattleMain share
-    /// CRadiFade::SetBattleInFade2B15C0. SetParam27B930 does not read the
-    /// supplied duration or null vector; its fixed blur timeline remains
-    /// owned by BattleInFade. The setter performs one native manager Run.
+    /// Command 0x67 mode 2 and the battle main share the battle-in fade
+    /// setter. Its parameter setter does not read the supplied duration or
+    /// null vector; its fixed blur timeline remains owned by BattleInFade. The
+    /// setter performs one manager run.
     pub(crate) fn battle_set_battle_in_fade(
         &mut self,
         flags: u32,
@@ -764,9 +763,9 @@ impl World {
                 "BattleInFade requires source-qualified native DB display dimensions",
             )
         })?;
-        // CrossFaderBase's +0x678 is gpGlobalDB+0x3C60 (ctor 27F8A0..27F8A8).
-        // Its +0xC/+0xE, DB+0x3C6C/+0x3C6E, are the 576x416 draw buffer, which
-        // sizes the fan, strips, centre and ResumePush/Pop (not the display).
+        // The cross fader reads the global draw-buffer dimensions, the
+        // 576x416 draw buffer, which sizes the fan, strips, centre and the
+        // resume push/pop (not the display).
         self.battle
             .presentation
             .set_battle_in(flags, dimensions.draw)?;
@@ -798,8 +797,8 @@ impl World {
             .get(id)
             .is_some_and(|actor| actor.animation.colours.is_some())
         {
-            // USA38768C calls the direct all-object SetVisibility3128E0 on
-            // the handler: +0x200 and the forced +0x6C bit 0x40.
+            // The direct all-object visibility on the handler: the alpha and
+            // the forced no-render bit 0x40.
             self.handler_set_visibility(assets, id, if hidden { 0.0 } else { 1.0 }, None, false)?;
         }
         Ok(())
@@ -820,7 +819,7 @@ impl World {
             return Ok(0.0);
         }
         let floor = actor.floor;
-        // Resident GroundTypeData372380: only rows14/15 carry flag8.
+        // In the ground-type table only rows 14/15 carry flag 8 (water).
         let water =
             matches!(floor.land_normal & 15, 14 | 15) && self.map.slots.slots()[0].status != 0x2000;
         if !water && floor.last_height != crate::movement::FOLLOW_OFF_HEIGHT {
@@ -961,8 +960,8 @@ impl World {
                                     character.team == 0 && !character.effect && character.leader
                                 })
                             })
-                            // GetTargetCharacter386F80 returns the active
-                            // think-history target, after the leader gate.
+                            // The target is the active think-history target,
+                            // after the leader gate.
                             .and_then(|hero| self.battle_active_tactics(hero.actor, 0))
                             .and_then(|order| order.target)
                     };
@@ -1053,7 +1052,7 @@ impl World {
         Ok(())
     }
 
-    /// CbtlAttackTarget::SetLock(false, sound) keeps the current target.
+    /// Releasing the attack-target lock (with sound) keeps the current target.
     pub(crate) fn battle_release_attack_lock(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -1093,7 +1092,7 @@ impl World {
         }
         Ok(())
     }
-    /// The same factual gate used by WhetherCanPause (USA 2A8CC0).
+    /// The same factual gate the pause check uses.
     pub(crate) fn battle_can_pause(&self) -> io::Result<bool> {
         use super::script_pause::PauseAdmission;
         match self.native_pause_gate().admission() {
@@ -1105,8 +1104,9 @@ impl World {
             )),
         }
     }
-    /// DoDamage stores Radi+178 directly; the application watcher already
-    /// decrements this word before SceneFirstProc using the previous sync.
+    /// Damage stores the global hit-stop word directly; the application
+    /// watcher already decrements it before the scene's first process, using
+    /// the previous sync.
     pub(crate) fn battle_set_hit_stop(&mut self, value: f32) -> io::Result<()> {
         if !value.is_finite() {
             return Err(io::Error::new(
@@ -1174,8 +1174,8 @@ impl World {
         use crate::combat::action::ActionEffect;
         match effect {
             ActionEffect::GuardCounter => {
-                // USA399C74..80 invokes Action.StartColorMode(1) before
-                // allocating the actual GuardCounter effect (vt15E7C0).
+                // Colour mode 1 starts before the actual GuardCounter effect
+                // is allocated.
                 self.battle
                     .presentation
                     .colour_controllers
@@ -1200,8 +1200,8 @@ impl World {
                 self.battle_presentation_se(assets, id, 0x65)?;
             }
             ActionEffect::Revive { .. } => {
-                // USA399830 stores cure type2; Initialize38E0B0 selects
-                // authored motion3 for this action revival.
+                // Cure type 2; initialization selects authored motion 3 for
+                // this action revival.
                 self.battle_cure_effect_with_scripts(assets, interpreter, id, 2)?;
                 self.battle
                     .presentation
@@ -1242,8 +1242,8 @@ impl World {
                 -1.0,
             )?,
             HitEvent::CriticalFlash => {
-                // USA39BD04 writes the colour even when the cooldown rejects
-                // the new request; only timer<=0 arms the 5/20 flash.
+                // The colour is written even when the cooldown rejects the
+                // new request; only timer <= 0 arms the 5/20 flash.
                 let flash = &mut self.battle.presentation.screen_flash;
                 flash.color = 0x2080_8080;
                 if flash.timer <= 0.0 {
@@ -1298,8 +1298,8 @@ impl World {
                 "invalid battle numeric window parameter",
             ));
         }
-        // Native OnSetParameter3E4600 chooses the first slot with neither a
-        // live window nor a queued parameter; a full manager drops the write.
+        // The first slot with neither a live window nor a queued parameter
+        // takes it; a full manager drops the write.
         if let Some(slot) = self
             .battle
             .presentation
@@ -1458,9 +1458,9 @@ impl World {
         Ok(true)
     }
 
-    /// Analysis Ball, SE 0x7B in ExecuteSpecialEffect_Main (USA 2E391C..2E398C):
-    /// SendMessage(0x15, 0x3ED), then window 4 Start, SetParam and FrameIn.
-    /// Start's winInit finishes a showing banter line, which needs the script
+    /// Analysis Ball, special effect SE 0x7B: message 0x3ED to window 0x15,
+    /// then window 4 Start, SetParam and FrameIn. Start's window init
+    /// finishes a showing banter line, which needs the script
     /// owner; the effect flush hands in its interpreter when it has one.
     pub(super) fn battle_analyze_effect(
         &mut self,
@@ -1501,8 +1501,9 @@ impl World {
                     return Ok(());
                 }
                 if let Some(actor) = self.actors.find(u32::from(*character), u32::from(*variant)) {
-                    // Native Command1B copies style byte C0 into +10. Its
-                    // extra capture word defaults to -1 and delay to zero.
+                    // Command 0x1B copies style byte 0xC0 into the window's
+                    // style. Its extra capture word defaults to -1 and delay
+                    // to zero.
                     self.battle_damage_number(actor, *amount as i32, *field_c0, 0.0, -1.0)?;
                 }
             }
@@ -1549,10 +1550,10 @@ impl World {
         Ok(())
     }
 
-    /// TransPers3B0F0 uses the real camera and draw dimensions. Depth follows
-    /// the admitted ordinary GS camera (near15728639/far0); CRadiApp2B608C
-    /// installs gnDefaultZ=00FFFFFF. The true path divides horizontal scale
-    /// by the native overlay squeeze installed at CPrimitiveGroup+118.
+    /// The perspective transform uses the real camera and draw dimensions.
+    /// Depth follows the ordinary GS camera (near 15728639, far 0); the
+    /// default Z is 0xFFFFFF. The true path divides horizontal scale by the
+    /// primitive group's overlay squeeze.
     fn battle_project_primitive_point(
         &self,
         point: [f32; 3],

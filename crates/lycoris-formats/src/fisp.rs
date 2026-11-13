@@ -31,13 +31,13 @@ pub const REF_INDIRECT: usize = 0x28;
 /// `texref+0x30`, where every other kind's chain starts inline.
 pub const REF_INLINE: usize = 0x30;
 
-/// `ANIMHEADER_PSIF` field offsets, all inside one element header.
+/// Bytes in one element header; the field offsets below lie inside it.
 pub const HEADER_BYTES: usize = 0xc0;
 const GS_PACKET: usize = 0x10;
 
 pub const GS_PACKET_BYTES: usize = 0xa0;
 const SPRITE_VIF: usize = 0xb0;
-/// One `ANIMATION_DATA_PSIF` entry: five quadwords.
+/// One sprite frame entry: five quadwords.
 pub const SPRITE_STRIDE: usize = 0x50;
 
 pub const TICKS_PER_SECOND: f32 = 60.0;
@@ -100,7 +100,7 @@ pub fn walk_chunks(package: &[u8], start: usize, limits: Limits) -> io::Result<V
     }
 }
 
-/// One 5-quadword `ANIMATION_DATA_PSIF` entry: one animation frame of one pass.
+/// One 5-quadword sprite frame entry: one animation frame of one pass.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SpriteRecord {
     pub p0: [f32; 4],
@@ -201,7 +201,7 @@ pub struct Element<'a> {
     /// More than four passes reads into the GS packet, which is what the engine
     /// does; the bytes are returned as read, not clipped.
     pub pass_flags: &'a [u8],
-    /// `+0x10`, the 0xA0 bytes copied verbatim to `engine+0x6F0`.
+    /// `+0x10`, the 0xA0 bytes copied verbatim to the engine's GS packet.
     pub gs_packet: &'a [u8],
     /// `+0xB0`, the VIF code quadword the DMA `ref` tag starts at.
     pub sprite_vif: &'a [u8],
@@ -442,7 +442,7 @@ pub enum PackSource {
 /// The texture reference of one `LCTP` emitter, before the chain is walked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EmitterTexture {
-    /// Package offset of the emitter payload (`SSFPARTICLE`).
+    /// Package offset of the emitter payload.
     pub emitter: usize,
     /// `+0x1CE`, which the engine requires to be 6.
     pub version: u8,
@@ -454,7 +454,7 @@ pub struct EmitterTexture {
     pub kind: i16,
 
     pub keys: [u32; 2],
-    /// `SSFPARTICLE+0x32`, the element index within the pack.
+    /// Emitter payload `+0x32`, the element index within the pack.
     pub texture_id: i16,
     pub source: PackSource,
 }

@@ -59,7 +59,7 @@ fn setup() -> io::Result<(World, ActorId, ActorId)> {
     Ok((world, subject, target))
 }
 
-// Original USA Jack Limit Break auxiliary script 1207#4.1/3, byte208.
+// Jack's Limit Break auxiliary script 1207#4.1/3, byte 208.
 // Only abstract actor ids are substituted with this fixture's concrete ids.
 fn sword_aura_rotate(named: bool, duration: u16) -> DecodedCommand {
     let mut operands = vec![
@@ -429,7 +429,7 @@ fn authored_flee_camera_connection_keeps_target_and_follows_current_camera() -> 
     assert_eq!(connection.capture_offset, [0.0, 0.0, 400.0, 0.0]);
     assert!(connection.capture_local);
     run_connect(&mut world, &mut Assets::default(), subject, 1.0)?;
-    // MakeLookAtMatrix 1E89D0 normalises (0, 0, 1000) by Normalize3 1EB6A0:
+    // The look-at matrix normalises (0, 0, 1000) with an EE reciprocal root:
     // rsqrt.s 1/sqrt(1e6) chops to 0x3A83126E and mul.s 1000 by it chops to
     // 0x3F7FFFFE, so the camera's forward lane is two ulps short of 1 and
     // 30 + 400 * it lands on 0x43D6FFFE.

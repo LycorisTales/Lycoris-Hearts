@@ -1,4 +1,4 @@
-//! The camera-posture part of native CParticleEmitter::Run1FED00.
+//! The camera-posture part of the particle emitter's per-frame update.
 use super::*;
 
 pub(super) fn camera_sources(
@@ -60,7 +60,7 @@ impl World {
     }
 
     pub(super) fn run_actor_particle_camera_frames(&mut self) -> io::Result<()> {
-        // Both native camera branches skip a null gpCameraManager+94. A
+        // Both camera branches skip a missing active camera. A
         // halted Particle task never reaches this method; emitter emission
         // rate, visibility and zero elapsed time do not suppress the writer.
         let Some(world) = self.camera_system.frame.map(|frame| frame.world) else {

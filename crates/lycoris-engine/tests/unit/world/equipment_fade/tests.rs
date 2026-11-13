@@ -11,8 +11,7 @@ fn actor(world: &mut World) -> ActorId {
     id
 }
 #[test]
-fn life_source_command_replaces_flags_and_all_conditions_then_polls_native_timers() -> io::Result<()>
-{
+fn life_source_command_replaces_flags_and_all_conditions_then_polls_timers() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let id = actor(&mut world);
     let old = world.equipment_fades.life.ensure(id)?;
@@ -236,7 +235,7 @@ fn qualified_named_attach_then_delete_fade_obeys_life_before_rate_order() -> io:
     Ok(())
 }
 #[test]
-fn qualified_negative_and_nan_duration_preserve_native_float_branches() -> io::Result<()> {
+fn qualified_negative_and_nan_duration_preserve_float_branches() -> io::Result<()> {
     let mut interpreter = crate::interpreter::Interpreter::new(
         crate::flags::EventFlags::from_words([0; 256]),
         crate::rng::EngineRandom::from_seed(17),

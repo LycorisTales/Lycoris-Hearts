@@ -286,7 +286,7 @@ pub fn prepare(
             .try_reserve_exact(renderers.len())
             .map_err(io::Error::other)?;
         for renderer in &renderers {
-            // ObjectManager ctor2087A8/2087CC initializes facing range to0.25.
+            // The object manager's facing range starts at 0.25.
             let (id, result) = renderer.prepare_frustum(&scene, Some(&camera), 0.25)?;
             if matches!(
                 &result,

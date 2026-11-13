@@ -16,11 +16,11 @@ pub struct SpeakerEntry {
 
 pub const CHARACTER_ABSTRACTION_BASE: u16 = 0x26AC;
 
-/// `RmfStart` refuses a packet whose speaker-count byte is this or more,
-/// before it reads any speaker (`sltiu at, s7, 0xb` at `0x002EC304`).
+/// The talk start refuses a packet whose speaker-count byte is this or more,
+/// before it reads any speaker.
 pub const MAX_SPEAKERS: u32 = 11;
 
-/// The decoded per-page records `_split_pages` would report, none of which the
+/// The decoded per-page records a page split reports, none of which the
 /// layout needs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -77,15 +77,15 @@ pub struct MessagePacket<'a> {
     /// The packet's own bytes, header included.
     ///
     /// Selection option strings stay here, while `tokens` follows the
-    /// message stream around them to the native continuation offset.
+    /// message stream around them to the game's continuation offset.
     pub raw: &'a [u8],
     /// `packet+0x00`.
     pub glyph_count: u32,
-    /// `packet+0x04` as stored. `RmfStart` keeps only its low byte for the
+    /// `packet+0x04` as stored. The talk start keeps only its low byte for the
     /// speaker loop and refuses 11 or more ([`MAX_SPEAKERS`]); the stream
     /// offset uses the whole word.
     pub speaker_word: u32,
-    /// The entries `RmfStart` reads: the low byte of `speaker_word`, as far
+    /// The entries the talk start reads: the low byte of `speaker_word`, as far
     /// as the packet's bytes go.
     pub speakers: Vec<SpeakerEntry>,
     /// `8 + (speaker_word << 2)` in 32-bit arithmetic; past the packet when
@@ -109,10 +109,9 @@ impl<'a> MessagePacket<'a> {
     }
 
     /// [`Self::parse`] with the record walk started at `stream` rather than
-    /// the header's stream offset. `CTalk::_CbJump` (USA 2F1728) stores its
-    /// target address in MES_DATA+0x34, and the text reader decodes records
-    /// from there whether or not the header's walk has a record boundary at
-    /// that byte.
+    /// the header's stream offset. A jump stores its target address as the
+    /// message's read position, and the text reader decodes records from there
+    /// whether or not the header's walk has a record boundary at that byte.
     pub fn parse_stream(
         index: usize,
         raw: &'a [u8],
@@ -138,12 +137,10 @@ impl<'a> MessagePacket<'a> {
         packet.glyph_count = word(raw, 0)?;
         let count = word(raw, 4)?;
         packet.speaker_word = count;
-        // `RmfStart` stores the count with `sb` and loops over the byte it
-        // reads back (`0x002EC2F8`-`0x002EC444`), then finds the stream at
-        // `packet + 8 + (count << 2)` with 32-bit `sll`/`addu`
-        // (`0x002EC450`-`0x002EC464`; `RmfStartSimple` `0x002EC0B8`-
-        // `0x002EC0D8`). Neither compares the count with the packet, so no
-        // count is refused here.
+        // The talk start stores the count with `sb` and loops over the byte it
+        // reads back, then finds the stream at `packet + 8 + (count << 2)` with
+        // 32-bit `sll`/`addu` (the simple start does the same). Neither
+        // compares the count with the packet, so no count is refused here.
         let speakers = usize::from(count.to_le_bytes()[0]);
         packet
             .speakers
@@ -160,8 +157,8 @@ impl<'a> MessagePacket<'a> {
             usize::try_from(8u32.wrapping_add(count.wrapping_mul(4))).map_err(io::Error::other)?;
         packet.stream_offset = stream_offset;
         if stream_offset > raw.len() {
-            // Memory this packet does not hold: for a mid-stream offset like
-            // ReMiX `999/3`'s, tens of megabytes away. No token is read from
+            // Memory this packet does not hold: for a mid-stream offset (a
+            // modded script can have one), tens of megabytes away. No token is read from
             // it, so the packet is empty and `start` opens no window.
             packet
                 .diagnostics
@@ -258,11 +255,11 @@ impl<'a> MessagePacket<'a> {
     }
 
     /// The tokens from the first page's body to the last page's end laid as
-    /// one `_MES_DATA` runs them, in the first page's style, with the glyphs
-    /// at `dropped` draw indices laid as `PutText` lays a glyph with no cell.
-    /// More than one page is the console's message that kept the stream when
-    /// `_CbSentence` found no slot for the next page (USA2F1C00..2F1C0C:
-    /// result 0xFF, the old message reads on past the sentence record).
+    /// one message runs them, in the first page's style, with the glyphs at
+    /// `dropped` draw indices laid as a glyph with no cell is laid. More than
+    /// one page is a message that kept the stream when the sentence command
+    /// found no slot for the next page (result 0xFF: the old message reads on
+    /// past the sentence record).
     #[must_use]
     pub fn layout_span_with_proper(
         &self,
@@ -360,8 +357,8 @@ impl<'a> MessagePacket<'a> {
     }
 
     /// [`Self::simple_page_with_style`] with the glyphs at `dropped` draw
-    /// indices laid as `PutText` lays a glyph that found no cell (no sprite,
-    /// the pen moved one glyph box, USA2B9408 -> 2B9850..2B9860).
+    /// indices laid as a glyph that found no cell is laid (no sprite, the pen
+    /// moved one glyph box).
     #[must_use]
     pub fn simple_page_dropping(
         &self,
@@ -423,11 +420,10 @@ impl<'a> MessagePacket<'a> {
                 continue;
             }
             // Style records take effect in stream order and carry across pages,
-            // because the new `_MES_DATA` inherits them from the template.
+            // because the new message inherits them from the template.
             if let (Some(opcode), Some(subcode)) = (token.opcode(), token.subcode()) {
                 match (opcode, subcode) {
-                    // PutText USA2B8FD0..2B9010 (jump table 3728BC; CTalk's
-                    // command table entry 3 is the empty 2F32D0): any
+                    // Record 03 (the talk's own handler for it is empty): any
                     // subcode, the low bit scaling the live size by the
                     // record's 4.12 factors.
                     (0x03, _) => {
@@ -557,8 +553,8 @@ fn walk_message_tokens<'a>(
     Ok(out)
 }
 
-/// PutText USA2B8FD0..2B9010: `03` with the low subcode bit clear stores the
-/// record's two halfwords; with it set, `(record * live) >> 12` on each axis
+/// `03` with the low subcode bit clear stores the record's two halfwords;
+/// with it set, `(record * live) >> 12` on each axis
 /// (`mult`/`mult1` then `srl 0xc`, 32-bit).
 #[must_use]
 pub(super) fn scaled_dimensions(

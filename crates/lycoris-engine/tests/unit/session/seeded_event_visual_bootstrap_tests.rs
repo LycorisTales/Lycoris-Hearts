@@ -60,8 +60,9 @@ fn start_route(assets: Assets, seeded: bool) -> io::Result<PlaybackSession> {
     }
 }
 
-/// MainLoop2B5A40 builds CPersistence and the DB before any script session,
-/// so an unseeded route owns the same display (Command68, BattleIn 2D7FB0).
+/// The main loop builds the persistence filter and the display buffer before
+/// any script session, so an unseeded route owns the same display (command
+/// 0x68, battle-in).
 #[test]
 fn an_unseeded_event_admits_the_source_qualified_display() -> io::Result<()> {
     std::thread::Builder::new()

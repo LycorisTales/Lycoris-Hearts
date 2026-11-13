@@ -1,27 +1,13 @@
 //! The side HUD a release build shows beside the cutscene picture.
 //!
-//! A release build compiles the research tooling out (`Cargo.toml`'s
-//! `debug-ui`), so the placement/triangle/actor line that used to sit above the
-//! picture, the presentation-state line below it and the whole inspector are
-//! gone. The remaining facts are the tick,
-//! the loaded map, the event number and the talk packet while one is open —
-//! and they are drawn **to the side** of the picture, never over it.
+//! A release build compiles the research tooling out (`Cargo.toml`'s `debug-ui`), so only the tick,
+//! the loaded map, the event number, the talk packet and the movie line remain, drawn **to the
+//! side** of the picture, never over it. The strings are the ones the debug read-outs print
+//! ([`crate::presentation::Presenter::last_map`], [`crate::presentation::Presenter::last_message`],
+//! [`crate::movie_view::MovieWorkspace::status_line`]), so the two builds never disagree.
 //!
-//! The strings are the ones the debug read-outs already print, so the two
-//! builds never disagree about a number:
-//!
-//! * the tick is `SimulationStatus::tick`, the same word the debug transport's
-//!   `"… · tick N · … Runs"` line prints;
-//! * the map line is [`crate::presentation::Presenter::last_map`], which
-//!   `observe` builds from the presented packet's own `map` record;
-//! * the talk packet is [`crate::presentation::Presenter::last_message`], built
-//!   from the presented packet's `overlay.message`.
-//!
-//! * the movie line is [`crate::movie_view::MovieWorkspace::status_line`],
-//!   which the script-owned movie used to paint inside the picture itself.
-//!
-//! [`lines`] is a pure function of those inputs so both builds' text can be
-//! asserted in a unit test without a device or a window.
+//! [`lines`] is a pure function of those inputs so both builds' text can be asserted in a unit test
+//! without a device or a window.
 
 /// The facts the side HUD is built from. Every one of them is `None` until the
 /// pipeline has actually produced it; the HUD says so rather than inventing a
@@ -41,11 +27,9 @@ pub struct HudFacts<'a> {
     /// event's picture: the presented movie frame and the colour conversion
     /// that produced it.
     ///
-    /// This line used to be painted **inside** the picture by
-    /// `MovieWorkspace::central`, in every build and in fullscreen viewing.
-    /// It is a status line, so it belongs here with the rest of them: beside
-    /// the picture, never on it, and absent altogether while fullscreen
-    /// viewing shows the picture alone (the HUD panel is not drawn then).
+    /// It is a status line, so it is drawn beside the picture, never on it, and
+    /// is absent altogether while fullscreen viewing shows the picture alone
+    /// (the HUD panel is not drawn then).
     pub movie: Option<&'a str>,
 }
 

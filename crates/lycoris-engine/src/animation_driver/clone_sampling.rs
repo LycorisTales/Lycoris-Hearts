@@ -6,7 +6,7 @@ use crate::animation_precreate::modifiers::{
 };
 
 impl ActorAnimation {
-    /// Clone2A58BC..2A58E0 creates main then sub immediately, without sampling.
+    /// Cloning creates main then sub immediately, without sampling.
     /// Call on a candidate so unsupported binding cannot partially publish it.
     pub(crate) fn prepare_clone_bindings(
         &mut self,
@@ -70,7 +70,7 @@ impl ActorAnimation {
                                 destination.clone_controller_from(origin, second)?;
                             }
                         }
-                        (None, None) => {} // Provider without model metadata; no native model claim.
+                        (None, None) => {} // Provider without model metadata; no model claim.
                         _ => {
                             return Err("clone model owner missing");
                         }
@@ -120,8 +120,8 @@ impl ActorAnimation {
 }
 
 impl AnimationDriver {
-    /// StopAnimation2A4D60..2A4D98 and StopSub2A4C30..2A4C68 clear
-    /// destination controller pointers synchronously, independently of Run gates.
+    /// Stopping the main or sub animation clears destination controller pointers
+    /// synchronously, independently of update gates.
     pub(crate) fn stop_clone_controllers(actors: &mut ActorStore, source: ActorId, sub: bool) {
         let ids: Vec<_> = actors
             .animation_clones_of(source)
@@ -136,8 +136,8 @@ impl AnimationDriver {
         }
     }
 
-    /// AttachHandler2A5BB0 requests mode0 on all slots only when the old
-    /// handler exists. Mode0 slots are no-ops; loaded source data survives.
+    /// Attaching a handler requests mode 0 on all slots only when the old
+    /// handler exists. Mode 0 slots are no-ops; loaded source data survives.
     pub(crate) fn reset_precreated_for_handler(&mut self, actors: &mut ActorStore, id: ActorId) {
         let Some(actor) = actors.get(id) else {
             return;
@@ -169,8 +169,8 @@ impl AnimationDriver {
         }
     }
 
-    /// DetachData2A5928..2A59BC visits slots0..7, main before sub
-    /// when both reference the same slot. Read slot identities before mutation.
+    /// Detaching data visits slots 0..7, main before sub when both reference
+    /// the same slot. Read slot identities before mutation.
     pub(crate) fn stop_animation_slots(&mut self, actors: &mut ActorStore, id: ActorId, mask: u32) {
         if actors.detach_clone_animation(id) {
             return;
@@ -201,7 +201,7 @@ impl AnimationDriver {
         let Some(actor) = actors.get_mut(id) else {
             return false;
         };
-        // Native2A4CE4..2A4D08 refuses absent animation handler or clone.
+        // An absent animation handler or a clone is refused.
         if !actor.anim.data_attached() || actor.animation.clone_source.is_some() {
             return false;
         }
@@ -224,7 +224,7 @@ impl AnimationDriver {
                 .and_then(Option::as_mut)
             && table.stop_main(block.index as usize).is_err()
         {
-            // A deleted cached row is a stale native pointer, not a live
+            // A deleted cached row is a stale pointer, not a live
             // controller we can safely tear down or reconstruct.
             return false;
         }
@@ -345,8 +345,8 @@ impl AnimationDriver {
             .map_err(|reason| self.clone_gap(id, reason))
     }
 
-    /// Main2A40C8 and sub2A50A8 rebuild clone controllers at the switch,
-    /// before any later source/clone sample and irrespective of Run halt.
+    /// The main and sub switches rebuild clone controllers, before any later
+    /// source/clone sample and irrespective of the update halt.
     pub(crate) fn rebuild_clone_controllers(
         &mut self,
         actors: &mut ActorStore,
@@ -417,9 +417,9 @@ impl AnimationDriver {
     ) -> io::Result<()> {
         self.prepare_clone_controllers(id, source, main, sub, next)?;
         if let Some(address) = main {
-            // USA28CAD8..28CB24 samples the clone controller at the source
-            // counter. Each controller retains its own +6A apply-once latch;
-            // the provider filters individual stores, including complements.
+            // The clone controller is sampled at the source counter. Each
+            // controller retains its own apply-once latch; the provider filters
+            // individual stores, including complements.
             let mode = match source.colours.as_ref() {
                 Some(state) => Some(
                     state

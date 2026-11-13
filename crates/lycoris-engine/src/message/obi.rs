@@ -55,12 +55,11 @@ pub const WINDOW_RESULT_ABSENT: i32 = -1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ObiWindow {
     pub stage: u32,
-    /// `+0x0C`: bit 0 visible (`OnShow`/`OnHide`), bit 1 suspended
-    /// (messages 8/9).
+    /// Bit 0 visible (show/hide messages), bit 1 suspended (messages 8/9).
     pub flags: u8,
-    /// `+0x0D`, see [`state`].
+    /// See [`state`].
     pub state: u8,
-    /// `+0x18`, as bits.
+    /// The open ramp, as bits.
     ramp_bits: u32,
 
     pub running: bool,
@@ -92,7 +91,7 @@ impl fmt::Display for ObiWindow {
 }
 
 impl ObiWindow {
-    /// `+0x18`.
+    /// The open ramp, `0.0 ..= 8.0`.
     #[must_use]
     pub fn ramp(&self) -> f32 {
         f32::from_bits(self.ramp_bits)
@@ -102,7 +101,7 @@ impl ObiWindow {
         self.ramp_bits = value.to_bits();
     }
 
-    /// `+0x0C` bit 0 — `OnShow` set it, `OnHide` cleared it.
+    /// Flag bit 0 — show set it, hide cleared it.
     #[must_use]
     pub fn visible(&self) -> bool {
         self.flags & 1 != 0
@@ -113,7 +112,7 @@ impl ObiWindow {
         self.flags & 2 != 0
     }
 
-    /// `+0x0D & 1`: open or opening, the test both `0x0B` and `0x0C` make.
+    /// State bit 0: open or opening, the test both `0x0B` and `0x0C` make.
     #[must_use]
     pub fn open(&self) -> bool {
         self.state & 1 != 0
@@ -268,15 +267,15 @@ impl ObiWindow {
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ObiState {
     pub running: bool,
-    /// `+0x08`.
+    /// The window's stage.
     pub stage: u32,
-    /// `+0x0D`, see [`state`].
+    /// See [`state`].
     pub state: u8,
-    /// `+0x18`, `0.0 ..= 8.0`.
+    /// The open ramp, `0.0 ..= 8.0`.
     pub ramp: f32,
-    /// `+0x0C` bit 0.
+    /// Flag bit 0.
     pub visible: bool,
-    /// `+0x0C` bit 1.
+    /// Flag bit 1.
     pub suspended: bool,
 
     pub package_load_owned: bool,
@@ -289,14 +288,14 @@ impl Default for ObiState {
 }
 
 impl ObiState {
-    /// `+0x18 / 8.0`.
+    /// The ramp over 8.0.
     #[must_use]
     pub fn progress(&self) -> f32 {
         (self.ramp / OBI_RAMP_FULL).clamp(0.0, 1.0)
     }
 
     /// True while the band is on screen at all — the window is running, is not
-    /// hidden by `OnHide` and has ramp above the value at which the bars are
+    /// hidden by a hide message and has ramp above the value at which the bars are
     /// still entirely outside the camera's window.
     ///
     /// The threshold itself is geometry and lives with the geometry

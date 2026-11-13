@@ -81,11 +81,9 @@ fn camp_runs_keep_identical_local_glyph_ids_in_separate_resources() -> io::Resul
     Ok(())
 }
 
-/// A talk name routed to window 5 (USA CTalk::_CbNameWindow 2F2814 ->
-/// CFieldMapNameDispWindow::Show 3906A0 -> Disp 2F6574 SetTextCharaName)
-/// draws the speaker's words on the map-name plate: 20 right of the anchor
-/// (RefreshPrimPosition 2F561C), each glyph behind its shadow at (+2, +2),
-/// with the alphas Process 2F4E00.. left after the 32nd Run.
+/// A talk name routed to window 5 draws the speaker's words on the map-name
+/// plate: 20 right of the anchor, each glyph behind its shadow at (+2, +2),
+/// with the alphas the plate's process left after the 32nd Run.
 #[test]
 fn talk_routed_map_name_plate_draws_the_speakers_words() -> io::Result<()> {
     use lycoris_engine::message::window::NameDispParam;
@@ -247,8 +245,8 @@ fn shop_r1_param_panel_draws_its_artwork_labels_and_numbers() -> io::Result<()> 
     Ok(())
 }
 
-/// CCampNumberObject::ReflectSpriteState USA3223F8..32241C: the stored
-/// colour replaces the template's RGB unless it is 0 or -1; alpha stays.
+/// A number object's sprite state: the stored colour replaces the template's
+/// RGB unless it is 0 or -1; alpha stays.
 #[test]
 fn number_colour_replaces_rgb_and_keeps_alpha() {
     assert_eq!(number_colour(0x8080_8080, 0x8000_0000), 0x8000_0000);

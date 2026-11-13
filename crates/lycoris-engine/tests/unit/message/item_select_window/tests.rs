@@ -187,7 +187,7 @@ fn odd_transfer_and_sell_subtypes_keep_parameter_a_as_source() {
 }
 
 #[test]
-fn buy_quantity_wraps_at_native_purchase_limit_instead_of_catalog_stack() {
+fn buy_quantity_wraps_at_the_purchase_limit_instead_of_catalog_stack() {
     let mut window = ItemSelectWindow::default();
     window.set_parameter(Some(&WindowParam::ItemSelect {
         character_a: 264,
@@ -202,7 +202,7 @@ fn buy_quantity_wraps_at_native_purchase_limit_instead_of_catalog_stack() {
     window.send(11);
     window.run(11.0, None);
     window.run(1.0, Some(WindowInput::Confirm));
-    // USA31AF40: a push waits for the previous seven-frame count PAF.
+    // A push waits for the previous seven-frame count PAF.
     for _ in 0..12 {
         window.run(COUNT_ANIM_FRAMES, Some(WindowInput::Up));
     }
@@ -243,19 +243,19 @@ fn shop_list_repeats_held_shoulders_and_runs_cross_before_the_page() {
         window.run_with_pads(1.0, input, pad.0, pad.1);
         (window.first, window.cursor)
     };
-    // Twenty rows bind the ICampScroll (USA2F9118): a held R2 repeats.
+    // Twenty rows bind the scroll: a held R2 repeats.
     let mut window = shop(8, 20, true);
     assert_eq!(page(&mut window, None, (R2, R2)), (8, 10));
     assert_eq!(page(&mut window, None, (0, R2)), (12, 14));
     assert_eq!(page(&mut window, None, (0, R2)), (12, 19));
     assert_eq!(page(&mut window, None, (0, R2)), (12, 19), "no held wrap");
     assert_eq!(window.take_sounds(), vec![ItemSelectSound::Cursor; 3]);
-    // Three rows fit: only OnPush's fresh press pages (2F8D08).
+    // Three rows fit: only a fresh press pages.
     let mut short = shop(8, 3, true);
     assert_eq!(page(&mut short, None, (0, R2)), (0, 2));
     assert_eq!(page(&mut short, None, (R2, R2)), (0, 0));
-    // Same-Run Cross + R2. Cross 2F8710 is tested first: an accepted row
-    // opens the count child (no page) ...
+    // Same-update Cross + R2. Cross is tested first: an accepted row opens the
+    // count child (no page) ...
     let both = (CROSS | R2, CROSS | R2);
     let mut accept = shop(8, 20, true);
     assert_eq!(page(&mut accept, Some(WindowInput::Confirm), both), (0, 2));
@@ -267,7 +267,7 @@ fn shop_list_repeats_held_shoulders_and_runs_cross_before_the_page() {
         sale.take_sounds(),
         vec![ItemSelectSound::Warning, ItemSelectSound::Cursor]
     );
-    // ... while IsCanReceive's warning window holds the cursor (+470).
+    // ... while the receive check's warning window holds the cursor.
     let mut refused = shop(8, 20, false);
     assert_eq!(page(&mut refused, Some(WindowInput::Confirm), both), (0, 2));
     // A fitting list returns after any Cross.
@@ -276,8 +276,8 @@ fn shop_list_repeats_held_shoulders_and_runs_cross_before_the_page() {
         page(&mut short_sale, Some(WindowInput::Confirm), both),
         (0, 2)
     );
-    // Square 2F8B48 opens the detail and holds the cursor: no page that Run
-    // nor while it stays open.
+    // Square opens the detail and holds the cursor: no page that update nor
+    // while it stays open.
     let mut detail = shop(8, 20, true);
     assert_eq!(page(&mut detail, None, (SQUARE | R2, SQUARE | R2)), (0, 2));
     assert!(detail.detail.is_some());
@@ -301,12 +301,12 @@ fn present_list_square_opens_a_silent_closing_detail() {
         window.take_sounds();
         window
     };
-    // CPresentItemList::OnPush 39A718: Square opens CPresentDtlCmtWindow.
+    // The present list's push: Square opens the present detail window.
     let mut present = open(7);
     assert!(present.run_with_pads(1.0, None, SQUARE, SQUARE));
     assert_eq!(present.detail.map(|detail| detail.item), Some(42));
     assert_eq!(present.take_sounds(), vec![ItemSelectSound::Decide]);
-    // 39A910: Cross closes it with no sound and never reaches the list.
+    // Cross closes it with no sound and never reaches the list.
     present.run_with_pads(1.0, Some(WindowInput::Confirm), CROSS, CROSS);
     assert!(present.detail.is_none());
     assert_eq!(present.detail_exit.map(|detail| detail.item), Some(42));
@@ -323,10 +323,9 @@ fn present_list_square_opens_a_silent_closing_detail() {
     assert_eq!(gramophone.detail.map(|detail| detail.item), Some(42));
 }
 
-/// CPresentItemList::OnPush USA39A490: IsCanReceive false opens
-/// CPresentWarningWindow with the Warning sound and holds the cursor
-/// (39A570..39A5EC); the next fresh button but R3 closes it silently
-/// (39A958..39A98C). Cross on an empty list warns (39A610..39A618).
+/// The present list's push: an item that cannot be received opens the present
+/// warning window with the Warning sound and holds the cursor; the next fresh
+/// button but R3 closes it silently. Cross on an empty list warns.
 #[test]
 fn present_list_warning_window_holds_the_cursor_until_the_next_press() {
     use crate::pad::{CROSS, DOWN, R3};
@@ -367,11 +366,10 @@ fn present_list_warning_window_holds_the_cursor_until_the_next_press() {
     assert_eq!(empty.publish().warning(), None);
 }
 
-/// CShopItemList::OnPush USA2F86A0: Cross on an empty list warns (row 0 of
-/// the cleared table, 2F87D4..2F87F0); a buy row that cannot be received
-/// opens CPresentWarningWindow with packet 43 when IsPurchase (2FA0D0) is
-/// false (2F8870..2F8924), holds the cursor, and only a Cross closes it,
-/// silently (2F8DC8..2F8E14).
+/// The shop list's push: Cross on an empty list warns (row 0 of the cleared
+/// table); a buy row that cannot be received opens the warning window with
+/// packet 43 when it cannot be purchased, holds the cursor, and only a Cross
+/// closes it, silently.
 #[test]
 fn shop_warning_window_takes_packet_43_and_closes_on_cross_only() {
     use crate::pad::{CIRCLE, CROSS, DOWN};
@@ -421,11 +419,10 @@ fn shop_warning_window_takes_packet_43_and_closes_on_cross_only() {
     assert_eq!(window.focus, ItemSelectFocus::List);
 }
 
-/// CShopWindowBase::ShowSInfoIcon 2F9FB0: CreateShopWindow 2FB500 makes the
-/// switch window at frame-in; OnPush 2F8AE4 drops it when the count window
-/// opens; Work 2F85A0 brings it back when the count window ends without a
-/// purchase; after a purchase winRun state 2 (2FB9B4) brings it back only
-/// once the money window reads status 1 (Cross snap 38CEAC).
+/// The shop's simple-info switch window: created at frame-in; the push drops it
+/// when the count window opens; the list brings it back when the count window
+/// ends without a purchase; after a purchase it comes back only once the money
+/// window reads status 1 (the Cross snap).
 #[test]
 fn shop_sinfo_switch_follows_show_sinfo_icon() {
     let live = |window: &ItemSelectWindow| window.publish().sinfo_switch().map(|(_, e)| !e);
@@ -461,9 +458,9 @@ fn shop_sinfo_switch_follows_show_sinfo_icon() {
     assert!(window.accepting_input());
 }
 
-/// CShopItemList::OnPush USA2F8B48..2F8C58: Square opens a detail for the
-/// row's item even when it is 0 (an empty list), and only while fewer than
-/// two detail elements (GetSingleID 2FCD30 answers 1) are still live.
+/// The shop list's push: Square opens a detail for the row's item even when it
+/// is 0 (an empty list), and only while fewer than two detail elements (single
+/// id 1) are still live.
 #[test]
 fn shop_square_opens_item_zero_and_stops_at_two_live_details() {
     use crate::pad::{CROSS, SQUARE};

@@ -1,6 +1,6 @@
 use super::*;
 #[test]
-fn native_permission_bits_respect_context_equipment_and_restriction() -> io::Result<()> {
+fn permission_bits_respect_context_equipment_and_restriction() -> io::Result<()> {
     let mut bytes = vec![0u8; 56];
     bytes[28 + 0x14] = 0x70;
     bytes[28 + 0x15] = 0x80 | 2 | (5 << 3);

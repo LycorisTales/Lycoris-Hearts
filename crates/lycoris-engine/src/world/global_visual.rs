@@ -1,13 +1,13 @@
-//! Retained Command68 AA stores, the ordinary CDB copy packet compiler and
-//! the CPersistence MainLoop owner.
+//! Retained script command 0x68 AA stores, the ordinary copy packet compiler
+//! and the persistence main-loop owner.
 //!
-//! USA Command68 2D79F0 writes CDB+3E6C/+3E70 and requests MainLoop's
-//! next rebuild. The stores are distinct from the built packet. MainLoop
-//! queues the OLD packet at 2B5358 before rebuilding at 2B5374.
+//! Command 0x68 writes the AA enable and coefficient and requests the main
+//! loop's next rebuild. The stores are distinct from the built packet. The main
+//! loop queues the OLD packet before rebuilding.
 //!
 //! The host renderer consumes the compiled AA coefficient at its own
-//! full-resolution progressive picture boundary. It does not generate native
-//! video events from Runs.
+//! full-resolution progressive picture boundary. It does not generate video
+//! events from updates.
 use crate::commands::DecodedCommand;
 use std::io;
 
@@ -17,14 +17,15 @@ pub const DRAW_WIDTH: u16 = 576;
 pub const DRAW_HEIGHT: u16 = 416;
 pub const DISPLAY_WIDTH: u16 = 640;
 pub const COPY_STRIPS: usize = 18;
-/// Exact USA Main/step0 proof for the source-qualified AA packet compiler.
-/// It grants CPU MainLoop/SC68 consumption by the host AA picture.
+/// Exact proof identity for the source-qualified AA packet compiler. It grants
+/// main-loop command 0x68 consumption by the host AA picture.
 pub const ORDINARY_USA_HOST_AA: [u8; 32] = *b"USA host AA MainLoop v1         ";
-/// Exact USA Main/step0 proof for CPU CPersistence initialization. It grants
-/// no AA configuration.
+/// Exact proof identity for persistence initialization. It grants no AA
+/// configuration.
 pub const ORDINARY_USA_PERSISTENCE: [u8; 32] = *b"USA CPersistence MainLoop v1    ";
 
-/// CPU CSystem/CDB dimensions, independent from the optional AA copy owner.
+/// CPU system/draw-buffer dimensions, independent from the optional AA copy
+/// owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NativeDimensions {
     pub draw: [u16; 2],
@@ -118,16 +119,16 @@ impl CopyPlan {
         if generation == 0 || packet_bank > 1 {
             return Err(invalid("AA copy plan has an invalid generation/bank"));
         }
-        // MakeAntialiasPrimitive127B58..127B88 converts cvt.w.s(128 * +3E70)
-        // for every bit pattern; MakeCopyPrimitive12862C shifts it into the
-        // RGBAQ alpha byte, so only its low byte reaches the packet.
+        // The antialias primitive converts cvt.w.s(128 * coefficient) for every
+        // bit pattern; the copy primitive shifts it into the RGBAQ alpha byte,
+        // so only its low byte reaches the packet.
         let coefficient = persistence::ee_word(persistence::ee_mul(
             128.0,
             persistence::ee_value(blend_bits),
         )) as u8;
         let origin = (2048 - i32::from(config.display_width) / 2) * 16;
-        // 128404/420 computes (512 * displayWidth) / sourceWidth; each
-        // 1288B4/128A7C add.s advances the ABSOLUTE XY before cvt.w.s.
+        // The step is (512 * displayWidth) / sourceWidth; each add.s advances
+        // the ABSOLUTE XY before cvt.w.s.
         // EE arithmetic rounds toward zero. Integer endpoints must retain
         // that repeated rounding, not multiply the strip ordinal in f64.
         let step = positive_rtz(
@@ -203,7 +204,7 @@ pub enum RebuildResult {
     Built { generation: u64, bank: u8 },
 }
 
-/// CPU MainLoop transition, before OnPaint and the task callback.
+/// CPU main-loop transition, before painting and the task callback.
 /// `swap_plan` is the OLD active packet Swap queues; the host AA picture
 /// reads its enable and coefficient.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -232,8 +233,9 @@ pub struct GlobalVisualState {
 }
 
 impl GlobalVisualState {
-    /// USA ordinary MainLoop2B5AF0 writes global37F130=1 before gameplay.
-    /// It is independent from installing an optional GPU/video provider.
+    /// The ordinary main loop sets the renderer constructor flag to 1 before
+    /// gameplay. It is independent from installing an optional GPU/video
+    /// provider.
     pub fn renderer_constructor_flags(&self) -> u8 {
         crate::animation_colour::renderer_constructor_flags(
             self.persistence
@@ -257,12 +259,11 @@ impl GlobalVisualState {
         self.persistence.is_some()
     }
 
-    /// The exact MainLoop receipt also qualifies InitializeDB2B5B00. The
-    /// CSystem ctor1244F8 starts progressive=false; InitializeDB2B5BA4 uses
-    /// .9/1.85 AA scales, then2B5CA8/CC8 supplies640x224 draw/display.
-    /// MakeAntialiasRect126A1C/4C rounds the draw buffer to576x416. Explicit
-    /// SetProgressive124150 doubles only the display height129AB0..CC.
-    /// Reading these defaults does not install AA packets.
+    /// The exact main-loop receipt also qualifies DB initialization. The system
+    /// starts non-progressive; DB initialization uses .9/1.85 AA scales, then
+    /// supplies a 640x224 draw/display. The antialias rect rounds the draw
+    /// buffer to 576x416. Setting progressive mode explicitly doubles only the
+    /// display height. Reading these defaults does not install AA packets.
     pub fn native_dimensions(&self) -> Option<NativeDimensions> {
         if !self.source_qualified_persistence() {
             return None;
@@ -276,12 +277,12 @@ impl GlobalVisualState {
         })
     }
 
-    /// MainLoop2B5A40 initializes CPersistence once before native gameplay.
-    /// A later field/title task or host AA admission preserves its stores.
+    /// The main loop initializes persistence once before gameplay. A later
+    /// field/title task or host AA admission preserves its stores.
     pub fn install_persistence_main_loop(&mut self, identity: [u8; 32]) -> io::Result<bool> {
         if identity != ORDINARY_USA_PERSISTENCE {
             return Err(unsupported(
-                "CPersistence MainLoop has no matching USA source proof",
+                "persistence main loop has no matching source proof",
             ));
         }
         if self.persistence.is_some() {
@@ -291,22 +292,22 @@ impl GlobalVisualState {
         Ok(true)
     }
 
-    /// The previous MainLoop painted its list after its scripts ran
-    /// (MakePaintingListSub1F1C08), so its PrepareForRendering has replaced
-    /// CPersistence+120 before the next Run's scripts.
+    /// The previous main loop painted its list after its scripts ran, so its
+    /// render preparation has replaced the persistence's primitive before the
+    /// next update's scripts.
     pub fn finish_persistence_painting(&mut self) {
         if let Some(state) = self.persistence.as_mut() {
             state.painted();
         }
     }
 
-    /// Ordinary source startup proves the native packet compiler for the host
-    /// AA picture, which keeps the host resolution and presentation cadence.
-    /// The same Main/step0 proof also installs CPersistence.
+    /// Ordinary source startup proves the packet compiler for the host AA
+    /// picture, which keeps the host resolution and presentation cadence. The
+    /// same startup proof also installs persistence.
     pub fn install_host_aa(&mut self, identity: [u8; 32]) -> io::Result<bool> {
         if identity != ORDINARY_USA_HOST_AA {
             return Err(unsupported(
-                "host AA MainLoop has no matching USA source proof",
+                "host AA main loop has no matching source proof",
             ));
         }
         if self.source_qualified_host_aa() {
@@ -320,20 +321,18 @@ impl GlobalVisualState {
         Ok(true)
     }
 
-    /// SystemParaCode_001 USA276D20's store: SetDispMask(false,false) 276D48,
-    /// CBios::SetProgressiveMode 124150 (CBios+11484), then InitializeDB(true)
-    /// 2B5B00 deletes and rebuilds CDB with the ordinary 576x416 draw and the
-    /// mode's display height. The CDB constructor zeroes the AA enable +3E6C
-    /// (12A3EC), InitializeDB zeroes the packet bank +3C7C (2B5B98) and
-    /// MakeAntialiasBuffer 2B5D38 compiles bank 0 at once. MakeAntialiasPrimitive
-    /// 127B84 hands that zero enable to the Copy, so the unwritten +3E70 is
-    /// never blended until Command68 stores both: the merged store is zero.
-    /// CPersistence::Init 2B5E00 and InitializePersist 2B5A40 restart the
-    /// persistence stores.
+    /// System parameter code 1's store: display mask off, progressive mode set,
+    /// then DB initialization (true) deletes and rebuilds the DB with the
+    /// ordinary 576x416 draw and the mode's display height. The DB constructor
+    /// zeroes the AA enable, DB initialization zeroes the packet bank and the
+    /// antialias buffer compiles bank 0 at once. That zero enable goes to the
+    /// Copy, so the unwritten coefficient is never blended until script command
+    /// 0x68 stores both: the merged store is zero. Persistence initialization
+    /// restarts the persistence stores.
     pub fn initialize_db(&mut self, progressive: bool) -> io::Result<()> {
         if self.native_dimensions().is_none() {
             return Err(unsupported(
-                "InitializeDB has no source-qualified CDB owner",
+                "draw-buffer initialization has no source-qualified owner",
             ));
         }
         let config = CopyConfig::ordinary(progressive);
@@ -349,37 +348,38 @@ impl GlobalVisualState {
         candidate.plans = [Some(CopyPlan::compile(config, 0, generation, 0)?), None];
         candidate.build_serial = generation;
         let mut restarted = persistence::PersistenceState::ordinary_main_loop();
-        // InitializePersist 2B5A40 rewrites only the MainLoop words: the
-        // +96/+98/+99 switches and +9E count, both coefficients, the warp
-        // quad and RGBAs, row 0 (+B8/+DC/+FC) and +128; Init208C04 rewrites
-        // +124. The +9A capture switch (Command_68 2D7D34), rows 1..7, +120
-        // and the +12C CPrimitive pointer keep what scripts stored.
+        // Persistence initialization rewrites only the main-loop words: the
+        // switches and count, both coefficients, the warp quad and RGBAs, row 0
+        // and the trailing word; a separate init rewrites one more. The capture
+        // switch (script command 0x68), rows 1..7, the primitive word and the
+        // primitive pointer keep what scripts stored.
         if let Some(previous) = self.persistence {
             restarted.capture = previous.capture;
             restarted.layer_rgba[1..].copy_from_slice(&previous.layer_rgba[1..]);
             restarted.layer_offsets[1..].copy_from_slice(&previous.layer_offsets[1..]);
             restarted.tail_rows[0] = previous.tail_rows[0];
             restarted.tail_rows[3] = previous.tail_rows[3];
-            // 2B5ADC clears +97: the next painted frame initialises again.
+            // The initialised flag is cleared: the next painted frame
+            // initialises again.
             restarted.restarts = previous
                 .restarts
                 .checked_add(1)
-                .ok_or_else(|| invalid("CPersistence restart count overflow"))?;
+                .ok_or_else(|| invalid("persistence restart count overflow"))?;
         }
-        // InitializePersist sets +96, so the next paint dereferences a
-        // script-written +12C (207458).
+        // Initialization sets the paint switch, so the next paint dereferences
+        // a script-written primitive pointer.
         restarted.compile(true, 0x61)?;
         candidate.persistence = Some(restarted);
         *self = candidate;
         Ok(())
     }
 
-    /// USA Command68 2D7A00..2D7A54 stores the AA word first and advances the
-    /// cursor eight bytes; the second word is skipped unread. CPersistence
-    /// follows (2D7A58..2D7D74); a zero control word selects no reads or
-    /// writes. A refused CPersistence remainder (no installed owner, rows
-    /// past the object, a painted script pointer or spilled XYZ2) errors
-    /// after the AA store, which the console has already made by then.
+    /// Script command 0x68 stores the AA word first and advances the cursor
+    /// eight bytes; the second word is skipped unread. The persistence part
+    /// follows; a zero control word selects no reads or writes. A refused
+    /// persistence remainder (no installed owner, rows past the object, a
+    /// painted script pointer or spilled XYZ2) errors after the AA store, which
+    /// has already been made by then.
     pub fn command(&mut self, command: &DecodedCommand, flags_174: &mut u8) -> io::Result<bool> {
         if command.opcode != 0x68 {
             return Err(invalid("global visual owner received another opcode"));
@@ -397,16 +397,16 @@ impl GlobalVisualState {
         }
         let mut candidate = self
             .persistence
-            .ok_or_else(|| unsupported("Command68 CPersistence owner is not installed"))?;
+            .ok_or_else(|| unsupported("command 0x68 persistence owner is not installed"))?;
         changed |= candidate.command(
             command
                 .operands
                 .get(cursor..)
-                .ok_or_else(|| invalid("CPersistence control cursor is missing"))?,
+                .ok_or_else(|| invalid("persistence control cursor is missing"))?,
         )?;
         // The stores take any bit pattern; this checks only what this
-        // frame's PrepareForRendering would read. +97 is set from the first
-        // painted frame on (207680), so the warp sprite counts as drawn.
+        // frame's render preparation would read. The initialised flag is set
+        // from the first painted frame on, so the warp sprite counts as drawn.
         // Draw compiles separately with the real TEX1.
         candidate.compile(true, 0x61)?;
         self.persistence = Some(candidate);
@@ -419,20 +419,21 @@ impl GlobalVisualState {
             .checked_add(1)
             .ok_or_else(|| invalid("AA writer serial overflow"))?;
         self.blend_bits = bits;
-        self.enabled = ee_nonzero(bits); // 2D7A10 c.eq.s against zero.
+        self.enabled = ee_nonzero(bits); // c.eq.s against zero.
         self.rebuild_requested = true;
         self.writer_serial = serial;
-        *flags_174 |= 2; // 2D7A48..64 and ResetParameter preserve busy bit0.
+        *flags_174 |= 2; // The parameter reset preserves busy bit 0.
         Ok(())
     }
 
-    /// Actual ResetParameter AA stores at 2B49E0/+4 and request at +8..F8.
-    /// A readiness assertion does not call this method implicitly.
+    /// The parameter reset's AA stores and request. A readiness assertion does
+    /// not call this method implicitly.
     pub fn reset_parameter(&mut self, flags_174: &mut u8) -> io::Result<()> {
         self.store(0, flags_174)
     }
 
-    /// CDB construction: installs the configuration and compiles bank 0 once.
+    /// Draw-buffer construction: installs the configuration and compiles bank 0
+    /// once.
     pub fn install_config(&mut self, config: CopyConfig) -> io::Result<()> {
         if self.config.is_some() {
             return Err(invalid("AA copy configuration requires a fresh owner"));
@@ -448,7 +449,7 @@ impl GlobalVisualState {
         Ok(())
     }
 
-    /// Source order 2B5358 -> 2B5374 -> 2B5454 -> 2B5474. Native Swap
+    /// The main loop queues the old packet, rebuilds, then draws. The swap
     /// selects the old active packet before a requested rebuild changes the
     /// bank. This CPU hook performs no Draw, Copy, VSync or painting admission.
     pub fn begin_main_loop(&mut self, flags_174: &mut u8) -> io::Result<MainLoopPlan> {
@@ -552,9 +553,9 @@ impl GlobalVisualState {
 }
 
 impl super::World {
-    /// Bootstrap admission, after the source-backed application task starts.
-    /// InitializeDB2B5D38 qualifies the AA packet compiler before Command68.
-    /// Ordinary play consumes those packets at host resolution. Separate
+    /// Bootstrap admission, after the source-backed application task starts. DB
+    /// initialization qualifies the AA packet compiler before script command
+    /// 0x68. Ordinary play consumes those packets at host resolution. Separate
     /// receipts keep a persistence-only provider from granting host AA.
     pub(crate) fn install_native_persistence_main_loop(
         &mut self,
@@ -566,8 +567,8 @@ impl super::World {
         self.install_source_visual_main_loop(assets)
     }
 
-    /// The isolated seeded event entry has a MainLoop but no field/title
-    /// process task. Admit only the provider's original Main/step0 receipts;
+    /// The isolated seeded event entry has a main loop but no field/title
+    /// process task. Admit only the provider's original startup receipts;
     /// display capabilities do not register or start an application task.
     pub(crate) fn install_source_visual_main_loop(
         &mut self,
@@ -586,7 +587,7 @@ impl super::World {
     }
 }
 
-/// The CPersistence control follows the AA handler's eight-byte cursor
+/// The persistence control follows the AA handler's eight-byte cursor
 /// advance. Trailing operands are unread when every control selector is zero.
 pub(crate) fn command_persistence_is_noop(command: &DecodedCommand) -> bool {
     command.opcode == 0x68

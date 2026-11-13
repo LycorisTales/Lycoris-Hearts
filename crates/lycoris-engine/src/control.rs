@@ -1,9 +1,9 @@
-//! Relative branch Command02, debug 2EBD10.
+//! Relative branch (command 0x02).
 use crate::script::Cursor;
 use lycoris_formats::{evd::Instruction, reader::Reader};
 use std::io;
 
-/// CheckCondition02 and common comparison dispatch at 2E7F30.
+/// Value condition 0x02 and the common comparison dispatch.
 pub fn value_condition(
     kind: u8,
     operand: u64,

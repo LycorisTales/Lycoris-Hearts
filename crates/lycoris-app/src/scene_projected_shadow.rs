@@ -1,5 +1,5 @@
-//! Class110 uses the original SPF's geometry, texture and GS tests. It is a
-//! projected polygon, never a closed volume/stencil resolve (216A8C).
+//! The projected shadow uses the source SPF's geometry, texture and GS tests. It is a
+//! projected polygon, never a closed volume/stencil resolve.
 use super::*;
 use crate::pass_timing::TimedPasses;
 use wgpu::util::DeviceExt;
@@ -156,7 +156,7 @@ struct ProjectedBuffers {
     indices: wgpu::Buffer,
 }
 
-/// Class110's vertex flattening and FBA0 flags over one scene-shader source.
+/// The projected shadow's vertex flattening and FBA0 flags over one scene-shader source.
 /// `rows` names the light's four flatten rows in that source.
 pub(super) fn projected_source(source: &str, rows: &str) -> io::Result<String> {
     let position = "let v = vec4(point, 1.0);";
@@ -171,7 +171,7 @@ pub(super) fn projected_source(source: &str, rows: &str) -> io::Result<String> {
                 "let original = vec4(point, 1.0);\n    let v = vec4(dot({rows}[0], original), dot({rows}[1], original), dot({rows}[2], original), dot({rows}[3], original));"
             ),
         )
-        // SetPersistenceAll makes class110 FBA0. Dynamic CalcColorRate picks
+        // Persistence makes class110 FBA0. The dynamic colour rate picks
         // Alpha/Opaque independently of the source material's old blend bits.
         .replace(
             flags,
@@ -340,8 +340,8 @@ impl ScenePass {
             .copied()
             .flatten()
             .ok_or_else(|| other("projected SPF has no retained source object"))?;
-        // USA2169F8 installs flatten*world before20C770 reads its translation.
-        // PrepareLight consumes XYZ directly; no homogeneous divide occurs here.
+        // The translation is read through flatten*world, and the light uses
+        // its XYZ directly; no homogeneous divide occurs here.
         let position = std::array::from_fn(|axis| {
             let row = flatten[axis];
             ((row[0] * position[0] + row[1] * position[1]) + row[2] * position[2]) + row[3]

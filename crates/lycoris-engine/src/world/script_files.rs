@@ -31,7 +31,7 @@ impl ScriptFiles {
             self.switched = true;
         }
         self.selected = bank;
-        // USA Run2C57DC treats zero as no queued request, not event file 0.
+        // Zero is no queued request, not event file 0.
         self.requested[usize::from(bank)] = (file != 0).then_some(file);
     }
 

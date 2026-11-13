@@ -81,7 +81,7 @@ fn native_pause_freezes_gameplay_but_animates_and_replays_the_sign() -> io::Resu
             assert_eq!(
                 session.world.playtime,
                 Some(playtime),
-                "elapsed playtime is the native VSync counter, not Radiata world time"
+                "elapsed playtime is the VSync counter, not the world clock"
             );
             assert_eq!(session.world.fade_colors, [None; 3]);
             assert!(outcome.audio.pause.scene_held);

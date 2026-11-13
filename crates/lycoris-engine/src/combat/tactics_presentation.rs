@@ -1,4 +1,4 @@
-//! USA Area08 tactics window (0x3E5AC0..0x3ECDE0).
+//! The battle tactics window.
 //! Requests, subwindow results and pause ownership are retained independently.
 //! Art comes from prepared PAF24; no menu Run performs source I/O.
 use super::presentation::{BattlePafWindow, BattlePrimitiveFrame};
@@ -56,8 +56,8 @@ pub enum TacticsPanel {
 impl TacticsPanel {
     fn exit_member(self) -> Option<u16> {
         Some(match self {
-            // Native subclass DeleteThis calls PlayExitAnim; Characters
-            // intentionally shares the tactics-list exit (USA3EC510).
+            // Each subclass's delete plays its exit animation; Characters
+            // shares the tactics-list exit.
             Self::Party => 0x48,
             Self::Formation => 0x18,
             Self::Items => 0x28,
@@ -66,7 +66,7 @@ impl TacticsPanel {
             Self::ItemInfo | Self::TacticsInfo => 0xc2,
             Self::Analysis => 0xda,
             Self::HitCounter => 0xec,
-            // Comment and icon DeleteThis stop their handles immediately.
+            // Comment and icon deletes stop their handles immediately.
             _ => return None,
         })
     }
@@ -85,9 +85,9 @@ pub struct TacticsCharacterRow {
     pub enabled: bool,
     pub name: [u16; 16],
     pub name_variant: u8,
-    /// Party Update3ED8E8 passes selector 0 to SetFaceIcon325830, which
-    /// resolves it from personal+0x77 at 32596C. This is that resolved byte;
-    /// the seed's personal record already enters the playback digest.
+    /// The party update's face icon passes selector 0, which resolves from
+    /// the personal record's face byte. This is that resolved byte; the
+    /// seed's personal record already enters the playback digest.
     pub face_variant: u8,
 }
 
@@ -107,8 +107,8 @@ pub struct TacticsItemRow {
     pub special_effect: u16,
 }
 
-/// Owned current native facts. Party order is configured slot order, and its
-/// identities must come from the battle loading orders (winLoading3E98C0).
+/// Owned current battle facts. Party order is configured slot order, and its
+/// identities must come from the battle loading orders.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct TacticsWindowFacts {
@@ -139,9 +139,10 @@ pub struct TacticsWindowFacts {
     pub items: Vec<TacticsItemRow>,
     pub last_item: u16,
     pub restricted_item: u32,
-    /// Target Action::GetDamageChainCount, interpreted as the native signed word.
+    /// The target action's damage chain count, as a signed word.
     pub hit_count: i32,
-    /// Hero Action::IsDamageToTarget: timestamp exactly equals battle elapsed.
+    /// The hero action's damage-to-target test: its timestamp exactly equals
+    /// battle elapsed.
     pub hit_counter_eligible: bool,
 }
 
@@ -216,7 +217,7 @@ pub enum TacticsWindowCommand {
 /// PAF lookup is an immutable prepared-archive operation, not source access.
 pub trait TacticsPresentationHost {
     fn paf(&mut self, member: u16) -> io::Result<Arc<Paf>>;
-    /// The chosen layout's Kods alias used as X offset by wide Setup321210.
+    /// The chosen layout's Kods alias, used as X offset by a wide setup.
     fn paf_offset(&mut self, _member: u16) -> io::Result<i16> {
         Ok(0)
     }
@@ -241,7 +242,7 @@ pub struct TacticsMenuFrame {
     #[serde_as(as = "crate::snapshot::Shared")]
     pub pose: Arc<Paf>,
     pub rows: Vec<TacticsRow>,
-    /// Drawn row origin remains unchanged during native one-row animation.
+    /// Drawn row origin remains unchanged during one-row animation.
     pub first_row: usize,
     /// The incoming row uses the list's authored spare name/quantity objects.
     pub incoming_row: Option<usize>,
@@ -251,9 +252,9 @@ pub struct TacticsMenuFrame {
     pub hit_count: u8,
     pub party_gauge_widths: [Option<u16>; 6],
     pub character_mode: u8,
-    /// Item target row +1C8 and the colour captured from source object13.
+    /// The item target row and the colour captured from source object 13.
     pub character_target: Option<(usize, u32)>,
-    /// Native formation shortcut order: the masks come from the USA overlay.
+    /// Formation shortcut order; the masks come from the battle overlay.
     pub shortcuts: [i32; 4],
     #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub descriptors: Arc<[u8]>,
@@ -278,8 +279,8 @@ pub struct TacticsMenuFrame {
 }
 
 impl TacticsMenuFrame {
-    /// CBtlChrListWindow::Update3ECA48..3ECB14. The appended hero target
-    /// uses Init's captured colour even when it would otherwise be disabled.
+    /// A character list row's colour. The appended hero target uses init's
+    /// captured colour even when it would otherwise be disabled.
     pub fn character_row_colour(&self, slot: usize) -> Option<u32> {
         match self.rows.get(slot)? {
             TacticsRow::Team => (!self.can_tactics).then_some(0x8028_2828),
@@ -311,8 +312,8 @@ impl TacticsMenuFrame {
             }
         };
         // Message/number helpers own glyph sprites separately from the raw
-        // hidden template. FinishSetMsg3252B8 and SetNumber32308C show that
-        // helper after successful native Update; static_pose still suppresses
+        // hidden template. Setting a message or a number shows that helper
+        // after a successful update; static_pose still suppresses
         // these templates in the ordinary primitive publication.
         match self.panel {
             TacticsPanel::Items => {
@@ -487,9 +488,9 @@ enum MenuSlot {
     HitCounter,
 }
 
-/// GetQueerIconInfo: the ailment icon's source U/V and RGB from the bounded
-/// 0x84-byte table at USA 3F3140 in `native` (the battle overlay's window
-/// tables from 3F2CC0), or `None` for an ailment the table does not list.
+/// The ailment icon's source U/V and RGB from the bounded 0x84-byte table at
+/// offset 0x480 of `native` (the battle overlay's window tables), or `None`
+/// for an ailment the table does not list.
 pub fn ailment_icon(native: &[u8], ailment: u8) -> io::Result<Option<([u16; 2], u32)>> {
     let offset = 0x3f3140 - 0x3f2cc0;
     let table = native
@@ -533,8 +534,8 @@ impl MenuWindow {
             TacticsPanel::Tactics => (0x32, Some(0x34)),
             TacticsPanel::Characters => (0x3e, Some(0x40)),
             TacticsPanel::Announce => (0x1e, Some(0x20)),
-            // Item Run3EE1C4..3EE1E8 plays C0 after attaching its message
-            // data. The prepared page has already admitted that data here.
+            // The info window plays C0 after attaching its message data. The
+            // prepared page has already admitted that data here.
             TacticsPanel::ItemInfo | TacticsPanel::TacticsInfo => (0xbe, Some(0xc0)),
             TacticsPanel::Analysis => (0xd6, Some(0xd8)),
             TacticsPanel::Cursor => (2, None),
@@ -546,8 +547,8 @@ impl MenuWindow {
         let mut window =
             BattlePafWindow::from_sequence_at_wide(layout, source, sync, offset, host.wide());
         if let Some(entry) = entry {
-            // PlayPafAnim32070C..94 replaces the layout's alias with the
-            // selected motion's alias without translating existing sprites.
+            // Playing replaces the layout's alias with the selected motion's
+            // alias without translating existing sprites.
             // E8 uses -107 in wide mode; EB already authors that displacement
             // in its digit positions and has alias zero.
             window.set_source_offset([host.paf_offset(entry)?, 0]);
@@ -555,9 +556,9 @@ impl MenuWindow {
                 return Err(invalid("tactics PAF handle pool exhausted"));
             }
         }
-        // CCampCursorStopWindow::Setup31DB80 allocates the per-owner line;
-        // its Init31EC30 uses PAF4. Battle list SetCursorPoints only binds
-        // scrolling to CCampCursor: it does not create CCampScrollMan.
+        // The cursor-stop window's setup allocates the per-owner line; its
+        // init uses PAF 4. Battle lists only bind scrolling to the camp
+        // cursor: they create no scroll manager.
         let cursor_line = if matches!(
             panel,
             TacticsPanel::Items | TacticsPanel::Tactics | TacticsPanel::Characters
@@ -625,7 +626,7 @@ impl MenuWindow {
         !self.window.idle()
     }
     fn cursor_object(&self) -> Option<&Primitive> {
-        // CCampWindow::GetObject(id) is one-based (USA32085C).
+        // Window object ids are one-based.
         let object = if self.panel == TacticsPanel::Characters {
             4 + self.point
         } else {
@@ -648,8 +649,8 @@ impl MenuWindow {
         if !self.scrolling || self.busy() {
             return Ok(false);
         }
-        // CCampItemScrollWindow::OnScrollEnd31D040: play +FC, rebuild
-        // cursor points, then Update the eight current row objects.
+        // At scroll end: play the settle motion, rebuild cursor points,
+        // then update the eight current row objects.
         self.scrolling = false;
         self.display_first = self.first;
         self.incoming = None;
@@ -658,8 +659,8 @@ impl MenuWindow {
         } else {
             0x38
         };
-        // PlayPafAnim32070C..94 selects each motion's own alias. These
-        // absolute row resets need the layout's wide offset, not entry's0.
+        // Playing selects each motion's own alias. These absolute row
+        // resets need the layout's wide offset, not the entry's 0.
         self.window.set_source_offset([host.paf_offset(member)?, 0]);
         if !self.window.play(member, host.paf(member)?, sync) {
             return Err(invalid("tactics scroll settle PAF handle pool exhausted"));
@@ -675,8 +676,8 @@ impl MenuWindow {
             return Ok(());
         }
         let markers = match self.panel {
-            TacticsPanel::Items => [31, 32],   // USA3EB2D8 / 3EB384.
-            TacticsPanel::Tactics => [22, 23], // USA3EBD68 / 3EBE14.
+            TacticsPanel::Items => [31, 32],   // Arrow objects.
+            TacticsPanel::Tactics => [22, 23], // Arrow objects.
             _ => return Ok(()),
         };
         for (slot, member, needed) in [
@@ -840,8 +841,7 @@ impl MenuWindow {
         }
         let previous = (self.first, self.point);
         let last_first = self.count().saturating_sub(8);
-        // CCampItemScrollWindow::OnScrollPageNext31D0B0 / Prev31D3A0:
-        // preserve the cursor row when changing pages; at the end page,
+        // Page next/previous preserve the cursor row; at the end page,
         // reach its endpoint before allowing a fresh shoulder press to wrap.
         if next {
             if self.first < last_first {
@@ -864,8 +864,9 @@ impl MenuWindow {
             return false;
         }
         // Paging redraws the whole page immediately, without a spare row or
-        // up/down PAF. Long lists then complete through cursor OnScrollEnd;
-        // short lists use OnPush directly and have no scroll owner.
+        // up/down PAF. Long lists then complete through the cursor's scroll
+        // end; short lists use the push handler directly and have no scroll
+        // owner.
         self.display_first = self.first;
         self.incoming = None;
         self.scrolling = self.count() > 8;
@@ -874,7 +875,7 @@ impl MenuWindow {
 }
 
 /// The manager's state and mutable PAF cursors are checkpoint-owned. Source
-/// descriptor bytes include CAMPWINDAT and direction masks at 3F2E08..3F2F20.
+/// descriptor bytes include the camp window data and direction masks.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TacticsWindowManager {
@@ -943,7 +944,7 @@ impl Default for TacticsWindowManager {
             sub_mode: None,
             result: -1,
             paused: false,
-            // BaseCtor317CB0 starts showmode at 2, before any FrameIn.
+            // The base constructor starts show mode at 2, before any FrameIn.
             shown: true,
             stopped: false,
             framing: false,
@@ -1024,9 +1025,9 @@ impl TacticsWindowManager {
         window.cursor_line = None;
         window.arrows = std::array::from_fn(|_| None);
         window.window.stop_all();
-        // PlayExitAnim320410 tests shown, starts the real exit after stopping
-        // every old handle, then marks deletion. Window Run320A90 retains the
-        // owner until that exit stops; gameplay pointers are cleared now.
+        // The exit tests shown, starts the real exit after stopping every old
+        // handle, then marks deletion. The window run retains the owner until
+        // that exit stops; gameplay pointers are cleared now.
         if self.shown
             && let Some((member, source)) = window.exit.take()
         {
@@ -1036,7 +1037,7 @@ impl TacticsWindowManager {
     }
     fn retire_menu(&mut self) {
         // Info's Draw state borrows the old list selection, before its pointer
-        // is cleared by ChangeSubMode/ClearMenuWindow.
+        // is cleared by a sub-mode change or the menu window clear.
         self.retire(MenuSlot::Info);
         self.retire(MenuSlot::Menu);
     }
@@ -1045,14 +1046,14 @@ impl TacticsWindowManager {
     }
     pub fn admit_native(&mut self, native: Arc<[u8]>) -> io::Result<()> {
         if native.len() != 0x10a8 {
-            return Err(invalid("USA battle UI native range differs"));
+            return Err(invalid("battle UI data block is not 0x10A8 bytes"));
         }
         self.native = native;
         Ok(())
     }
     pub fn admit_descriptors(&mut self, bytes: Arc<[u8]>) -> io::Result<()> {
         if bytes.len() != 0x118 {
-            return Err(invalid("USA battle window descriptor extent differs"));
+            return Err(invalid("battle window descriptor block is not 0x118 bytes"));
         }
         let mut masks = [0; 4];
         for (i, mask) in masks.iter_mut().enumerate() {
@@ -1133,8 +1134,8 @@ impl TacticsWindowManager {
                     .and_then(|primitive| primitive.colours)
             });
             self.party_gauge_widths = [None; 6];
-            // Party Init3EDB70 unhides only the populated companions. The
-            // source layout intentionally preserves CSpriteGX's hidden seed.
+            // Party init unhides only the populated companions. The source
+            // layout keeps the sprites' hidden seed.
             for index in 0..party.rows.len() {
                 for object in [1, 4, 7, 19] {
                     if let Some(primitive) = party.window.primitive_mut(object - 1 + index) {
@@ -1147,7 +1148,7 @@ impl TacticsWindowManager {
         if created_party {
             // Init explicitly hides the old-HP gauges after Update; HP
             // gauge Update, including during entry, subsequently shows any
-            // nonzero value again (USA3ED7E8..3ED828, 3EDD70..3EDDD8).
+            // nonzero value again.
             let party = self
                 .party
                 .as_mut()
@@ -1161,10 +1162,10 @@ impl TacticsWindowManager {
         self.update_hit_counter(facts, sync, host)?;
         Ok(())
     }
-    /// winRestart3E95D0 (message10, sent by CampStart): only the party window
-    /// and announce leave. Party DeleteThis3ED6F0 deletes its three icons and
-    /// plays exit0x48; announce FrameOut3EA990 plays0x22 and clears its time.
-    /// FrameIn (message11, CampEnd) recreates the party window.
+    /// Restart (message 10, sent when the camp starts): only the party window
+    /// and announce leave. The party's delete removes its three icons and
+    /// plays exit 0x48; announce frame-out plays 0x22 and clears its time.
+    /// FrameIn (message 11, when the camp ends) recreates the party window.
     pub fn restart(&mut self) {
         self.party_icons = std::array::from_fn(|_| None);
         self.party_entry_pending = false;
@@ -1204,11 +1205,10 @@ impl TacticsWindowManager {
     pub fn party_rows(&self) -> Vec<TacticsCharacterRow> {
         self.source_party.clone()
     }
-    /// winRun3E9630's IsQuit3E61D0 path (any non-BattleLoop state, Camp
-    /// included) calls ClearMenuWindow3E9350 every Run: it deletes every child
-    /// except the party window, including announce0x490 (USA3E9410) and the
-    /// hit counter0x4A8 (USA3E9430, DeleteThis3EE050 plays exit0xEC). The
-    /// counter's latch0x3A3 and previous count0x394 are untouched.
+    /// The window run's quit path (any non-BattleLoop state, Camp included)
+    /// clears the menu windows every Run: it deletes every child except the
+    /// party window, including announce and the hit counter (whose delete
+    /// plays exit 0xEC). The counter's latch and previous count are untouched.
     pub fn clear(&mut self, host: &mut impl TacticsPresentationHost) -> io::Result<()> {
         self.set_pause(false, host)?;
         self.retire_menu();
@@ -1337,7 +1337,7 @@ impl TacticsWindowManager {
                         return Err(invalid("party HP PAF handle pool exhausted"));
                     }
                 }
-                // Retail converts these signed words to float before division.
+                // These signed words are converted to float before division.
                 let pinch =
                     row.hp != 0 && (row.hp as i32 as f32) / (row.hp_max as i32 as f32) < 0.3;
                 if pinch {
@@ -1350,7 +1350,7 @@ impl TacticsWindowManager {
                     }
                 } else if party.window.contains(pinch_member) {
                     party.window.stop(pinch_member);
-                    // GetColor(0), saved at Init, is broadcast to all corners.
+                    // Corner 0's colour, saved at init, is broadcast to all corners.
                     for (colour, object) in self.party_original_colours.iter().zip([
                         3 + index,
                         6 + index,
@@ -1395,8 +1395,8 @@ impl TacticsWindowManager {
                 (index, 6 + index, row.hp),
                 (3 + index, 15 + index, row.previous_hp),
             ] {
-                // SetGauge321B70 captures its first nonzero source width
-                // before testing the gauge value, including a zero HP Run.
+                // The gauge captures its first nonzero source width before
+                // testing the gauge value, including a zero HP Run.
                 if self.party_gauge_widths[slot].is_none_or(|width| width == 0) {
                     self.party_gauge_widths[slot] = party
                         .window
@@ -1408,7 +1408,7 @@ impl TacticsWindowManager {
                 if self.party_gauge_widths[slot].is_some_and(|width| width != 0)
                     && let Some(primitive) = party.window.primitive_mut(object)
                 {
-                    // USA321C70..C4: nonzero value shows; zero value hides.
+                    // A nonzero value shows; a zero value hides.
                     set_hidden(primitive, value == 0);
                 }
             }
@@ -1420,7 +1420,7 @@ impl TacticsWindowManager {
         sync: f32,
         host: &mut impl TacticsPresentationHost,
     ) -> io::Result<()> {
-        // UpdatePartyChrState3E7910 latches a hit until count zero or creation.
+        // The party state update latches a hit until count zero or creation.
         self.hit_counter_eligible |= facts.hit_counter_eligible;
         if facts.hit_count == 0 {
             self.retire(MenuSlot::HitCounter);
@@ -1723,8 +1723,8 @@ impl TacticsWindowManager {
         sync: f32,
         host: &mut impl TacticsPresentationHost,
     ) -> io::Result<()> {
-        // Mode_PauseItem/Mode_PauseTactics allocate this owner once. Its
-        // authored layout is retained when SetPause(false) hides both parts.
+        // The pause-item/pause-tactics modes allocate this owner once. Its
+        // authored layout is retained when unpausing hides both parts.
         if self.cursor_window.is_none() {
             self.cursor_window = Some(MenuWindow::new(
                 TacticsPanel::Cursor,
@@ -1797,8 +1797,8 @@ impl TacticsWindowManager {
         };
         let mut window = MenuWindow::new(panel, rows, character_mode, sync, host)?;
         if character_mode == 1 && facts.hero_target.is_some() {
-            // USA3EC7D8 retains the appended target's row; Init3ECCDC..3ECD04
-            // captures object13's colour after layout/entry sampling.
+            // The appended target's row is retained; init captures object
+            // 13's colour after layout/entry sampling.
             let colour = window
                 .window
                 .primitives()
@@ -1890,7 +1890,7 @@ impl TacticsWindowManager {
                 .and_then(|id| self.can_formations.get(id))
                 .copied()
                 .unwrap_or(false);
-            let offset = 0xe8 + slot * 4; // USA 3F2EF0 object IDs.
+            let offset = 0xe8 + slot * 4; // The shortcut object IDs.
             let object = native_word(
                 &self.descriptors,
                 offset,
@@ -2065,8 +2065,8 @@ impl TacticsWindowManager {
         let Some(mut menu) = self.menu.take() else {
             return Ok(());
         };
-        // CCampCursor::Run31EDD8..31EED4 advances a moving cursor and skips
-        // input, even on the Run that finishes its six-frame movement.
+        // The camp cursor advances a moving cursor and skips input, even on
+        // the Run that finishes its six-frame movement.
         if menu.panel == TacticsPanel::Formation || self.cursor.moving() {
             self.menu = Some(menu);
             return Ok(());
@@ -2076,7 +2076,7 @@ impl TacticsWindowManager {
             return Ok(());
         }
         menu.update_arrows(sync, host)?;
-        // CCampCursor::UpdatePadData suppresses directions in a decision Run.
+        // The cursor's pad update suppresses directions in a decision Run.
         let directions = if pressed & 0xff0f != 0 {
             0
         } else {
@@ -2125,10 +2125,10 @@ impl TacticsWindowManager {
                     Self::sound(host, TacticsSound::Ok)?;
                 } else {
                     Self::sound(host, TacticsSound::Warning)?;
-                    // OnPush 3EAD1C/3EB87C returns after its warning without
-                    // SetWorking(false). A bound list (>8 rows) then still
-                    // pages from CCampCursor::Run 31F1A0/31F238 in this Run;
-                    // a fitting one returned before its fits guard.
+                    // The push handler returns after its warning without
+                    // stopping work. A bound list (>8 rows) then still pages
+                    // from the camp cursor in this Run; a fitting one returned
+                    // before its fits guard.
                     let pages = repeated & (pad::L2 | pad::R2);
                     if matches!(menu.panel, TacticsPanel::Items | TacticsPanel::Tactics)
                         && menu.count() > 8
@@ -2148,9 +2148,9 @@ impl TacticsWindowManager {
                     Self::sound(host, TacticsSound::Cancel)?;
                 }
             } else {
-                // OnPush3EAE08/3EB964 handles fresh shoulders for short
-                // lists. For >8 rows, CCampCursor31F1A0..31F2C4 dispatches
-                // repeated shoulders through the bound ICampScroll owner.
+                // The push handler takes fresh shoulders for short lists.
+                // For >8 rows, the camp cursor dispatches repeated shoulders
+                // through the bound scroll owner.
                 let pages = if matches!(menu.panel, TacticsPanel::Items | TacticsPanel::Tactics) {
                     (if menu.count() > 8 { repeated } else { pressed }) & (pad::L2 | pad::R2)
                 } else {
@@ -2199,9 +2199,9 @@ impl TacticsWindowManager {
             return Ok(());
         }
         if !self.framing {
-            // winRun3E9630 dispatches its mode without any FrameIn, so
-            // Mode_Normal3E8F00 publishes result0 after Start's loading and
-            // again on the Run after winFrameOut3E9570 stored -1.
+            // The window run dispatches its mode without any FrameIn, so the
+            // normal mode publishes result 0 after Start's loading and again
+            // on the Run after frame-out stored -1.
             if self.mode == TacticsMode::Normal {
                 self.result = 0;
             }
@@ -2307,8 +2307,8 @@ impl TacticsWindowManager {
         if let Some(position) = self.cursor.draw_position()
             && let Some(cursor) = self.cursor_window.as_mut()
         {
-            // CBtlCursor::SetCursorPosition writes the same low halfwords to
-            // every authored object, then retains the float controller value.
+            // The battle cursor's position write puts the same low halfwords
+            // in every authored object, then retains the float controller value.
             for index in 0..5 {
                 cursor
                     .window
@@ -2672,7 +2672,7 @@ fn fold_character(row: TacticsCharacterRow, fold: &mut impl FnMut(u32)) {
     }
 }
 
-// Native class descriptors replace these objects with font, number, gauge
+// The window class descriptors replace these objects with font, number, gauge
 // or face helpers. Their authored pool remains in the dynamic frame so those
 // helpers still inherit its current position/scale/colour/visibility.
 fn set_hidden(primitive: &mut Primitive, hidden: bool) {
@@ -2733,8 +2733,8 @@ impl AnalysisDataFrame {
     }
 }
 
-/// CbtlAnalysisWindowManager USA3E1430..3E1B70. Its environment ownership
-/// and 60-frame dismissal guard are independent of the tactics manager.
+/// The battle analysis window manager. Its environment ownership and
+/// 60-frame dismissal guard are independent of the tactics manager.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AnalysisWindowManager {
@@ -2763,7 +2763,7 @@ impl Default for AnalysisWindowManager {
             character: 0,
             instance: 0,
             result: -1,
-            // Analyze uses the same BaseCtor317CB0 showmode as Tactics.
+            // Analyze uses the same base show mode as Tactics.
             shown: true,
             stopped: false,
             framing: false,
@@ -2811,7 +2811,7 @@ impl AnalysisWindowManager {
     }
     pub fn admit(&mut self, native: Arc<[u8]>, text: BTreeMap<u16, Arc<[u8]>>) -> io::Result<()> {
         if native.len() != 0x10a8 {
-            return Err(invalid("Analyze has no prepared USA UI source"));
+            return Err(invalid("Analyze has no prepared battle UI data"));
         }
         self.native = native;
         self.text = text;
@@ -2890,7 +2890,7 @@ impl AnalysisWindowManager {
             return Ok(());
         }
         if self.data.is_some() {
-            // USA3E17CC tests the prior guard, then decrements. Crossing zero
+            // The prior guard is tested, then decremented. Crossing zero
             // with a new button does not dismiss until a subsequent Run.
             if self.dismiss_guard > 0.0 {
                 self.dismiss_guard -= sync;

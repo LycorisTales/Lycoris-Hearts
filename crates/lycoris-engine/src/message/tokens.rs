@@ -24,7 +24,8 @@ pub enum TokenKind {
 /// One token, with its offset inside the packet and its raw bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token<'a> {
-    /// Byte offset inside the packet, so `_MES_DATA+0x34` compares directly.
+    /// Byte offset inside the packet, so it compares directly with the
+    /// message's read position.
     pub offset: usize,
     pub raw: &'a [u8],
     pub kind: TokenKind,

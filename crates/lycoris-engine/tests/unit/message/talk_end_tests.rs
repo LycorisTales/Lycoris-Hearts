@@ -38,17 +38,17 @@ fn the_end_record_lowers_the_obi_hides_the_plate_and_drops_the_page() -> io::Res
     let packet = MessagePacket::parse(0, &raw, PageStyle::default(), 128)?;
     let mut talk = TalkRuntime::default();
     run_to_the_end(&mut talk, &packet)?;
-    // _CbEnd 2F3148..2F31F0: window 0x19 first, then window 6.
+    // The end callback: window 0x19 first, then window 6.
     let events = talk.events();
     assert_eq!(
         events[events.len() - 2..],
         [LOWER, MessageEvent::MessageEnded]
     );
-    // 2F3198..2F31DC: the text is released with the message.
+    // The text is released with the message.
     assert!(talk.page().is_none());
     assert!(talk.window_open());
 
-    // +0x29 (RmfStart 2EC5A4) keeps window 0x19 out of it.
+    // The suppress-obi flag keeps window 0x19 out of it.
     let mut quiet = TalkRuntime::new(TalkConfig {
         suppress_obi: true,
         ..TalkConfig::default()
@@ -68,7 +68,7 @@ fn an_ended_talk_leaves_once_the_obi_has_stopped_moving() -> io::Result<()> {
     let packet = MessagePacket::parse(0, &raw, PageStyle::default(), 128)?;
     let mut talk = TalkRuntime::default();
     run_to_the_end(&mut talk, &packet)?;
-    // CTalk::Process 2EB490..2EB4A8: -1 (no obi), 0 (down) and 1 (up) leave.
+    // The talk process: -1 (no obi), 0 (down) and 1 (up) leave.
     for still in [None, Some(-1), Some(0), Some(1)] {
         let mut talk = talk.clone();
         if let Some(result) = still {
@@ -87,8 +87,8 @@ fn an_ended_talk_leaves_once_the_obi_has_stopped_moving() -> io::Result<()> {
     talk.set_exit_obi_result(0);
     talk.step(&packet, &FixedPitch, PadInput::none())?;
     assert_eq!(talk.window_state(), WindowState::Closed);
-    // RmfExit 2EBE60..2EBEB0: _CbEnd does nothing a second time, and window
-    // 0x19 gets its three messages again.
+    // On exit the end callback does nothing a second time, and window 0x19 gets
+    // its three messages again.
     let events = talk.events();
     assert_eq!(
         events[events.len() - 2..],
@@ -103,7 +103,7 @@ fn an_ended_talk_leaves_once_the_obi_has_stopped_moving() -> io::Result<()> {
 fn a_forced_exit_runs_the_end_itself_after_releasing_the_choice() -> io::Result<()> {
     let raw = one_glyph_packet();
     let packet = MessagePacket::parse(0, &raw, PageStyle::default(), 128)?;
-    // Two options, as CreateBalloonMessage reads them past the record.
+    // Two options, read past the record when the balloon message is created.
     let mut options = vec![0_u8; 8];
     for word in [0x0010_u16, 0x0011, 0x000a, 0x0012, 0, 0x0013, 0] {
         options.extend_from_slice(&word.to_le_bytes());
@@ -114,12 +114,12 @@ fn a_forced_exit_runs_the_end_itself_after_releasing_the_choice() -> io::Result<
         .open(BalloonKind::Balloon, 0, 0, 0, 2, Vec::new(), &options, 8, 0);
     talk.pending_selection = Some((0, 0x24));
     assert!(talk.balloon.is_live());
-    // _CbEnd 2F312C..2F3134: a live choice (+0x140) leaves the talk running.
+    // A live choice leaves the talk running.
     talk.end_message();
     assert_eq!(talk.window_state(), WindowState::Running);
     assert_eq!(count(&talk, &MessageEvent::MessageEnded), 0);
 
-    // RmfExit 2EBE50..2EBEB0: ReleaseBalloonMessage, _CbEnd, window 0x19.
+    // Exit releases the balloon message, runs the end callback, then window 0x19.
     talk.rmf_exit(&mut NoVoiceSink);
     assert!(!talk.balloon.is_live());
     assert!(talk.balloon_options().is_empty());
@@ -140,22 +140,22 @@ fn a_forced_exit_runs_the_end_itself_after_releasing_the_choice() -> io::Result<
 
 #[test]
 fn rmf_start_text_defaults_are_set_default_text_param() {
-    // SetDefaultTextParam 2EB718..2EB7C4 and its 0x800 for TextOut (2EB730).
+    // The default text parameters, with speed 0x800 for text output.
     let style = TalkConfig::default().initial_style;
     assert_eq!(style.colour, 0x80A0_A0A0);
     assert_eq!(style.shadow, 0);
     assert_eq!(style.speed, 0x0800);
     assert_eq!(style.font_page, 1);
-    // 2EB72C, 2EB784..2EB78C: 0x1000 x 0x1000.
+    // The default glyph size is 0x1000 x 0x1000.
     assert_eq!(
         (style.dimensions.width, style.dimensions.height),
         (0x1000, 0x1000)
     );
 }
 
-/// _CbBupReleaseCount USA2F2A40 past its ten counts: byte 10 reaches the
-/// camera-side bytes +0x1D0/+0x1D1, byte 15 the speaker mode +0x1DA, and
-/// byte 18 the callback result +0x1E0 that the dispatcher (2F32A4) answers.
+/// The bust-up release-count callback past its ten counts: byte 10 reaches the
+/// camera-side bytes, byte 15 the speaker mode, and byte 18 the callback
+/// result that the dispatcher answers.
 #[test]
 fn release_count_past_the_table_reaches_later_ctalk_fields() {
     let mut talk = TalkRuntime::default();

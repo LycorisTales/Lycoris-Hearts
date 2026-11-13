@@ -163,10 +163,10 @@ fn live_field_reaction_halts_both_counters_until_ownership_ends() {
     assert_eq!(world.map.world_clock.counters, [180, 300]);
 }
 
-/// CRadiApp::GetRadiataTimeEnable (USA 2775A0): Radi+0x174 bits 0 and 2..3,
-/// Radi+0x177 bits 7, 2..3 and 1, and IsPause each stop both counters.
+/// Bits 0 and 2..3 of `flags_174`, bits 7, 2..3 and 1 of `flags_177`, and
+/// the pause state each stop both world-clock counters.
 #[test]
-fn radiata_time_enable_follows_every_native_gate() {
+fn world_clock_enable_follows_every_gate() {
     use crate::world::system_parameters::SystemParameterState;
     let (mut world, interpreter) = setup();
     world.map.world_clock.set_running(0, true);

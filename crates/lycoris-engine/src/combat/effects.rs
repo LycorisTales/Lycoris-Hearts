@@ -1,4 +1,4 @@
-//! Owned USA special-effect state (step0_00 `ExecuteSpecialEffect_Main`, 0x2E02F0).
+//! Owned special-effect state: the elements created by special-effect requests.
 //!
 //! Character HP, life-data bonuses, inventory and presentation are applied by
 //! the battle owner in the order returned here. No wall-clock timers are used.
@@ -6,9 +6,9 @@
 use crate::{actors::ActorId, rng::EngineRandom};
 use std::{io, mem::size_of};
 
-/// USA2E44E0 retains the first-created number/instance. Person numbers below
-/// 0x131 share one owner across instances. The actor handle is a factual cache;
-/// native callbacks resolve the retained number/instance anew, including NULL.
+/// An effect owner keeps the first-created number/instance. Person numbers
+/// below 0x131 share one owner across instances. The actor handle is a cache;
+/// callbacks resolve the retained number/instance anew, including NULL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EffectActor {
     pub actor: ActorId,
@@ -17,8 +17,8 @@ pub struct EffectActor {
 }
 
 impl EffectActor {
-    /// Owner searches2E44E0/2DFDC0/2E4970 ignore instances only below305.
-    /// This predicate must not normalize the first-created retained instance.
+    /// Owner searches ignore instances only below 305. This predicate must not
+    /// normalize the first-created retained instance.
     pub fn same_native_owner(self, other: Self) -> bool {
         self.character == other.character
             && (self.character < 305 || self.instance == other.instance)
@@ -97,7 +97,7 @@ mod tests {
         }
     }
     #[test]
-    fn packed_lifetimes_use_signed_high_half_and_expire_at_native_boundary() {
+    fn packed_lifetimes_use_signed_high_half_and_expire_at_the_end_boundary() {
         let s = subject();
         let mut manager = EffectManager::default();
         let mut random = EngineRandom::from_seed(5);
@@ -226,7 +226,7 @@ mod tests {
         );
     }
     #[test]
-    fn cure_requests_keep_unsigned_amounts_before_the_native_9999_cap() {
+    fn cure_requests_keep_unsigned_amounts_before_the_9999_cap() {
         let s = subject();
         let output = EffectManager::default()
             .execute(
@@ -280,7 +280,7 @@ mod tests {
         );
     }
     #[test]
-    fn simultaneous_alias_expirations_write_one_shared_revision_block_in_native_order() {
+    fn simultaneous_alias_expirations_write_one_shared_revision_block_in_order() {
         let mut first = subject();
         let mut second = first;
         second.identity.actor.index = 4;
@@ -325,7 +325,7 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(values, [7, 0]);
         // The exact shared writes [7,0] above survive in the callback output;
-        // native deferred cleanup now retires both genuinely empty SE owners.
+        // deferred cleanup now retires both genuinely empty SE owners.
         assert!(manager.owner(first.identity).is_none());
         assert!(manager.owner(second.identity).is_none());
         let before = random.clone();
@@ -403,7 +403,7 @@ mod tests {
         assert!(manager.owner(s.identity).unwrap().elements.is_empty());
     }
     #[test]
-    fn usa_owner_search_below305_keeps_first_variant_for_query_abort_and_btlstart() {
+    fn owner_search_below305_keeps_first_variant_for_query_abort_and_battle_start() {
         let mut first = subject();
         first.identity.character = 304;
         first.identity.instance = 7;
@@ -448,7 +448,7 @@ mod tests {
     }
 
     #[test]
-    fn usa_owner_search_at305_retains_distinct_instances_but_rebinds_same_native_key() {
+    fn owner_search_at305_retains_distinct_instances_but_rebinds_the_same_key() {
         let mut first = subject();
         first.identity.character = 305;
         first.identity.instance = 7;
@@ -505,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn usa_field_transfer_reentry_uses_latest_canonical_elements_and_first_created_variant() {
+    fn field_transfer_reentry_uses_latest_canonical_elements_and_first_created_variant() {
         use crate::world::special_effects::{CharacterEffects, SpecialEffectElement};
         let mut live = subject();
         live.identity.character = 33;
@@ -548,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn usa_queer_init_and_btlstart_use_current_request_and_retained_owner_separately() {
+    fn ailment_init_and_battle_start_use_current_request_and_retained_owner_separately() {
         let mut first = subject();
         first.identity.instance = 7;
         let mut second = first;
@@ -570,7 +570,7 @@ mod tests {
                     EffectCommand::StartAilmentControl { actor, ailment: 6, .. } if *actor == first.identity.actor))));
     }
     #[test]
-    fn usa_imported_first_variant_revision_binding_never_uses_importer_handle() {
+    fn imported_first_variant_revision_binding_never_uses_importer_handle() {
         use crate::world::special_effects::{CharacterEffects, SpecialEffectElement};
         let mut importer = subject();
         importer.identity.character = 33;
@@ -604,7 +604,7 @@ mod tests {
         assert_eq!(
             manager.owner(importer.identity).unwrap().revision_owner,
             None,
-            "same cached handle is not retained first-variant GetBtlChr"
+            "the same cached handle is not the retained first-variant battle character"
         );
         assert_eq!(
             manager.owner(importer.identity).unwrap().revisions,
@@ -623,7 +623,7 @@ mod tests {
         assert_eq!(owner.revisions, later_revision);
     }
     #[test]
-    fn usa_second_lowperson_attachment_repeats_additive_btlstart_then_finishes_once() {
+    fn second_per_actor_attachment_repeats_additive_battle_start_then_finishes_once() {
         for (id, value) in [(0x2026, 7), (0x2039, 20)] {
             let first = subject();
             let mut second = first;
@@ -662,7 +662,7 @@ mod tests {
             assert_eq!(
                 lane(manager.owner(first.identity).unwrap().revisions),
                 (value * 2) as i16,
-                "USA per-actor attachment repeats the first owner's additive BtlStart"
+                "a per-actor attachment repeats the first owner's additive battle start"
             );
             assert!(output.commands.iter().any(|command| matches!(command,
                 EffectCommand::OwnerCallback { identity, command }
@@ -672,7 +672,7 @@ mod tests {
             assert_eq!(
                 lane(manager.owner(first.identity).unwrap().revisions),
                 value as i16,
-                "one element receives one native inverse on Finish, even after two attachments"
+                "one element receives one inverse on finish, even after two attachments"
             );
             assert_eq!(
                 output
@@ -689,7 +689,8 @@ mod tests {
     }
 }
 
-/// The retail `CBtlChrSeRevision` fields, with their native storage widths.
+/// A battle character's special-effect revision fields, with the game's
+/// storage widths.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectRevisions {
     pub elemental_alleviation: [i16; 5],
@@ -707,7 +708,7 @@ pub struct EffectRevisions {
     pub guard_damage_zero: i16,
     pub move_speed_down: u8,
     pub futile_attack: i16,
-    /// Index 0 is unused; q 1..9 occupies +0x2A+2q.
+    /// Index 0 is unused; ailment q 1..9 uses index q.
     pub ailment_guard: [i16; 10],
     pub intensify_link: [i16; 4],
     pub intensify_link_max: i16,
@@ -810,17 +811,17 @@ pub struct RewardRevisions {
 
 /// Facts from the actor immediately before execution; callers must apply an
 /// output before making the next hit request because heals and ailments are
-/// observed by the remainder of that same native hit.
+/// observed by the remainder of that same hit.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectSubject {
     pub identity: EffectActor,
     pub team: u8,
     pub attached: bool,
-    /// Param.GetLifeDataDirect is NULL for Base400/Shot402, even though Shot
-    /// stat getters borrow a separate retained status.
+    /// Life data is absent for the base (400) and shot (402) parameters, even
+    /// though shot stat getters borrow a separate retained status.
     pub life_data_available: bool,
-    /// Standard own +8C or Shot's captured +1C. Base's freshly reset revision
-    /// dummy has no persistent owner.
+    /// The standard parameter's own revision or the shot's captured one. The
+    /// base parameter's freshly reset revision dummy has no persistent owner.
     pub revision_owner: Option<ActorId>,
     pub hp: i32,
     pub hp_max: i32,
@@ -831,7 +832,7 @@ pub struct EffectSubject {
     pub ailment_immune: bool,
     pub ailment_evasion: [u8; 11],
     pub formation_member: bool,
-    /// `IsFormationMember2`, which also covers members in the start sequence.
+    /// Formation membership that also covers members in the start sequence.
     pub formation_member2: bool,
     pub base_stats: [i16; 4],
     pub last_attack_damage: i32,
@@ -858,14 +859,14 @@ pub struct EffectRequest {
     pub target: EffectActor,
     pub damage: i32,
     pub aux: i32,
-    /// Native result bytes, accumulated across the hit's SE queue.
+    /// Result bytes, accumulated across the hit's SE queue.
     pub result_flags: [u8; 2],
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum EffectCommand {
-    /// BtlStart/Finish/GetLifeData(NULL) uses the first-created owner identity.
-    /// InitEffect commands remain ordinary current-request commands.
+    /// Battle-start, finish and owner life-data lookups use the first-created
+    /// owner identity. Init commands remain ordinary current-request commands.
     OwnerCallback {
         identity: EffectActor,
         command: Box<EffectCommand>,
@@ -891,8 +892,8 @@ pub enum EffectCommand {
         actor: ActorId,
         amount: i32,
     },
-    /// Feedback from an actual ParamStandard::SetDamage call, consumed after
-    /// the staged HP write and before its Action reaction (USA3AF35C..414).
+    /// Feedback from an actual damage write, consumed after the staged HP
+    /// write and before its action reaction.
     DamageFeedback {
         actor: ActorId,
         died: bool,
@@ -959,8 +960,8 @@ pub enum EffectCommand {
         flag: u32,
         delta: i32,
     },
-    /// MoveSpeedUp Init2E84B0..2E8508 / Finish2E8600..2E8654: literal
-    /// character1 adds `delta` to cfg+4E0, reading a stored 0 as 0x78.
+    /// Move speed up's init and finish: character 1 alone adds `delta` to the
+    /// hero speed setting, reading a stored 0 as 0x78.
     HeroSpeedSetting {
         delta: i32,
     },
@@ -1043,9 +1044,9 @@ pub enum EffectRuntime {
         end: f32,
         hooked: bool,
     },
-    /// USA2E2720 builds MoveSpeedDown on LifeSpanForBattle (vt 156710 keeps
-    /// Run2E50D0); its ctor zeroes +18, so InitEffect2E51F0 takes the plain
-    /// value. BtlStart2E7330/Finish2E7380 add/subtract one at rev +28.
+    /// A battle life-span element (it keeps the life-span run); its end starts
+    /// zeroed, so init takes the plain value. Battle start and finish add and
+    /// subtract one at the move-speed-down revision.
     MoveSpeedDown {
         end: f32,
         hooked: bool,
@@ -1053,8 +1054,8 @@ pub enum EffectRuntime {
     LifeSpan {
         end: f32,
     },
-    /// USA2E2830 Defence0 (vt 1566F0, Base Run never expires). +18 records
-    /// that Init2E71A0 found LifeData and subtracted 9990 from Def bonus +1A.
+    /// Never expires. `applied` records that init found life data and
+    /// subtracted 9990 from the defence bonus.
     Defence0 {
         applied: bool,
     },
@@ -1078,7 +1079,7 @@ pub enum EffectRuntime {
         end: f32,
         next: f32,
     },
-    /// CureHpWalk+18/+1C survive field/battle handoff unchanged.
+    /// The walk counters survive field/battle handoff unchanged.
     WalkingHp {
         previous: f32,
         accumulated: f32,
@@ -1088,7 +1089,7 @@ pub enum EffectRuntime {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EffectElement {
     /// Stable identity for AutoCure: replacing the same ailment type restarts
-    /// its timer because the native class tracks the element pointer.
+    /// its timer because the game's effect class tracks the element pointer.
     pub serial: u64,
     pub id: u32,
     pub value: u32,
@@ -1186,13 +1187,14 @@ fn invalid(message: &str) -> io::Error {
 fn truncate(value: f32) -> io::Result<i32> {
     if !value.is_finite() || !(-2_147_483_648.0..2_147_483_648.0).contains(&value) {
         return Err(invalid(
-            "special-effect native integer conversion is unrepresentable",
+            "special-effect integer conversion is unrepresentable",
         ));
     }
     Ok(value as i32)
 }
 
-/// USA 2E51D4 uses arithmetic shift and 2E51F4 CVT.S.W, both signed.
+/// The duration uses an arithmetic shift and a signed int-to-float
+/// conversion.
 pub fn lifespan_end(value: u32, packed: bool, frame: EffectFrame) -> f32 {
     if !frame.in_battle {
         return PERMANENT;
@@ -1209,9 +1211,9 @@ pub fn lifespan_end(value: u32, packed: bool, frame: EffectFrame) -> f32 {
     }
 }
 
-/// A retained LifeSpan +18 keeps its absolute battle-clock value: field
-/// ownership never reruns InitEffect2E5170 and BtlStart does not touch it.
-/// A finite end is at least 0.1 past a nonnegative clock, so 0 encodes FLT_MAX.
+/// A retained life-span end keeps its absolute battle-clock value: field
+/// ownership never reruns init and battle start does not touch it. A finite
+/// end is at least 0.1 past a nonnegative clock, so 0 encodes FLT_MAX.
 fn retained_end_word(end: f32) -> u32 {
     if end == PERMANENT { 0 } else { end.to_bits() }
 }
@@ -1224,7 +1226,7 @@ fn retained_end(word: u32) -> f32 {
     }
 }
 
-/// QueerState BtlStart2E9A50 duration table 372FA0, indexed by q.
+/// The ailment duration armed at battle start, indexed by ailment q.
 fn ailment_duration(ailment: u8) -> f32 {
     match ailment {
         1 | 4 | 9 => 900.0,
@@ -1234,8 +1236,8 @@ fn ailment_duration(ailment: u8) -> f32 {
     }
 }
 
-/// QueerState BtlStart2E9B48..2E9B8C: +24 is 90 (q3), 60 (q7), else -1.0;
-/// Run2E9E00 struggles only when it is positive.
+/// The ailment threshold armed at battle start: 90 (q3), 60 (q7), else -1.0;
+/// the run struggles only when it is positive.
 fn ailment_threshold(ailment: u8) -> f32 {
     match ailment {
         3 => 90.0,
@@ -1248,8 +1250,8 @@ fn daylight(clock: i32) -> bool {
     (0x13c680..0x3b5380).contains(&((clock as u32) % 0x4f1a00))
 }
 
-/// USA2E62C8/2E62E4 use separate EE SUB.S and ADD.S. The caller
-/// performs the direct-person HP writer, then discards accumulated excess.
+/// Uses separate EE SUB.S and ADD.S. The caller performs the direct-person
+/// HP write, then discards accumulated excess.
 pub(crate) fn walking_hp_progress(
     previous: &mut f32,
     accumulated: &mut f32,
@@ -1262,7 +1264,7 @@ pub(crate) fn walking_hp_progress(
         delta = distance;
     }
     *accumulated = crate::camera_runtime::r5900::add(*accumulated, delta);
-    // Native C.LT.S/bc1t skips only a strict less-than, including unordered.
+    // C.LT.S/bc1t skips only a strict less-than, including unordered.
     !matches!(
         (*accumulated).partial_cmp(&threshold),
         Some(std::cmp::Ordering::Less)
@@ -1303,8 +1305,8 @@ fn admitted(id: u32, frame: EffectFrame) -> bool {
         0x58 => matches!(group, 2 | 11 | 13),
         0x20 | 0x1c => matches!(group, 0 | 2 | 12),
         0x1f | 0x1a => matches!(group, 0 | 2 | 11 | 12),
-        // Case2E1D30 tests only group9. Outside battle Init2E5170 stores
-        // FLT_MAX and Run2E86F0 finishes it on the first Run.
+        // Only group 9. Outside battle init stores FLT_MAX and the run
+        // finishes it on the first frame.
         0x38 => group == 9,
         0x39 => matches!(group, 2 | 11 | 13),
         0x3d => group == 11 || (group == 9 && frame.in_battle),
@@ -1326,7 +1328,8 @@ fn admitted(id: u32, frame: EffectFrame) -> bool {
     }
 }
 
-/// USA 387D00. Every failed branch consumes only the draws before that branch.
+/// Rolls an ailment. Every failed branch consumes only the draws before that
+/// branch.
 pub fn check_ailment(
     attacker: Option<&EffectSubject>,
     target: &EffectSubject,
@@ -1336,7 +1339,7 @@ pub fn check_ailment(
     random: &mut EngineRandom,
 ) -> io::Result<bool> {
     if !(1..=10).contains(&ailment) {
-        return Err(invalid("ailment is outside retail 1..10"));
+        return Err(invalid("ailment is outside 1..10"));
     }
     if ailment != 10 {
         if !rate.is_finite() {
@@ -1372,7 +1375,7 @@ pub fn can_ever_inflict(
     immunity_marker: bool,
 ) -> io::Result<bool> {
     if !(1..=10).contains(&ailment) {
-        return Err(invalid("ailment is outside retail 1..10"));
+        return Err(invalid("ailment is outside 1..10"));
     }
     Ok((ailment == 10
         || (!target.ailment_immune
@@ -1381,7 +1384,7 @@ pub fn can_ever_inflict(
         && target.ailment_evasion[usize::from(ailment)] < 100)
 }
 
-/// Tables at USA 3F2360..3F23CF, indexed by the native ailment state.
+/// Per-ailment permission tables, indexed by the game's ailment state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AilmentPermissions {
     pub cure_by_damage: bool,
@@ -1405,7 +1408,7 @@ pub fn ailment_permissions(ailment: u8) -> io::Result<AilmentPermissions> {
     ];
     let q = usize::from(ailment);
     if q > 10 {
-        return Err(invalid("ailment permission index exceeds retail table"));
+        return Err(invalid("ailment permission index exceeds the table"));
     }
     Ok(AilmentPermissions {
         cure_by_damage: TABLES[0][q] != 0,
@@ -1509,8 +1512,8 @@ fn runtime_for(
             }
             EffectRuntime::AutoCure {
                 tracked: None,
-                // Constructor leaves this zero outside battle; the actual
-                // Execute BtlStart hook2E8A00 writes -1 when flag220 is set.
+                // Zero outside battle; the battle-start hook writes -1 in
+                // battle.
                 end: if frame.in_battle { -1.0 } else { 0.0 },
             }
         }
@@ -1530,15 +1533,15 @@ fn runtime_for(
         0x3d => EffectRuntime::LifeSpan {
             end: lifespan_end(value, id >> 12 == 11, frame),
         },
-        // InitEffect2E72D0 calls LifeSpanForBattle::InitEffect2E5170 first.
+        // Init runs the battle life-span init first.
         0x54 => EffectRuntime::MoveSpeedDown {
             end: lifespan_end(value, false, frame),
             hooked: false,
         },
-        // Ctor2E28D0 zeroes the +18 applied byte; Init decides it.
+        // Created with the applied byte zeroed; init decides it.
         0x59 => EffectRuntime::Defence0 { applied: false },
         0x78 => EffectRuntime::WalkingHp {
-            // Inline native constructor2E3668..366C zeroes both counters.
+            // Creation zeroes both counters.
             previous: 0.0,
             accumulated: 0.0,
         },
@@ -1677,7 +1680,7 @@ fn reward_delta(effect: u32, value: u32, add: bool) -> RewardRevisions {
 impl EffectManager {
     /// Current virtual getters may change without recreating the SE owner.
     /// Binding uses the retained exact number/instance, never an importing
-    /// actor's cached handle. A native revision hook writes one shared block;
+    /// actor's cached handle. A revision hook writes one shared block;
     /// all aliases observe it
     /// before the next hook, including another expiration in this same Run.
     pub fn set_revision_reference(
@@ -1725,13 +1728,10 @@ impl EffectManager {
         self.set_revision_reference(identity, reference, revisions);
         revisions
     }
-    /// An equipped item's effect. SetItemEquipmentSpecialEffect (USA2DFA70),
-    /// SetEquipedItemByIndex (296C54) and DisplaySpEffect (31A2EC) pass the
-    /// item's raw +6 id to ExecuteSpecialEffect_Main like any other request:
-    /// its category gate (372F60) returns -1 for groups 3/4/6/7, and only the
-    /// type cases that admit group 5 create the CSingleElement attack markers
-    /// GetSpecialEffectNumForAttack (2DFCA0) reads. No other code creates an
-    /// element.
+    /// An equipped item's effect. The item's raw effect id goes through the
+    /// ordinary request path: the category gate returns -1 for groups
+    /// 3/4/6/7, and only the type cases that admit group 5 create the attack
+    /// markers [`Self::attack_effects`] reads.
     pub fn execute_equipment(
         &mut self,
         request: EffectRequest,
@@ -1741,8 +1741,8 @@ impl EffectManager {
     ) -> io::Result<EffectOutput> {
         self.execute(request, target, None, frame, random)
     }
-    /// Param.SetQueerState's forced, negative-rate path makes no RNG call.
-    /// This entry permits direct parameter users to preserve that fact.
+    /// A forced ailment with a negative rate makes no RNG call. This entry
+    /// lets direct parameter users preserve that.
     pub fn execute_forced_ailment(
         &mut self,
         target: &EffectSubject,
@@ -1751,7 +1751,7 @@ impl EffectManager {
         frame: EffectFrame,
     ) -> io::Result<EffectOutput> {
         if !(1..=9).contains(&ailment) || !rate.is_finite() || rate >= 0.0 {
-            return Err(invalid("forced ailment requires native negative rate"));
+            return Err(invalid("forced ailment requires a negative rate"));
         }
         self.set_revision_reference(target.identity, target.revision_owner, target.revisions);
         let mut output = EffectOutput::new([0; 2]);
@@ -1811,7 +1811,7 @@ impl EffectManager {
     }
 
     /// Move a canonical port view at the last actor retirement. This is not
-    /// native BattleFinish's deletion rule: a nonempty owner survives in field.
+    /// the battle-finish deletion rule: a nonempty owner survives in field.
     pub fn take_owner(&mut self, identity: EffectActor) -> Option<EffectOwner> {
         let index = self
             .owners
@@ -1908,8 +1908,8 @@ impl EffectManager {
                 end,
                 hooked,
             } => {
-                // Init2E84B0..2E8508 runs in every frame: the LHU amount is
-                // added for GetCharaNumberAndID(param) number 1 only.
+                // Init runs in every frame: the unsigned halfword amount is
+                // added for character number 1 only.
                 if *amount != 0 && subject.identity.character == 1 {
                     output.push(EffectCommand::HeroSpeedSetting {
                         delta: i32::from(*amount as u16),
@@ -1935,8 +1935,8 @@ impl EffectManager {
                     );
                 }
             }
-            // 2E45D8 calls BtlStart only under config220. LifeSpanForBattle
-            // has no up-window, so no buff icon starts.
+            // Battle start runs only in battle. The battle life span has no
+            // up-window, so no buff icon starts.
             EffectRuntime::MoveSpeedDown { hooked, .. } if frame.in_battle => {
                 let revisions = self.hook_revision(index, effect, value, true);
                 *hooked = true;
@@ -1957,13 +1957,13 @@ impl EffectManager {
                 },
             ),
             EffectRuntime::Defence0 { applied } => {
-                // Init2E71A0: GetLifeData(param) non-NULL subtracts 0x2706
-                // from Def bonus +1A, Recalcs that request and sets +18 = 1.
+                // With life data, init subtracts 0x2706 from the defence
+                // bonus, recalculates that request and marks it applied.
                 if subject.life_data_available {
                     add_bonus(output, actor, BonusStat::Defence, -9990);
                     *applied = true;
                 }
-                // Tail2E45D8: BtlStart2E7180 only Recalcs the retained owner.
+                // Battle start only recalculates the retained owner.
                 if frame.in_battle {
                     output.push_owner(
                         identity,
@@ -2038,20 +2038,21 @@ impl EffectManager {
                     let revisions = self.hook_revision(owner, effect, amount as u16 as u32, false);
                     callback.push(EffectCommand::Revisions { actor, revisions });
                 }
-                // Finish2E8600..2E8654 is unconditional: GetCharaNumberAndID
-                // (NULL) is the retained owner, and -(LHU amount) is added.
+                // Finish is unconditional: the retained owner is used, and
+                // the negated unsigned halfword amount is added.
                 if amount != 0 && identity.character == 1 {
                     callback.push(EffectCommand::HeroSpeedSetting {
                         delta: -i32::from(amount as u16),
                     });
                 }
             }
-            // FinishEffect2E7380: rev +28 -= 1.
+            // Finish: the move-speed-down revision drops by one.
             EffectRuntime::MoveSpeedDown { hooked: true, .. } => {
                 let revisions = self.hook_revision(owner, effect, element.value, false);
                 callback.push(EffectCommand::Revisions { actor, revisions });
             }
-            // Finish2E7200: the +18 byte gates GetLifeData(NULL) +1A += 0x2706.
+            // Finish: the applied byte gates adding 0x2706 back to the owner's
+            // defence bonus.
             EffectRuntime::Defence0 { applied: true } => {
                 callback.push(EffectCommand::BonusDelta {
                     actor,
@@ -2061,8 +2062,8 @@ impl EffectManager {
             }
             _ => {}
         }
-        // Defence0 Finish2E7244 zeroes +C before Recalc, so the recalculation
-        // no longer sees this already-removed element.
+        // Defence0's finish clears the element's id before recalculating, so
+        // the recalculation no longer sees this already-removed element.
         if effect == 0x59 {
             callback.push(EffectCommand::Recalculate { actor });
         }
@@ -2083,7 +2084,7 @@ impl EffectManager {
         }
     }
 
-    /// Native AbortSpecialEffect removes the first match unless id is zero.
+    /// Aborting an effect removes the first match unless id is zero.
     pub fn abort(
         &mut self,
         actor: EffectActor,
@@ -2117,8 +2118,8 @@ impl EffectManager {
         output
     }
 
-    /// Character AbortSpecialEffect(type0, group) removes every member of that
-    /// group. It is distinct from the manager's id0 (abort every element).
+    /// A character's group abort (type 0, `group`) removes every member of that
+    /// group. It is distinct from the manager's id 0 (abort every element).
     pub fn abort_group(&mut self, actor: EffectActor, group: u8, attached: bool) -> EffectOutput {
         let mut output = EffectOutput::new([0; 2]);
         let Some(owner) = self
@@ -2139,8 +2140,8 @@ impl EffectManager {
         output
     }
 
-    /// USA2E4790 retains equipment/skills and ailments only for field party
-    /// members. A non-party battle actor loses all elements at this boundary.
+    /// Retains equipment/skills and ailments only for field party members. A
+    /// non-party battle actor loses all elements at this boundary.
     pub fn battle_finish(
         &mut self,
         actor: EffectActor,
@@ -2274,10 +2275,9 @@ impl EffectManager {
         }
     }
 
-    /// Execute one retail parameter. `owner` is the first creator with native
-    /// id <2000, resolved by the character/action owner before this call,
-    /// except for ailments and 0x5A, whose cases read GetExecBtlChr2E0100 and
-    /// therefore receive the actual executor.
+    /// Execute one special-effect request. `owner` is the first creator with
+    /// game id <2000, resolved by the character/action owner before this
+    /// call, except for ailments and 0x5A, which receive the actual executor.
     pub fn execute(
         &mut self,
         request: EffectRequest,
@@ -2362,8 +2362,8 @@ impl EffectManager {
                 if random.draw_modulo(100) < target.revisions.disable_steal as i32 as u32 {
                     return Ok(output);
                 }
-                // USA 2E0ACC passes the parameter word as LWC1 f12 to
-                // CheckStealEffective 387B60: the rate is float bits.
+                // The parameter word reaches the steal check as a float
+                // register load: the rate is float bits.
                 let rate = f32::from_bits(request.value);
                 let chance = truncate(10.0 * (rate + owner.revisions.steal_up))?
                     + random.draw_modulo(90) as i32
@@ -2378,14 +2378,13 @@ impl EffectManager {
                 return Ok(output);
             }
             0x5a => {
-                // 2E2900..2E2938: GetExecBtlChr (SieveByNumberID, no +A8
-                // owner climb; callers pass the executor) and GetTgetBtlChr;
-                // either NULL returns -1 before any heal.
+                // The executor (no owner climb; callers pass the executor) and
+                // the target; either missing returns -1 before any heal.
                 let Some(executor) = owner else {
                     output.disposition = EffectDisposition::RejectedNative;
                     return Ok(output);
                 };
-                // 2E2940..2E2958: exec Param vt+124 below zero skips SetCure
+                // The executor's last attack damage below zero skips the cure
                 // and reaches the tail; there is no 0x10 heal bit.
                 let amount = executor.last_attack_damage;
                 if amount < 0 {
@@ -2395,7 +2394,7 @@ impl EffectManager {
                     actor: target.identity.actor,
                     amount,
                 });
-                // 2E2978..2E29A4: a nonzero SetCure result sets byte0 bit1.
+                // A nonzero cure result sets byte 0 bit 1.
                 if target.hp > 0 && target.hp < target.hp_max && amount != 0 {
                     output.result_flags[0] |= 1;
                 }
@@ -2433,9 +2432,8 @@ impl EffectManager {
                 return Ok(output);
             }
             0x53 => {
-                // 2E26A8..2E26E0: a NULL GetExecBtlChr or GetTgetBtlChr
-                // returns -1 before Random(100) at 2E26E8. The target here is
-                // already a resolved battle subject.
+                // A missing executor or target returns -1 before Random(100).
+                // The target here is already a resolved battle subject.
                 let Some(executor) = request.executor else {
                     output.disposition = EffectDisposition::RejectedNative;
                     return Ok(output);
@@ -2486,10 +2484,10 @@ impl EffectManager {
             }
             _ => {}
         }
-        // Cases2E14B8/2E1DF4/2E2028/2E2848 test action vt+9C IsFormationMember2
-        // and jump to tail2E43E8 with s1 still zero (2E03AC). These groups are
-        // 0/9/B, so the tail still replace-aborts the type in 0/1/9/B before
-        // returning 0 (2E45F0) without a new element or result bit 2.
+        // These cases test the second formation-membership check and jump to
+        // the tail with no element. Their groups are 0/9/B, so the tail still
+        // replace-aborts the type in 0/1/9/B before returning 0 without a new
+        // element or result bit 2.
         if target.formation_member2
             && ((param_stat(effect).is_some() && matches!(group, 0 | 11))
                 || (effect == 0x39 && group == 11)
@@ -2522,9 +2520,9 @@ impl EffectManager {
             });
         }
         if effect == 0x82 && request.value != 0 {
-            // 2E3FA0..2E3FC0: value2 transforms to Rachel (2E4200), value1 to
-            // Cornelia (2E4020); only value0 news ForConeria. Every other
-            // value reaches the group2 tail with s1 zero and returns 0.
+            // Value 2 transforms to Rachel and value 1 to Cornelia; only
+            // value 0 creates the Cornelia element. Every other value reaches
+            // the group 2 tail with no element and returns 0.
             if matches!(request.value, 1 | 2) {
                 output.push(EffectCommand::PersonForm {
                     target: target.identity,
@@ -2552,7 +2550,7 @@ impl EffectManager {
         Ok(output)
     }
 
-    /// ExecuteSkillSpecialEffect at USA 2DF830, using the actual six-word row.
+    /// Executes a skill's special effect, using the actual six-word row.
     pub fn execute_skill(
         &mut self,
         subject: &EffectSubject,
@@ -2568,14 +2566,13 @@ impl EffectManager {
         let source = table
             .get(usize::from(row - 1))
             .ok_or_else(|| invalid("innate skill row is absent"))?;
-        // ExecuteSkillSpecialEffect 2DF8CC..2DF908: the value word is the row
-        // base + level * 4 with no bound, so the flags' 3-bit levels 6 and 7
-        // read on into the next 24-byte row.
+        // The value word is the row base + level * 4 with no bound, so the
+        // flags' 3-bit levels 6 and 7 read on into the next 24-byte row.
         let word = usize::from(row - 1) * 6 + usize::from(level);
         let value = table
             .get(word / 6)
             .map(|next| next[word % 6])
-            .ok_or_else(|| invalid("innate skill level exceeds native table"))?;
+            .ok_or_else(|| invalid("innate skill level exceeds the table"))?;
         self.execute(
             EffectRequest {
                 id: (source[0] & 0xfff) | 0xc000,
@@ -2626,7 +2623,7 @@ impl EffectManager {
         self.battle_start(subject, frame)
     }
 
-    /// Decode initialized class fields without executing Init or BtlStart.
+    /// Decode initialized class fields without running the init or battle-start hooks.
     /// Finish can be called on a field-retained owner during an active battle.
     fn restore_field_elements(
         field: &crate::world::special_effects::CharacterEffects,
@@ -2637,7 +2634,7 @@ impl EffectManager {
         for element in field.elements.iter().filter(|element| element.id != 0) {
             if !admitted(element.id, frame) {
                 return Err(invalid(
-                    "field effect has no owned retail battle representation",
+                    "field effect element has no owned battle representation",
                 ));
             }
             // The stored amounts, not today's base stats, own the inverse.
@@ -2700,9 +2697,9 @@ impl EffectManager {
         Ok(imported)
     }
 
-    /// USA AbortSpecialEffect(ID0) also visits owners that never received
-    /// BtlStart. Use their retained fields and the same Finish implementation;
-    /// callbacks resolve number/instance later, including native NULL results.
+    /// Aborting all effects also visits owners that never received battle
+    /// start. Use their retained fields and the same finish implementation;
+    /// callbacks resolve number/instance later, including NULL results.
     pub(crate) fn abort_field_owner(
         field: &crate::world::special_effects::CharacterEffects,
         frame: EffectFrame,
@@ -2725,10 +2722,10 @@ impl EffectManager {
         Ok(manager.abort(identity, 0, 0, None, false))
     }
 
-    /// USA38A770 guards each actor's first attachment, not the shared owner.
-    /// Every real attachment invokes each element's BtlStart. The additive
-    /// bodies2E8C80/2E5F60/2E8530 have no already-hooked guard; Finish still
-    /// subtracts once. World initialized gating owns incidental polls.
+    /// Guards each actor's first attachment, not the shared owner. Every real
+    /// attachment invokes each element's battle start. The additive bodies
+    /// have no already-hooked guard; finish still subtracts once. World
+    /// initialized gating owns incidental polls.
     pub fn battle_start(
         &mut self,
         subject: &EffectSubject,
@@ -2748,8 +2745,8 @@ impl EffectManager {
         for element in &mut elements {
             let id = element.id;
             let effect = id & 0xfff;
-            // WithBtlUpWindow::BtlStart2E50B0 calls CheckMakeUpWindow(1), which
-            // acts only for groups B/D (2E4E8C..2E4EA0) and a live GetBtlChr.
+            // An up-window element's battle start makes its window, which acts
+            // only for groups B/D and a live battle character.
             let window = frame.in_battle && matches!(id >> 12, 11 | 13);
             match &mut element.runtime {
                 EffectRuntime::Revision { amount, hooked } => {
@@ -2762,7 +2759,8 @@ impl EffectManager {
                         );
                     }
                 }
-                // ParamUp's vt+14 is 2E50B0 itself; 0x3D is a bare WithBtlUpWindow.
+                // ParamUp's battle start is the up-window one; 0x3D is a bare
+                // up-window element.
                 EffectRuntime::ParamUp { end, .. } | EffectRuntime::LifeSpan { end } => {
                     if window {
                         output.push_owner(
@@ -2775,7 +2773,7 @@ impl EffectManager {
                         );
                     }
                 }
-                // BtlStart2E8530 calls 2E50B0 before its additive revision.
+                // Battle start makes the up-window before its additive revision.
                 EffectRuntime::MoveSpeedUp {
                     amount,
                     end,
@@ -2794,20 +2792,20 @@ impl EffectManager {
                     self.hook_revision(index, effect, *amount as u16 as u32, true);
                     *hooked = true;
                 }
-                // BtlStart2E7180 only Recalcs the retained owner.
+                // Battle start only recalculates the retained owner.
                 EffectRuntime::Defence0 { .. } => output.push_owner(
                     identity,
                     EffectCommand::Recalculate {
                         actor: identity.actor,
                     },
                 ),
-                // BtlStart2E7330 likewise adds without an already-hooked guard.
+                // Battle start likewise adds without an already-hooked guard.
                 EffectRuntime::MoveSpeedDown { hooked, .. } => {
                     self.hook_revision(index, effect, element.value, true);
                     *hooked = true;
                 }
-                // These are genuine BtlStart callbacks, distinct from raw
-                // representation migration (USA2E8A00/2E8870).
+                // These are genuine battle-start callbacks, distinct from raw
+                // representation migration.
                 EffectRuntime::AutoCure { end, .. } => *end = -1.0,
                 EffectRuntime::AutoCureHp { next, .. }
                 | EffectRuntime::AutoCureHp2 { next, .. } => *next = -1.0,
@@ -2818,9 +2816,9 @@ impl EffectManager {
                     active,
                     ..
                 } => {
-                    // BtlStart2E9A6C..2E9B44 re-arms +1C = table372FA0[q] +
-                    // clock on every attachment unless it is FLT_MAX, then
-                    // rewrites threshold +24. Struggle +20 is not touched.
+                    // Battle start re-arms the end as the ailment duration
+                    // plus the clock on every attachment unless it is FLT_MAX,
+                    // then rewrites the threshold. Struggle is not touched.
                     if *end != PERMANENT {
                         let duration = ailment_duration(*ailment);
                         *end = if duration == PERMANENT {
@@ -2854,7 +2852,7 @@ impl EffectManager {
         Ok(output)
     }
 
-    /// Attack-equipped markers in list order, USA 2DFCA0. The native count can
+    /// Attack-equipped markers in list order. The game's count can
     /// exceed the written buffer; surface that explicitly instead of reading
     /// unwritten memory or silently dropping gameplay effects.
     pub fn attack_effects(
@@ -2874,14 +2872,14 @@ impl EffectManager {
             .collect();
         if effects.len() > capacity {
             return Err(invalid(
-                "native attack SE count exceeds the 16-entry written buffer",
+                "attack SE count exceeds the 16-entry written buffer",
             ));
         }
         Ok(effects)
     }
 
     /// Stable list identity. The retained number/instance survives a live
-    /// actor's model detach or physical replacement (USA2E55D0).
+    /// actor's model detach or physical replacement.
     pub fn owner_run_keys(&self) -> Vec<EffectOwnerKey> {
         self.owners
             .iter()
@@ -2910,9 +2908,9 @@ impl EffectManager {
         })
     }
 
-    /// Run one native callback. The world resolves GetBtlChr afresh and flushes
-    /// this output before resolving the next callback's facts. NULL is the
-    /// source readiness/Sieve result, not a fabricated actor snapshot.
+    /// Run one effect callback. The world resolves the battle character afresh
+    /// and flushes this output before resolving the next callback's facts.
+    /// NULL is the readiness/lookup result, not a fabricated actor snapshot.
     pub fn tick_element(
         &mut self,
         key: EffectOwnerKey,
@@ -2922,7 +2920,7 @@ impl EffectManager {
         random: &mut EngineRandom,
     ) -> io::Result<EffectOutput> {
         if !frame.battle_clock.is_finite() {
-            return Err(invalid("effect Run requires a finite native battle clock"));
+            return Err(invalid("effect run requires a finite battle clock"));
         }
         let mut output = EffectOutput::new([0; 2]);
         let Some(owner_index) = self.run_owner_index(key) else {
@@ -2939,7 +2937,7 @@ impl EffectManager {
             if !tick.struggle.is_finite() {
                 return Err(invalid("ailment struggle is not finite"));
             }
-            // Retain native +1C/+20. Only the resolved portable live handle
+            // Retain the owner's number and instance. Only the resolved live handle
             // changes when the same number/variant is physically replaced.
             self.owners[owner_index].identity.actor = tick.identity.actor;
             self.owners[owner_index].revision_owner = tick.revision.map(|(owner, _)| owner);
@@ -2948,8 +2946,8 @@ impl EffectManager {
             }
         }
         let actor = self.owners[owner_index].identity.actor;
-        // USA2E8A48 searches type1..9 before considering list order within
-        // that type. Re-read here: an earlier callback may already have cured.
+        // Types 1..9 are searched before list order within a type. Re-read
+        // here: an earlier callback may already have cured.
         let first_ailment = (1..=9).find_map(|kind| {
             self.owners[owner_index]
                 .elements
@@ -2962,13 +2960,13 @@ impl EffectManager {
         let mut finished = false;
         let mut cure_all = false;
         match &mut element.runtime {
-            // MoveSpeedDown's vt+1C is LifeSpanForBattle::Run2E50D0 itself.
+            // MoveSpeedDown runs as a plain battle life span.
             EffectRuntime::ParamUp { end, .. }
             | EffectRuntime::MoveSpeedUp { end, .. }
             | EffectRuntime::MoveSpeedDown { end, .. }
             | EffectRuntime::LifeSpan { end } => {
                 finished = frame.in_battle && *end != PERMANENT && *end <= frame.battle_clock;
-                // WithBtlUpWindow calls LifeSpan first and returns immediately
+                // The battle-up-window hook checks the life span first and returns immediately
                 // on expiry; it cannot create a new blink at that boundary.
                 if !finished
                     && matches!(element.id >> 12, 11 | 13)
@@ -3048,7 +3046,8 @@ impl EffectManager {
                     }
                     if *next <= frame.battle_clock {
                         *next = crate::camera_runtime::r5900::add(*next, 20.0);
-                        // USA2E87B8 tests GetBtlChr before drawing Random(5).
+                        // The battle character is tested before drawing
+                        // Random(5).
                         if tick.is_some() {
                             output.push(EffectCommand::CureHp {
                                 actor,
@@ -3081,7 +3080,8 @@ impl EffectManager {
                     {
                         *struggle = crate::camera_runtime::r5900::add(*struggle, tick.struggle);
                         finished = *struggle >= *threshold;
-                        // Reaching the threshold returns before Control.vt40.
+                        // Reaching the threshold returns before the control
+                        // plugin's struggle feedback.
                         if !finished && tick.struggle > 0.5 {
                             output.push(EffectCommand::StruggleFeedback { actor });
                         }
@@ -3099,8 +3099,8 @@ impl EffectManager {
             );
         }
         if cure_all {
-            // The native request uses the retained owner number/instance. Its
-            // ordered Abort list is independent of GetBtlChr being non-NULL.
+            // The request uses the retained owner number/instance. Its ordered
+            // abort list is independent of the battle character being present.
             for kind in 1..=9 {
                 for group in [0, 0x9000, 0xb000, 0xe000] {
                     let aborted = self.abort(
@@ -3117,8 +3117,8 @@ impl EffectManager {
         Ok(output)
     }
 
-    /// CureHpWalk's Run counters before its direct PersonalData HP write.
-    /// Reset is separate because native2E6418 stores zero after that writer.
+    /// The walking cure's run counters before its direct personal-data HP
+    /// write. Reset is separate because zero is stored after that write.
     pub(crate) fn walking_hp_run(
         &mut self,
         key: EffectOwnerKey,
@@ -3140,7 +3140,7 @@ impl EffectManager {
             accumulated,
         } = &mut element.runtime
         else {
-            return Err(invalid("CureHpWalk Run has a different runtime class"));
+            return Err(invalid("walking HP cure run has another runtime class"));
         };
         Ok(walking_hp_progress(
             previous,
@@ -3165,18 +3165,16 @@ impl EffectManager {
             return Ok(());
         };
         let EffectRuntime::WalkingHp { accumulated, .. } = &mut element.runtime else {
-            return Err(invalid("CureHpWalk reset has a different runtime class"));
+            return Err(invalid("walking HP cure reset has another runtime class"));
         };
         *accumulated = 0.0;
         Ok(())
     }
 
-    /// Native2E4B48 performs Finish on zero-ID elements even while paused.
-    /// This representation has no production zero-ID producer: admission
-    /// rejects type0, field import excludes already-finished tombstones, and
-    /// abort/replacement/expiration call finish_at before removing the element.
-    /// Thus only empty-owner reclamation is deferred here. Reject an unfinished
-    /// tombstone instead of silently losing its class-owned inverse hooks.
+    /// Zero-id elements are finished even while paused. Here nothing produces
+    /// a zero id (abort, replacement and expiry call finish_at before removing
+    /// the element), so only empty-owner reclamation is deferred. Reject an
+    /// unfinished tombstone instead of silently losing its inverse hooks.
     pub fn cleanup_finished(&mut self) -> io::Result<()> {
         if self
             .owners
@@ -3192,7 +3190,7 @@ impl EffectManager {
     }
 
     /// Pure ordered adapter used by core callers. Production uses tick_element
-    /// with a fresh live read and synchronous flush for every native callback.
+    /// with a fresh live read and synchronous flush for every effect callback.
     pub fn tick(
         &mut self,
         subjects: &[EffectTickSubject],
@@ -3201,7 +3199,7 @@ impl EffectManager {
         random: &mut EngineRandom,
     ) -> io::Result<EffectOutput> {
         if !sync.is_finite() || sync < 0.0 {
-            return Err(invalid("effect tick requires finite native timing"));
+            return Err(invalid("effect tick requires finite timing"));
         }
         let mut output = EffectOutput::new([0; 2]);
         let mut owners = EffectRunList::new(self.owner_run_keys());
@@ -3213,7 +3211,7 @@ impl EffectManager {
             let mut elements = EffectRunList::new(self.element_run_serials(key));
             while let Some(serial) = elements.next() {
                 // A pure adapter has no external callback owner. Retain the
-                // revision changes made by earlier element Finish hooks rather
+                // revision changes made by earlier element finish hooks rather
                 // than reinstalling the caller's initial snapshot every time.
                 let revision = self.run_owner_index(key).and_then(|index| {
                     let owner = &self.owners[index];

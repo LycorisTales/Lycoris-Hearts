@@ -89,7 +89,7 @@ fn setup() -> io::Result<(World, Assets, ActorId, ActorId)> {
     ))
 }
 #[test]
-fn pending_share_and_native_loadcheck_survive_checkpoint() -> io::Result<()> {
+fn pending_share_and_actor_loadcheck_survive_checkpoint() -> io::Result<()> {
     let (mut world, mut assets, a, b) = setup()?;
     assert!(world.load_actor_action(&mut assets, a, 3)?);
     assert!(world.load_actor_action(&mut assets, b, 3)?);

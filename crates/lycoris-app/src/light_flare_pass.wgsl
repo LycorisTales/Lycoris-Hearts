@@ -1,4 +1,4 @@
-// CLightFlare (USA PrepareForRendering 0x1E0210) as five GS-register passes.
+// The light flare as five GS-register passes.
 // Colours are GS bytes: MODULATE is (t*v)>>7, blends clamp to 255.
 struct Params {
     // GS UV at a fragment centre: u = position * scale + bias (texels).
@@ -40,8 +40,8 @@ fn bilinear_texel(point: vec2<i32>) -> vec4<i32> {
     return bytes(textureLoad(source, clamped, 0));
 }
 // The GS evaluates a sprite's UV at the pixel's integer coordinate, not at
-// the fragment centre: the console's own chain (kick_effect_glow.p2s, levels
-// 1-4 at FBP 0x19C/0x1A4/0x1A6/0x1DD) is reproduced only by u = 2p + 1.
+// the fragment centre: the downsample chain (levels 1-4) is reproduced only by
+// u = 2p + 1.
 fn bilinear(pixel: vec2<f32>) -> vec4<i32> {
     let texel = (pixel - 0.5) * params.scale + params.bias - 0.5;
     let lower = vec2<i32>(floor(texel));

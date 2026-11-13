@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn training_uses_progress_flags_locks_and_native_result_indices() {
+fn training_uses_progress_flags_locks_and_result_indices() {
     assert_eq!(TrainingWindow::flag_base(4, 19), Some(1438));
     assert_eq!(TrainingWindow::flag_base(0, 0), None);
     let mut states = [0; 20];
@@ -21,7 +21,7 @@ fn training_uses_progress_flags_locks_and_native_result_indices() {
         Some(TrainingSound::Error)
     );
     assert_eq!(window.result, 0);
-    // Twenty lessons: CCampCursor's ICampScroll pages by ten, keeping the row.
+    // Twenty lessons: the cursor's scroll pages by ten, keeping the row.
     assert_eq!(
         window.run(1.0, Some(WindowInput::NextTab)),
         Some(TrainingSound::Move)
@@ -83,7 +83,7 @@ fn training_reads_the_pad_words_as_ccamp_cursor_does() {
     window.run(0.0, None);
     window.run(9.0, None);
     assert!(window.accepting_input());
-    // A new Cross drops the same-Run direction (USA31EF60..31EF78).
+    // A new Cross drops the same-update direction.
     assert_eq!(
         window.run_with_pad(
             1.0,

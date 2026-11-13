@@ -38,8 +38,8 @@ fn shows_line(point: CampCursorPoint) -> bool {
             | CampCursorPoint::ItemsAction(_)
             | CampCursorPoint::TopSaveLoad(_)
             | CampCursorPoint::ItemsAsk(_)
-            // CharaStatusWindow Init40DF00 / PartyStatus Init40B584 hide
-            // the line on Use's target cards.
+            // The character and party status windows hide the line on Use's
+            // target cards.
             | CampCursorPoint::ItemsUseAsk(_)
             | CampCursorPoint::LinkNavi(_)
             | CampCursorPoint::LinkList(_)
@@ -120,7 +120,7 @@ pub fn draw(
         return Ok(());
     };
     let mut sequence = 0x1F000;
-    // USA0040032C holds the selector's underline while the list owns the
+    // The personal status page holds the selector's underline while the list owns the
     // moving cursor. It is separate from the list's row underline.
     if let Some(personal) = menu
         .status_personal

@@ -1,14 +1,15 @@
-//! Persistent CChrGroundEffect+EC water ripple, distinct from shared smoke0.
+//! The character ground effect's persistent water ripple, distinct from the
+//! shared smoke 0.
 use super::*;
 use crate::actors::GroundWaterEffectState;
 
 const WATER_CHARACTER: u32 = 4014;
 
 impl World {
-    /// The resident LoadAlwaysData row372638 owns MODEL2/animation1402.
-    /// Initial field entry admits it outside Run with the other rows
-    /// (load_always_data); live effects add ordinary counted references
-    /// through PlayCharacterEffect293550.
+    /// The resident always-loaded row owns MODEL2/animation 1402. Initial
+    /// field entry admits it outside Run with the other rows
+    /// (load_always_data); live effects add ordinary counted references when
+    /// they play.
     pub(super) fn initialize_ground_water_resources(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -51,8 +52,8 @@ impl World {
         Ok(())
     }
 
-    /// Disabled294538 and destructor295D90 both delete the current native
-    /// instance and only then restore EC=-1. Failed teardown retains EC.
+    /// Disabling and destruction both delete the current instance and only
+    /// then clear the ripple slot to -1. Failed teardown retains the slot.
     pub(super) fn release_ground_water_effect(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -88,7 +89,7 @@ impl World {
         self.ground_water_effects_stage_selected(assets, interpreter, None, None)
     }
 
-    /// CharacterRun293C00 follows the native per-actor manager order.
+    /// The per-character run follows the per-actor manager order.
     /// Disabled cleanup precedes the inner slot0/collision/warmup gates.
     /// The outer manager's mode gate and shared warmup belong to its caller.
     pub(super) fn ground_water_effects_stage_selected(
@@ -129,7 +130,8 @@ impl World {
             };
             let root_y = origin.position.y;
             let local_yaw = origin.posture.yaw;
-            // GroundTypeData372380's only bit3+bit4 rows are14(D9)/15(39).
+            // The ground-type table's only bit 3 + bit 4 rows are 14 (0xD9)
+            // and 15 (0x39).
             let surface = if matches!(kind, 14 | 15) {
                 let mut ground = super::fall_ground::PreparedFallGround::new(self, assets)?;
                 let height = ground.water_surface_height(group)?;
@@ -172,7 +174,7 @@ impl World {
     ) -> io::Result<()> {
         let (effect, created) = if let Some(instance) = water.instance {
             // A missing instance remains latched until the qualifying
-            // condition ends, exactly295724..2C; it is not recreated here.
+            // condition ends; it is not recreated here.
             let Some(effect) = self.actors.find(WATER_CHARACTER, u32::from(instance)) else {
                 return Ok(());
             };
@@ -235,8 +237,8 @@ impl World {
                 roll: 0.0,
             };
             actor.rotate.set_chara_posture(posture);
-            //2956CC..E0 writes yaw into both controller quaternions, then
-            // applies the existing Rotate+80 offset to the actual root.
+            // The yaw goes into both controller quaternions, then the
+            // existing rotate offset is applied to the actual root.
             let offset = actor.rotate.offset;
             let quaternion = crate::dynamics::normalize(crate::dynamics::quaternion_multiply(
                 crate::dynamics::root_quaternion([0.0, yaw, 0.0]),

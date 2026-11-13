@@ -16,8 +16,8 @@ fn authored() -> Vec<u8> {
 fn prepare_001d38bc_uses_distinct_ring_and_colour_denominators() -> io::Result<()> {
     let filter = lycoris_render::wave_filter::WaveFilter::parse(&authored())?;
     let mesh = filter.mesh()?;
-    //1D38BC radial step1/(4-1);1D3B34 colour/phase fraction1/4.
-    //1D4F4C adds step on allfour passes, preserving last radius4/3.
+    // Radial step 1/(4-1); colour/phase fraction 1/4. The step is added on all
+    // four passes, preserving the last radius 4/3.
     assert_eq!(mesh.triangles.len(), 4 * 4 * 2);
     for vertex in &mesh.vertices {
         assert_eq!(vertex.source, vertex.destination);

@@ -7,7 +7,7 @@ use crate::{
 use std::io;
 
 fn step(held: u16) -> i32 {
-    // The native editors use R2, not L1, for their large-value modifier.
+    // The game's editors use R2, not L1, for their large-value modifier.
     match held & (R2 | R1) {
         0x0a00 => 1000,
         R2 => 100,
@@ -34,7 +34,7 @@ impl World {
                 "debug source names must cover IDs0..304",
             ));
         }
-        // DataCenter retains this mutable table across editor reopenings.
+        // The data centre retains this mutable table across editor reopenings.
         if self.debug_editors.source.is_none() {
             self.debug_editors.source = Some(source);
         }
@@ -88,8 +88,8 @@ impl World {
         }
         let mut editor = Editor::new(kind, character, roster);
         if kind == DebugEditorKind::BattleResult {
-            // CBattleResultSelect() 4646D0: cursor +38 = 1, choice +3C = -1,
-            // column +40 = 0. The choice is only read in column 1.
+            // A new battle-result select starts at cursor 1, choice -1,
+            // column 0. The choice is only read in column 1.
             editor.selected = 1;
         }
         self.debug_editors.active = Some(editor);
@@ -113,7 +113,7 @@ impl World {
         Some((editor.character, *person.prefix()))
     }
 
-    /// Yoko TaskEnd restoration occurs after the closing Scene Run has used
+    /// Yoko's task-end restoration occurs after the closing Scene Run has used
     /// its existing cause9 audio gate. The menu watcher calls this next Run.
     pub fn debug_editor_finish_close(&mut self) {
         if let Some(saved) = self.debug_editors.yoko_saved_flags.take() {
@@ -126,10 +126,10 @@ impl World {
         }
     }
 
-    /// Called once per simulation Run with the journaled raw PS2 pad words.
+    /// Called once per simulation Run with the journaled raw pad words.
     /// The Kame flag/value callbacks consume the surrounding menu's 12/3
-    /// schedule; the other editors own CDebugPadKeeperMenuSelect's 20/0 clock.
-    /// A true result is the native callback's close-menu result.
+    /// schedule; the other editors own the debug pad keeper's 20/0 clock.
+    /// A true result is the callback's close-menu result.
     pub fn debug_editor_run_pad(
         &mut self,
         interpreter: &mut Interpreter,
@@ -194,7 +194,7 @@ impl World {
 
         let close = match editor.kind {
             DebugEditorKind::BattleParameters => {
-                // GetPad calls both decisions in this order if both are set.
+                // The pad step takes both decisions in this order if both are set.
                 if repeated & LEFT != 0 {
                     self.debug_battle_change(interpreter, &editor, -step(held));
                 }
@@ -237,7 +237,7 @@ impl World {
                 edge & (CIRCLE | SELECT) != 0
             }
             DebugEditorKind::FriendList => {
-                // Generic GetPad dispatches Cross before Circle and edits
+                // The generic pad step dispatches Cross before Circle and edits
                 // before left/right. Process adds the accelerated row steps
                 // afterwards, so an edit plus R1+Down edits the first step.
                 if edge & CROSS != 0 {
@@ -276,20 +276,18 @@ impl World {
         close
     }
 
-    /// CBattleResultSelect::Process (debug 464060), its input half. GetPad
-    /// (464470) gives it the repeat word on the 20/0 clock for Up/Down and the
-    /// new-press word for Cross, Circle and Select. Column 0 picks the result
-    /// (win, lose, draw, game over), column 1 the reason; Cross on column 1
-    /// writes `(result << 8) + reason` to the result halfword (debug
-    /// Radi+0x320 = USA +0x31C, 4643D8..4643F4), which BattleLoop's next run
-    /// ends on. A true result closes the debug menu (FuncNishiBtlQuickExit
-    /// returns 1).
+    /// The battle-result select's input half: the repeat word on the 20/0
+    /// clock for Up/Down and the new-press word for Cross, Circle and Select.
+    /// Column 0 picks the result (win, lose, draw, game over), column 1 the
+    /// reason; Cross on column 1 writes `(result << 8) + reason` to the result
+    /// halfword, which the battle loop's next run ends on. A true result
+    /// closes the debug menu.
     fn debug_battle_result_run_pad(&mut self, editor: &mut Editor, held: u16, edge: u16) -> bool {
         let repeated = editor.repeat.run(held, edge);
         if repeated & UP != 0 && editor.selected >= 2 {
             editor.selected -= 1;
         }
-        // 464378..464398: both columns stop at row 4.
+        // Both columns stop at row 4.
         if repeated & DOWN != 0 && editor.selected < 4 {
             editor.selected += 1;
         }
@@ -353,8 +351,8 @@ impl World {
                     } else if editor.column < 9 {
                         editor.column += 1;
                     } else if editor.event_horizontal_offset < 0 {
-                        // Native0x46FE28 checks BGEZ; from its initialized0
-                        // this branch never scrolls the grid horizontally.
+                        // The test is `>= 0`; from its initial 0 this branch
+                        // never scrolls the grid horizontally.
                         editor.event_horizontal_offset += 1;
                     }
                 }
@@ -379,7 +377,7 @@ impl World {
                         editor.event_value_editing = true;
                     }
                 } else {
-                    // Four independent native assignments; later masks win.
+                    // Four independent assignments; later masks win.
                     let delta = if held & L2 != 0 {
                         10_000
                     } else if held & L1 != 0 {
@@ -542,7 +540,7 @@ impl World {
             4 => {
                 if row < 4 {
                     let target = &mut interpreter.values.global[(22 + row) as usize];
-                    // Native lw/sign-extended word -> signed64 addition.
+                    // A lw/sign-extended word -> signed64 addition.
                     *target = (i64::from(*target as i32) + i64::from(delta))
                         .clamp(0, i64::from(i32::MAX)) as u32;
                 } else {
@@ -560,7 +558,7 @@ impl World {
         let mut frame = DebugEditorFrame::new(e.kind);
         match e.kind {
             DebugEditorKind::EventFlags => {
-                // Phase0 clears the native text caches and initializes its
+                // The first step clears the text caches and initializes its
                 // navigation, then returns without drawing. The following
                 // Run fills this display domain before applying flag edits.
                 let Some(flags) = e.event_flags_display.as_ref() else {
@@ -683,7 +681,7 @@ impl World {
                 });
             }
             DebugEditorKind::BattleResult => {
-                // CBattleResultSelect::Process 464088..464340.
+                // The battle-result select's drawing half.
                 frame.text(20, 20, WHITE, "battle result select");
                 for (row, name) in BATTLE_RESULT_NAMES.iter().enumerate() {
                     let color = if e.column != 0 && e.top == row {
@@ -700,8 +698,8 @@ impl World {
                         frame.text(240, 40 + 18 * row as u16, WHITE, *name);
                     }
                 }
-                // The cursor grows with Radi+0x168 bits 4..5 (the frame
-                // count): ">", ">>", ">>>", ">>".
+                // The cursor grows with the frame count's bits 4..5:
+                // ">", ">>", ">>>", ">>".
                 let cursor = [">", ">>", ">>>", ">>"][((self.tick() >> 4) & 3) as usize];
                 frame.text(
                     if e.column == 0 { 60 } else { 200 },
@@ -779,7 +777,7 @@ impl World {
                             }
                         }
                     }
-                    // Native CText scrollbar: an underscore at each endpoint,
+                    // The text scrollbar: an underscore at each endpoint,
                     // vertical bars on twelve-unit centers between them.
                     frame.text(597, 50, WHITE, "_");
                     let count = e.roster.len().max(1) as f32;

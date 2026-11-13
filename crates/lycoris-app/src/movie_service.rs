@@ -37,15 +37,11 @@ use std::{
 pub const MOVIE_SOURCE_CHUNK_BYTES: u64 = 0x90000;
 
 pub const VIDEO_FRAME_QUEUE_DEPTH: usize = 8;
-/// Host-side compressed PES lead. This is separate from the decoded-picture
-/// slots: retail PSS interleaves audio after runs of video PES, so three
-/// packets made the source worker stall behind presentation and left the shared
-/// audio endpoint empty between bursts. Sixty-four packets — about a third of a
-/// second — were then too few for the opposite case: while the source worker
-/// waits for audio room it produces no video at all, and the compressed lead is
-/// the only thing the decoder can live on until it resumes. Two thousand
-/// length-bounded packets hold the whole read-ahead the audio queue permits
-/// (about 8 s, ~8 MiB at this game's ~4 KiB packets).
+/// Host-side compressed PES lead, separate from the decoded-picture slots. The
+/// game's PSS files interleave audio after runs of video PES, and while the
+/// source worker waits for audio room the compressed lead is all the decoder
+/// has. Two thousand length-bounded packets hold the whole read-ahead the audio
+/// queue permits (about 8 s, ~8 MiB at this game's ~4 KiB packets).
 pub const VIDEO_PACKET_QUEUE_DEPTH: usize = 2048;
 
 pub const AUDIO_BLOCK_QUEUE_DEPTH: usize = 384;
@@ -55,17 +51,11 @@ pub const AUDIO_BLOCK_QUEUE_DEPTH: usize = 384;
 /// corpus's 30/1.
 ///
 /// The single source worker reads the file in its own interleave order, and
-/// the long SAC movies do not keep their sound near their pictures: retail
-/// movies 8 and 9 (and the Remix ISO's 5, 7 and 9) carry their audio up to
-/// 39 s ahead of the video it accompanies, the lead rising steadily through
-/// the movie and falling back only in the final stretch, which is all video.
-/// A worker that waited for room in [`AUDIO_BLOCK_QUEUE_DEPTH`] (about 8 s of
-/// SAC) stopped reading pictures once that lead passed the queue: the decoder
-/// starved, the presenter fell further behind the audio clock every second and
-/// skipped, and it caught up only when the file's audio ran out near the end.
-/// While the decoder is short of compressed pictures the worker now sets the
-/// decoded audio aside and keeps reading; the endpoint still receives every
-/// block, in order.
+/// the long SAC movies (8 and 9, and others on modded discs) carry their
+/// audio up to 39 s ahead of the video, beyond [`AUDIO_BLOCK_QUEUE_DEPTH`]
+/// (about 8 s). While the decoder is short of compressed pictures the worker
+/// sets decoded audio aside and keeps reading; the endpoint still receives
+/// every block, in order.
 pub const MOVIE_VIDEO_LEAD_PICTURES: u64 = 90;
 
 /// Decoded audio frames the source worker may hold beyond the bounded queue
@@ -300,7 +290,7 @@ pub struct MovieStatus {
     /// device counters can no longer hide a silent stream. See
     /// [`MovieAudioLevel`].
     pub audio_level: MovieAudioLevel,
-    /// The active codec has received its console-defined minimum compressed
+    /// The active codec has received its format-defined minimum compressed
     /// input. This is never inferred from decoded frame counts.
     pub audio_primed: bool,
     pub video_packets_queue: QueueStatus,
@@ -401,11 +391,10 @@ pub struct MovieVideoFrame {
     pub pts: Timestamp90Khz,
     pub width: u16,
     pub height: u16,
-    /// Console-IPU converted, opaque pixels, ready for the presentation
-    /// texture. The colour conversion runs on the movie video worker:
-    /// it is the picture's own cost, and paying it on the UI thread made the
-    /// presenter the slowest stage of a movie and stalled the decoder behind
-    /// the two ready-picture slots.
+    /// IPU-converted, opaque pixels, ready for the presentation texture. The
+    /// colour conversion runs on the movie video worker as the picture's own
+    /// cost, so the presenter does not stall the decoder behind the two
+    /// ready-picture slots.
     pub pixels: Box<[egui::Color32]>,
 }
 
@@ -435,10 +424,9 @@ pub fn yuv420_bt601_limited(
     // inner loop indexes nothing that can be out of range. This is arithmetic
     // identity, not an approximation: every table entry is the expression the
     // per-pixel form computed, including the arithmetic shift of a negative
-    // product. Measured on the decoder thread at 640x448: 2.85 ms per picture
-    // before, 2.41 ms after. The rest is the memory this stage moves — 430 KiB
-    // of planes read and 1.1 MiB of pixels written per picture — which no
-    // arithmetic change can remove.
+    // product. The rest of the cost is the memory this stage moves — 430 KiB
+    // of planes read and 1.1 MiB of pixels written per 640x448 picture — which
+    // no arithmetic change can remove.
     let luma: [i32; 256] = std::array::from_fn(|value| {
         let y = (value as i32 - 16).max(0);
         (0x95 * y) >> 6
@@ -1101,7 +1089,8 @@ impl MovieService {
         true
     }
 
-    /// Share the decoder pause latch with the simulation worker so an accuracy stop does not wait for the next window pass.
+    /// Share the decoder pause latch with the simulation worker so an accuracy
+    /// stop does not wait for the next window pass.
     pub fn pause_flag(&self) -> Option<Arc<AtomicBool>> {
         self.runtime
             .as_ref()
@@ -2242,7 +2231,7 @@ fn sac_allocation_failure() -> MovieFailure {
 }
 
 /// What happens to one decoded picture, in display order: output index → PTS,
-/// the seek skip, the console-IPU conversion and the bounded, cancellable
+/// the seek skip, the IPU colour conversion and the bounded, cancellable
 /// send, with the timing histograms and probes.
 struct PicturePublisher<'a> {
     epoch: u64,
@@ -2490,13 +2479,13 @@ fn builtin_outcome(
     })
 }
 
-/// One decoder-thread row per picture, for the per-frame lag investigation.
+/// One decoder-thread row per picture, for frame-timing diagnosis.
 ///
 /// Off unless `LYCORIS_CADENCE_PROBE` names a file. It is a diagnostic, never
 /// a gate figure, and nothing reads it back into the pipeline.
 /// `LYCORIS_MOVIE_PIXEL_HASH` additionally names one picture index whose
-/// converted pixels are summed, so a before/after pair can prove the console
-/// IPU conversion produced the identical picture and only its timing moved.
+/// converted pixels are summed, so a before/after pair can show the IPU
+/// conversion produced the identical picture and only its timing moved.
 fn trace_decoded_picture(index: u64, convert: Duration, pixels: &[egui::Color32]) {
     if !crate::metrics::cadence_probe::enabled() {
         return;

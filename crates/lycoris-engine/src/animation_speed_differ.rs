@@ -1,7 +1,8 @@
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AnimationSpeedFromDiffer {
-    /// Sub-manager 22's per-character record +0x20.
+    /// Displacement per tick that plays the animation at speed 1; zero
+    /// disables the speed.
     pub rate: f32,
 }
 
@@ -11,7 +12,7 @@ impl AnimationSpeedFromDiffer {
     }
 
     /// The command has already checked the sub-manager/record; negative source
-    /// values are made positive by the native producer before this store.
+    /// values are stored as positive.
     pub fn set_rate(&mut self, value: f32) {
         self.rate = value.abs();
     }

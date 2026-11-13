@@ -1,6 +1,6 @@
-//! USA tactics histories (3D4B30..3D545C). Permanent orders have two
-//! history slots; temporary and once orders share one slot. Native process
-//! visits every history, including inactive permanent histories.
+//! Tactics histories. Permanent orders have two history slots; temporary and
+//! once orders share one slot. Processing visits every history, including
+//! inactive permanent histories.
 use crate::actors::ActorId;
 use std::{io, mem::size_of};
 
@@ -51,7 +51,7 @@ pub struct TacticsActorFacts {
     pub controlled_hero: bool,
     pub hp_percent: f32,
     pub ailment: u8,
-    /// LastDamageInfo word +14, the monotonically updated damage serial.
+    /// The last damage record's monotonically updated damage serial.
     pub support_count: Option<u32>,
     pub position: [f32; 3],
 }
@@ -95,7 +95,7 @@ pub trait TacticsHost {
 #[serde(default)]
 pub struct TacticsUser {
     next_serial: u64,
-    /// Oldest to newest, matching native first/back traversal.
+    /// Oldest to newest, matching the game's first/back traversal.
     pub permanent: Vec<TacticsHistory>,
     pub temporary: Vec<TacticsHistory>,
 }
@@ -254,8 +254,8 @@ impl TacticsHistory {
                                     let target = targets.get(*cursor).copied().ok_or_else(|| invalid("native GoToFar dereferences an empty other-team search"))?;
                                     let point = host.closest_point(target, owner.position)?;
                                     *cursor += 1;
-                                    // GoToFar::BreachCheck 3D4560..3D45A0: VU0
-                                    // `vsub` owner - point, VSQRT, `c.le.s` 300.
+                                    // Breach check: VU0 owner - point, its
+                                    // length, then `<= 300` in EE float.
                                     use crate::fall_control::ee;
                                     let delta = std::array::from_fn::<_, 3, _>(|i| {
                                         ee::sub(owner.position[i], point[i])
@@ -403,8 +403,8 @@ impl TacticsUser {
         }
         let old = self.active_identity();
         for group in [&mut self.permanent, &mut self.temporary] {
-            // Native GetFirst follows newest-to-oldest; deleting the active
-            // entry may activate the preceding entry before its own Process.
+            // The first entry is the newest; deleting the active entry may
+            // activate the preceding entry before it is processed.
             for index in (0..group.len()).rev() {
                 group[index].process(actor, sync, host)?;
                 if group[index].finished {
@@ -498,7 +498,7 @@ fn fold_optional_actor(actor: Option<ActorId>, fold: &mut impl FnMut(u32)) {
     }
 }
 
-/// Native reply priorities keep the first recipient on ties.
+/// Reply priorities keep the first recipient on ties.
 pub fn reply_for(result: i32) -> Option<(u16, u8)> {
     match result {
         0 => Some((0xcc, 1)),
@@ -588,7 +588,7 @@ mod tests {
         );
     }
     #[test]
-    fn duplicate_orders_are_native_distinct_history_entries() {
+    fn duplicate_orders_are_distinct_history_entries() {
         let mut user = TacticsUser::default();
         let mut host = Host::default();
         for _ in 0..2 {

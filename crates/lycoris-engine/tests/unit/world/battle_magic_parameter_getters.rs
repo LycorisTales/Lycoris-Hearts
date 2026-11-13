@@ -1,5 +1,5 @@
-//! USA CharaPara51/52/53 as used by original e33#3.1/27 magic motion.
-//! The latter two read the parked ring at +A0/+2F0, not running +C0.
+//! Character parameter codes 51/52/53 as e33#3.1/27's magic motion uses them.
+//! The latter two read the parked ring, not the running one.
 use super::*;
 use crate::{
     actors::CreateOutcome,
@@ -93,7 +93,7 @@ fn queue_after_running(world: &mut World, actor: ActorId) -> io::Result<()> {
         },
         1.0,
     )?;
-    // AttachData stores only a halfword: this selects kind5 despite the
+    // Attaching stores only a halfword: this selects kind 5 despite the
     // independent high word. The running clip and active controller differ.
     actor.set_animation_slot(3, 0xabcd_1401);
     actor.animation.motion_active_slot = 7;
@@ -164,9 +164,9 @@ fn run(
 }
 
 fn authored_reads() -> Vec<u32> {
-    // Original 33 kind3/list1 FAS motion13, EVD member27:
+    // e33 kind 3/list 1 FAS motion 13, EVD member 27:
     // +100 [210,3F0,33000000], +314 [210,1,34000000],
-    // +334 [210,1,35000000]. Copies retain each result before reuse.
+    // +334 [210,1,35000000]. Copies keep each result before reuse.
     vec![
         0x8000_0314,
         0x0000_0210,

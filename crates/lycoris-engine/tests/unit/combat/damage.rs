@@ -113,7 +113,7 @@ fn physical_hit_thresholds_include_equal_rolls_and_preserve_miss_result() -> io:
 }
 
 #[test]
-fn every_native_hit_check_bypass_omits_its_rng_draw() -> io::Result<()> {
+fn every_hit_check_bypass_omits_its_rng_draw() -> io::Result<()> {
     let base = input();
     let mut no_owner = base;
     no_owner.owner = None;
@@ -196,7 +196,7 @@ fn guard_chain_and_guard_break_round_after_the_common_integer_damage() -> io::Re
 }
 
 #[test]
-fn retail_elements_change_damage_for_matching_opposed_and_other_pairs() -> io::Result<()> {
+fn elements_change_damage_for_matching_opposed_and_other_pairs() -> io::Result<()> {
     for (attack, defence, damage) in [(1, 1, 49), (1, 4, 137), (2, 3, 137), (1, 2, 98), (0, 4, 98)]
     {
         let mut case = input();
@@ -222,7 +222,7 @@ fn guarded_scaled_damage_does_not_divide_by_level() -> io::Result<()> {
 }
 
 #[test]
-fn seeded_branches_preserve_exact_native_rng_state() -> io::Result<()> {
+fn seeded_branches_preserve_exact_rng_state() -> io::Result<()> {
     let mut normal = input();
     normal.attacker.attack = 999;
     normal.target.defence = 0;

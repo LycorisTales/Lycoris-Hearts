@@ -3,8 +3,8 @@ use super::{ActorAnimation, PoseSnapshot};
 
 impl PoseSnapshot {
     /// Character placement owns root position/posture; the model object's
-    /// retained +40 owns its scale (e.g. Line.Run USA38FA64). Apply it once
-    /// before posing children, without importing category3's authored PRS.
+    /// retained scale owns its scale. Apply it once before posing children,
+    /// without importing category 3's authored PRS.
     pub(crate) fn scale_runtime_root(
         &self,
         mut root: crate::dynamics::Matrix,

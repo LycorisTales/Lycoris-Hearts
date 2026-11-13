@@ -1,6 +1,6 @@
-//! USA2F3338..3380: vibration CheckLoading is a global file predicate.
-//! These controlled native status cuts do not manufacture a disc-read timer
-//! or qualify positive Command80 metadata; startup and its refusal are real.
+//! The vibration loading check is a global file predicate. These controlled
+//! status cuts do not manufacture a disc-read timer or qualify positive
+//! command 0x80 metadata; startup and its refusal are real.
 use super::*;
 use crate::{accuracy::AccuracyPolicy, checkpoint::WorldState, world::PlaybackPolicy};
 use lycoris_core::GameBuild;
@@ -24,7 +24,7 @@ fn wait() -> TriggerRecord {
 }
 
 #[test]
-fn checkpoint_preserves_both_native_loading_causes_and_the_ready_cut() -> io::Result<()> {
+fn checkpoint_preserves_both_loading_causes_and_the_ready_cut() -> io::Result<()> {
     let mut world = strict_world();
     world.set_tick(31);
     world.vibration_sources.global_file_status = 2;
@@ -34,7 +34,7 @@ fn checkpoint_preserves_both_native_loading_causes_and_the_ready_cut() -> io::Re
     let saved = WorldState::capture(&world);
     let saved_digest = world.seeded_digest("vibration-loading-cut".into());
     let complete = |world: &mut World, record: &mut TriggerRecord| {
-        // Native raw-ready4 clears file reads; player state2 remains busy.
+        // Raw ready state 4 clears file reads; player state 2 remains busy.
         world.set_tick(32);
         world.vibration_sources.global_file_status = 4;
         world.vibration.player.load_flags = 2;
@@ -64,7 +64,7 @@ fn checkpoint_preserves_both_native_loading_causes_and_the_ready_cut() -> io::Re
     Ok(())
 }
 
-/// USA CVariousTrigger::Checking 2F38F0..2F3964: type 5 flags 2/4 hold while
+/// The trigger check: type 5 flags 2/4 hold while
 /// the camera/target position vibration list that opcode 0x57 fills is non-empty.
 #[test]
 fn camera_wait_holds_on_the_vibration_lists_0x57_fills() {

@@ -137,7 +137,7 @@ fn roll_kind_rotates_the_basis_about_the_view_axis() -> io::Result<()> {
             "forward column",
         )?;
     }
-    // MakeLookAtMatrix's [[c, s], [-s, c]]: a quarter turn takes right onto
+    // The look-at matrix's [[c, s], [-s, c]]: a quarter turn takes right onto
     // -down and down onto right.
     for lane in 0..3 {
         close(
@@ -300,7 +300,7 @@ fn camera_command_decode() -> io::Result<()> {
     }
     close(*first, -1.0, 0.0, "0x59 first")?;
     close(*frames, 0.0, 0.0, "0x59 frames")?;
-    // 0x56 hands the operand words straight through as RCM_MVINFO records.
+    // 0x56 hands the operand words straight through as camera move-info records.
     let current = camera::decode_camera_command(
         &command(0x56, 0x00, &[0x0014_000a, 0x003c_001e]),
         &mut diagnostics,
@@ -321,13 +321,13 @@ fn camera_command_decode() -> io::Result<()> {
     {
         return Err(io::Error::other("0x58 decode"));
     }
-    // 0x51 modes 2 and 4 raise SetError 0x5D.
+    // 0x51 modes 2 and 4 raise error 0x5D.
     let mut refusals = Vec::new();
     let refused = camera::decode_camera_command(&command(0x51, 0x02, &[]), &mut refusals)?;
     if !refusals.contains(&CameraDiagnostic::SetModeRefused(2)) {
         return Err(io::Error::other("0x51 mode 2 was not refused"));
     }
-    // ...and return before SetInstantMode (USA 2D76C0).
+    // ...and return before setting the instant mode.
     if !refused.is_empty() {
         return Err(io::Error::other("0x51 mode 2 still cuts"));
     }
@@ -335,7 +335,7 @@ fn camera_command_decode() -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// The widescreen option, as the console's own value
+// The widescreen option, as the game's own value
 // ---------------------------------------------------------------------------
 
 /// A session's option is the byte, and `PlaybackPolicy::widescreen` is the same

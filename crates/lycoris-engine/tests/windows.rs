@@ -38,7 +38,7 @@ fn the_box_needs_twenty_two_runs_before_it_reads_the_pad() {
 }
 
 #[test]
-fn message_box_cursor_uses_usa_six_frame_slide_and_keeps_cancel_geometry() {
+fn message_box_cursor_uses_a_six_frame_slide_and_keeps_cancel_geometry() {
     let mut window = MessageBoxWindow::new(MessageBoxParam {
         kind: box_kind::CHOICE_CANCELABLE,
         ..MessageBoxParam::defaults()
@@ -64,7 +64,7 @@ fn message_box_cursor_uses_usa_six_frame_slide_and_keeps_cancel_geometry() {
     }
     assert!(
         window.accepting_input(),
-        "native controller releases at its six-frame endpoint"
+        "the controller releases at its six-frame endpoint"
     );
     window.run(1.0, Some(WindowInput::Cancel), &mut se);
     assert_eq!(window.stage, box_stage::CLOSING);
@@ -100,7 +100,7 @@ fn the_501_1_poll_reads_minus_one_before_the_window_exists() -> io::Result<()> {
     assert_eq!(manager.result, -1);
     manager.send(1, 20, message::OPEN, None);
     manager.send(1, 20, message::PUBLISH_RESULT, None);
-    assert_eq!(manager.result, 0, "0x00344790");
+    assert_eq!(manager.result, 0, "an open window publishes 0");
     // The overlay gate is still unowned, and it is the only refusal a class
     // with a manager program records.
     let reasons: Vec<RefusalReason> = manager.refusals().iter().map(|row| row.reason).collect();
@@ -140,7 +140,7 @@ fn the_808_1_box_sizes_itself_from_its_own_text() {
     assert_eq!(layout.frame, [589, 164]);
     // 24 from the frame's left edge, plus half the emblem.
     assert_eq!(layout.emblem_offset, [24 + 32 - 294, 0]);
-    // `+0x79 == 1` is the first emblem of the strip, so no slide.
+    // Emblem 1 is the first of the strip, so no slide.
     assert_eq!(layout.emblem_u_shift, 0);
     assert!(!layout.frame_alternate_clut);
     // 16 inside the frame, then past the emblem and 16 again.
@@ -159,7 +159,7 @@ fn the_808_1_box_sizes_itself_from_its_own_text() {
 
 #[test]
 fn a_plain_one_line_box_has_no_option_gap() {
-    // USA 2FEB64: +0x7A != 2 skips the option list and the + 12 at 2FF1C0.
+    // A box that is not an option box skips the option list and its + 12.
     let main = window::BoxTextBlock {
         width: 200,
         lines: 1,

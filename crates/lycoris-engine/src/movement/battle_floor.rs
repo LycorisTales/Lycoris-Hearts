@@ -1,7 +1,7 @@
-//! USA resident CharacterRun_Battle2 (29FDA0), distinct from Field 2A24F0.
-//! Contact uses live root X/Z circles, and LandscapeInfo probes Y-200. The
-//! character's grounded bit selects the final raw height comparison; airborne
-//! motion still publishes terrain for Fall without being snapped to it.
+//! The battle character run, distinct from the field one. Contact uses live
+//! root X/Z circles, and the landscape probe starts at Y-200. The character's
+//! grounded bit selects the final raw height comparison; airborne motion
+//! still publishes terrain for Fall without being snapped to it.
 use super::{Diagnostics, FOLLOW_OFF_HEIGHT, FloorFollow, FloorInput, FloorOutcome};
 use crate::combat::movement::LandscapeLine;
 use std::io;
@@ -26,12 +26,12 @@ impl Default for FloorSnapshot {
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BattleFloorState {
-    /// Collision+10..3F; its first three words also have the public Field views.
+    /// The current ground payload; its first three words also have the public Field views.
     pub payload: [u32; 12],
-    /// Collision+70/+80/+B0 and +C0/+D0/+100 respectively.
+    /// The last accepted floor sample; `walkable` holds the last walkable one.
     pub accepted: FloorSnapshot,
     pub walkable: FloorSnapshot,
-    /// Character+0C bit8 and Collision+68 bits3/4.
+    /// Ground contact: the character's grounded bit and the collision's contact bits.
     pub contact: bool,
     pub boundary_corrected: bool,
     pub no_hit_back: bool,
@@ -84,7 +84,7 @@ pub trait BattleGroundQuery {
 pub struct BattleBody {
     pub slot: usize,
     pub position: [f32; 3],
-    /// Collision+104 (prepared RTA movement-volume radius), not the RCAD walk box.
+    /// The prepared RTA movement-volume radius, not the RCAD walk box.
     pub radius: f32,
     pub eligible: bool,
     pub team: Option<u8>,
@@ -119,7 +119,7 @@ fn contacts(body: BattleBody, point: [f32; 3], bodies: &[BattleBody]) -> Option<
     })
 }
 
-/// CCalcAvrNormal 2A7790 sums raw directions, retaining the largest depth.
+/// Sums raw directions, retaining the largest depth.
 fn average_normal(
     body: BattleBody,
     point: [f32; 3],
@@ -172,7 +172,7 @@ fn xz(point: [f32; 3]) -> [f32; 2] {
     [point[0], point[2]]
 }
 
-/// NoSlip::Sub1 2A62B0 and Slip::Sub1 2A6C30 share this directed-edge test.
+/// The no-slip and slip paths share this directed-edge test.
 fn blocking_plane(
     line: &LandscapeLine,
     from: [f32; 2],
@@ -273,7 +273,7 @@ fn landscape_info<Q: BattleGroundQuery + ?Sized>(
     query: &mut Q,
     point: [f32; 3],
 ) -> io::Result<BattleHeight> {
-    // CLandscapeInfo::Init 2A7DC0 adds resident32E010 [0,-200,0,0].
+    // The probe adds [0, -200, 0, 0].
     let info = query.battle_height([point[0], point[1] - 200.0, point[2]])?;
     Ok(if info.accepted {
         info
@@ -322,7 +322,7 @@ fn no_slip<Q: BattleGroundQuery + ?Sized>(
     } else {
         to
     };
-    // Native does not initialize local LandscapeInfo when both points are
+    // The local landscape result is uninitialized when both points are
     // blocked. Portable undefined-scratch policy: rejected zero payload.
     Ok(Correction {
         status,
@@ -394,8 +394,8 @@ pub fn character_run_battle<Q: BattleGroundQuery + ?Sized>(
             let dx = candidate[0] - current[0];
             let dy = candidate[1] - current[1];
             let dz = candidate[2] - current[2];
-            // Battle2 2A0338..2A034C groups X/Y before adding Z. The strict
-            // threshold can distinguish this from an X/Z-first sum.
+            // The sum groups X/Y before adding Z. The strict threshold can
+            // distinguish this from an X/Z-first sum.
             dz * dz + (dx * dx + dy * dy) < f32::from_bits(0x3a83_126f)
         };
         if no_push {
@@ -474,7 +474,7 @@ pub fn character_run_battle<Q: BattleGroundQuery + ?Sized>(
                 follow.climb_limit
             };
             follow.unlimited_once = false;
-            // USA2A0E34..44 compares the raw difference, with no sync division.
+            // Compares the raw difference, with no sync division.
             if height - candidate[1] < limit {
                 candidate[1] = height;
             }

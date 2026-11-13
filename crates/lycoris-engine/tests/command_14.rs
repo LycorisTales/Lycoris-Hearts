@@ -167,7 +167,7 @@ fn in_range_parameter_selectors_are_recorded_with_their_state() -> io::Result<()
         fixture.values.global[3], 0xaaaa,
         "an unowned read must not overwrite the destination"
     );
-    // Native item getters and system selector 6 have inert store arms.
+    // The item getters and system selector 6 have inert store arms.
     for input in [
         [control(0, 4, 15), 0x0200_0005, 123],
         [control(0, 3, 15), 6, 1],
@@ -233,14 +233,14 @@ fn run_script(words: &[u32]) -> io::Result<(Interpreter, Host)> {
     Ok((interpreter, host))
 }
 
-/// The interpreter owns `SCR_DATA+0x60`/`+0x70`, so store kind 5 executes for
-/// real and reports nothing.
+/// The interpreter owns the script slot's position and angle stores, so store
+/// kind 5 executes for real and reports nothing.
 #[test]
 fn the_interpreter_executes_the_script_slot_store() -> io::Result<()> {
     let (interpreter, host) = run_script(&[
         0,
         0,
-        // 1013 index 0 <- 90, i.e. pi/2 radians into SCR_DATA+0x70.
+        // 1013 index 0 <- 90, i.e. pi/2 radians into the angle store.
         header(0x14, 3, 0, true),
         control(0, 5, 15),
         0x0000_03f5,
@@ -270,14 +270,14 @@ fn the_interpreter_executes_the_script_slot_store() -> io::Result<()> {
     Ok(())
 }
 
-/// USA Command_14 2CC468..2CC4A8: a kind-5 read is cvt.w.s of one word of the
-/// vector GetAbstractionStandPosNumber writes; 1011 is the caller's +0x60.
+/// In command 0x14 a kind-5 read is cvt.w.s of one word of the stand-position
+/// vector; 1011 is the caller's position store.
 #[test]
 fn a_stand_read_takes_one_word_of_the_written_vector() -> io::Result<()> {
     let (interpreter, _) = run_script(&[
         0,
         0,
-        // 1011 index 1 <- 7, i.e. SCR_DATA+0x64 = 7.0.
+        // 1011 index 1 <- 7, i.e. position y = 7.0.
         header(0x14, 3, 0, true),
         control(0, 5, 15),
         0x0100_03f3,

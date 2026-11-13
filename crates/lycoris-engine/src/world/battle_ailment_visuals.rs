@@ -51,10 +51,9 @@ impl World {
         op: AilmentOp,
     ) -> io::Result<()> {
         let effect = control.effect.filter(|id| self.actors.get(*id).is_some());
-        // Myopia's mosaic filter is the controller's own +0x28 object, not a
-        // part of its effect character +0xC: Process (USA 3B1D80..3B1E34)
-        // builds it without testing +0xC, and SetNeglect (3B1CA8) tests only
-        // +0x28 before the base no-render write.
+        // Myopia's mosaic filter is the controller's own object, not a part of
+        // its effect character: it is built without testing the effect, and
+        // neglect tests only the filter before the base no-render write.
         if control.ailment == 8 {
             match op {
                 AilmentOp::VisualSetup(8) => {
@@ -111,18 +110,14 @@ impl World {
             AilmentOp::VisualRun(3) => self.battle_freeze_face(assets, owner, effect, control)?,
             AilmentOp::VisualRun(5) => self.battle_stone_base(assets, owner, effect)?,
             AilmentOp::VisualRun(8) => {
-                // Process (USA 3B1FA0..3B20E4), every frame the effect (+0xC)
-                // and the owner's LOOK object (+0x24, GetOwnerObject at
-                // stage0) both live: the LOOK object's world translation
-                // (+0x9C/+0xAC/+0xBC, made first when dirty) pulled toward the
-                // current camera's (gpCameraManager+0x94): `sub.s` camera -
-                // LOOK, CVector::Normalize3, `mul.s` 100, `add.s` LOOK, then
-                // SetCharaPosition, so the mosaic sits on the owner's face.
-                // The point in front of the camera is CMyopiaEmitterSynchronizer's,
-                // which only the controlled hero's cure builds
-                // (`battle_myopia_cure`); placing every blinded character's
-                // effect there drew another member's head mosaic across the
-                // middle of the screen.
+                // Every frame the effect and the owner's LOOK object both live, the
+                // LOOK object's world translation (made first when dirty) is pulled
+                // toward the current camera's: `sub.s` camera - LOOK, normalized,
+                // `mul.s` 100, `add.s` LOOK, then placed there, so the mosaic sits
+                // on the owner's face. The point in front of the camera belongs to
+                // the hero's cure synchronizer only (`battle_myopia_cure`); placing
+                // every blinded character's effect there would draw another
+                // member's head mosaic across the middle of the screen.
                 use crate::fall_control::ee;
                 let look = self
                     .battle_ailment_node(assets, owner, &crate::world::look_bone_name())?
@@ -155,8 +150,8 @@ impl World {
                         self.battle_ailment_node(assets, effect, &name)?
                     {
                         let position = [matrix[0][3], matrix[1][3], matrix[2][3]];
-                        // CMidgetFall ctor 3B45A4..3B4608: `sub.s` node -
-                        // parent, CVector::Normalize3 1EB6A0, `mul.s` 4.
+                        // Shrinking-fall setup: `sub.s` node - parent,
+                        // normalized, `mul.s` 4.
                         let mut velocity = parent.map_or([0.0; 3], |parent| {
                             normalize3(std::array::from_fn(|axis| {
                                 crate::fall_control::ee::sub(position[axis], parent[axis][3])
@@ -179,7 +174,7 @@ impl World {
             }
             AilmentOp::VisualCure(8) => self.battle_myopia_cure(assets, owner, effect)?,
             AilmentOp::Scale(mode) if control.ailment == 3 => {
-                // Freeze3B3850 scales snowface01 relative to the base effect.
+                // Freeze scales snowface01 relative to the base effect.
                 let rate = self.battle_visual_scale(assets, effect, mode)?;
                 if rate != 1.0 {
                     let name = node_name(b"snowface01");
@@ -264,8 +259,7 @@ impl World {
         };
         let root = actor.hierarchy_root();
         let mut position = [root[0][3], root[1][3], root[2][3]];
-        // BaseObjectSetting 3B2AB0..3B2AE4: the rotation is the model
-        // handler's (+0xA4 -> +0x5C) +0x30 quaternion, (0, 0, 0, 1) without
+        // The rotation is the model handler's quaternion, (0, 0, 0, 1) without
         // one.
         let rotation = super::fall_control::handler_quaternion(actor);
         let mut scale = [1.0; 3];
@@ -274,13 +268,12 @@ impl World {
             .then_some(actor.camera_walk)
             .flatten()
         {
-            // 3B2B08..3B2B18: CQuaternion::ToEuler 1EA360 of that quaternion,
-            // its y lane into GetMoveCollisionPosition.
+            // That quaternion's Euler y lane goes into the move-collision
+            // position.
             let yaw = crate::particles::frame::quaternion_to_euler(rotation)[1];
             position = crate::movement::move_collision_position(position, walk.volume(), yaw);
-            // BaseObjectSetting 3B2B8C..3B2BF4: `add.s` 30 + +0x10, `div.s`
-            // 50; `div.s` +4 / 170, `sub.s` 1, `mul.s` 0.5 *, `add.s` 1 +;
-            // `add.s` 30 + +0x14, `div.s` 50.
+            // `add.s` 30 + half x, `div.s` 50; `div.s` height / 170, `sub.s` 1,
+            // `mul.s` 0.5 *, `add.s` 1 +; `add.s` 30 + half z, `div.s` 50.
             use crate::fall_control::ee;
             scale = [
                 ee::div(ee::add(30.0, walk.half_x), 50.0),
@@ -336,9 +329,8 @@ impl World {
             .as_ref()
             .ok_or_else(|| io::Error::other("Freeze has no live camera"))?
             .eye;
-        // Freeze Process 3B3BF8..3B3CB0: CVector::LookAt 1EAEE0 (angle 0)
-        // from the snow face's world translation to the camera's, and
-        // GetEuler 1EAC50 of the owner's LOOK +0x90.
+        // Look from the snow face's world translation to the camera's (angle
+        // 0), and take the Euler angles of the owner's LOOK world matrix.
         let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
         let (pitch, yaw) = crate::movement::look_at(origin, eye);
         let mut angles = [pitch, yaw, 0.0];
@@ -394,14 +386,12 @@ impl World {
             return Ok(false);
         };
         if let Some(parent) = parent {
-            // The world-transform construction of Stone BaseObjectSetting
-            // 3B2C28..3B2D7C (Freeze Process 3B3E68.., MidgetFall Run
-            // 3B42F4 for the position): VU0 micro 0x5A inverse of the
-            // parent's +0x90; the position (w 1.0, 3B2C74) by the
-            // lane-ordered row dot; FromMatrix 1E8720 of the inverse, the
-            // VU0 product rotation (x) that (rotation first), CQuaternion::
-            // Normalize (micro 0xCE); micro 0xFE parent column lengths and
-            // `div.s` scale / length per lane.
+            // The world-transform construction shared by the stone base, freeze
+            // and shrinking-fall position: VU0 micro 0x5A inverse of the
+            // parent's world matrix; the position (w 1.0) by the lane-ordered
+            // row dot; a quaternion from the inverse, the VU0 product rotation
+            // (x) that (rotation first), normalized (micro 0xCE); micro 0xFE
+            // parent column lengths and `div.s` scale / length per lane.
             let inverse = crate::vu0::micro_inverse(parent);
             position = position.map(|point| {
                 crate::vu0::row_dot_point(&inverse, [point[0], point[1], point[2], 1.0])
@@ -420,7 +410,7 @@ impl World {
         self.battle_set_visual_node_transform(assets, actor, name, position, rotation, scale)
     }
 
-    /// CMidgetFall3B4140 uses integer substeps and preserves its fractional
+    /// The shrinking fall uses integer substeps and preserves its fractional
     /// accumulator. It continues writing the node while paused/character-halted.
     pub(crate) fn battle_run_ailment_visual_tasks(
         &mut self,
@@ -449,10 +439,10 @@ impl World {
                     }
                 }
             }
-            // CMidgetFall::Run 3B42A0..3B4398: only a node with a parent
-            // (+0x208) is written: micro 0x5A inverse of the parent's +0x90,
-            // the position with w 1.0 (+0x3C, 3B4324) by the lane-ordered
-            // row dot, SetPosition. A parentless node is left as it is.
+            // Only a node with a parent is written: micro 0x5A inverse of the
+            // parent's world matrix, the position with w 1.0 by the
+            // lane-ordered row dot, then set as the position. A parentless node
+            // is left as it is.
             let parented = self
                 .battle_ailment_node(assets, task.effect, &task.node)?
                 .map(|(_, _, parent)| parent.is_some());
@@ -477,7 +467,7 @@ impl World {
 }
 
 impl MidgetFall {
-    /// CMidgetFall::Run 3B4184..3B4244: `add.s` gfSyncCount, `cvt.w.s`;
+    /// `add.s` the sync count, `cvt.w.s`;
     /// per step `add.s` position + velocity, `mul.s` x/z by 0x3F6B851F,
     /// `add.s` y + 1; then `sub.s` cvt.s.w(count) when count > 0.
     fn advance(&mut self, sync: f32) -> i32 {
@@ -504,7 +494,7 @@ fn node_name(name: &[u8]) -> [u8; 16] {
     out[..name.len()].copy_from_slice(name);
     out
 }
-/// CVector::Normalize3 1EB6A0: `mul.s` squares, `adda.s` x + y, `madd.s` + z,
+/// `mul.s` squares, `adda.s` x + y, `madd.s` + z,
 /// `rsqrt.s` 1 / root, `mul.s` each lane.
 fn normalize3(vector: [f32; 3]) -> [f32; 3] {
     use crate::fall_control::ee;
@@ -515,7 +505,7 @@ fn normalize3(vector: [f32; 3]) -> [f32; 3] {
     let scale = ee::rsqrt(1.0, square);
     vector.map(|lane| ee::mul(lane, scale))
 }
-/// Freeze Process 3B3CC0..3B3E20 per axis (x, y): base and target wrapped
+/// Freeze, per axis (x, y): base and target wrapped
 /// (`fmodf` 2pi, `add.s` 2pi when negative); d = `sub.s` t - b, or b - t
 /// (sign flag cleared) when negative; past pi `sub.s` 2pi - d with the flag
 /// flipped; `neg.s` without the flag. d above 0x3FB2B8C2 gives `add.s` limit
@@ -560,7 +550,7 @@ fn limited_angle(base: f32, target: f32) -> f32 {
 mod tests {
     use super::*;
     #[test]
-    fn confusion_fall_preserves_fraction_and_uses_native_gravity() {
+    fn confusion_fall_preserves_fraction_and_uses_truncating_gravity() {
         let mut fall = MidgetFall {
             effect: ActorId {
                 index: 0,
@@ -575,7 +565,7 @@ mod tests {
         assert_eq!(fall.advance(0.5), 1);
         assert_eq!(fall.position, [4.0, -6.0, 0.0]);
         assert_eq!(fall.velocity[1], -5.0);
-        // 3B4208: `mul.s` (truncating) by 0x3F6B851F.
+        // `mul.s` (truncating) by 0x3F6B851F.
         assert_eq!(
             fall.velocity[0],
             crate::fall_control::ee::mul(4.0, f32::from_bits(0x3f6b_851f))
@@ -583,8 +573,8 @@ mod tests {
         assert_eq!(fall.remainder, 0.0);
     }
     #[test]
-    fn freeze_faces_camera_across_angle_wrap_with_native_limit() {
-        // Inside the limit across the wrap the raw target is kept (3B3E20).
+    fn freeze_faces_camera_across_angle_wrap_within_its_limit() {
+        // Inside the limit across the wrap the raw target is kept.
         assert_eq!(limited_angle(6.2, 0.05), 0.05);
         // Below -limit: `sub.s` raw base - limit.
         assert_eq!(

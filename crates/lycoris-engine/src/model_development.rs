@@ -1,4 +1,4 @@
-//! USA DevelopCharaModelingData2AC110; jump table372660.
+//! Character model development.
 //! The owner retains source bytes, allocations and the incremental decoder.
 //! Read completion and model development are deliberately separate operations.
 use std::io;
@@ -16,17 +16,17 @@ pub enum Buffer {
 /// Required resource operations. Implementations must retain decoder/allocation
 /// state in checkpoints. An unowned operation returns an error, never readiness.
 pub trait DevelopmentOwner {
-    /// Native source pointer is usable only with FileObject status&54 !=0.
+    /// The source is usable only while the file object's status & 54 is nonzero.
     fn source_available(&mut self) -> io::Result<bool>;
-    /// Member0 -> entry+18/+1C; member2 -> entry+10/+14. Missing compression
-    /// header/allocation leaves that destination empty, as native does.
+    /// Members 0 and 2 decode into the entry's two auxiliary slots. A missing
+    /// compression header or allocation leaves that destination empty.
     fn decode_auxiliary(&mut self, member: u8) -> io::Result<()>;
     fn set_file_status(&mut self, status: u16) -> io::Result<()>;
-    /// GetKodsAddress returning -1 is false, not an invented empty stream.
+    /// A member whose address is -1 is false, not an invented empty stream.
     fn member_exists(&mut self, member: u8) -> io::Result<bool>;
     fn animation_available(&mut self, selector: u16) -> io::Result<bool>;
     /// Allocate raw_size+padding, align the output, then decode immediately or
-    /// initialize the split decoder. False is native missing-header/allocation.
+    /// initialize the split decoder. False means a missing header or allocation.
     fn begin_decode(
         &mut self,
         member: u8,
@@ -40,8 +40,8 @@ pub trait DevelopmentOwner {
 
     fn publish_model(&mut self) -> io::Result<()>;
     fn has_buffer(&self, buffer: Buffer) -> bool;
-    /// LoadChara{Action,Animation}DataMain(...,count0,from_model=true,buffer).
-    /// Preserve native transfer/free behavior for the returned result.
+    /// Publish a decoded action or animation buffer taken from the model
+    /// (count 0), keeping its transfer/free behavior for the returned result.
     fn publish_buffer(&mut self, buffer: Buffer, selector: u16) -> io::Result<()>;
     /// Free remaining temporary allocations and the development record.
     fn release_development(&mut self) -> io::Result<()>;

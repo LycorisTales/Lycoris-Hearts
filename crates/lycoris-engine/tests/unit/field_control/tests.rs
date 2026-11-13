@@ -45,8 +45,8 @@ fn partial_stick_rate_waits_for_a_literal_walk_and_finished_complement() {
     );
 }
 
-/// CharacterControlByJoyPad 38850C: the walk rate is an EE `div.s`, which
-/// rounds to nearest (ee-division-rounding.md): 33 / 50 is 0x3F28F5C3, where
+/// The pad walk rate is an EE `div.s`, which rounds to nearest: 33 / 50 is
+/// 0x3F28F5C3, where
 /// a truncating divide gives 0x3F28F5C2.
 #[test]
 fn walk_rate_is_a_nearest_divide() {

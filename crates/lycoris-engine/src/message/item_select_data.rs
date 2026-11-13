@@ -3,8 +3,8 @@ use crate::personal::PersonalData;
 use lycoris_formats::item_parameters::ItemParameters;
 use std::io;
 
-/// USA3991A4..3991D4: consume one stack unit, or the selected individual
-/// possession slot. Present's recipient is a validity guard, not a transfer.
+/// Consume one stack unit, or the selected individual possession slot. The
+/// present's recipient is a validity guard, not a transfer.
 pub fn give_present(
     table: &ItemParameters<'_>,
     donor: &mut PersonalData,
@@ -74,7 +74,7 @@ pub struct ItemSelectData<'a> {
     pub owned_by: Option<&'a PersonalData>,
     pub subtype: u8,
     pub variant: u8,
-    /// 100 minus native protagonist type-2 special-effect 0x72 values.
+    /// 100 minus the protagonist's type-2 special-effect 0x72 values.
     pub discount_percent: i32,
 }
 
@@ -95,7 +95,7 @@ pub fn build_rows(
             continue;
         }
         match data.subtype {
-            // USA398F70: only gift-enabled items, optionally restricted to
+            // Only gift-enabled items, optionally restricted to
             // the parameter's item kind. This is membership, not capacity.
             7 if bytes[0x16] & 4 == 0 || (data.variant != 0 && record.kind() != data.variant) => {
                 continue;
@@ -114,7 +114,7 @@ pub fn build_rows(
             continue;
         }
         let price = match data.subtype {
-            // Native multiplies as a 32-bit word before unsigned widening/division.
+            // Multiplied as a 32-bit word before unsigned widening/division.
             8 => {
                 u32::from_le_bytes(bytes[12..16].try_into().unwrap())
                     .wrapping_mul(data.discount_percent as u32)
@@ -148,7 +148,7 @@ pub fn build_rows(
                 .transpose()?
                 .unwrap_or(false),
         };
-        // CShopWindowBase::IsPurchase USA2FA0D0..2FA1C8.
+        // Whether the shop row can be bought.
         let purchasable = data.subtype != 8
             || data.recipient.is_some_and(|buyer| {
                 buyer.money() >= u32::from_le_bytes(bytes[12..16].try_into().unwrap())
@@ -181,7 +181,7 @@ pub fn set_collection_markers(
     event_flag: impl Fn(u32) -> bool,
 ) -> io::Result<()> {
     for row in rows {
-        // Native returns before all marker updates if personal260 is absent.
+        // With no personal records, every marker stays clear.
         if records.is_none() {
             row.owned_marker = false;
             continue;
@@ -203,8 +203,8 @@ pub fn set_collection_markers(
     Ok(())
 }
 
-/// USA 0x2FA5E0..650 / 0x2FA748..810. The merchant is not an input: its
-/// possession list is a catalog, never stock received or consumed by a trade.
+/// One shop purchase or sale. The merchant is not an input: its possession
+/// list is a catalog, never stock received or consumed by a trade.
 pub fn shop_transaction(
     table: &ItemParameters<'_>,
     customer: &mut PersonalData,

@@ -7,17 +7,15 @@ use resources::{LoadedTexture, Playback};
 pub const GROUP_COUNT: usize = 3;
 pub const SLOTS_PER_GROUP: usize = 50;
 pub const DEFAULT_PRIORITY: u32 = 100;
-/// MovePrimitiveSPRTG (USA 30A850) allocates each move from the heap and
-/// its lane controllers from the shared 500-linear / 700-Hermite pools
-/// (CRadiApp::Startup 2B60E0/2B60F0); an empty pool hands it a null
-/// controller. Those pools serve other owners too, so this port bounds the
-/// script moves itself.
+/// Each sprite move takes its lane controllers from shared pools of 500
+/// linear and 700 Hermite controllers, and an empty pool hands it a null
+/// controller. Those pools serve other owners too, so the script moves are
+/// bounded here instead.
 pub const MAX_MOVES: usize = 512;
-/// InitScriptSprite (USA 2C6D50..2C6D60) stores sData 350E88 = 5, 6, 7 in
-/// each helper's texture-file byte +0xC before any Command69.
+/// Each helper's texture file (5, 6, 7) before any command 0x69 sets it.
 const DEFAULT_HELPER_PAGES: [u8; GROUP_COUNT] = [5, 6, 7];
-/// CRadiApp::Startup (USA2B63EC..2B63F4) constructs the global primitive
-/// group with 42 texture files. EVD resource operands still select only 0..31.
+/// The global primitive group has 42 texture files. EVD resource operands
+/// still select only 0..31.
 pub const TEXTURE_SLOTS: usize = 0x2a;
 
 const ATTRIBUTE_HIDDEN: u32 = 0x8000_0000;
@@ -141,19 +139,18 @@ pub struct PublishedSprite {
     #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub texture: Option<Arc<paf::TexturePageImage>>,
     pub texture_identity: u32,
-    /// Sprite (0,0)'s GIF REGS byte +0xC (descriptors 8 and 9) once
-    /// Command_69's helper 5 has stored it (USA 2D79EC); `None` keeps the
-    /// XYZ2/RGBAQ pair CSpriteGX::Create builds (310A5C..310A98).
+    /// Sprite (0,0)'s GIF REGS byte +0xC (descriptors 8 and 9) once command
+    /// 0x69's helper 5 has stored it; `None` keeps the XYZ2/RGBAQ pair the
+    /// sprite's packet is built with.
     pub packet_descriptors: Option<u8>,
 }
 
-/// What a sprite's REGLIST GIF packet draws. CSpriteGX::Create (USA
-/// 310A10..310AE8) builds nine quadwords: a tag with NLOOP 1, FLG REGLIST
-/// and NREG 15, then PRIM, RGBAQ, TEX0_2, TEX0_2 and per vertex UV, XYZ2,
-/// RGBAQ for the four corners of a context-2 triangle strip (PRIM 0x20C,
-/// with ABE 0x40 and TME|FST 0x110 from the attribute, SetAttribute
-/// 30DE94..30DED8). Descriptor 8 takes vertex 1's XYZ (+0x50) and 9 vertex
-/// 2's RGBAQ (+0x58).
+/// What a sprite's REGLIST GIF packet draws. The packet is nine quadwords: a
+/// tag with NLOOP 1, FLG REGLIST and NREG 15, then PRIM, RGBAQ, TEX0_2,
+/// TEX0_2 and per vertex UV, XYZ2, RGBAQ for the four corners of a context-2
+/// triangle strip (PRIM 0x20C, with ABE 0x40 and TME|FST 0x110 from the
+/// attribute). Descriptor 8 takes vertex 1's XYZ (packet +0x50) and 9 vertex
+/// 2's RGBAQ (packet +0x58).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PacketDraw {
     /// Triangles v0 v1 v2 and v1 v2 v3: the sprite quad.
@@ -175,8 +172,8 @@ impl PublishedSprite {
     }
 
     /// Walk the REGLIST as the GS does (GIF REGLIST writes each 64-bit word
-    /// to the register its descriptor names). `vertex1_x` is SetSprite's
-    /// integer vertex 1 x (310410..3104E4) before the GS scale, needed only
+    /// to the register its descriptor names). `vertex1_x` is the sprite's
+    /// integer vertex 1 x before the GS scale, needed only
     /// when descriptor 8 sends that XYZ to PRIM.
     pub fn packet_draw(&self, vertex1_x: i32, widescreen: bool) -> io::Result<PacketDraw> {
         let Some(descriptors) = self.packet_descriptors else {
@@ -190,7 +187,7 @@ impl PublishedSprite {
             // XYZ2/XYZ3: a strip's second vertex never kicks a triangle.
             0x5 | 0xd => vertex1 = true,
             // XYZF2/XYZF3 keep Z bits 0..23 and latch bits 24..31 as F. Z is
-            // gnDefaultZ 00FFFFFF minus +0x10 (3101B4..3101C4).
+            // the default Z 0x00FFFFFF minus the sprite's depth.
             0x4 | 0xc => {
                 vertex1 = true;
                 sloped = 0x00ff_ffff_u32.wrapping_sub(sprite.depth) > 0x00ff_ffff;
@@ -223,8 +220,8 @@ impl PublishedSprite {
             // Triangle, strip and fan: v2 and v3 complete none.
             3..=5 => Ok(PacketDraw::Nothing),
             6 => {
-                // The sprite's own A+D packets set ALPHA_2 and TEX1_2
-                // (310890..310920); TEX0_2 is in this packet. Context 1,
+                // The sprite's own A+D packets set ALPHA_2 and TEX1_2;
+                // TEX0_2 is in this packet. Context 1,
                 // fog, AA1, FIX and STQ addressing read GS state no script
                 // sprite owns.
                 if prim & 0x200 == 0
@@ -291,7 +288,7 @@ enum Property {
     Rotation,
 }
 
-/// CPrimAnim_Move installed by MovePrimitiveSPRTG (USA 30A7F0).
+/// One sprite move a command 0x6A installed.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Move {
     order: u64,
@@ -299,33 +296,33 @@ struct Move {
     slot: usize,
     kind: u8,
     property: Property,
-    /// +0x12 (SetParamSPRTG 30943C): 0x1000 Hermite lanes, 0x2000 reverse
-    /// clock, bits 14..15 the boundary mode.
+    /// 0x1000 Hermite lanes, 0x2000 reverse clock, bits 14..15 the boundary
+    /// mode.
     parameter: u16,
     duration: f32,
-    /// +0x24 clock. A reverse move starts at duration - 1 (309460).
+    /// The clock. A reverse move starts at duration - 1.
     time: f32,
-    /// Each lane's controller keys (0, start) and (duration, start + delta)
-    /// (3096E0..3097A0); colour has four corner lanes, the rest one.
+    /// Each lane's controller keys (0, start) and (duration, start + delta);
+    /// colour has four corner lanes, the rest one.
     starts: [f32; 4],
     ends: [f32; 4],
     quantization: i32,
-    /// +0x34 repeat count, -1 for the script's 0xFFFF (Command_6a 2D784C).
+    /// The repeat count, -1 for the script's 0xFFFF.
     repeat: i32,
-    /// +0x11 bit 5: the next Run samples the clamped clock, then deletes.
+    /// The next Run samples the clamped clock, then deletes the move.
     finished: bool,
 }
 
 impl Move {
-    /// CPrimAnim_Base::Run (USA 309990) after Move::Run has sampled the
-    /// clock. False when CPrimitiveAnimation::Run (30AF20) deletes the move,
-    /// which it does on any nonzero result.
+    /// Advances the clock after the move has sampled it. False when the
+    /// animation manager deletes the move, which it does on any nonzero
+    /// result.
     fn advance(&mut self, sync: f32) -> bool {
         if self.finished {
             return false;
         }
         let reverse = self.parameter & 0x2000 != 0;
-        // The +0x28 rate is 1.0 (SetParamSPRTG 309448).
+        // The rate is 1.0.
         self.time = if reverse {
             self.time - sync
         } else {
@@ -334,7 +331,7 @@ impl Move {
         if self.time < self.duration && self.time > 0.0 {
             return true;
         }
-        // 309A30: a counted repeat that runs out drops to boundary mode 0.
+        // A counted repeat that runs out drops to boundary mode 0.
         if self.repeat != -1 {
             if self.repeat == 0 {
                 self.parameter &= !0xc000;
@@ -348,8 +345,8 @@ impl Move {
                 self.time = if reverse { 0.0 } else { self.duration };
                 true
             }
-            // 309AE8 (wrap) and 309B68 (bounce) queue a ChangeFrame and
-            // return -1, so the manager deletes the move at this boundary.
+            // Wrap and bounce queue a frame change and return -1, so the
+            // manager deletes the move at this boundary.
             1 | 2 => false,
             // Mode 3 keeps clocking past the keys, which hold their ends.
             _ => true,
@@ -365,7 +362,7 @@ pub struct State {
     /// preserve historical digests for scripts that never enter this family.
     dirty: bool,
     priorities: [u32; GROUP_COUNT],
-    /// PrimitiveHelper+0F bit7, independent of each sprite's attributes.
+    /// Each helper's display gate, independent of each sprite's attributes.
     helper_display: [bool; GROUP_COUNT],
     #[serde_as(as = "[[_; SLOTS_PER_GROUP]; GROUP_COUNT]")]
     sprites: [[Sprite; SLOTS_PER_GROUP]; GROUP_COUNT],
@@ -379,8 +376,8 @@ pub struct State {
     pafs: [Option<Arc<paf::PafArchive>>; 32],
     sequences: Vec<Playback>,
     /// Sprite (0,0)'s GS packet REGS byte +0xC, stored through helper 5
-    /// (Command_69 2D79EC). SetAttribute (30DDD0) later swaps only XYZ2 and
-    /// XYZ3 there, which for a strip's vertex 1 kick alike.
+    /// (command 0x69). Setting the attribute later swaps only XYZ2 and XYZ3
+    /// there, which for a strip's vertex 1 kick alike.
     packet_descriptors: Option<u8>,
 }
 
@@ -453,8 +450,8 @@ impl State {
         self.priorities.get(group).copied()
     }
 
-    /// USA2C72D0 changes only the existing helper's display gate. The native
-    /// script initializer2C6C60 owns all three helpers and their 50 slots.
+    /// Changes only the existing helper's display gate. The script
+    /// initializer owns all three helpers and their 50 slots.
     pub fn set_helper_display(&mut self, group: usize, shown: bool) {
         if let Some(display) = self.helper_display.get_mut(group)
             && *display != shown
@@ -594,9 +591,9 @@ impl State {
 
     fn configure(&mut self, command: &DecodedCommand) -> io::Result<CommandResult> {
         let flags = command.word(0)?;
-        // USA Command_62 2D8454..2D84AC: sprite (arg&3, w0>>24) is indexed
-        // without a bound, and its words come from the stream whatever the
-        // declared count (the tail word is read unconditionally, 2D8744).
+        // Command 0x62: sprite (arg&3, w0>>24) is indexed without a bound,
+        // and its words come from the stream whatever the declared count (the
+        // tail word is read unconditionally).
         let (group, slot) =
             sprite_index(usize::from(command.argument & 3), (flags >> 24) as usize)?;
         let expected = 2
@@ -661,9 +658,9 @@ impl State {
     }
 
     fn hide(&mut self, command: &DecodedCommand) -> io::Result<CommandResult> {
-        // USA Command_63 2D8310: the all-slots form reads no word; the range
-        // form reads word 0 from the stream and returns before touching a
-        // sprite when its first slot is 50 or more (2D8340).
+        // Command 0x63: the all-slots form reads no word; the range form
+        // reads word 0 from the stream and returns before touching a sprite
+        // when its first slot is 50 or more.
         let (first, last) = if command.argument & 0x80 != 0 {
             (0, SLOTS_PER_GROUP)
         } else {
@@ -680,19 +677,18 @@ impl State {
             (first, last)
         };
         if first < SLOTS_PER_GROUP {
-            // The group is arg&7 (2D8390); groups 3..7 address sprite 150
-            // on, whose +0xC attribute (2D83C0) and +0x2C vtable (2D83F0)
-            // lie past the object (see sprite_index).
+            // The group is arg&7; groups 3..7 address sprite 150 on, whose
+            // attribute and vtable lie past the object (see sprite_index).
             let group = usize::from(command.argument & 7);
             if group >= GROUP_COUNT {
                 return Err(unsupported(format!(
-                    "opcode 0x63 group {group} hides sprites in heap memory past the 0x5940-byte CRadiScript"
+                    "opcode 0x63 group {group} hides sprites past the script's own sprite table"
                 )));
             }
             for sprite in &mut self.sprites[group][first..last] {
                 sprite.attribute |= ATTRIBUTE_HIDDEN;
             }
-            // DeleteSlot(void*) 30AAE0 matches each move's sprite address.
+            // Deleting a slot's moves matches each move's sprite address.
             if command.argument & 0x40 != 0 {
                 self.moves.retain(|movement| {
                     movement.group != group || movement.slot < first || movement.slot >= last
@@ -706,7 +702,7 @@ impl State {
     }
 
     fn priority(&mut self, command: &DecodedCommand) -> io::Result<CommandResult> {
-        // USA Command_66 2D8010: helper[arg&3]->SetPriority(stream word 0).
+        // Command 0x66: helper[arg&3]'s priority is stream word 0.
         let group = helper(usize::from(command.argument & 3))?;
         self.priorities[group] = command.word(0)?;
         Ok(CommandResult {
@@ -715,11 +711,11 @@ impl State {
         })
     }
 
-    /// Command_69 helper 5 (USA 2D79D0..2D79EC): `sb arg>>3` at sprite
-    /// (0,0)+8 +0xC, bits 32..39 of its GS packet's REGS. Create chained
-    /// the packet for good (SetPrim 310ABC), and a hidden sprite is only
-    /// XYZ3 kicks (SetAttribute 30DE18), so helper 0's every drawn list
-    /// sends it: descriptors 6..9 reach the drawing environment each time.
+    /// Command 0x69 helper 5 stores the byte `arg>>3` at +0xC of sprite
+    /// (0,0)'s GS packet, bits 32..39 of its REGS. The packet stays chained
+    /// for good, and a hidden sprite only changes its XYZ3 kicks, so helper
+    /// 0's every drawn list sends it: descriptors 6..9 reach the drawing
+    /// environment each time.
     fn store_packet_descriptors(&mut self, descriptors: u8) -> io::Result<()> {
         if (0x6..=0x9).contains(&(descriptors & 0x0f)) {
             return Err(drawing_environment());
@@ -728,16 +724,16 @@ impl State {
         Ok(())
     }
 
-    /// A 0x6A form that makes no native move. Strict World returns before
+    /// A 0x6A form that makes no move. Strict World returns before
     /// asset preparation.
     pub fn move_native_noop(&self, command: &DecodedCommand) -> bool {
-        // Command_6a modes 5..15 make no MovePrimitiveSPRTG call (USA 2D78C4).
+        // Command 0x6A modes 5..15 install no move.
         command.opcode == 0x6a && command.argument >> 4 > 4
     }
 
     fn start_move(&mut self, command: &DecodedCommand) -> io::Result<CommandResult> {
-        // USA Command_6a 2D7820 reads all four words from the stream before
-        // its mode switch, whatever the declared count.
+        // Command 0x6A reads all four words from the stream before its mode
+        // switch, whatever the declared count.
         let first = command.word(0)?;
         let duration = f32::from_bits(command.word(1)?);
         let delta = f32::from_bits(command.word(2)?);
@@ -752,10 +748,10 @@ impl State {
                 });
             }
         };
-        // Sprite (arg&3, w0&FFFF) is indexed without a bound (2D7864..2D7898).
-        // Group 3's helper word is sprite (0,0)'s nonzero size/flags word, so
-        // MovePrimitiveSPRTG installs that move too, on sprite 150 or later,
-        // whose animated fields from +0x14 on lie past the object.
+        // Sprite (arg&3, w0&FFFF) is indexed without a bound. Group 3's helper
+        // word is sprite (0,0)'s nonzero size/flags word, so that move is
+        // installed too, on sprite 150 or later, whose animated fields lie
+        // past the object.
         let (group, slot) =
             sprite_index(usize::from(command.argument & 3), (first & 0xffff) as usize)?;
         let parameter = (first >> 16) as u16;
@@ -804,7 +800,7 @@ impl State {
                 0.0
             },
             starts,
-            // 309718: the end key is the start plus the script delta.
+            // The end key is the start plus the script delta.
             ends: starts.map(|start| start + delta),
             quantization,
             repeat,
@@ -816,8 +812,8 @@ impl State {
         })
     }
 
-    /// CPrimAnim_Move::Run (USA 309150..309394) samples each lane at the
-    /// current clock and, except for scale, at time zero as the quantization
+    /// A move samples each lane at the current clock and, except for scale,
+    /// at time zero as the quantization
     /// origin. Scale and rotation take the raw value.
     fn apply_move(&mut self, movement: &Move) {
         let sprite = &mut self.sprites[movement.group][movement.slot];
@@ -855,13 +851,11 @@ impl State {
     }
 }
 
-/// Sprites live at CRadiScript+0x2A54 + 0xFA0*group + 0x50*slot (USA
-/// 2D8484, 2D7890) with no bound, so an oversized slot is a later group's
-/// sprite. CRadiScript is 0x5940 bytes (operator new at CRadiApp::Startup
-/// 2B6438) and its 150 CSpriteGX end at +0x5934 (constructor 2C70F4); only
-/// the +0x5934 word and 8 bytes follow. Sprite 150's +0xC attribute and the
-/// +0x2C vtable every handler calls through (2D8800, 2D83F0) already lie in
-/// the heap past the object, so every later index is undefined.
+/// Sprites lie in the script object at 0xFA0 bytes per group and 0x50 per
+/// slot with no bound, so an oversized slot is a later group's sprite. The
+/// 150 sprites end 12 bytes before the object does, so sprite 150's
+/// attribute and the vtable every handler calls through already lie in the
+/// heap past the object, and every later index is undefined.
 fn sprite_index(group: usize, slot: usize) -> io::Result<(usize, usize)> {
     let flat = group
         .checked_mul(SLOTS_PER_GROUP)
@@ -869,24 +863,22 @@ fn sprite_index(group: usize, slot: usize) -> io::Result<(usize, usize)> {
         .filter(|&flat| flat < GROUP_COUNT * SLOTS_PER_GROUP)
         .ok_or_else(|| {
             unsupported(format!(
-                "script sprite group {group} slot {slot} is sprite 150 or later, in heap memory past the 0x5940-byte CRadiScript"
+                "script sprite group {group} slot {slot} is sprite 150 or later, past the script's own sprite table"
             ))
         })?;
     Ok((flat / SLOTS_PER_GROUP, flat % SLOTS_PER_GROUP))
 }
 
-/// The helper pointers are CRadiScript+0x2A48[0..3]; the words after them
-/// are sprite (0,0). Index 4 reads its +4, which CSpriteGX::Create (USA
-/// 31099C, called by InitScriptSprite 2C6D84) sets to helper 0. The others
-/// hand a non-helper word to SetPriority (30E008 stores +0x10) or to
-/// Command_69's byte store at +0xC (2D79EC):
-/// - 3 is +0, the 0x50 size CSpriteGX::Clear stores (2C6E40) under the +2
-///   flags SetSprite clears (310940): EE kernel memory at 0x5C/0x60;
-/// - 5 is +8, the sprite's GS packet (GetPrim 310A10). Only Command_69's
-///   arg&7 reaches it (Command_66 masks arg&3, 2D8014), and its byte is the
-///   packet's REGS descriptors 8 and 9 ([`State::store_packet_descriptors`]);
-/// - 6 and 7 are the +0xC attribute and +0x10 depth, script data used as
-///   an address outside any object.
+/// The three helper pointers are followed by sprite (0,0)'s words. Index 4
+/// reads its helper link, which points at helper 0. The others hand a
+/// non-helper word to the priority store or to command 0x69's byte store:
+/// - 3 is the sprite's 0x50 size word, so a store lands in EE kernel memory
+///   at 0x5C/0x60;
+/// - 5 is the sprite's GS packet. Only command 0x69's arg&7 reaches it
+///   (command 0x66 masks arg&3), and its byte is the packet's REGS
+///   descriptors 8 and 9 ([`State::store_packet_descriptors`]);
+/// - 6 and 7 are the attribute and depth, script data used as an address
+///   outside any object.
 fn helper(index: usize) -> io::Result<usize> {
     match index {
         0..=2 => Ok(index),
@@ -905,18 +897,16 @@ fn helper(index: usize) -> io::Result<usize> {
 
 /// Descriptors 6..9 send vertex 1's XYZ word into TEX0_1, TEX0_2, CLAMP_1
 /// or CLAMP_2: drawing-environment registers that this and later draws by
-/// other owners read, and that the port keeps no GS register file for.
+/// other owners read, and for which no GS register file is kept.
 fn drawing_environment() -> io::Error {
     unsupported(
         "script sprite (0,0) packet descriptor 8 writes vertex 1's XYZ into a GS TEX0/CLAMP drawing-environment register",
     )
 }
 
-/// SetSprite's GS X (3104E8..310554, 310700..31070C): the integer x times
-/// CPrimitiveGroup+108, 16 * 576/640 (ChangeDB 30C8A4 over
-/// GetAntialiasedMagnitude 1254C4), and with attribute bit 27 +118 (the
-/// widescreen squeeze), rounded half away from zero by cvt.w.s, plus the
-/// +100 offset 0x8000 (30C83C), in 16 bits.
+/// A sprite's GS X: the integer x times the primitive group's scale,
+/// 16 * 576/640, and with attribute bit 27 the widescreen squeeze, rounded
+/// half away from zero by cvt.w.s, plus the offset 0x8000, in 16 bits.
 fn gs_x(sprite: &Sprite, x: i32, widescreen: bool) -> u16 {
     use crate::camera_runtime::r5900;
     let mut scaled = r5900::mul(r5900::cvt_s_w(x), f32::from_bits(0x4166_6666));
@@ -931,11 +921,11 @@ fn gs_x(sprite: &Sprite, x: i32, widescreen: bool) -> u16 {
     (rounded as i32).wrapping_add(0x8000) as u16
 }
 
-/// CController::GetValue (linear USA 1D6730, Hermite 1D6EF0) for the two
-/// keys SetParamSPRTG adds with out-of-range modes 0 (3097B0..3097C8).
+/// A linear or Hermite controller's value for the two keys a sprite move
+/// adds, with out-of-range modes 0.
 fn controller_value(hermite: bool, start: f32, end: f32, duration: f32, time: f32) -> f32 {
-    // NormalizeFrameNumber 1D8920: whole key spans before or after the keys;
-    // AddControlPoint 1D6250 stores the span as last minus first key time.
+    // Frame normalisation removes whole key spans before or after the keys;
+    // the span is the last minus the first key time.
     let mut spans = ee_div(time, duration);
     if time < 0.0 {
         spans -= 1.0;
@@ -947,20 +937,20 @@ fn controller_value(hermite: bool, start: f32, end: f32, duration: f32, time: f3
     if spans > 0 {
         return end;
     }
-    // AdjustNowRegion 1D8A00 selects keys 0 and 1.
+    // The current region is keys 0 and 1.
     let u = if duration == 0.0 {
         0.0
     } else {
         time / duration
     };
     if hermite {
-        // GetCoefficient 21E5C0 and GetValueDirect 21E4F0; AddControlPoint
-        // 1D2EF0 stores zero tangents for the null pointers 30977C passes.
+        // Hermite coefficients and direct evaluation; the keys have zero
+        // tangents, since the move passes none.
         let h00 = (u - 1.0) * (u - 1.0) * (1.0 + 2.0 * u);
         let h01 = u * u * (3.0 - 2.0 * u);
         h00 * start + h01 * end
     } else {
-        // CFloatLinearInterporater::GetValue 21F6F0.
+        // Linear interpolation.
         start + u * (end - start)
     }
 }
@@ -1001,7 +991,7 @@ fn move_starts(sprite: Sprite, property: Property) -> [f32; 4] {
     }
 }
 
-/// USA 30919C..3091E0: cvt.w.s truncates and saturates, the integer steps
+/// cvt.w.s truncates and saturates, the integer steps
 /// wrap, and a zero quantum leaves `div`'s HI equal to the dividend, so
 /// integer lanes then hold their time-zero origin.
 fn quantized_integer(value: f32, origin: f32, quantum: i32) -> i32 {

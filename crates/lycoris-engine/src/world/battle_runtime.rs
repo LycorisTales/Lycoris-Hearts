@@ -1,7 +1,8 @@
 //! World ownership of the battle task and its live scene transition.
 //!
 //! Source preparation is performed before Run; actor plugins execute in the
-//! existing character manager and BattleMain executes after SceneAfter.
+//! existing character manager and the battle main step executes after the
+//! scene's after-step.
 use super::*;
 use crate::combat::{
     ai::ComThinkShared,
@@ -26,11 +27,11 @@ pub struct BattleWorld {
     #[serde_as(as = "BTreeMap<_, crate::snapshot::Shared>")]
     pub algorithms: BTreeMap<(u16, u16), Arc<lycoris_formats::bcb::BcbFile>>,
     pub algorithm_digests: BTreeMap<(u16, u16), [u8; 32]>,
-    /// Native battle pool order, independent of actor draw priority.
+    /// Battle pool order, independent of actor draw priority.
     pub characters: Vec<BattleCharacter>,
     pub parameters: BTreeMap<ActorId, BattleParameters>,
     pub ailments: BTreeMap<ActorId, crate::combat::ailments::AilmentControl>,
-    /// Monotonic allocation identity; native callback stores belong to the
+    /// Monotonic allocation identity; callback stores belong to the
     /// original controller, never a same-class replacement on that actor.
     pub ailment_incarnation: u64,
     pub ailment_visuals: super::battle_ailment_visuals::AilmentVisualTasks,
@@ -348,8 +349,8 @@ impl BattleWorld {
 }
 
 impl World {
-    /// ReleaseEndlessDatas (USA2ACFB0) removes only bare priority references.
-    /// Native always-resident rows are excluded separately for each file kind.
+    /// Releasing the endless data removes only bare priority references.
+    /// Always-resident rows are excluded separately for each file kind.
     pub(crate) fn battle_release_endless_data(&mut self) -> io::Result<()> {
         let source = self
             .battle
@@ -424,11 +425,11 @@ impl World {
                 )
             })?);
         }
-        // A CGame start outside battle (GameMode 1 with no live field row)
-        // has no retained runtime; it prepares only Step0's LoadAlwaysData
-        // orders (384F94).
+        // A game start outside battle (GameMode 1 with no live field row)
+        // has no retained runtime; it prepares only the first step's
+        // always-loaded data orders.
         let runtime = self.battle.runtime.as_ref();
-        // TimePassing is the authored consumer of window0F (USA file2).
+        // TimePassing is the authored consumer of window 0x0F (file 2).
         // Admit its selected model at the host preparation boundary before
         // the source script can create the facade in the next Message stage.
         if self.battle.presentation.countdown.is_some()

@@ -146,17 +146,13 @@ pub struct UnpackedMesh {
 /// The **pose-independent** half of [`prepare`]: the VIF unpack, the record and
 /// draw-binding tables, and the deduplicated draw-header offsets.
 ///
-/// Nothing here is a function of a pose, a placement matrix or a scale-flag
-/// mode — those reach `lycoris_render::pose::prepare_posed`'s skinning and
-/// world-transform stage, which consumes this and never re-runs it. It borrows
-/// nothing, so a caller may retain one beside the package bytes it was unpacked
-/// from and rebuild a [`Prepared`] from it per tick with
-/// [`Unpacked::to_prepared`].
+/// Nothing here depends on a pose, a placement matrix or a scale-flag mode;
+/// those reach `lycoris_render::pose::prepare_posed`, which consumes this and
+/// never re-runs it. It borrows nothing, so a caller may retain one and rebuild
+/// a [`Prepared`] from it per tick with [`Unpacked::to_prepared`].
 ///
 /// **The retained value is not the package's identity.** A caller that keeps
-/// one must key it by the package bytes it came from, because a `Segment` of a
-/// different package would produce different draw headers over the same
-/// geometry.
+/// one must key it by the package bytes it came from.
 #[derive(Debug)]
 pub struct Unpacked {
     pub meshes: Vec<UnpackedMesh>,
@@ -212,17 +208,11 @@ impl Unpacked {
     /// The budget test [`prepare`] performs while it unpacks, for a caller
     /// re-using a retained unpack under a fresh set of limits.
     ///
-    /// `prepare` subtracts each record's counts from the running budget and
-    /// fails on the first underflow; the running total is monotone, so it fails
+    /// `prepare` fails on the first underflow of its running budget, which is
     /// exactly when the *sum* exceeds the limit, which is what is checked here.
-    /// **A refusal here and a refusal there are the same refusal, not the same
-    /// message**: `prepare` never reaches its own `checked_sub` for a vertex
-    /// overflow, because `fps::Record::geometry_with_initial` refuses the
-    /// record's own packet against the remaining budget first ("position shape
-    /// or budget invalid") and `topology::triangles` does the same for strips.
-    /// What is guaranteed is the decision — a retained unpack is never served
-    /// under a ceiling that would have refused the decode — and these two
-    /// messages name which ceiling it was.
+    /// The decision is the same as `prepare`'s (a retained unpack is never
+    /// served under a ceiling that would have refused the decode); the error
+    /// messages differ.
     pub fn fits(&self, limits: Limits) -> io::Result<()> {
         if self.vertices > limits.vertices {
             return Err(io::Error::other("model vertex budget exceeded"));
@@ -258,22 +248,17 @@ impl Unpacked {
     }
 
     /// [`Self::to_prepared`] over the buffers this unpack's own records were
-    /// handed out in last time, so a per-tick rebuild reuses them instead of
-    /// asking the allocator for fresh pages every picture.
+    /// handed out in last time, so a per-tick rebuild reuses them.
     ///
-    /// `pool` is indexed by record, and a slot holds the geometry that record
-    /// was last handed out in. A slot whose **shape** still matches the record
-    /// — the same vertex and triangle counts and the same present streams —
-    /// keeps its triangles, UVs and stored colours, because the pose stage
-    /// rewrites only positions and normals and those two are copied back over.
-    /// A slot that does not match, or an empty one, is refilled or allocated
-    /// whole. Either way the result is what [`Self::to_prepared`] returns, byte
-    /// for byte.
+    /// `pool` is indexed by record. A slot whose **shape** still matches the
+    /// record (vertex and triangle counts, present streams) keeps its static
+    /// streams and gets positions and normals copied back over; any other slot
+    /// is refilled whole. The result equals [`Self::to_prepared`]'s, byte for
+    /// byte.
     ///
     /// **The caller owns the invariant** that a pooled slot still holds this
     /// record's static streams: it must return only geometries this unpack
-    /// handed out, unmodified except for their positions and normals. The
-    /// shape test is the guard, not the proof.
+    /// handed out, unmodified except for their positions and normals.
     pub fn to_prepared_pooled<'a>(
         &self,
         segment: &Segment<'a>,

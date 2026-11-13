@@ -21,14 +21,14 @@ pub fn zero_sincos() -> [f32; 2] {
     [polynomial(reduced) * reduced, 0.]
 }
 
-/// fast_cosf 0x1FBAE0 uses a degree-nine sine polynomial on pi/2-angle.
-/// It shares precious_sincos range reduction, but not its degree-13 accuracy.
+/// Cosine as a degree-nine sine polynomial on pi/2 - angle. It shares
+/// `precious_sincos` range reduction, but not its degree-13 accuracy.
 pub fn fast_cos(angle: f32) -> io::Result<f32> {
     fast_sine_reduced(f32::from_bits(0x3fc9_0fdb) - angle)
 }
 
-/// fast_sincosf 0x1FB8E0..0x1FB9E8, output lanes Z/W: [cosine, sine].
-/// Uses the same degree-nine polynomial and parity reduction as fast_cosf.
+/// Fast `[cosine, sine]`, using the same degree-nine polynomial and parity
+/// reduction as `fast_cos`.
 pub fn fast_sincos(angle: f32) -> io::Result<[f32; 2]> {
     Ok([fast_cos(angle)?, fast_sine_reduced(angle)?])
 }

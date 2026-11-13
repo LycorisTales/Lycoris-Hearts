@@ -61,7 +61,7 @@ fn find_actor(snapshot: &TickSnapshot, id: u32, variant: u8) -> Option<&ActorPre
 }
 
 // ---------------------------------------------------------------------------
-// Run order and rate — plan section 3
+// Run order and rate
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -98,7 +98,7 @@ fn the_run_order_is_explicit_and_publication_is_last() -> io::Result<()> {
 }
 
 /// The established rate: tick N is due at `ceil(N * 1e9 / 60)` active
-/// nanoseconds (`docs/fixed_step_runtime.md`). An exact rational, so a long run
+/// nanoseconds. An exact rational, so a long run
 /// accumulates no drift.
 #[test]
 fn the_rate_is_sixty_runs_a_second_with_no_drift() -> io::Result<()> {
@@ -113,9 +113,8 @@ fn the_rate_is_sixty_runs_a_second_with_no_drift() -> io::Result<()> {
 }
 
 /// Every Run executes and every Run publishes exactly one tick, with strictly
-/// increasing tick tags. Plan section 3: "Execute every engine Run"; plan
-/// section 6 requires duplicates and skips to be reportable, which is only
-/// meaningful if the producer never coalesces.
+/// increasing tick tags. Duplicates and skips must be reportable, which is
+/// only meaningful if the producer never coalesces.
 #[test]
 fn every_run_publishes_exactly_one_increasing_tick() -> io::Result<()> {
     let mut words = Vec::new();
@@ -189,7 +188,7 @@ fn the_game_speed_multiplier_reaches_the_published_sync() -> io::Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Bounded history and leases — plan section 3
+// Bounded history and leases
 // ---------------------------------------------------------------------------
 
 fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
@@ -351,7 +350,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
     }
 }
 
-/// Plan section 3: "Cap tick history at 240 ticks and 128 MiB." Both are the
+/// Tick history is capped at 240 ticks and 128 MiB. Both are the
 /// defaults, and the cap is enforced by recycling the oldest entry, not by
 /// refusing the producer.
 #[test]
@@ -912,9 +911,7 @@ fn a_map_load_stages_its_slot_and_a_release_tears_it_down() -> io::Result<()> {
 // ---------------------------------------------------------------------------
 
 /// A stale [`lycoris_engine::actors::ActorId`] never resolves to whoever moved
-/// into the slot: the generation is bumped on both create and remove. Plan
-/// section 2's typed generational identifiers, replacing the legacy `id()` keys
-/// that `runtime-modules-audit.md` finding 10 records.
+/// into the slot: the generation is bumped on both create and remove.
 #[test]
 fn a_recycled_slot_invalidates_the_old_identifier() -> io::Result<()> {
     let mut store = ActorStore::new();
@@ -937,8 +934,7 @@ fn a_recycled_slot_invalidates_the_old_identifier() -> io::Result<()> {
 // Policy separation
 // ---------------------------------------------------------------------------
 
-/// A closed session refuses further work, and a failed one does too. The
-/// requirement kept from the six unretained legacy thread-affinity guards.
+/// A closed session refuses further work, and a failed one does too.
 #[test]
 fn a_closed_session_refuses_further_runs() -> io::Result<()> {
     let mut session = session(seeking_script())?;
@@ -1009,10 +1005,10 @@ fn discovery_reports_dynamic_operands_instead_of_dropping_them() -> io::Result<(
     Ok(())
 }
 
-/// StepProcess (USA 0x2C59D0..0x2C5A54) never tests a command's count:
-/// Command_06 and Command_04 load their words from the stream, so a short
-/// count reads the words after it. Discovery sees the same targets the
-/// interpreter will run, while still walking by the declared count.
+/// The script step never tests a command's count: commands 0x06 and 0x04 load
+/// their words from the stream, so a short count reads the words after it.
+/// Discovery sees the same targets the interpreter will run, while still
+/// walking by the declared count.
 #[test]
 fn discovery_reads_short_counted_targets_from_the_stream() -> io::Result<()> {
     let mut words = vec![0, 0];

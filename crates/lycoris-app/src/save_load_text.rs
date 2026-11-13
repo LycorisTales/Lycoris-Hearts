@@ -12,7 +12,7 @@ const PROMPTS: [u16; 7] = [1, 5, 7, 10, 13, 17, 18];
 
 /// The platform wording edits, by prompt. A prompt whose text is not the
 /// shipped wording (a translation or a mod's rewrite) has nothing to edit and
-/// keeps its source packet, which is exactly what the console draws.
+/// keeps its source packet unchanged.
 pub(crate) fn adapt_prompts(menu: &[u8], font: &Font) -> io::Result<BTreeMap<u16, Vec<u8>>> {
     let build = font.build();
     if !matches!(build, GameBuild::Usa | GameBuild::Japan) {
@@ -59,7 +59,7 @@ struct Prompt<'a> {
     tokens: Vec<Token<'a>>,
     /// Glyphs, spaces, and line breaks only; formatting records have no index.
     words: Vec<u16>,
-    /// The header's glyph count (`packet+0x00`).
+    /// The header's glyph count (the packet's first word).
     declared: u32,
     /// Glyph words the stream draws.
     glyphs: usize,
@@ -119,12 +119,10 @@ impl<'a> Prompt<'a> {
             }
         }
         let end = end.ok_or_else(|| invalid("Save/Load prompt lacks native End"))?;
-        // The header count is not checked against the stream. `RmfStartSimple`
-        // loads it (USA 0x2EC0C4) and hands it to `TextOut` (called at
-        // 0x2EC10C), which only sizes its two sprite buffers from it
-        // (`count*10 + 1`, 0x2B9A20..0x2B9A34); `PutText` draws whatever the
-        // stream holds. Edited text often counts differently (Radiata Stories
-        // ReMiX counts spaces too), and the console draws it all the same.
+        // The header count is not checked against the stream: it only sizes
+        // the text's two sprite buffers (`count*10 + 1`), and drawing walks
+        // whatever the stream holds. Edited text often counts differently
+        // (spaces counted too) and draws all the same.
         let glyphs = words.iter().filter(|&&word| is_glyph(word)).count();
         Ok(Self {
             raw,
@@ -299,7 +297,7 @@ fn japanese_edits(
     match id {
         1 | 7 | 13 => {
             let lines = prompt.lines(3)?;
-            require(lines[0].end - 1, 0x4281)?; // Native full stop.
+            require(lines[0].end - 1, 0x4281)?; // Ideographic full stop.
             Ok(vec![Edit::remove(lines[0].end..end)])
         }
         5 => {

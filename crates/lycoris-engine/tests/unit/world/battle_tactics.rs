@@ -102,7 +102,7 @@ fn admitted_analysis(world: &mut World) -> io::Result<AnalysisDataFrame> {
 }
 
 #[test]
-fn tactics_pause_restores_clock_and_native_mask_without_touching_new_mask_bits() {
+fn tactics_pause_restores_clock_and_halt_mask_without_touching_new_mask_bits() {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     world.map.world_clock.enabled = true;
     world.map.animation.set_halt(4, 0xff);

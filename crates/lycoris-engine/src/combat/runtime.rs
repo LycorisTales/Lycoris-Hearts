@@ -1,8 +1,7 @@
-//! Operational USA scene/battle lifecycle with explicit source-backed host actions.
+//! Scene/battle lifecycle with explicit source-backed host actions.
 //!
-//! Authority: combat research 01 §§1/2/5 and 11 §1, audited against step0_00
-//! GMCP_Battle 0x2C3700 and step1_02 CBattleMain. Every native wait is driven
-//! by qualified evidence; the host must never treat missing source data as ready.
+//! Every wait is driven by qualified evidence; the host must never treat
+//! missing source data as ready.
 
 use super::finish::{
     FieldClassEvidence, FinishCharacter, FinishCheck, FinishEffect, FinishFrame, HeroActionEvidence,
@@ -85,7 +84,7 @@ pub enum BattlePhase {
 pub enum SaveEnvironment {
     /// Scene mode transition: time, map animation, camera halt, ambient, character halt.
     Scene,
-    /// BattleMain+0x48: character halt (8,8), used by camp and Volty Break.
+    /// Character halt (8,8), used by camp and Volty Break.
     BattleCharacters,
 }
 
@@ -99,11 +98,11 @@ pub enum AppFlagByte {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WindowParameter {
     None,
-    /// Native readiness query passes the mutable two-byte {1,0} structure.
+    /// The readiness query passes the mutable two-byte {1,0} structure.
     ReadyQuery,
 }
 
-/// RDC_LD_ORDER: four independently interpreted u16 values, not a file list.
+/// The battle load order: four independently interpreted u16 values, not a file list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CharacterLoadOrder {
     pub character: u16,
@@ -112,7 +111,7 @@ pub struct CharacterLoadOrder {
     pub action: u16,
 }
 
-/// Concrete native operations, applied in order by the World/application adapter.
+/// Concrete operations, applied in order by the World/application adapter.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BattleEffect {
     ConfigFlag {
@@ -195,7 +194,7 @@ pub enum BattleEffect {
         number: u16,
     },
     ReleasePacking(u8),
-    /// Reply must be Integer(the current native DeleteAllCharacter return).
+    /// Reply must be Integer(the current delete-all-characters return).
     DeleteAllCharacters(i32),
     DeleteCharacter(BattleId),
     LoadCharacterFiles {
@@ -231,7 +230,7 @@ pub enum BattleEffect {
     ActivatePlugin {
         character: BattleId,
         number: u16,
-        /// Native activation argument: loading ComThink uses1; battle start uses0.
+        /// Activation argument: loading ComThink uses 1; battle start uses 0.
         mode: u32,
     },
     SetLeader(BattleId),
@@ -239,7 +238,7 @@ pub enum BattleEffect {
     ReadAnimationType(BattleId),
     AttachCharacter(BattleId),
     AttachCharacterSecond(BattleId),
-    /// Reply must be Boolean(the native unsigned Random(100) < summed revision roll).
+    /// Reply must be Boolean(the unsigned Random(100) < summed revision roll).
     RollAmbushNegation,
     SetScriptSubject {
         mode: i32,
@@ -308,11 +307,11 @@ pub enum BattleEffect {
     DisablePluginActivation(BattleId),
     SetConversationEnding(bool),
     LoadBattleSubMotion(BattleId),
-    /// Reply must be Boolean(the current native CBtlAcquisition::Liquidate return).
+    /// Reply must be Boolean(the current acquisition settlement's return).
     LiquidateAcquisition {
         result: u16,
     },
-    /// Boolean(true) only when SetScriptNumber returns a nonnegative slot.
+    /// Boolean(true) only when starting the script returns a nonnegative slot.
     StartVoltyScript {
         user: BattleId,
         script: i32,
@@ -340,7 +339,7 @@ pub enum BattleEffect {
     },
     HideFieldClass(u32),
     CureEffect(BattleId),
-    /// Host falls back to DoIdleForce(1) and fall.Clear if native DoPose fails.
+    /// Host falls back to a forced idle (1) and a fall clear if the pose fails.
     Pose {
         character: BattleId,
         pose: u8,
@@ -365,7 +364,7 @@ pub enum BattleEffect {
     SetGameModeTag(u16),
     ClearFieldPlacementLifeFlag(i16),
     ClearInitiatingPlacementLifeFlag,
-    /// Starts CGame::Step0 from live persistent state; not Preview reconstruction.
+    /// Starts field step 0 from live persistent state; not Preview reconstruction.
     StartFieldFromBattle {
         map: u16,
         event: super::setup::BattleEvent,
@@ -389,7 +388,7 @@ pub struct EntryEvidence {
     pub secondary_map: Option<u16>,
     pub field_running: bool,
     pub field_return_map: u16,
-    /// Persistent party+0x458: scene waits while this signed status is >0.
+    /// The party's talk-window status: the scene waits while this signed status is >0.
     pub talk_window_status: i32,
     pub task4_readiness: u8,
     pub battle_fade_at_hold: bool,
@@ -403,10 +402,10 @@ pub struct LoadingEvidence {
     pub script_file_busy: bool,
     pub background_loading: bool,
     pub background_busy: bool,
-    /// Native SearchScriptSlot(0,0,3,0,-1): map initializer0 only.
+    /// Script slot search (0,0,3,0,-1): map initializer 0 only.
     pub type3_script_live: bool,
     pub sound_busy: bool,
-    /// Native CheckLoading masks; set bits identify currently busy source groups.
+    /// Loading-check masks; set bits identify currently busy source groups.
     pub trigger_busy: u32,
     pub technique_loaded: bool,
     pub other_data2_loaded: bool,
@@ -440,7 +439,7 @@ pub struct LifecycleCharacter {
     pub effect: bool,
     pub hero: bool,
     pub attached: bool,
-    /// RADI_BTL_ORDER flags bit21; the inverted native sieve excludes these orders.
+    /// Battle order flags bit 21; the inverted sieve excludes these orders.
     pub order_not_attached: bool,
     pub attach_status: u8,
     pub live: bool,
@@ -475,15 +474,15 @@ pub struct EndEvidence {
     pub event_return_enabled: bool,
     pub field_task_readiness: u8,
     pub field_fade_complete: bool,
-    /// CRadiFade::IsWorkingFade(-1) != 0, including capture fades.
+    /// Whether any fade is working, including capture fades.
     pub any_fade_working: bool,
     pub field_initialized: bool,
-    /// Radi+0x30B bit7, read again at the native CGame Step0 tail.
+    /// The battle-settings lock bit, read again at the field step-0 tail.
     pub battle_settings_locked: bool,
 }
 
-/// Owned observation permits the host to execute native effectful predicates
-/// without retaining borrowed World state across their mutation boundary.
+/// Owned observation lets the host execute effectful predicates without
+/// retaining borrowed World state across their mutation boundary.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BattleEvidence {
@@ -511,8 +510,8 @@ pub struct RuntimeStep {
 }
 
 /// Each run belongs to the existing Session transaction. observe is read-only;
-/// execute returns the CURRENT native operation result, including effectful
-/// DeleteAllCharacter/Liquidate/plugin/window calls. An error must roll back the
+/// execute returns the CURRENT operation result, including effectful character
+/// deletion, acquisition, plugin and window calls. An error must roll back the
 /// outer host transaction; run_host commits its candidate runtime only on success.
 pub trait BattleLifecycleHost {
     fn observe(&self, phase: BattlePhase) -> io::Result<BattleEvidence>;
@@ -555,7 +554,7 @@ pub struct TaskEndStep {
 }
 
 impl BattlePhase {
-    /// CRadiScene::Run at task level 2, before SceneBefore/characters/SceneAfter.
+    /// The scene's run at task level 2, before the scene steps and characters.
     pub const fn is_scene_transition(self) -> bool {
         matches!(
             self,
@@ -574,15 +573,13 @@ impl BattlePhase {
         )
     }
 
-    /// CBattleMain::Run at task level 3, after SceneAfter shared resources.
+    /// The battle main run at task level 3, after the after-scene shared resources.
     pub const fn is_main_state(self) -> bool {
         !self.is_scene_transition() && !matches!(self, Self::TaskStart | Self::Finished)
     }
 
-    /// CSEElement_QueerState::BtlStart (USA 2E9B90..2E9D34) compares task4's
-    /// state with the PMF table 351000..3510D0: State_Start (2B68C0) through
-    /// State_BattleStart (3D0BB0). A match is MakeQueerControl's second
-    /// argument, the controller's silent-onset byte +0x15.
+    /// Whether task 4 is in a battle setup state, from the start state through the
+    /// battle-start state. An ailment created in one of them starts silently.
     pub const fn is_battle_setup_state(self) -> bool {
         matches!(
             self,
@@ -605,7 +602,7 @@ impl BattlePhase {
 }
 
 impl BattleRuntime {
-    /// Called only after the native ChangeGameMode(2 or 6) admission gate succeeds.
+    /// Called only after the game-mode change (2 or 6) admission gate succeeds.
     pub fn new(setup: BattleSetup, quiet: bool) -> Self {
         Self {
             setup,
@@ -630,8 +627,8 @@ impl BattleRuntime {
     pub fn phase(&self) -> BattlePhase {
         self.phase
     }
-    /// Unit fixtures can supply the native post-AttachEtcWait finish owner
-    /// without pretending that their deliberately absent source loader ran.
+    /// Unit fixtures can supply the post-attach finish owner without pretending
+    /// that their deliberately absent source loader ran.
     #[cfg(test)]
     pub(crate) fn test_with_initialized_finish(setup: BattleSetup, hero_exists: bool) -> Self {
         let mut runtime = Self::new(setup, false);
@@ -639,7 +636,7 @@ impl BattleRuntime {
         runtime.phase = BattlePhase::BattleLoop;
         runtime
     }
-    /// Unit fixtures that only need task4 to stand in one native state.
+    /// Unit fixtures that only need task 4 to stand in one state.
     #[cfg(test)]
     pub(crate) fn test_at_phase(setup: BattleSetup, phase: BattlePhase) -> Self {
         let mut runtime = Self::new(setup, false);
@@ -658,9 +655,9 @@ impl BattleRuntime {
     pub fn result_word(&self) -> u16 {
         self.result_word
     }
-    /// A direct write of the result halfword (USA Radi+0x31C), as the debug
-    /// build's battle quick exit makes. BattleLoop leaves on it at its next
-    /// run, as it does when a finish term sets it.
+    /// A direct write of the result halfword, as the debug menu's battle quick
+    /// exit makes. The battle loop leaves on it at its next run, as it does when a
+    /// finish term sets it.
     pub fn set_result_word(&mut self, word: u16) {
         self.result_word = word;
     }
@@ -687,8 +684,8 @@ impl BattleRuntime {
     pub fn configure(&mut self, settings: BattleSettings) {
         self.setup.configure(settings);
     }
-    /// Radi+32C is one word: CGame Step0's battle-return tail (USA385330)
-    /// resets the World settings and this retained copy together.
+    /// The field-life flag is one word: the field's battle-return tail resets the
+    /// World settings and this retained copy together.
     pub fn reset_field_life_flag(&mut self) {
         self.setup.settings.field_life_flag = -1;
     }
@@ -696,7 +693,7 @@ impl BattleRuntime {
         self.setup.add(order)
     }
 
-    /// Damage/SuddenDeath supplies this only at the qualified team-0 enemy-KO call point.
+    /// Damage and sudden death supply this only at the qualified team-0 enemy-KO call point.
     pub fn record_killer(&mut self, character: BattleId) {
         self.killer = Some(character);
     }
@@ -778,9 +775,9 @@ impl BattleRuntime {
         &mut self,
         host: &mut impl BattleLifecycleHost,
     ) -> io::Result<RuntimeStep> {
-        // The Scene task handles an accepted authored Mode1 independently of
-        // BattleMain. Script8001/1 can request it while State_BattleEnd and its
-        // script are still live; waiting for State_End delays native FieldProc.
+        // The Scene task handles an accepted authored Mode 1 independently of
+        // the battle main. Script 8001/1 can request it while battle end and its
+        // script are still live; waiting for the end state delays the field process.
         if self.phase.is_main_state() {
             let evidence = host.observe(self.phase)?;
             if qualified(evidence.scene_mode, "scene mode")? != 1 {
@@ -839,7 +836,7 @@ impl BattleRuntime {
         Ok(step)
     }
 
-    /// GameTaskWatcher invokes TaskStart after creating the real task-4 owner.
+    /// The task watcher invokes task start after creating the real task-4 owner.
     pub fn task_start_host(
         &mut self,
         host: &mut impl BattleLifecycleHost,
@@ -971,7 +968,7 @@ impl BattleRuntime {
                 emit(host, out, E::DeleteBackgroundData(1))?;
                 if entry.field_running {
                     emit(host, out, E::SaveFieldState)?;
-                    // USA2C3964 writes cfg+84A from the live field here. A
+                    // The live field's map is written to the config here. A
                     // previously saved entry map is not the battle's return map.
                     let saved = host.observe(self.phase)?;
                     self.return_map =
@@ -1127,7 +1124,7 @@ impl BattleRuntime {
                 }
                 flag(host, out, 0, true)?;
                 if !qualified(evidence.end, "field return existing fade gate")?.any_fade_working {
-                    // SetColorFade's a3=1 is its hold flag, not a slot.
+                    // The colour fade's fourth argument 1 is its hold flag, not a slot.
                     emit(
                         host,
                         out,
@@ -1199,12 +1196,12 @@ impl BattleRuntime {
                 self.phase = P::ReturnFieldStart;
             }
             P::ReturnFieldStart => {
-                let end = qualified(evidence.end, "live CGame start gate")?;
+                let end = qualified(evidence.end, "live game start gate")?;
                 if !end.field_initialized {
                     return Ok(());
                 }
-                // CGame Step0 route4 already ran the Radi+32C life-flag tail
-                // and stored tag 3 in its own Run (USA3852DC..385350).
+                // Field step 0 route 4 already ran the life-flag tail
+                // and stored tag 3 in its own run.
                 emit(
                     host,
                     out,
@@ -1245,7 +1242,7 @@ impl BattleRuntime {
         match self.phase {
             P::Start => self.phase = P::LoadMapStart,
             P::LoadMapStart => {
-                emit(host, out, E::DeleteAllCharacters(1))?; // This native call ignores its return.
+                emit(host, out, E::DeleteAllCharacters(1))?; // The return is ignored.
                 emit(
                     host,
                     out,
@@ -1382,7 +1379,7 @@ impl BattleRuntime {
                         }
                     }
                 }
-                // The native sieve sees successful creations in the CURRENT call.
+                // The sieve sees successful creations in the CURRENT call.
                 let current = host.observe(self.phase)?;
                 self.fix_leaders(&current, host, out)?;
                 let current = host.observe(self.phase)?;
@@ -1754,8 +1751,8 @@ impl BattleRuntime {
         ((self.result_word >> 8) & 0x7F) as u8
     }
 
-    /// Native StartCamp is immediate from the pad's character-control pass.
-    /// None is the native -1 refusal, with no side effects.
+    /// Starting camp is immediate from the pad's character-control pass.
+    /// None is the -1 refusal, with no side effects.
     pub fn start_camp_host(
         &mut self,
         host: &mut impl BattleLifecycleHost,
@@ -1772,9 +1769,9 @@ impl BattleRuntime {
         Ok(Some(step))
     }
 
-    /// Native SetVoltyBreak checks the pending request and current action,
-    /// gauge, ailment, formation membership and target liveness. It does not
-    /// invent a cooldown or require the user's own HP to be positive.
+    /// Volty Break checks the pending request and current action, gauge, ailment,
+    /// formation membership and target liveness. It does not invent a cooldown or
+    /// require the user's own HP to be positive.
     pub fn set_volty_break_host(
         &mut self,
         user: BattleId,
@@ -1849,7 +1846,7 @@ impl BattleRuntime {
                     if can_volty(pending.user, characters) {
                         self.phase = P::VoltyBreakStart;
                     } else {
-                        // USA intentionally leaves +0x30/+0x34 latched here.
+                        // Both request latches intentionally stay set here.
                         self.pop_characters(host, out)?;
                     }
                 }
@@ -1901,8 +1898,8 @@ impl BattleRuntime {
                     emit(host, out, E::StartVoltyScript { user, script })?,
                     "Volty event script allocation",
                 )? {
-                    // USA 0x3CF5CC branches to the same pop/clear path as an
-                    // ineligible request; it never enters the script loop.
+                    // This branches to the same pop/clear path as an ineligible
+                    // request; it never enters the script loop.
                     self.pop_characters(host, out)?;
                     self.pending_volty = None;
                     self.phase = P::BattleLoop;
@@ -1942,7 +1939,7 @@ impl BattleRuntime {
                 let flags = qualified(evidence.script_flags, "Volty charge flag")?;
                 if flags.charge_volty {
                     let saving = i32::from(character.save_volty_revision).min(100);
-                    // Exact USA f32 operation order and upper-only signed clamp.
+                    // Exact f32 operation order and upper-only signed clamp.
                     let cost =
                         (100.0_f32 * ((100 - saving) as f32 / 100.0_f32) + 0.99_f32).trunc() as i32;
                     emit(
@@ -2264,8 +2261,8 @@ impl BattleRuntime {
             flag(host, out, 0xDB, false)?;
         }
         let end = qualified(evidence.end, "battle script/field-preload gates")?;
-        // USA decrement precedes the flag read: flag frame, then exactly THREE
-        // following unpaused BattleEnd Runs. Rearming does not erase a due load.
+        // The decrement precedes the flag read: flag frame, then exactly THREE
+        // following unpaused battle-end runs. Rearming does not erase a due load.
         if self.field_preload_countdown > 0 {
             self.field_preload_countdown -= 1;
             if self.field_preload_countdown == 0 && !end.event_return_enabled {
@@ -2292,7 +2289,7 @@ impl BattleRuntime {
         Ok(())
     }
 
-    /// GameTaskWatcher invokes this independently of the paused BattleMain Run.
+    /// The task watcher invokes this independently of the paused battle main run.
     /// Exactly five remaining characters still require another step-0 invocation.
     pub fn task_end_host(
         &mut self,
@@ -2493,9 +2490,9 @@ fn activate(
         emit(
             host,
             out,
-            // State_LoadPartyStart3D2618 and LoadEtcStart3D17E4 pass1
-            // for ComThink. Its Process3A16A8 loads normally but holds AI
-            // until State_BattleStart reactivates the same object with0.
+            // Loading the party and the extra loads pass 1 for ComThink.
+            // Its process loads normally but holds AI until the
+            // battle-start state reactivates the same object with 0.
             BattleEffect::ActivatePlugin {
                 character,
                 number,
@@ -2585,7 +2582,7 @@ fn release_visible(
     Ok(())
 }
 
-/// USA sc_table1 at 0x3F38D0, through its zero character sentinel at0x3F39E8.
+/// The common character load table, through its zero character sentinel.
 fn common_character_loads() -> Vec<CharacterLoadOrder> {
     const ROWS: [(u32, u32); 35] = [
         (0x10FA1, 0x1401),

@@ -58,7 +58,7 @@ fn ring_state(world: &World, id: ActorId) -> RingState {
 }
 
 #[test]
-fn get_kods_address_answers_minus_one_only_where_the_console_does() {
+fn kods_member_absent_matches_minus_one_entries_and_bad_tables() {
     let table = |control: u32, entries: &[u8]| {
         let mut bytes = b"Kods".to_vec();
         bytes.extend_from_slice(&control.to_le_bytes());
@@ -73,7 +73,7 @@ fn get_kods_address_answers_minus_one_only_where_the_console_does() {
     let absolute = table(0x8000_0002, &[0x10, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
     assert!(!kods_member_absent(&absolute, 0));
     assert!(kods_member_absent(&absolute, 1));
-    // Widths 2 and 3 answer the table pointer (304E2C..304E38).
+    // Widths 2 and 3 answer the table pointer.
     assert!(!kods_member_absent(&table((2 << 20) | 1, &[]), 0));
     assert!(kods_member_absent(&table(0, &[]), 0));
     assert!(kods_member_absent(b"Sdok\x01\0\0\0\0\0\0\0", 0));
@@ -92,7 +92,7 @@ fn an_absent_member_is_refused_before_the_replace_clear() -> io::Result<()> {
             actor.animation.loaded_sources[3] = Some(set);
         }
         let file = actor.file.unwrap();
-        // A queued block the replace-clear at 28E160..28E1B4 would delete.
+        // A queued block the replace-clear would delete.
         assert!(
             world
                 .animation

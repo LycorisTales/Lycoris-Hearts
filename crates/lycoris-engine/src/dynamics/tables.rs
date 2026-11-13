@@ -73,11 +73,11 @@ pub struct JointSpec {
 pub struct LinkSpec {
     /// Index into the manager's joint table.
     pub source: u32,
-    /// Index into the manager's joint table (`JOINT_CONNECTION+0x38`).
+    /// Index into the manager's joint table.
     pub target: u32,
-    /// `JOINT_CONNECTION+0x2C`, used only by spring links.
+    /// Link stiffness, used only by spring links.
     pub stiffness: f32,
-    /// `JOINT_CONNECTION+0x24`, added to the collider radius.
+    /// Link radius, added to the collider radius.
     pub radius: f32,
     /// Authored trim, start end.
     pub trim_start: f32,
@@ -85,7 +85,7 @@ pub struct LinkSpec {
     pub trim_end: f32,
 
     pub kind: u8,
-    /// `JOINT_CONNECTION+0x20`; see [`link_flags`].
+    /// Link flags; see [`link_flags`].
     pub flags: u8,
     /// The link's own quad, used by the offset branch.
     pub offset: [f32; 3],
@@ -128,7 +128,7 @@ pub struct ColliderSpec {
     /// FSS node index carrying the collider.
     pub node: u32,
     pub kind: ColliderKind,
-    /// Object `+0x214`.
+    /// The collider's friction.
     pub friction: f32,
 }
 
@@ -136,17 +136,17 @@ pub struct ColliderSpec {
 pub struct ManagerSpec {
     /// The FSS node the manager itself hangs from.
     pub node: u32,
-    /// Manager `+0x20`, the authored strong-motion blend.
+    /// The authored strong-motion blend.
     pub blend: f32,
-    /// Manager `+0x40`, the constant force added when [`joint_flags::FORCE`].
+    /// The constant force added when [`joint_flags::FORCE`].
     pub force: [f32; 3],
     pub joints: Vec<JointSpec>,
     pub links: Vec<LinkSpec>,
-    /// Manager `+0x28`, the link-collision list.
+    /// The link-collision list.
     pub collisions: Vec<ColliderSpec>,
     /// The distinct point-constraint nodes the joints name.
     pub constraints: Vec<ColliderSpec>,
-    /// Manager `+0x1A`: run the IK after collision instead of before.
+    /// Run the IK after collision instead of before.
     pub ik_after_collision: bool,
     /// Optional authored root node.
     pub root: Option<u32>,

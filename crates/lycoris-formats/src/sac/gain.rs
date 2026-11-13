@@ -1,10 +1,10 @@
-//! Gain preparation recovered from USA IOP and original VU instructions.
+//! Gain preparation following the IOP sound driver and the VU instructions.
 use super::pass1::VuArithmetic;
 use std::io;
 
-/// USA Csd 0x2c18..0x2c44 combines signed controls at +0xb6 and +0x499a,
-/// divides by 128 toward zero, then stores the low halfword for both channels.
-/// Control-source meaning/defaults remain outside this arithmetic helper.
+/// Combines the two signed gain controls, divides by 128 toward zero, then
+/// stores the low halfword for both channels. Control-source meaning/defaults
+/// remain outside this arithmetic helper.
 pub fn combine_controls(first: i16, second: i16) -> i16 {
     ((i32::from(first) * i32::from(second)) / 128) as i16
 }

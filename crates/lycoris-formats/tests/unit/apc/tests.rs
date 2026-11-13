@@ -74,7 +74,7 @@ fn file(groups: &[Vec<u8>]) -> Vec<u8> {
     data[..4].copy_from_slice(b"0CPA");
     data[4..8].copy_from_slice(&0x0002_0A17u32.to_le_bytes());
     data[8..10].copy_from_slice(&(groups.len() as u16).to_le_bytes());
-    // APC_HEAD +0x0C/+0x10 are authored file-relative callback pointers,
+    // Header words +0x0C/+0x10 are authored file-relative callback pointers,
     // rather than reserved bytes. This fixture has neither callback record.
     data[0x0c..0x14].fill(0);
     for group in groups {

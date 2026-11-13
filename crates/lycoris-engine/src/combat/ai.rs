@@ -1,4 +1,4 @@
-//! USA retail `CComThinkEngine`: all 88 commands, shared register banks,
+//! The battle AI engine: all 88 commands, shared register banks,
 //! source-backed tree scheduling, and explicit bounded-execution faults.
 //!
 //! This owner executes authored BCB bytecode. The battle owner implements
@@ -26,7 +26,7 @@ use std::{fmt, io, sync::Arc};
 
 pub type AiResult<T> = Result<T, AiFault>;
 
-// Native traversal order: global entry, state entry, step, state body, global body.
+// The game's traversal order: global entry, state entry, step, state body, global body.
 type CurrentHandlers = (
     Option<u32>,
     Option<u32>,
@@ -127,8 +127,8 @@ impl Default for AiBudget {
     }
 }
 
-/// Native SystemError paths with a defined retail continuation are retained
-/// and reported. Unsafe indexing or unavailable host data produces AiFault.
+/// SystemError paths with a defined continuation are retained and reported.
+/// Unsafe indexing or unavailable host data produces AiFault.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AiSystemError {
     pub code: u8,
@@ -305,8 +305,8 @@ impl ComThinkEngine {
     pub fn cure_target(&self) -> Option<u32> {
         self.cure_target
     }
-    /// Test fixture access to the native cure-target handle (+?, set in
-    /// play by Command_SetCureTarget 3DE7E0).
+    /// Test fixture access to the cure-target handle, which the set-cure-target
+    /// command sets in play.
     #[cfg(test)]
     pub(crate) fn set_cure_target(&mut self, handle: Option<u32>) {
         self.cure_target = handle;
@@ -427,8 +427,8 @@ impl ComThinkEngine {
         self.finish_run(result, execution)
     }
 
-    /// ClearComThink2 (USA 0x3D8560). FunctionHalt invokes this synchronously
-    /// on either aggregate halt transition, passing false even during a grab.
+    /// Clears the engine's think state. A halt invokes this synchronously on
+    /// either aggregate halt transition, passing false even during a grab.
     pub fn clear_control<H: ComThinkHost>(
         &mut self,
         sucking: bool,
@@ -617,8 +617,8 @@ impl ComThinkEngine {
                     self.run_block(global_enter, host, shared, execution)?;
                 }
             }
-            // USA 0x3D7948..0x3D7954 tests status!=10 then status==9.
-            // The pair cannot skip the body for any status. Keep the executable
+            // The status test is status != 10 then status == 9, a pair that
+            // cannot skip the body for any status. Keep that executable
             // behavior, including for status 9/10, rather than its inferred intent.
             if self.flags & FLOW_CHANGED == 0 {
                 if self.lock == 0 {
@@ -632,13 +632,13 @@ impl ComThinkEngine {
                 }
                 if self.flags & FLOW_CHANGED == 0 {
                     self.run_block(state_every, host, shared, execution)?;
-                    // Retail 0x3D7A08 has no flow check after S.everyFrame.
+                    // There is no flow check after the state's every-frame block.
                     self.run_block(global_every, host, shared, execution)?;
                 }
             }
             self.run_block(self.source.root.every_frame, host, shared, execution)?;
         }
-        // USA 0x3D7A44 invokes the installed navigator before guard refresh.
+        // The installed navigator runs before guard refresh.
         host.process_navigator(self.actor)
             .map_err(|error| AiFault::bare(AiFaultKind::Host(error.to_string())))?;
         if self.guard_countdown > 0 {
@@ -754,9 +754,9 @@ impl ComThinkEngine {
             self.run_block(self.source.events[0], host, shared, execution)?;
             self.emit(host, AiAction::SetTarget(None))?;
         }
-        // USA 0x3D59F0 sets engine+A4 bit0x10 synchronously. A host callback
-        // in an earlier event may set it while Rust has lent out this VM;
-        // collect it at the native test point, rather than after Process.
+        // The engine's flag bit 0x10 is set synchronously. A host callback in
+        // an earlier event may set it while Rust has lent out this VM; collect
+        // it at the game's test point, rather than after the process step.
         if host
             .take_tactics_received(self.actor)
             .map_err(|error| AiFault::bare(AiFaultKind::Host(error.to_string())))?
@@ -800,7 +800,7 @@ impl ComThinkEngine {
                 let at = usize::from(member.formation_position);
                 let seen = self.formation_damage_times.get_mut(at).ok_or_else(|| {
                     AiFault::bare(AiFaultKind::Host(
-                        "formation member position exceeds the retail four slots".into(),
+                        "formation member position exceeds the four formation slots".into(),
                     ))
                 })?;
                 if *seen != f32::MAX && *seen < info.time {
@@ -911,8 +911,8 @@ impl ComThinkEngine {
     }
 
     fn set_guard(&mut self, on: bool) {
-        // USA 0x3D62A0 and 0x3D62C0: repeated requests neither restart
-        // release nor cancel a pending release when guard is already on.
+        // Repeated requests neither restart release nor cancel a pending
+        // release when guard is already on.
         if on == self.guard_mode() || (self.guard_countdown > 0 && on == (self.secondary & 1 != 0))
         {
             return;
@@ -931,7 +931,7 @@ impl ComThinkEngine {
             return Err(AiFault::bare(AiFaultKind::SystemError(7)));
         }
         if trigger == 0 {
-            // Native clears trigger/active, retaining reaction, parameters,
+            // The game clears trigger/active, retaining reaction, parameters,
             // and the ever-triggered byte until the slot is assigned again.
             for point in &mut self.weak_points {
                 point.trigger = 0;
@@ -948,7 +948,7 @@ impl ComThinkEngine {
                 p2,
             };
         }
-        // Retail SetWeakPoint has a defined return with all four slots full.
+        // Setting a weak point has a defined return with all four slots full.
         Ok(())
     }
 

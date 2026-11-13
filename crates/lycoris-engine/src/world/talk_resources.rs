@@ -57,7 +57,7 @@ pub struct Release {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum LoadResult {
-    /// Same native source span while the file object still has status.
+    /// Same source span while the file object still has status.
     Reused,
     Started {
         ticket: u64,
@@ -125,8 +125,8 @@ impl TalkResources {
         self.load_fixed_at(FIXED_SLOT, number, span, admission)
     }
 
-    /// CTalk::LoadData accepts any of its four file slots (USA2EC9B8).
-    /// Event Command88 selects slot1; battle additionally owns slot2.
+    /// The talk loader accepts any of its four file slots. Event command 0x88
+    /// selects slot 1; battle additionally owns slot 2.
     pub fn load_fixed_at(
         &mut self,
         index: u8,
@@ -270,7 +270,7 @@ impl TalkResources {
         }
     }
 
-    /// Fixed-file host reads still owed, in native file-slot order.
+    /// Fixed-file host reads still owed, in the game's file-slot order.
     pub fn pending(&self) -> impl Iterator<Item = (usize, u16, u64)> + '_ {
         self.slots.iter().enumerate().filter_map(|(index, slot)| {
             if let Some(Slot {

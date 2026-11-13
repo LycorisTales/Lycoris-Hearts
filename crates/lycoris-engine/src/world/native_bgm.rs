@@ -1,12 +1,12 @@
-//! Native BGM requests retain their original caller order. Source work and
+//! BGM requests retain their original caller order. Source work and
 //! callbacks are serviced by PlaybackSession outside the interpreter phases.
 use super::{World, audio::AudioRequestKind};
 use crate::bgm_control::{BgmInfo, BgmOrigin, BgmRequest};
 
 impl World {
-    /// The native config writer changes the saved two-bit choice and sends
-    /// SetOutput through the same sound-command ledger as SE requests. The
-    /// credited Csm wake refreshes keyed voices; this call advances no audio.
+    /// The config writer changes the saved two-bit choice and sends the output
+    /// mode through the same sound-command ledger as SE requests. The credited
+    /// Csm wake refreshes keyed voices; this call advances no audio.
     pub(crate) fn set_sound_output(&mut self, mode: u8) -> std::io::Result<()> {
         let mode = mode & 3;
         let order = u32::try_from(self.audio_requests.len())
@@ -37,8 +37,8 @@ impl World {
         Ok(())
     }
 
-    /// LoadEventSeFile and LoadBattleVoiceFile share the seven physical rows.
-    /// Stops happen before source replacement; the original LoadBank record
+    /// Event SE and battle voice loads share the seven physical rows.
+    /// Stops happen before source replacement; the original bank load record
     /// still owns the external immutable preparation completion.
     pub(super) fn native_sound_bank_request(
         &mut self,
@@ -120,15 +120,15 @@ impl World {
         let AudioRequestKind::SePlay { bank, id, .. } = kind else {
             return true;
         };
-        // USA2DE3BC redirects event selector9 to the shared first physical bank.
+        // Event selector 9 is redirected to the shared first physical bank.
         if *bank == 9 {
             *bank = 1;
         }
         if *bank == -1 {
             *id = id.wrapping_add(self.audio.voice_base.unwrap_or(0));
         }
-        // USA2DE3D0..3E8 compares the id with the EE count before the
-        // SoundManager receives any request. KEEP0's constructor count is286.
+        // The id is compared with the EE count before the sound manager
+        // receives any request. KEEP0's constructor count is 286.
         match *bank {
             0 if *id >= 286 => return false,
             1..=7 => {
@@ -142,7 +142,7 @@ impl World {
                 }
             }
             8 => {
-                // AttachData_Main zeroes RadiSound+98 before stopping bank8.
+                // Attaching the main data zeroes the sound's bank-8 word before stopping bank 8.
                 // Old physical bytes are not a usable count during D8 load.
                 let count = if self.audio.pending_map_bank.is_some() {
                     None
@@ -164,7 +164,7 @@ impl World {
         if self.audio.native_bgm.is_none() {
             return;
         }
-        // CRadiSound::Run USA2DD8F8 reads past its 134-row table for an
+        // The sound run reads past its 134-row table for an
         // on-memory music above 134; what that file is, is stated once.
         if let AudioRequestKind::BgmSet { music, flags, .. } = *kind
             && flags & 1 != 0
@@ -233,7 +233,7 @@ impl super::audio::AudioState {
 }
 
 impl crate::bgm_control::BgmController {
-    /// Common native request mapping for World and the retained title sound owner.
+    /// Common request mapping for World and the retained title sound owner.
     pub fn request_audio(
         &mut self,
         kind: &AudioRequestKind,

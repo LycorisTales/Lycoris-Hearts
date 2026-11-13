@@ -21,7 +21,7 @@ pub struct TecEdit {
 }
 
 impl TecEdit {
-    /// `OnPush` Cross: count and total reset; every configured slot becomes
+    /// Pressing Cross: count and total reset; every configured slot becomes
     /// pending (drawn at alpha 35) until a pick replaces it.
     #[must_use]
     pub fn open(slots: [u8; 5], capacity: u8) -> Self {
@@ -48,15 +48,15 @@ impl TecEdit {
     pub fn remaining(&self) -> i32 {
         i32::from(self.capacity) - self.total
     }
-    /// CCampTecListWindow::Update USA3FC3B0: with five picks every row is
-    /// grey (3FC41C..3FC4A0); otherwise a row is grey when locked or when its
-    /// cost exceeds `(capacity - total) & 0xFF` (3FC5A4..3FC5E8, a signed
-    /// compare of two bytes), so a total past the capacity wraps.
+    /// In the technique list, with five picks every row is grey; otherwise a
+    /// row is grey when locked or when its cost exceeds
+    /// `(capacity - total) & 0xFF` (a signed compare of two bytes), so a total
+    /// past the capacity wraps.
     #[must_use]
     pub fn row_dimmed(&self, cost: i32, unlocked: bool) -> bool {
         self.count == 5 || (self.remaining() & 0xff) < cost || !unlocked
     }
-    /// `AddTec`: fills slot `count` when the technique is unlocked and its
+    /// Adds a pick: fills slot `count` when the technique is unlocked and its
     /// cost fits the remaining capacity (crediting a non-pending slot there).
     pub fn add(&mut self, id: u8, costs: &[u8; 12], requirements: &[u16; 11], level: u16) -> bool {
         if self.count == 5 || !Self::available(requirements, level, id) {
@@ -77,7 +77,7 @@ impl TecEdit {
         self.count += 1;
         true
     }
-    /// `SubTec`: steps the last pick back to its original, pending again.
+    /// Removes a pick: steps the last pick back to its original, pending again.
     /// With nothing picked it restores and re-decides the originals, returns
     /// false (the list closes) and hands back that commit.
     pub fn sub(&mut self, costs: &[u8; 12]) -> (bool, Option<[u8; 5]>) {
@@ -103,10 +103,10 @@ impl TecEdit {
         }
         self.pending = [false; 5];
         self.total = 0;
-        // DecideTec USA3FD2D0..3FD318 adds, for every decided slot, the cost
-        // of the byte at +0xF1 + count (+0x104), not of that slot: the slot
-        // after the picks, read before the 15 fill below, or with five picks
-        // +0xF6, the pending byte the memset at 3FD228 just cleared (id 0).
+        // Deciding adds, for every decided slot, the cost of the working
+        // byte at index `count`, not of that slot: the slot after the picks,
+        // read before the 15 fill below, or with five picks the first pending
+        // byte, just cleared (id 0).
         let charged = self
             .working
             .get(usize::from(self.count))
@@ -149,7 +149,7 @@ pub struct CampPersonalPresentation {
     pub experience_group: u8,
     pub total_experience: i32,
 
-    /// Equipped IDs in native kind1, kind2, kind3 bucket order, capped four.
+    /// Equipped IDs in kind 1, kind 2, kind 3 bucket order, capped at four.
     pub equipment: [Option<u16>; 4],
     pub stats: PartyCharacterInfo,
     pub attacks: CampAttackFacts,
@@ -165,7 +165,7 @@ pub struct CampPersonalPresentation {
     pub commands_available: bool,
 
     pub current_hero: bool,
-    /// RefreshData 3FFD78..3FFDF0: config flag 0x212 (530) set, or a member
+    /// Config flag 0x212 (530) set, or a member
     /// other than the current character, colours the five equipment-slot
     /// sprites (objects 0xD..0x11) 0x64144B50/0x0A144B50.
     #[serde(default)]
@@ -176,8 +176,8 @@ pub struct CampPersonalPresentation {
     pub technique_requirements: Option<[u16; 11]>,
 
     pub volty_second_row: Option<bool>,
-    /// CPersonalData+0x54; CCampPersonalStatus::Update 0x4023AC shows it
-    /// through SetQueerIcon on object 4.
+    /// Personal byte 0x54; the status card shows it as the ailment icon on
+    /// object 4.
     pub ailment: u8,
 }
 
@@ -189,8 +189,8 @@ pub fn admitted_attack_slots(
     let mut slots = [15; 5];
     let mut total = 0i64;
     if let Some(ids) = configured {
-        // USA3FCF94 keeps a cumulative requested prefix for admission, while
-        // +10C (3FCFD4) sums only admitted slots for the used-AP display.
+        // Admission keeps a cumulative requested prefix, while the used-AP
+        // display sums only admitted slots.
         let mut requested = 0i64;
         for (row, id) in ids.into_iter().enumerate() {
             if id == 15 {
@@ -244,9 +244,9 @@ pub fn personal_focus_points(facts: &CampPersonalPresentation) -> io::Result<Opt
     Ok(Some(points))
 }
 
-/// `UpdatPersonalData` 0x403E50..0x403F4C after SetCursorPoints: a focus
-/// (+0x10C) still among the points stays; otherwise the search steps down
-/// from focus - 1 to 0 and takes the first point userdata present, else 2.
+/// After the cursor points are rebuilt, a focus still among the points stays;
+/// otherwise the search steps down from focus - 1 to 0 and takes the first
+/// point present, else 2.
 #[must_use]
 pub fn personal_focus_settle(points: &[u8], focus: u8) -> u8 {
     if points.contains(&focus) {
@@ -279,8 +279,8 @@ pub fn personal_focus_step(
         },
         RIGHT => match current {
             1 => remembered_right[0].or_else(|| points.get(2).copied()),
-            // SetCursorPoints 0x404A18..0x404A54: u2's right link is the
-            // first point added after the equipment rows, else the third.
+            // Point 2's right link is the first point added after the
+            // equipment rows, else the third.
             2 => remembered_right[1].or_else(|| {
                 points
                     .iter()
@@ -427,8 +427,7 @@ impl World {
             if self.camp_technique_costs.contains_key(&key) {
                 continue;
             }
-            // CCampOtherData::SetupTecData USA31BC90 (from ChangeHeroTecData
-            // 40F334): with no matching record (or no alias) the slot stays
+            // With no matching technique record (or no alias) the slot stays
             // empty and the camp carries on, so an empty slot is no error.
             let empty = lycoris_formats::camp_technique::is_empty_slot;
             let costs = match assets.camp_technique_costs(key.0, key.1, key.2) {
@@ -498,9 +497,9 @@ impl World {
             }
         }
         let is_current = character == seed.state.config.current_character();
-        // RefreshData 3FFB38..3FFBFC fills the four +0xEC words in this
-        // order: weapon, second weapon, armour, accessory, second accessory
-        // while fewer than four are filled.
+        // The card fills its four equipment words in this order: weapon,
+        // second weapon, armour, accessory, second accessory while fewer than
+        // four are filled.
         let mut equipped = kind1.iter().chain(&kind2).chain(&kind3).copied();
         let mut equipment: [Option<u16>; 4] = std::array::from_fn(|_| equipped.next());
         if is_current && kind3.len() == 2 {
@@ -516,10 +515,9 @@ impl World {
                 .take(2)
                 .map(|entry| entry.0[3] >> 7)
                 .collect();
-            // 3FFC44..3FFC80: the first accessory in slot 1 and the second in
-            // slot 0 swap the fixed words +0xF4/+0xF8 (rows 2 and 3), not the
-            // accessories themselves; with two weapons or no armour those
-            // rows hold other items.
+            // The first accessory in slot 1 and the second in slot 0 swap the
+            // fixed rows 2 and 3, not the accessories themselves; with two
+            // weapons or no armour those rows hold other items.
             if slots == [1, 0] {
                 equipment.swap(2, 3);
             }

@@ -99,8 +99,8 @@ fn live_visibility_composes_entry_prefix_children_and_group_override() -> std::i
     Ok(())
 }
 
-/// SetBgDisp 274328 hid the map, then ChangeBgZone 273D60 showed "Zone1":
-/// the map draws per object, the shown Zone object alone. With no object
+/// A background hide hid the map, then a zone change showed "Zone1": the
+/// map draws per object, the shown Zone object alone. With no object
 /// shown the whole-map hide stands.
 #[test]
 fn a_zone_shown_after_a_hide_draws_the_map_per_object() {
@@ -156,8 +156,7 @@ fn the_world_clock_resolves_the_day_frame_the_engine_builds() {
         (noon - (0x004F_1A00 / 2) as f64 / 43563.0).abs() < 1e-3,
         "{noon}"
     );
-    // `1 - Map6`'s live counter, and the frame `console-compare` resolves
-    // its ambient at.
+    // `1 - Map6`'s live counter, and the frame its ambient resolves at.
     let map6 = day_frame_from_world_clock(8_538_780);
     assert!((map6 - 77.0098).abs() < 1e-3, "{map6}");
     // The frame stays inside the 0..120 band the controls are documented at.
@@ -218,11 +217,9 @@ fn the_preparation_revision_covers_what_changes_a_prepared_scene() {
 /// Real-asset coverage. Skips with a printed reason when
 /// `LYCORIS_GAME_PATH` is unset, so the suite still runs without data.
 ///
-/// Map 6 is the archive `scene-pass.md` and `map-scene.md` both record:
-/// 365 draw items after the entry script's `EVA_kabe01` prefix hide takes
-/// three nodes, and three authored lights. The 63 objects / 20 accepted
-/// LIGHTSTATE rows the wave-3 capture logs record are the map drawn with
-/// model 1209, so both halves are asserted here.
+/// Map 6 has 365 draw items after the entry script's `EVA_kabe01` prefix
+/// hide takes three nodes, and three authored lights. Drawn with model 1209
+/// it has 63 objects and 20 accepted LIGHTSTATE rows; both are asserted.
 #[test]
 fn map_six_prepares_with_its_recorded_counts() -> Result<(), Box<dyn std::error::Error>> {
     let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
@@ -327,7 +324,7 @@ fn map_six_prepares_with_its_recorded_counts() -> Result<(), Box<dyn std::error:
     assert_eq!(
         (objects, rows),
         (63, 20),
-        "scene-pass.md's wave-3 map6+1209 lighting stage"
+        "objects and light rows of the map 6 + 1209 lighting stage"
     );
     Ok(())
 }

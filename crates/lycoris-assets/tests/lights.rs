@@ -250,7 +250,7 @@ fn static_dependencies_handle_forward_targets_children_and_cycles() -> std::io::
     .ok_or_else(|| std::io::Error::other("expected dependency error"))?;
     assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
     assert!(error.to_string().contains("cyclic light dependency"));
-    // Type5 creates an identity hierarchy object; its authored translation
+    // Type 5 creates an identity hierarchy object; its authored translation
     // fields are not applied. It remains a valid light dependency.
     let landscape = node(5, 0, [5., 0., 0.]);
     let evaluated = evaluate_tree(
@@ -261,8 +261,8 @@ fn static_dependencies_handle_forward_targets_children_and_cycles() -> std::io::
         4,
     )?;
     assert_eq!(evaluated[2].map(|node| node.world), Some(identity));
-    // CreateTree's CLight branch (USA 23B8B0) never calls SetScale or writes
-    // the pivot scale, so an authored light scale must not reach its +Y basis.
+    // Building a light node never applies a scale or writes the pivot scale, so
+    // an authored light scale must not reach its +Y basis.
     let mut scaled = node(2, 0, [0.; 3]);
     for offset in [0x44, 0x48, 0x4c, 0x74, 0x78, 0x7c] {
         scaled[offset..offset + 4].copy_from_slice(&1.152f32.to_le_bytes());

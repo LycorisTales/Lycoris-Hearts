@@ -330,8 +330,8 @@ fn checkpoint_and_future_digest_keep_complete_query_definition_source_and_group_
     Ok(())
 }
 
-/// LIBM.A atan2f 11F0B8 and fmodf 11F4F0 have no NaN arms: 2^128 is an
-/// ordinary EE word, and atanf's large arm (121068) truncates its sum.
+/// The libm `atan2f` and `fmodf` have no NaN arms: 2^128 is an ordinary EE
+/// word, and `atanf`'s large arm truncates its sum.
 #[test]
 fn edge_slide_libm_takes_exponent_255_words() {
     let huge = f32::from_bits(0x7f80_0000);

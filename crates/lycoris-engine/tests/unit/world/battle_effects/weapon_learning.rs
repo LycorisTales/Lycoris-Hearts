@@ -1,5 +1,5 @@
-// USA OtherData2/member4, file206+0x68074. Captured directly from the disc in
-// artifacts/combat-batch-2026-10-13/learning/thresholds.json (HTD0 v0x10001).
+// The weapon-learning thresholds from OtherData2 member 4 (file 206 at
+// 0x68074, HTD0 v0x10001).
 const THRESHOLDS: [[u16; 11]; 4] = [
     [0, 0, 15, 40, 75, 120, 165, 210, 255, 300, 350],
     [0, 0, 10, 30, 60, 100, 140, 180, 220, 260, 310],
@@ -20,7 +20,7 @@ fn learning_world() -> (World, Interpreter) {
     world.battle.tables = Some(Arc::new(tables));
     let state = &mut world.session_seed.as_mut().unwrap().state;
     // The shared fixture uses SessionSeed::blank, so it has no configured
-    // hero until this test selects Jack. Native383448 compares this exact id.
+    // hero until this test selects Jack. The award compares this exact id.
     state.config.set_current_character(1);
     let mut interpreter = Interpreter::new(state.flags.clone(), EngineRandom::from_seed(1));
     interpreter.values.global = state.global_values;
@@ -34,7 +34,7 @@ fn assert_weapon_counters(world: &World, interpreter: &Interpreter, expected: [u
     for (index, &points) in expected.iter().enumerate() {
         assert_eq!(state.config.weapon_skill_points(index as u8 + 1), points);
     }
-    // Checkpoint/save reconstruction must retain the same native config words.
+    // Checkpoint/save reconstruction must retain the same config words.
     let restored = crate::game_state::ConfigState::from_bytes(state.config.bytes()).unwrap();
     assert_eq!(restored.global_values()[22..26], expected);
 }
@@ -64,8 +64,8 @@ fn hero_kill_learning_survives_publication_across_victories_and_reaches_authored
             expected[usize::from(class - 1)] = points;
             assert_weapon_counters(&world, &interpreter, expected);
 
-            // Session::RunPhase::Publish synchronizes this exact domain every
-            // frame; it previously restored stale zeroes over the new award.
+            // The publish phase synchronizes this exact domain every frame; it
+            // must not restore stale zeroes over the new award.
             world.sync_session_seed(&interpreter.flags, interpreter.values.global);
             assert_weapon_counters(&world, &interpreter, expected);
             if points == first_learn {

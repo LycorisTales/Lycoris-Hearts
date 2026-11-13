@@ -1,4 +1,4 @@
-//! Dynamic Area08 menu helpers. Authored PAF poses, RMF packets and native
+//! Dynamic Area08 menu helpers. Authored PAF poses, RMF packets and the game's
 //! Shift-JIS literals are carried by the published battle window snapshot.
 use crate::{
     battle_window_draw, camp_dynamic_draw, item_window_draw,
@@ -89,10 +89,9 @@ impl Draw<'_, '_> {
         if !self.visible(menu, object)? {
             return Ok(());
         }
-        // CBtlAnnounceDataDisp::Update3EABFC calls ChangeCenter3249C0
-        // after ReflectObject has anchored the first sprite. Center inside
-        // the PAF object's scaled width, after that anchoring and before
-        // the primitive's wide-screen transform.
+        // Centre inside the PAF object's scaled width, after the first
+        // sprite is anchored and before the primitive's wide-screen
+        // transform.
         let centre_shift = if centre {
             let primitive = item_window_draw::primitives(&menu.pose)[object - 1];
             lycoris_engine::message::camp_windows::change_center_shift(
@@ -215,8 +214,7 @@ impl Draw<'_, '_> {
         let words = sjis_words(self.font, bytes)?;
         self.words(menu, object, &words, None, centre)
     }
-    /// CCampMsgObject::SetLinkNameMsg3234F0: links 1..=10 show packet id-1;
-    /// any other id clears the object.
+    /// Links 1..=10 show packet id-1; any other id clears the object.
     fn link_name(
         &mut self,
         menu: &TacticsMenuFrame,
@@ -348,8 +346,8 @@ impl Draw<'_, '_> {
         }
         let pool = menu.pose.evaluate(0.0, [0; 2]);
         let primitive = &pool.primitives[object - 1];
-        // GetNumTexInfo3E5CF0: slot24, UV(digit*40,0), 40x64,
-        // PSMT4HL(36), CLUT1. Hit-counter Update alone selects this strip.
+        // Digit strip: slot 24, UV(digit*40,0), 40x64, PSMT4HL(36), CLUT1.
+        // Only the hit counter selects this strip.
         let binding = paf::TexturePage::from_word(0x0011_2418).binding(paf::PSMT8H);
         let page = battle_window_draw::page(self.images, self.frame, 0x18, binding)?;
         let size = [40, 64];
@@ -357,8 +355,8 @@ impl Draw<'_, '_> {
             lycoris_render::sprites::page_uv([u16::from(digit) * 40, 0], size, page.dimensions)?;
         let rect = lycoris_render::sprites::plane_sprite(
             primitive.position.unwrap_or([0; 2]),
-            // ReflectSpriteState322470/78 copies both template origins.
-            // The tens origin places that column to the left of the ones.
+            // Both template origins are copied; the tens origin places that
+            // column to the left of the ones.
             primitive.origin.unwrap_or([0; 2]),
             size,
             primitive.scale.unwrap_or([1.0; 2]),
@@ -395,8 +393,8 @@ impl Draw<'_, '_> {
                 self.large_digit(menu, 4, tens)?;
             }
             TacticsPanel::Cursor => {
-                // Area08's ordinary cursor uses the small native strip. Only
-                // CBtlHitCounter temporarily sets GetNumTexInfo's big flag.
+                // Area08's ordinary cursor uses the small digit strip. Only
+                // the hit counter selects the large digits.
                 self.number(menu, 3, u32::from(menu.cursor_cost), None, 2, None)?;
                 self.number(menu, 2, u32::from(menu.cursor_cost), None, 2, None)?;
             }
@@ -407,8 +405,8 @@ impl Draw<'_, '_> {
                         self.item_row(menu, *item, 2 + slot, 20 + slot)?;
                     }
                 }
-                // DrawScrlItem3EB490 uses name10 and quantity28 until
-                // OnScrollEnd replaces the eight ordinary row objects.
+                // Scrolling item rows use name 10 and quantity 28 until the
+                // scroll ends and the eight ordinary row objects return.
                 if let Some(TacticsRow::Item(item)) =
                     menu.incoming_row.and_then(|row| menu.rows.get(row))
                 {
@@ -478,7 +476,7 @@ impl Draw<'_, '_> {
                 for slot in 0..4 {
                     let object = native_word(&menu.native, 0x3f2ed0 + 4 * slot as u32)? as usize;
                     let id = menu.shortcuts[slot];
-                    // QuickMenu Update3EA620 ends every slot with ChangeCenter.
+                    // Every quick-menu slot is centred.
                     if id == -1 {
                         self.raw_aligned(
                             menu,
@@ -562,7 +560,7 @@ impl Draw<'_, '_> {
                     None,
                     true,
                 )?,
-                // AnnounceDataDisp Update3EABB8 names a link via SetLinkNameMsg.
+                // The announcement names a link.
                 3 => self.link_name(menu, 2, 6, menu.announce_id, None)?,
                 _ => {}
             },
@@ -623,8 +621,8 @@ impl Draw<'_, '_> {
                     }
                 }
             }
-            // PAF1A contains the authored controller hint. Both Init callers
-            // pass a null CAMPWINDAT, so no font replacement is installed.
+            // PAF1A contains the authored controller hint. Both callers pass
+            // no camp window data, so no font replacement is installed.
             TacticsPanel::Comment | TacticsPanel::Ailment => {}
         }
         Ok(())
@@ -739,9 +737,9 @@ fn sjis_words(font: &Font, bytes: &[u8]) -> io::Result<Vec<u16>> {
     }
     Ok(result)
 }
-/// CAnalysisWindow Update3E2478 appends the separator before checking the
-/// current buffer's remaining 0x34 bytes; that separator stays on line one
-/// when the next label switches to line two.
+/// Splits the analysis window's effect labels over two lines. The separator is
+/// appended before checking the current line's remaining 0x34 bytes, so it
+/// stays on line one when the next label switches to line two.
 fn analysis_effect_lines(source: &[u8], mask: u16) -> io::Result<[Vec<u8>; 2]> {
     let mut lines: [Vec<u8>; 2] = [Vec::new(), Vec::new()];
     let mut current = 0;
@@ -773,7 +771,7 @@ fn analysis_effect_lines(source: &[u8], mask: u16) -> io::Result<[Vec<u8>; 2]> {
 mod tests {
     use super::*;
     #[test]
-    fn source_literal_bounds_and_effect_line_separator_match_native_order() {
+    fn source_literal_bounds_and_effect_line_separator_keep_order() {
         let mut source = vec![0; 0x10a8];
         let put = |source: &mut [u8], address: u32, bytes: &[u8]| {
             let at = (address - NATIVE_BASE) as usize;

@@ -128,13 +128,13 @@ impl BalloonKind {
 pub enum BalloonOutcome {
     Confirmed,
     /// Circle on a cancellable choice: the timer is forced to zero and the
-    /// answer is 0, with `PlaySe(0, 2)`.
+    /// answer is 0, with sound effect (0, 2).
     Cancelled,
 
     TimedOut,
 }
 
-/// One `PlaySe(bank, id, 0, NULL, 0, 0, 112, 64, 0)` a choice made.
+/// One sound effect (bank and id, fixed playback arguments) a choice made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BalloonSe {
     pub bank: i32,
@@ -214,7 +214,7 @@ pub struct Balloon {
     pub record_offset: usize,
 
     pub raw: u8,
-    /// `cmd+0x02` as authored; 0 is the `0xFFFF` sentinel.
+    /// The command's halfword at 0x02 as authored; 0 is the `0xFFFF` sentinel.
     pub authored_timeout: u16,
 
     pub timer: f32,
@@ -294,7 +294,7 @@ pub struct BalloonRuntime {
 
     answer_elapsed: f32,
     se: Vec<BalloonSe>,
-    /// A temporary copy of the session's shared Knuth stream during a Run.
+    /// A temporary copy of the session's shared Knuth stream during a frame.
     /// TalkState returns the advanced state to the world after the callback.
     random: Option<crate::rng::EngineRandom>,
     pub opened: u64,
@@ -318,10 +318,10 @@ impl BalloonRuntime {
         self.random = Some(random.clone());
     }
 
-    /// Return the advanced stream and drop the copy. Retail's jitter draws
-    /// `Random()` itself (one global stream), so no private copy may outlive
-    /// the phase: a later phase without [`Self::set_random_state`] must not
-    /// resume from a stale word, and a state never stores one.
+    /// Return the advanced stream and drop the copy. The jitter draws `Random()`
+    /// from the one global stream, so no private copy may outlive the phase: a
+    /// later phase without [`Self::set_random_state`] must not resume from a
+    /// stale word, and a state never stores one.
     pub fn copy_random_state_to(&mut self, random: &mut crate::rng::EngineRandom) {
         if let Some(state) = self.random.take() {
             *random = state;
@@ -350,7 +350,7 @@ impl BalloonRuntime {
     pub fn accepting_input(&self) -> bool {
         self.live.as_ref().is_some_and(Balloon::accepting_input)
     }
-    /// Drain the `PlaySe` calls made since the last drain.
+    /// Drain the sound effects played since the last drain.
     pub fn take_se(&mut self, out: &mut Vec<BalloonSe>) {
         out.append(&mut self.se);
     }
@@ -497,10 +497,9 @@ impl BalloonRuntime {
         self.run_with_pad(sync, input, (0, 0), auto_confirm, auto_row)
     }
 
-    /// `pad` is the Run's real (new-press, repeat) pair. `_CbWaitSelect`
-    /// (USA2F20B0) and `_CbWaitSelect2` (2F1CD0) read those words themselves,
-    /// so a direction, Circle and Cross of one Run all act in it. `input`
-    /// stays for the queued and policy press.
+    /// `pad` is the frame's real (new-press, repeat) pair. The selection waits
+    /// read those words themselves, so a direction, Circle and Cross of one frame
+    /// all act in it. `input` stays for the queued and policy press.
     pub fn run_with_pad(
         &mut self,
         sync: f32,
@@ -510,8 +509,8 @@ impl BalloonRuntime {
         auto_row: Option<u32>,
     ) -> Option<BalloonStep> {
         let mut balloon = self.live.take()?;
-        // _CbWaitSelect2 USA2F1E88..2F1EAC: while the open clock runs the
-        // repeat argument and both latches are zero.
+        // While the open clock runs the repeat argument and both latches
+        // are zero.
         let (pressed, repeated) = if balloon.accepting_input() {
             pad
         } else {
@@ -561,8 +560,7 @@ impl BalloonRuntime {
         }
         balloon.elapsed += sync;
         let count = i32::from(balloon.count());
-        // CTalk::SelectionCursorMove USA2F08E8..2F0958: Up, else Down, from
-        // the repeat word alone (a3, Radi+0x54C).
+        // The cursor moves Up, else Down, from the repeat word alone.
         let up = input == Some(crate::message::WindowInput::Up) || repeated & crate::pad::UP != 0;
         let down = !up
             && (input == Some(crate::message::WindowInput::Down)
@@ -618,8 +616,7 @@ impl BalloonRuntime {
         }
 
         // After the move, in the same call: Circle on the new-press latch
-        // (USA2F1EFC..2F1F04, cancellable choices only), then Cross
-        // (2F1F40..2F1F48, 2F2420..2F2428).
+        // (cancellable choices only), then Cross.
         let mut circle =
             input == Some(crate::message::WindowInput::Cancel) || pressed & crate::pad::CIRCLE != 0;
         let mut cross =

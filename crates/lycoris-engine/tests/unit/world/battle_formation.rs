@@ -18,9 +18,8 @@ use crate::{
 };
 use std::sync::Arc;
 
-// Exact eight bytes at USA battleoverlay29 3F3770, already retained inside
-// production BattleSourceTables.battle_window_native. Fixtures retain the
-// same source addressing; this test does not import a research CSV at Run.
+// The eight modifier bytes, exactly as retained in
+// `BattleSourceTables.battle_window_native`; this test imports no research CSV.
 const MODIFIERS: [u8; 8] = [0x1a, 0x1b, 0x1c, 0x1d, 0x1f, 0x20, 0x6c, 0x58];
 fn id(index: u16) -> ActorId {
     ActorId {
@@ -106,7 +105,7 @@ fn formation_start_aborts_exact_source_modifiers_before_member_effects() -> io::
             ids.push(u32::from(kind) | (group << 12));
         }
     }
-    // Character.AbortSpecialEffect must remove duplicate matches too, while
+    // Aborting a special effect must remove duplicate matches too, while
     // preserving an unlisted type and the skill/link categories C/D.
     ids.insert(1, 0x1a);
     ids.extend([0x55, 0xc01a, 0xd01a, 0xe01a]);
@@ -296,9 +295,8 @@ fn positioning_flag_bypasses_only_teammates_and_unconditional_cleanup_restores_c
 
 #[test]
 fn ready_link_deletes_only_the_showing_banter_line() -> io::Result<()> {
-    // CBtlFormationManager::Process USA 0x3C5534..0x3C5540 calls the
-    // conversation manager's DeleteShowing(true), which ends a showing line
-    // only (0x3BDA80..0x3BDAC4); waiting lines stay queued.
+    // Formation processing ends the conversation manager's showing line only;
+    // waiting lines stay queued.
     let mut world = world();
     world.battle_request_conversation(&mut NoAssets, None, id(1), 0xc9)?;
     world.battle_request_conversation(&mut NoAssets, None, id(2), 0xd2)?;

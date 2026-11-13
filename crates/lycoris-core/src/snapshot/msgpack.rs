@@ -6,16 +6,9 @@
 //! newtype struct their inner value, a unit struct an empty array, a unit
 //! variant its name, any other variant a one-entry map from its name to its
 //! data, and a 128-bit integer its 16 big-endian bytes. Integers take their
-//! smallest form; floats keep their exact bits.
-//!
-//! Serde generates each type's (de)serializer once per format, in the crate
-//! that asks for it, so whatever a format does per request is repeated for
-//! each of the engine's ~1,700 types. A general deserializer answers every
-//! request by dispatching on the next marker to any visitor method, which
-//! generates a struct visitor's `visit_seq` and all its rejection paths next
-//! to its `visit_map`. This reader answers each request with the one visitor
-//! method that request can meet in a snapshot (a struct is always a map) and
-//! keeps the byte work in plain functions.
+//! smallest form; floats keep their exact bits. The reader answers each serde
+//! request with the one visitor method it can meet in a snapshot (a struct is
+//! always a map), keeping the generated code small.
 use serde::{
     de::{self, DeserializeSeed, Visitor},
     ser::{self, Serialize},

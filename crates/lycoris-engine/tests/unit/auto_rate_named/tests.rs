@@ -58,7 +58,7 @@ fn prefix_inverse_empty_and_unqualified_selection() {
 }
 
 /// One named FSS node record (header flags bit 0): the name at +0x90 and the
-/// child array right after it, where GetChildArray (24D4D0) finds it.
+/// child array right after it.
 fn fss_record(parent: i32, node_type: u8, name: &[u8], children: &[u32]) -> Vec<u8> {
     let size = 0xA0 + children.len() * 4;
     let mut node = vec![0u8; size];
@@ -77,7 +77,7 @@ fn fss_record(parent: i32, node_type: u8, name: &[u8], children: &[u32]) -> Vec<
 
 #[test]
 fn a_child_list_that_disagrees_with_the_parent_words_is_walked_as_listed() -> io::Result<()> {
-    // A modded tree (Remix): node 1 lists node 2, whose own parent word says
+    // A modded tree: node 1 lists node 2, whose own parent word says
     // node 0. Node 0 also lists an index past the node array.
     let records = [
         fss_record(-1, 6, b"ROOT", &[1, 9]),

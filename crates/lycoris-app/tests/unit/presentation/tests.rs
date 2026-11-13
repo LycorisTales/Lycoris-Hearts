@@ -17,7 +17,7 @@ fn native_reset_retains_cpp_history_once_across_the_title_runtime() -> Result<()
     presenter.retire_for_native_reset(None)?;
     assert!(presenter.texture().is_none());
     assert!(presenter.native_reset_pending);
-    // Title initialization resets its reporting after the CGame receipt.
+    // Title initialization resets its reporting after the game start receipt.
     presenter.reset_measurements();
     presenter.enter_epoch(8, None);
     assert_eq!(presenter.staged_persistence_media.as_ref(), Some(&media));
@@ -219,8 +219,7 @@ fn valid_empty_picture_is_distinct_from_pending_assets() {
     assert!(!empty_picture_is_pending(&packet));
 }
 
-/// The counters must separate the four tick-tagged figures from redraws.
-/// This is `validation-tools-audit.md` finding 2 expressed as a test: a
+/// The counters must separate the four tick-tagged figures from redraws: a
 /// redraw-only swap must not become a duplicate.
 #[test]
 fn redraws_are_never_counted_as_duplicate_presentations() {
@@ -293,9 +292,8 @@ fn actor(model_index: u32) -> crate::playback::ScenePlacement {
 /// The paint order of a picture with a map: the map is one package at
 /// `model_index` 0, `receiver` from its own terrain and no live placement,
 /// and every actor follows at its own offset slot ordinal. This is the
-/// order `PaintList::shadow_resolve_index` needs — receivers, resolve,
-/// casters — and the tie-break `render-evidence-decisions.md` §4 row 1
-/// states.
+/// order `PaintList::shadow_resolve_index` needs: receivers, resolve,
+/// casters.
 #[test]
 fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> {
     let scene = std::sync::Arc::new(crate::picture_worker::map_scene_fixture(

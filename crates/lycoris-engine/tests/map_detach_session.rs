@@ -1,4 +1,4 @@
-//! Session-level coverage for native map-script retirement during a map change.
+//! Session-level coverage for map-script retirement during a map change.
 
 use crate::common;
 use common::{command, evd};
@@ -49,9 +49,9 @@ fn changing_maps_retires_the_old_maps_looping_day_night_script() -> io::Result<(
         (754, 0),
         Arc::from(evd(&{
             let mut words = vec![0, 0];
-            // USA map754/file960 script 0 offsets 384..428. If mode-3
-            // script 297 is absent, the inverted guard branches to SetBgm 0.
-            // A stale map740/297 falls through, its duplicate start is a
+            // Map 754 / file 960 script 0 offsets 384..428. If mode-3
+            // script 297 is absent, the inverted guard branches to BGM 0.
+            // A stale map 740/297 falls through, its duplicate start is a
             // no-op, and the following jump skips the silence request.
             words.push(common::header(0x02, 3, 0, true));
             words.extend([0x8a00_0004, 0x0300_0000, 0x9000_0129]);

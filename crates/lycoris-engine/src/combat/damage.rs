@@ -1,9 +1,9 @@
-//! USA retail `BtlCalculation::GetDamageValue` (step1_02 0x387FE0).
+//! The battle damage calculation.
 //!
 //! The battle owner resolves the attacker's creator chain and supplies that
 //! owner's revisions separately from the attacker/shot's parameter getters.
 //! Reaction, invincibility, HP writes, and the once-per-swing critical
-//! multiplier belong to the action owner (0x39B5F0), outside this calculation.
+//! multiplier belong to the action owner, outside this calculation.
 
 use crate::rng::EngineRandom;
 use std::io;
@@ -27,7 +27,7 @@ pub struct CoreStats {
 }
 
 impl CoreStats {
-    /// USA GetStatusAtt/Def/Avd/Luk 0x3ADC20..0x3ADD10.
+    /// Attack, defence, avoidance and luck status.
     /// Each pair contains the signed base and bonus from the life-data prefix.
     pub fn from_base_bonus(pairs: [[i16; 2]; 4]) -> Self {
         let clamp =
@@ -48,7 +48,7 @@ pub struct EquipmentStats {
     pub armour_defence: u8,
 }
 
-/// Cached Status2 values calculated by USA RecalcuAll 0x3BB4C0.
+/// Cached Status2 values, recalculated together.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Status2 {
@@ -96,8 +96,8 @@ pub struct DamageStats {
 }
 
 impl DamageStats {
-    /// Base Param400 virtual getters: USA3879D0, 388AA0..388B00.
-    /// These constant getters remain active without a StatusParameter object.
+    /// The base parameter getters' constants. These remain active without a
+    /// status parameter object.
     pub const fn base_parameter() -> Self {
         Self {
             level: 1,
@@ -116,15 +116,15 @@ impl DamageStats {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct DamageOwner {
-    /// Order bit 25 (owner byte +0x13 bit 1).
+    /// Order bit 25.
     pub never_miss: bool,
-    /// Signed revision +0x48 (VoltyBreakAttackUp).
+    /// Signed volty-break attack revision.
     pub volty_damage_bonus: i16,
-    /// Signed revision +0x4A (CriticalUp).
+    /// Signed critical revision.
     pub critical_bonus: i16,
 }
 
-/// The subset of native attack parameter/set fields read by the formula.
+/// The subset of attack parameter/set fields read by the formula.
 #[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct DamageAttack {
@@ -133,7 +133,7 @@ pub struct DamageAttack {
     pub flags: u8,
     /// Set element: 0..4, or 5 to use the attacker's equipment element.
     pub element: u8,
-    /// Native set +0xA; every nonzero class skips the physical hit check.
+    /// The set's attack class; every nonzero class skips the physical hit check.
     pub attack_class: u8,
 }
 
@@ -173,17 +173,17 @@ pub struct DamageInput {
     pub guard_chain: u32,
 }
 
-/// Native Result at 0x388A30. A miss is -1, with aux -1 and no critical.
+/// The calculation's result. A miss is -1, with aux -1 and no critical.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DamageResult {
     pub damage: i32,
-    /// Attacker Status2Attack for types 1/5, otherwise -1 (also -1 on miss).
+    /// The attacker's `Status2` attack for types 1/5, otherwise -1 (also -1 on miss).
     pub aux: i32,
     pub element: u8,
     pub critical: bool,
 }
 
-/// Return the retail elemental multiplier; invalid table indices are refused.
+/// Return the elemental multiplier; invalid table indices are refused.
 pub fn elemental_effect(attack: u8, defence: u8) -> io::Result<f32> {
     ELEMENTAL_TABLE
         .get(usize::from(attack))
@@ -192,7 +192,7 @@ pub fn elemental_effect(attack: u8, defence: u8) -> io::Result<f32> {
         .ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                "damage element is outside the retail 5-by-5 table",
+                "damage element is outside the 5-by-5 table",
             )
         })
 }
@@ -209,10 +209,10 @@ fn truncate_damage(value: f32) -> io::Result<i32> {
     Ok(value as i32)
 }
 
-/// Calculate the retail result, consuming only its branch's native RNG draws.
+/// Calculate the result, consuming only its branch's RNG draws.
 ///
 /// Normal physical/no-defence calculations require nonzero levels because
-/// the retail critical roll uses unsigned Luk/Lv divisions. Known invalid
+/// the critical roll uses unsigned Luk/Lv divisions. Known invalid
 /// inputs are rejected before drawing; a computed float overflow may be
 /// detected after its branch has consumed draws.
 pub fn calculate_damage(
@@ -279,7 +279,7 @@ pub fn calculate_damage(
         } else {
             75
         };
-        // Native comparison is strict >: a roll equal to hit succeeds.
+        // The comparison is strict >: a roll equal to hit succeeds.
         if random.draw_modulo(100) > hit {
             result.damage = -1;
             return Ok(result);

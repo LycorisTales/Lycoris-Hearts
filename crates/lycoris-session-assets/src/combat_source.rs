@@ -31,7 +31,7 @@ pub(crate) struct Cache {
     tables: Option<Arc<BattleSourceTables>>,
     experience_thresholds: Option<Arc<[i32]>>,
     /// Includes characters with no authored algorithm lists: absence is a
-    /// prepared native result, so replays do not reread that archive.
+    /// prepared result, so replays do not reread that archive.
     prepared_characters: BTreeSet<u16>,
     algorithms: Algorithms,
     algorithm_counts: BcbCounts,
@@ -210,7 +210,7 @@ fn decode_single_block(bytes: Vec<u8>, limit: usize) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Exact OtherData4 member2 admission. The existing OtherData field accessor
+/// Exact OtherData4 member 2 admission. The existing OtherData field accessor
 /// performs fresh reads, so this boundary retains the decoded member once.
 fn results_skill_names(source: &dyn AssetSource) -> io::Result<Arc<[u8]>> {
     use lycoris_formats::kods::Kods;
@@ -261,10 +261,9 @@ fn results_skill_names(source: &dyn AssetSource) -> io::Result<Arc<[u8]>> {
 }
 
 /// `Ok(None)`: the archive is not admitted yet (a host condition). An empty
-/// technique slot (`select_slot` answers `None`: CCampTecOtherData::GetData
-/// USA31B9B0 answers 0, or no record matches in SetupTecData 31BDC8..31BEAC)
-/// comes back as the error `camp_technique::is_empty_slot` recognises, so
-/// the results page can carry on without the name (GetTecMsg USA3F0440).
+/// technique slot (`select_slot` answers `None`: no data, or no record
+/// matches) comes back as the error `camp_technique::is_empty_slot`
+/// recognises, so the results page can carry on without the name.
 pub(crate) fn cached_technique_names(
     archive: Option<&lycoris_formats::camp_technique::TechniqueArchive>,
     character: u16,
@@ -300,8 +299,8 @@ fn revision_bytes(revision: &SourceRevision) -> usize {
     }
 }
 
-/// Exact native overlay addressing, including its 64-byte header. Disc2 is
-/// resident step0_00; these addresses are not boot-ELF offsets.
+/// Exact overlay addressing, including its 64-byte header. Disc file 2
+/// is the resident overlay; these addresses are not boot executable offsets.
 /// Clone each parsed allocation once while retaining the original disc-183
 /// Kods addressing. Alias equality is allocation sharing, not content equality.
 fn attack_slots(prepared: &PreparedAttackParameters) -> io::Result<Vec<Option<Arc<ApcFile>>>> {
@@ -321,7 +320,7 @@ fn attack_slots(prepared: &PreparedAttackParameters) -> io::Result<Vec<Option<Ar
     Ok(slots)
 }
 
-/// Provenance hashes the exact successful source reads with their native
+/// Provenance hashes the exact successful source reads with their overlay
 /// addresses. It includes APC source bytes, holes and aliases in the original
 /// Kods table, avoiding a reconstruction from parsed floats or invented IDs.
 struct ReadProof<'a> {

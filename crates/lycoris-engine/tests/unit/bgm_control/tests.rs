@@ -51,7 +51,7 @@ fn controller() -> BgmController {
 }
 
 #[test]
-fn native_sound_loading_reads_radi_requests_and_music_phase_not_manager_activity() {
+fn native_sound_loading_reads_room_requests_and_music_phase_not_manager_activity() {
     use crate::native_sound::{NativeSoundProfile, RoomParameters};
     let mut live = controller();
     assert_eq!(live.sound_loading(), None);
@@ -66,7 +66,7 @@ fn native_sound_loading_reads_radi_requests_and_music_phase_not_manager_activity
     })
     .unwrap();
     assert_eq!(live.sound_loading(), Some(false));
-    // CheckLoading2F34E0..3578 does not read the separate manager+110.
+    // The loading check does not read the manager's separate word.
     for task in [0, 3, 4, 7, 9] {
         live.state.manager.task = task;
         assert_eq!(live.sound_loading(), Some(false), "manager task {task}");
@@ -279,7 +279,7 @@ fn clock_sound(controller: &mut BgmController, tick: u64, minute: u32) -> BgmCon
 
 fn pending_flag2(disabled: bool) -> BgmController {
     let mut controller = BgmController::new(QualifiedBgmInit::usa_small_ring(disabled)).unwrap();
-    // Original USA map504/297@128: SetBgm80 music7, volume25000, fade30.
+    // From map 504/297 at offset 128: set BGM, music 7, volume 25000, fade 30.
     let request = BgmRequest::decode(0x70, 0x80, &[0x61a8_0007, 30]).unwrap();
     assert_eq!(
         request,
@@ -441,9 +441,9 @@ fn bgm_control_pause_push_precedes_fade_and_pop_retains_shared_positive_readines
 
 #[test]
 fn bgm_control_pop_after_a_foreign_set_resumes_the_pushed_music() {
-    // CRadiSound::Run 2DDAF8 calls PopMusic for a paused bank without
-    // looking at +0x40; PopMusic 12E0B8..12E0F4 plays +0x33C (the pushed
-    // word), and 2DDC04 still records the bank's own music.
+    // The sound run pops the music for a paused bank without looking at the
+    // current word; the pop plays the pushed word, and the run still records
+    // the bank's own music.
     let mut controller = settled();
     controller
         .request(BgmRequest::Pause { bank: -1, fade: 0 }, origin(9, 0))
@@ -497,8 +497,8 @@ fn bgm_control_pop_after_a_foreign_set_resumes_the_pushed_music() {
 
 #[test]
 fn bgm_control_pause_before_the_play_reply_still_pushes() {
-    // CSoundManager::PushMusic 12E144..12E15C: PushSac(sound, 0, 0, 0) has no
-    // handle test; +0x33C = +0x40 follows.
+    // Pushing the music has no handle test; the pushed word takes the current
+    // one after it.
     let mut controller = controller();
     let token = stage_start(&mut controller, 1, 0, 6);
     assert_eq!(controller.state.manager.slots[0].handle, None);
@@ -520,8 +520,8 @@ fn bgm_control_pause_before_the_play_reply_still_pushes() {
 
 #[test]
 fn bgm_control_reset_during_admission_keeps_the_queued_slot_and_resets() {
-    // CRadiSound::ResetSoundSystem 2DF1A4 ignores StopMusic; with +0x30 !=
-    // +0x34 StopMusic 12F180..12F198 runs Main(0) and stops nothing.
+    // Resetting the sound system ignores the stop; with the two music words
+    // different, the stop runs with 0 and stops nothing.
     let mut controller = controller();
     let token = stage_start(&mut controller, 1, 0, 6);
     assert_ne!(
@@ -658,9 +658,9 @@ fn bgm_control_repeated_retirement_more_than_64_cycles_stays_bounded() {
 }
 
 fn map504_repeating_requests(controller: &mut BgmController, tick: u64) -> u32 {
-    // Actual USA 710/2~0/297, 180B, SHA256
+    // Map 710/2~0/297, 180 bytes, SHA256
     // 8d9146e8e16efee1cb252030d9e1ba1302ebe81512f5fdb81ed7fc090f8daa20.
-    // @84/@128 Set headers80800270, @112/@156 Play headers80000071.
+    // @84/@128 Set headers 80800270, @112/@156 Play headers 80000071.
     // Select each authored pair explicitly; this unit does not replace the
     // source interpreter's clock branches or claim SAC callback timing.
     let (music, packed, minute) = if (90..180).contains(&tick) {
@@ -913,7 +913,7 @@ fn bgm_control_displaced_preparation_completes_exactly_once_and_restores_atomica
 }
 
 #[test]
-fn playtest3_bgm_nonzero_start_is_native_fade_duration() {
+fn bgm_nonzero_start_is_a_fade_duration() {
     let mut controller = controller();
     controller
         .request(
@@ -959,7 +959,7 @@ fn playtest3_bgm_nonzero_start_is_native_fade_duration() {
 
 #[test]
 fn bgm_control_stop_music_selector_stops_only_the_matching_slot() {
-    // CSoundManager::StopMusic 12F1E0..12F220: a2 matches slot word +0x24.
+    // Stopping the music: the argument matches the slot's music word.
     let mut controller = settled();
     let slot = controller.state.manager.slots[0].clone();
     assert_eq!(slot.word, 6);
@@ -985,7 +985,7 @@ fn bgm_control_stop_music_selector_stops_only_the_matching_slot() {
 
 #[test]
 fn bgm_control_pause_without_a_stream_still_pauses_and_stops_the_bank() {
-    // CSoundManager::PushMusic 12E128..12E13C, CRadiSound::PauseBgm 2DEC64..2DEC98.
+    // Pushing the music, then pausing the BGM.
     let mut controller = settled();
     controller.clear_slot(0).unwrap();
     assert_eq!(controller.playing(), 0);
@@ -1024,9 +1024,8 @@ fn stage_on_memory(controller: &mut BgmController, music: u32) {
 
 #[test]
 fn on_memory_music_past_the_table_reads_the_cited_bytes() {
-    // CRadiSound::Run 2DD8F8: lhu 0x14673E + music*4. Music 135 reads the zero
-    // word 0x146958, 137 m_sReverbParameter 0x146962 (0x1FFF), 139 0x14696A
-    // (0x007E), 204 0x146A6E (0x0094).
+    // The on-memory music table is read as halfwords at music * 4. Music 135
+    // reads a zero word, 137 the next table's 0x1FFF, 139 0x007E, 204 0x0094.
     assert_eq!(on_memory_music_file(134), Some(175));
     assert_eq!(on_memory_music_file(135), Some(0));
     assert_eq!(on_memory_music_file(137), Some(0x1fff));
@@ -1084,7 +1083,7 @@ fn on_memory_music_past_the_table_runs_without_refusal() {
     assert!(toc.state.manager.slots.is_empty());
     assert!(toc.state.preparation_callbacks.is_empty());
 
-    // 137's file 0x1FFF cannot be allocated: LoadFile -1, music-0 path.
+    // 137's file 0x1FFF cannot be allocated: the load fails, music-0 path.
     let mut fails = controller();
     stage_on_memory(&mut fails, 137);
     sound(&mut fails, 2);

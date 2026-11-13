@@ -1,8 +1,9 @@
-//! CParticleEmitter::Run's camera fields, before follow-engine copying and Emit.
+//! The particle emitter's camera fields, applied before follow-engine copying
+//! and emission.
 //!
-//! USA 1FED20..1FEE84 changes local fields; it does not replace the composed
-//! world matrix with a camera billboard. Parent and pivot composition follow
-//! the same MakeMatrix path as every other object.
+//! Only local fields change; the composed world matrix is not replaced with a
+//! camera billboard. Parent and pivot composition follow the same matrix path
+//! as every other object.
 
 use crate::camera_runtime::r5900::{add, div, div_truncated, mul, sub};
 use crate::dynamics::Matrix;
@@ -19,7 +20,8 @@ const HALF_PI: f32 = f32::from_bits(0x3fc9_0fdb);
 const PIO2_HI: f32 = f32::from_bits(0x3fc9_0fda);
 const PIO2_LO: f32 = f32::from_bits(0x33a2_2168);
 
-/// CCamera+570 is refreshed by MakeMatrix from its actual world basis.
+/// The camera's position and Euler angles, refreshed from its actual world
+/// basis whenever its matrix is made.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CameraFrame {
     pub position: [f32; 3],
@@ -50,7 +52,7 @@ impl CameraFrame {
     }
 }
 
-/// A qualified null current camera skips both native branches. No RNG or
+/// A null current camera skips both branches. No RNG or
 /// elapsed-time input is involved; the writer runs even when emission is off.
 pub fn apply(
     local: &mut TransformChannels,
@@ -72,7 +74,7 @@ pub fn apply(
         ));
     }
     if flags & POSITION_XZ != 0 {
-        // 1FED84..98 loads world X/Z but emitter+24, its LOCAL Y.
+        // World X/Z are loaded, but Y stays the emitter's LOCAL Y.
         local.position[0] = camera.position[0];
         local.position[2] = camera.position[2];
     }
@@ -93,17 +95,17 @@ pub fn camera_rotation(current: [f32; 4], camera: [f32; 3], flags: u16) -> io::R
     if flags & ROLL != 0 {
         euler[2] = -camera[2];
     }
-    // 1FEE58..70 adds PI whenever any axis was selected, including when
-    // the yaw is retained from the previous local quaternion.
+    // PI is added whenever any axis was selected, including when the yaw is
+    // retained from the previous local quaternion.
     euler[1] = add(euler[1], PI);
     euler_quaternion(euler)
 }
 
 #[must_use]
 pub fn quaternion_to_euler(q: [f32; 4]) -> [f32; 3] {
-    // 1EA3A8 passes the original quaternion to MakeMatrixUnit, although the
-    // preceding Normalize acts on a temporary copy.
-    // Micro0xE4 is the unit Hamilton matrix; 0xE5 adds translation to it.
+    // The matrix is built from the original quaternion, although the
+    // preceding normalize acts on a temporary copy.
+    // VU micro 0xE4 is the unit Hamilton matrix; 0xE5 adds translation to it.
     let square = q.map(|value| mul(value, value));
     let twice_square = square.map(|value| add(value, value));
     let twice = q.map(|value| add(value, value));
@@ -156,7 +158,7 @@ pub fn matrix_to_euler(matrix: &Matrix) -> [f32; 3] {
     [pitch, yaw, roll]
 }
 
-/// CQuaternion::Euler1EA830: normalized axis quaternions Z * (X * Y).
+/// Euler angles to a quaternion: normalized axis quaternions Z * (X * Y).
 pub fn euler_quaternion(euler: [f32; 3]) -> io::Result<[f32; 4]> {
     if !euler.iter().all(|value| value.is_finite()) {
         return Err(io::Error::new(
@@ -208,11 +210,10 @@ pub(crate) fn normalize(q: [f32; 4]) -> [f32; 4] {
 }
 
 fn normalization_reciprocal(square: f32) -> f32 {
-    // Vu0NormalizeMatrix0x106 and Normalize0xCE use RSQRT/MULq.
+    // Matrix and quaternion normalization use RSQRT/MULq.
     // An exponent-zero denominator, including a squared length that
-    // underflowed, saturates Q finitely. Use the established portable EE
-    // maximum rather than IEEE infinity, which would invent 0*inf NaNs.
-    // Both steps are VU0 (not covered by the dumps' div.s/sqrt.s evidence)
+    // underflowed, saturates Q finitely. Use the portable EE maximum rather
+    // than IEEE infinity, which would invent 0*inf NaNs. Both steps are VU0
     // and keep the truncating model.
     if square.to_bits() & 0x7f80_0000 == 0 {
         f32::MAX
@@ -249,8 +250,8 @@ fn precious_sine(input: f32) -> f32 {
 }
 
 fn rational(t: f32, sdk: bool) -> f32 {
-    // SDK asin coefficients differ by one ulp from avFirstAcosTbl in five
-    // places. USA11EDF0..EEBC and initializer373650..373850 qualify both.
+    // The SDK asin coefficients differ by one ulp from the fast acos table in
+    // five places.
     let numerator = if sdk {
         [
             0x3811_ef08,
@@ -283,8 +284,8 @@ fn rational(t: f32, sdk: bool) -> f32 {
     for bits in denominator.into_iter().skip(1) {
         q = add(mul(t, q), f32::from_bits(bits));
     }
-    // asinf divides with div.s (11EEC4, 11EFE0/11F058), rounded to nearest;
-    // fast_acosf with VU0 VDIV (1E9C60, 1E9CFC, 1E9DC4), kept truncating.
+    // asinf divides with div.s, rounded to nearest; the fast acos with VU0
+    // VDIV, kept truncating.
     if sdk {
         div(mul(t, p), add(mul(t, q), 1.0))
     } else {
@@ -292,8 +293,8 @@ fn rational(t: f32, sdk: bool) -> f32 {
     }
 }
 
-/// fast_acosf1E9B60, including saturation and its truncated-sqrt correction.
-/// Its roots (VSQRT 1E9CB4/1E9D38) and divides (VDIV) are VU0 macro ops and
+/// The fast arc cosine, including saturation and its truncated-sqrt
+/// correction. Its roots (VSQRT) and divides (VDIV) are VU0 macro ops and
 /// keep the truncating model.
 #[must_use]
 pub fn fast_acos(value: f32) -> f32 {
@@ -322,14 +323,14 @@ pub fn fast_acos(value: f32) -> f32 {
     add(add(truncated, w), add(truncated, w))
 }
 
-/// Retail SDK __ieee754_asinf11ED18, called through wrapper121660.
+/// The SDK's `__ieee754_asinf`, called through its wrapper.
 pub(crate) fn sdk_asin(value: f32) -> f32 {
     let magnitude = value.to_bits() & 0x7fff_ffff;
     if magnitude == 0x3f80_0000 {
         return add(mul(value, PIO2_HI), mul(value, PIO2_LO));
     }
     if magnitude > 0x3f80_0000 {
-        // 11ED78..11ED90: (x-x)/(x-x), `div.s` 0/0 = the +Fmax word 0x7FFFFFFF.
+        // (x-x)/(x-x): `div.s` 0/0 gives the +Fmax word 0x7FFFFFFF.
         let zero = crate::fall_control::ee::sub(value, value);
         return crate::fall_control::ee::div(zero, zero);
     }
@@ -340,7 +341,7 @@ pub(crate) fn sdk_asin(value: f32) -> f32 {
         return add(value, mul(value, rational(mul(value, value), true)));
     }
     let t = mul(sub(1.0, value.abs()), 0.5);
-    // 11EFBC: jal __ieee754_sqrtf 120250, the integer root (not sqrt.s).
+    // `__ieee754_sqrtf`, the integer root (not sqrt.s).
     let s = crate::camera_runtime::libm::sqrtf(t);
     let ratio = rational(t, true);
     let out = if magnitude > 0x3f79_9999 {

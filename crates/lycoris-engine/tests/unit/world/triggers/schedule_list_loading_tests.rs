@@ -1,5 +1,5 @@
-//! USA2F3680..369C: bit 10 asks IsLoadingScdListData2AA960. Resident
-//! schedule assets answer idle; a session without them still refuses.
+//! Bit 10 asks whether the schedule list data is loading. Resident schedule
+//! assets answer idle; a session without them still refuses.
 use super::*;
 use crate::{accuracy::AccuracyPolicy, person::ScheduleAssets, world::PlaybackPolicy};
 use lycoris_core::GameBuild;

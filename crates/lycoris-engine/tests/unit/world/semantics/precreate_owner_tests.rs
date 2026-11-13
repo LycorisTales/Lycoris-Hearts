@@ -12,8 +12,8 @@ fn precreation_without_attached_data_is_a_noop() -> io::Result<()> {
     let CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0)? else {
         unreachable!()
     };
-    // A set whose data never attached: PrecreateAnimationCtrl 28E3D8 returns
-    // -1 before any stop, and Command_2b ignores it (2D2494).
+    // A set whose data never attached: precreating the controller returns -1
+    // before any stop, and script command 0x2B ignores it.
     world.actors.get_mut(id).unwrap().set_animation_slot(3, 1);
     let origin = RequestOrigin {
         tick: 0,
@@ -234,8 +234,9 @@ fn animation_load_retains_source_across_replacement_same_selector_and_restore() 
     Ok(())
 }
 
-/// Slot 3 holds a mode1 table and the sub runs its row 1, as SetSubAnimation
-/// leaves it when GetSafController (28C9B0) hands +0x304 the table's own row.
+/// Slot 3 holds a mode1 table and the sub runs its row 1, as setting the
+/// sub-animation leaves it when the controller lookup hands the sub the table's
+/// own row.
 fn cached_sub_fixture() -> io::Result<(World, ActorId)> {
     use crate::{animation_precreate::PrecreatedSourceTable, complement::SubAnimationData};
     let mut world = World::new(lycoris_core::GameBuild::Usa, PlaybackPolicy::default());
@@ -297,8 +298,8 @@ fn command_2b(world: &mut World, slot: u32, mode: u8) -> io::Result<()> {
 fn mode3_stops_cached_sub_and_keeps_its_freed_row() -> io::Result<()> {
     use crate::animation_precreate::PrecreatedRowState;
     let (mut world, id) = cached_sub_fixture()?;
-    // 28E440 StopSubAnimation frees the row; 28E4DC returns before any table
-    // work, so the slot keeps mode 1 and the table still names the row.
+    // Stopping the sub-animation frees the row; the command returns before any
+    // table work, so the slot keeps mode 1 and the table still names the row.
     command_2b(&mut world, 3, 3)?;
     let actor = world.actors.get(id).unwrap();
     assert!(actor.animation.sub.running().is_none());
@@ -364,11 +365,11 @@ fn mode1_rebuilds_a_table_its_stop_callback_dropped() -> io::Result<()> {
     let (mut world, id) = cached_sub_fixture()?;
     let actor = world.actors.get_mut(id).unwrap();
     let source = actor.animation.loaded_sources[3].clone().unwrap();
-    // A nested mode 0 (28E4C8..28E4D4) leaves the slot with data and no table.
+    // A nested mode 0 leaves the slot with data and no table.
     actor.animation.precreated_sources[3] = None;
     let rebuilt = world.precreate_dropped_table(id, 3, source.clone())?;
     assert_eq!(rebuilt, Some(true));
-    // 28E710 stores mode 1; with no 0x80 bit every row stays bare.
+    // Mode 1 is stored; with no 0x80 bit every row stays bare.
     let actor = world.actors.get(id).unwrap();
     assert_eq!(actor.animation.precreated_mode(3), Some(1));
     for row in 0..2 {

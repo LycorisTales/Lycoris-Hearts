@@ -75,8 +75,7 @@ fn settings_session() -> io::Result<PlaybackSession> {
 }
 
 #[test]
-fn native_camp_settings_transition_runs_only_modal_ticks_and_replays_the_return() -> io::Result<()>
-{
+fn camp_settings_transition_runs_only_modal_ticks_and_replays_the_return() -> io::Result<()> {
     with_settings_stack(|| {
         use crate::world::game_mode::CampSettingsStage;
         let mut session = settled_camp_session()?;

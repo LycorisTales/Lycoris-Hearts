@@ -13,11 +13,11 @@ use crate::live_message::{MAX_PAGE_BYTES, MAX_PAGE_TEXELS};
 const MAP_MEMBERS: [usize; 3] = [422, 410, 622];
 const PAGE_SLOTS: [[u16; 3]; 3] = [[29, 30, 31], [32, 33, 34], [26, 27, 28]];
 const PAGE_MEMBERS: [[usize; 3]; 3] = [[50, 51, 52], [53, 54, 55], [56, 57, 58]];
-/// CRadiCastleFloorMapDisp::Init 415770: PAF5 plan by `floor + 2` (USA
-/// 41AD40); it plays `plan + 2`, the fade-in that settles at alpha 0x80.
+/// The castle floor map's PAF5 plan by `floor + 2`; it plays `plan + 2`, the
+/// fade-in that settles at alpha 0x80.
 const CASTLE_FLOOR_PLANS: [usize; 9] = [0x270, 0x276, 0, 0x27C, 0x282, 0x288, 0x28E, 0x294, 0x29A];
-/// CRadiCastleFloorNumberDisp opens PAF5 0x2A0; GetTextureUV 4154D0 writes
-/// object 1's source `U0`/`V0` from USA 41ADA0 by `floor + 2`.
+/// The castle floor number opens PAF5 0x2A0 and writes object 1's source
+/// `U0`/`V0` from this table by `floor + 2`.
 const CASTLE_FLOOR_NUMBER: usize = 0x2A0;
 const CASTLE_FLOOR_NUMBER_UV: [[u16; 2]; 9] = [
     [0x1BE, 0xA0],
@@ -418,8 +418,8 @@ pub fn draw(
 
 const MAP_CAMP_CLUT_NUM: u8 = 0;
 
-/// USA DrawMapName3A6150 mode2/3 takes the hovered map's RMF packet and
-/// clears object2 off a point. Original packets/tiles are prepared at load.
+/// The warp map's name in modes 2/3 takes the hovered map's RMF packet and
+/// clears object 2 off a point. Packets/tiles are prepared at load.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_warp_name(
     items: &mut Vec<OverlayItem>,
@@ -433,8 +433,8 @@ pub fn draw_warp_name(
     draw_warp_name_pooled(items, images, source, warp, font, raster, diagnostics, None)
 }
 
-/// [`draw_warp_name`] with `CRadiWarpMapDisp::DrawMapName` USA3A6150's
-/// object-2 message as the text pool left it (`field_text`).
+/// [`draw_warp_name`] with the warp map name's object-2 message as the text
+/// pool left it (`field_text`).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_warp_name_pooled(
     items: &mut Vec<OverlayItem>,
@@ -474,10 +474,10 @@ pub fn draw_warp_name_pooled(
     )
 }
 
-/// CRadiCastleMapDisp::Init 415B50: a nonzero floor `[+0xF6]` creates
-/// CRadiCastleFloorNumberDisp, which owns CRadiCastleFloorMapDisp. The plan
-/// plays its `plan + 2` fade from creation; the number replays its slides
-/// (0x2A2..0x2A8) over the primitive pool, as PlayPafAnim edits it in place.
+/// A nonzero castle floor creates the floor number display, which owns the
+/// floor map. The plan plays its `plan + 2` fade from creation; the number
+/// replays its slides (0x2A2..0x2A8) over the primitive pool, which PAF
+/// playback edits in place.
 pub fn draw_castle_floor(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -577,8 +577,8 @@ pub fn draw_map_camp_name(
     )
 }
 
-/// [`draw_map_camp_name`] with the map camp's text (`menu.text`): DrawMapName
-/// 4163F0's object-2 message as the engine's text pool left it.
+/// [`draw_map_camp_name`] with the map camp's text (`menu.text`): the map
+/// name's object-2 message as the engine's text pool left it.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_map_camp_name_pooled(
     items: &mut Vec<OverlayItem>,
@@ -608,8 +608,8 @@ pub fn draw_map_camp_name_pooled(
     )
 }
 
-/// The map name of a `CRadiMapDispBase` (the Camp's 4163F0 or the field
-/// warp window's 3A7480) with its object-2 message as the text pool left it:
+/// The map name of a map display (the camp's or the field warp window's)
+/// with its object-2 message as the text pool left it:
 /// no slot draws nothing, dropped glyphs have no sprite.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_map_camp_name_message(

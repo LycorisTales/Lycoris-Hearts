@@ -1,4 +1,4 @@
-//! Native step2_01 Results objects over their published PAF primitive pools.
+//! The battle Results objects over their published PAF primitive pools.
 //! Every message and icon page is admitted before Run; composition performs
 //! only bounded, in-memory reads of those source snapshots.
 use crate::{
@@ -99,8 +99,8 @@ impl Draw<'_, '_> {
         let (mut laid, local, description) = match &draw.value {
             ResultDrawValue::Packet { source, packet, .. } => {
                 let Some(bytes) = menu.text.get(source) else {
-                    // CBtlEndOtherData::GetTecMsg USA3F0440 attaches a null
-                    // message for an empty technique slot and carries on.
+                    // An empty technique slot gets a null message and the
+                    // list carries on.
                     if (TECHNIQUE_TEXT_BASE..TECHNIQUE_TEXT_BASE + 16).contains(source) {
                         return Ok(None);
                     }
@@ -250,8 +250,7 @@ impl Draw<'_, '_> {
         }
         let scale = primitive.scale.unwrap_or([1.0; 2]);
         let position = primitive.position.unwrap_or([0; 2]);
-        // CCampStyleBtlWindowManagerBase::GetNumTexInfo3F0860: the
-        // signed CCampNumberObject SetNumber uses the native small strip.
+        // Signed numbers draw from the small digit strip.
         let binding = paf::TexturePage::from_word(0x0041_2c18).binding(paf::PSMT8H);
         let page =
             battle_window_draw::page(self.images, self.frame, 0x18, binding).map_err(|error| {
@@ -322,9 +321,9 @@ impl Draw<'_, '_> {
                 text.insert(index, run);
             }
         }
-        // InitTextPos3FC190/3FC4D0 and3FBD70/3FB8F0 place one combined
-        // row. Caption precedes the name; techniques additionally put their
-        // weapon icon first. Widths are actual native font/message widths.
+        // Each line is placed as one combined row: the caption precedes the
+        // name, and techniques also put their weapon icon first. Widths are
+        // the actual font/message widths.
         let row: &[usize] = match menu.panel {
             ResultsPanel::Link | ResultsPanel::Skill => &[2, 1],
             ResultsPanel::Technique => &[3, 2, 1],
@@ -654,8 +653,8 @@ fn text_atlas_key(menu_index: usize, object: u16) -> io::Result<u64> {
 }
 
 fn item_icon_object(panel: ResultsPanel, index: usize) -> bool {
-    // CGetItemList::Update3F8AE0 and the two selection lists populate these
-    // borrowed sprite objects through SetItemWithIcon. Unpopulated rows have
+    // The item-get list and the two selection lists fill these borrowed
+    // sprite objects with an item and its icon. Unpopulated rows have
     // no item artwork; their PAF page word is a template, not an icon binding.
     match panel {
         ResultsPanel::Items | ResultsPanel::Discard => (1..=6).contains(&index),
@@ -668,7 +667,7 @@ fn item_icon_object(panel: ResultsPanel, index: usize) -> bool {
 mod tests {
     use super::*;
     #[test]
-    fn descriptor_reads_are_bounded_by_native_blob_and_actual_primitive_count() {
+    fn descriptor_reads_are_bounded_by_the_blob_and_actual_primitive_count() {
         let mut native = vec![0; 0x200];
         let at = (0x401580 - RESULTS_NATIVE_BASE) as usize;
         native[at..at + 6].copy_from_slice(&[3, 4, 4, 5, 0, 0]);

@@ -10,9 +10,11 @@ pub const CHARACTER_CODES: u32 = 75;
 pub const SYSTEM_CODES: u32 = 14;
 
 pub const ITEM_CODES: u32 = 7;
-/// `SCR_DATA+0x60`, the four words store kind 5 selector 1011 writes.
+/// The script slot's float words (offset 0x60), which store kind 5 selector
+/// 1011 writes.
 pub const FLOAT_SLOT_OFFSET: u32 = 0x60;
-/// `SCR_DATA+0x70`, the four words store kind 5 selector 1013 writes.
+/// The script slot's angle words (offset 0x70), which store kind 5 selector
+/// 1013 writes.
 pub const ANGLE_SLOT_OFFSET: u32 = 0x70;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -88,9 +90,9 @@ impl Operator {
 /// Which of the two ladders decoded an operand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Role {
-    /// The second operand word, read at `sp+0xF8` and stored back.
+    /// The second operand word, read and stored back.
     Destination,
-    /// The third operand word, read at `sp+0xFC`.
+    /// The third operand word, read only.
     Source,
 }
 
@@ -148,7 +150,7 @@ pub enum Operand {
     Undefined {
         kind: u8,
     },
-    /// Kinds 6-15 on the store switch: `sltiu at, v0, 6` skips the write.
+    /// Kinds 6-15 on the store switch: the write is skipped.
     NoStore {
         kind: u8,
     },
@@ -238,9 +240,9 @@ pub enum GapReason {
     Unowned,
     /// Kinds 6-14 on the read ladder: the engine reads uninitialised stack.
     UndefinedRead,
-    /// Store kind 5 with an index past `SCR_DATA+0x7C`. The engine has no
-    /// bound check, so the write lands in the wait records at `+0x80` or
-    /// beyond; this port refuses rather than corrupting a modelled field.
+    /// Store kind 5 with an index past the slot's last angle word. The engine
+    /// has no bound check, so the write would land in the slot's wait records;
+    /// it is refused rather than corrupting a modelled field.
     OutsideSlotWords,
 }
 
@@ -254,7 +256,7 @@ impl GapReason {
     }
 }
 
-/// One operand this port decoded but could not execute.
+/// One operand that was decoded but could not be executed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Gap {
     pub role: Role,
@@ -267,11 +269,11 @@ pub struct Gap {
 pub struct Command14State<'a> {
     pub flags: &'a mut EventFlags,
     pub values: &'a mut EventValues,
-    /// `SCR_DATA+0x34` locals and the `+0x01` status byte.
+    /// The slot's locals and status byte.
     pub locals: &'a mut ScriptValues,
-    /// `SCR_DATA+0x60`, four words.
+    /// The slot's four float words.
     pub float_slot: &'a mut [u32; 4],
-    /// `SCR_DATA+0x70`, four words.
+    /// The slot's four angle words.
     pub angle_slot: &'a mut [u32; 4],
 }
 
@@ -283,7 +285,7 @@ pub struct Outcome {
     pub right: u32,
     /// `s0` after the operator arm.
     pub result: u32,
-    /// Whether the store reached state this port owns.
+    /// Whether the store reached state the interpreter owns.
     pub stored: bool,
     /// Everything decoded but not executed, in engine order.
     pub gaps: Vec<Gap>,
@@ -388,7 +390,7 @@ fn read(
 /// What the store switch did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Store {
-    /// Reached state this port owns.
+    /// Reached state the interpreter owns.
     Done,
     /// The engine itself writes nothing here.
     Skipped,
@@ -435,7 +437,7 @@ fn write(operand: &Operand, state: &mut Command14State<'_>, value: u32) -> Store
                 (converted * std::f32::consts::PI) / 180.0
             };
             // The engine has no bound on `index`, so it can write past the two
-            // quadwords. This port models exactly those eight words.
+            // quadwords. Only those eight words are modelled.
             let offset = base.wrapping_add(index.wrapping_mul(4));
             let bits = stored.to_bits();
             match offset {
@@ -546,7 +548,7 @@ pub fn command_14(
         &mut state,
         random,
     )?;
-    // This entry point owns no `SCR_DATA` block, so a kind-5 store to 1011 or
+    // This entry point owns no script slot, so a kind-5 store to 1011 or
     // 1013 would land in a scratch array and be lost. Refusing keeps that
     // honest; any other selector is an engine no-op and needs no owner.
     let lost = matches!(

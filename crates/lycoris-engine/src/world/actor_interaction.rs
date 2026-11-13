@@ -32,9 +32,8 @@ impl World {
                 .flags
                 .get(crate::world::pad::BUTTON_CONFIG_FLAG_A)
         });
-        // CharacterControlByJoyPad 3888D0..3889B0: circle new-press, config
-        // flag 891 clear, IsWorkingFade(0) == 0 (slot 0 only, the colour
-        // fade: SetColorFade 2B1684) and CGame+0x28 == 0.
+        // Pad control: circle new-press, config flag 891 clear, no colour fade
+        // working (slot 0 only) and the game's talk lock clear.
         let fade_running = self
             .fade
             .get(0)
@@ -53,7 +52,7 @@ impl World {
         Ok(false)
     }
 
-    /// CGame::CheckAround 387680..387E88.
+    /// The hero's look-around check for a talk partner.
     fn start_talk_interaction(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -64,19 +63,19 @@ impl World {
             return Ok(false);
         };
         let hero_position = hero_actor.placement.position.as_array();
-        // 3876DC..3876FC: sub.s 3pi/2 - the hero's rotate Y.
+        // sub.s 3pi/2 - the hero's rotate Y.
         let hero_heading = ee::sub(
             f32::from_bits(0x4096_cbe4),
             hero_actor.placement.posture.yaw,
         );
-        // 387750..3877F4: the controlled hero's person allowance 3 ends the
-        // check (an absent record reads as 0 here).
+        // The controlled hero's person allowance 3 ends the check (an absent
+        // record reads as 0 here).
         if self.person_allowance(hero_actor.number) == 3 {
             return Ok(false);
         }
         let mut candidates = Vec::new();
 
-        // 387810..387CF4: slots in ascending order.
+        // Slots in ascending order.
         for actor in self.actors.iter() {
             if actor.id == hero
                 || actor.clone_of.is_some()
@@ -88,8 +87,8 @@ impl World {
                 continue;
             };
             let position = actor.placement.position.as_array();
-            // 387958..387A0C: a non-zero offset is turned by fast_sincosf
-            // 1E8E60 of the actor's yaw (mula.s/madd.s) and add.s to the root.
+            // A non-zero offset is turned by the fast sin/cos of the actor's
+            // yaw (mula.s/madd.s) and add.s to the root.
             let target = if bounds.offset_x != 0.0 || bounds.offset_z != 0.0 {
                 let [cosine, sine] =
                     crate::particles::math::fast_sincos(actor.placement.posture.yaw);
@@ -109,9 +108,8 @@ impl World {
             } else {
                 position
             };
-            // 387A10..387A9C: hero minus target, sqrt.s of (dx*dx) + (dz*dz);
-            // `c.le.s` radius, then the root's dy against min (`c.lt.s`) and
-            // max (`c.le.s`).
+            // Hero minus target, sqrt.s of (dx*dx) + (dz*dz); `c.le.s` radius,
+            // then the root's dy against min (`c.lt.s`) and max (`c.le.s`).
             let distance = planar_distance(hero_position, target);
             let dy = ee::sub(hero_position[1], position[1]);
             if !ee::le(distance, bounds.radius)
@@ -120,14 +118,14 @@ impl World {
             {
                 continue;
             }
-            // 387AA4..387AFC: the root distance picks the facing limit.
+            // The root distance picks the facing limit.
             let facing_limit = if ee::lt(planar_distance(hero_position, position), 150.0) {
                 f32::from_bits(0x3f49_0fdb)
             } else {
                 f32::from_bits(0x3f1c_61aa)
             };
-            // 387B00..387C18: atan2f of (hero - root) z over x, both angles
-            // fmodf-wrapped, the folded arc against the limit.
+            // atan2f of (hero - root) z over x, both angles fmodf-wrapped, the
+            // folded arc against the limit.
             let toward = super::fall_ground::atan2f(
                 ee::sub(hero_position[2], position[2]),
                 ee::sub(hero_position[0], position[0]),
@@ -135,8 +133,8 @@ impl World {
             if !ee::le(folded_arc(hero_heading, toward), facing_limit) {
                 continue;
             }
-            // 387C20..387CCC: a person number below 0x132 with allowance 3
-            // cannot be the winner.
+            // A person number below 0x132 with allowance 3 cannot be the
+            // winner.
             if actor.number < 0x132 && self.person_allowance(actor.number) == 3 {
                 continue;
             }
@@ -148,9 +146,8 @@ impl World {
             });
         }
 
-        // 387A60 and 387CD4..387CE0: one winner, kept only on a strict
-        // `distance < best` from 0x7F7FFFFF in slot order; it must carry
-        // talk member 4 (_get_act_data 283360 at 3878D0).
+        // One winner, kept only on a strict `distance < best` from 0x7F7FFFFF
+        // in slot order; it must carry talk member 4 in its act data.
         let mut best = f32::MAX;
         let mut winner = None;
         for candidate in candidates {
@@ -173,7 +170,7 @@ impl World {
             best = candidate.distance;
             winner = Some(candidate);
         }
-        // 387CFC..387DCC: only the winner is tried.
+        // Only the winner is tried.
         if let Some(candidate) = winner {
             if candidate.character < 0x131 && candidate.variant == 0 {
                 return self.request_person_reaction(
@@ -183,7 +180,7 @@ impl World {
                     interpreter.as_deref_mut(),
                 );
             }
-            // 387D98: the script path only for numbers below 0x8CB.
+            // The script path only for numbers below 0x8CB.
             if candidate.character >= 0x8cb {
                 return Ok(false);
             }
@@ -223,8 +220,8 @@ impl World {
 }
 
 impl World {
-    /// CheckAround 3877B8..3877E8 / 387C98..387CC8: max(+0x330 & 3,
-    /// (+0x330 >> 2) & 3) of the person record; numbers past 0x130 have none.
+    /// max(flags & 3, (flags >> 2) & 3) of the person record's allowance
+    /// word; numbers past 0x130 have none.
     fn person_allowance(&self, number: u32) -> u8 {
         if number >= 0x131 {
             return 0;
@@ -243,8 +240,8 @@ fn planar_distance(hero: [f32; 3], point: [f32; 3]) -> f32 {
     ee::sqrt(ee::add(ee::mul(dx, dx), ee::mul(dz, dz)))
 }
 
-/// CheckAround 387B2C..387C10: both angles fmodf 1216A8-wrapped into
-/// [0, 2pi), the sub.s arc, folded past pi, as a magnitude.
+/// Both angles fmodf-wrapped into [0, 2pi), the sub.s arc, folded past pi, as
+/// a magnitude.
 fn folded_arc(heading: f32, toward: f32) -> f32 {
     const PI: f32 = f32::from_bits(0x4049_0fdb);
     const TAU: f32 = f32::from_bits(0x40c9_0fdb);

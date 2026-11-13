@@ -1,4 +1,4 @@
-//! Full Pass3 translation probe. Host IEEE behavior is NOT console validation.
+//! Full Pass3 translation probe. Host IEEE behaviour is NOT hardware validation.
 use lycoris_formats::sac::{
     idct::VuDotAccumulator,
     output::VuOutputArithmetic,

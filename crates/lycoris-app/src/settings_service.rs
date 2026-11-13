@@ -543,7 +543,7 @@ impl SettingsSession {
         if !self.dirty() {
             return CloseRequest::Finish(outcome);
         }
-        // r_InitialSetting applies each choice on Confirm and reverts nothing
+        // The game's Config menu applies each choice on Confirm and reverts nothing
         // on Cancel, so Back keeps the edits like End.
         CloseRequest::Save(outcome)
     }

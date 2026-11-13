@@ -30,8 +30,8 @@ impl CursorObject {
             && native_cursor_position(object.float_target()).is_some())
         .then_some(object)
     }
-    /// USA31FC88..31FCF4 keeps the scaled height in float until the final
-    /// SetCursorPosition31F898/31F8A8 `cvt.w.s` stores signed halfwords.
+    /// Keeps the scaled height in float until the final cursor store, where
+    /// `cvt.w.s` gives signed halfwords.
     pub fn float_target(&self) -> [f32; 2] {
         [
             f32::from(self.position[0]),
@@ -61,12 +61,12 @@ impl CampCursorLayout {
             182, 190, 192, 210, 212, 216, 218, 250, 252, 254, 258, 260, 262, 280, 290, 292, 512,
         ];
         for id in ids.into_iter().chain([
-            // 456/458: Camp Use GetEffectID40CF90 grow/other effect members.
+            // 456/458: the camp Use effect's grow/other members.
             86, 88, 92, 94, 128, 129, 134, 135, 136, 256, 456, 458, 370, 374, 376, 378, 380, 556,
             558, 562, 564, 568, 569, 570, 714, 715, 716, 717, 530, 532, 296, 298, 316, 490, 492,
-            494, 496, 498, // Kind6 tactics book CCampOrderGetWindow: Setup, entry, exit.
-            460, 462, 464, // CCampItemWarningWindow: Setup0x2F6, entry/exit0x2F8.
-            758, 760, // CCampChrAbilityWindow: Setup0x1C2, entry0x1C4, exit0x1C6.
+            494, 496, 498, // Kind 6 tactics book window: setup, entry, exit.
+            460, 462, 464, // Item warning window: setup 0x2F6, entry/exit 0x2F8.
+            758, 760, // Ability window: setup 0x1C2, entry 0x1C4, exit 0x1C6.
             450, 452, 454,
         ]) {
             if let Some(member) = archive.member(usize::from(id), &paf::Limits::default())? {
@@ -141,8 +141,8 @@ impl CampCursorLayout {
         CursorObject::from_primitive(plate.evaluate(0.0, [0, 0]).primitives.get(index)?, offset)
     }
     /// These complete source tracks apply the same relative position key to
-    /// every live primitive. GXClear starts their retained displacement at0;
-    /// the first authored key is at1, independently of the parent plate.
+    /// every live primitive. A clear starts their retained displacement at 0;
+    /// the first authored key is at 1, independently of the parent plate.
     fn relative_displacement(&self, id: u16, clock: f32) -> Option<[i16; 2]> {
         let primitives = match id {
             216 | 218 => 10,
@@ -287,7 +287,7 @@ impl CampCursorLayout {
                 window.run_window(sync);
                 if menu.party_cards_deleted && window.idle() {
                     *slot = None;
-                    // ~CCampWindow USA3219A0's text releases are due.
+                    // The closed window's text releases are due.
                     menu.text.retire_card(index);
                 }
             }
@@ -416,9 +416,9 @@ impl CampCursorLayout {
             }
             CampCursorPoint::ItemsCount(step) => {
                 let action = menu.items_action?;
-                // USA406AD0 copies the selected list quantity object's Y to
-                // action+E8, then407CC0/31B31C pass it to the count setup.
-                // The modal owns input, so its parent row cannot change here.
+                // The selected list quantity object's Y is passed to the count
+                // setup. The modal owns input, so its parent row cannot change
+                // here.
                 let child = menu.items.as_ref()?;
                 let visible = child.visible_window(menu.items_rows.as_ref()?.len());
                 let row = child.selected_row.checked_sub(visible.start)?;
@@ -461,7 +461,7 @@ impl CampCursorLayout {
             | CampCursorPoint::LinkList(slot)
             | CampCursorPoint::LinkRank(slot) => {
                 let link = menu.link.as_ref()?;
-                // USA3F9AB0,3F8E80,3F86B0 register these authored objects.
+                // The link windows register these authored objects.
                 let (base, entry, index, clock) = match point {
                     CampCursorPoint::LinkNavi(_) => {
                         (556, 558, 15 + usize::from(slot), link.base_clock())

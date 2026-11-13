@@ -1,7 +1,7 @@
 //! Deterministic clock credits and the source-work service boundary.
 //!
 //! This clock is the named portable 60 Hz IOP / 48 kHz DMA policy. Device queue
-//! depth and endpoint consumption never produce credits or native readiness.
+//! depth and endpoint consumption never produce credits or sound-driver readiness.
 use crate::{
     bgm_control::{
         BgmControlSnapshot, BgmController, BgmOrigin, BgmReceipt, BgmReceiptKind, BgmSourceCommand,
@@ -58,7 +58,7 @@ impl BgmCostProbe {
                 })
         });
         let (from, through) = range?;
-        // Drain well after the selected native window. The field's bounded
+        // Drain well after the selected probe window. The field's bounded
         // picture queue cannot retain the window's pictures for 32 Runs.
         // No diagnostic file/stderr write occurs inside that window.
         if tick > through.saturating_add(32) {
@@ -288,7 +288,7 @@ impl BgmClockState {
                 }
                 0
             }
-            // A host hold (the Settings screen, where the native camp config
+            // A host hold (the Settings screen, where the game's camp config
             // kept running Runs) lasts as long as the player leaves it open;
             // only the counter's width bounds it.
             BgmCreditKind::Held => {
@@ -671,17 +671,13 @@ pub struct BgmFrozenCut {
     clock: BgmClockState,
     // Bounded physical transport is retained for an explicit direct handoff.
     // It never contributes to portable readiness or a future-state digest.
-    // A session snapshot leaves it out, and nothing audible after the cut is
-    // lost by that: every batch held here is a held credit's output with
-    // service serial <= the cut's accepted credit, i.e. PCM for IOP frames at
-    // or before the saved tick. Each voice, stream position and sound lane
-    // that is still playing lives in `work` (sound included) and `control`,
-    // which the snapshot keeps; the host re-primes its consumer at
-    // (`cut`, `last_output_span_serial`), so the first batch after a restore
-    // is the uninterrupted session's next batch (test
-    // `undelivered_held_batches_lose_nothing_after_the_cut`). Restoring the
-    // held batches would replay audio from before the consumer's cut, which
-    // the consumer refuses as out of order.
+    // A session snapshot leaves it out without losing audio: every batch held
+    // here is PCM for IOP frames at or before the saved tick, and everything
+    // still playing lives in `work` and `control`, which the snapshot keeps.
+    // The host re-primes its consumer at (`cut`, `last_output_span_serial`),
+    // so the first batch after a restore is the uninterrupted session's next
+    // batch; restoring held batches would replay audio the consumer refuses
+    // as out of order.
     #[serde(skip)]
     held_batches: VecDeque<BgmCommittedBatch>,
     last_acknowledged_service_serial: u64,

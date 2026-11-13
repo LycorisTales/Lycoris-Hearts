@@ -1,4 +1,4 @@
-//! Prepared SSF attachment state for the native field landscape.
+//! Prepared SSF attachment state for the field landscape.
 use crate::map_particles;
 use lycoris_assets::{landscape, lights, transform};
 use lycoris_engine::{background, world::map_object_animation::Frame};
@@ -9,8 +9,8 @@ struct Node {
     name: Vec<u8>,
     parent: Option<usize>,
     accepts_visibility: bool,
-    /// The tree entry's +0x0E category and +0x0F type, which decide whether
-    /// SetNoRenderFlag 239020 reaches the object's +0x6C bit 0.
+    /// The tree entry's +0x0E category and +0x0F type, which decide whether a
+    /// slot's no-render flag reaches the object.
     class: (u8, u8),
 }
 
@@ -196,8 +196,8 @@ impl Binding {
         self.height_grids.height(point, max_distance)
     }
 
-    /// USA294284..2942AC follows two +208 parent links from the selected
-    /// RLF attachment, then reads the first parent's world translation.
+    /// Follows two parent links from the selected RLF attachment, then reads
+    /// the first parent's world translation.
     pub(crate) fn water_surface_height(
         &mut self,
         group: u8,
@@ -304,7 +304,7 @@ impl Binding {
         }
         for (index, state) in states.iter_mut().enumerate() {
             *state = self.authored[index];
-            // Command_49's SetPosition replaces the header origin.
+            // Command 0x49's position store replaces the header origin.
             if let Some(op) = landscape_visibility.positions().iter().find(|op| {
                 op.slot == 0 && op.kind == (state.flags & 7) as u8 && op.id == self.group_ids[index]
             }) {
@@ -361,9 +361,9 @@ impl Binding {
                     })
                     .map(|scalar| scalar.value)
             });
-            // GetHeight 2B3908..2B393C reads the object's +0x6C & 0x41 at every
-            // query: bit 0 from the slot's SetNoRenderFlag 239020 and the
-            // later ChangeBgZone 273D0C/273D68 per object class and name.
+            // A height query reads the object's hidden bits (0x41) every time:
+            // bit 0 comes from the slot's no-render flag and the later
+            // background-zone change per object class and name.
             let node = &self.nodes[node_index];
             let object_hidden = hidden
                 || visibility.object_no_render(0, &node.name, node.class.0, node.class.1)
