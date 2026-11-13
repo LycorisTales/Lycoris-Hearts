@@ -646,6 +646,7 @@ pub fn start_session_with_preparation(
     session.configure_entry_dialogue_mode(request.dialogue_mode)?;
     // Mods were resolved at game load, before the session opened.
     session.configure_camp_save(crate::mods_state::feature_enabled("camp-save"))?;
+    session.configure_global_friend_exp(global_friend_exp_percent())?;
     session.configure_entry_sound_output(request.sound_output)?;
     if let Some(angles) = request.speaker_angles {
         session.configure_entry_speaker_angles(angles)?;
@@ -660,6 +661,19 @@ pub fn start_session_with_preparation(
         session.set_config_event_flag(lycoris_engine::debug_block::DEBUG_BLOCK_FLAG, true);
     }
     Ok((session, facts))
+}
+
+/// Mod feature `global-friend-exp`: the percent its `[global-friend-exp]`
+/// table gives, or ReMiX's 50 when it gives none. A negative percent awards
+/// nothing. `None` when no active mod switches the feature on.
+fn global_friend_exp_percent() -> Option<u32> {
+    if !crate::mods_state::feature_enabled("global-friend-exp") {
+        return None;
+    }
+    match crate::mods_state::feature_number("global-friend-exp", "percent") {
+        Some(percent) => Some(percent.clamp(0, i64::from(u32::MAX)) as u32),
+        None => Some(50),
+    }
 }
 
 /// What preparation discovered, for the report and the inspectors.
@@ -982,8 +996,8 @@ impl DevicePositionFilter {
     /// device's own interval, from now; the allowance shrinks linearly to zero
     /// over [`Self::LEAD_SECONDS`], so the answer eases back onto the device.
     ///
-    /// Port-only presentation policy, granted by the host for one resume
-    /// (fix log §144): after the Camp Config music hold the audible clock
+    /// Port-only presentation policy, granted by the host for one resume:
+    /// after the Camp Config music hold the audible clock
     /// stands still until the held music tail has played, and pictures that
     /// waited for it froze for about 60 ms. The sound is unchanged; pictures
     /// briefly lead it instead. Nothing else opens a window.
@@ -2717,7 +2731,7 @@ impl PacketSlot {
         // `refresh_for_held_picture` does for the producer. The returned
         // packet is older than the hold, so it goes. Retiring the newest
         // instead dropped the held picture itself, and a state save then
-        // waited for a picture that never came (fix log §139).
+        // waited for a picture that never came.
         if let Some(tick) = held
             && packet.tick != tick
             && !packet.ordered_presentation

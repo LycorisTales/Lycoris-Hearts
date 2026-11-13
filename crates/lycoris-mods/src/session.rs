@@ -1,15 +1,17 @@
 //! What the game calls: find, resolve and build the mod set for a game load,
 //! and the plain report the Settings → Mods page and the log show.
+use crate::sources::SourceKind;
 use crate::{
     disc::{
         DiscChange, DiscOperation, Edit, ModLayer, ModLog, ModdedDisc, OtherDiscs, VoiceLanguageOf,
         VoiceOperation,
     },
     discover, edits,
-    manifest::Language,
+    manifest::{Language, Release},
     resolve::{self, Builtin, Change, ModTarget},
 };
-use lycoris_formats::source::open_base_source;
+use lycoris_core::GameBuild;
+use lycoris_formats::{message_text::GlyphCodec, source::open_base_source};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{self, Write},
@@ -133,9 +135,17 @@ pub struct ModsReport {
     pub fingerprint: Option<[u8; 32]>,
     /// Port features the active mods switch on (`features` in `mod.toml`).
     pub features: BTreeSet<String>,
+    /// Feature settings the active mods give (`[global-friend-exp]` with
+    /// `percent = 50`): feature -> key -> number. A later mod's value wins.
+    pub settings: BTreeMap<String, BTreeMap<String, i64>>,
 }
 
 impl ModsReport {
+    /// The number an active mod sets for `key` of feature `feature`.
+    pub fn setting(&self, feature: &str, key: &str) -> Option<i64> {
+        self.settings.get(feature)?.get(key).copied()
+    }
+
     /// `(key, version)` of every applied mod, in order: what a saved state
     /// or a save-slot sidecar records.
     pub fn active_mods(&self) -> Vec<(String, String)> {
@@ -184,6 +194,16 @@ impl ModsReport {
             lines.push(format!(
                 "mods: features on: {}",
                 self.features.iter().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        for (feature, values) in &self.settings {
+            let values: Vec<String> = values
+                .iter()
+                .map(|(key, value)| format!("{key} = {value}"))
+                .collect();
+            lines.push(format!(
+                "mods: feature settings: [{feature}] {}",
+                values.join(", ")
             ));
         }
         lines
@@ -284,7 +304,28 @@ pub fn load(
         .map(mod_key)
         .filter(|key| !enabled.contains(key))
         .collect();
-    let resolution = resolve::resolve(found, &disabled);
+    // The disc's build, read once and only when something needs it: a mod
+    // or a piece for one release, or sources compiled for the disc's text.
+    let identity: std::cell::OnceCell<Option<GameBuild>> = std::cell::OnceCell::new();
+    let disc_build = || {
+        *identity.get_or_init(|| {
+            open_base_source(game_path, limit as u64)
+                .ok()
+                .and_then(|base| lycoris_formats::build::identify(base.as_ref()).ok())
+                .map(|identity| identity.build)
+        })
+    };
+    let mod_level_release = found.iter().any(|entry| {
+        entry
+            .manifest
+            .as_ref()
+            .is_ok_and(|manifest| manifest.release.is_some())
+    });
+    let resolution = if mod_level_release {
+        resolve::resolve_for_release(found, &disabled, disc_build().and_then(Release::of))
+    } else {
+        resolve::resolve(found, &disabled)
+    };
     let file = |index: usize| {
         resolution
             .mods
@@ -341,10 +382,7 @@ pub fn load(
         .iter()
         .any(|operation| operation.release.is_some())
     {
-        open_base_source(game_path, limit as u64)
-            .ok()
-            .and_then(|base| lycoris_formats::build::identify(base.as_ref()).ok())
-            .and_then(|identity| crate::manifest::Release::of(identity.build))
+        disc_build().and_then(Release::of)
     } else {
         None
     };
@@ -458,10 +496,38 @@ pub fn load(
     if !main.is_empty() || !voice_operations.is_empty() {
         match open_base_source(game_path, limit as u64) {
             Ok(base) => {
-                // Item patches become edits of the table they name.
+                // Message texts and item names compile in the disc's own
+                // glyph encoding.
+                let needs_text = main.iter().any(|operation| {
+                    matches!(
+                        &operation.change,
+                        Change::Source {
+                            kind: SourceKind::Messages,
+                            ..
+                        } | Change::Items { names: true, .. }
+                    )
+                });
+                let text = if needs_text {
+                    match disc_build() {
+                        Some(build) => match GlyphCodec::load(base.as_ref(), build) {
+                            Ok(codec) => Some(Arc::new(edits::TextContext { build, codec })),
+                            Err(error) => {
+                                report.problems.push(format!(
+                                    "the disc's glyph table could not be read, so message texts \
+                                     and item names do not compile: {error}"
+                                ));
+                                None
+                            }
+                        },
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                // Item patches and sources become edits of what they name.
                 let edits: Vec<Option<(lycoris_formats::rebuild::Target, Box<Edit>)>> = main
                     .iter()
-                    .map(|operation| edits::edit_for(operation))
+                    .map(|operation| edits::edit_for(operation, text.as_ref()))
                     .collect();
                 let operations: Vec<DiscOperation<'_>> = main
                     .iter()
@@ -500,7 +566,10 @@ pub fn load(
                             (None, ModTarget::Disc(target), Change::Add(piece)) => {
                                 Some(DiscOperation {
                                     target,
-                                    change: DiscChange::Add(piece),
+                                    change: DiscChange::Add {
+                                        piece,
+                                        alias: operation.alias,
+                                    },
                                     keep_pack_variants: false,
                                 })
                             }
@@ -541,14 +610,23 @@ pub fn load(
             )),
         }
     }
-    // Features of the mods that are part of the set.
+    // Features and their settings of the mods that are part of the set; a
+    // later mod's setting wins.
     for status in resolution.mods.iter().filter(|status| status.active) {
         report.features.extend(status.features.iter().cloned());
+        for (feature, values) in &status.settings {
+            report
+                .settings
+                .entry(feature.clone())
+                .or_default()
+                .extend(values.iter().map(|(key, value)| (key.clone(), *value)));
+        }
     }
     if layer.is_some()
         || logo_png.is_some()
         || !settings_text.is_empty()
         || !report.features.is_empty()
+        || !report.settings.is_empty()
     {
         report.fingerprint = Some(resolution.fingerprint);
     }

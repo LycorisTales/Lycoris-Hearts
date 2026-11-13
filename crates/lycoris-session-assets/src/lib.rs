@@ -691,6 +691,9 @@ struct SceneCameraEntry {
 
 #[derive(Debug)]
 struct SceneCameraTable {
+    /// Slot 4 creates its controllers, or the map has none
+    /// (`PreparedMapArchive::animation_attaches`); false fails the attach.
+    animation_attaches: bool,
     environment_colour: Option<u32>,
     background_nodes: Option<background_nodes::Nodes>,
     entries: Arc<Vec<SceneCameraEntry>>,
@@ -1606,7 +1609,7 @@ impl SourceAssets {
             archive.map,
             format!("{}/3~0", archive.file.disk.0),
             package,
-            archive.decode_attachment(4, 32 * 1024 * 1024)?,
+            archive.decode_animation(32 * 1024 * 1024)?,
         )
     }
 
@@ -2236,6 +2239,7 @@ impl SourceAssets {
         )?
         else {
             return Ok(SceneCameraTable {
+                animation_attaches: true,
                 environment_colour: None,
                 background_nodes: None,
                 entries: Arc::new(Vec::new()),
@@ -2246,6 +2250,7 @@ impl SourceAssets {
 
         let Some(bytes) = archive.decode_attachment(3, DECODE_LIMIT)? else {
             return Ok(SceneCameraTable {
+                animation_attaches: true,
                 environment_colour: None,
                 background_nodes: None,
                 entries: Arc::new(Vec::new()),
@@ -2253,12 +2258,14 @@ impl SourceAssets {
                 animation: None,
             });
         };
+        let animation_attaches = archive.animation_attaches(DECODE_LIMIT)?;
         let animation = archive
-            .decode_attachment(4, DECODE_LIMIT)?
+            .decode_animation(DECODE_LIMIT)?
             .map(Arc::<[u8]>::from);
         let scene = Arc::<[u8]>::from(bytes);
         let entries = Arc::new(Self::decode_scene_cameras(&scene, None, false, 0.0)?);
         Ok(SceneCameraTable {
+            animation_attaches,
             environment_colour: fog::map_install_colour(Some(&scene))?,
             background_nodes: background_nodes::Nodes::prepare(&scene, animation.as_deref())?,
             entries,
@@ -2921,7 +2928,7 @@ impl SourceAssets {
         let Some(scene) = archive.decode_attachment(3, DECODE_LIMIT)? else {
             return Ok(None);
         };
-        let animation = archive.decode_attachment(4, DECODE_LIMIT)?;
+        let animation = archive.decode_animation(DECODE_LIMIT)?;
         Self::decode_map_rails(&scene, animation.as_deref())
     }
     fn decode_map_rails(
@@ -4433,6 +4440,25 @@ impl EventAssets for SourceAssets {
             self.preparation_interests = interests;
         }
         Ok(())
+    }
+
+    fn require_displayed_map(&mut self, map: u32) -> io::Result<()> {
+        use preparation_service::{Answer, Priority};
+        let Some(client) = self.preparation_client.as_ref() else {
+            return self.prepare_map_load(map).map(|_| ());
+        };
+        if self.map_bundle_ready(map) {
+            return Ok(());
+        }
+        let bundle = match client.request(map, Priority::Native)? {
+            Answer::Ready(bundle) => bundle,
+            Answer::Unavailable(reason) => return Err(io::Error::other(reason)),
+            Answer::Pending | Answer::Deferred => {
+                self.preparation_held = true;
+                client.wait(map)?
+            }
+        };
+        bundle.as_ref().clone().install(self)
     }
 
     fn poll_map_preparation(
@@ -6326,6 +6352,13 @@ impl EventAssets for SourceAssets {
             .and_then(|prepared| prepared.ambient_quad(frame)))
     }
 
+    fn map_animation_attaches(&mut self, map: u32) -> io::Result<bool> {
+        Ok(self
+            .scene_cameras
+            .get(&map)
+            .is_none_or(|table| table.animation_attaches))
+    }
+
     fn map_environment_colour(&mut self, map: u32) -> io::Result<Option<u32>> {
         self.scene_cameras.get(&map).map(|table| table.environment_colour).ok_or_else(|| {
             io::Error::new(io::ErrorKind::WouldBlock,
@@ -7434,6 +7467,17 @@ impl EventAssets for SourceAssets {
         &mut self,
         alias: u32,
     ) -> io::Result<Option<lycoris_engine::world::VoiceLipEnvelope>> {
+        // The mouth follows the take that plays: a line the plan gives the
+        // other voice source (Voice Language Japanese, the mixes, Custom)
+        // moves to that release's own keys, as `voice_length` does (user,
+        // 2026-11-12: Custom's Japanese speakers kept the English timing).
+        // A line that source does not carry keeps the loaded disc's.
+        if let Some(primary) = self.voices_primary.as_mut()
+            && self.voice_plan.uses_other(3, alias)
+            && primary.length(alias)?.is_some()
+        {
+            return primary.lip(alias);
+        }
         let Self { source, voices, .. } = self;
         voices.lip(source.as_ref(), alias)
     }

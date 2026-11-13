@@ -456,3 +456,151 @@ fn voices_follow_each_discs_language_and_builtins_and_streams_load() -> io::Resu
     );
     Ok(())
 }
+
+/// Disc 5 with a root Kods of 32 entries; entry 0 indexes the event file
+/// (disc 186): member 0 is sector 0, and the table ends there.
+fn event_disc5() -> Vec<u8> {
+    let mut members: Vec<Vec<u8>> = (0..32u8).map(|entry| vec![entry; 8]).collect();
+    let mut events = table(0x000b_0000, &[0, 1]);
+    events[4..8].copy_from_slice(&(0x000b_0000u32 | 2).to_le_bytes());
+    members[0] = events;
+    let mut values = Vec::new();
+    let mut payload = Vec::new();
+    for member in &members {
+        values.push((payload.len() / 4) as u32);
+        payload.extend_from_slice(member);
+        payload.resize(payload.len().next_multiple_of(4), 0);
+    }
+    let mut out = table(0x0002_0000, &values);
+    out.extend(payload);
+    out.resize(out.len().next_multiple_of(2048), 0);
+    out
+}
+
+/// An event (outer Kods, width 4, shift 2): slot 0 a sentinel, then one
+/// member per script.
+fn outer_event(scripts: &[&[u8]]) -> Vec<u8> {
+    let mut values = vec![0xffff_ffffu32];
+    let mut payload = Vec::new();
+    for script in scripts {
+        values.push((payload.len() / 4) as u32);
+        payload.extend_from_slice(script);
+        payload.resize(payload.len().next_multiple_of(4), 0);
+    }
+    let mut out = table(0x0002_0000, &values);
+    out.extend(payload);
+    out
+}
+
+#[test]
+fn new_members_settings_and_release_through_a_game_load() -> io::Result<()> {
+    let fixture = Fixture {
+        root: std::env::temp_dir().join(format!("lycoris-mods-sources-{}", std::process::id())),
+    };
+    let game = fixture.root.join("game");
+    let mods = fixture.root.join("mods");
+    std::fs::create_dir_all(&game)?;
+    std::fs::write(game.join("5"), event_disc5())?;
+    let mut first_event = outer_event(&[b"EVENT0-1"]);
+    first_event.resize(2048, 0);
+    std::fs::write(game.join("186"), &first_event)?;
+    let new_event = outer_event(&[b"ABCD"]);
+    write_manifest(
+        &mods,
+        "a-adds",
+        "features = [\"global-friend-exp\"]\n\n[global-friend-exp]\npercent = 30\n\n\
+         [[replace]]\ntarget = \"186@2/1\"\nfile = \"one.bin\"\n\n\
+         [[add]]\ntarget = \"186@2\"\nfile = \"event.bin\"\n\n\
+         [[add]]\ntarget = \"186@2/2\"\nfile = \"script.bin\"\n",
+        &[
+            ("event.bin", &new_event),
+            ("script.bin", b"SCRIPT2!"),
+            ("one.bin", b"ONE!"),
+        ],
+    )?;
+    write_manifest(
+        &mods,
+        "b-settings",
+        "[global-friend-exp]\npercent = 70\n",
+        &[],
+    )?;
+    write_manifest(
+        &mods,
+        "c-japan",
+        "release = \"japan\"\n\n[[replace]]\ntarget = \"186@0\"\nfile = \"x.bin\"\n",
+        &[("x.bin", b"japanese event")],
+    )?;
+    write_manifest(&mods, "d-needs-japan", "requires = [\"c-japan\"]\n", &[])?;
+    let enabled: BTreeSet<String> = ["a-adds", "b-settings", "c-japan", "d-needs-japan"]
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect();
+    let loaded = session::load(
+        &game,
+        &mods,
+        &enabled,
+        &session::VoiceDiscs::unknown(),
+        64 << 20,
+    );
+    let report = &loaded.report;
+    let states: Vec<(&str, &ModState)> = report
+        .mods
+        .iter()
+        .map(|entry| (entry.key.as_str(), &entry.state))
+        .collect();
+    assert_eq!(states[0], ("a-adds", &ModState::Applied { pieces: 3 }));
+    assert_eq!(states[1], ("b-settings", &ModState::Applied { pieces: 0 }));
+    // The folder game is neither release: the Japanese mod is not used, and
+    // that is not a problem; the mod needing it is.
+    assert_eq!(
+        states[2],
+        (
+            "c-japan",
+            &ModState::Skipped("for the Japanese release".to_owned())
+        )
+    );
+    assert!(matches!(states[3].1, ModState::Skipped(_)), "{states:?}");
+    assert!(
+        report
+            .problems
+            .iter()
+            .all(|line| !line.starts_with("c-japan")),
+        "{:?}",
+        report.problems
+    );
+    assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
+    // Settings: the later mod wins; the feature is on.
+    assert_eq!(report.setting("global-friend-exp", "percent"), Some(70));
+    assert!(report.features.contains("global-friend-exp"));
+    assert!(
+        report
+            .summary()
+            .iter()
+            .any(|line| line.contains("[global-friend-exp] percent = 70"))
+    );
+    let layer = loaded.layer.ok_or_else(|| io::Error::other("no layer"))?;
+
+    let _turn = LAYER_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let previous = source::install_layer(Some(Arc::clone(&layer) as Arc<dyn source::SourceLayer>));
+    let result = (|| -> io::Result<()> {
+        let modded = source::open_source(&game, 64 << 20)?;
+        let base = source::open_base_source(&game, 64 << 20)?;
+        let read = |source: &dyn AssetSource, target: &str| -> io::Result<Vec<u8>> {
+            lycoris_formats::rebuild::read_target(source, &target.parse()?, 64 << 20)
+        };
+        assert_eq!(
+            read(modded.as_ref(), "186@0")?,
+            read(base.as_ref(), "186@0")?
+        );
+        assert!(read(modded.as_ref(), "186@1").is_err(), "member 1 is empty");
+        // The replacement inside the new event applied after the event.
+        assert_eq!(read(modded.as_ref(), "186@2/1")?, b"ONE!");
+        assert_eq!(&read(modded.as_ref(), "186@2/2")?[..8], b"SCRIPT2!");
+        assert!(read(base.as_ref(), "186@2").is_err());
+        Ok(())
+    })();
+    source::install_layer(previous);
+    result
+}

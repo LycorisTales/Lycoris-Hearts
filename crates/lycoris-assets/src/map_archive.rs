@@ -7,6 +7,9 @@ use lycoris_formats::{
 };
 use std::io;
 
+/// Segments a background SAF's chain may hold.
+const SAF_SEGMENT_LIMIT: usize = 65_536;
+
 pub struct PreparedMapArchive {
     pub map: u32,
     pub file: MapFile,
@@ -167,6 +170,29 @@ impl PreparedMapArchive {
                 format!("map {} attachment {slot}: {error}", self.map),
             )
         })
+    }
+
+    /// Slot 4, the background SAF, when it creates controllers
+    /// ([`Self::animation_attaches`]). A SAF CreateControllers refuses fails
+    /// the whole map's attach, so nothing ever reads its animation: it is
+    /// `None`, as for a map without one.
+    pub fn decode_animation(&self, output_limit: usize) -> io::Result<Option<Vec<u8>>> {
+        let Some(bytes) = self.decode_attachment(4, output_limit)? else {
+            return Ok(None);
+        };
+        Ok(lycoris_formats::fas::creates_controllers(&bytes, SAF_SEGMENT_LIMIT)?.then_some(bytes))
+    }
+
+    /// CBackGround::AttachData_Main 27598C..275A98: a map without slot 4
+    /// attaches; one with it attaches only when CSafController::
+    /// CreateControllers creates its controllers (an `HFAS` segment of
+    /// version 9). Otherwise AttachData_Main returns -1 and SettingMap
+    /// (274494) or ChangeMapProcess (271E3C) deletes the slot.
+    pub fn animation_attaches(&self, output_limit: usize) -> io::Result<bool> {
+        match self.decode_attachment(4, output_limit)? {
+            Some(bytes) => lycoris_formats::fas::creates_controllers(&bytes, SAF_SEGMENT_LIMIT),
+            None => Ok(true),
+        }
     }
 
     /// Decode block0 of each attachment, in slot order, under one aggregate

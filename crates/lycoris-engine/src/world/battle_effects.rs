@@ -187,6 +187,13 @@ mod status_reference_tests {
             "/tests/unit/world/battle_effects/ambush_negation.rs"
         ));
     }
+    mod global_friend_exp {
+        use super::*;
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/unit/world/battle_effects/global_friend_exp.rs"
+        ));
+    }
     #[test]
     fn reward_search_uses_attachment_and_retained_party_slots_and_prunes_removed_actors() {
         let mut world = world();
@@ -5144,6 +5151,72 @@ impl World {
         }
         self.battle_flush_effects(assets, random)
     }
+    /// Mod feature `global-friend-exp` for this launch: the percent of a won
+    /// battle's EXP that every recruited friend outside the party also gets,
+    /// or `None` for retail's award alone.
+    pub fn set_global_friend_exp(&mut self, percent: Option<u32>) {
+        self.global_friend_exp = percent;
+    }
+    /// Mod feature `global-friend-exp`, ReMiX's GlobalFriendExp. ReMiX hooks
+    /// its 0x3B5360, which is USA 3824E0: right after Liquidate's participant
+    /// loop 382440..3824DC has called CChrExpReflection::SetParameter
+    /// (2ADA50) for each recipient, with `this` in a0. The base is this+0x18,
+    /// the adjusted EXP that 382424 stored back.
+    /// - The share is `base * percent / 100` as one MULTU/DIVU pair (ReMiX's
+    ///   is 0x32 and 0x64): the low word of the product, divided unsigned.
+    ///   A zero share awards nobody.
+    /// - Each number i in 1..=0x130 goes through GetAbstractionCharacterNumber
+    ///   (2A88F0; below 9900 it is unchanged) and is skipped at 0x131 and up.
+    ///   Its PersonalData, at 0xC in the 880-byte person record the table at
+    ///   gpCharaManager+0x54 (+0x20) holds, must carry attribute bit 0x10 at
+    ///   +0x10 (recruited), and IsJoinParty(i) (277070, which resolves i the
+    ///   same way) must be false.
+    /// - The award is SetParameter(i, share) on the same reflection manager,
+    ///   queued after the participants, so level-ups and growth are theirs.
+    ///   ReMiX passes noWindow=false. Such an element stays in the manager
+    ///   until GetParameter (382CD8) consumes it, and only Liquidate's stage 2
+    ///   does that, for battle recipients: a friend would get the share once,
+    ///   and its stale record would later reject and replace its own
+    ///   participant award. The port passes noWindow=true, as CharaParaCode068
+    ///   (SetParameter at 2868F0) does; Run (2ADBA0) reflects such an element
+    ///   and deletes it in the same pass.
+    /// - ReMiX skips the award while the manager singleton (0x37F810) is null;
+    ///   the port's manager always exists.
+    fn battle_award_global_friend_experience(&mut self) -> io::Result<()> {
+        let Some(percent) = self.global_friend_exp else {
+            return Ok(());
+        };
+        let share = self.battle.acquisition.experience.wrapping_mul(percent) / 100;
+        if share == 0 {
+            return Ok(());
+        }
+        let Some(seed) = self.session_seed.as_ref() else {
+            return Ok(());
+        };
+        let config = &seed.state.config;
+        let common = crate::abstraction::CommonCharacters {
+            current: config.current_character(),
+            party: config.party(),
+        };
+        let count = crate::personal::PERSONAL_COUNT as u32;
+        let mut friends = Vec::new();
+        for character in 1..count {
+            let number = self.resolve_inventory_character(character)?;
+            if number >= count {
+                continue;
+            }
+            let person = seed.state.people.get(number);
+            if person.is_some_and(crate::personal::PersonalData::recruited)
+                && !common.contains_resolved(number)
+            {
+                friends.push(character);
+            }
+        }
+        for character in friends {
+            self.experience.request_amount(character, share, true);
+        }
+        Ok(())
+    }
     fn battle_liquidate(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -5197,6 +5270,10 @@ impl World {
             let mut random = interpreter.random.clone();
             self.battle_apply_reward_updates(assets, Some(interpreter), output, &mut random)?;
             interpreter.random = random;
+            // A won battle has passed the participant award (USA 3824E0).
+            if self.battle.acquisition.stage == AcquisitionStage::AwaitExperience {
+                self.battle_award_global_friend_experience()?;
+            }
             return Ok(complete);
         }
         if self.battle.acquisition.stage == AcquisitionStage::Complete {

@@ -428,6 +428,9 @@ fn change_icon(
     let (Some((setup, loop_anim)), Some(anchor)) = (page.change_icons.get(kind), anchor) else {
         return Ok(());
     };
+    // `clock` runs from when the icon appeared and is never held: the view's
+    // entry clock stops at its end, and the icons stood still on it (user,
+    // 2026-11-12: "In friends book, L1 and R1 are static").
     let mut icon = setup.clone();
     let period = f32::from(loop_anim.duration.max(1));
     replay_paf_animation(&mut icon, loop_anim, clock.rem_euclid(period));
@@ -683,7 +686,7 @@ pub fn draw_friend_dictionary_pooled(
                             kind,
                             anchors.get(object).and_then(|p| p.position),
                             offset,
-                            clock - settle,
+                            state.view_clock() - settle,
                             widescreen,
                             &mut seq,
                         )?;
@@ -867,7 +870,7 @@ pub fn draw_friend_dictionary_pooled(
                         kind,
                         anchors.get(object).and_then(|p| p.position),
                         offset,
-                        clock - settle,
+                        state.view_clock() - settle,
                         widescreen,
                         &mut seq,
                     )?;

@@ -4789,6 +4789,25 @@ impl PlaybackSession {
         Ok(())
     }
 
+    /// Mod feature `global-friend-exp` for this launch: after a won battle's
+    /// EXP award, every recruited friend outside the party also gets
+    /// `percent`% of the battle's EXP (`None` is off). A host launch choice,
+    /// like camp save, set before the first Run; a restored snapshot keeps the
+    /// live session's choice.
+    pub fn configure_global_friend_exp(&mut self, percent: Option<u32>) -> io::Result<()> {
+        if self.interpreter.tick() != 0
+            || self.transcript_replay
+            || matches!(self.state, SessionState::Closed | SessionState::Failed)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "global friend EXP requires a fresh playback session",
+            ));
+        }
+        self.world.set_global_friend_exp(percent);
+        Ok(())
+    }
+
     /// Queue one native save-screen admission for the next completed Run.
     pub fn request_prepare_normal_save(&mut self) -> io::Result<()> {
         if self.pending_normal_save || self.normal_save_result.is_some() {
@@ -6515,6 +6534,11 @@ impl PlaybackSession {
             .collect();
         live.sort_by_key(|(resource, _)| resource.serial);
         let resources: Vec<_> = live.iter().map(|(resource, _)| *resource).collect();
+        let displayed_without_slot = self
+            .world
+            .map
+            .displayed
+            .filter(|map| !resources.iter().any(|resource| resource.map == *map));
         self.world
             .map
             .landscape_runtimes
@@ -6544,6 +6568,9 @@ impl PlaybackSession {
             admissions
                 .observations
                 .push((resource, already_ready, answer));
+        }
+        if let Some(map) = displayed_without_slot {
+            self.assets.require_displayed_map(map)?;
         }
         admissions.recorded = recorded;
         Ok(admissions)

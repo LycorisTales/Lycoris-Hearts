@@ -1,7 +1,7 @@
 //! The project's content digest: rapidhash v3, whose output is fixed across
 //! crate versions.
 //!
-//! It replaced a pure-Rust SHA-256 on 2026-11-04 (fix log §139). Nothing
+//! It replaced a pure-Rust SHA-256 on 2026-11-04. Nothing
 //! here faces an adversary, so a cryptographic hash bought nothing, and
 //! SHA-256 cost the simulation thread 3-7 ms a Run. The 64-bit result fills
 //! the first eight bytes of the existing 32-byte digest fields; the rest are

@@ -133,7 +133,8 @@ fn patches_and_additions_parse() -> Result<(), Box<dyn std::error::Error>> {
             language: Some(Language::English),
             speaker: None,
             animations: None,
-            battle: false
+            battle: false,
+            alias: None
         }
     );
     assert!(m.warnings.is_empty(), "{:?}", m.warnings);
@@ -199,5 +200,86 @@ fn replacements_can_name_a_release() -> Result<(), Box<dyn std::error::Error>> {
         parse("id = \"r\"\nname = \"R\"\nversion = \"1\"\n[[replace]]\ntarget = \"1\"\nfile = \"a\"\nrelease = \"europe\"\n")
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn a_whole_mod_can_name_a_release() -> Result<(), Box<dyn std::error::Error>> {
+    use lycoris_mods::manifest::Release;
+    let m = parse("id = \"r\"\nname = \"R\"\nversion = \"1\"\nrelease = \"usa\"\n")?;
+    assert_eq!(m.release, Some(Release::Usa));
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    let none = parse("id = \"r\"\nname = \"R\"\nversion = \"1\"\n")?;
+    assert_eq!(none.release, None);
+    let Err(error) = parse("id = \"r\"\nname = \"R\"\nversion = \"1\"\nrelease = \"pal\"\n") else {
+        panic!("accepted release = pal");
+    };
+    assert!(error.to_string().contains("release"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn feature_settings_are_tables_of_whole_numbers() -> Result<(), Box<dyn std::error::Error>> {
+    use lycoris_mods::manifest::{FEATURE_SETTINGS, FEATURES};
+    assert!(
+        FEATURES
+            .iter()
+            .any(|(name, _)| *name == "global-friend-exp")
+    );
+    assert!(
+        FEATURE_SETTINGS
+            .iter()
+            .any(|setting| (setting.feature, setting.key) == ("global-friend-exp", "percent"))
+    );
+    let m = parse(
+        "id = \"g\"\nname = \"G\"\nversion = \"1\"\nfeatures = [\"global-friend-exp\"]\n\n\
+         [global-friend-exp]\npercent = 50\nshare = 3\n",
+    )?;
+    assert_eq!(m.features, ["global-friend-exp"]);
+    assert_eq!(m.settings["global-friend-exp"]["percent"], 50);
+    assert_eq!(m.settings["global-friend-exp"].len(), 1);
+    assert_eq!(m.warnings.len(), 1, "{:?}", m.warnings);
+    assert!(m.warnings[0].contains("share"), "{:?}", m.warnings);
+    // Wrong types, ranges and shapes are warnings, never errors.
+    for (bad, word) in [
+        ("[global-friend-exp]\npercent = \"half\"\n", "whole number"),
+        ("[global-friend-exp]\npercent = 2.5\n", "whole number"),
+        ("[global-friend-exp]\npercent = -1\n", "outside"),
+        ("global-friend-exp = 50\n", "table"),
+        ("[camp-save]\npercent = 1\n", "not a setting"),
+        ("[flying]\nheight = 3\n", "unknown key"),
+    ] {
+        let m = parse(&format!("id = \"g\"\nname = \"G\"\nversion = \"1\"\n{bad}"))?;
+        assert!(m.settings.is_empty(), "{bad}: {:?}", m.settings);
+        assert_eq!(m.warnings.len(), 1, "{bad}: {:?}", m.warnings);
+        assert!(m.warnings[0].contains(word), "{bad}: {:?}", m.warnings);
+    }
+    Ok(())
+}
+
+#[test]
+fn additions_take_an_alias_and_mods_name_an_items_file() -> Result<(), Box<dyn std::error::Error>> {
+    use lycoris_mods::manifest::Addition;
+    let m = parse(
+        "id = \"a\"\nname = \"A\"\nversion = \"1\"\nitems = \"./items.toml\"\n\n\
+         [[add]]\ntarget = \"1317#3.1\"\nfile = \"yuri-battle.bin\"\nalias = 0x40\n\n\
+         [[add]]\ntarget = \"186@900\"\nfile = \"events/900.bin\"\n",
+    )?;
+    assert_eq!(m.items.as_deref(), Some("items.toml"));
+    let Addition::File { alias, .. } = &m.adds[0].addition;
+    assert_eq!(*alias, Some(0x40));
+    let Addition::File { alias, file, .. } = &m.adds[1].addition;
+    assert_eq!((*alias, file.as_str()), (None, "events/900.bin"));
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    for bad in [
+        "items = \"../items.toml\"\n",
+        "items = 3\n",
+        "[[add]]\ntarget = \"1317#3.1\"\nfile = \"a\"\nalias = -1\n",
+    ] {
+        assert!(
+            parse(&format!("id = \"a\"\nname = \"A\"\nversion = \"1\"\n{bad}")).is_err(),
+            "{bad}"
+        );
+    }
     Ok(())
 }

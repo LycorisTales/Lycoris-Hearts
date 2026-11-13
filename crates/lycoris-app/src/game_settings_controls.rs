@@ -769,7 +769,7 @@ impl ControlsEditor {
     ) -> Vec<ControlsBindingRow> {
         ACTIONS
             .iter()
-            .filter(|a| a.group == group)
+            .filter(|a| a.group == group && a.offered())
             .map(|action| {
                 let (controller, _) =
                     settings.action_assignment(action.id, BindingSource::Controller);

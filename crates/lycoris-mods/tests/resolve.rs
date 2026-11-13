@@ -266,3 +266,224 @@ fn pieces_for_different_releases_do_not_clash() -> TestResult {
     assert_eq!(r.operations.len(), 2);
     Ok(())
 }
+
+#[test]
+fn a_mod_for_another_release_is_not_used_and_is_not_a_problem() -> TestResult {
+    use lycoris_mods::{manifest::Release, resolve::resolve_for_release};
+    let dir = TempDir::new("resolve-mod-release")?;
+    dir.write(
+        "a-remix/mod.toml",
+        "id = \"remix\"\nname = \"R\"\nversion = \"1\"\nrelease = \"usa\"\n".as_bytes(),
+    )?;
+    dir.write(
+        "b-addon/mod.toml",
+        manifest("addon", &["remix"], &[]).as_bytes(),
+    )?;
+    // Unchecked (no disc known) and on the USA disc: both apply.
+    for r in [
+        resolve(discover(dir.path()), &BTreeSet::new()),
+        resolve_for_release(discover(dir.path()), &BTreeSet::new(), Some(Release::Usa)),
+    ] {
+        assert!(r.mods.iter().all(|m| m.active), "{:?}", r.mods);
+        assert_eq!(r.mods[0].release, Some(Release::Usa));
+    }
+    // On the Japanese disc (or one that is neither): not used, with the
+    // release as the reason, and only the mod needing it is a problem.
+    for disc in [Some(Release::Japan), None] {
+        let r = resolve_for_release(discover(dir.path()), &BTreeSet::new(), disc);
+        assert!(!r.mods[0].active);
+        assert_eq!(r.mods[0].reason.as_deref(), Some("for the USA release"));
+        assert!(!r.mods[1].active);
+        assert!(
+            r.mods[1]
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("for the USA release")),
+            "{:?}",
+            r.mods[1].reason
+        );
+        let owners: Vec<Option<usize>> = r.skipped.iter().map(|s| s.mod_index).collect();
+        assert_eq!(owners, [Some(1)], "{:?}", r.skipped);
+    }
+    // Switched off stays "switched off".
+    let r = resolve_for_release(discover(dir.path()), &off(&["remix"]), Some(Release::Japan));
+    assert_eq!(r.mods[0].reason.as_deref(), Some("switched off"));
+    Ok(())
+}
+
+#[test]
+fn additions_apply_before_what_lies_inside_them() -> TestResult {
+    use lycoris_mods::resolve::{Change, ModTarget};
+    let dir = TempDir::new("resolve-add-order")?;
+    dir.write(
+        "m/mod.toml",
+        "id = \"m\"\nname = \"m\"\nversion = \"1\"\n\n\
+         [[replace]]\ntarget = \"186@900/1~0\"\nfile = \"script.bin\"\n\n\
+         [[replace]]\ntarget = \"186@500/1~0\"\nfile = \"script.bin\"\n\n\
+         [[add]]\ntarget = \"1207#0.45\"\nfile = \"model.bin\"\n\n\
+         [[add]]\ntarget = \"186@900\"\nfile = \"event.bin\"\n\n\
+         [[add]]\ntarget = \"1207#1.45\"\nfile = \"field.bin\"\n\n\
+         [[add]]\ntarget = \"1317#3.1\"\nfile = \"field.bin\"\nalias = 0x40\n\n\
+         [[add]]\ntarget = \"191@510\"\nfile = \"event.bin\"\n\n\
+         [[add]]\ntarget = \"186@500/20~0\"\nfile = \"script.bin\"\n\n\
+         [[add]]\ntarget = \"186@500/20~0/0\"\nfile = \"script.bin\"\n\n\
+         [[add]]\ntarget = \"45\"\nfile = \"event.bin\"\n"
+            .as_bytes(),
+    )?;
+    for file in ["script.bin", "model.bin", "event.bin", "field.bin"] {
+        dir.write(&format!("m/{file}"), file.as_bytes())?;
+    }
+    let r = resolve(discover(dir.path()), &BTreeSet::new());
+    let order: Vec<&str> = r.operations.iter().map(|o| o.target.as_str()).collect();
+    assert_eq!(
+        order,
+        [
+            "186@500/1~0",
+            "186@900",
+            "1207#1.45",
+            "1317#3.1",
+            "191@510",
+            "186@500/20~0",
+            "186@500/20~0/0",
+            "1207#0.45",
+            "186@900/1~0",
+        ]
+    );
+    assert!(matches!(r.operations[7].change, Change::AddModel { .. }));
+    assert_eq!(r.operations[3].alias, Some(0x40));
+    // A whole disc file is replaced, not added.
+    let skipped: Vec<&str> = r
+        .skipped
+        .iter()
+        .filter_map(|s| s.target.as_deref())
+        .collect();
+    assert_eq!(skipped, ["45"], "{:?}", r.skipped);
+    assert!(
+        r.operations
+            .iter()
+            .all(|o| matches!(o.what, ModTarget::Disc(_)))
+    );
+    Ok(())
+}
+
+#[test]
+fn sources_are_compiled_or_kept_as_text_and_items_come_after_replacements() -> TestResult {
+    use lycoris_mods::resolve::{Change, ModTarget};
+    use lycoris_mods::sources::SourceKind;
+    let dir = TempDir::new("resolve-sources")?;
+    dir.write(
+        "m/mod.toml",
+        "id = \"m\"\nname = \"m\"\nversion = \"1\"\nitems = \"items.toml\"\n\n\
+         [[patch]]\ntarget = \"item:3\"\nfield = \"model\"\nvalue = 5\n\n\
+         [[replace]]\ntarget = \"186@500/13~0/0\"\nfile = \"events/500/13/script.evds\"\n\n\
+         [[replace]]\ntarget = \"204@60\"\nfile = \"messages/204-60.txt\"\n\n\
+         [[replace]]\ntarget = \"builtin/ui/settings-text\"\nfile = \"settings.txt\"\n\n\
+         [[replace]]\ntarget = \"23\"\nfile = \"other.items.toml\"\n\n\
+         [[add]]\ntarget = \"186@500/20~0/1\"\nfile = \"new.txt\"\n\n\
+         [[add]]\ntarget = \"186@500/21~0/0\"\nfile = \"broken.evds\"\n\n\
+         [[add]]\ntarget = \"186@500/22\"\nfile = \"broken.evds\"\n"
+            .as_bytes(),
+    )?;
+    dir.write("m/events/500/13/script.evds", b"any text: compiled at load")?;
+    dir.write("m/messages/204-60.txt", "{page}Bio".as_bytes())?;
+    dir.write("m/settings.txt", b"[ui]\nkey = \"x\"\n")?;
+    dir.write("m/other.items.toml", b"")?;
+    dir.write("m/new.txt", b"text")?;
+    dir.write("m/broken.evds", b"this is not a script\n")?;
+    dir.write("m/items.toml", b"[[item]]\nnumber = 3\nname = \"Stick\"\n")?;
+    let r = resolve(discover(dir.path()), &BTreeSet::new());
+    let order: Vec<&str> = r.operations.iter().map(|o| o.target.as_str()).collect();
+    assert_eq!(
+        order,
+        [
+            "186@500/13~0/0",
+            "204@60",
+            "builtin/ui/settings-text",
+            "items (items.toml, disc file 23)",
+            "items (items.toml, disc file 24)",
+            "item:3",
+        ],
+        "{:?}",
+        r.skipped
+    );
+    assert!(matches!(
+        &r.operations[0].change,
+        Change::Source { kind: SourceKind::Script, text } if text.starts_with("any text")
+    ));
+    assert!(matches!(
+        &r.operations[1].change,
+        Change::Source {
+            kind: SourceKind::Messages,
+            ..
+        }
+    ));
+    // A built-in takes its file as it is.
+    assert!(matches!(r.operations[2].change, Change::Replace(_)));
+    assert!(matches!(
+        (&r.operations[3].what, &r.operations[3].change),
+        (ModTarget::Disc(_), Change::Items { names: false, .. })
+    ));
+    assert!(matches!(
+        r.operations[4].change,
+        Change::Items { names: true, .. }
+    ));
+    // Skipped, each with its reason: an items file in a [[replace]], a
+    // message text as a new member, and a script that does not compile.
+    let skipped: Vec<(&str, &str)> = r
+        .skipped
+        .iter()
+        .map(|s| (s.target.as_deref().unwrap_or(""), s.reason.as_str()))
+        .collect();
+    assert_eq!(skipped.len(), 4, "{skipped:?}");
+    assert!(skipped[0].1.contains("`items`"), "{skipped:?}");
+    assert!(skipped[1].1.contains("message text"), "{skipped:?}");
+    assert!(skipped[2].1.contains("broken.evds"), "{skipped:?}");
+    assert!(skipped[3].1.contains("~0/0"), "{skipped:?}");
+    // A broken items.toml is skipped too; the rest of the mod applies.
+    dir.write("m/items.toml", b"[[item]]\nnumber = \"three\"\n")?;
+    let r = resolve(discover(dir.path()), &BTreeSet::new());
+    assert!(
+        r.skipped
+            .iter()
+            .any(|s| s.target.as_deref() == Some("items (items.toml)")),
+        "{:?}",
+        r.skipped
+    );
+    assert!(r.mods[0].active);
+    Ok(())
+}
+
+#[test]
+fn settings_and_sources_count_in_the_content_hash() -> TestResult {
+    let dir = TempDir::new("resolve-settings")?;
+    dir.write(
+        "m/mod.toml",
+        "id = \"m\"\nname = \"m\"\nversion = \"1\"\nfeatures = [\"global-friend-exp\"]\n\
+         items = \"items.toml\"\n\n[global-friend-exp]\npercent = 25\n\n\
+         [[add]]\ntarget = \"186@900\"\nfile = \"event.bin\"\n"
+            .as_bytes(),
+    )?;
+    dir.write("m/items.toml", b"[[item]]\nnumber = 3\n")?;
+    dir.write("m/event.bin", b"event")?;
+    let first = resolve(discover(dir.path()), &BTreeSet::new());
+    assert_eq!(first.mods[0].settings["global-friend-exp"]["percent"], 25);
+    let package_hash = discover(dir.path())[0]
+        .package
+        .as_ref()
+        .map_err(|e| e.clone())?
+        .content_hash()?;
+    assert_eq!(first.mods[0].content_hash, Some(package_hash));
+    let named = discover(dir.path())[0]
+        .package
+        .as_ref()
+        .map_err(|e| e.clone())?
+        .named_files()?;
+    assert_eq!(named, ["event.bin", "items.toml"]);
+    dir.write("m/items.toml", b"[[item]]\nnumber = 4\n")?;
+    let changed = resolve(discover(dir.path()), &BTreeSet::new());
+    assert_ne!(first.fingerprint, changed.fingerprint);
+    dir.write("m/event.bin", b"other")?;
+    let again = resolve(discover(dir.path()), &BTreeSet::new());
+    assert_ne!(changed.fingerprint, again.fingerprint);
+    Ok(())
+}

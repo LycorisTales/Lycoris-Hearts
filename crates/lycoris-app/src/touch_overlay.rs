@@ -72,7 +72,7 @@ pub(crate) enum Phase {
     Ended,
 }
 
-/// The Controls page's touch rows (§11).
+/// The Controls page's touch rows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct TouchStyle {
     /// 0..=1, multiplying every control's alpha.
@@ -486,7 +486,7 @@ impl Default for TouchOverlay {
     }
 }
 
-/// Camp's touch-native mode (plan phase 3): taps on tabs, cards and rows walk
+/// Camp's touch-native mode: taps on tabs, cards and rows walk
 /// the cursor there and confirm, and a drag pans the camp map and the Warp
 /// window. Off for now (user, 2026-11-08: "kinda finicky", for every camp
 /// window): they are plain controls, the stick and buttons. The code stays,

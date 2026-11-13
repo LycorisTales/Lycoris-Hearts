@@ -497,6 +497,103 @@ pub fn replace_members_splices(
     Ok((all_splices, contents))
 }
 
+/// Add a member under internal slot `slot` of the Kods that fills `bytes`
+/// (header at byte 0): a slot past the table (the table grows, with sentinel
+/// slots for the numbers between and zeros in a second table), a sentinel
+/// slot, or a slot pointing at the buffer's end (an empty member with nothing
+/// behind it).
+///
+/// The member goes after the buffer's last byte, zero-padded to the members'
+/// alignment like [`replace_slot_splices`]; every other member keeps its bytes
+/// and its value (a value is relative to the payload, which moves as a whole
+/// when the table grows), and a slot that pointed at the old end moves to the
+/// new end. A slot holding bytes, or pointing past the buffer, is refused.
+/// Edits are relative to `bytes`.
+pub fn add_slot_splices(
+    bytes: &[u8],
+    slot: usize,
+    content: &[u8],
+) -> io::Result<(Vec<Splice>, Vec<Vec<u8>>)> {
+    let kods = Kods::parse(bytes, 0)?;
+    let mut table = KodsTable::read(bytes, 0)?;
+    let (shift, sentinel) = (table.shift(), table.sentinel());
+    let unit = 1u64 << shift;
+    let payload = kods.payload_offset as u64;
+    let end = bytes.len() as u64;
+    if slot < table.first.len() && table.first[slot] != sentinel {
+        let position = payload + (u64::from(table.first[slot]) << shift);
+        if position > end {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("slot {slot} points past its Kods; it cannot be filled"),
+            ));
+        }
+        if position < end {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("slot {slot} already holds a member; replace it instead"),
+            ));
+        }
+    }
+    let slices = kods.internal_slices()?;
+    let granule = slices
+        .iter()
+        .map(|slice| alignment_of(slice.offset as u64, 64))
+        .min()
+        .map_or(unit, |alignment| alignment.max(unit));
+    let relative_start = (end - payload).div_ceil(granule) * granule;
+    let start = payload + relative_start;
+    let pad = usize::try_from(start - end).map_err(|_| invalid("Kods pad overflow"))?;
+    let content_len = (content.len() as u64).div_ceil(granule) * granule;
+    let new_end = relative_start + content_len;
+    let value_of = |relative: u64| -> io::Result<u32> {
+        if relative & (unit - 1) != 0 {
+            return Err(invalid("added Kods member is not representable"));
+        }
+        u32::try_from(relative >> shift)
+            .ok()
+            .filter(|&value| value < sentinel)
+            .ok_or_else(|| invalid("added Kods offset overflows its table"))
+    };
+    for (index, value) in table.first.iter_mut().enumerate() {
+        if *value == sentinel || index == slot {
+            continue;
+        }
+        if payload + (u64::from(*value) << shift) == end {
+            *value = value_of(new_end)?;
+        }
+    }
+    while table.first.len() <= slot {
+        table.first.push(sentinel);
+        if let Some(second) = &mut table.second {
+            second.push(0);
+        }
+    }
+    table.first[slot] = value_of(relative_start)?;
+    let header = table.to_bytes()?;
+    let mut appended = vec![0u8; pad];
+    appended.extend_from_slice(content);
+    appended.resize(
+        pad + usize::try_from(content_len).map_err(|_| invalid("Kods member overflow"))?,
+        0,
+    );
+    Ok((
+        vec![
+            Splice {
+                start: 0,
+                end: payload,
+                len: header.len() as u64,
+            },
+            Splice {
+                start: end,
+                end,
+                len: appended.len() as u64,
+            },
+        ],
+        vec![header, appended],
+    ))
+}
+
 /// Replace the member of internal slot `slot` for that slot alone.
 ///
 /// When other live slots share the slot's payload (an aliased run), the new

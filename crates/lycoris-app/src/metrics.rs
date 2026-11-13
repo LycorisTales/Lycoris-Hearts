@@ -1780,7 +1780,7 @@ pub mod cadence_probe {
     /// Rows go to a writer thread: a disk write that stalls must not stall the
     /// frame that recorded the row. Flushing on the recording thread put the
     /// Archdemon battle's slowest pictures at the same row count, and so the
-    /// same ticks, in every probed run (fix log §135).
+    /// same ticks, in every probed run.
     struct Probe {
         origin: Instant,
         sender: Mutex<mpsc::Sender<Message>>,

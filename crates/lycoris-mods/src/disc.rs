@@ -39,8 +39,13 @@ pub enum DiscChange<'a> {
     /// are edited and stored back.
     Edit(&'a Edit),
     /// The piece is added under the target (a new sound clip's alias, a new
-    /// entity entry's number).
-    Add(&'a Piece),
+    /// entity entry's number, a new member of an indexed file, a new internal
+    /// slot), with the new entry's alias for a table that has an alias table
+    /// ([`rebuild::add_target`]).
+    Add {
+        piece: &'a Piece,
+        alias: Option<u32>,
+    },
     /// A new model under the target's number, built from model `from`, with
     /// its battle sets when `battle`.
     AddModel {
@@ -292,33 +297,14 @@ impl ModdedDisc {
                             ));
                         }
                     },
-                    DiscChange::Add(piece) => match operation.target {
-                        Target::Sound { kind, alias } => {
-                            rebuild::add_sound(&view, *kind, *alias, &piece.bytes()?, limit)?
-                        }
-                        Target::Vfs(address) if address.steps.is_empty() => {
-                            let Some((kind, Some(entry))) = address.region else {
-                                return Err(io::Error::new(
-                                    io::ErrorKind::InvalidInput,
-                                    "a new entity entry is named <disc>#<kind>.<number>",
-                                ));
-                            };
-                            rebuild::add_entity_entry(
-                                &view,
-                                address.disk,
-                                kind,
-                                entry,
-                                &piece.bytes()?,
-                                limit,
-                            )?
-                        }
-                        _ => {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidInput,
-                                "only sound clips and entity entries can be added",
-                            ));
-                        }
-                    },
+                    DiscChange::Add { piece, alias } => rebuild::add_target(
+                        &view,
+                        operation.target,
+                        &piece.bytes()?,
+                        alias,
+                        &options,
+                        limit,
+                    )?,
                 };
                 // Apply to a copy so a failure leaves every file as it was.
                 let mut next = files.clone();
@@ -466,7 +452,10 @@ impl OtherDiscs {
             .map(|operation| DiscOperation {
                 target: &operation.target,
                 change: if operation.add {
-                    DiscChange::Add(&operation.piece)
+                    DiscChange::Add {
+                        piece: &operation.piece,
+                        alias: None,
+                    }
                 } else {
                     DiscChange::Replace(&operation.piece)
                 },

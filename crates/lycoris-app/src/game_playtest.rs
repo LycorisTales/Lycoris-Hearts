@@ -65,7 +65,9 @@ pub(super) struct PlaytestIo {
     /// (a skipped Run, an omitted output) drawn on screen; ordinary play
     /// records them in the accuracy log alone.
     launched_for_playtest: bool,
-    last_message: Option<String>,
+    /// The recorder's last result and when it was shown; it leaves after
+    /// [`NOTICE_LIFETIME`].
+    last_message: Option<(String, Instant)>,
     notices: VecDeque<(String, Instant)>,
     last_status: Option<HudStatus>,
     last_checkpoint: Option<(u64, u64)>,
@@ -191,14 +193,28 @@ impl PlaytestIo {
         } else if self.auto_start {
             Some("Playtest recorder starting…".into())
         } else {
-            self.last_message
+            let notices = self.notice_text();
+            let message = self
+                .last_message
                 .as_ref()
-                .map(|message| format!("{message}{}", self.notice_text()))
+                .filter(|(_, at)| at.elapsed() < NOTICE_LIFETIME)
+                .map(|(message, _)| message.as_str());
+            match (message, notices.is_empty()) {
+                (Some(message), _) => Some(format!("{message}{notices}")),
+                (None, false) => Some(notices.trim_start().to_owned()),
+                (None, true) => None,
+            }
         }
     }
 }
 
 impl Game {
+    /// The recorder keys answer only with `--debug-menu` or in a
+    /// `--playtest` launch.
+    pub(super) fn playtest_available(&self) -> bool {
+        crate::playback::debug_menu_enabled() || self.playtest.launched_for_playtest
+    }
+
     pub(super) fn toggle_playtest(&mut self) {
         self.playtest.auto_start = false;
         if playtest_log::status().is_some() {
@@ -219,7 +235,10 @@ impl Game {
 
     pub(super) fn mark_playtest_issue(&mut self) {
         if playtest_log::status().is_none() || self.playtest.stop_requested {
-            self.playtest.last_message = Some("Start a playtest before marking a moment.".into());
+            self.playtest.last_message = Some((
+                "Start a playtest before marking a moment.".into(),
+                Instant::now(),
+            ));
             self.playtest
                 .notice("Moment was not recorded: the recorder is inactive or finishing.".into());
             self.ui_redraw_pending = true;
@@ -255,6 +274,27 @@ impl Game {
         self.poll_playtest_screenshot();
         self.accept_playtest_state_result();
         self.flush_playtest_capture_completion();
+        // Results and notices leave on their own, recorder or not.
+        if self
+            .playtest
+            .last_message
+            .as_ref()
+            .is_some_and(|(_, at)| at.elapsed() >= NOTICE_LIFETIME)
+        {
+            self.playtest.last_message = None;
+            self.ui_redraw_pending = true;
+        }
+        if self
+            .playtest
+            .notices
+            .front()
+            .is_some_and(|(_, at)| at.elapsed() >= NOTICE_LIFETIME)
+        {
+            self.playtest
+                .notices
+                .retain(|(_, at)| at.elapsed() < NOTICE_LIFETIME);
+            self.ui_redraw_pending = true;
+        }
         let Some(status) = playtest_log::status() else {
             return;
         };
@@ -273,17 +313,6 @@ impl Game {
         };
         if self.playtest.last_status.as_ref() != Some(&hud_status) {
             self.playtest.last_status = Some(hud_status);
-            self.ui_redraw_pending = true;
-        }
-        if self
-            .playtest
-            .notices
-            .front()
-            .is_some_and(|(_, at)| at.elapsed() >= NOTICE_LIFETIME)
-        {
-            self.playtest
-                .notices
-                .retain(|(_, at)| at.elapsed() < NOTICE_LIFETIME);
             self.ui_redraw_pending = true;
         }
         if self.playtest.stop_requested {
@@ -453,8 +482,10 @@ impl Game {
                 self.playtest.stop_started = None;
                 self.playtest.initial_requested = false;
                 self.playtest.next_checkpoint = Some(Instant::now());
-                self.playtest.last_message =
-                    Some(format!("Playtest recording to {}", path.display()));
+                self.playtest.last_message = Some((
+                    format!("Playtest recording to {}", path.display()),
+                    Instant::now(),
+                ));
                 self.playtest.notices.clear();
                 self.playtest.last_status = None;
                 self.playtest.last_checkpoint = None;
@@ -464,7 +495,7 @@ impl Game {
             Err(error) => {
                 let message = format!("Could not start the playtest recorder: {error}");
                 eprintln!("playtest: {message}");
-                self.playtest.last_message = Some(message);
+                self.playtest.last_message = Some((message, Instant::now()));
             }
         }
         self.ui_redraw_pending = true;
@@ -488,13 +519,13 @@ impl Game {
                     counts.map_or(String::new(), |counts| format!("\n{counts}"))
                 );
                 eprintln!("playtest: {message}");
-                self.playtest.last_message = Some(message);
+                self.playtest.last_message = Some((message, Instant::now()));
             }
             Ok(None) => {}
             Err(error) => {
                 let message = format!("Could not finalize the playtest report: {error}");
                 eprintln!("playtest: {message}");
-                self.playtest.last_message = Some(message);
+                self.playtest.last_message = Some((message, Instant::now()));
             }
         }
         self.playtest.stop_requested = false;

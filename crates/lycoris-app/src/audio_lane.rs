@@ -486,7 +486,7 @@ const MAX_PICTURE_DELAY_MICROS: u64 = 50_000;
 /// simulation run only about eight ticks ahead of the shown picture, so
 /// waiting for all of that latency left the audio without host work, and the
 /// picture stopped for eight ticks at a time. Past the cap the sound trails
-/// the picture instead (fix log §142).
+/// the picture instead.
 fn selectable_sample(playback: u64, consumed: u64, delay_micros: u64, sample_rate: u32) -> u64 {
     let excess = delay_micros.saturating_sub(MAX_PICTURE_DELAY_MICROS);
     let excess =

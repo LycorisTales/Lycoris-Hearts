@@ -800,6 +800,7 @@ fn draw_pages(
         &[2, 3],
         diagnostics,
     )?;
+    join_turned_panels(items, start, &mut sequence);
     tile_full_screen(items, start, TileSeam::Turn, &mut sequence);
 
     match presentation.map(|facts| back_tint(facts.clock)) {
@@ -823,9 +824,9 @@ fn draw_pages(
             for item in &mut items[start..] {
                 item.corners = [tint; 4];
             }
-            // The full-screen wash follows the back out to the canvas; its
-            // halves are one strip mirrored, so it continues mirrored.
-            tile_full_screen(items, start, TileSeam::Mirror, &mut sequence);
+            // The full-screen wash follows the back out to the canvas at its
+            // edges' shade; its lit middle is not repeated.
+            tile_full_screen(items, start, TileSeam::Hold, &mut sequence);
         }
         None => diagnostics.push(
             "[overlay.camp-back-tint-missing] camp back window's objects 3/4 need the game clock"
@@ -1219,11 +1220,22 @@ pub(crate) enum TileSeam {
     /// neighbouring rows), so these copies overlap what they continue by
     /// [`TILE_FEATHER`] and fade in over it.
     Turn,
-    /// The whole layer mirrored across the shared edge. Every edge texel
-    /// meets itself, so a gradient stays continuous (the camp back tint) and
-    /// the copies meet edge to edge.
-    Mirror,
+    /// No copies: the layer's outermost texels are stretched out to the
+    /// canvas, so a wash that darkens toward its edges (the camp back's
+    /// night tint) stays at its edge's shade beyond them. Repeating it put a
+    /// copy of its lit middle at each side of a wide window (user,
+    /// 2026-11-12: "left and right edges should not have the center glow").
+    Hold,
 }
+
+/// How deep a [`TileSeam::Hold`] strip reaches into the layer's own edge, in
+/// plane units: under one texel of the camp back tint (5.44 units each), so
+/// the strip carries the edge's shade and nothing of what lies inside it.
+const HOLD_DEPTH: f64 = 0.5;
+
+/// How far a sprite's edge may lie inside the layer's and still count as on
+/// it: the camp back's panels are ragged by a unit or two.
+const HOLD_EDGE_SLACK: f64 = 2.0;
 
 /// Half the widest and the tallest Fit to window canvas, in plane units about
 /// the plane centre.
@@ -1304,6 +1316,12 @@ pub(crate) fn tile_full_screen(
         seam == TileSeam::Turn && authored.iter().all(|(item, _)| fades_by_vertex_alpha(item));
     let mut pieces = Vec::new();
     for (axis, side) in [(0, Axis::Across), (1, Axis::Down)] {
+        if seam == TileSeam::Hold {
+            for piece in hold_pieces(&authored, axis, low[axis], high[axis]) {
+                pieces.push((piece, side));
+            }
+            continue;
+        }
         let feather = if feathered {
             TILE_FEATHER.min(size[axis] / 4.0)
         } else {
@@ -1324,10 +1342,10 @@ pub(crate) fn tile_full_screen(
                 let inner = if sign < 0.0 { high[axis] } else { low[axis] } + shift;
                 for (item, points) in &authored {
                     let moved = points.map(|[x, y]| {
-                        let mut point = match (turned, seam) {
-                            (false, _) => [x, y],
-                            (true, TileSeam::Turn) => [2.0 * centre[0] - x, 2.0 * centre[1] - y],
-                            (true, TileSeam::Mirror) => [x, 2.0 * centre[1] - y],
+                        let mut point = if turned {
+                            [2.0 * centre[0] - x, 2.0 * centre[1] - y]
+                        } else {
+                            [x, y]
                         };
                         point[axis] += shift;
                         point
@@ -1346,9 +1364,15 @@ pub(crate) fn tile_full_screen(
     }
     for ((mut item, points, opacity), side) in pieces {
         let [x0, y0, x1, y1] = bounds(&points);
+        // The colour follows the layer at the copy's own x; the alpha is the
+        // copied sprite's own, corner for corner (moving, turning and the
+        // fade-band cut keep the corners in place), so a layer that already
+        // fades inside, like the parchment's joined panels, keeps its fades.
+        let own = item.corners;
         item.corners = std::array::from_fn(|corner| {
             let mut channels = overlay::corner_channels(colour_at(&field, points[corner][0]));
-            channels[3] = (f64::from(channels[3]) * opacity[corner]).round() as u8;
+            let alpha = overlay::corner_channels(own[corner])[3];
+            channels[3] = (f64::from(alpha) * opacity[corner]).round() as u8;
             overlay::corner_word(channels)
         });
         item.rect = [x0, y0, x1 - x0, y1 - y0];
@@ -1360,6 +1384,202 @@ pub(crate) fn tile_full_screen(
         *sequence = sequence.wrapping_add(1);
         items.push(item);
     }
+}
+
+/// [`TileSeam::Hold`] along `axis`: for every sprite on the layer's `low` or
+/// `high` edge, its last [`HOLD_DEPTH`] stretched from that edge out to the
+/// widest canvas, so it samples only the edge's own texels.
+fn hold_pieces(
+    authored: &[(OverlayItem, [[f64; 2]; 4])],
+    axis: usize,
+    low: f64,
+    high: f64,
+) -> Vec<(OverlayItem, [[f64; 2]; 4], [f64; 4])> {
+    let mut pieces = Vec::new();
+    for sign in [-1.0, 1.0] {
+        let bound = if sign < 0.0 { low } else { high };
+        let reach = sign * TILE_REACH[axis];
+        for (item, points) in authored {
+            let [x0, y0, x1, y1] = bounds(points);
+            let edge = match (axis, sign < 0.0) {
+                (0, true) => x0,
+                (0, false) => x1,
+                (_, true) => y0,
+                (_, false) => y1,
+            };
+            if sign * (bound - edge) > HOLD_EDGE_SLACK || sign * (reach - edge) <= 0.0 {
+                continue;
+            }
+            let inner = edge - sign * HOLD_DEPTH;
+            let Some((piece, sliced)) =
+                slice_sprite(item, points, axis, inner.min(edge), inner.max(edge))
+            else {
+                continue;
+            };
+            // The cut's inner end moves to the edge and its outer end to the
+            // canvas: the strip draws only outside the layer.
+            let stretched = sliced.map(|mut point| {
+                point[axis] = if sign * (point[axis] - inner) > HOLD_DEPTH / 2.0 {
+                    reach
+                } else {
+                    edge
+                };
+                point
+            });
+            if reaches_canvas(&stretched) {
+                pieces.push((piece, stretched, [1.0; 4]));
+            }
+        }
+    }
+    pieces
+}
+
+/// The parchment's two panels, `items[start..]`: the camp back's (archive 5
+/// member 18, objects 0 and 1) and the Settings background's, which repeats
+/// their geometry (member 0x1B0, objects 0 and 3). They are one texel window
+/// turned 180° against each other, at the same depth, and overlap across the
+/// middle by about six units (-2..4).
+///
+/// Retail draws the left panel over the right: in a PCSX2 capture of the
+/// Settings menu (`references/game/Camp - Settings Menu.p2s`) the one edge
+/// in the middle is the left panel's right edge (x 324 of 640). At the
+/// console's 640 pixels that edge is a pixel wide and reads as seamless;
+/// magnified it shows as a line down the middle (user, 2026-11-12). So the
+/// right panel draws first, as on the console, and neither edge draws hard:
+/// the panels are translucent, so even the covered right edge would show.
+/// The right panel fades in over the overlap's first quarter, where the left
+/// one is still whole, and the left fades out over the rest, where the right
+/// one is whole. One panel is always whole there, so the overlap never thins
+/// out (two half-faded panels let the base through as a dark band).
+///
+/// A layer whose panels don't blend by vertex alpha only takes retail's
+/// order; any other layer is left as it is. Must run before
+/// [`tile_full_screen`], so the copies repeat the join.
+pub(crate) fn join_turned_panels(items: &mut Vec<OverlayItem>, start: usize, sequence: &mut u32) {
+    let Some(layer) = items.get(start..) else {
+        return;
+    };
+    let panels: Vec<(OverlayItem, [[f64; 2]; 4])> = layer
+        .iter()
+        .filter_map(|item| sprite_points(item).map(|points| (item.clone(), points)))
+        .collect();
+    let [first, second] = panels.as_slice() else {
+        return;
+    };
+    if layer.len() != 2 {
+        return;
+    }
+    let (left, right) = if bounds(&first.1)[0] <= bounds(&second.1)[0] {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    // The panels' facing ends, where the slices below cut them.
+    let (Some(left_ends), Some(right_ends)) = (across_ends(&left.1), across_ends(&right.1)) else {
+        return;
+    };
+    let left_edge = left_ends.0.max(left_ends.1);
+    let right_edge = right_ends.0.min(right_ends.1);
+    let overlap = left_edge - right_edge;
+    if !overlap.is_finite() || overlap <= 0.0 {
+        return;
+    }
+    let fade = fades_by_vertex_alpha(&left.0) && fades_by_vertex_alpha(&right.0);
+    let lead = overlap / 4.0;
+    let panels = [
+        (right.clone(), right_edge, 1.0, lead),
+        (left.clone(), left_edge, -1.0, overlap - lead),
+    ];
+    items.truncate(start);
+    for ((item, points), edge, sign, band) in panels {
+        let field = [EdgeColour::of(&points, item.corners)];
+        for (mut piece, points, opacity) in edge_fade(&item, &points, edge, sign, band, fade) {
+            let [x0, y0, x1, y1] = bounds(&points);
+            piece.corners = std::array::from_fn(|corner| {
+                let mut channels = overlay::corner_channels(colour_at(&field, points[corner][0]));
+                channels[3] = (f64::from(channels[3]) * opacity[corner]).round() as u8;
+                overlay::corner_word(channels)
+            });
+            piece.rect = [x0, y0, x1 - x0, y1 - y0];
+            if let OverlayKind::ScriptSprite { points: held, .. } = &mut piece.kind {
+                *held = points.map(|point| point.map(f64::to_bits));
+            }
+            piece.sequence = *sequence;
+            *sequence = sequence.wrapping_add(1);
+            items.push(piece);
+        }
+    }
+}
+
+/// The average `x` of a sprite's two ends along the texture direction that
+/// runs across it, as [`slice_sprite`] measures them (a quarter-turned panel
+/// runs across by v). `None` when it doesn't run across at all.
+fn across_ends(points: &[[f64; 2]; 4]) -> Option<(f64, f64)> {
+    let [p0, p1, p2, p3] = *points;
+    let along_u = (p1[0] + p3[0] - p0[0] - p2[0]) / 2.0;
+    let along_v = (p2[0] + p3[0] - p0[0] - p1[0]) / 2.0;
+    let ends = if along_v.abs() >= along_u.abs() {
+        ((p0[0] + p1[0]) / 2.0, (p2[0] + p3[0]) / 2.0)
+    } else {
+        ((p0[0] + p2[0]) / 2.0, (p1[0] + p3[0]) / 2.0)
+    };
+    (ends.0 != ends.1).then_some(ends)
+}
+
+/// A panel as drawn pieces with their corners' opacity, fading out toward
+/// `edge` (the panel lies toward `sign` from it) over `band`, in
+/// [`FEATHER_SLICES`] slices along a smoothstep. Opacity is taken where the
+/// slices cut, the cut ends' average `x`, so a panel whose edge leans keeps
+/// its whole part whole. Without `fade`, the panel as it is.
+fn edge_fade(
+    item: &OverlayItem,
+    points: &[[f64; 2]; 4],
+    edge: f64,
+    sign: f64,
+    band: f64,
+    fade: bool,
+) -> Vec<(OverlayItem, [[f64; 2]; 4], [f64; 4])> {
+    if !fade || band <= 0.0 {
+        return vec![(item.clone(), *points, [1.0; 4])];
+    }
+    let [p0, p1, p2, p3] = *points;
+    let by_v = ((p2[0] + p3[0] - p0[0] - p1[0]) / 2.0).abs()
+        >= ((p1[0] + p3[0] - p0[0] - p2[0]) / 2.0).abs();
+    let opacity = |at: f64| {
+        let t = (sign * (at - edge) / band).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let mut depths = vec![f64::INFINITY];
+    depths.extend(
+        (0..=FEATHER_SLICES)
+            .rev()
+            .map(|slice| band * f64::from(slice) / f64::from(FEATHER_SLICES)),
+    );
+    depths
+        .windows(2)
+        .filter_map(|pair| {
+            let (a, b) = (edge + sign * pair[0], edge + sign * pair[1]);
+            slice_sprite(item, points, 0, a.min(b), a.max(b))
+        })
+        .map(|(piece, sliced)| {
+            // Corners 0 and 1 (by u: 0 and 2) share one cut, the others the
+            // other.
+            let (first, second) = if by_v {
+                (
+                    (sliced[0][0] + sliced[1][0]) / 2.0,
+                    (sliced[2][0] + sliced[3][0]) / 2.0,
+                )
+            } else {
+                (
+                    (sliced[0][0] + sliced[2][0]) / 2.0,
+                    (sliced[1][0] + sliced[3][0]) / 2.0,
+                )
+            };
+            let (a, b) = (opacity(first), opacity(second));
+            let alpha = if by_v { [a, a, b, b] } else { [a, b, a, b] };
+            (piece, sliced, alpha)
+        })
+        .collect()
 }
 
 /// How far inside the layer's `low`/`high` bounds along `axis` its art is

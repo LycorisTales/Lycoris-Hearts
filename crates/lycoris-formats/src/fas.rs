@@ -419,6 +419,19 @@ pub fn find_header<'a, 'b>(segments: &'b [Segment<'a>]) -> Option<&'b Segment<'a
     segments.iter().find(|segment| &segment.magic == b"HFAS")
 }
 
+/// CSafController::CreateControllers (USA 22AAF0..22ABA0): a SAF creates
+/// controllers only when its chain holds an `HFAS` segment whose version word
+/// is [`HFAS_VERSION`]. Otherwise it returns 0 and creates nothing; for a
+/// map's slot 4 that fails the attach (CBackGround::AttachData_Main 275A94).
+pub fn creates_controllers(package: &[u8], segment_limit: usize) -> io::Result<bool> {
+    let segments = crate::chain::segments(package, segment_limit)?;
+    Ok(find_header(&segments).is_some_and(|header| {
+        Reader::new(header.payload())
+            .u32(8)
+            .is_ok_and(|version| version == HFAS_VERSION)
+    }))
+}
+
 /// True when the chain carries an animation header. Cheap corpus predicate.
 pub fn is_animation(segments: &[Segment<'_>]) -> bool {
     find_header(segments).is_some()

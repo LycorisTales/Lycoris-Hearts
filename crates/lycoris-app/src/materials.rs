@@ -1761,7 +1761,7 @@ impl MaterialLibrary {
         // test is on the request and not on the cache.
         // Only an indexed image whose slot opens a morph record decodes
         // differently under a live set; any other texture of the same actor
-        // keeps its prepared pixels (fix log §140).
+        // keeps its prepared pixels.
         let live = !(live_morph.is_empty() && record_morph.is_empty())
             && decode::morph_affects(
                 package,

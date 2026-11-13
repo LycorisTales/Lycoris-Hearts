@@ -366,6 +366,20 @@ pub(crate) const ACTIONS: &[Action] = &[
     ),
     app!("fullscreen", "Fullscreen", "F11", Fullscreen),
 ];
+/// Development entries a launch without `--debug-menu` neither offers nor
+/// answers: the playtest recorder keys and the title's R1/R2 field entry.
+const DEVELOPER_ACTIONS: [&str; 4] = [
+    "toggle_playtest",
+    "mark_playtest_moment",
+    "debug_r1",
+    "debug_r2",
+];
+impl Action {
+    /// Listed in Controls: developer entries only with `--debug-menu`.
+    pub(crate) fn offered(&self) -> bool {
+        !DEVELOPER_ACTIONS.contains(&self.id) || crate::playback::debug_menu_enabled()
+    }
+}
 pub(crate) fn action(id: &str) -> Option<&'static Action> {
     ACTIONS.iter().find(|a| a.id == id)
 }

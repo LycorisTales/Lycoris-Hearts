@@ -350,7 +350,7 @@ pub struct Presenter {
     dissolve_capture_ready: Option<u64>,
 
     /// Shared so a picture rendered ahead can keep the restored image without
-    /// copying it (fix log §139).
+    /// copying it.
     staged_dissolve_media: Option<std::sync::Arc<DissolveMediaState>>,
     battle_in_pass: Option<crate::battle_in_pass::BattleInPass>,
     battle_capture_ready: Option<u64>,
@@ -567,8 +567,7 @@ struct DeferredPresentation {
     notes: Vec<String>,
     label: String,
     /// A dissolve or battle-entry Draw tells the simulation its capture is
-    /// ready; a picture rendered ahead tells it only when shown (fix log
-    /// §139).
+    /// ready; a picture rendered ahead tells it only when shown.
     dissolve_capture_ready: Option<u64>,
     battle_capture_ready: Option<u64>,
 }
@@ -585,8 +584,8 @@ struct StagedPicture {
 /// The persistence history, and the dissolve and battle-entry passes, before
 /// a staged picture's Draw advanced them: put back when the picture is
 /// returned instead of promoted, so its ordinary Draw later advances from the
-/// same history. The effect passes are put back for a discarded epoch too
-/// (fix log §139): that Draw never happens without render-ahead.
+/// same history. The effect passes are put back for a discarded epoch too:
+/// that Draw never happens without render-ahead.
 struct StagedHistory {
     draw: Option<crate::picture_media::PreparedStamp>,
     checkpoint: Option<crate::persistence_pass::PersistenceCheckpoint>,
@@ -2053,8 +2052,8 @@ impl Presenter {
     }
 
     /// Render-ahead's stage/promote/restore trace, with
-    /// `LYCORIS_GPU_AHEAD_TRACE=1`. Render-ahead is on by default (fix log
-    /// §135), so an unconditional trace would print at every launch.
+    /// `LYCORIS_GPU_AHEAD_TRACE=1`. Render-ahead is on by default, so an
+    /// unconditional trace would print at every launch.
     fn trace_ahead(&mut self, action: &str, tick: u64, detail: &str) {
         const MAX_AHEAD_TRACE_ROWS: u64 = 2_048;
         static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2105,8 +2104,8 @@ impl Presenter {
         }
 
         // Restored persistence media is consumed by the first ordinary Draw.
-        // A dissolve or battle-entry Draw stages like any other (fix log
-        // §139): its capture-ready reply waits in `DeferredPresentation`, and
+        // A dissolve or battle-entry Draw stages like any other: its
+        // capture-ready reply waits in `DeferredPresentation`, and
         // its pass is checkpointed below.
         if self.staged_persistence_draw.is_some()
             || self.staged_persistence_media.is_some()
@@ -3095,6 +3094,15 @@ impl Presenter {
             (Some(_), Some(shadows)) if !shadows.plan.draws.is_empty() => Some(&shadows.plan),
             _ => None,
         };
+        // The console draws the bust-ups over its obi model: while the obi
+        // is down they wait for the overlay to lay the band first.
+        if self.overlay_enabled
+            && packet.overlay.message.as_ref().is_some_and(|message| {
+                lycoris_render::overlay::obi_band_rows(message.obi.ramp) > 0.0
+            })
+        {
+            view.defer_portraits_once();
+        }
         if clear_only {
             view.clear_frame(&render.device, &render.queue, request.background);
         } else {
@@ -3300,6 +3308,22 @@ impl Presenter {
     }
 
     fn composite_overlay(
+        &mut self,
+        render: &RenderState,
+        packet: &FramePacket,
+        viewport: [u32; 4],
+    ) -> Result<(), String> {
+        let composed = self.composite_overlay_items(render, packet, viewport);
+        // Portraits held back for an obi band the overlay did not draw still
+        // belong to this picture.
+        if let Some(view) = self.view.as_ref() {
+            view.draw_deferred_portraits(&render.device, &render.queue)
+                .map_err(|error| error.to_string())?;
+        }
+        composed
+    }
+
+    fn composite_overlay_items(
         &mut self,
         render: &RenderState,
         packet: &FramePacket,
@@ -4322,8 +4346,7 @@ impl Presenter {
         let fog = packet.map.as_ref().and_then(|map| map.fog);
         // A Resolution or Anti-Aliasing change needs targets of the new size,
         // so it is built as a new view. Any other layout, one that adds or
-        // drops a multipass context included, replaces the content in place
-        // (fix log §138).
+        // drops a multipass context included, replaces the content in place.
         if let Some(view) = self.view.as_ref()
             && view.target != CaptureTarget::picture()
         {

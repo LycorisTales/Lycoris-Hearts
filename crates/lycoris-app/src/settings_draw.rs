@@ -292,6 +292,7 @@ impl SettingsArtwork {
         let (mut items, art): (Vec<_>, Vec<_>) = back
             .into_iter()
             .partition(|item| Some(item.priority) == deepest);
+        crate::camp_menu_draw::join_turned_panels(&mut items, 0, &mut sequence);
         crate::camp_menu_draw::tile_full_screen(
             &mut items,
             0,

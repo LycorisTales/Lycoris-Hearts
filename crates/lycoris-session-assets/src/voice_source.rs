@@ -166,6 +166,18 @@ impl SecondaryVoiceSource {
         lengths.length(source.as_ref(), alias)
     }
 
+    /// The lip envelope decoded beside one kind-3 alias's body length in this
+    /// source: the mouth keys of this release's take.
+    pub fn lip(
+        &mut self,
+        alias: u32,
+    ) -> io::Result<Option<lycoris_engine::world::VoiceLipEnvelope>> {
+        let Self {
+            source, lengths, ..
+        } = self;
+        lengths.lip(source.as_ref(), alias)
+    }
+
     /// The container bytes for one kind-3 alias, or `None` when this source
     /// does not carry the line — which is what a line voiced in one language
     /// only looks like.

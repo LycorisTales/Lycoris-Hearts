@@ -28,6 +28,9 @@ struct Lens {
     misc: vec4<f32>,
     // The working rows between the shown black bars: top, bottom (exclusive).
     visible: vec4<f32>,
+    // The behind layer's knot radius, alpha, mask gain and palette alpha
+    // floor; a zero knot radius leaves the far blur opaque.
+    far: vec4<f32>,
 }
 
 // Full-resolution pixels per working texel (`work_scale`), set per target.
@@ -84,11 +87,16 @@ fn pixel_distance(at: vec2<i32>) -> f32 {
     return max(nearest, lens.screen.z);
 }
 
-// `FocusOptics::blur_radius`, capped per side by the plan, in full-res pixels.
-fn coc_full(distance: f32) -> f32 {
+// `FocusOptics::blur_radius`, in optics units.
+fn optics_radius(distance: f32) -> f32 {
     let focal = lens.optics.x;
     let image = distance * focal / max(distance - focal, 1e-6);
-    let raw = abs(image - lens.optics.y) * lens.optics.z;
+    return abs(image - lens.optics.y) * lens.optics.z;
+}
+
+// `FocusOptics::blur_radius`, capped per side by the plan, in full-res pixels.
+fn coc_full(distance: f32) -> f32 {
+    let raw = optics_radius(distance);
     var cap = lens.coc.z;
     var side = -1.;
     if distance >= lens.optics.w {
@@ -100,8 +108,31 @@ fn coc_full(distance: f32) -> f32 {
     // the console filter's visible strength but never past its widest layer.
     let cap_px = cap * lens.coc.x;
     let optics_px = min(raw, cap) * lens.coc.x;
-    let px = min(max(optics_px - lens.misc.z, 0.) * lens.misc.w, cap_px);
+    // The strength widens the near side only; behind the focus plane the
+    // console's own shot keeps the optics' radius.
+    let strength = select(lens.misc.w, 1., side > 0.);
+    let px = min(max(optics_px - lens.misc.z, 0.) * strength, cap_px);
     return select(side * px, 0., px < 0.5);
+}
+
+// How much of the far blur shows over the picture. CastDOFLayer lays the
+// behind layer over the frame rather than replacing it: a pixel's weight is
+// its palette G (`clut_g`: 0.5 + 128 r over the knot radius, opaque at 128),
+// none under the palette's alpha floor, then the mask's doubled gain
+// saturating at 128 (`mask_weight`), times the layer's own alpha, which a
+// blur under 1.2 holds at r / 1.2 (`layer_blur`). The picture shows through
+// the rest, so a glowing blade on a far backdrop keeps its edges.
+fn far_opacity(distance: f32) -> f32 {
+    let knot = lens.far.x;
+    if knot <= 0. {
+        return 1.;
+    }
+    let g = min(floor(0.5 + 128. * optics_radius(distance) / knot), 128.);
+    if g < lens.far.w {
+        return 0.;
+    }
+    let stamped = min(min(g * 2. * lens.far.z / 128., 255.), 128.);
+    return stamped / 128. * lens.far.y / 128.;
 }
 
 fn clamp_full(p: vec2<f32>) -> vec2<i32> {
@@ -305,6 +336,95 @@ fn half_texel(at: vec2<f32>) -> vec4<f32> {
     return out;
 }
 
+// Full-resolution pixels around a silhouette whose near blur is gathered
+// at full resolution, when no near pixel there blurs wider: two working
+// texels, past which the working gather's own blur hides their steps.
+const NEAR_WINDOW: i32 = 2 * i32(WORK);
+const PI: f32 = 3.14159265;
+
+// The near field's blur at full resolution: every near pixel in the window
+// spreads its colour over its own circle, as the working gather does with
+// its texels. The working texels count as near when any of their four
+// pixels is, so a silhouette blurred by a few pixels came out on their 2x2
+// grid, a sawtooth along a cheek; here it keeps the shape the picture drew.
+// Premultiplied linear colour and coverage.
+fn near_field(pixel: vec2<i32>) -> vec4<f32> {
+    var out = vec4(0.);
+    let lo = vec2<i32>(lens.rect.xy);
+    let hi = vec2<i32>(lens.rect.xy + lens.rect.zw) - vec2(1);
+    for (var dy = -NEAR_WINDOW; dy <= NEAR_WINDOW; dy = dy + 1) {
+        for (var dx = -NEAR_WINDOW; dx <= NEAR_WINDOW; dx = dx + 1) {
+            let at = pixel + vec2(dx, dy);
+            if any(at < lo) || any(at > hi) {
+                continue;
+            }
+            let c = coc_full(pixel_distance(at));
+            if c >= 0. {
+                continue;
+            }
+            let reach = -c;
+            let w = clamp(reach - length(vec2(f32(dx), f32(dy))) + 0.5, 0., 1.)
+                / (PI * reach * reach);
+            if w > 0. {
+                out += vec4(to_linear(textureLoad(source, at, 0).rgb), 1.) * w;
+            }
+        }
+    }
+    // The discrete circle holds a little more or less than its area.
+    return out / max(out.a, 1.);
+}
+
+// The near texels around `p` that the working gather could spread to it: a
+// texel's coverage runs a texel past its own blur, so a near blur no wider
+// than the window reaches one texel past the window's.
+const NEAR_NONE: i32 = 0;
+const NEAR_NARROW: i32 = 1;
+const NEAR_WIDE: i32 = 2;
+
+// Which near surfaces lie within that reach of `p`: none, only blurs that
+// fit the window (whose full-resolution gather is then the whole answer,
+// no coverage included), or a wider one, which the working gather keeps.
+fn near_texels(p: vec2<f32>) -> i32 {
+    let here = vec2<i32>(floor((p - lens.rect.xy) / WORK));
+    let span = NEAR_WINDOW / i32(WORK) + 1;
+    let limit = vec2<i32>(lens.half.xy) - vec2(1);
+    var kind = NEAR_NONE;
+    for (var dy = -span; dy <= span; dy = dy + 1) {
+        for (var dx = -span; dx <= span; dx = dx + 1) {
+            let c = textureLoad(first, clamp(here + vec2(dx, dy), vec2(0), limit), 0).a * WORK;
+            if c < 0. {
+                if -c > f32(NEAR_WINDOW) {
+                    return NEAR_WIDE;
+                }
+                kind = NEAR_NARROW;
+            }
+        }
+    }
+    return kind;
+}
+
+// Whether near-field blur may cover `pixel`: false only when a near pixel
+// lies within two pixels and none of them blurs as far as `pixel`.
+fn near_reaches(pixel: vec2<i32>) -> bool {
+    var close = false;
+    for (var dy = -2; dy <= 2; dy = dy + 1) {
+        for (var dx = -2; dx <= 2; dx = dx + 1) {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let at = clamp_full(vec2<f32>(pixel + vec2(dx, dy)));
+            let c = coc_full(pixel_distance(at));
+            if c < 0. {
+                if -c >= length(vec2(f32(dx), f32(dy))) {
+                    return true;
+                }
+                close = true;
+            }
+        }
+    }
+    return !close;
+}
+
 // Interleaved gradient noise for the final 8-bit dither.
 fn noise(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
@@ -317,7 +437,8 @@ fn noise(p: vec2<f32>) -> f32 {
     let pixel = vec2<i32>(p.xy);
     let sharp_texel = textureLoad(source, pixel, 0);
     let sharp = to_linear(sharp_texel.rgb);
-    let coc = coc_full(pixel_distance(pixel)) / WORK;
+    let distance = pixel_distance(pixel);
+    let coc = coc_full(distance) / WORK;
 
     let at = (p.xy - lens.rect.xy) / WORK - vec2(0.5);
     let base = floor(at);
@@ -340,13 +461,41 @@ fn noise(p: vec2<f32>) -> f32 {
     bg /= bg_weight;
     // Near pixels take the background layer too: it holds what lies behind
     // them, and the foreground's coverage decides how much of it shows.
-    let t = smoothstep(0.25 * K, K, abs(coc));
+    var t = smoothstep(0.25 * K, K, abs(coc));
+    if coc > 0. {
+        t *= far_opacity(distance);
+    }
     var colour = mix(sharp, bg, t);
 
     let uv = clamp((p.xy - lens.rect.xy) / WORK, vec2(0.5), lens.half.xy - vec2(0.5))
         / vec2<f32>(textureDimensions(second));
-    let fg = textureSampleLevel(second, linear_sampler, uv, 0.);
+    var fg = textureSampleLevel(second, linear_sampler, uv, 0.);
+    // Along a near silhouette (a near pixel the working coverage leaves
+    // see-through, or a far one it reaches) where every near surface that
+    // could reach the pixel blurs no wider than the window, the near field
+    // is gathered at full resolution, and that is the whole of it: past the
+    // window it has no coverage, whatever the working texels' fringe holds.
+    var narrow = false;
+    if ((coc < 0. && fg.a < 0.98) || (coc >= 0. && fg.a > 0.))
+        && near_texels(p.xy) == NEAR_NARROW
+    {
+        fg = near_field(pixel);
+        narrow = true;
+    }
+    // A wider near blur keeps the working coverage. A working texel counts
+    // as near when any of its pixels is, so a far pixel takes that coverage
+    // only when a near pixel close by reaches it, or none is close by (a
+    // wider blur from further off).
+    if !narrow && coc >= 0. && fg.a > 0. && !near_reaches(pixel) {
+        fg = vec4(0.);
+    }
     colour = colour * (1. - fg.a) + fg.rgb;
+    // A near pixel defocused by less than a working texel is all but in
+    // focus. Its own full-resolution colour keeps the silhouette where the
+    // picture drew it; the working texels' coverage would lay it on their
+    // 2x2 grid as a stepped edge.
+    let settled = select(0., 1. - smoothstep(0.5 * K, 1.5 * K, -coc), coc < 0.);
+    colour = mix(colour, sharp, settled);
 
     let dithered = to_display(colour) + (noise(p.xy) - 0.5) / 255.;
     return vec4(dithered, sharp_texel.a);

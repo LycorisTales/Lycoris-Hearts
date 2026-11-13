@@ -559,6 +559,57 @@ fn quaternion_hermite_eases_the_slerp_parameter_not_the_components() -> io::Resu
     Ok(())
 }
 
+/// Nibble 5 on a `Q` channel (CQuaternionLinearController::GetValue 21E820,
+/// CQuaternionHermiteController::GetValue 21CD90): the delta `last *
+/// first^-1` is squared once per cycle, and the in-span value is multiplied
+/// by the result and normalised.
+#[test]
+fn quaternion_offset_squares_the_delta_once_per_cycle() -> io::Result<()> {
+    let mut body = floats(&[0.0, 0.0, 0.0, 0.0]);
+    body.extend_from_slice(&floats(&[0.0, 0.0, 0.0, 1.0]));
+    body.extend_from_slice(&floats(&[10.0, 0.0, 0.0, 0.0]));
+    body.extend_from_slice(&floats(&[0.0, 0.0, 0.707_106_77, 0.707_106_77]));
+    let hermite = package(
+        30.0,
+        &[TrackSpec::new(
+            "turn",
+            vec![ChannelSpec::new(QUATERNION_HERMITE, 2, body).modes(5, 5)],
+        )],
+    );
+    // One cycle on: the 90-degree delta squared is a half turn about z, so
+    // (0, 0, z, w) * (0, 0, 1, 0) = (0, 0, w, -z).
+    let inside = only_quaternion(&hermite, 2.0)?;
+    let after = only_quaternion(&hermite, 12.0)?;
+    close(after[0], 0.0, 1e-6, "offset x");
+    close(after[1], 0.0, 1e-6, "offset y");
+    close(after[2], inside[3], 1e-5, "offset z");
+    close(after[3], -inside[2], 1e-5, "offset w");
+
+    // A full turn (last = -first), as map 987's gears: the delta is the
+    // identity, so every cycle repeats the span at unit length.
+    let mut body = floats(&[0.0, 0.0, 0.0, 0.0]);
+    body.extend_from_slice(&floats(&[0.0, -0.0, 0.0, 1.0]));
+    body.extend_from_slice(&floats(&[60.0, 0.0, 0.0, 0.0]));
+    body.extend_from_slice(&floats(&[0.0, -0.707_106_77, 0.0, 0.707_106_77]));
+    body.extend_from_slice(&floats(&[120.0, 0.0, 0.0, 0.0]));
+    body.extend_from_slice(&floats(&[0.0, -0.0, 0.0, -1.0]));
+    let linear = package(
+        30.0,
+        &[TrackSpec::new(
+            "gear",
+            vec![ChannelSpec::new(QUATERNION_LINEAR, 3, body).modes(5, 5)],
+        )],
+    );
+    let inside = only_quaternion(&linear, 30.0)?;
+    for frame in [150.0, 30.0 + 120.0 * 500.0, 30.0 - 120.0 * 7.0] {
+        let looped = only_quaternion(&linear, frame)?;
+        for lane in 0..4 {
+            close(looped[lane], inside[lane], 1e-5, "full-turn offset");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn compressed_rotations_dequantise_with_the_engine_scales() -> io::Result<()> {
     // `C`: three int16 components and an int16 frame at +0x06.
@@ -653,31 +704,6 @@ fn unreproduced_engine_behaviour_is_refused_with_a_named_reason() -> io::Result<
             .message()
             .contains("complement point")
     );
-
-    // Nibble 5 on a `Q` channel: the delta-quaternion power is not transcribed.
-    let mut body = floats(&[0.0, 0.0, 0.0, 0.0]);
-    body.extend_from_slice(&floats(&[0.0, 0.0, 0.0, 1.0]));
-    body.extend_from_slice(&floats(&[10.0, 0.0, 0.0, 0.0]));
-    body.extend_from_slice(&floats(&[0.0, 0.0, 0.707_106_77, 0.707_106_77]));
-    let bytes = package(
-        30.0,
-        &[TrackSpec::new(
-            "turn",
-            vec![ChannelSpec::new(QUATERNION_HERMITE, 2, body).modes(5, 5)],
-        )],
-    );
-    let animation = decode(&bytes)?;
-    let channel = animation
-        .tracks
-        .first()
-        .and_then(|track| track.channels.first())
-        .ok_or_else(|| invalid("fixture has no channel"))?;
-    assert_eq!(
-        try_sample_channel(channel, 12.0, &mut scratch),
-        Err(SampleError::Refused(Refusal::QuaternionOffset))
-    );
-    // Inside the key span there is no cycle, so nothing is refused.
-    assert!(try_sample_channel(channel, 5.0, &mut scratch).is_ok());
 
     // A channel the reader left undecoded has no numeric value.
     let bytes = package(

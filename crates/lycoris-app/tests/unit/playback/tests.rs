@@ -524,7 +524,7 @@ fn collection_reads_the_current_clock_after_pause_and_defers_on_contention() -> 
 
 #[test]
 fn a_restored_successor_never_retires_the_held_picture() -> Result<(), String> {
-    // Fix log §139: a state save held tick 857 while 854 was staged; the
+    // A state save held tick 857 while 854 was staged; the
     // mailbox held [855, 857], and restoring 854 retired 857.
     let sets = Arc::new(FrameBufferSets::new(4));
     let clock = SampleClockTimeline::new(48_000, "restore fixture".to_owned());

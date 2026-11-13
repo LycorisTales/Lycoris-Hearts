@@ -114,7 +114,7 @@ fn invalid(message: &'static str) -> io::Error {
 /// 32-bit words and are sampled as 8 or 4 bits. This is that permutation
 /// computed directly per texel (the word its indexed address names, the upload
 /// pixel that wrote the word, and the byte or nibble in it); no GS memory is
-/// modelled (fix log §140). `max_vram_bytes` bounds the addresses the view
+/// modelled. `max_vram_bytes` bounds the addresses the view
 /// reads. A texel whose word no upload pixel wrote is an error; where an
 /// aliasing pitch makes two pixels write one word, the later one counts, as
 /// the upload order would leave it.

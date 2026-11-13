@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn primary_voice_duration_follows_selected_release_while_lip_and_recording_stay_independent()
+fn primary_voice_duration_and_lip_follow_selected_release_while_recording_stays_independent()
 -> io::Result<()> {
     let (Some(usa), Some(japan)) = (
         std::env::var_os("LYCORIS_USA_ISO"),
@@ -23,16 +23,21 @@ fn primary_voice_duration_follows_selected_release_while_lip_and_recording_stay_
             .voice_length(alias)?
             .ok_or_else(|| io::Error::other("active voice length missing"))?;
         let active_lip = assets.voice_lip(alias)?;
+        let selected_lip = other.lip(alias)?;
         assert_ne!(
             active_length.samples, selected_length.samples,
             "fixture must exercise different real durations"
+        );
+        assert_ne!(
+            active_lip, selected_lip,
+            "fixture must exercise different lip keys"
         );
         assets.attach_primary_voice_source(selected, &Default::default())?;
         assert_eq!(assets.voice_length(alias)?, Some(selected_length));
         assert_eq!(
             assets.voice_lip(alias)?,
-            active_lip,
-            "active script/lip provenance stays unchanged"
+            selected_lip,
+            "the mouth follows the take that plays"
         );
         assert!(
             assets.voice_length_secondary(alias)?.is_none(),
@@ -41,6 +46,16 @@ fn primary_voice_duration_follows_selected_release_while_lip_and_recording_stay_
         assets.attach_second_voice_source(active)?;
         assert_eq!(assets.voice_length_secondary(alias)?, Some(active_length));
         assert_eq!(assets.voice_length(alias)?, Some(selected_length));
+        // Custom (and the mixes) keep some speakers on the game's own source:
+        // their lines keep the game's own take, keys included.
+        let own = lycoris_formats::voice_cast::VoicePlan::new(|_| false, false);
+        assets.attach_primary_voice_source(selected, &own)?;
+        assert_eq!(assets.voice_length(alias)?, Some(active_length));
+        assert_eq!(
+            assets.voice_lip(alias)?,
+            active_lip,
+            "an own-source line keeps its keys"
+        );
     }
     Ok(())
 }

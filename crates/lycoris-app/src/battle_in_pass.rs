@@ -269,7 +269,7 @@ pub(crate) struct BattleInPass {
 }
 
 /// The pass as it stood before a picture rendered ahead drew it, put back
-/// when that picture is handed back instead of shown (fix log §139). The
+/// when that picture is handed back instead of shown. The
 /// images are copied only for a battle-entry Draw, the only one that writes
 /// them; any other Draw only clears the identity.
 pub(crate) struct BattleInCheckpoint {

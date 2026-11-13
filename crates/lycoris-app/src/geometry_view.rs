@@ -710,6 +710,13 @@ pub struct GeometryView {
     /// retained while camera focus is inactive (`crate::dof_pass`).
     dof: std::cell::RefCell<Option<crate::dof_pass::DofPass>>,
     display_alpha: std::cell::RefCell<Option<crate::display_alpha::DisplayAlpha>>,
+    /// Set for one picture by the presenter when the event obi is down: the
+    /// bust-up portraits are then held back from the scene pass and drawn by
+    /// [`GeometryView::composite_overlay`] over the obi band, as the console
+    /// draws them over its obi model.
+    defer_portraits: std::cell::Cell<bool>,
+    deferred_portraits: std::cell::RefCell<Option<DeferredPortraits>>,
+    msaa_seed: std::cell::RefCell<Option<crate::msaa_seed::MsaaSeed>>,
     pub decoded_assets: usize,
     pub unresolved_assets: usize,
 }
@@ -741,6 +748,14 @@ struct BlendSources {
     msaa: wgpu::BindGroup,
     shadow: wgpu::BindGroup,
     resolved: Option<wgpu::BindGroup>,
+}
+
+/// The bust-up portraits of one picture, held back from its scene pass: each
+/// portrait's slot and scissor, in draw order, and the presentation viewport.
+struct DeferredPortraits {
+    draws: Vec<(u8, Option<[u32; 4]>)>,
+    viewport: Option<[u32; 4]>,
+    ordered_blends: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -826,6 +841,8 @@ enum LightEffect {
     Flare(crate::light_flare_pass::FlareSettings),
     /// Every CLensFlare packet this frame prepared, in list `+0x43CC`.
     LensFlares,
+    /// CHDR_FrameFilter's depth of field, after list 8 and before list 9.
+    DepthOfField,
 }
 
 /// The shadow pass for `samples`: on Metal, with one fetched pass per scene
@@ -955,6 +972,75 @@ impl GeometryView {
     pub(crate) fn set_black_bar_rows(&self, rows: f32) {
         self.black_bar_rows.set(rows);
     }
+    /// Hold the next scene render's bust-up portraits back for
+    /// [`Self::composite_overlay`] to draw over the event obi band. The next
+    /// scene render consumes the request.
+    pub(crate) fn defer_portraits_once(&self) {
+        self.defer_portraits.set(true);
+    }
+
+    /// Draw the portraits the last scene render held back over what the
+    /// picture holds now. Nothing when none are held.
+    pub(crate) fn draw_deferred_portraits(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> io::Result<()> {
+        let Some(held) = self.deferred_portraits.borrow_mut().take() else {
+            return Ok(());
+        };
+        let multisampled = self.target.sample_count > 1;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("portrait over the obi"),
+        });
+        let (colour, source) = if multisampled {
+            // The overlay drew into the resolved picture only. Seed the
+            // multisampled attachment with it, so the portraits' resolve
+            // keeps the obi band instead of the scene under it.
+            let mut seed = self.msaa_seed.borrow_mut();
+            if seed
+                .as_ref()
+                .is_none_or(|seed| seed.samples() != self.target.sample_count)
+            {
+                *seed = Some(crate::msaa_seed::MsaaSeed::new(
+                    device,
+                    self.target.sample_count,
+                ));
+            }
+            if let Some(seed) = seed.as_ref() {
+                seed.encode(device, &mut encoder, &self.views.resolved, &self.views.msaa);
+            }
+            (&self.views.msaa, &self.blend_sources.msaa)
+        } else {
+            (
+                &self.views.resolved,
+                self.blend_sources
+                    .resolved
+                    .as_ref()
+                    .ok_or_else(|| io::Error::other("single-sample blend source absent"))?,
+            )
+        };
+        for (index, (slot, scissor)) in held.draws.into_iter().enumerate() {
+            self.scene.encode_bustup_colour(
+                &mut encoder,
+                &self.blend_snapshot,
+                source,
+                &crate::scene_pass::SceneColourTarget {
+                    colour,
+                    resolve: multisampled.then_some(&self.views.resolved),
+                    depth: &self.views.depth,
+                    clear_colour: None,
+                    clear_depth: index == 0,
+                    viewport: held.viewport,
+                    scissor,
+                },
+                slot,
+                held.ordered_blends,
+            )?;
+        }
+        queue.submit([encoder.finish()]);
+        Ok(())
+    }
     #[allow(clippy::too_many_arguments)]
     fn encode_light_events(
         &self,
@@ -981,9 +1067,13 @@ impl GeometryView {
                 }
                 continue;
             }
+            if matches!(effect, LightEffect::DepthOfField) {
+                // `encode_boundary_events` runs it between submissions.
+                continue;
+            }
             let pass = filters()?;
             match *effect {
-                LightEffect::LensFlares => {}
+                LightEffect::LensFlares | LightEffect::DepthOfField => {}
                 LightEffect::Prepare => pass.encode_prepare(encoder, target, resolve, viewport),
                 LightEffect::Glare(settings) => {
                     self.blend_snapshot
@@ -1016,6 +1106,79 @@ impl GeometryView {
             }
         }
         Ok(())
+    }
+    /// [`Self::encode_light_events`] with the depth-of-field filter among
+    /// them: the scene drawn so far is submitted, filtered, and drawing goes
+    /// on in a new encoder (re-seeding a multisampled `target` from the
+    /// filtered picture). A multisampled span that does not resolve has no
+    /// finished picture to filter; it leaves the filter to the frame's end.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_boundary_events(
+        &self,
+        effects: Vec<LightEffect>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        request: &FrameRequest<'_>,
+        encoder: &mut crate::scene_pass::encoder::OrderedSceneEncoder,
+        gpu_sample: &mut Option<usize>,
+        source: &wgpu::BindGroup,
+        target: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
+        viewport: [u32; 4],
+        filtered: &mut bool,
+    ) -> io::Result<()> {
+        let Some(at) = effects
+            .iter()
+            .position(|effect| matches!(effect, LightEffect::DepthOfField))
+        else {
+            return self
+                .encode_light_events(&effects, queue, encoder, source, target, resolve, viewport);
+        };
+        self.encode_light_events(
+            &effects[..at],
+            queue,
+            encoder,
+            source,
+            target,
+            resolve,
+            viewport,
+        )?;
+        let multisampled = self.target.sample_count > 1;
+        if !multisampled || resolve.is_some() {
+            self.gpu_timing.borrow_mut().end(encoder, *gpu_sample);
+            let scene = std::mem::replace(
+                encoder,
+                crate::scene_pass::encoder::OrderedSceneEncoder::new(
+                    device,
+                    "scene_after_depth_of_field",
+                ),
+            )
+            .finish()?;
+            queue.submit(scene);
+            self.run_depth_of_field(device, queue, request, multisampled.then_some(target), None)?;
+            *filtered = true;
+            *gpu_sample = self.gpu_timing.borrow_mut().begin(
+                device,
+                queue,
+                encoder,
+                "scene_after_depth_of_field",
+                None,
+                [
+                    self.target.width,
+                    self.target.height,
+                    self.target.sample_count,
+                ],
+            );
+        }
+        self.encode_light_events(
+            &effects[at + 1..],
+            queue,
+            encoder,
+            source,
+            target,
+            resolve,
+            viewport,
+        )
     }
     pub(crate) fn set_mosaics(&self, mosaics: &[lycoris_engine::tail_effects::MosaicDraw]) {
         let mut state = self.mosaic_state.borrow_mut();
@@ -1646,6 +1809,9 @@ impl GeometryView {
             persistence_advance: std::cell::Cell::new(true),
             dof: std::cell::RefCell::new(None),
             display_alpha: std::cell::RefCell::new(None),
+            defer_portraits: std::cell::Cell::new(false),
+            deferred_portraits: std::cell::RefCell::new(None),
+            msaa_seed: std::cell::RefCell::new(None),
         };
         result.attach_filter_texture(device)?;
         // Playback immediately submits its own selected camera. The inspection
@@ -1759,6 +1925,8 @@ impl GeometryView {
         // a Store/Load pair alone. Actual-model validation remains separate.
         // Keep the native draw states, sample count and resolve points intact.
         let ordered_blends = multisampled && device.adapter_info().backend == wgpu::Backend::Dx12;
+        let defer_portraits = self.defer_portraits.replace(false);
+        self.deferred_portraits.borrow_mut().take();
         self.scene.set_pass_partition_viewport(
             [self.target.width, self.target.height],
             request.viewport,
@@ -2053,6 +2221,33 @@ impl GeometryView {
         } else {
             *self.lens_flare_pass.borrow_mut() = None;
         }
+        // CHDR_FrameFilter is not in a sorted list: MakePaintingListSub paints
+        // it from the manager's own slot +0x447C (USA 1F2C38), after list 7,
+        // CLightGlare, CLightFlare, CFilterTexture, list 8 and
+        // CFilterLockFree, and before list 9, whose lens flares and later
+        // lists stay sharp.
+        let mut filtered = false;
+        if request
+            .focus
+            .as_ref()
+            .is_some_and(lycoris_engine::depth_of_field::FocusDepthState::active)
+        {
+            match self.scene.depth_of_field_boundary() {
+                Ok(at) => {
+                    // After the glare and flare an empty list 8 leaves at the
+                    // same draw, before the lens flares an empty list 9 does.
+                    let index = light_events
+                        .iter()
+                        .position(|(position, effect)| {
+                            *position > at
+                                || (*position == at && matches!(effect, LightEffect::LensFlares))
+                        })
+                        .unwrap_or(light_events.len());
+                    light_events.insert(index, (at, LightEffect::DepthOfField));
+                }
+                Err(error) => self.skip_effect("depth of field placement", &error),
+            }
+        }
         if light_filters
             && self
                 .light_flare_pass
@@ -2110,14 +2305,18 @@ impl GeometryView {
             .enumerate()
         {
             if !before.is_empty() {
-                self.encode_light_events(
-                    &before,
+                self.encode_boundary_events(
+                    before,
+                    device,
                     queue,
+                    request,
                     &mut encoder,
+                    &mut gpu_sample,
                     colour_source,
                     colour_view,
                     (multisampled && !split).then_some(view),
                     flare_viewport,
+                    &mut filtered,
                 )?;
             }
             // The first span carries the clears even when it draws nothing.
@@ -2242,14 +2441,18 @@ impl GeometryView {
             }
             for (segment, before) in light_segments(&mut light_events, after_start..boundary) {
                 if !before.is_empty() {
-                    self.encode_light_events(
-                        &before,
+                    self.encode_boundary_events(
+                        before,
+                        device,
                         queue,
+                        request,
                         &mut encoder,
+                        &mut gpu_sample,
                         continued_source,
                         continued_view,
                         multisampled.then_some(view),
                         flare_viewport,
+                        &mut filtered,
                     )?;
                 }
                 if !segment.is_empty() {
@@ -2293,14 +2496,18 @@ impl GeometryView {
             if boundary < after_end {
                 for (segment, before) in light_segments(&mut light_events, boundary..after_end) {
                     if !before.is_empty() {
-                        self.encode_light_events(
-                            &before,
+                        self.encode_boundary_events(
+                            before,
+                            device,
                             queue,
+                            request,
                             &mut encoder,
+                            &mut gpu_sample,
                             continued_source,
                             continued_view,
                             multisampled.then_some(view),
                             flare_viewport,
+                            &mut filtered,
                         )?;
                     }
                     if !segment.is_empty() {
@@ -2328,14 +2535,18 @@ impl GeometryView {
             // CFilterTexture captures after CLightFlare (0x1F2A38 < 0x1F2A74).
             let before = light_flush(&mut light_events, order.capture_at);
             {
-                self.encode_light_events(
-                    &before,
+                self.encode_boundary_events(
+                    before,
+                    device,
                     queue,
+                    request,
                     &mut encoder,
+                    &mut gpu_sample,
                     continued_source,
                     continued_view,
                     multisampled.then_some(view),
                     flare_viewport,
+                    &mut filtered,
                 )?;
             }
             if wave_frame {
@@ -2440,14 +2651,18 @@ impl GeometryView {
 
         let before = light_flush(&mut light_events, usize::MAX);
         {
-            self.encode_light_events(
-                &before,
+            self.encode_boundary_events(
+                before,
+                device,
                 queue,
+                request,
                 &mut encoder,
+                &mut gpu_sample,
                 continued_source,
                 continued_view,
                 multisampled.then_some(view),
                 flare_viewport,
+                &mut filtered,
             )?;
         }
         // CFlareCoverageInvestigator's stores read the finished world's Z,
@@ -2455,7 +2670,8 @@ impl GeometryView {
         if let Some(pass) = self.lens_flare_pass.borrow_mut().as_mut() {
             pass.encode_coverage(device, &mut encoder, &self.views.depth_sample);
         }
-        let filter_before_bustup = bustups.iter().any(Option::is_some)
+        let filter_before_bustup = !filtered
+            && bustups.iter().any(Option::is_some)
             && request
                 .focus
                 .as_ref()
@@ -2512,6 +2728,7 @@ impl GeometryView {
                 canvas,
             ))
         };
+        let mut held_portraits = Vec::new();
         for (portrait_index, draw) in bustups.into_iter().flatten().enumerate() {
             let mut scissor = portrait_viewport;
             if let Some(rect) = draw.scissor
@@ -2536,6 +2753,10 @@ impl GeometryView {
                     scissor = Some([x0, y0, x1 - x0, y1 - y0]);
                 }
             }
+            if defer_portraits {
+                held_portraits.push((draw.slot, scissor));
+                continue;
+            }
             self.scene.encode_bustup_colour(
                 &mut encoder,
                 &self.blend_snapshot,
@@ -2553,6 +2774,13 @@ impl GeometryView {
                 ordered_blends,
             )?;
         }
+        if !held_portraits.is_empty() {
+            *self.deferred_portraits.borrow_mut() = Some(DeferredPortraits {
+                draws: held_portraits,
+                viewport: portrait_viewport,
+                ordered_blends,
+            });
+        }
         let recorded = started.map(|start| start.elapsed().as_secs_f64() * 1000.0);
         let finish_started = record_started.map(|start| {
             let now = std::time::Instant::now();
@@ -2567,7 +2795,7 @@ impl GeometryView {
             now
         });
         let coalesce_dof =
-            !filter_before_bustup && crate::dof_pass::coalesce_submit_by_environment();
+            !filter_before_bustup && !filtered && crate::dof_pass::coalesce_submit_by_environment();
         if coalesce_dof {
             self.run_depth_of_field(
                 device,
@@ -2618,7 +2846,7 @@ impl GeometryView {
         // With a portrait, the world filter already ran before bucket10.
         // Otherwise this is the end of the world colour pass. The inactive
         // call still releases a cached DoF pass when the camera disables it.
-        if !filter_before_bustup && !coalesce_dof {
+        if !filter_before_bustup && !coalesce_dof && !filtered {
             self.run_depth_of_field(device, queue, request, None, None)?;
         }
         self.scene.finish_alpha_input_probe();
@@ -3029,17 +3257,32 @@ impl GeometryView {
         images: &[lycoris_render::overlay::OverlayImage],
     ) -> io::Result<crate::overlay_pass::OverlayFrame> {
         let view = self.texture.create_view(&Default::default());
-        overlay.composite(
-            device,
-            queue,
-            crate::overlay_pass::OverlayDraw {
-                target: &view,
-                canvas: [self.target.width, self.target.height],
-                placement,
-                items,
-                images,
-            },
-        )
+        let draw = || crate::overlay_pass::OverlayDraw {
+            target: &view,
+            canvas: [self.target.width, self.target.height],
+            placement,
+            items,
+            images,
+        };
+        if self.deferred_portraits.borrow().is_none() {
+            return overlay.composite(device, queue, draw());
+        }
+        // The console draws the event obi as a model before the bust-ups,
+        // and the message windows after them: the obi band goes under the
+        // held-back portraits, the rest of the overlay over them.
+        use crate::overlay_pass::OverlayLayer;
+        let under = overlay.composite_layer(device, queue, draw(), OverlayLayer::ThroughBand)?;
+        self.draw_deferred_portraits(device, queue)?;
+        let over = overlay.composite_layer(device, queue, draw(), OverlayLayer::AfterBand)?;
+        Ok(crate::overlay_pass::OverlayFrame {
+            items: under.items + over.items,
+            drawn: under.drawn + over.drawn,
+            draw_calls: under.draw_calls + over.draw_calls,
+            clipped: under.clipped + over.clipped,
+            noted: under.noted + over.noted,
+            unpublished: under.unpublished + over.unpublished,
+            ..over
+        })
     }
 
     /// Final GUI boundary only; retain GS alpha until all compositing is done.

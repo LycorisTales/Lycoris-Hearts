@@ -1997,7 +1997,7 @@ impl AudioClockHandle {
     /// at most its stated uncertainty (one device callback and one block), and
     /// never falls below a position already handed out in this generation.
     /// A picture due inside a gap is then due on time rather than at the next
-    /// publication (2026-11-04, fix log §135).
+    /// publication (2026-11-04).
     pub fn position_frames(&self) -> Option<u64> {
         let (reading, published) = self.cell.read_timed();
         if !reading.playing {

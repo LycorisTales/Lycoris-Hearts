@@ -55,11 +55,18 @@ struct RestoringState {
     digest: String,
 }
 
+/// How long a finished save or load (or its error) stays on screen.
+const STATE_RESULT_HOLD: Duration = Duration::from_secs(6);
+const PAUSE_HINT: &str = "Paused · Use the Pause action to resume";
+
 pub(super) struct StateIo {
     manual_pause: bool,
     busy: bool,
     was_paused: bool,
     pub(super) message: Option<String>,
+    /// A finished result and when it leaves the screen. Progress messages
+    /// stay while their operation runs; only a result is timed.
+    result_until: Option<(String, Instant)>,
     startup: Option<PathBuf>,
     resume_startup: bool,
     automatic: Option<(PathBuf, u64)>,
@@ -92,6 +99,7 @@ impl StateIo {
             busy: false,
             was_paused: false,
             message: None,
+            result_until: None,
             startup,
             resume_startup,
             automatic,
@@ -118,6 +126,27 @@ impl StateIo {
     /// starts; the write itself runs beside play, as an automatic one does.
     pub(super) fn paused(&self) -> bool {
         self.manual_pause || (self.busy && self.automatic_capture.is_none() && self.write.is_none())
+    }
+    /// Show the outcome of a save or load for [`STATE_RESULT_HOLD`].
+    fn show_result(&mut self, message: String) {
+        self.result_until = Some((message.clone(), Instant::now() + STATE_RESULT_HOLD));
+        self.message = Some(message);
+    }
+    /// Take a result whose time is up off the screen; a game still paused
+    /// keeps the pause hint. True when the message changed.
+    fn expire_result(&mut self, now: Instant) -> bool {
+        let Some((text, until)) = &self.result_until else {
+            return false;
+        };
+        if now < *until {
+            return false;
+        }
+        let shown = self.message.as_deref() == Some(text.as_str());
+        self.result_until = None;
+        if shown {
+            self.message = self.manual_pause.then(|| PAUSE_HINT.into());
+        }
+        shown
     }
     /// A manual or automatic state operation is in flight.
     pub(super) fn busy(&self) -> bool {
@@ -161,10 +190,7 @@ impl Game {
             return;
         }
         self.state_io.manual_pause = !self.state_io.manual_pause;
-        self.state_io.message = self
-            .state_io
-            .manual_pause
-            .then(|| "Paused · Use the Pause action to resume".into());
+        self.state_io.message = self.state_io.manual_pause.then(|| PAUSE_HINT.into());
         self.ui_redraw_pending = true;
     }
     pub(super) fn begin_state_save(&mut self) {
@@ -174,7 +200,8 @@ impl Game {
             return;
         }
         let Some(runtime) = &self.runtime else {
-            self.state_io.message = Some("No running game to save yet.".into());
+            self.state_io
+                .show_result("No running game to save yet.".into());
             return;
         };
         match runtime.capture_lycostate() {
@@ -187,7 +214,9 @@ impl Game {
                 self.state_io.message = Some("Pausing to capture state…".into());
                 self.movies.sync_script_phase(Some(&PlaybackPhase::Paused));
             }
-            Err(error) => self.state_io.message = Some(format!("Could not capture state: {error}")),
+            Err(error) => self
+                .state_io
+                .show_result(format!("Could not capture state: {error}")),
         }
         self.ui_redraw_pending = true;
     }
@@ -229,7 +258,7 @@ impl Game {
         self.state_io.save_request = None;
         self.state_io.save_media = None;
         self.state_io.picker = None;
-        self.state_io.message = Some(message);
+        self.state_io.show_result(message);
         self.ui_redraw_pending = true;
         self.pause_if_needed();
     }
@@ -252,6 +281,9 @@ impl Game {
         });
     }
     pub(super) fn poll_state_io(&mut self) {
+        if self.state_io.expire_result(Instant::now()) {
+            self.ui_redraw_pending = true;
+        }
         self.poll_automatic_state_write();
         self.poll_automatic_state_resume();
         if let Some(error) = self.automatic_capture_error() {
@@ -1235,8 +1267,7 @@ impl Game {
                 ) {
                     Ok(picker) => {
                         self.state_io.picker = Some(picker);
-                        self.state_io.message =
-                            Some(format!("Paused at tick {target} · Choose where to save…"));
+                        self.state_io.message = Some("Paused · Choose where to save…".into());
                         self.ui_redraw_pending = true;
                     }
                     Err(error) => {
@@ -1343,12 +1374,9 @@ impl Game {
                     return;
                 }
                 self.finish_state_io(if resume {
-                    format!("Loaded tick {} · Running", status.tick.0)
+                    "State loaded".into()
                 } else {
-                    format!(
-                        "Loaded tick {} · Paused · Use the Pause action to resume",
-                        status.tick.0
-                    )
+                    format!("State loaded · {PAUSE_HINT}")
                 });
             }
             _ => {}

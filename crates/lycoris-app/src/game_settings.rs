@@ -871,7 +871,7 @@ pub(crate) struct GameSettings {
     /// The touch controls' rows (touch platforms only).
     pub touch: TouchSettings,
 }
-/// The Controls page's touch rows (plan `docs/touch_controls` §11).
+/// The Controls page's touch rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct TouchSettings {

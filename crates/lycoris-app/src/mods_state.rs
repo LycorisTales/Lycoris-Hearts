@@ -59,3 +59,11 @@ pub fn enabled_path() -> Option<PathBuf> {
 pub fn feature_enabled(name: &str) -> bool {
     report().is_some_and(|report| report.features.contains(name))
 }
+
+/// The number `key` that an active mod sets for port feature `feature` (its
+/// `mod.toml` table, e.g. `[global-friend-exp] percent = 50`). `None` when no
+/// mod sets it, no game is loaded or mods are off for this launch.
+pub fn feature_number(feature: &str, key: &str) -> Option<i64> {
+    let report = report()?;
+    report.settings.get(feature)?.get(key).copied()
+}

@@ -22,6 +22,12 @@ use crate::{
 };
 
 const FIRST_KEY: u64 = 0xC51A_0000_0000_0000;
+/// PAF290 objects 0x18/0x19 (primitives 23 and 24): where the Commands
+/// window's L1/R1 change icons stand.
+const COMMAND_CHANGE_ICONS: usize = 23;
+/// The Commands list's entry, in list ticks: its input gate opens here
+/// (`CampStatusList::accepts_input`), as its animations stop.
+const COMMAND_LIST_ENTRY: f32 = 9.0;
 const PERSONAL_LIVE_INDICES: &[usize] = &[
     1, 3, 4, 6, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27, 28, 29, 30, 31,
 ];
@@ -2112,8 +2118,10 @@ pub fn draw(
         &page.commands_entry,
         section_entry_clock(&child, PersonalSection::Commands),
     );
+    // Objects 0x18/0x19 (23 and 24) are the window's own L1 and R1 plates:
+    // nothing in CCampOrderListWindow hides them, so they draw with it.
     const COMMANDS_PENDING_INDICES: &[usize] = &[
-        3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+        3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22,
     ];
     if let Some(list) = child.list.filter(|list| !list.skills) {
         if let Some((_, down, clock)) = list.scroll {
@@ -2237,6 +2245,49 @@ pub fn draw(
             diagnostics,
         )?;
         camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &commands, index);
+    }
+    // CCampOrderListWindow::ShowDispChangeIcon 3FB170: L1 and R1 are two
+    // CCampDispChangeIcon windows at objects 0x18/0x19 (sides 0 and 1). Work
+    // 3FB46C..3FB478 makes them once the list's animations stop; OnPush
+    // deletes them while the list leaves (3FB660) or a detail window is open
+    // (3FB7C4), and closing the detail makes them again (3FB94C). Their own
+    // Init starts their loop when they are made.
+    if let Some(list) = child.list.filter(|list| {
+        !list.skills
+            && list.clock() >= COMMAND_LIST_ENTRY
+            && list.exit_bits.is_none()
+            && list.detail_bits.is_none()
+    }) {
+        let anchors = primitives(&commands);
+        for (side, (setup, loop_anim)) in page.change_icons.iter().enumerate() {
+            let Some(anchor) = anchors.get(COMMAND_CHANGE_ICONS + side) else {
+                continue;
+            };
+            let mut icon = setup.clone();
+            let period = f32::from(loop_anim.duration.max(1));
+            let shown = list.clock() - COMMAND_LIST_ENTRY;
+            replay_paf_animation(&mut icon, loop_anim, shown.rem_euclid(period));
+            // The command pages, L1 and R1, for touch.
+            crate::touch_camp::tag_prompt(
+                [lycoris_engine::pad::L1, lycoris_engine::pad::R1][side & 1],
+                &icon,
+                anchor.position,
+                mode,
+                true,
+            );
+            draw_shell_at(
+                items,
+                images,
+                page,
+                &icon,
+                mode,
+                &[],
+                &[],
+                anchor.position,
+                &mut sequence,
+                diagnostics,
+            )?;
+        }
     }
     if let Some(list) = child.list.filter(|list| !list.skills) {
         draw_list_hand(

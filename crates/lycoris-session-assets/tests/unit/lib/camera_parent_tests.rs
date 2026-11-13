@@ -98,6 +98,7 @@ fn scene_camera_names_search_cameras_and_any_named_target() -> io::Result<()> {
     let entries = SourceAssets::decode_scene_cameras(&bytes, None, false, 0.0)?;
     assert!(!entries[0].has_target);
     let table = SceneCameraTable {
+        animation_attaches: true,
         environment_colour: None,
         background_nodes: None,
         entries: Arc::new(entries),

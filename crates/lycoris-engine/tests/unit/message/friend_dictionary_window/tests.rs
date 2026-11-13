@@ -9,6 +9,29 @@ fn row(character: u16, state: u8, name_sort: u16, race_sort: u32) -> DictionaryR
     }
 }
 
+/// The change icons' clock keeps running after the view's entry has ended
+/// (the entry clock holds at its end; the icons stood still on it), and
+/// restarts with the entry when the view changes.
+#[test]
+fn the_view_clock_runs_on_past_the_entry_and_restarts_with_a_new_view() {
+    let mut window = FriendDictionaryWindow::default();
+    window.set_rows(&[row(2, 1, 20, 1), row(1, 2, 10, 2), row(3, 0, 30, 3)]);
+    window.send(super::super::window::message::OPEN);
+    window.run(1.0, None);
+    window.run(TRANSITION_FRAMES, None);
+    window.run(30.0, None);
+    let list = window.publish();
+    assert_eq!(list.phase, DictionaryPhase::List);
+    assert_eq!(list.entry_clock(), TRANSITION_FRAMES);
+    assert!(list.view_clock() > TRANSITION_FRAMES + 20.0);
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(1.0, None);
+    let detail = window.publish();
+    assert_eq!(detail.phase, DictionaryPhase::Detail);
+    assert_eq!(detail.view_clock(), detail.entry_clock());
+    assert!(detail.view_clock() < TRANSITION_FRAMES);
+}
+
 #[test]
 fn rows_sort_open_detail_and_return_to_list() {
     let mut window = FriendDictionaryWindow::default();

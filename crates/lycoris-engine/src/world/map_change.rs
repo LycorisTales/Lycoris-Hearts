@@ -164,6 +164,43 @@ pub(crate) fn setting_map_with_init_suppressed(
     setting_map_with_random(world, assets, argument, suppress_init, None)
 }
 
+/// CBackGround::AttachData_Main creates slot 0's tree (2758F4: its object
+/// admission and MakeFlare draws) before it hands slot 4 to
+/// CSafController::CreateControllers (275A80). A SAF that creates no
+/// controllers makes it return -1 (275A94), and SettingMap (274494) and
+/// ChangeMapProcess (271E3C) delete the slot, tree and flares with it. True
+/// when that happened here; the caller then deletes the slot.
+fn main_attach_refused(
+    world: &mut World,
+    assets: &mut dyn crate::world::EventAssets,
+    new_tree: bool,
+    random: Option<&mut crate::rng::EngineRandom>,
+) -> io::Result<bool> {
+    let Some(resource) = world.map.slots.slots()[0].resource else {
+        return Ok(false);
+    };
+    if assets.map_animation_attaches(resource.map)? {
+        return Ok(false);
+    }
+    world.reconcile_object_registration_maps();
+    world
+        .object_registration
+        .register_map_tree(resource, new_tree)?;
+    if new_tree && let Some(random) = random {
+        world.map_tree_created(assets, resource, random)?;
+    }
+    world.map.object_display = Default::default();
+    world.note_once(
+        "session.map.attach_refused",
+        format!(
+            "map {}: its background animation (slot 4) is not an HFAS version 9 SAF, so CreateControllers creates nothing, AttachData_Main fails and the map is deleted, as on the console",
+            resource.map
+        ),
+        None,
+    );
+    Ok(true)
+}
+
 /// SettingMap with the shared Random its AttachData_Main's CreateTree draws
 /// from (MakeFlare). A caller without one leaves the flares to the
 /// Modifiers phase of the same Run.
@@ -177,7 +214,10 @@ pub(crate) fn setting_map_with_random(
     // Original USA SettingMap274470..2744A8 refuses pending raw data before
     // any scene query/publication. Command42 skips its wait on this -4 result.
     let new_tree = world.map.slots.slots()[0].status & 0x40 == 0;
-    if !world.map.slots.attach_main(0) {
+    let mut random = random;
+    if !world.map.slots.attach_main(0)
+        || main_attach_refused(world, assets, new_tree, random.as_deref_mut())?
+    {
         world.delete_background_data(0)?;
         world.map.displayed = None;
         world.map.animation.detach();
@@ -516,7 +556,16 @@ pub(crate) fn process_with_scripts(
                 }
                 // USA271E2C..271E40 deletes slot0 only on attachment failure.
                 let new_tree = world.map.slots.slots()[0].status & 0x40 == 0;
-                if !world.map.slots.attach_main(0) {
+                if !world.map.slots.attach_main(0)
+                    || main_attach_refused(
+                        world,
+                        assets,
+                        new_tree,
+                        interpreter
+                            .as_deref_mut()
+                            .map(|scripts| &mut scripts.random),
+                    )?
+                {
                     world.delete_background_data(0)?;
                 } else if let Some(resource) = world.map.slots.slots()[0].resource {
                     world.reconcile_object_registration_maps();

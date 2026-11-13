@@ -680,7 +680,7 @@ fn flush_alpha(
 /// The layered path layers a unit's slices together. Handed back as separate
 /// partitions, every submission slice was layered alone: the `archdemon_orbs`
 /// map's 479-triangle particle run drew in about 200 passes instead of the
-/// 30 its route was costed at (fix log §137).
+/// 30 its route was costed at.
 fn push_layered(units: &mut Vec<Unit>, triangles: &[Triangle]) {
     for partition in triangles.chunk_by(|a, b| a.partition == b.partition) {
         let mut ranges: Vec<ScenePassRange> = Vec::new();
@@ -1097,7 +1097,8 @@ fn uniform_fba(
             | FLAG_GS_ADD_TRUNCATE
             | FLAG_GS_SUBTRACT_CEIL
             | FLAG_FRAMEBUFFER_ALPHA
-            | FLAG_SCREEN_CAPTURE;
+            | FLAG_SCREEN_CAPTURE
+            | FLAG_UV_ISLAND;
         if flags & !known != 0 || (flags & FLAG_TEXTURED != 0) != item.key.textured {
             return None;
         }

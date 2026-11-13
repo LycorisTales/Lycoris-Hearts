@@ -322,7 +322,7 @@ fn usa_hall_scalar_impulse_matches_independent_48000_sample_integer_oracle() {
     // uses chronological39-sample lists and separate network equations.
     // This qualifies our scalar law; it is not a measured-console waveform.
     // The oracle's SHA-256 of these samples is 840178122d32554d...; the pin
-    // below is the project digest of the same samples (fix log §139).
+    // below is the project digest of the same samples.
     let mut core = hall();
     let mut hash = Digest::new();
     let mut first = None;

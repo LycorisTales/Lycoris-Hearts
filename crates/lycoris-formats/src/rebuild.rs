@@ -215,18 +215,26 @@ fn sound_kind(kind: u32) -> Option<&'static seqw::SoundKind> {
 
 /// Disc 5 root entries that index another disc file from outside, beyond the
 /// sound and texture tables: the event files (186 low ids, 187 high ids),
-/// the PAF archive (203) and the other-data file (206).
-const OTHER_EXTERNAL_TABLES: [(u32, usize); 4] = [
+/// the message files (204, read by `ReadMessageData` from disc 5 slot 1), the
+/// PAF archive (203) and the other-data file (206).
+const OTHER_EXTERNAL_TABLES: [(u32, usize); 5] = [
     (186, 0),
     (187, 9),
+    (MESSAGE_DISC_FILE, MESSAGE_INDEX_SLOT),
     (paf::PAF_DISC_FILE, paf::PAF_INDEX_SLOT),
     (206, 25),
 ];
 
+/// The disc file holding the game's message files (Friends Book, books, item
+/// help, menus): `204@<n>`.
+pub const MESSAGE_DISC_FILE: u32 = 204;
+/// The disc-5 root entry indexing [`MESSAGE_DISC_FILE`].
+pub const MESSAGE_INDEX_SLOT: usize = 1;
+
 /// The disc-5 root entry holding the external Kods table that indexes
-/// `disk`'s members: the event files, the sound discs (`GetSoundDatas`), the
-/// texture banks (`GetTextureFileDatas`), the PAF archive and the other-data
-/// file.
+/// `disk`'s members: the event files, the message files, the sound discs
+/// (`GetSoundDatas`), the texture banks (`GetTextureFileDatas`), the PAF
+/// archive and the other-data file.
 pub fn external_table_entry(disk: DiskIndex) -> Option<usize> {
     if let Some(&(_, entry)) = OTHER_EXTERNAL_TABLES
         .iter()
@@ -342,7 +350,18 @@ fn locate_external(
         .ok_or_else(|| invalid("the index table is an empty slot of disc 5"))?;
     let kods = Kods::parse(&index, base)?;
     let slot = match member {
-        Member::Slot(slot) => slot,
+        Member::Slot(slot) => {
+            let members = kods.count.saturating_sub(1);
+            if slot >= members {
+                return Err(invalid(format!(
+                    "disc file {} has members 0 to {}; member {slot} is past the end of its \
+                     table (a new member is added with [[add]])",
+                    disk.0,
+                    members.saturating_sub(1)
+                )));
+            }
+            slot
+        }
         Member::Alias(alias) => {
             if !kods.has_second_table {
                 return Err(invalid("the index table has no alias table"));
@@ -357,7 +376,12 @@ fn locate_external(
     let span = kods
         .external_span(slot, size)?
         .filter(|span| !span.is_empty())
-        .ok_or_else(|| invalid("the member is empty; empty members are never filled"))?;
+        .ok_or_else(|| {
+            invalid(format!(
+                "member {slot} of disc file {} is empty (a new member is added with [[add]])",
+                disk.0
+            ))
+        })?;
     if span.end - span.start > limit as u64 {
         return Err(invalid("member exceeds byte budget"));
     }
@@ -545,15 +569,412 @@ pub fn add_entity_entry(
     })
 }
 
+/// Add entry `entry` to kind `kind` of entity file `disk`, as an `[[add]]`
+/// does: [`add_entity_entry`], with `alias` for the alias table battle sets
+/// carry. A battle set or sub-set (kinds 3 and 4,
+/// [`datacenter_writer::ALIASED_KINDS`]) needs one, since a battle finds its
+/// sets by alias (bits 6-11 name the model: `0x40` is model 1), and keeps an
+/// empty entry after it, the stop every shipped battle table has. A kind the
+/// character has no table for (Yuri's and Nogueira's battle sets) gets one in
+/// disc 5 when its region is empty.
+pub fn add_entity_entry_aliased(
+    source: &dyn AssetSource,
+    disk: DiskIndex,
+    kind: usize,
+    entry: usize,
+    piece: &[u8],
+    alias: Option<u32>,
+    limit: usize,
+) -> io::Result<Rebuild> {
+    let entity = datacenter::entity_for_disk(disk)
+        .ok_or_else(|| invalid("disk file is not an entity archive"))?;
+    let battle = datacenter_writer::ALIASED_KINDS.contains(&kind);
+    if battle && alias.is_none() {
+        return Err(invalid(format!(
+            "a battle set (kind {kind}) needs `alias`: battles find sets by it, and bits 6-11 \
+             name the model (0x40 is model 1)"
+        )));
+    }
+    if piece.len() > limit {
+        return Err(invalid("entry exceeds byte budget"));
+    }
+    let size = source.size(disk)?;
+    let index_size = source.size(DiskIndex(5))?;
+    let mut center = DataCenterWriter::new(read_disc5(source, limit)?, limit)?;
+    let tables = center
+        .entity_tables(entity)?
+        .ok_or_else(|| invalid("missing datacenter region"))?;
+    let new_table = tables.kinds.get(kind).is_some_and(Option::is_none);
+    let plan = datacenter_writer::plan_add_entries(
+        size,
+        &tables,
+        &[datacenter_writer::NewEntry {
+            kind,
+            entry,
+            content: piece,
+            trailing_empty: battle,
+            alias,
+        }],
+    )?;
+    center.set_entity_tables(entity, &plan.tables)?;
+    let mut notes = Vec::new();
+    if new_table {
+        notes.push(format!(
+            "the character had no kind {kind} table; disc 5 now has one"
+        ));
+    }
+    Ok(Rebuild {
+        changes: vec![
+            FileChange::new(disk, plan.splices, plan.contents),
+            FileChange::whole(DiskIndex(5), index_size, center.to_bytes()?),
+        ],
+        notes,
+    })
+}
+
+/// Add `piece` as the new thing `target` names, as an `[[add]]` does:
+/// - a sound clip, `sound:<kind>/<alias>` ([`add_sound`]);
+/// - an entity entry, `<disc>#<kind>.<entry>` ([`add_entity_entry_aliased`],
+///   with `alias` for battle sets);
+/// - a member of a file disc 5 indexes, `186@900`, `191@510` or an empty
+///   `192@88` ([`add_external`], with `alias` for a table that has an alias
+///   table);
+/// - an internal Kods slot below any of those or below a disc file,
+///   `186@500/20` ([`add_internal`]).
+///
+/// New models (`<disc>#0.<n>` built from another model) are
+/// [`add_entity_model`].
+pub fn add_target(
+    source: &dyn AssetSource,
+    target: &Target,
+    piece: &[u8],
+    alias: Option<u32>,
+    options: &ReplaceOptions<'_>,
+    limit: usize,
+) -> io::Result<Rebuild> {
+    if target
+        .steps()
+        .iter()
+        .any(|step| matches!(step, Step::Segment(_)))
+    {
+        return Err(segment_refused());
+    }
+    if let Target::Sound { kind, alias: clip } = target {
+        if alias.is_some() {
+            return Err(invalid(
+                "a sound clip is named by its alias (sound:<kind>/<alias>); `alias` is not used",
+            ));
+        }
+        return add_sound(source, *kind, *clip, piece, limit);
+    }
+    if !target.steps().is_empty() {
+        if alias.is_some() {
+            return Err(invalid(
+                "`alias` is for battle sets and indexed members, not internal slots",
+            ));
+        }
+        // `…/<slot>` takes the member as stored; `…/<slot>~0` takes it
+        // decompressed (an event script's inner Kods, as `mod event-import`
+        // writes it), stored as a one-block SLZ chain (mode 0, never
+        // compressed by the port) with its siblings' encryption.
+        let (slot, parent_steps, decoded) = match target.steps() {
+            [parent @ .., Step::Internal(slot)] => (*slot, parent, false),
+            [parent @ .., Step::Internal(slot), Step::Decompress(0)] => (*slot, parent, true),
+            _ => {
+                return Err(invalid(
+                    "an [[add]] names a new member: an internal slot (…/<slot>, or …/<slot>~0 \
+                     decompressed), an indexed member (<disc>@<member>), an entity entry \
+                     (<disc>#<kind>.<entry>) or a sound clip",
+                ));
+            }
+        };
+        let mut parent = target.clone();
+        match &mut parent {
+            Target::Vfs(address) => address.steps = parent_steps.to_vec(),
+            Target::External { steps, .. } => *steps = parent_steps.to_vec(),
+            Target::Sound { .. } => {}
+        }
+        if decoded {
+            let siblings = read_target(source, &parent, limit)?;
+            let encrypted = sibling_encryption(&siblings);
+            let block = slz::encode_block(piece, 0, encrypted)?;
+            return add_internal(source, &parent, slot, &block, options, limit);
+        }
+        return add_internal(source, &parent, slot, piece, options, limit);
+    }
+    match target {
+        Target::External { disk, member, .. } => {
+            add_external(source, *disk, *member, piece, alias, limit)
+        }
+        Target::Vfs(address) => match address.region {
+            Some((kind, Some(entry))) => {
+                add_entity_entry_aliased(source, address.disk, kind, entry, piece, alias, limit)
+            }
+            _ => Err(invalid(
+                "a disc file or a whole kind region is replaced, not added; add an entity entry \
+                 (<disc>#<kind>.<entry>), an indexed member (<disc>@<member>) or a slot \
+                 (…/<slot>)",
+            )),
+        },
+        Target::Sound { .. } => Err(invalid("a sound clip is added by its alias")),
+    }
+}
+
+/// Whether the SLZ members of the Kods `bytes` holds are encrypted (`SLE`):
+/// the first member that is an SLZ block says; unencrypted when none is.
+fn sibling_encryption(bytes: &[u8]) -> bool {
+    let Ok(kods) = Kods::parse(bytes, 0) else {
+        return false;
+    };
+    let Ok(slices) = kods.internal_slices() else {
+        return false;
+    };
+    slices
+        .iter()
+        .find_map(|slice| slz_header(&bytes[slice.offset..slice.offset + slice.bytes]))
+        .is_some_and(|header| header.encrypted)
+}
+
+/// Add internal slot `slot` to the Kods `parent` holds
+/// ([`kods::add_slot_splices`]: past the table, or a sentinel slot) and
+/// rebuild around it as a replacement of `parent` ([`replace_target`]): an
+/// event's outer Kods grows by one script (`186@500/20`), and the event
+/// member, the event file and disc 5's table move with it. A compressed
+/// parent is named decompressed (`…~0/<slot>`).
+pub fn add_internal(
+    source: &dyn AssetSource,
+    parent: &Target,
+    slot: usize,
+    piece: &[u8],
+    options: &ReplaceOptions<'_>,
+    limit: usize,
+) -> io::Result<Rebuild> {
+    if piece.is_empty() {
+        return Err(invalid("a new member needs at least one byte"));
+    }
+    if piece.len() > limit {
+        return Err(invalid("member exceeds byte budget"));
+    }
+    let bytes = read_target(source, parent, limit)?;
+    if bytes.get(..4) != Some(b"Kods") {
+        return Err(invalid(if slz_header(&bytes).is_some() {
+            format!(
+                "{parent} is compressed; name the slot in its decompressed block \
+                 ({parent}~0/{slot})"
+            )
+        } else {
+            format!("{parent} holds no Kods table to add slot {slot} to")
+        }));
+    }
+    let (splices, contents) = kods::add_slot_splices(&bytes, slot, piece)
+        .map_err(|error| invalid(format!("{parent}: {error}")))?;
+    let contents: Vec<&[u8]> = contents.iter().map(Vec::as_slice).collect();
+    let grown = kods::apply_splices(&bytes, &splices, &contents)?;
+    replace_target(source, parent, &grown, options, limit)
+}
+
+/// Add member `slot` to `disk`, a file disc 5 indexes from outside (events
+/// `186@900`, textures `191@510`, messages `204@61`), or fill a member that
+/// is empty inside the table (`192@88`). The piece is padded to the table's
+/// granule like [`replace_external`]'s.
+///
+/// - **Past the table's end:** the member goes where the terminator points
+///   (the end of the indexed data) and the table grows to it: the numbers
+///   between become empty members (zero-length spans at the old end, the shape
+///   ReMiX's own event table has) and a new terminator closes it.
+/// - **An empty member inside the table:** the bytes go at its position and
+///   every member after it moves; empty members before it stay where they are.
+///
+/// The table is rewritten in disc 5 and disc 5's root Kods moves every member
+/// after it ([`kods::replace_members_splices`]). Refused: a member that holds
+/// bytes (replace it), a sentinel slot, the sound discs (a clip is added by
+/// its alias, [`add_sound`]), and a table with an alias table without `alias`.
+pub fn add_external(
+    source: &dyn AssetSource,
+    disk: DiskIndex,
+    slot: usize,
+    piece: &[u8],
+    alias: Option<u32>,
+    limit: usize,
+) -> io::Result<Rebuild> {
+    let entry = external_table_entry(disk).ok_or_else(|| {
+        invalid(format!(
+            "disc file {} is not indexed from disc 5; name it as a file or a Kods member",
+            disk.0
+        ))
+    })?;
+    if seqw::SOUND_KINDS.iter().any(|kind| kind.disk == disk.0) {
+        return Err(invalid(
+            "a new sound clip is added by its alias (sound:<kind>/<alias>)",
+        ));
+    }
+    if piece.is_empty() || piece.len() > limit {
+        return Err(invalid("a new member must be 1 byte to the byte budget"));
+    }
+    let index = read_disc5(source, limit)?;
+    let root = Kods::parse(&index, 0)?;
+    let base = root
+        .internal_address(entry)?
+        .ok_or_else(|| invalid("the index table is an empty slot of disc 5"))?;
+    let table = KodsTable::read(&index, base)?;
+    let terminator = table
+        .first
+        .len()
+        .checked_sub(1)
+        .ok_or_else(|| invalid("the index table has no terminator slot"))?;
+    let (shift, sentinel) = (table.shift(), table.sentinel());
+    let end_value = table.first[terminator];
+    if end_value == sentinel {
+        return Err(invalid("the index table's terminator is a sentinel"));
+    }
+    match (&table.second, alias) {
+        (None, Some(_)) => {
+            return Err(invalid(format!(
+                "disc file {}'s index has no alias table; `alias` is not used",
+                disk.0
+            )));
+        }
+        (Some(_), None) => {
+            return Err(invalid(format!(
+                "disc file {}'s index has an alias table; the new member needs `alias`",
+                disk.0
+            )));
+        }
+        _ => {}
+    }
+    let shared = table
+        .first
+        .iter()
+        .filter(|&&value| value != sentinel && value != 0)
+        .map(|&value| (u64::from(value) << shift).trailing_zeros())
+        .min()
+        .unwrap_or(11)
+        .min(11);
+    let granule = 1u64 << shift.max(shared);
+    let padded = (piece.len() as u64).div_ceil(granule) * granule;
+    let units = padded >> shift;
+    let moved = |value: u32| -> io::Result<u32> {
+        u64::from(value)
+            .checked_add(units)
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|&value| value < sentinel)
+            .ok_or_else(|| invalid("the index table cannot hold the moved offsets"))
+    };
+    let mut grown = table.clone();
+    let mut notes = Vec::new();
+    let position = if slot < terminator {
+        let value = table.first[slot];
+        if value == sentinel {
+            return Err(invalid(format!(
+                "member {slot} of disc file {} is a sentinel slot; it cannot be filled",
+                disk.0
+            )));
+        }
+        if table.first[slot + 1] != value {
+            return Err(invalid(format!(
+                "member {slot} of disc file {} holds bytes; replace it instead",
+                disk.0
+            )));
+        }
+        let position = u64::from(value) << shift;
+        for (index, value) in grown.first.iter_mut().enumerate() {
+            if *value == sentinel {
+                continue;
+            }
+            let at = u64::from(*value) << shift;
+            if at > position || (at == position && index > slot) {
+                *value = moved(*value)?;
+            }
+        }
+        if let (Some(second), Some(alias)) = (&mut grown.second, alias) {
+            second[slot] = alias;
+        }
+        position
+    } else {
+        let position = u64::from(end_value) << shift;
+        if position > source.size(disk)? {
+            return Err(invalid(format!(
+                "disc file {}'s index ends past the file",
+                disk.0
+            )));
+        }
+        // Anything stored past the terminator's position (no shipped table
+        // has such a value) moves with the data after it.
+        for value in &mut grown.first[..terminator] {
+            if *value != sentinel && (u64::from(*value) << shift) > position {
+                *value = moved(*value)?;
+            }
+        }
+        let closing = grown.second.as_ref().map_or(0, |second| second[terminator]);
+        grown.first.truncate(terminator);
+        if let Some(second) = &mut grown.second {
+            second.truncate(terminator);
+        }
+        for _ in terminator..=slot {
+            grown.first.push(end_value);
+            if let Some(second) = &mut grown.second {
+                second.push(0);
+            }
+        }
+        grown.first.push(moved(end_value)?);
+        if let Some(second) = &mut grown.second {
+            second.push(closing);
+            if let Some(alias) = alias {
+                second[slot] = alias;
+            }
+        }
+        if slot > terminator {
+            notes.push(format!(
+                "members {terminator} to {} of disc file {} are empty",
+                slot - 1,
+                disk.0
+            ));
+        }
+        position
+    };
+    let mut content = piece.to_vec();
+    content.resize(
+        usize::try_from(padded).map_err(|_| invalid("member exceeds address space"))?,
+        0,
+    );
+    // The table's member in disc 5, with whatever followed the table kept.
+    let member = root
+        .internal_slices()?
+        .into_iter()
+        .find(|slice| slice.slot == entry)
+        .ok_or_else(|| invalid("the index table's slot is absent"))?;
+    let old_member = &index[member.offset..member.offset + member.bytes];
+    let mut new_member = grown.to_bytes()?;
+    new_member.extend_from_slice(old_member.get(table.byte_len()..).unwrap_or(&[]));
+    let (splices, contents) = kods::replace_members_splices(&index, &[(entry, new_member)])?;
+    Ok(Rebuild {
+        changes: vec![
+            FileChange::new(
+                disk,
+                vec![Splice {
+                    start: position,
+                    end: position,
+                    len: padded,
+                }],
+                vec![content],
+            ),
+            FileChange::new(DiskIndex(5), splices, contents),
+        ],
+        notes,
+    })
+}
+
 /// Add model `number` to entity file `disk`, built from model `from`: the new
 /// kind-0 entry is model `from`'s entry with its package (member 1) replaced
 /// by `package` (or `package` itself when it is a whole model entry, a Kods),
 /// so attributes, collision and the embedded animations are `from`'s; the
 /// field animations (kind 1) and the ambient set (kind 6) get copies of
 /// `from`'s entries under the same number, which loading model `number`
-/// needs. `number` must be odd (even numbers are battle variants), past every
-/// slot of those kinds (empty entries are never filled) and at most 254; no
-/// pack may already name it.
+/// needs, unless an entry of that kind is already there under `number`
+/// (added before the model, e.g. another character's field set, as ReMiX's
+/// Jack 45 has Ridley's): that one is kept. `number` must be odd (even
+/// numbers are battle variants), past every slot of kind 0 (empty entries are
+/// never filled) and at most 254; no pack may already name an entry it adds.
 ///
 /// With `battle`, model `from`'s battle sets are copied too (characters other
 /// than Jack, whose sets follow his weapon class). A battle looks a model's
@@ -612,10 +1033,18 @@ pub fn add_entity_model(
         replace_nested(&model, &[Step::Internal(1)], package, limit)?
     };
     let mut copies: Vec<(usize, Vec<u8>)> = Vec::new();
+    // Kind 1/6 entries the mod set already added under `number` are kept.
+    let mut kept: Vec<usize> = Vec::new();
     for kind in [1usize, 6] {
-        if tables.kinds.get(kind).is_some_and(Option::is_some)
-            && let Some(bytes) = entry_of(kind, from)?
+        if tables.kinds.get(kind).is_none_or(Option::is_none) {
+            continue;
+        }
+        if spans
+            .iter()
+            .any(|span| span.kind == kind && span.entry == number && span.end > span.start)
         {
+            kept.push(kind);
+        } else if let Some(bytes) = entry_of(kind, from)? {
             copies.push((kind, bytes));
         }
     }
@@ -623,7 +1052,9 @@ pub fn add_entity_model(
         let (Ok(number8), Ok(entity16)) = (u8::try_from(number), u16::try_from(entity)) else {
             return Err(invalid("the model number does not fit a pack alias"));
         };
-        for kind in [0u8, 1, 6] {
+        let added = std::iter::once(0usize).chain(copies.iter().map(|(kind, _)| *kind));
+        for kind in added {
+            let kind = u8::try_from(kind).map_err(|_| invalid("entity kind overflow"))?;
             if !packs
                 .copies(packing::alias(kind, number8, entity16))
                 .is_empty()
@@ -733,7 +1164,7 @@ pub fn add_entity_model(
     notes.insert(
         0,
         format!(
-            "model {number} added from model {from} (kind 0{}{})",
+            "model {number} added from model {from} (kind 0{}{}){}",
             copies
                 .iter()
                 .map(|(kind, _)| format!(", kind {kind}"))
@@ -742,7 +1173,10 @@ pub fn add_entity_model(
                 String::new()
             } else {
                 format!(", {} battle set entries", battle_sets.len())
-            }
+            },
+            kept.iter()
+                .map(|kind| format!("; kind {kind} entry {number} was added before it and is kept"))
+                .collect::<String>()
         ),
     );
     if entity != 1 && number > 63 {

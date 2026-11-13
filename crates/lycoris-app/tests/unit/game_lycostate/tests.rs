@@ -156,3 +156,28 @@ fn automatic_publish_budget_failure_leaves_no_fake_destination() {
     std::fs::remove_file(destination).expect("remove destination");
     std::fs::remove_dir(directory).expect("remove test directory");
 }
+
+#[test]
+fn a_finished_save_or_load_message_leaves_after_its_hold() {
+    let mut io = StateIo::new(None, false, None);
+    io.show_result("Saved state.lycostate".into());
+    assert!(!io.expire_result(Instant::now()), "a fresh result stays");
+    assert!(io.expire_result(Instant::now() + STATE_RESULT_HOLD));
+    assert_eq!(
+        io.message, None,
+        "running play shows nothing after the hold"
+    );
+
+    // Still paused: the pause hint comes back in its place.
+    io.manual_pause = true;
+    io.show_result(format!("State loaded · {PAUSE_HINT}"));
+    assert!(io.expire_result(Instant::now() + STATE_RESULT_HOLD));
+    assert_eq!(io.message.as_deref(), Some(PAUSE_HINT));
+
+    // A newer message (another save's progress) is not the timed one.
+    io.manual_pause = false;
+    io.show_result("Saved state.lycostate".into());
+    io.message = Some("Pausing to capture state…".into());
+    assert!(!io.expire_result(Instant::now() + STATE_RESULT_HOLD));
+    assert_eq!(io.message.as_deref(), Some("Pausing to capture state…"));
+}

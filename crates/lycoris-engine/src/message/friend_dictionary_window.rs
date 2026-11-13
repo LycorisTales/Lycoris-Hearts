@@ -42,6 +42,11 @@ pub struct FriendDictionarySnapshot {
     pub phase: DictionaryPhase,
     clock_bits: u32,
     entry_clock_bits: u32,
+    /// Ticks since the current view's entry began, never held at its end:
+    /// what the view's own change icons (CCampDispChangeIcon, windows of
+    /// their own whose loop runs from their Init) animate on.
+    #[serde(default)]
+    view_clock_bits: u32,
     pub outgoing_phase: Option<DictionaryPhase>,
     pub outgoing_character: Option<u16>,
     outgoing_clock_bits: u32,
@@ -80,6 +85,11 @@ impl FriendDictionarySnapshot {
     pub fn entry_clock(&self) -> f32 {
         f32::from_bits(self.entry_clock_bits)
     }
+    /// Ticks since the current view's entry began, never held at its end.
+    #[must_use]
+    pub fn view_clock(&self) -> f32 {
+        f32::from_bits(self.view_clock_bits)
+    }
     #[must_use]
     pub fn outgoing_clock(&self) -> f32 {
         f32::from_bits(self.outgoing_clock_bits)
@@ -93,6 +103,11 @@ pub struct FriendDictionaryWindow {
     pub phase: DictionaryPhase,
     clock_bits: u32,
     entry_clock_bits: u32,
+    /// Ticks since the current view's entry began, never held at its end:
+    /// what the view's own change icons (CCampDispChangeIcon, windows of
+    /// their own whose loop runs from their Init) animate on.
+    #[serde(default)]
+    view_clock_bits: u32,
     pub outgoing_phase: Option<DictionaryPhase>,
     pub outgoing_character: Option<u16>,
     outgoing_clock_bits: u32,
@@ -156,6 +171,7 @@ impl Default for FriendDictionaryWindow {
             phase: DictionaryPhase::WaitingFrame,
             clock_bits: 0.0f32.to_bits(),
             entry_clock_bits: 0.0f32.to_bits(),
+            view_clock_bits: 0.0f32.to_bits(),
             outgoing_phase: None,
             outgoing_character: None,
             outgoing_clock_bits: 0.0f32.to_bits(),
@@ -318,6 +334,7 @@ impl FriendDictionaryWindow {
         self.entry_clock_bits = (self.entry_clock() + sync.max(0.0))
             .min(TRANSITION_FRAMES)
             .to_bits();
+        self.view_clock_bits = (f32::from_bits(self.view_clock_bits) + sync.max(0.0)).to_bits();
         if self.outgoing_phase.is_some() {
             self.outgoing_clock_bits = (self.outgoing_clock() + sync.max(0.0)).to_bits();
             if self.outgoing_clock() >= TRANSITION_FRAMES {
@@ -341,6 +358,7 @@ impl FriendDictionaryWindow {
             DictionaryPhase::Loading => {
                 self.phase = DictionaryPhase::Entering;
                 self.entry_clock_bits = 0.0f32.to_bits();
+                self.view_clock_bits = 0.0f32.to_bits();
                 self.result = RESULT_RUNNING;
                 self.clock_bits = 0.0f32.to_bits();
                 // winFrameIn 3AB92C..3AB998 creates the top window, whose
@@ -765,6 +783,7 @@ impl FriendDictionaryWindow {
         self.phase = phase;
         self.clock_bits = 0.0f32.to_bits();
         self.entry_clock_bits = 0.0f32.to_bits();
+        self.view_clock_bits = 0.0f32.to_bits();
         // Init 3AAAA8 runs Update itself; nothing is pending.
         self.detail_message_delay = 0;
         if phase == DictionaryPhase::Detail {
@@ -828,6 +847,7 @@ impl FriendDictionaryWindow {
             phase: self.phase,
             clock_bits: self.clock_bits,
             entry_clock_bits: self.entry_clock_bits,
+            view_clock_bits: self.view_clock_bits,
             outgoing_phase: self.outgoing_phase,
             outgoing_character: self.outgoing_character,
             outgoing_clock_bits: self.outgoing_clock_bits,

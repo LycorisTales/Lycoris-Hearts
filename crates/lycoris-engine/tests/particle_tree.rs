@@ -186,7 +186,7 @@ fn displayed_map_constructs_runs_once_and_releases_particles_on_transition() -> 
         calls: 0,
     };
     let mut world = World::new(lycoris_core::GameBuild::Debug, PlaybackPolicy::default());
-    world.map.displayed = Some(6);
+    show_map(&mut world, 6);
     world.run_actors(&mut assets, 1.0)?;
     assert_eq!(world.particles.emitters.len(), 1);
     assert_eq!(world.subsystems.particle_births, 1);
@@ -194,14 +194,14 @@ fn displayed_map_constructs_runs_once_and_releases_particles_on_transition() -> 
     assert_eq!(assets.calls, 1);
     assert_eq!(world.subsystems.particle_births, 2);
     let random = world.particles.random().parts();
-    world.map.displayed = Some(7);
+    show_map(&mut world, 7);
     world.run_actors(&mut assets, 1.0)?;
     assert!(world.particles.emitters.is_empty());
     assert!(world.particles.engines.is_empty());
     assert!(world.map_particle_owner.is_none());
     assert_eq!(world.particles.random().parts(), random);
     world.policy.particle_authored_map_frames = false;
-    world.map.displayed = Some(6);
+    show_map(&mut world, 6);
     world.run_actors(&mut assets, 1.0)?;
     assert!(world.map_particle_owner.is_none());
     assert!(world.particles.emitters.is_empty());
@@ -419,7 +419,7 @@ fn a_map_transition_renumbers_the_actor_trees_that_survive_it() -> io::Result<()
         diagnostics: Vec::new(),
     }));
     let mut world = World::new(lycoris_core::GameBuild::Debug, PlaybackPolicy::default());
-    world.map.displayed = Some(6);
+    show_map(&mut world, 6);
     world.run_actors(&mut assets, 1.0)?;
     assert_eq!(world.particles.emitters.len(), 2);
 
@@ -456,7 +456,7 @@ fn a_map_transition_renumbers_the_actor_trees_that_survive_it() -> io::Result<()
             particle_pose_sample: u64::MAX,
         });
 
-    world.map.displayed = Some(7);
+    show_map(&mut world, 7);
     world.run_actors(&mut assets, 1.0)?;
     assert!(world.map_particle_owner.is_none());
     assert_eq!(
@@ -477,5 +477,68 @@ fn a_map_transition_renumbers_the_actor_trees_that_survive_it() -> io::Result<()
                 .contains(&index)
         );
     }
+    Ok(())
+}
+
+/// The map displayed and held in slot 0 (loaded raw, so no attached-map
+/// stage asks this fixture for RBAD metadata). A map particle tree lives
+/// only while a slot holds its map.
+fn show_map(world: &mut lycoris_engine::world::World, map: u32) {
+    use lycoris_engine::background::{BackgroundSlot, BackgroundSlots};
+    world.map.displayed = Some(map);
+    world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|index| BackgroundSlot {
+        map: if index == 0 { map as u16 } else { 0 },
+        status: if index == 0 { 4 } else { 0 },
+        flags: 0,
+        resource: (index == 0).then_some(lycoris_engine::world::MapResource {
+            map,
+            serial: u64::from(map),
+            disk: None,
+        }),
+    }));
+}
+
+/// DeleteData (USA 275150) deletes the slot's tree with its particle engines:
+/// the picture may still name the map, but no slot holds it.
+#[test]
+fn a_deleted_map_slot_takes_its_particles_with_it() -> io::Result<()> {
+    use lycoris_engine::world::{EventAssets, MapParticlePack, PlaybackPolicy, World};
+    use std::sync::Arc;
+    struct Assets(Arc<MapParticlePack>);
+    impl EventAssets for Assets {
+        fn map_particle_pack(&mut self, map: u32) -> io::Result<Option<Arc<MapParticlePack>>> {
+            Ok((map == 6).then(|| Arc::clone(&self.0)))
+        }
+    }
+    let mut assets = Assets(Arc::new(MapParticlePack {
+        camera_hierarchy: None,
+        map: 6,
+        source_address: "fixture/3~0".to_owned(),
+        content_digest: "fixture".to_owned(),
+        package: Arc::from(Vec::new()),
+        animation: None,
+        names: Vec::new(),
+        visibility_nodes: Vec::new(),
+        tree: vec![emitter(37, false, -1)?],
+        materials: vec![None],
+        diagnostics: Vec::new(),
+    }));
+    let mut world = World::new(lycoris_core::GameBuild::Debug, PlaybackPolicy::default());
+    show_map(&mut world, 6);
+    world.run_actors(&mut assets, 1.0)?;
+    assert_eq!(world.particles.emitters.len(), 1);
+    world.map.slots =
+        lycoris_engine::background::BackgroundSlots::from_slots(std::array::from_fn(|_| {
+            lycoris_engine::background::BackgroundSlot {
+                map: 0,
+                status: 0,
+                flags: 0,
+                resource: None,
+            }
+        }));
+    assert_eq!(world.map.displayed, Some(6));
+    world.run_actors(&mut assets, 1.0)?;
+    assert!(world.map_particle_owner.is_none());
+    assert!(world.particles.emitters.is_empty());
     Ok(())
 }

@@ -170,9 +170,18 @@ fn a_new_entity_entry_goes_at_the_end_of_its_kind() -> io::Result<()> {
         &rebuilt[seven.start as usize..seven.end as usize],
         &[7u8; 2048][..]
     );
-    // Refused: a number the kind has, and a kind with no region.
+    // Refused: a number the kind has, and a kind whose region holds bytes
+    // no table lists.
     assert!(plan_add_entry(file.len() as u64, &tables, 0, 1, b"x").is_err());
-    assert!(plan_add_entry(file.len() as u64, &tables, 1, 0, b"x").is_err());
+    let mut unlisted = tables.clone();
+    unlisted.kinds[7] = None;
+    assert!(plan_add_entry(file.len() as u64, &unlisted, 7, 1, b"x").is_err());
+    // A kind with an empty region and no table gets one.
+    let plan = plan_add_entry(file.len() as u64, &tables, 1, 0, b"x")?;
+    assert_eq!(
+        plan.tables.kinds[1].as_ref().map(|t| t.first.clone()),
+        Some(vec![0, 1])
+    );
     Ok(())
 }
 
@@ -328,7 +337,7 @@ fn nested_replacement_swaps_whole_members_and_refuses_segments() -> io::Result<(
     Ok(())
 }
 
-mod phase3 {
+mod spliced_members {
     use super::{disc5, empty_group, internal, jack_file, jack_group};
     use lycoris_core::DiskIndex;
     use lycoris_formats::{
@@ -603,7 +612,7 @@ mod phase3 {
     }
 }
 
-mod phase4 {
+mod clips_and_banks {
     use super::table;
     use lycoris_core::DiskIndex;
     use lycoris_formats::{
@@ -853,6 +862,361 @@ mod phase4 {
         assert_eq!(blocks, vec![b"a new FIS page".to_vec()]);
         // Stored (mode 0), never compressed by the port.
         assert_eq!(slz::Header::parse(&bank[2048..])?.mode, 0);
+        Ok(())
+    }
+}
+
+/// New members of indexed files, new internal slots, message files
+/// in disc 204 and battle-set tables for characters without one.
+mod added_members {
+    use super::{disc5, empty_group, jack_file, jack_group, table};
+    use lycoris_core::DiskIndex;
+    use lycoris_formats::{
+        datacenter::DataCenter,
+        datacenter_writer::DataCenterWriter,
+        kods::{Kods, KodsTable},
+        rebuild::{self, ReplaceOptions, Target},
+        slz,
+        source::AssetSource,
+        spliced::SplicedFile,
+    };
+    use std::{collections::BTreeMap, io};
+
+    #[derive(Clone, Debug)]
+    struct Discs(BTreeMap<u32, Vec<u8>>);
+    impl AssetSource for Discs {
+        fn indices(&self) -> Vec<DiskIndex> {
+            self.0.keys().map(|&disk| DiskIndex(disk)).collect()
+        }
+        fn size(&self, index: DiskIndex) -> io::Result<u64> {
+            self.0
+                .get(&index.0)
+                .map(|bytes| bytes.len() as u64)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing disc"))
+        }
+        fn read_range(&self, index: DiskIndex, offset: u64, length: u64) -> io::Result<Vec<u8>> {
+            let bytes = self
+                .0
+                .get(&index.0)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "missing disc"))?;
+            Ok(bytes[offset as usize..(offset + length) as usize].to_vec())
+        }
+    }
+
+    fn apply(source: &Discs, rebuild: rebuild::Rebuild) -> io::Result<Discs> {
+        let mut out = source.clone();
+        for change in rebuild.changes {
+            let spliced = SplicedFile::identity(source.size(change.disk)?)
+                .splice(&change.splices, change.contents)?;
+            let len = spliced.len();
+            out.0
+                .insert(change.disk.0, spliced.read(source, change.disk, 0, len)?);
+        }
+        Ok(out)
+    }
+
+    fn sectors(fills: &[(u8, usize)]) -> Vec<u8> {
+        fills
+            .iter()
+            .flat_map(|&(fill, count)| std::iter::repeat_n(fill, count * 2048))
+            .collect()
+    }
+
+    /// A Kods header whose count is `count` (the `table` helper counts every
+    /// value, second-table values included).
+    fn header(control: u32, values: &[u32], count: usize) -> Vec<u8> {
+        let mut out = table(control, values);
+        out[4..8].copy_from_slice(&(control | count as u32).to_le_bytes());
+        out
+    }
+
+    /// An event's outer Kods (width 4, shift 2): slot 0 a sentinel, then the
+    /// scripts, each an SLZ block; the member is padded to a sector.
+    fn event(scripts: &[&[u8]]) -> io::Result<Vec<u8>> {
+        let mut values = vec![0xffff_ffffu32];
+        let mut payload = Vec::new();
+        for script in scripts {
+            values.push((payload.len() / 4) as u32);
+            payload.extend(slz::encode_block(script, 0, false)?);
+            payload.resize(payload.len().next_multiple_of(4), 0);
+        }
+        let mut out = header(0x0002_0000, &values, values.len());
+        out.extend(payload);
+        out.resize(out.len().next_multiple_of(2048), 0);
+        Ok(out)
+    }
+
+    /// Disc 5 with: entry 0 the event table of disc 186 (members 0 and 2
+    /// hold events, 1 is empty), entry 1 the message table of disc 204
+    /// (16-bit, members 0 to 2), entry 11 texture bank 0 (disc 189, with an
+    /// alias table), and the entity groups (Jack) at entries 2 to 6.
+    fn discs() -> io::Result<Discs> {
+        let groups = [
+            jack_group(),
+            empty_group(),
+            empty_group(),
+            empty_group(),
+            empty_group(),
+        ];
+        let entity_index = disc5(&groups)?;
+        let root = Kods::parse(&entity_index, 0)?;
+        let mut members: Vec<Vec<u8>> = (0..32u8).map(|entry| vec![entry; 8]).collect();
+        for member in root.internal_slices()? {
+            if (2..7).contains(&member.slot) {
+                members[member.slot] =
+                    entity_index[member.offset..member.offset + member.bytes].to_vec();
+            }
+        }
+        let event_a = event(&[b"script A1", b"script A2"])?;
+        let event_c = event(&[b"script C1"])?;
+        let a_sectors = (event_a.len() / 2048) as u32;
+        let c_sectors = (event_c.len() / 2048) as u32;
+        members[0] = header(
+            0x000b_0000,
+            &[0, a_sectors, a_sectors, a_sectors + c_sectors],
+            4,
+        );
+        members[1] = header(0x001b_0000, &[0, 1, 3, 4], 4);
+        members[11] = header(0x200b_0000, &[0, 1, 2, 0x11, 0x22, 0], 3);
+        let mut values = Vec::new();
+        let mut payload = Vec::new();
+        for member in &members {
+            values.push((payload.len() / 4) as u32);
+            payload.extend_from_slice(member);
+            payload.resize(payload.len().next_multiple_of(4), 0);
+        }
+        let mut index = header(0x0002_0000, &values, values.len());
+        index.extend(payload);
+        index.resize(index.len().next_multiple_of(2048), 0);
+        let mut events = event_a;
+        events.extend(event_c);
+        Ok(Discs(BTreeMap::from([
+            (5, index),
+            (186, events),
+            (189, sectors(&[(0x11, 1), (0x22, 1)])),
+            (204, sectors(&[(0x40, 1), (0x41, 2), (0x42, 1)])),
+            (1207, jack_file()),
+        ])))
+    }
+
+    fn read(source: &Discs, target: &str) -> io::Result<Vec<u8>> {
+        rebuild::read_target(source, &target.parse()?, 1 << 20)
+    }
+
+    fn add(source: &Discs, target: &str, piece: &[u8], alias: Option<u32>) -> io::Result<Discs> {
+        let rebuild = rebuild::add_target(
+            source,
+            &target.parse()?,
+            piece,
+            alias,
+            &ReplaceOptions::default(),
+            1 << 20,
+        )?;
+        apply(source, rebuild)
+    }
+
+    fn padded(piece: &[u8], to: usize) -> Vec<u8> {
+        let mut out = piece.to_vec();
+        out.resize(out.len().next_multiple_of(to), 0);
+        out
+    }
+
+    #[test]
+    fn a_member_past_the_table_grows_it_and_reads_back() -> io::Result<()> {
+        let source = discs()?;
+        let unchanged = ["186@0", "186@2", "204@1", "189@1", "1207#7.0"];
+        let error = read(&source, "186@9")
+            .err()
+            .ok_or_else(|| io::Error::other("past the end"))?;
+        assert!(error.to_string().contains("[[add]]"), "{error}");
+        let piece = vec![0x99; 3000];
+        let modded = add(&source, "186@9", &piece, None)?;
+        assert_eq!(read(&modded, "186@9")?, padded(&piece, 2048));
+        for target in unchanged {
+            assert_eq!(read(&modded, target)?, read(&source, target)?, "{target}");
+        }
+        // Members 3 to 8 are empty, at the old end; the table ends at the
+        // new end of the file.
+        let index = &modded.0[&5];
+        let base = Kods::parse(index, 0)?
+            .internal_address(0)?
+            .ok_or_else(|| io::Error::other("no event table"))?;
+        let events = KodsTable::read(index, base)?;
+        assert_eq!(events.first.len(), 11);
+        let end = (source.0[&186].len() / 2048) as u32;
+        assert!(events.first[3..=9].iter().all(|&value| value == end));
+        assert_eq!(events.first[10], end + 2);
+        assert_eq!(modded.0[&186].len(), source.0[&186].len() + 4096);
+        for empty in 3..9 {
+            let error = read(&modded, &format!("186@{empty}"))
+                .err()
+                .ok_or_else(|| io::Error::other("empty"))?;
+            assert!(error.to_string().contains("empty"), "{error}");
+        }
+        // A second add fills an empty member inside the grown table.
+        let again = add(&modded, "186@4", b"four", None)?;
+        assert_eq!(read(&again, "186@4")?, padded(b"four", 2048));
+        assert_eq!(read(&again, "186@9")?, padded(&piece, 2048));
+        assert!(read(&again, "186@3").is_err() && read(&again, "186@5").is_err());
+        // A member holding bytes is refused.
+        let error = add(&source, "186@0", b"x", None)
+            .err()
+            .ok_or_else(|| io::Error::other("holds bytes"))?;
+        assert!(error.to_string().contains("replace"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_empty_member_inside_the_table_is_filled() -> io::Result<()> {
+        let source = discs()?;
+        assert!(read(&source, "186@1").is_err());
+        let piece = vec![0x55; 5000];
+        let modded = add(&source, "186@1", &piece, None)?;
+        assert_eq!(read(&modded, "186@1")?, padded(&piece, 2048));
+        assert_eq!(read(&modded, "186@0")?, read(&source, "186@0")?);
+        assert_eq!(read(&modded, "186@2")?, read(&source, "186@2")?);
+        assert_eq!(modded.0[&186].len(), source.0[&186].len() + 6144);
+        Ok(())
+    }
+
+    #[test]
+    fn a_new_script_grows_the_event_and_reads_back() -> io::Result<()> {
+        let source = discs()?;
+        // Stored as given (an SLZ block), and decompressed (`~0`).
+        let block = slz::encode_block(b"script A3", 0, false)?;
+        let modded = add(&source, "186@0/3", &block, None)?;
+        assert_eq!(&read(&modded, "186@0/3")?[..block.len()], block.as_slice());
+        assert_eq!(read(&modded, "186@0/3~0")?, b"script A3");
+        for target in ["186@0/1~0", "186@0/2~0", "186@2/1~0"] {
+            assert_eq!(read(&modded, target)?, read(&source, target)?, "{target}");
+        }
+        let decoded = add(&modded, "186@0/5~0", b"script A5", None)?;
+        assert_eq!(read(&decoded, "186@0/5~0")?, b"script A5");
+        assert_eq!(read(&decoded, "186@0/3~0")?, b"script A3");
+        assert!(read(&decoded, "186@0/4").is_err(), "slot 4 is a sentinel");
+        let stored = slz::Header::parse(&read(&decoded, "186@0/5")?)?;
+        assert_eq!((stored.mode, stored.encrypted), (0, false));
+        // A slot holding a script is refused; so is a compressed parent.
+        assert!(add(&source, "186@0/1", &block, None).is_err());
+        let error = add(&source, "186@0/1/0", b"x", None)
+            .err()
+            .ok_or_else(|| io::Error::other("compressed"))?;
+        assert!(error.to_string().contains("~0"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn message_files_of_disc_204_are_members() -> io::Result<()> {
+        let source = discs()?;
+        assert_eq!(rebuild::external_table_entry(DiskIndex(204)), Some(1));
+        assert!(rebuild::indexed_by_disc5(DiskIndex(204)));
+        assert_eq!(read(&source, "204@1")?, vec![0x41; 4096]);
+        let options = ReplaceOptions::default();
+        let rebuilt = rebuild::replace_target(
+            &source,
+            &"204@1".parse::<Target>()?,
+            &[0x77; 7000],
+            &options,
+            1 << 20,
+        )?;
+        let modded = apply(&source, rebuilt)?;
+        assert_eq!(read(&modded, "204@1")?, padded(&[0x77; 7000], 2048));
+        assert_eq!(read(&modded, "204@0")?, vec![0x40; 2048]);
+        assert_eq!(read(&modded, "204@2")?, vec![0x42; 2048]);
+        // Disc 5 indexes 204, so it is never replaced whole.
+        let error = rebuild::replace_target(&source, &"204".parse()?, b"x", &options, 1 << 20)
+            .err()
+            .ok_or_else(|| io::Error::other("whole 204"))?;
+        assert!(error.to_string().contains("disc 5"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_alias_table_needs_an_alias() -> io::Result<()> {
+        let source = discs()?;
+        assert!(add(&source, "189@2", b"page", None).is_err());
+        let modded = add(&source, "189@2", b"page", Some(0x33))?;
+        assert_eq!(read(&modded, "189@2")?, padded(b"page", 2048));
+        let index = &modded.0[&5];
+        let base = Kods::parse(index, 0)?
+            .internal_address(11)?
+            .ok_or_else(|| io::Error::other("no texture table"))?;
+        assert_eq!(
+            KodsTable::read(index, base)?.second,
+            Some(vec![0x11, 0x22, 0x33, 0])
+        );
+        // No alias table, no alias.
+        assert!(add(&source, "186@5", b"x", Some(1)).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn a_battle_set_starts_a_table_the_character_lacked() -> io::Result<()> {
+        let source = discs()?;
+        // The fixture has no kind 3 or 4 table and empty regions for them.
+        let error = add(&source, "1207#3.1", &[3; 3000], None)
+            .err()
+            .ok_or_else(|| io::Error::other("no alias"))?;
+        assert!(error.to_string().contains("alias"), "{error}");
+        let modded = add(&source, "1207#3.1", &[3; 3000], Some(0x40))?;
+        let modded = add(&modded, "1207#4.1", &[4; 100], Some(0x40))?;
+        assert_eq!(read(&modded, "1207#3.1")?, padded(&[3; 3000], 2048));
+        assert_eq!(read(&modded, "1207#4.1")?, padded(&[4; 100], 2048));
+        for target in ["1207#0.0", "1207#0.1", "1207#7.0"] {
+            assert_eq!(read(&modded, target)?, read(&source, target)?, "{target}");
+        }
+        let mut writer = DataCenterWriter::new(modded.0[&5].clone(), 1 << 20)?;
+        let tables = writer
+            .entity_tables(1)?
+            .ok_or_else(|| io::Error::other("no tables"))?;
+        for kind in [3, 4] {
+            let table = tables.kinds[kind]
+                .as_ref()
+                .ok_or_else(|| io::Error::other("no table"))?;
+            assert_eq!(table.flags, 0x601b_0000, "kind {kind}");
+            assert_eq!(table.second, Some(vec![0, 0x40, 0, 0]), "kind {kind}");
+            assert_eq!(table.first[..2], [0, 0], "kind {kind}");
+            assert_eq!(
+                table.first[2], table.first[3],
+                "an empty entry stops the walk"
+            );
+        }
+        // The decoder the game uses finds the sets.
+        let mut center = DataCenter::load(&modded, 1 << 20)?;
+        let regions = center.regions(1, modded.size(DiskIndex(1207))?)?;
+        let kind3 = regions
+            .iter()
+            .find(|region| region.kind == 3)
+            .ok_or_else(|| io::Error::other("no kind 3"))?;
+        assert!(
+            kind3
+                .entries
+                .iter()
+                .any(|entry| entry.slot == 1 && entry.bytes == 4096)
+        );
+        // The other entries of disc 5 keep their bytes (the last one up to
+        // the sector padding after it).
+        let trimmed = |bytes: &[u8]| -> Vec<u8> {
+            let end = bytes
+                .iter()
+                .rposition(|&byte| byte != 0)
+                .map_or(0, |at| at + 1);
+            bytes[..end].to_vec()
+        };
+        let old = Kods::parse(&source.0[&5], 0)?.internal_slices()?;
+        let new = Kods::parse(&modded.0[&5], 0)?.internal_slices()?;
+        for (a, b) in old
+            .iter()
+            .zip(&new)
+            .filter(|(a, _)| a.slot < 2 || a.slot > 6)
+        {
+            assert_eq!(
+                trimmed(&source.0[&5][a.offset..a.offset + a.bytes]),
+                trimmed(&modded.0[&5][b.offset..b.offset + b.bytes]),
+                "disc 5 entry {}",
+                a.slot
+            );
+        }
         Ok(())
     }
 }

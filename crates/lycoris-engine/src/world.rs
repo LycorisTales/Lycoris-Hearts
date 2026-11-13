@@ -936,6 +936,14 @@ pub trait EventAssets {
     /// and must never take the fixture provider's immediate-completion policy.
     /// `wait` rehydrates an already-ready owner or a recorded replay boundary;
     /// it may hold host time, never execute an extra Run.
+    /// The displayed map's host data while no slot holds it: DeleteData
+    /// emptied its slot, and the picture and the per-map answers keyed on the
+    /// displayed map still name it until the next swap. A live session still
+    /// holds that data; a restored one prepares it here, before the Run.
+    fn require_displayed_map(&mut self, _map: u32) -> io::Result<()> {
+        Ok(())
+    }
+
     fn poll_map_preparation(
         &mut self,
         resource: MapResource,
@@ -1514,6 +1522,14 @@ pub trait EventAssets {
 
     fn map_environment_colour(&mut self, _map: u32) -> io::Result<Option<u32>> {
         Ok(None)
+    }
+
+    /// CBackGround::AttachData_Main 275A80..275A98: false when the map's
+    /// slot-4 SAF creates no controllers (CSafController::CreateControllers
+    /// 22AAF0 needs an `HFAS` segment of version 9), so the attach fails and
+    /// the caller deletes the slot. A map without slot 4 attaches.
+    fn map_animation_attaches(&mut self, _map: u32) -> io::Result<bool> {
+        Ok(true)
     }
 
     /// None is unprepared; PreparedRbad::Absent proves native raw-pointer absence.
@@ -3230,6 +3246,11 @@ pub struct World {
     /// camp's Load row offers Save as well ([`World::set_camp_save`]). Set
     /// before the first Run; checkpoints leave it with the live host session.
     pub(crate) camp_save: bool,
+    /// Host launch choice, not game state: mod feature `global-friend-exp`,
+    /// the percent of a won battle's EXP that every recruited friend outside
+    /// the party also gets, `None` when off ([`World::set_global_friend_exp`]).
+    /// Set before the first Run; checkpoints leave it with the live host session.
+    pub(crate) global_friend_exp: Option<u32>,
     /// Host window, not game state: how far the shown picture extends past
     /// the camera's own window, across and down ([`World::set_view_extent`]).
     /// Checkpoints leave it with the live host session.
@@ -3694,6 +3715,7 @@ impl World {
             #[cfg(feature = "step2-debug")]
             debug_menu_enabled: true,
             camp_save: false,
+            global_friend_exp: None,
             view_extent: [1.0; 2],
             application: application::ApplicationTasks::default(),
             game_mode: game_mode::GameMode::default(),
@@ -15716,6 +15738,7 @@ impl World {
         };
         self.attach_graphs[index].posed_this_run = false;
         self.pose_attach_graph(index, root)?;
+        self.turn_attach_graph_head(index);
         let answer = self
             .attach_graphs
             .get_mut(index)
@@ -15727,10 +15750,9 @@ impl World {
                     skeleton.world(node)
                 }
             });
-        // Later readers this Run pose the graph under their own root.
-        if made_root.is_some() {
-            self.attach_graphs[index].posed_this_run = false;
-        }
+        // Later readers this Run pose the graph again: under their own root,
+        // and unturned for the head-look stage's chain.
+        self.attach_graphs[index].posed_this_run = false;
 
         // Host diagnostics only, like `LYCORIS_ANIMATION_PROBE`: read once and
         // never part of a Run's state, a report or a digest.
@@ -16187,6 +16209,79 @@ impl World {
         }
         graph.posed_this_run = true;
         Ok(())
+    }
+
+    /// CCharacterOption::InverseKinematics (USA 29C6E0) writes the turned
+    /// LOOK chain into the character's hierarchy, so a character hung below
+    /// it, a sword in the hand, follows the turned body. The renderer turns
+    /// the drawn body the same way (`published.rs`); this is that solve on
+    /// the attach graph's pose. The head-look stage reads its own chain from
+    /// the unturned pose, so the caller re-poses the graph for later readers.
+    fn turn_attach_graph_head(&mut self, index: usize) {
+        use crate::head_look::{ChainJoint, HeadLookOutput, MAX_JOINTS};
+        let Some(graph) = self.attach_graphs.get_mut(index) else {
+            return;
+        };
+        let Some(actor) = self.actors.get(graph.actor) else {
+            return;
+        };
+        let look_name = look_bone_name();
+        let Some(look) = graph
+            .names
+            .iter()
+            .position(|name| *name == look_name && name[0] != 0)
+        else {
+            return;
+        };
+        let Some(skeleton) = graph.skeleton.as_mut() else {
+            return;
+        };
+        if actor.clone_of.is_some() {
+            // A clone carries its master's solved rotations, nearest first.
+            let mut node = skeleton.parent(look);
+            for joint in actor.head_look_output.joints() {
+                let Some(current) = node else { break };
+                skeleton.set_rotation(current as usize, joint.rotation);
+                node = skeleton.parent(current as usize);
+            }
+            return;
+        }
+        if actor.head_look.flags & crate::head_look::flags::IK_ENABLED == 0 {
+            return;
+        }
+        let Some(attributes) = actor.look_attributes else {
+            return;
+        };
+        let mut chain = [ChainJoint {
+            node: 0,
+            rotation: [0., 0., 0., 1.],
+        }; MAX_JOINTS];
+        let mut length = 0usize;
+        let mut node = skeleton.parent(look);
+        while length < usize::from(attributes.joints).min(MAX_JOINTS) {
+            let Some(current) = node else { break };
+            chain[length] = ChainJoint {
+                node: current,
+                rotation: skeleton.node_rotation(current as usize),
+            };
+            length += 1;
+            node = skeleton.parent(current as usize);
+        }
+        let mut output = HeadLookOutput::new();
+        // The head-look stage notes a refused solve; the pose stays unturned.
+        if crate::head_look::solve_chain(
+            actor.head_look.current,
+            &attributes,
+            &chain[..length],
+            &mut output,
+        )
+        .is_err()
+        {
+            return;
+        }
+        for joint in output.joints() {
+            skeleton.set_rotation(joint.node as usize, joint.rotation);
+        }
     }
 
     // -----------------------------------------------------------------------

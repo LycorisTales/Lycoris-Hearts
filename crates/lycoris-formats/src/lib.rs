@@ -25,6 +25,7 @@ pub mod gs;
 pub mod gs_frame;
 mod gs_tables;
 pub mod iso;
+pub mod item_names;
 pub mod item_parameters;
 pub mod kods;
 pub mod lens_flare;

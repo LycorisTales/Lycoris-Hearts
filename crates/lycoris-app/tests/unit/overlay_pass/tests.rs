@@ -114,7 +114,7 @@ fn the_order_check_accepts_the_engine_order_and_names_a_violation() {
     assert!(verify_order(&[item(55, 0), item(50, 1), item(10, 2)]).is_ok());
     assert!(verify_order(&[item(50, 0), item(50, 1)]).is_ok());
     // A shared key draws in emission order and is counted, not refused: a
-    // refused overlay holds the game on its last picture (§156).
+    // refused overlay holds the game on its last picture.
     assert_eq!(
         verify_order(&[item(50, 1), item(50, 1), item(10, 2)]).ok(),
         Some(1)

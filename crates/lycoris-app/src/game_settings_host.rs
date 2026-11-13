@@ -33,6 +33,9 @@ impl AudioSourceValidation {
 /// Speaker Settings' BGM fade, per 60 Hz menu tick: 30 ticks either way.
 const MUSIC_DUCK_STEP: f32 = 1.0 / 30.0;
 
+/// The most 60 Hz menu ticks one frame catches up; a longer stall is dropped.
+const SETTINGS_CATCH_UP_TICKS: u32 = 4;
+
 pub(super) fn append_navigation_events(events: &mut Vec<egui::Event>, previous: u16, held: u16) {
     for (bit, key) in [
         (16, egui::Key::ArrowUp),
@@ -1191,7 +1194,7 @@ impl Game {
             }
             SettingsOutcome::ReturnToCaller => {
                 // The Camp music hold's tail still has to play once the caller
-                // resumes; pictures lead it instead of freezing (fix log §144).
+                // resumes; pictures lead it instead of freezing.
                 if session.caller() == SettingsCaller::Camp
                     && let Some(runtime) = &self.runtime
                 {
@@ -1249,7 +1252,18 @@ impl Game {
         }
         if self.settings_session.is_some() {
             self.refresh_settings_output_status();
-            for _ in 0..8 {
+            // A stall longer than a few ticks (switching the text font
+            // rebuilds every glyph) is dropped, not caught up. The audio
+            // service renders a tick only once it is published, so it stalled
+            // with Settings; publishing the missed ticks in a burst would put
+            // the service that far behind every later sound for good (user,
+            // 2026-11-12: the menu sounds fell out of step after a few font
+            // switches). Short hitches, a 30 fps frame included, still catch up.
+            let tick = Duration::from_nanos(16_666_667);
+            if now > self.settings_audio_next_tick + tick * SETTINGS_CATCH_UP_TICKS {
+                self.settings_audio_next_tick = now;
+            }
+            for _ in 0..SETTINGS_CATCH_UP_TICKS {
                 if now < self.settings_audio_next_tick {
                     break;
                 }
@@ -1263,7 +1277,7 @@ impl Game {
                         audio.finish();
                     }
                 }
-                self.settings_audio_next_tick += Duration::from_nanos(16_666_667);
+                self.settings_audio_next_tick += tick;
             }
         }
         if self.settings_finishing.is_some()

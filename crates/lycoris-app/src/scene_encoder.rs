@@ -4,8 +4,8 @@
 //! wgpu encodes the recorded passes into backend commands at `finish`, so a
 //! heavy picture's finish took 15–22 ms on the main thread. A scene past
 //! [`GROUPS_PER_CHUNK`] colour groups is split at group boundaries and its
-//! segments finish on workers. On by default since 2026-11-04 (fix log
-//! §136): captured pictures are identical, and the Archdemon orbs map's and
+//! segments finish on workers. On by default since 2026-11-04: captured
+//! pictures are identical, and the Archdemon orbs map's and
 //! Ridley's heaviest pictures take 23 and 18 ms instead of 39 and 21.
 //! `LYCORIS_PARALLEL_SCENE_FINISH=0` finishes every scene on the calling
 //! thread, as before.

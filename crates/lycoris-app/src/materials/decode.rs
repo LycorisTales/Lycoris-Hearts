@@ -73,7 +73,7 @@ pub struct PreparedMaterials {
     digest: u64,
     entries: Vec<(Reference, PreparedImage)>,
     /// Unswizzled indices of the textures a palette morph can change, so a
-    /// live palette costs a lookup on the presentation thread (fix log §140).
+    /// live palette costs a lookup on the presentation thread.
     planes: Vec<(Reference, Vec<u8>)>,
     pixels: usize,
     stats: PredecodeStats,

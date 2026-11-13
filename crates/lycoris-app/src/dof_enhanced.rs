@@ -11,8 +11,8 @@ use crate::dof_pass::FrameFocus;
 use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
 
-/// `Lens`'s size in bytes: eight `vec4<f32>`.
-const UNIFORM_BYTES: usize = 8 * 16;
+/// `Lens`'s size in bytes: nine `vec4<f32>`.
+const UNIFORM_BYTES: usize = 9 * 16;
 
 /// Working texels per tile side; `TILE` in the shader.
 const TILE: u32 = 16;
@@ -47,11 +47,14 @@ const OPTICS_UNITS_PER_WIDTH: f32 = 128.0;
 /// `LYCORIS_DOF_FOCUS_TOLERANCE` overrides it, in the same units.
 pub(crate) const FOCUS_TOLERANCE_CONSOLE_PIXELS: f32 = 1.5;
 
-/// How much stronger than the bare optics the blur is drawn. The console
-/// filter blurs every pixel of a band at that layer's full radius and fades
-/// it in by opacity, so its visible blur runs well past the optics' own
-/// circle: on Jack's back in a Ridley dialogue shot it fits a ≈ 16 px disc
-/// where the optics give ≈ 6 px past the tolerance. The result is still
+/// How much stronger than the bare optics the near side's blur is drawn.
+/// The console filter blurs every pixel of a band at that layer's full
+/// radius and fades it in by opacity, so its visible blur in front of the
+/// focus runs well past the optics' own circle: on Jack's back in a Ridley
+/// dialogue shot it fits a ≈ 16 px disc where the optics give ≈ 6 px past
+/// the tolerance. Behind the focus the console keeps the optics' radius:
+/// in `shin_sword_and_blur.p2s` the glowing plants and stars keep their
+/// sparkle, which the strengthened blur smoothed away. The result is still
 /// capped at the plan's widest radius. `LYCORIS_DOF_STRENGTH` overrides it.
 pub(crate) const STRENGTH: f32 = 2.5;
 
@@ -101,6 +104,7 @@ pub(crate) struct Lens {
     pub coc: [f32; 4],
     pub misc: [f32; 4],
     pub visible: [f32; 4],
+    pub far: [f32; 4],
 }
 
 impl Lens {
@@ -115,6 +119,7 @@ impl Lens {
             self.coc,
             self.misc,
             self.visible,
+            self.far,
         ]
         .iter()
         .enumerate()
@@ -163,7 +168,8 @@ fn coc_pixels(focus: &FrameFocus, rect_width: f32, distance: f32) -> f32 {
     };
     let scale = pixels_per_unit(rect_width);
     let tolerance = tolerance_pixels(focus, rect_width, FOCUS_TOLERANCE_CONSOLE_PIXELS);
-    let pixels = ((raw.min(cap) * scale - tolerance).max(0.0) * STRENGTH).min(cap * scale);
+    let strength = if side > 0.0 { 1.0 } else { STRENGTH };
+    let pixels = ((raw.min(cap) * scale - tolerance).max(0.0) * strength).min(cap * scale);
     if pixels < 0.5 { 0.0 } else { side * pixels }
 }
 
@@ -212,7 +218,52 @@ fn lens(
             strength(),
         ],
         visible: visible_rows(focus, rect, half.1, work_scale),
+        far: far_layer(focus),
     }
+}
+
+/// The behind layer's knot radius, alpha, mask gain and palette alpha
+/// floor, from which the shader's `far_opacity` weighs each far pixel's
+/// blur against the picture; zeros without a behind layer.
+fn far_layer(focus: &FrameFocus) -> [f32; 4] {
+    focus.plan.behind.as_ref().map_or([0.0; 4], |layer| {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "the palette's alpha floor is a small byte value"
+        )]
+        let floor = layer.alpha_threshold as f32;
+        [
+            layer.knot_radius,
+            f32::from(layer.blur.alpha),
+            f32::from(layer.mask_gain),
+            floor,
+        ]
+    })
+}
+
+/// The shader's `far_opacity`: how much of the far blur shows at `distance`.
+#[cfg(test)]
+#[must_use]
+fn far_opacity(focus: &FrameFocus, distance: f32) -> f32 {
+    use lycoris_render::depth_of_field::{CLUT_OPAQUE, mask_weight};
+    let Some(layer) = focus
+        .plan
+        .behind
+        .as_ref()
+        .filter(|layer| layer.knot_radius > 0.0)
+    else {
+        return 1.0;
+    };
+    let image = distance * focus.focal / (distance - focus.focal).max(1e-6);
+    let raw = (image - focus.focused).abs() * focus.gain;
+    let g = (0.5 + CLUT_OPAQUE * raw / layer.knot_radius)
+        .floor()
+        .min(CLUT_OPAQUE);
+    #[expect(clippy::cast_precision_loss, reason = "a small byte value")]
+    if g < layer.alpha_threshold as f32 {
+        return 0.0;
+    }
+    mask_weight(layer, g)
 }
 
 /// The working rows of `rect` between the shown black bars, `[top, bottom)`;

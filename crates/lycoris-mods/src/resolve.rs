@@ -7,6 +7,7 @@ use crate::{
     discover::FoundMod,
     manifest::{Addition, Language, PatchEdit, Release},
     package::{ContentHasher, ModPackage, StreamedFile},
+    sources::{self, SourceKind},
 };
 use lycoris_core::digest::Digest;
 use lycoris_formats::{
@@ -36,6 +37,11 @@ pub struct ModStatus {
     pub requires: Vec<String>,
     /// Port features the mod switches on (`features`).
     pub features: Vec<String>,
+    /// Feature settings (`[global-friend-exp] percent = 50`): feature -> key
+    /// -> number.
+    pub settings: BTreeMap<String, BTreeMap<String, i64>>,
+    /// The release the whole mod is for (`release`), if it names one.
+    pub release: Option<Release>,
     /// The user's switch (not in the disabled set).
     pub enabled: bool,
     /// Actually applied.
@@ -122,6 +128,24 @@ pub enum Change {
         from: u32,
         battle: bool,
     },
+    /// `[[replace]]` with a source file (an `.evds` script, a `.txt` message
+    /// text): compiled at load onto what the target holds then
+    /// ([`crate::edits`]), so a compile error skips only this piece.
+    Source { kind: SourceKind, text: Arc<str> },
+    /// `items = "items.toml"`: its records go into the item table (disc file
+    /// 23) or, with `names`, its names into the name table (24).
+    Items {
+        items: Arc<sources::ItemSources>,
+        names: bool,
+    },
+}
+
+impl Change {
+    /// Whether the change takes the target's place (a piece or a compiled
+    /// source), so two of them on one target clash.
+    fn replaces(&self) -> bool {
+        matches!(self, Self::Replace(_) | Self::Source { .. })
+    }
 }
 
 /// One replacement, patch or addition to apply.
@@ -146,6 +170,9 @@ pub struct Operation {
     /// For a new story line (`[[add]]` of a kind-3 clip): who speaks it, as
     /// the voice cast table names them.
     pub speaker: Option<String>,
+    /// For an `[[add]]` of a battle set or an indexed member with an alias
+    /// table: the new entry's alias.
+    pub alias: Option<u32>,
 }
 
 impl Operation {
@@ -166,7 +193,7 @@ impl Operation {
             return false;
         }
         match (&self.change, &other.change) {
-            (Change::Replace(_), Change::Replace(_)) => {
+            (a, b) if a.replaces() && b.replaces() => {
                 self.language == other.language
                     && (self.release == other.release
                         || self.release.is_none()
@@ -393,6 +420,23 @@ fn operation_language(
     }
 }
 
+/// Whether an `[[add]]` can name `what`: a sound clip, an entity entry, a
+/// member of a file disc 5 indexes, or an internal slot below a member or a
+/// disc file (`…/<slot>`, or `…/<slot>~0` for the slot given decompressed).
+fn is_addable(what: &ModTarget) -> bool {
+    let ModTarget::Disc(target) = what else {
+        return false;
+    };
+    match target.steps() {
+        [] => match target {
+            Target::Sound { .. } | Target::External { .. } => true,
+            Target::Vfs(address) => matches!(address.region, Some((_, Some(_)))),
+        },
+        [.., Step::Internal(_)] | [.., Step::Internal(_), Step::Decompress(0)] => true,
+        _ => false,
+    }
+}
+
 /// Whether `what` replaces a whole disc file, whose piece can be read in
 /// place.
 fn is_whole_file(what: &ModTarget) -> bool {
@@ -402,8 +446,35 @@ fn is_whole_file(what: &ModTarget) -> bool {
     )
 }
 
-/// Work out which mods apply and the operations they make.
+/// Work out which mods apply and the operations they make, without knowing
+/// the disc: a mod's `release` is not checked ([`resolve_for_release`]).
 pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution {
+    resolve_inner(found, disabled, None)
+}
+
+/// [`resolve`] for a disc of release `disc` (`None`: a disc that is neither
+/// release, or one that could not be identified): a mod whose `release`
+/// names another release is not used, with the reason "for the USA release"
+/// (not a problem: the mod is fine, the disc is another).
+pub fn resolve_for_release(
+    found: Vec<FoundMod>,
+    disabled: &BTreeSet<String>,
+    disc: Option<Release>,
+) -> Resolution {
+    resolve_inner(found, disabled, Some(disc))
+}
+
+/// Whether `operation` creates something `other` lies in (or is): a
+/// replacement inside a member the same mod adds applies after the add.
+fn creates(add: &Operation, other: &ModTarget) -> bool {
+    target_holds(&add.what, other)
+}
+
+fn resolve_inner(
+    found: Vec<FoundMod>,
+    disabled: &BTreeSet<String>,
+    disc: Option<Option<Release>>,
+) -> Resolution {
     let mut mods = Vec::with_capacity(found.len());
     let mut skipped = Vec::new();
     let mut first_by_id: BTreeMap<String, usize> = BTreeMap::new();
@@ -433,10 +504,20 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                     Vec::new(),
                 ),
             };
+        let (settings, release) = match &entry.manifest {
+            Ok(m) => (m.settings.clone(), m.release),
+            Err(_) => (BTreeMap::new(), None),
+        };
         let enabled = !disabled.contains(&id);
         // The raw manifest feeds the content hash.
         let bytes = match (&entry.package, &entry.manifest) {
             (Ok(package), Ok(_)) => Some(package.read_manifest()),
+            _ => None,
+        };
+        // A mod for another release is fine, just not for this disc: it is
+        // not used, and that is not a problem to report.
+        let other_release = match (disc, release) {
+            (Some(disc), Some(release)) if disc != Some(release) => Some(release),
             _ => None,
         };
         let reason = match (&entry.manifest, &bytes) {
@@ -449,13 +530,18 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                 )),
                 None => {
                     first_by_id.insert(id.clone(), index);
-                    (!enabled).then(|| "switched off".to_owned())
+                    if !enabled {
+                        Some("switched off".to_owned())
+                    } else {
+                        other_release.map(|release| format!("for the {} release", release.name()))
+                    }
                 }
             },
         };
         manifest_bytes.push(bytes.and_then(Result::ok));
         if let Some(reason) = &reason
             && enabled
+            && other_release.is_none()
         {
             skipped.push(Skipped {
                 mod_index: Some(index),
@@ -472,6 +558,8 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
             description,
             requires,
             features,
+            settings,
+            release,
             enabled,
             active: reason.is_none(),
             reason,
@@ -533,6 +621,9 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
             continue;
         };
         let mut hasher = ContentHasher::new(bytes);
+        // This mod's operations by list; pushed below in application order.
+        let mut replace_ops: Vec<Operation> = Vec::new();
+        let mut add_ops: Vec<Operation> = Vec::new();
         for (replace_index, replace) in manifest.replaces.iter().enumerate() {
             let parsed = parse_target(&replace.target);
             let piece = load_piece(package, parsed.as_ref().ok(), &replace.file);
@@ -567,91 +658,194 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
             };
             if matches!(what, ModTarget::Item(_)) {
                 skip(
-                    "an item record is changed with [[patch]]; replace the whole table as `23`"
+                    "an item record is changed with [[patch]] or `items`; replace the whole table \
+                     as `23`"
                         .to_owned(),
                 );
                 continue;
             }
-            push_operation(
-                &mut operations,
-                &mut clashes,
-                &mut overlaps,
-                Operation {
-                    mod_index: index,
-                    replace_index,
-                    target: replace.target.clone(),
-                    what,
-                    change: Change::Replace(piece),
-                    keep_pack_variants: replace.keep_pack_variants,
-                    language,
-                    speaker: None,
-                    release: replace.release,
+            // A source file stands for the bytes it compiles to (disc
+            // targets only; a built-in takes its file as it is).
+            let source = match (&what, sources::kind_of(&replace.file)) {
+                (ModTarget::Disc(_), Some(SourceKind::Items)) => {
+                    skip(
+                        "an items.toml is named by the top-level `items` key, not a [[replace]]"
+                            .to_owned(),
+                    );
+                    continue;
+                }
+                (ModTarget::Disc(_), Some(kind)) => match source_text(&piece, &replace.file) {
+                    Ok(text) => Some(Change::Source { kind, text }),
+                    Err(reason) => {
+                        skip(reason);
+                        continue;
+                    }
                 },
-            );
+                _ => None,
+            };
+            replace_ops.push(Operation {
+                mod_index: index,
+                replace_index,
+                target: replace.target.clone(),
+                what,
+                change: source.unwrap_or(Change::Replace(piece)),
+                keep_pack_variants: replace.keep_pack_variants,
+                language,
+                speaker: None,
+                release: replace.release,
+                alias: None,
+            });
         }
         for (add_index, add) in manifest.adds.iter().enumerate() {
-            {
-                let Addition::File {
-                    file,
-                    language,
-                    speaker,
-                    animations,
-                    battle,
-                } = &add.addition;
-                let piece = read_piece(package, file);
-                hash_piece(&mut hasher, file, &piece);
-                let outcome = parse_target(&add.target).and_then(|what| {
-                    let fits = match &what {
-                        ModTarget::Disc(Target::Sound { .. }) => true,
-                        ModTarget::Disc(Target::Vfs(address)) => {
-                            matches!(address.region, Some((_, Some(_)))) && address.steps.is_empty()
-                        }
-                        _ => false,
-                    };
-                    if !fits {
-                        return Err(
-                            "an [[add]] names a new sound clip (sound:<kind>/<alias>) or a new \
-                             entity entry (<disc>#<kind>.<number>)"
-                                .to_owned(),
-                        );
-                    }
-                    let language = operation_language(&what, *language)?;
-                    Ok((what, language, piece?))
-                });
-                match outcome {
-                    Ok((what, language, piece)) => push_operation(
-                        &mut operations,
-                        &mut clashes,
-                        &mut overlaps,
-                        Operation {
-                            mod_index: index,
-                            replace_index: add_index,
-                            target: add.target.clone(),
-                            change: match &what {
-                                ModTarget::Disc(Target::Vfs(Address {
-                                    region: Some((0, _)),
-                                    ..
-                                })) => Change::AddModel {
-                                    piece,
-                                    from: animations.unwrap_or(1),
-                                    battle: *battle,
-                                },
-                                _ => Change::Add(piece),
-                            },
-                            what,
-                            keep_pack_variants: false,
-                            language,
-                            speaker: speaker.clone(),
-                            release: None,
-                        },
-                    ),
-                    Err(reason) => skipped.push(Skipped {
-                        mod_index: Some(index),
-                        target: Some(add.target.clone()),
-                        reason,
-                    }),
+            let Addition::File {
+                file,
+                language,
+                speaker,
+                animations,
+                battle,
+                alias,
+            } = &add.addition;
+            let piece = read_piece(package, file);
+            hash_piece(&mut hasher, file, &piece);
+            // A script source is compiled now (it needs nothing from the
+            // disc); a message text needs the disc's own container, which a
+            // new member does not have yet.
+            let piece = piece.and_then(|piece| match sources::kind_of(file) {
+                None => Ok(piece),
+                Some(SourceKind::Script) => {
+                    let text = source_text(&piece, file)?;
+                    sources::compile_script(&text)
+                        .map(|bytes| Piece::Bytes(bytes.into()))
+                        .map_err(|error| format!("`{file}`: {error}"))
                 }
+                Some(SourceKind::Messages) => Err(format!(
+                    "`{file}` is a message text, which is compiled onto the disc's own \
+                     container: add the new container as a binary piece, then [[replace]] its \
+                     text"
+                )),
+                Some(SourceKind::Items) => Err(
+                    "an items.toml is named by the top-level `items` key, not an [[add]]"
+                        .to_owned(),
+                ),
+            });
+            let outcome = parse_target(&add.target).and_then(|what| {
+                if !is_addable(&what) {
+                    return Err(
+                        "an [[add]] names something new: a sound clip (sound:<kind>/<alias>), an \
+                         entity entry (<disc>#<kind>.<number>), an indexed member \
+                         (<disc>@<member>) or a slot below a member (186@<event>/<script>)"
+                            .to_owned(),
+                    );
+                }
+                // An EVD script is only ever member 0 of a script's inner
+                // Kods.
+                if sources::kind_of(file) == Some(SourceKind::Script)
+                    && !matches!(
+                        &what,
+                        ModTarget::Disc(target)
+                            if target.steps().ends_with(&[Step::Decompress(0), Step::Internal(0)])
+                    )
+                {
+                    return Err(format!(
+                        "`{file}` is an event script, which is member 0 of a script's inner Kods: \
+                         target 186@<event>/<script>~0/0"
+                    ));
+                }
+                let language = operation_language(&what, *language)?;
+                Ok((what, language, piece?))
+            });
+            match outcome {
+                Ok((what, language, piece)) => add_ops.push(Operation {
+                    mod_index: index,
+                    replace_index: add_index,
+                    target: add.target.clone(),
+                    change: match &what {
+                        ModTarget::Disc(Target::Vfs(Address {
+                            region: Some((0, _)),
+                            steps,
+                            ..
+                        })) if steps.is_empty() => Change::AddModel {
+                            piece,
+                            from: animations.unwrap_or(1),
+                            battle: *battle,
+                        },
+                        _ => Change::Add(piece),
+                    },
+                    what,
+                    keep_pack_variants: false,
+                    language,
+                    speaker: speaker.clone(),
+                    release: None,
+                    alias: *alias,
+                }),
+                Err(reason) => skipped.push(Skipped {
+                    mod_index: Some(index),
+                    target: Some(add.target.clone()),
+                    reason,
+                }),
             }
+        }
+        // `items`: compiled now into whole records (and names), applied to the
+        // tables at load.
+        let mut item_ops: Vec<Operation> = Vec::new();
+        if let Some(file) = &manifest.items {
+            let piece = read_piece(package, file);
+            hash_piece(&mut hasher, file, &piece);
+            let parsed = piece.and_then(|piece| {
+                let text = source_text(&piece, file)?;
+                sources::parse_items(&text).map_err(|error| format!("`{file}`: {error}"))
+            });
+            match parsed {
+                Ok(items) if items.is_empty() => {}
+                Ok(items) => {
+                    let items = Arc::new(items);
+                    let tables = [
+                        (lycoris_formats::item_parameters::ITEM_PARAMETER_DISK, false),
+                        (lycoris_formats::item_names::ITEM_NAME_DISK, true),
+                    ];
+                    for (disk, names) in tables {
+                        if names && !items.has_names() {
+                            continue;
+                        }
+                        item_ops.push(Operation {
+                            mod_index: index,
+                            replace_index: 0,
+                            target: format!("items ({file}, disc file {disk})"),
+                            what: ModTarget::Disc(Target::Vfs(Address {
+                                disk: lycoris_core::DiskIndex(disk),
+                                region: None,
+                                steps: Vec::new(),
+                            })),
+                            change: Change::Items {
+                                items: Arc::clone(&items),
+                                names,
+                            },
+                            keep_pack_variants: false,
+                            language: None,
+                            speaker: None,
+                            release: None,
+                            alias: None,
+                        });
+                    }
+                }
+                Err(reason) => skipped.push(Skipped {
+                    mod_index: Some(index),
+                    target: Some(format!("items ({file})")),
+                    reason,
+                }),
+            }
+        }
+        // Application order inside the mod: replacements, then additions
+        // (entries before the models that keep them, as Jack's model 45 keeps
+        // the field set added for it), then replacements inside what the mod
+        // adds (a new script's text after the script), then `items`, then
+        // patches.
+        add_ops.sort_by_key(|op| matches!(op.change, Change::AddModel { .. }));
+        let (late, early): (Vec<Operation>, Vec<Operation>) = replace_ops
+            .into_iter()
+            .partition(|op| add_ops.iter().any(|add| creates(add, &op.what)));
+        for op in early.into_iter().chain(add_ops).chain(late).chain(item_ops) {
+            push_operation(&mut operations, &mut clashes, &mut overlaps, op);
         }
         for (patch_index, patch) in manifest.patches.iter().enumerate() {
             let what = parse_target(&patch.target).and_then(|what| {
@@ -677,6 +871,7 @@ pub fn resolve(found: Vec<FoundMod>, disabled: &BTreeSet<String>) -> Resolution 
                         language: None,
                         speaker: None,
                         release: None,
+                        alias: None,
                     },
                 ),
                 Err(reason) => skipped.push(Skipped {
@@ -729,10 +924,10 @@ fn push_operation(
             loser_target: lost.target,
         });
     }
-    if matches!(op.change, Change::Replace(_)) {
+    if op.change.replaces() {
         // Pieces for different releases never apply on the same disc.
         for earlier in operations.iter().filter(|earlier| {
-            matches!(earlier.change, Change::Replace(_))
+            earlier.change.replaces()
                 && !matches!((earlier.release, op.release), (Some(a), Some(b)) if a != b)
         }) {
             let later_is_parent = target_holds(&op.what, &earlier.what);
@@ -778,7 +973,17 @@ pub(crate) fn target_of(target: &str) -> Option<ModTarget> {
     parse_target(target).ok()
 }
 
-fn read_piece(package: &ModPackage, file: &str) -> Result<Piece, String> {
+/// A source file's text: UTF-8, read whole.
+fn source_text(piece: &Piece, file: &str) -> Result<Arc<str>, String> {
+    let bytes = piece
+        .bytes()
+        .map_err(|error| format!("the file `{file}` cannot be read: {error}"))?;
+    std::str::from_utf8(&bytes)
+        .map(Arc::from)
+        .map_err(|_| format!("`{file}` is a source but not UTF-8 text"))
+}
+
+pub(crate) fn read_piece(package: &ModPackage, file: &str) -> Result<Piece, String> {
     match package.read(file) {
         Ok(data) => Ok(Piece::Bytes(data.into())),
         Err(e) => Err(piece_error(file, &e)),

@@ -79,6 +79,7 @@ pub mod mods_state;
 #[allow(dead_code)]
 pub mod movie_service;
 pub mod movie_view;
+pub(crate) mod msaa_seed;
 pub mod msaa_support;
 pub mod myopia_pass;
 pub mod native_settings;

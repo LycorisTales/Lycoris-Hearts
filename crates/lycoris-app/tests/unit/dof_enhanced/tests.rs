@@ -68,6 +68,8 @@ fn blur_grows_monotonically_away_from_focus_on_both_sides() {
 
 /// The caps are the plan's own: the behind layer's radius and the near
 /// radius the console's palette saturates to, scaled by the disc factor.
+/// The near side reaches its cap through the strength; the far side keeps
+/// the bare optics (less the focus tolerance), under its cap.
 #[test]
 fn each_side_stops_at_the_console_plan_s_cap() {
     let focus = fade_in(576.0);
@@ -75,7 +77,15 @@ fn each_side_stops_at_the_console_plan_s_cap() {
     let far = coc_pixels(&focus, 576.0, 1.0e7);
     let near = coc_pixels(&focus, 576.0, 40.0);
     let (far_cap, near_cap) = side_caps(&focus);
-    assert!((far - far_cap * scale).abs() < 1e-3, "far {far}");
+    let image = 1.0e7 * focus.focal / (1.0e7 - focus.focal);
+    let raw = (image - focus.focused).abs() * focus.gain;
+    let tolerance = tolerance_pixels(&focus, 576.0, FOCUS_TOLERANCE_CONSOLE_PIXELS);
+    let optics = (raw.min(far_cap) * scale - tolerance).max(0.0);
+    assert!(
+        (far - optics).abs() < 1e-3,
+        "far {far} against the optics' {optics}"
+    );
+    assert!(far <= far_cap * scale + 1e-3, "far {far} past its cap");
     assert!((near + near_cap * scale).abs() < 1e-3, "near {near}");
     // The fixture's plan: behind radius 0.672, near radius 5.399.
     assert!((far_cap - 0.672_245_6).abs() < 1e-3, "far cap {far_cap}");
@@ -90,6 +100,24 @@ fn a_camera_without_front_layers_casts_no_near_blur() {
         .expect("the far side is still on");
     assert_eq!(side_caps(&focus).1, 0.0);
     assert_eq!(coc_pixels(&focus, 576.0, 40.0), 0.0);
+}
+
+/// The far blur shows by the console layer's own opacity: not at all under
+/// the palette's alpha floor, and at most the layer's alpha, which the
+/// fixture's 0.672 radius (under 1.2) holds at r / 1.2.
+#[test]
+fn the_far_blur_shows_by_the_console_layer_s_opacity() {
+    let focus = fade_in(1280.0);
+    let layer = focus
+        .plan
+        .behind
+        .as_ref()
+        .expect("the fixture blurs behind");
+    let ceiling = f32::from(layer.blur.alpha) / 128.0;
+    assert!(ceiling < 1.0, "layer alpha {ceiling}");
+    assert_eq!(far_opacity(&focus, focus.focus_distance * 1.001), 0.0);
+    let far = far_opacity(&focus, 1.0e7);
+    assert!((far - ceiling).abs() < 1e-6, "far {far} against {ceiling}");
 }
 
 // ---------------------------------------------------------------- GPU probes

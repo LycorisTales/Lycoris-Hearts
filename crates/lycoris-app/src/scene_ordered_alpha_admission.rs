@@ -364,12 +364,12 @@ impl Capabilities {
             || l.max_storage_buffers_per_shader_stage < 3
             || l.max_uniform_buffers_per_shader_stage < 2
             || (l.max_uniform_buffer_binding_size as usize) < PROJECTED_UNIFORM_BYTES
-            || l.max_inter_stage_shader_variables < 7
+            || l.max_inter_stage_shader_variables < 9
             || (l.max_color_attachments as usize) < MASK_TARGETS
             || (l.max_color_attachment_bytes_per_sample as usize) < 8 * MASK_TARGETS
             || l.max_vertex_buffers < 1
-            || l.max_vertex_attributes < 5
-            || l.max_vertex_buffer_array_stride < 40
+            || l.max_vertex_attributes < 6
+            || u64::from(l.max_vertex_buffer_array_stride) < super::VERTEX_STRIDE
             || (l.max_sampled_textures_per_shader_stage as usize) < MASK_TARGETS
             || l.max_samplers_per_shader_stage < 1
             || l.max_compute_invocations_per_workgroup < 64

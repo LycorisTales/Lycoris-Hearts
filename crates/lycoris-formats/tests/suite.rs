@@ -25,6 +25,7 @@ mod gs_clut;
 mod gs_frame;
 mod gs_upload;
 mod iso_source;
+mod item_names;
 mod item_parameters;
 mod kods;
 mod message_text;

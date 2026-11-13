@@ -431,6 +431,7 @@ fn compose_inner(
         mode,
         &mut sequence,
     )?;
+    camp_menu_draw::join_turned_panels(items, parchment, &mut sequence);
     camp_menu_draw::tile_full_screen(
         items,
         parchment,

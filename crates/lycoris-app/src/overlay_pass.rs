@@ -402,6 +402,35 @@ pub struct OverlayDraw<'a> {
     pub images: &'a [OverlayImage],
 }
 
+/// Which part of the sorted list one composite draws. Texture residency
+/// always follows the whole list, so drawing it in two parts keeps every
+/// image resident.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlayLayer {
+    All,
+    /// The items up to and including the last event obi band
+    /// ([`lycoris_render::overlay::Reach::Band`]); none without a band.
+    ThroughBand,
+    /// The items after the last event obi band; all of them without one.
+    AfterBand,
+}
+
+impl OverlayLayer {
+    /// The index range of `items` (in submission order) this layer draws.
+    #[must_use]
+    pub fn range(self, items: &[OverlayItem]) -> std::ops::Range<usize> {
+        let split = items
+            .iter()
+            .rposition(|item| matches!(item.reach, lycoris_render::overlay::Reach::Band { .. }))
+            .map_or(0, |last| last + 1);
+        match self {
+            Self::All => 0..items.len(),
+            Self::ThroughBand => 0..split,
+            Self::AfterBand => split..items.len(),
+        }
+    }
+}
+
 /// The 2-D compositing pass. One pipeline per named GS equation.
 pub struct OverlayPass {
     canvas_buffer: wgpu::Buffer,
@@ -597,6 +626,17 @@ impl OverlayPass {
         queue: &wgpu::Queue,
         draw: OverlayDraw<'_>,
     ) -> io::Result<OverlayFrame> {
+        self.composite_layer(device, queue, draw, OverlayLayer::All)
+    }
+
+    /// [`Self::composite`] drawing only `layer` of the sorted list.
+    pub fn composite_layer(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        draw: OverlayDraw<'_>,
+        layer: OverlayLayer,
+    ) -> io::Result<OverlayFrame> {
         let OverlayDraw {
             target,
             canvas,
@@ -657,6 +697,8 @@ impl OverlayPass {
         // past the composed frame shows in the side areas.
         let mut draws: Vec<(BlendMode, Option<TextureKey>)> = Vec::new();
         draws.try_reserve(items.len()).map_err(other)?;
+        let items = &items[layer.range(items)];
+        frame.items = items.len();
         for item in items {
             if item.note.is_some() {
                 frame.noted += 1;

@@ -237,3 +237,53 @@ mod writer {
         Ok(())
     }
 }
+
+/// A new member under an absent slot, past the table or a sentinel.
+#[test]
+fn a_slot_is_added_past_the_table_or_in_a_sentinel() -> std::io::Result<()> {
+    use lycoris_formats::kods::{self, KodsTable};
+    // Width 4, shift 2: slot 0 a sentinel, slots 1 and 2 hold members.
+    let mut bytes = table(0x0002_0003, &[0xffff_ffff, 0, 1]);
+    bytes.extend_from_slice(b"AAAABBB");
+    let add = |bytes: &[u8], slot: usize, content: &[u8]| -> std::io::Result<Vec<u8>> {
+        let (splices, contents) = kods::add_slot_splices(bytes, slot, content)?;
+        let contents: Vec<&[u8]> = contents.iter().map(Vec::as_slice).collect();
+        kods::apply_splices(bytes, &splices, &contents)
+    };
+    let member = |bytes: &[u8], slot: usize| -> std::io::Result<Vec<u8>> {
+        let found = Kods::parse(bytes, 0)?
+            .internal_slices()?
+            .into_iter()
+            .find(|slice| slice.slot == slot)
+            .ok_or_else(|| std::io::Error::other("no slot"))?;
+        Ok(bytes[found.offset..found.offset + found.bytes].to_vec())
+    };
+    // Past the table: slots 3 and 4 become sentinels, 5 the new member.
+    let grown = add(&bytes, 5, b"NEW")?;
+    let k = Kods::parse(&grown, 0)?;
+    assert_eq!(k.count, 6);
+    assert_eq!(k.internal_address(3)?, None);
+    assert_eq!(k.internal_address(4)?, None);
+    assert_eq!(member(&grown, 1)?, b"AAAA");
+    // Slot 2 keeps its bytes (and the alignment pad after them).
+    assert_eq!(&member(&grown, 2)?[..3], b"BBB");
+    assert_eq!(member(&grown, 5)?, b"NEW\0");
+    // A sentinel slot inside the table.
+    let filled = add(&grown, 0, b"ZERO")?;
+    assert_eq!(member(&filled, 0)?, b"ZERO");
+    assert_eq!(member(&filled, 5)?, b"NEW\0");
+    assert_eq!(Kods::parse(&filled, 0)?.count, 6);
+    // A slot holding bytes is a replacement, not an addition.
+    assert!(kods::add_slot_splices(&bytes, 1, b"x").is_err());
+    // A second table grows with zeros.
+    let mut aliased = table(0x2002_0001, &[0, 0x77]);
+    aliased.extend_from_slice(b"AAAA");
+    let grown = add(&aliased, 2, b"CCCC")?;
+    let read = KodsTable::read(&grown, 0)?;
+    // The new member keeps the 16-byte alignment the existing one has.
+    assert_eq!(read.first, [0, 0xffff_ffff, 4]);
+    assert_eq!(read.second, Some(vec![0x77, 0, 0]));
+    assert_eq!(&member(&grown, 2)?[..4], b"CCCC");
+    assert_eq!(member(&grown, 0)?, [b"AAAA".as_slice(), &[0; 12]].concat());
+    Ok(())
+}

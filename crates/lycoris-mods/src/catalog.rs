@@ -16,6 +16,7 @@
 //! | `movies/6` | `13` |
 //! | `items/338` | `item:338` |
 //! | `textures/bank-1/3` | `190@3` |
+//! | `messages/60` | `204@60` (the message files: Friends Book, books, item help) |
 //!
 //! Only the entity names are stored (`data/entity-names.tsv`, generated from
 //! the USA disc by the `entity_names_gen` example); every other part is a
@@ -106,7 +107,8 @@ pub fn resolve(name: &str) -> Result<String, String> {
     let unknown = || {
         format!(
             "`{name}` is not a friendly name (characters/<name>/model-<n>, events/<id>/<script>, \
-             voices/story/<event>/<line>, music/<n>, movies/<n>, items/<n>, textures/bank-<i>/<m>, …)"
+             voices/story/<event>/<line>, music/<n>, movies/<n>, items/<n>, textures/bank-<i>/<m>, \
+             messages/<n>, …)"
         )
     };
     match parts[..] {
@@ -210,6 +212,11 @@ pub fn resolve(name: &str) -> Result<String, String> {
                 .ok_or_else(|| format!("texture bank {bank} does not exist; banks are 0 to 12"))?;
             Ok(format!("{}@{}", disk.0, number(member)?))
         }
+        ["messages", file] => Ok(format!(
+            "{}@{}",
+            lycoris_formats::rebuild::MESSAGE_DISC_FILE,
+            number(file)?
+        )),
         _ => Err(unknown()),
     }
 }
@@ -236,8 +243,8 @@ pub struct CatalogLine {
 }
 
 /// Every friendly name `source` has, in the order entities, events, voices,
-/// sounds, music, movies, items, textures and built-ins. Item notes are left
-/// for the caller (names come from the game's tables).
+/// sounds, music, movies, items, textures, message files and built-ins. Item
+/// notes are left for the caller (names come from the game's tables).
 pub fn listing(
     source: &dyn lycoris_formats::source::AssetSource,
     limit: usize,
@@ -418,6 +425,23 @@ pub fn listing(
                     format!("{}@{member}", disk.0),
                     format!("{} bytes", span.end - span.start),
                 );
+            }
+        }
+    }
+    if let Some(base) = root.internal_address(lycoris_formats::rebuild::MESSAGE_INDEX_SLOT)? {
+        let disk = DiskIndex(lycoris_formats::rebuild::MESSAGE_DISC_FILE);
+        let table = Kods::parse(&index, base)?;
+        if let Ok(size) = source.size(disk) {
+            for member in 0..table.count.saturating_sub(1) {
+                if let Ok(Some(span)) = table.external_span(member, size)
+                    && !span.is_empty()
+                {
+                    push(
+                        format!("messages/{member}"),
+                        format!("{}@{member}", disk.0),
+                        format!("{} bytes", span.end - span.start),
+                    );
+                }
             }
         }
     }

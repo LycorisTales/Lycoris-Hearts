@@ -145,3 +145,60 @@ fn stored_members_stream_in_place_and_deflated_ones_do_not() -> TestResult {
     assert!(streamed.read(0, 4).is_err());
     Ok(())
 }
+
+/// Sources in a zip count and read as in the folder.
+#[test]
+fn sources_in_a_zip_hash_and_resolve_like_the_folder() -> TestResult {
+    use lycoris_mods::{
+        discover::discover,
+        resolve::{Change, resolve},
+    };
+    let manifest: &[u8] = b"id = \"s\"\nname = \"S\"\nversion = \"1\"\nitems = \"items.toml\"\n\n\
+        [[replace]]\ntarget = \"204@60\"\nfile = \"messages/204-60.txt\"\n\n\
+        [[add]]\ntarget = \"186@900\"\nfile = \"pieces/event.bin\"\n";
+    let files: [(&str, &[u8]); 4] = [
+        ("mod.toml", manifest),
+        ("messages/204-60.txt", b"### 0\nHello\n"),
+        ("pieces/event.bin", b"Kods"),
+        ("items.toml", b"[[item]]\nnumber = 1\n"),
+    ];
+    let dir = TempDir::new("zip-sources")?;
+    for (name, data) in files {
+        dir.write(&format!("folder/m/{name}"), data)?;
+    }
+    let members: Vec<Member<'_>> = files
+        .iter()
+        .map(|(name, data)| Member::deflated(name, data))
+        .collect();
+    dir.write("zipped/m.zip", &build_zip(&members)?)?;
+    let folder = ModPackage::open(&dir.path().join("folder/m"))?;
+    let zipped = ModPackage::open(&dir.path().join("zipped/m.zip"))?;
+    assert_eq!(folder.content_hash()?, zipped.content_hash()?);
+    assert_eq!(
+        zipped.named_files()?,
+        ["messages/204-60.txt", "pieces/event.bin", "items.toml"]
+    );
+    for (name, data) in files {
+        assert_eq!(zipped.read(name)?, data, "{name}");
+    }
+    let from_folder = resolve(discover(&dir.path().join("folder")), &Default::default());
+    let from_zip = resolve(discover(&dir.path().join("zipped")), &Default::default());
+    assert_eq!(from_folder.fingerprint, from_zip.fingerprint);
+    for r in [&from_folder, &from_zip] {
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        assert!(
+            r.operations
+                .iter()
+                .any(|o| matches!(o.change, Change::Source { .. }))
+        );
+        assert!(
+            r.operations
+                .iter()
+                .any(|o| matches!(o.change, Change::Items { .. }))
+        );
+    }
+    // A changed source changes the hash.
+    dir.write("folder/m/items.toml", b"[[item]]\nnumber = 2\n")?;
+    assert_ne!(folder.content_hash()?, zipped.content_hash()?);
+    Ok(())
+}

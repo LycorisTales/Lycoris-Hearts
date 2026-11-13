@@ -304,6 +304,30 @@ pub struct NewEntry<'a> {
     pub alias: Option<u32>,
 }
 
+/// The kinds whose entry tables carry an alias table (battle sets and their
+/// sub-sets): every shipped table of kinds 3 and 4 has one, no other kind's
+/// does.
+pub const ALIASED_KINDS: [usize; 2] = [3, 4];
+
+/// The control word's alias-table bit.
+const SECOND_TABLE: u32 = 0x2000_0000;
+
+/// An empty entry table for `kind`: entry 0 empty and the terminator, with
+/// the flags of the entity's region table (every shipped entity table shares
+/// them) and an alias table for [`ALIASED_KINDS`].
+fn new_kind_table(regions_flags: u32, kind: usize) -> KodsTable {
+    let aliased = ALIASED_KINDS.contains(&kind);
+    KodsTable {
+        flags: if aliased {
+            regions_flags | SECOND_TABLE
+        } else {
+            regions_flags & !SECOND_TABLE
+        },
+        first: vec![0, 0],
+        second: aliased.then(|| vec![0, 0]),
+    }
+}
+
 /// Add entry `entry` to kind `kind` (see [`plan_add_entries`]).
 pub fn plan_add_entry(
     file_bytes: u64,
@@ -331,9 +355,12 @@ pub fn plan_add_entry(
 /// the numbering gaps already are) or is one of the empty slots at the end
 /// of the table. Every region after a grown kind moves; the other kinds' entry
 /// tables are relative to their regions and do not change. Needs only the
-/// file's length. Refused: a kind with no region or no entry table, a number
-/// that holds bytes or has bytes after it, a number above 255, and two
-/// entries with one number.
+/// file's length. A kind with an empty region and no entry table gets one
+/// (written to disc 5 by [`DataCenterWriter::set_entity_tables`]), shaped as
+/// shipped tables are, with an alias table for [`ALIASED_KINDS`]. Refused: a
+/// kind with no region, a kind whose region holds bytes but has no table, a
+/// number that holds bytes or has bytes after it, a number above 255, an alias
+/// for a kind without an alias table, and two entries with one number.
 pub fn plan_add_entries(
     file_bytes: u64,
     tables: &EntityTables,
@@ -363,11 +390,34 @@ pub fn plan_add_entries(
             .iter()
             .find(|region| region.kind == kind)
             .ok_or_else(|| invalid(format!("the entity has no kind {kind} region")))?;
-        let table = rebuilt
+        let regions_flags = rebuilt.regions.flags;
+        let slot = rebuilt
             .kinds
             .get_mut(kind)
-            .and_then(Option::as_mut)
-            .ok_or_else(|| invalid(format!("the entity has no kind {kind} entry table")))?;
+            .ok_or_else(|| invalid(format!("the entity has no kind {kind}")))?;
+        if slot.is_none() {
+            // A kind the character has no table for (Yuri's battle sets):
+            // the first entry starts its table, shaped as every shipped one
+            // (entry 0 empty, the terminator at the region's end, which an
+            // empty region has at 0).
+            if region.start != region.end {
+                return Err(invalid(format!(
+                    "the entity's kind {kind} region holds bytes no table lists; nothing can be \
+                     added"
+                )));
+            }
+            *slot = Some(new_kind_table(regions_flags, kind));
+        }
+        let Some(table) = slot.as_mut() else {
+            return Err(invalid(format!(
+                "the entity has no kind {kind} entry table"
+            )));
+        };
+        if alias.is_some() && table.second.is_none() {
+            return Err(invalid(format!(
+                "kind {kind} has no alias table; an alias is only for battle sets (kinds 3 and 4)"
+            )));
+        }
         let terminator = table
             .first
             .len()
@@ -568,8 +618,9 @@ impl DataCenterWriter {
     }
 
     /// Write `tables` for `entity`. Each table goes back to the group slot it
-    /// was read from, with any bytes stored after the table kept; a group
-    /// slot the entity has no table in cannot gain one here.
+    /// was read from, with any bytes stored after the table kept; a kind the
+    /// entity had no table for gets one in its group slot (a sentinel slot),
+    /// appended to the group. A table cannot be removed.
     pub fn set_entity_tables(&mut self, entity: u32, tables: &EntityTables) -> io::Result<()> {
         let location = datacenter::entity_lookup(entity)
             .ok_or_else(|| invalid("entity outside engine ranges"))?;
@@ -584,6 +635,7 @@ impl DataCenterWriter {
         let outer = Kods::parse(group, 0)?;
         let slices = outer.internal_slices()?;
         let mut replacements = Vec::new();
+        let mut additions = Vec::new();
         let changes = std::iter::once((first, Some(&current.regions), Some(&tables.regions)))
             .chain((0..9).map(|kind| {
                 (
@@ -604,17 +656,26 @@ impl DataCenterWriter {
                     bytes.extend_from_slice(member.get(old.byte_len()..).unwrap_or(&[]));
                     replacements.push((slot, bytes));
                 }
-                (None, Some(_)) => {
-                    return Err(invalid("cannot add an entity table in a replacement"));
-                }
+                (None, Some(new)) => additions.push((slot, new.to_bytes()?)),
                 (Some(_), None) => return Err(invalid("cannot remove an entity table")),
                 _ => {}
             }
         }
-        if replacements.is_empty() {
+        if replacements.is_empty() && additions.is_empty() {
             return Ok(());
         }
-        let rebuilt = kods::replace_members(group, &replacements)?;
+        let mut rebuilt = kods::replace_members(group, &replacements)?;
+        // A new table (a kind the entity had none for) goes into its group
+        // slot, which holds a sentinel; the group's other tables keep their
+        // bytes and values.
+        for (slot, bytes) in additions {
+            if outer.count <= slot {
+                return Err(invalid("the entity's table slot is outside its group"));
+            }
+            let (splices, contents) = kods::add_slot_splices(&rebuilt, slot, &bytes)?;
+            let contents: Vec<&[u8]> = contents.iter().map(Vec::as_slice).collect();
+            rebuilt = kods::apply_splices(&rebuilt, &splices, &contents)?;
+        }
         self.set_group(location.group, rebuilt)
     }
 

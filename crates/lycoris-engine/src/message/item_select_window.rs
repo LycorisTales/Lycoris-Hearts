@@ -490,6 +490,9 @@ pub const PRESENT_WARNING_PAFS: [u16; 3] = [350, 352, 354];
 /// (USA39A5A0) and Update sets on object 3 (399DBC..399DE4, then
 /// ChangeCenter).
 pub const PRESENT_WARNING_PACKET: u16 = 42;
+/// The packet CShopItemList::OnPush stores instead when IsPurchase answers
+/// false, the shop's not-enough-money line (2F8840..2F8924).
+pub const SHOP_PURCHASE_WARNING_PACKET: u16 = 43;
 
 impl Default for ItemSelectWindow {
     fn default() -> Self {
@@ -1191,7 +1194,7 @@ impl ItemSelectWindow {
                 self.warning_bits = Some(0.0f32.to_bits());
                 self.warning_exit_bits = None;
                 self.warning_packet = if shop && !row.purchasable {
-                    43
+                    SHOP_PURCHASE_WARNING_PACKET
                 } else {
                     PRESENT_WARNING_PACKET
                 };

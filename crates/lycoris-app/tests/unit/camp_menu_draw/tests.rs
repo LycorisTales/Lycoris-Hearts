@@ -214,17 +214,133 @@ fn camp_back_tiles_to_the_largest_canvas_with_faded_seams() {
     }
 }
 
-/// The back tint meets its copies texel for texel, so they are whole.
+/// The back tint makes no copy of its middle: only its outermost texels,
+/// stretched from its edges out to the widest and tallest canvases, whole,
+/// each side keeping its own shade.
 #[test]
-fn mirrored_layers_tile_edge_to_edge() {
-    let items = camp_back(TileSeam::Mirror);
-    for item in &items[2..] {
+fn held_layers_stretch_their_edges_out_to_the_canvas() {
+    const DARK: u32 = 0x8064_6464;
+    const LIT: u32 = 0x8080_8080;
+    let items = camp_back(TileSeam::Hold);
+    assert!(items[..2].iter().all(|item| item.reach == Reach::World));
+    let pieces: Vec<([f64; 4], &OverlayItem)> = items
+        .iter()
+        .filter_map(|item| sprite_points(item).map(|points| (bounds(&points), item)))
+        .collect();
+    assert!(pieces.len() > 2);
+    for ([x0, y0, x1, y1], item) in &pieces[2..] {
         assert!(item.corners.iter().all(|word| word >> 24 == 0x80));
-        assert!(matches!(
-            item.kind,
-            OverlayKind::ScriptSprite { window: None, .. }
-        ));
+        match item.reach {
+            Reach::Side(Axis::Across) => assert!(
+                *x1 <= -339.0 + 1e-9 || *x0 >= 341.0 - 1e-9,
+                "across strip inside the layer at {x0}..{x1}"
+            ),
+            Reach::Side(Axis::Down) => assert!(
+                *y1 <= -242.0 + 1e-9 || *y0 >= 242.0 - 1e-9,
+                "down strip inside the layer at {y0}..{y1}"
+            ),
+            other => unreachable!("held strip with reach {other:?}"),
+        }
     }
+    let covered = |x: f64, y: f64, axis: Axis| {
+        pieces.iter().any(|([x0, y0, x1, y1], item)| {
+            *x0 <= x
+                && x <= *x1
+                && *y0 <= y
+                && y <= *y1
+                && (item.reach == Reach::World || item.reach == Reach::Side(axis))
+        })
+    };
+    for step in 0..1280 {
+        let x = -639.5 + f64::from(step);
+        for y in [-239.5, 0.0, 239.5] {
+            assert!(covered(x, y, Axis::Across), "32:9 gap at {x} {y}");
+        }
+    }
+    for step in 0..960 {
+        let y = -479.5 + f64::from(step);
+        for x in [-319.5, 0.0, 319.5] {
+            assert!(covered(x, y, Axis::Down), "8:9 gap at {x} {y}");
+        }
+    }
+    // The darker left edge carries on to the left; the lit right edge right.
+    let side = |x: f64| {
+        pieces
+            .iter()
+            .find(|(b, item)| {
+                item.reach != Reach::World && b[0] < x && x < b[2] && b[1] < 0.0 && 0.0 < b[3]
+            })
+            .map(|(_, item)| item.corners)
+    };
+    assert_eq!(side(-500.0), Some([DARK; 4]));
+    assert_eq!(side(500.0), Some([LIT; 4]));
+}
+
+/// The parchment's turned pair: right first, as retail draws it, and neither
+/// panel's edge drawn hard: each piece's alpha is whole outside the overlap
+/// (-2..4) and the overlap is always covered by one whole panel.
+#[test]
+fn turned_panels_join_without_a_hard_edge() {
+    const LIT: u32 = 0x8080_8080;
+    let left = [
+        [-339.0, 242.0],
+        [-339.0, -244.0],
+        [4.0, 242.0],
+        [4.0, -244.0],
+    ];
+    let right = [
+        [341.0, -242.0],
+        [341.0, 244.0],
+        [-2.0, -242.0],
+        [-2.0, 244.0],
+    ];
+    let mut items = vec![panel(left, [LIT; 4], 1), panel(right, [LIT; 4], 2)];
+    let mut sequence = 3;
+    join_turned_panels(&mut items, 0, &mut sequence);
+    assert_strict_submission_order(&items);
+    let pieces: Vec<([f64; 4], [[f64; 2]; 4], &OverlayItem)> = items
+        .iter()
+        .filter_map(|item| sprite_points(item).map(|points| (bounds(&points), points, item)))
+        .collect();
+    // Right panel pieces first: every one of them starts right of -2.
+    let first_left = pieces
+        .iter()
+        .position(|(b, _, _)| b[0] < -2.0 - 1e-9)
+        .unwrap_or(pieces.len());
+    assert!(first_left > 0 && first_left < pieces.len());
+    assert!(
+        pieces[first_left..]
+            .iter()
+            .all(|(b, _, _)| b[0] < -2.0 - 1e-9 || b[2] <= 4.0 + 1e-9)
+    );
+    // Alpha at a point: the opacity a piece's corners give there.
+    let alpha_at = |x: f64, from: &[([f64; 4], [[f64; 2]; 4], &OverlayItem)]| -> Vec<u32> {
+        from.iter()
+            .flat_map(|(_, points, item)| {
+                points
+                    .iter()
+                    .zip(item.corners)
+                    .filter(move |(point, _)| (point[0] - x).abs() < 1e-6)
+                    .map(|(_, word)| word >> 24)
+            })
+            .collect()
+    };
+    let (right_pieces, left_pieces) = pieces.split_at(first_left);
+    // Neither edge is hard: each panel is clear at its own edge.
+    assert!(alpha_at(-2.0, right_pieces).iter().all(|a| *a == 0));
+    assert!(alpha_at(4.0, left_pieces).iter().all(|a| *a == 0));
+    // Outside the overlap both panels are whole.
+    for (_, points, item) in &pieces {
+        for (point, word) in points.iter().zip(item.corners) {
+            if point[0] < -2.0 - 1e-6 || point[0] > 4.0 + 1e-6 {
+                assert_eq!(word >> 24, 0x80, "faded corner at {point:?}");
+            }
+        }
+    }
+    // The left one is whole until the right one is (a quarter in), so the
+    // overlap never thins out.
+    assert!(alpha_at(-0.5, left_pieces).iter().all(|a| *a == 0x80));
+    assert!(alpha_at(-0.5, right_pieces).iter().all(|a| *a == 0x80));
 }
 
 #[test]

@@ -25,8 +25,7 @@ pub(crate) const SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 /// collector shades once per pixel, as an ordinary multisampled draw does, so
 /// a pixel holds one record at any sample count; the masks stay per sample.
 /// Every sample of a pixel then replays the same sources, and a sample whose
-/// masks and starting colour repeat the previous sample's takes its result
-/// (fix log §140).
+/// masks and starting colour repeat the previous sample's takes its result.
 pub(crate) const SOURCE_RECORD_BYTES: u64 = 8;
 /// Per-primitive flatten rows of the projected collector, by its instance
 /// ordinal. A grouped draw's primitives share one record and thus one light.
@@ -509,8 +508,8 @@ fn collector(
     let pipelines = (0..4 * MASK_TARGETS).map(|variant| (variant % 4, targets(variant / 4))).map(|(key, targets)| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("ordered Alpha hardware acceptance"), layout: Some(&layout),
         vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(),
-            buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 40, step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint8x4, 3 => Uint32, 4 => Float32x3] })] },
+            buffers: &[Some(wgpu::VertexBufferLayout { array_stride: super::super::VERTEX_STRIDE, step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Uint8x4, 3 => Uint32, 4 => Float32x3, 5 => Float32x4] })] },
         fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_ordered_collect"), compilation_options: Default::default(),
             targets: &targets }),
         primitive: wgpu::PrimitiveState { cull_mode: (key & 2 != 0).then_some(wgpu::Face::Back), front_face, ..Default::default() },

@@ -44,79 +44,11 @@ pub const CAMP_TEXTURE_INDEX: u32 = 0;
 /// holds: disc file 190, the page `PlatePage` and `WindowFramePage` read.
 pub const FALLBACK_TEXTURE_SLOT: u32 = 1;
 
-/// Every camp message packet the shipped cards ask for, so one load resolves
-/// them all.
-const CAMP_PACKETS: &[u16] = &[
-    66,
-    67,
-    68,
-    70,
-    57,
-    item_law::CAPTION_PACKET,
-    law::FRIEND_CAPTION_PACKET,
-    law::CHR_SELECT_PROMPT_PACKET,
-    law::CHR_OUT_PACKET,
-    law::CHR_IN_PACKET,
-    law::CHR_BREAKUP_PACKET,
-    law::PARTY_SELECT_HEADER_PACKET,
-    law::PARTY_LIST_HEADER_PACKET,
-    law::PARTY_LIST_EXIT_PACKET,
-    17,
-    18,
-    19,
-    20,
-    28,
-    55,
-    29,
-    30,
-    56,
-    47,
-    48,
-    49,
-    50,
-    51,
-    52,
-    53,
-    54,
-    0,
-    1,
-    2,
-    3,
-    4,
-    5,
-    6,
-    7,
-    8,
-    9,
-    10,
-    11,
-    12,
-    13,
-    14,
-    15,
-    16,
-    21,
-    22,
-    25,
-    26,
-    58,
-    59,
-    60,
-    61,
-    63,
-    64,
-    65,
-    32,
-    33,
-    34,
-    35,
-    36,
-    37,
-    38,
-    39,
-    40,
-    41,
-];
+/// Packet ids tried in the camp message file (data 4): every one it holds is
+/// loaded, so a window ported later always finds its line. A hand-kept list
+/// once left out the gift and shop warnings (42, 43) and the event item
+/// caution (69), which then drew with no text (user, 2026-11-12).
+const CAMP_PACKET_IDS: std::ops::Range<u16> = 0..256;
 
 /// Everything every camp card needs from the disc, read once per session.
 pub struct CampCardPage {
@@ -236,9 +168,7 @@ impl CampCardPage {
         let item_names = ItemNameWords::load(source, build)?;
         let chara_names = CharaNameWords::load(source, build)?;
         let packets = read_message_data(source, law::CAMP_MESSAGE_DATA)
-            .and_then(|container| {
-                load_card_packets(&container, build, CAMP_PACKETS.iter().copied())
-            })
+            .and_then(|container| load_card_packets(&container, build, CAMP_PACKET_IDS))
             .unwrap_or_default();
         let mission_packets = read_message_data(source, 1)
             .and_then(|container| load_card_packets(&container, build, 0..200))
@@ -246,8 +176,8 @@ impl CampCardPage {
         let summary = format!(
             "camp PAF slot {CAMP_PAF_SLOT} archive {CAMP_PAF_ID}: {} member(s) read{}; plate \
              texels from 2-D texture slot {CAMP_FRAME_TEXTURE_SLOT} (disc file {} Kods member \
-             {CAMP_FRAME_TEXTURE_MEMBER}), icons from Kods member {ICON_TEXTURE_MEMBER}, {} of {} \
-             camp message {} packet(s) resolved, {} item name(s) and {} character name(s)",
+             {CAMP_FRAME_TEXTURE_MEMBER}), icons from Kods member {ICON_TEXTURE_MEMBER}, {} camp \
+             message {} packet(s) loaded, {} item name(s) and {} character name(s)",
             members.len(),
             if missing.is_empty() {
                 String::new()
@@ -256,7 +186,6 @@ impl CampCardPage {
             },
             paf::TEXTURE_DISC_FILE_BASE + CAMP_TEXTURE_INDEX,
             packets.len(),
-            CAMP_PACKETS.len(),
             law::CAMP_MESSAGE_DATA,
             item_names_count(&item_names),
             chara_names.records(),

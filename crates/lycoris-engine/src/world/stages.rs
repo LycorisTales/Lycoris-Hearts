@@ -918,8 +918,11 @@ impl World {
             // Rebind the retained runtime before evaluating the current map
             // state, so hidden cinematic/Fall queries cannot pin Battle2 to
             // its last accepted floor position after display restoration.
+            // Only the terrain AttachData_Main attached is refreshed: a map
+            // whose slot was deleted has none (bind and capture use the same
+            // resource).
             if (self.field_active || battle)
-                && let Some(map) = self.map.data_map()
+                && let Some(map) = self.map.data_resource().map(|resource| resource.map)
             {
                 self.bind_field_landscape(assets)?;
                 assets.update_field_landscape(
@@ -1533,7 +1536,14 @@ impl World {
     /// in slots 1..3 (status 0x40) simulates hidden from its attach, and the
     /// displayed map keeps that simulation when the slot is swapped in.
     pub(super) fn map_particles_stage(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
-        let displayed = self.map.displayed;
+        // DeleteData (USA 275150) deletes a slot's tree with its particle
+        // engines. The picture may still name the deleted map until the next
+        // swap, but no slot holds its tree, so it keeps no engines.
+        let displayed = self.map.displayed.filter(|map| {
+            self.map.slots.slots().iter().any(|slot| {
+                slot.status != 0 && slot.resource.is_some_and(|resource| resource.map == *map)
+            })
+        });
         let mut staged: Vec<u32> = Vec::new();
         for slot in self.map.slots.slots().iter().skip(1) {
             if slot.status & 0x40 == 0 {

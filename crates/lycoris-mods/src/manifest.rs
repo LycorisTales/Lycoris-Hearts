@@ -3,7 +3,27 @@
 //! Required keys fail the parse with an error that names the key (and the
 //! `[[replace]]` it sits in); unknown keys are kept as warnings so a manifest
 //! written for a newer port still loads what this one understands.
-use std::fmt;
+//!
+//! Keys for a release, features, items and new members:
+//!
+//! ```toml
+//! release = "usa"            # the whole mod is for one disc
+//! features = ["global-friend-exp"]
+//! items = "items.toml"       # whole item records and names
+//!
+//! [global-friend-exp]        # a feature's settings: whole numbers
+//! percent = 50
+//!
+//! [[add]]                    # a new member past an indexed file's table
+//! target = "186@900"
+//! file = "pieces/event-900.bin"
+//!
+//! [[add]]                    # a battle set: alias bits 6-11 name the model
+//! target = "1317#3.1"
+//! file = "pieces/yuri-battle-set.bin"
+//! alias = 0x40
+//! ```
+use std::{collections::BTreeMap, fmt};
 use toml_edit::{Item, TableLike};
 
 /// The newest manifest `format` this port reads.
@@ -15,10 +35,39 @@ pub const MAX_ID_LEN: usize = 64;
 
 /// Port features a mod can switch on (`features = [...]`): behaviour built
 /// into Lycoris Tales that stays off unless an active mod asks for it.
-pub const FEATURES: [(&str, &str); 1] = [(
-    "camp-save",
-    "the camp's Load asks Save or Load, so the game can be saved from the camp",
-)];
+pub const FEATURES: [(&str, &str); 2] = [
+    (
+        "camp-save",
+        "the camp's Load asks Save or Load, so the game can be saved from the camp",
+    ),
+    (
+        "global-friend-exp",
+        "after a battle, recruited friends outside the party get a share of the EXP",
+    ),
+];
+
+/// One setting a feature takes, written in a table named after the feature
+/// (`[global-friend-exp]` with `percent = 50`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeatureSetting {
+    pub feature: &'static str,
+    pub key: &'static str,
+    /// What the number means.
+    pub meaning: &'static str,
+    /// The accepted range; a number outside it is a warning and not used.
+    pub min: i64,
+    pub max: i64,
+}
+
+/// Every feature setting this port reads. A mod that sets none leaves the
+/// feature's own default (Global Friend EXP: 50 percent, ReMiX's share).
+pub const FEATURE_SETTINGS: [FeatureSetting; 1] = [FeatureSetting {
+    feature: "global-friend-exp",
+    key: "percent",
+    meaning: "the share of the battle's EXP each recruited friend outside the party gets",
+    min: 0,
+    max: 1000,
+}];
 
 /// The voice language a sound clip is for (`language`), and the voice
 /// language of a disc (English or Japanese; never `Both`).
@@ -109,7 +158,8 @@ impl PatchEdit {
 /// One `[[add]]` table: something new.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Add {
-    /// As written: `sound:<kind>/<alias>`.
+    /// As written: `sound:<kind>/<alias>`, `<disc>#<kind>.<entry>`,
+    /// `<disc>@<member>`, or a new slot below a member (`186@500/20`).
     pub target: String,
     pub addition: Addition,
 }
@@ -132,6 +182,10 @@ pub enum Addition {
         /// For a new model: also copy that model's battle sets (`battle =
         /// true`; characters other than Jack).
         battle: bool,
+        /// `alias`: the new entry's alias, for a battle set (kinds 3 and 4:
+        /// bits 6-11 name the model, `0x40` is model 1) or a member of an
+        /// indexed file whose table has an alias table.
+        alias: Option<u32>,
     },
 }
 
@@ -149,6 +203,15 @@ pub struct ModManifest {
     pub replaces: Vec<Replace>,
     pub patches: Vec<Patch>,
     pub adds: Vec<Add>,
+    /// `release = "usa"` or `"japan"`: the whole mod is for that disc and is
+    /// not used on another.
+    pub release: Option<Release>,
+    /// Feature settings: a table per feature (`[global-friend-exp]` with
+    /// `percent = 50`), feature -> key -> number ([`FEATURE_SETTINGS`]).
+    pub settings: BTreeMap<String, BTreeMap<String, i64>>,
+    /// `items = "items.toml"`: changed and new items, one whole record each,
+    /// compiled into the item tables (disc files 23 and 24) at load.
+    pub items: Option<String>,
     /// Keys this port does not know, and other things worth telling the author.
     pub warnings: Vec<String>,
 }
@@ -365,7 +428,7 @@ fn parse_add(
     for (key, _) in table.iter() {
         if !matches!(
             key,
-            "target" | "text" | "file" | "language" | "speaker" | "animations" | "battle"
+            "target" | "text" | "file" | "language" | "speaker" | "animations" | "battle" | "alias"
         ) {
             warnings.push(format!(
                 "[[add]] #{}: unknown key `{key}` ignored",
@@ -396,6 +459,7 @@ fn parse_add(
         };
         let speaker = text_value(table, "speaker", LIST, index)?;
         let animations = number(table, "animations", LIST, index)?;
+        let alias = number(table, "alias", LIST, index)?;
         let battle = match table.get("battle") {
             None => false,
             Some(item) => item.as_bool().ok_or_else(|| {
@@ -415,6 +479,7 @@ fn parse_add(
                 speaker,
                 animations,
                 battle,
+                alias,
             },
         });
     }
@@ -430,7 +495,7 @@ fn parse_add(
         LIST,
         Some("file"),
         Some(index),
-        "is required: an [[add]] adds a sound clip (target = \"sound:<kind>/<alias>\", file, language) or an entity entry (target = \"<disc>#<kind>.<number>\", file)",
+        "is required: an [[add]] adds a sound clip (target = \"sound:<kind>/<alias>\", file, language), an entity entry (target = \"<disc>#<kind>.<number>\", file), an indexed member (target = \"<disc>@<member>\", file) or a slot below a member (target = \"186@<event>/<script>\", file)",
     ))
 }
 
@@ -519,6 +584,69 @@ fn optional_string(table: &dyn TableLike, key: &str) -> Result<Option<String>, M
         .transpose()
 }
 
+/// `usa` or `japan`.
+fn release_value(item: &Item, replace: Option<usize>) -> Result<Release, ManifestError> {
+    match string(item, "release", replace)?.as_str() {
+        "usa" => Ok(Release::Usa),
+        "japan" => Ok(Release::Japan),
+        other => Err(error(
+            Some("release"),
+            replace,
+            format!("`{other}` is not usa or japan"),
+        )),
+    }
+}
+
+/// The settings table of one feature: known keys with whole numbers in range;
+/// anything else is a warning and not used.
+fn parse_settings(feature: &str, item: &Item, warnings: &mut Vec<String>) -> BTreeMap<String, i64> {
+    let mut values = BTreeMap::new();
+    let Some(table) = item.as_table_like() else {
+        warnings.push(format!(
+            "`{feature}` must be a table of settings ([{feature}]), not {}; ignored",
+            item.type_name()
+        ));
+        return values;
+    };
+    for (key, value) in table.iter() {
+        let Some(setting) = FEATURE_SETTINGS
+            .iter()
+            .find(|setting| setting.feature == feature && setting.key == key)
+        else {
+            let known: Vec<&str> = FEATURE_SETTINGS
+                .iter()
+                .filter(|setting| setting.feature == feature)
+                .map(|setting| setting.key)
+                .collect();
+            warnings.push(if known.is_empty() {
+                format!("[{feature}]: `{key}` is not a setting (the feature takes none); ignored")
+            } else {
+                format!(
+                    "[{feature}]: unknown setting `{key}` ignored (settings: {})",
+                    known.join(", ")
+                )
+            });
+            continue;
+        };
+        let Some(number) = value.as_integer() else {
+            warnings.push(format!(
+                "[{feature}]: `{key}` must be a whole number, not {}; ignored",
+                value.type_name()
+            ));
+            continue;
+        };
+        if !(setting.min..=setting.max).contains(&number) {
+            warnings.push(format!(
+                "[{feature}]: `{key}` = {number} is outside {} to {}; ignored",
+                setting.min, setting.max
+            ));
+            continue;
+        }
+        values.insert(key.to_owned(), number);
+    }
+    values
+}
+
 fn parse_replace(
     table: &dyn TableLike,
     index: usize,
@@ -564,20 +692,10 @@ fn parse_replace(
             }
         }),
     };
-    let release = match table.get("release") {
-        None => None,
-        Some(item) => Some(match string(item, "release", at)?.as_str() {
-            "usa" => Release::Usa,
-            "japan" => Release::Japan,
-            other => {
-                return Err(error(
-                    Some("release"),
-                    at,
-                    format!("`{other}` is not usa or japan"),
-                ));
-            }
-        }),
-    };
+    let release = table
+        .get("release")
+        .map(|item| release_value(item, at))
+        .transpose()?;
     Ok(Replace {
         target,
         file,
@@ -747,10 +865,29 @@ pub fn parse(text: &str) -> Result<ModManifest, ManifestError> {
         }
     }
 
-    for (key, _) in table.iter() {
+    let release = table
+        .get("release")
+        .map(|item| release_value(item, None))
+        .transpose()?;
+    let items = match table.get("items") {
+        None => None,
+        Some(item) => {
+            let path = string(item, "items", None)?;
+            Some(normalise_path(&path).map_err(|message| error(Some("items"), None, message))?)
+        }
+    };
+
+    let mut settings = BTreeMap::new();
+    for (key, item) in table.iter() {
         match key {
             "format" | "id" | "name" | "version" | "author" | "description" | "requires"
-            | "features" | "replace" | "patch" | "add" => {}
+            | "features" | "replace" | "patch" | "add" | "release" | "items" => {}
+            _ if FEATURES.iter().any(|(name, _)| *name == key) => {
+                let values = parse_settings(key, item, &mut warnings);
+                if !values.is_empty() {
+                    settings.insert(key.to_owned(), values);
+                }
+            }
             _ => warnings.push(format!("unknown key `{key}` ignored")),
         }
     }
@@ -767,6 +904,9 @@ pub fn parse(text: &str) -> Result<ModManifest, ManifestError> {
         replaces,
         patches,
         adds,
+        release,
+        settings,
+        items,
         warnings,
     })
 }

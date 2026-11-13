@@ -2,7 +2,7 @@ use super::{CONSOLE_DRAW_TARGET, CONSOLE_SAMPLE_COUNT, CaptureTarget, SAMPLE_COU
 
 /// The console draw target is 576x416 at 1x and nothing else. Every other
 /// picture is a 16:9 size, 64-pixel aligned, at 1, 2, 4 or 8 samples (the
-/// Anti-Aliasing and Resolution settings, §90); the shadow volume, counter,
+/// Anti-Aliasing and Resolution settings); the shadow volume, counter,
 /// stencil and resolve pipelines are built for the count the view was created
 /// with, so anything else is refused here rather than reaching a pipeline.
 #[test]

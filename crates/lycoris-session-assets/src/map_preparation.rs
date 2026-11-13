@@ -246,7 +246,15 @@ impl PreparedMapBundle {
                     } else {
                         None
                     };
-                    Ok((scene, saf, format!("{}/3~0", archive.file.disk.0)))
+                    // A SAF CreateControllers refuses fails the map's attach;
+                    // nothing reads its animation.
+                    let attaches = saf
+                        .as_deref()
+                        .map(|saf| fas::creates_controllers(saf, SEGMENT_LIMIT))
+                        .transpose()?
+                        .unwrap_or(true);
+                    let saf = saf.filter(|_| attaches);
+                    Ok((scene, saf, attaches, format!("{}/3~0", archive.file.disk.0)))
                 })
                 .transpose();
             match decoded {
@@ -254,7 +262,8 @@ impl PreparedMapBundle {
                     .notes
                     .push(format!("map {map} effect attachment preparation: {error}")),
                 Ok(decoded) => {
-                    let (scene, saf, address) = decoded.unwrap_or((None, None, String::new()));
+                    let (scene, saf, animation_attaches, address) =
+                        decoded.unwrap_or((None, None, true, String::new()));
                     // Field rendering consumes the landscape-to-scene binding
                     // during Actors. Build it from this already-decoded scene
                     // now so a newly reached map never reopens its archive from
@@ -284,6 +293,7 @@ impl PreparedMapBundle {
                                 let camera_scene =
                                     Arc::<[u8]>::from(scene.as_deref().unwrap_or_default());
                                 let table = Arc::new(SceneCameraTable {
+                                    animation_attaches,
                                     environment_colour: fog::map_install_colour(scene.as_deref())?,
                                     background_nodes: scene
                                         .as_deref()

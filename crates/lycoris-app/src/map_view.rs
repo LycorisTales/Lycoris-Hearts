@@ -26,10 +26,6 @@ use std::{
 /// No console camera reports are loaded unless a directory is supplied.
 pub const DEFAULT_CONSOLE_FRAMES: &str = "";
 
-/// The archive slot the day-clock ambient animation lives in
-/// (`main.rs`'s `--day-frame` path reads the same one).
-const ANIMATION_SLOT: usize = 4;
-
 /// The map scene's node/segment budget, the value every other map reader here
 /// already uses.
 pub const NODE_LIMIT: usize = 65536;
@@ -1078,7 +1074,7 @@ pub fn prepare(
     let (cameras, camera_refusals) = authored_cameras(&bytes)?;
     unsupported.extend(camera_refusals);
 
-    let animation = archive.decode_attachment(ANIMATION_SLOT, limit)?;
+    let animation = archive.decode_animation(limit)?;
     let live_day = match live_day_bindings(&bytes, animation.as_deref(), &scene.schedules) {
         Ok(bindings) => Some(bindings),
         Err(error) => {

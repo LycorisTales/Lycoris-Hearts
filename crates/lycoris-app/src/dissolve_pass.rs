@@ -18,7 +18,7 @@ pub(crate) struct DissolvePass {
 }
 
 /// The pass as it stood before a picture rendered ahead drew it, put back
-/// when that picture is handed back instead of shown (fix log §139). The
+/// when that picture is handed back instead of shown. The
 /// image is copied only when that Draw captures or imports one.
 pub(crate) struct DissolveCheckpoint {
     frozen: Option<u64>,

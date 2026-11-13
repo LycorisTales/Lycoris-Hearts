@@ -783,7 +783,7 @@ impl LightFlarePass {
             ..Default::default()
         });
         // The bright pass on level 0, before the chain (console packet order:
-        // ALPHA42/49 precede the level-1 FRAME; §73).
+        // ALPHA42/49 precede the level-1 FRAME).
         stages.push(Params {
             threshold: settings.threshold(),
             ..Default::default()
@@ -978,7 +978,7 @@ mod tests {
 
     #[test]
     fn map_240_flare_registers_follow_the_retail_packet() {
-        // Console capture (playtest §49): strength 0.3, threshold 0x8C8C8C, N 4.
+        // Console capture: strength 0.3, threshold 0x8C8C8C, N 4.
         let state = LightState {
             strength_a0: 0.3f32.to_bits(),
             falloff_a4: 0,

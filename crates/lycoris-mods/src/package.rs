@@ -169,8 +169,9 @@ impl ModPackage {
     }
 
     /// The package's content hash: see [`ContentHasher`]. Reads `mod.toml` and
-    /// every file a `[[replace]]` names (a whole disc file read in place
-    /// counts by its stamp); a missing or unreadable file is hashed as
+    /// every file it names, sources included: each `[[replace]]`'s (a whole
+    /// disc file read in place counts by its stamp), each `[[add]]`'s and the
+    /// `items` file, in that order; a missing or unreadable file is hashed as
     /// missing, as the resolver does.
     pub fn content_hash(&self) -> io::Result<[u8; 32]> {
         let bytes = self.read_manifest()?;
@@ -183,7 +184,39 @@ impl ModPackage {
             let piece = crate::resolve::load_piece(self, what.as_ref(), &replace.file);
             crate::resolve::hash_piece(&mut hasher, &replace.file, &piece);
         }
+        for add in &manifest.adds {
+            let manifest::Addition::File { file, .. } = &add.addition;
+            let piece = crate::resolve::read_piece(self, file);
+            crate::resolve::hash_piece(&mut hasher, file, &piece);
+        }
+        if let Some(file) = &manifest.items {
+            let piece = crate::resolve::read_piece(self, file);
+            crate::resolve::hash_piece(&mut hasher, file, &piece);
+        }
         Ok(hasher.finish())
+    }
+
+    /// Every file `mod.toml` names (`[[replace]]`, `[[add]]` and `items`),
+    /// sources included, in manifest order without repeats: what a zip of the
+    /// mod must keep.
+    pub fn named_files(&self) -> Result<Vec<String>, String> {
+        let manifest = self.manifest()?;
+        let mut names: Vec<String> = Vec::new();
+        let files = manifest
+            .replaces
+            .iter()
+            .map(|replace| replace.file.clone())
+            .chain(manifest.adds.iter().map(|add| {
+                let manifest::Addition::File { file, .. } = &add.addition;
+                file.clone()
+            }))
+            .chain(manifest.items.iter().cloned());
+        for file in files {
+            if !names.contains(&file) {
+                names.push(file);
+            }
+        }
+        Ok(names)
     }
 }
 
@@ -254,11 +287,12 @@ impl PieceRead for StreamedFile {
     }
 }
 
-/// The content hash rule: the raw `mod.toml` bytes, then, for every
-/// `[[replace]]` in order, its file name and the file's bytes (or a "missing"
-/// marker), or for a file read in place its [`StreamedFile::stamp`]. Files no
-/// `[[replace]]` names (read-mes, sources) do not count. Every field is
-/// length-prefixed.
+/// The content hash rule: the raw `mod.toml` bytes, then, for every file the
+/// manifest names (each `[[replace]]`'s, each `[[add]]`'s, then `items`), its
+/// file name and the file's bytes (or a "missing" marker), or for a file read
+/// in place its [`StreamedFile::stamp`]. A source (`.evds`, `.txt`,
+/// `items.toml`) counts like any piece; files nothing names (read-mes) do
+/// not count. Every field is length-prefixed.
 #[derive(Debug)]
 pub struct ContentHasher(Digest);
 

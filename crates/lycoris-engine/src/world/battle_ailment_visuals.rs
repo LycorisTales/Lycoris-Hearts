@@ -111,24 +111,34 @@ impl World {
             AilmentOp::VisualRun(3) => self.battle_freeze_face(assets, owner, effect, control)?,
             AilmentOp::VisualRun(5) => self.battle_stone_base(assets, owner, effect)?,
             AilmentOp::VisualRun(8) => {
-                // CMyopiaEmitterSynchronizer::SetEffectPosition 3B14A0: the
-                // object at gpObjectManager+0x4080 is gpCameraManager
-                // (InitTpgcLib 1D02B8, CRadiApp::Startup 2B6620) and its
-                // +0x94 the current CCamera; +0x298 is the camera's near
-                // distance (MakeCameraMatrix 1B5044: +0x278 / 16, or the
-                // authored value), the frame's `near_z`. The point (0, 0,
-                // `add.s` 50 + near, 1) goes through the camera's +0x90 (the
-                // frame's world) by the lane-ordered row dot (3B1528..3B1568),
-                // then SetCharaPosition.
-                let owner_present = self.actors.get(owner).is_some();
-                let frame = self
-                    .camera_system
-                    .frame
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("Myopia has no live camera"))?;
-                let depth = crate::fall_control::ee::add(50.0, frame.near_z);
-                let position = crate::vu0::row_dot_point(&frame.world, [0.0, 0.0, depth, 1.0]);
-                if owner_present {
+                // Process (USA 3B1FA0..3B20E4), every frame the effect (+0xC)
+                // and the owner's LOOK object (+0x24, GetOwnerObject at
+                // stage0) both live: the LOOK object's world translation
+                // (+0x9C/+0xAC/+0xBC, made first when dirty) pulled toward the
+                // current camera's (gpCameraManager+0x94): `sub.s` camera -
+                // LOOK, CVector::Normalize3, `mul.s` 100, `add.s` LOOK, then
+                // SetCharaPosition, so the mosaic sits on the owner's face.
+                // The point in front of the camera is CMyopiaEmitterSynchronizer's,
+                // which only the controlled hero's cure builds
+                // (`battle_myopia_cure`); placing every blinded character's
+                // effect there drew another member's head mosaic across the
+                // middle of the screen.
+                use crate::fall_control::ee;
+                let look = self
+                    .battle_ailment_node(assets, owner, &crate::world::look_bone_name())?
+                    .map(|(_, matrix, _)| [matrix[0][3], matrix[1][3], matrix[2][3]]);
+                if let Some(look) = look {
+                    let frame = self
+                        .camera_system
+                        .frame
+                        .as_ref()
+                        .ok_or_else(|| io::Error::other("Myopia has no live camera"))?;
+                    let direction = normalize3(std::array::from_fn(|axis| {
+                        ee::sub(frame.world[axis][3], look[axis])
+                    }));
+                    let position: [f32; 3] = std::array::from_fn(|axis| {
+                        ee::add(ee::mul(direction[axis], 100.0), look[axis])
+                    });
                     let actor = self
                         .actors
                         .get_mut(effect)

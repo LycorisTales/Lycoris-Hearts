@@ -120,7 +120,7 @@ fn immediate_stop_waits_for_mark_durability_and_worker_completion_receipts() {
     assert!(!io.shutdown_ready(1, false));
     assert!(!io.shutdown_ready(0, true));
     assert!(io.shutdown_ready(0, false));
-    io.last_message = Some("Playtest complete".into());
+    io.last_message = Some(("Playtest complete".into(), std::time::Instant::now()));
     io.notice("Mark #7 PNG failed: no presented window frame before stop".into());
     assert!(io.notice_text().contains("Mark #7 PNG failed"));
 }

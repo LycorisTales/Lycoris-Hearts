@@ -446,3 +446,21 @@ fn malformed_packages_fail_with_invalid_data_and_never_panic() -> io::Result<()>
     }
     Ok(())
 }
+
+/// CSafController::CreateControllers (USA 22AAF0): only an `HFAS` segment of
+/// version 9 creates controllers; maps 78, 95, 334..338, 469..488, 681 and
+/// 741 carry version 8 in slot 4.
+#[test]
+fn only_an_hfas_version_nine_creates_controllers() -> io::Result<()> {
+    let current = PackageSpec::new(Vec::new()).bytes();
+    assert!(lycoris_formats::fas::creates_controllers(&current, 64)?);
+    let mut older = PackageSpec::new(Vec::new());
+    older.version = 8;
+    assert!(!lycoris_formats::fas::creates_controllers(
+        &older.bytes(),
+        64
+    )?);
+    let without = chain(&[(*b"FAS\0", vec![0; 16])]);
+    assert!(!lycoris_formats::fas::creates_controllers(&without, 64)?);
+    Ok(())
+}

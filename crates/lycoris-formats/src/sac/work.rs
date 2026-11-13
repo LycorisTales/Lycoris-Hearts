@@ -1,7 +1,7 @@
 //! Bounded, portable SAC producer, reconstruction, return and small-ring work.
 //!
 //! The input is read whole and walked frame by frame as it plays, like the
-//! console's stream; nothing indexes or hashes it first (fix log §139). Every
+//! console's stream; nothing indexes or hashes it first. Every
 //! operation clones a numeric checkpoint and commits after validation.
 use super::{
     EncodedStream, EntropyHistory, ExpandedChannels, StreamCursor,

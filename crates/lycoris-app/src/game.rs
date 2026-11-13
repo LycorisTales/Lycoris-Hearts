@@ -200,6 +200,10 @@ struct Args {
     /// Ignore the mods folder for this launch (the disc as released).
     #[arg(long)]
     no_mods: bool,
+    /// Verification: keep the mods folder on in a launch that would switch it
+    /// off (a state saved with mods loads only with those mods active).
+    #[arg(long, hide = true, conflicts_with = "no_mods")]
+    with_mods: bool,
 }
 
 impl Args {
@@ -220,7 +224,8 @@ impl Args {
     ///
     /// Mods stay on for ordinary launches and for `--playtest`,
     /// `--continue-slot`, `--debug-menu`, `--game-path`, `--window-size` and
-    /// the display, save-folder and preload options.
+    /// the display, save-folder and preload options, and for any launch with
+    /// `--with-mods` (checking a state the user saved with mods).
     fn mods_allowed(&self) -> bool {
         let verification = self.smoke_field
             || self.smoke_frames.is_some()
@@ -243,7 +248,7 @@ impl Args {
             || self.save_game_slot.is_some()
             || !self.playtest_mark_ticks.is_empty()
             || !self.playtest_mark_movie_frames.is_empty();
-        !self.no_mods && !verification
+        !self.no_mods && (self.with_mods || !verification)
     }
 }
 fn parse_field_event(value: &str) -> Result<(u16, u16), String> {
@@ -3082,17 +3087,12 @@ impl Game {
                 self.logged_error.clone_from(&self.error);
             }
             if let Some(error) = &self.error {
-                egui::Area::new(egui::Id::new("game-runtime-error"))
-                    .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 48.0))
-                    .show(&ctx, |ui| { egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_max_width(640.0);
-                        ui.label(egui::RichText::new(error).color(egui::Color32::LIGHT_RED));
-                    }); });
+                status_box(&ctx, "game-runtime-error", egui::Align2::LEFT_TOP, egui::vec2(12.0, 48.0),
+                    egui::RichText::new(error).color(egui::Color32::LIGHT_RED), 640.0);
             }
             if let Some(message) = &self.state_io.message {
-                egui::Area::new(egui::Id::new("lycostate-status"))
-                    .anchor(egui::Align2::LEFT_TOP, egui::vec2(12.0, 12.0))
-                    .show(&ctx, |ui| { egui::Frame::popup(ui.style()).show(ui, |ui| { ui.label(message); }); });
+                status_box(&ctx, "lycostate-status", egui::Align2::LEFT_TOP, egui::vec2(12.0, 12.0),
+                    egui::RichText::new(message), 640.0);
             }
             // A mods warning (a loaded slot's mods are not active) shows for
             // a few seconds and never stops play.
@@ -3103,12 +3103,8 @@ impl Game {
                 self.mods_notice = None;
             }
             if let Some((message, _)) = &self.mods_notice {
-                egui::Area::new(egui::Id::new("mods-notice"))
-                    .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0))
-                    .show(&ctx, |ui| { egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.set_max_width(560.0);
-                        ui.label(egui::RichText::new(message).color(egui::Color32::YELLOW));
-                    }); });
+                status_box(&ctx, "mods-notice", egui::Align2::CENTER_TOP, egui::vec2(0.0, 12.0),
+                    egui::RichText::new(message).color(egui::Color32::YELLOW), 560.0);
             }
             // Like the console, ordinary play shows nothing when it skips
             // behavior this port has not implemented; the accuracy log keeps
@@ -4696,7 +4692,10 @@ impl Game {
             && !self.paused
             && !self.state_io.automatic_snapshot_pending()
         {
+            // R1/R2 at the title enter a development field only with
+            // `--debug-menu`.
             if !self.field_mode
+                && crate::playback::debug_menu_enabled()
                 && self.boot.state() == BootState::TitleScript
                 && !self.movies.has_script_owner()
                 && let Some(source) = self.runtime.as_ref().and_then(|runtime| {
@@ -4849,8 +4848,8 @@ impl Game {
         self.sync_motor_output();
         // Render ahead: submit the next picture offscreen while this one is
         // on screen; the redraw then only promotes it through the same audio
-        // gate. A render that runs long no longer lands on the due refresh
-        // (fix log §135). `LYCORIS_GPU_AHEAD=0` draws each picture when due.
+        // gate. A render that runs long no longer lands on the due refresh.
+        // `LYCORIS_GPU_AHEAD=0` draws each picture when due.
         if self.present_pacer.enabled
             && std::env::var_os("LYCORIS_GPU_AHEAD").is_none_or(|value| value != "0")
             && !self.movie_owns_picture()
@@ -4871,6 +4870,28 @@ impl Game {
         ));
     }
 }
+/// A status box sized to its message. An egui area keeps the size it had
+/// the frame before, so one box reused for a longer message laid it out in
+/// the old width, a word or two per line; each message gets its own area,
+/// which measures it once. Long text still wraps at `max_width`.
+fn status_box(
+    ctx: &egui::Context,
+    name: &'static str,
+    anchor: egui::Align2,
+    offset: egui::Vec2,
+    text: egui::RichText,
+    max_width: f32,
+) {
+    egui::Area::new(egui::Id::new((name, text.text())))
+        .anchor(anchor, offset)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.set_max_width(max_width);
+                ui.label(text);
+            });
+        });
+}
+
 impl Drop for Game {
     fn drop(&mut self) {
         self.stop_motor_output(true);
@@ -5161,8 +5182,8 @@ impl Game {
         match action {
             // In a game Settings is Camp → Config only, as on the console:
             // events choose their framing from the aspect when they set a
-            // shot up, so a switch mid-event would leave the old framing
-            // (fix log §145). The library screen has no game running.
+            // shot up, so a switch mid-event would leave the old framing.
+            // The library screen has no game running.
             ApplicationAction::Settings => {
                 if self.source.is_none() {
                     self.open_settings(crate::settings_service::SettingsCaller::Startup);
@@ -5171,8 +5192,13 @@ impl Game {
             ApplicationAction::SaveState => self.begin_state_save(),
             ApplicationAction::LoadState => self.begin_state_load(),
             ApplicationAction::Pause => self.toggle_state_pause(),
-            ApplicationAction::TogglePlaytest => self.toggle_playtest(),
-            ApplicationAction::MarkPlaytestMoment => self.mark_playtest_issue(),
+            ApplicationAction::TogglePlaytest if self.playtest_available() => {
+                self.toggle_playtest()
+            }
+            ApplicationAction::MarkPlaytestMoment if self.playtest_available() => {
+                self.mark_playtest_issue()
+            }
+            ApplicationAction::TogglePlaytest | ApplicationAction::MarkPlaytestMoment => {}
             ApplicationAction::Fullscreen if !crate::game_settings::WINDOW_MODE_SETTING => {
                 // The OS's own full screen, as the window's green button.
                 if let Some(state) = &self.window {

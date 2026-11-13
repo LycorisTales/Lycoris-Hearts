@@ -2634,7 +2634,7 @@ fn load_catalog(path: &Path) -> io::Result<Catalog> {
         ));
     }
     // A key is only its identity's fingerprint, so it is derived here rather
-    // than stored and checked; the digest changed in fix log §139.
+    // than stored and checked, and follows any change of the digest.
     catalog.issues = std::mem::take(&mut catalog.issues)
         .into_values()
         .map(|issue| (issue.identity.fingerprint(), issue))

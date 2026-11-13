@@ -332,7 +332,7 @@ impl DepthOfFieldSetting {
 pub enum AntiAliasing {
     Off,
     /// The default: one post-process pass, so the exact GS alpha shades once
-    /// per pixel (fix log §140).
+    /// per pixel.
     #[default]
     Fxaa,
     Msaa2,

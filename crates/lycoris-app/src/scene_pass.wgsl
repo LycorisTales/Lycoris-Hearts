@@ -75,6 +75,8 @@ const FLAG_PARTICLE_FILTER: u32 = 4096u;
 // (DEBUG 39AB48) and the GS walks it in screen space before dividing S and T
 // by Q.
 const FLAG_PROJECTOR: u32 = 8192u;
+// The island lanes are live: a filtered tap stays inside the UV island.
+const FLAG_UV_ISLAND: u32 = 16384u;
 
 // 128 is the GS 1.0. 255 is the byte ceiling every stage clamps to.
 const GS_ONE: f32 = 128.0;
@@ -122,6 +124,10 @@ struct VertexOutput {
     // alpha test can find the native pixel a fragment belongs to. Location 6
     // is the ordered-Alpha collector's.
     @location(7) @interpolate(linear) ndc: vec2<f32>,
+    // The UV's distances to its island's lowest and highest u, then v. They
+    // are the same island's at every corner, so walked exactly as `uv` is,
+    // uv - x, uv + y (and z, w for v) stay that island's edges at any pixel.
+    @location(8) @interpolate(perspective, centroid) island: vec4<f32>,
 }
 
 @vertex
@@ -131,6 +137,7 @@ fn vs_main(
     @location(2) colour: vec4<u32>,
     @location(3) flags: u32,
     @location(4) normal_world: vec3<f32>,
+    @location(5) island: vec4<f32>,
 ) -> VertexOutput {
     let v = vec4(point, 1.0);
     var output: VertexOutput;
@@ -174,6 +181,7 @@ fn vs_main(
     output.view_depth = dot(camera.view_rows[2], v);
     output.colour = vec4<f32>(colour);
     output.uv = uv;
+    output.island = island;
     output.sphere_stq = vec3<f32>(uv, 1.0);
     if (flags & FLAG_PARTICLE_FILTER) != 0u {
         // The same scale on every corner, so the walk returns it unchanged.
@@ -218,6 +226,19 @@ fn vs_main(
 fn resolved_texture_coordinate(input: VertexOutput) -> vec2<f32> {
     if (input.flags & (FLAG_SPHERE_MAP | FLAG_PROJECTOR)) != 0u {
         return input.sphere_stq.xy / input.sphere_stq.z;
+    }
+    if (input.flags & FLAG_UV_ISLAND) != 0u {
+        // A filtered tap reads the next texel once it passes a texel's
+        // centre. Past its island's edge that texel is another island's:
+        // Jiorus's mirrored face drew the moustache's grey down its centre
+        // line. The tap stays between its island's first and last texel
+        // centres, as a clamp to that island's edge would hold it; inside,
+        // and so for every tap that does not reach an edge texel's outer
+        // half, the coordinate is unchanged.
+        let size = vec2<f32>(textureDimensions(image));
+        let low = floor((input.uv - input.island.xz) * size) + 0.5;
+        let high = max(ceil((input.uv + input.island.yw) * size) - 0.5, low);
+        return clamp(input.uv * size, low, high) / size;
     }
     return input.uv;
 }

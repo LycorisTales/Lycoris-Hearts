@@ -2157,8 +2157,8 @@ impl WindowRuntime {
                     }
                 }
                 WindowProcessState::FieldItemGet(window) => {
-                    // CItemGetCard::Work reads held Cross (Radi+0x528) itself
-                    // (§172). A Run with live words has its press there, so
+                    // CItemGetCard::Work reads held Cross (Radi+0x528) itself.
+                    // A Run with live words has its press there, so
                     // the Run's input is then the same press (or a queued one
                     // for a later window) and is neither used nor taken here;
                     // only a queued or policy Confirm in a wordless Run is.

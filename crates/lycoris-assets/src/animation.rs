@@ -68,8 +68,6 @@ pub enum Refusal {
     ComplementEulerStamp,
 
     ComplementFloatStamp,
-    /// Nibble 5 with the matching cycle sign on a `Q` channel.
-    QuaternionOffset,
     /// `L`, `A`, `-`, or any channel the reader left `Keys::Undecoded`.
     NonNumeric,
     /// The reader attached no control points.
@@ -100,10 +98,6 @@ impl Refusal {
             }
             Self::ComplementFloatStamp => {
                 "set auto complement stamps a float for this type id, but which object field it reads is not transcribed"
-            }
-            Self::QuaternionOffset => {
-                "out-of-range nibble 5 on a quaternion-hermite channel raises a delta quaternion \
-                 to the cycle count; that loop is not transcribed"
             }
             Self::NonNumeric => "channel has no numeric value (link, look-at or undecoded)",
             Self::NoKeys => "channel has no control points",
@@ -502,6 +496,95 @@ fn normalise(q: [f32; 4]) -> [f32; 4] {
     }
     let scale = 1.0 / square.sqrt();
     [q[0] * scale, q[1] * scale, q[2] * scale, q[3] * scale]
+}
+
+/// Squarings [`quaternion_offset`] runs at most. A unit delta that is not a
+/// whole number of turns leaves unit length within a few dozen squarings,
+/// after which it settles on zero or leaves the finite range.
+const QUATERNION_OFFSET_SQUARINGS: u32 = 4096;
+
+/// CQuaternion::Inverse (USA 1EABD0): the conjugate over
+/// `(z*z + (x*x + y*y)) + w*w`.
+fn quaternion_inverse(q: [f32; 4]) -> [f32; 4] {
+    let norm = ((q[2] * q[2]) + ((q[0] * q[0]) + (q[1] * q[1]))) + (q[3] * q[3]);
+    let reciprocal = 1.0 / norm;
+    [
+        -q[0] * reciprocal,
+        -q[1] * reciprocal,
+        -q[2] * reciprocal,
+        q[3] * reciprocal,
+    ]
+}
+
+/// The COP1 quaternion product `a * b` (Hamilton) the quaternion controllers
+/// inline: `mul`, `mula`, `madd`, `adda`, `msub` per lane.
+fn quaternion_product_cop1(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        ((a[1] * b[2]) + ((a[3] * b[0]) + (b[3] * a[0]))) - (a[2] * b[1]),
+        ((a[2] * b[0]) + ((a[3] * b[1]) + (b[3] * a[1]))) - (a[0] * b[2]),
+        ((a[0] * b[1]) + ((a[3] * b[2]) + (b[3] * a[2]))) - (a[1] * b[0]),
+        (((a[3] * b[3]) - (a[0] * b[0])) - (a[1] * b[1])) - (a[2] * b[2]),
+    ]
+}
+
+/// The VU0 macro quaternion product `a * b` CQuaternionHermiteController
+/// inlines: `vopmula`/`vopmsub` cross product, `vmulaw`/`vmaddaw` and
+/// `vmaddw` for x, y, z; `vmul`, `vsubaz`, `vmsubay`, `vmsubx` for w.
+fn quaternion_product_vu0(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let cross = [
+        (a[1] * b[2]) - (b[1] * a[2]),
+        (a[2] * b[0]) - (b[2] * a[0]),
+        (a[0] * b[1]) - (b[0] * a[1]),
+    ];
+    let lane = |i: usize| ((b[i] * a[3]) + (a[i] * b[3])) + cross[i];
+    [
+        lane(0),
+        lane(1),
+        lane(2),
+        (((a[3] * b[3]) - (a[2] * b[2])) - (a[1] * b[1])) - (a[0] * b[0]),
+    ]
+}
+
+/// Out-of-range nibble 5 on a `Q` channel: CQuaternionLinearController::
+/// GetValue (USA 21E820..21F23C) and CQuaternionHermiteController::GetValue
+/// (21CD90..21D47C). The delta is the last key times the first key's
+/// inverse, inverted for a negative cycle count; the loop then squares its
+/// accumulator once per cycle (it multiplies the accumulator by itself, not
+/// by the delta), and the sampled value is multiplied by the result and
+/// normalised. A full turn (last = -first) makes the delta the identity, so
+/// such a loop is seamless. The controller's cache (+0xA0/+0xB0, hermite
+/// +0x70/+0x58) only resumes the same squarings, so a frame costs it one
+/// squaring; this sampler keeps no state, so it stops once the accumulator
+/// stops changing, and after [`QUATERNION_OFFSET_SQUARINGS`] at most. One
+/// that leaves the finite range leaves the value unrotated rather than
+/// drawing nothing.
+fn quaternion_offset(
+    value: [f32; 4],
+    first: [f32; 4],
+    last: [f32; 4],
+    cycles: i32,
+    hermite: bool,
+) -> [f32; 4] {
+    let product = if hermite {
+        quaternion_product_vu0
+    } else {
+        quaternion_product_cop1
+    };
+    let mut power = quaternion_product_cop1(last, quaternion_inverse(first));
+    if cycles < 0 {
+        power = quaternion_inverse(power);
+    }
+    for _ in 0..cycles.unsigned_abs().min(QUATERNION_OFFSET_SQUARINGS) {
+        let squared = product(power, power);
+        if squared == power {
+            break;
+        }
+        power = squared;
+        if !power.iter().all(|lane| lane.is_finite()) {
+            return value;
+        }
+    }
+    normalise(product(value, power))
 }
 
 pub fn fast_slerp(a: [f32; 4], b: [f32; 4], s: f32) -> [f32; 4] {
@@ -1214,10 +1297,6 @@ pub fn rotation_blend(s: f32, ease_out_a: f32, ease_in_b: f32) -> f32 {
         + ((((s - 1.0) * s) * s) * ease_in_b)
 }
 
-fn quaternion_offset_refused(before: WrapMode, after: WrapMode, cycles: i32) -> bool {
-    offset_applies(before, after, cycles)
-}
-
 fn sample_quaternion_keys(
     keys: &[QuaternionKey],
     hermite: bool,
@@ -1237,9 +1316,6 @@ fn sample_quaternion_keys(
             cycle_endpoint,
         } => (a, b, frame, cycles, extend, cycle_endpoint),
     };
-    if hermite && quaternion_offset_refused(before, after, cycles) {
-        return Err(Refusal::QuaternionOffset);
-    }
     let (Some(ka), Some(kb)) = (keys.get(a), keys.get(b)) else {
         return Ok([0.0; 4]);
     };
@@ -1274,14 +1350,15 @@ fn sample_quaternion_keys(
     } else {
         s
     };
-    let mut value = fast_slerp(ka.value, far.value, parameter);
-    if !hermite && offset_applies(before, after, cycles) && count >= 2 {
-        let scale = cycles as f32;
-        let delta = keys[count - 1].value;
-        let base = keys[0].value;
-        for (lane, component) in value.iter_mut().enumerate() {
-            *component += (delta[lane] - base[lane]) * scale;
-        }
+    let value = fast_slerp(ka.value, far.value, parameter);
+    if offset_applies(before, after, cycles) && count >= 2 {
+        return Ok(quaternion_offset(
+            value,
+            keys[0].value,
+            keys[count - 1].value,
+            cycles,
+            hermite,
+        ));
     }
     Ok(value)
 }

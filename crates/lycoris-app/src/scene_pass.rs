@@ -41,6 +41,8 @@ mod projected;
 mod shadow_objects;
 #[path = "scene_tails.rs"]
 mod tails;
+#[path = "scene_uv_islands.rs"]
+mod uv_islands;
 
 #[cfg(test)]
 #[path = "../tests/unit/scene_pass_draw_tests.rs"]
@@ -230,9 +232,12 @@ fn pipeline_keys() -> impl Iterator<Item = PipelineKey> {
 pub const COLOUR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Depth/stencil format, shared with the shadow passes.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
-/// Bytes one scene vertex occupies: position, UV, GS colour bytes, flags and
-/// the posed world normal used by selector 8's sphere-map second pass.
-const VERTEX_STRIDE_BYTES: usize = 40;
+/// Bytes one scene vertex occupies: position, UV, GS colour bytes, flags, the
+/// posed world normal used by selector 8's sphere-map second pass, and the
+/// distances from the UV to its island's four edges (`uv_islands`).
+const VERTEX_STRIDE_BYTES: usize = 56;
+/// Where a vertex's UV-island distances sit: after the normal.
+const ISLAND_LANE_OFFSET: usize = 40;
 const VERTEX_STRIDE: u64 = VERTEX_STRIDE_BYTES as u64;
 /// Where the four GS colour bytes sit inside one scene vertex: after the
 /// twelve position bytes and the eight UV bytes, before the flag word. The
@@ -280,6 +285,10 @@ const FLAG_PARTICLE_FILTER: u32 = 4096;
 /// by `1/w` as the standard polygonizer does (39AB48 `mulq`) and the fragment
 /// divides S and T by Q, as the GS does.
 const FLAG_PROJECTOR: u32 = 8192;
+/// The record's island lanes are live: a filtered tap stays inside the
+/// texels of its UV island (`uv_islands`). Texture coordinates only; the
+/// footprint and every other test are the triangle's as before.
+const FLAG_UV_ISLAND: u32 = 16384;
 /// FSS node `+0x1C` (`ssf::Node::attributes`) bit that selects the test.
 const NODE_DESTINATION_ALPHA_TEST: u32 = 0x400;
 
@@ -1607,7 +1616,8 @@ fn alpha_test_discards_triangle(
             | FLAG_SPHERE_MAP
             | FLAG_GS_ADD_TRUNCATE
             | FLAG_GS_SUBTRACT_CEIL
-            | FLAG_FRAMEBUFFER_ALPHA;
+            | FLAG_FRAMEBUFFER_ALPHA
+            | FLAG_UV_ISLAND;
         if flags & FLAG_ALPHA_TEST == 0
             || flags & !known_flags != 0
             || (flags & FLAG_TEXTURED != 0) != item.key.textured
@@ -3486,7 +3496,7 @@ impl ScenePass {
         // context's target is built here and registered only in the staged
         // library; the retained targets move at commit. Retiring the whole
         // view instead cost the first battle picture after the `archdemon_orbs`
-        // map 115-127 ms (fix log §138).
+        // map 115-127 ms.
         let mut created_multipass = Vec::new();
         if incoming_multipass != retained_multipass {
             let added: Vec<_> = incoming_multipass
@@ -4876,6 +4886,11 @@ impl ScenePass {
                 for (vertex, uv) in bytes.chunks_exact_mut(VERTEX_STRIDE as usize).zip(&uvs) {
                     vertex[12..16].copy_from_slice(&uv[0].to_le_bytes());
                     vertex[16..20].copy_from_slice(&uv[1].to_le_bytes());
+                    // Reflected UVs are no longer the stored ones the island
+                    // lanes measure.
+                    let flags = u32::from_le_bytes(vertex[24..28].try_into().map_err(other)?)
+                        & !FLAG_UV_ISLAND;
+                    vertex[24..28].copy_from_slice(&flags.to_le_bytes());
                 }
                 if let Some(fresnel) = record.fresnel {
                     for (vertex, normal) in bytes
@@ -5028,7 +5043,7 @@ impl ScenePass {
             // frame, and the camera is widened to the canvas as the scene's
             // own is, so the portrait draws over the whole picture. What the
             // console's screen edge cut off then shows in the window's extra
-            // room, as the layout UI does (fix log §218), instead of a
+            // room, as the layout UI does, instead of a
             // straight cut at the frame's edge. No canvas leaves it as it was.
             let camera = camera.with_canvas(self.canvas.get());
             let clip = camera.wgpu_clip()?;
@@ -6234,6 +6249,24 @@ impl ScenePass {
         Ok(state.draws.len())
     }
 
+    /// CHDR_FrameFilter paints from MakePaintingListSub's slot `+0x447C`
+    /// (USA 1F2C38): after the bucket-8 list and CFilterLockFree, before the
+    /// bucket-9 list. Return the first draw of bucket 9 or later.
+    pub(crate) fn depth_of_field_boundary(&self) -> io::Result<usize> {
+        let state = self.clip.borrow();
+        for (position, (index, _, _)) in state.draws.iter().enumerate() {
+            let item = self
+                .list
+                .items
+                .get(*index)
+                .ok_or_else(|| other("depth of field boundary names no painted object"))?;
+            if item.bucket >= 9 {
+                return Ok(position);
+            }
+        }
+        Ok(state.draws.len())
+    }
+
     /// CLightFlare paints after the transparent list (`MakePaintingListSub`
     /// 0x1F2A38), before `CFilterTexture` and the bucket-8 list.
     pub(crate) fn light_flare_boundary(&self) -> io::Result<usize> {
@@ -7360,6 +7393,9 @@ struct PackageBuild {
     /// The UVs one record is translated through, so the per-tick shift costs no
     /// allocation once the widest UV-shift record has been seen.
     uv_scratch: Vec<[f32; 2]>,
+    /// Each instance's UV-island distances (`uv_islands`), kept while its
+    /// meshes stay the same: static data, worked out once, not per picture.
+    uv_islands: uv_islands::Retained,
     /// The shaded bytes of one record, for the same reason: `shade_block_into`
     /// clears and refills it, so the widest record in the package is allocated
     /// once and every later picture reuses it.
@@ -7492,6 +7528,7 @@ impl PackageBuild {
             uv_shift_pairs: Vec::new(),
             fresnel_ops: Vec::new(),
             uv_scratch: Vec::new(),
+            uv_islands: Vec::new(),
             colour_scratch: Vec::new(),
             shade: ShadeInputs::default(),
             positions: Vec::new(),
@@ -10596,6 +10633,7 @@ fn write_items(
     // The UV-shift scratch, taken out of the build for the loop and put back on
     // every exit, exactly as the stored colours are.
     let mut uv_scratch = std::mem::take(&mut build.uv_scratch);
+    let mut islands = std::mem::take(&mut build.uv_islands);
     let shifted = if context.probe {
         write_item_rows::<true>(
             input,
@@ -10604,6 +10642,7 @@ fn write_items(
             build,
             &mut shaded,
             &mut uv_scratch,
+            &mut islands,
         )
     } else {
         write_item_rows::<false>(
@@ -10613,9 +10652,11 @@ fn write_items(
             build,
             &mut shaded,
             &mut uv_scratch,
+            &mut islands,
         )
     };
     build.uv_scratch = uv_scratch;
+    build.uv_islands = islands;
     build.colour_scratch = shaded;
     shifted
 }
@@ -10654,6 +10695,7 @@ fn write_item_rows<const PROBE: bool>(
     build: &mut PackageBuild,
     shaded: &mut Vec<[u8; 4]>,
     uv_scratch: &mut Vec<[f32; 2]>,
+    islands: &mut uv_islands::Retained,
 ) -> io::Result<()> {
     let &WriteItems {
         plan,
@@ -10705,6 +10747,9 @@ fn write_item_rows<const PROBE: bool>(
         }
         _ => None,
     };
+    // Island edges matter only to a filtered tap; nearest sampling reads the
+    // texel a coordinate lands in, which is always the island's own.
+    let filtered = context.options.texture_filter == materials::TextureFilter::Bilinear;
     for (index, (item, &(instance_index, record_index))) in
         plan.items.iter().zip(&plan.sources).enumerate()
     {
@@ -11036,7 +11081,33 @@ fn write_item_rows<const PROBE: bool>(
         let (mut minimum, mut maximum) = build
             .bounds
             .unwrap_or(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]));
-        let flag_bytes = resolved_vertex_flags(submission.flags, object_fogged).to_le_bytes();
+        let mut vertex_flags = resolved_vertex_flags(submission.flags, object_fogged);
+        // Stored UVs only: sphere-map, projector and screen-capture taps take
+        // their coordinates elsewhere, and a texture shift may move part of a
+        // record's UVs, which the stored island no longer measures.
+        let island = if filtered
+            && uv_scratch.is_empty()
+            && vertex_flags & FLAG_TEXTURED != 0
+            && vertex_flags & (FLAG_SPHERE_MAP | FLAG_PROJECTOR | FLAG_SCREEN_CAPTURE) == 0
+        {
+            if islands.len() <= instance_index {
+                islands.resize_with(instance_index + 1, || None);
+            }
+            let key = uv_islands::Key::of(&instance.prepared.meshes);
+            if !matches!(&islands[instance_index], Some((kept, _)) if *kept == key) {
+                islands[instance_index] =
+                    Some((key, uv_islands::offsets(&instance.prepared.meshes)));
+            }
+            islands[instance_index]
+                .as_ref()
+                .and_then(|(_, records)| records.get(record_index))
+                .map(Vec::as_slice)
+        } else {
+            None
+        };
+        if island.is_some() {
+            vertex_flags |= FLAG_UV_ISLAND;
+        }
         for (vertex, point) in mesh.geometry.positions.iter().enumerate() {
             build.positions.push(*point);
             for axis in 0..3 {
@@ -11066,10 +11137,20 @@ fn write_item_rows<const PROBE: bool>(
                 *slot = value.to_le_bytes();
             }
             word[COLOUR_LANE_OFFSET..COLOUR_LANE_OFFSET + 4].copy_from_slice(colour);
-            word[24..28].copy_from_slice(&flag_bytes);
+            word[24..28].copy_from_slice(&vertex_flags.to_le_bytes());
             let normal = normals.get(vertex).copied().unwrap_or([0.0; 3]);
             for (slot, value) in word[28..40].as_chunks_mut::<4>().0.iter_mut().zip(normal) {
                 *slot = value.to_le_bytes();
+            }
+            if let Some(distances) = island.and_then(|island| island.get(vertex)) {
+                for (slot, value) in word[ISLAND_LANE_OFFSET..ISLAND_LANE_OFFSET + 16]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(distances)
+                {
+                    *slot = value.to_le_bytes();
+                }
             }
             build.vertex_bytes.extend_from_slice(&word);
         }
@@ -11502,7 +11583,7 @@ pub(crate) fn check_colour_arithmetic_on(
                     step_mode: wgpu::VertexStepMode::Vertex,
                     attributes: &wgpu::vertex_attr_array![
                         0 => Float32x3, 1 => Float32x2, 2 => Uint8x4, 3 => Uint32,
-                        4 => Float32x3
+                        4 => Float32x3, 5 => Float32x4
                     ],
                 })],
             },
@@ -11815,7 +11896,7 @@ pub(crate) fn check_colour_arithmetic_on(
                 bytes.extend_from_slice(&0.5f32.to_le_bytes());
                 bytes.extend_from_slice(&colour);
                 bytes.extend_from_slice(&flags.to_le_bytes());
-                bytes.extend_from_slice(&[0u8; 12]);
+                bytes.extend_from_slice(&[0u8; VERTEX_STRIDE_BYTES - 28]);
             }
         }
         let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -12299,7 +12380,7 @@ fn build_pipeline_with(
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![
                     0 => Float32x3, 1 => Float32x2, 2 => Uint8x4, 3 => Uint32,
-                    4 => Float32x3
+                    4 => Float32x3, 5 => Float32x4
                 ],
             })],
         },
