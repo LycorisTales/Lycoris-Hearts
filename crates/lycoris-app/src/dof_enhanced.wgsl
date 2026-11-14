@@ -105,14 +105,15 @@ fn coc_full(distance: f32) -> f32 {
         side = 1.;
     }
     // Defocus finer than the tolerance reads as in focus, as it does at
-    // native resolution; past it the blur ramps in from zero, scaled to the
-    // game filter's visible strength but never past its widest layer.
+    // native resolution. Past it a near blur ramps in from zero, scaled by
+    // the strength and never past its widest layer; behind the focus the
+    // whole behind layer blurs at its radius and `far_opacity` fades it in.
     let cap_px = cap * lens.coc.x;
     let optics_px = min(raw, cap) * lens.coc.x;
-    // The strength widens the near side only; behind the focus plane the
-    // game's filter keeps the optics' radius.
-    let strength = select(lens.misc.w, 1., side > 0.);
-    let px = min(max(optics_px - lens.misc.z, 0.) * strength, cap_px);
+    var px = min(max(optics_px - lens.misc.z, 0.) * lens.misc.w, cap_px);
+    if side > 0. {
+        px = select(cap_px, 0., optics_px <= lens.misc.z);
+    }
     return select(side * px, 0., px < 0.5);
 }
 
@@ -376,9 +377,9 @@ fn near_field(pixel: vec2<i32>) -> vec4<f32> {
     return out / max(out.a, 1.);
 }
 
-// The near texels around `p` that the working gather could spread to it: a
-// texel's coverage runs a texel past its own blur, so a near blur no wider
-// than the window reaches one texel past the window's.
+// The near texels around `p` that the working gather could spread to it:
+// `foreground` reads two texels each way, so a near blur no wider than the
+// window reaches two texels past the window's.
 const NEAR_NONE: i32 = 0;
 const NEAR_NARROW: i32 = 1;
 const NEAR_WIDE: i32 = 2;
@@ -388,7 +389,7 @@ const NEAR_WIDE: i32 = 2;
 // no coverage included), or a wider one, which the working gather keeps.
 fn near_texels(p: vec2<f32>) -> i32 {
     let here = vec2<i32>(floor((p - lens.rect.xy) / WORK));
-    let span = NEAR_WINDOW / i32(WORK) + 1;
+    let span = NEAR_WINDOW / i32(WORK) + 2;
     let limit = vec2<i32>(lens.half.xy) - vec2(1);
     var kind = NEAR_NONE;
     for (var dy = -span; dy <= span; dy = dy + 1) {
@@ -432,6 +433,32 @@ fn noise(p: vec2<f32>) -> f32 {
     return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715))));
 }
 
+// The working foreground at a full-resolution pixel: a [1, 2, 1] tent over
+// the texels, then linear, read as two bilinear fetches per axis. Each
+// texel's coverage and colour come from the gather's jittered taps, so
+// neighbours differ by whole taps; read alone, they stipple a near
+// silhouette's blur.
+fn foreground(p: vec2<f32>) -> vec4<f32> {
+    let at = (p - lens.rect.xy) / WORK - vec2(0.5);
+    let base = floor(at);
+    let f = at - base;
+    // Texels base - 1 and base, then base + 1 and base + 2.
+    let low = vec2(0.75) - 0.5 * f;
+    let high = vec2(0.25) + 0.5 * f;
+    let low_at = base - vec2(1.) + (vec2(0.5) - 0.25 * f) / low;
+    let high_at = base + vec2(1.) + 0.25 * f / high;
+    let limit = lens.half.xy - vec2(1.);
+    let size = vec2<f32>(textureDimensions(second));
+    var out = vec4(0.);
+    for (var i = 0; i < 4; i = i + 1) {
+        let o = vec2(f32(i % 2), f32(i / 2));
+        let w = mix(low, high, o);
+        let uv = (clamp(mix(low_at, high_at, o), vec2(0.), limit) + vec2(0.5)) / size;
+        out += textureSampleLevel(second, linear_sampler, uv, 0.) * (w.x * w.y);
+    }
+    return out;
+}
+
 // E7: full-resolution CoC decides sharp versus blurred; the background is
 // upsampled with weights that refuse texels whose CoC disagrees with this
 // pixel's, so a sharp subject's half-resolution texel cannot halo outward.
@@ -469,9 +496,7 @@ fn noise(p: vec2<f32>) -> f32 {
     }
     var colour = mix(sharp, bg, t);
 
-    let uv = clamp((p.xy - lens.rect.xy) / WORK, vec2(0.5), lens.half.xy - vec2(0.5))
-        / vec2<f32>(textureDimensions(second));
-    var fg = textureSampleLevel(second, linear_sampler, uv, 0.);
+    var fg = foreground(p.xy);
     // Along a near silhouette (a near pixel the working coverage leaves
     // see-through, or a far one it reaches) where every near surface that
     // could reach the pixel blurs no wider than the window, the near field

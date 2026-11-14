@@ -45,14 +45,13 @@ const OPTICS_UNITS_PER_WIDTH: f32 = 128.0;
 /// as in focus. `LYCORIS_DOF_FOCUS_TOLERANCE` overrides it, in the same units.
 pub(crate) const FOCUS_TOLERANCE_CONSOLE_PIXELS: f32 = 1.5;
 
-/// How much stronger than the bare optics the near side's blur is drawn.
-/// The standard filter blurs every pixel of a band at that layer's full
-/// radius and fades it in by opacity, so its visible blur in front of the
-/// focus runs well past the optics' own circle. Behind the focus it keeps the
-/// optics' radius, so glowing plants and stars keep their sparkle. The result
-/// is still capped at the plan's widest radius. `LYCORIS_DOF_STRENGTH`
-/// overrides it.
-pub(crate) const STRENGTH: f32 = 2.5;
+/// How much stronger than the bare optics the near side's blur is drawn,
+/// still capped at the plan's widest radius. The bare optics match how soft
+/// the console leaves faces and props in front of the focus. Behind the
+/// focus every pixel blurs at the behind layer's radius and `far_opacity`
+/// fades it in by depth, as the game's behind layer does.
+/// `LYCORIS_DOF_STRENGTH` overrides it.
+pub(crate) const STRENGTH: f32 = 1.0;
 
 fn strength() -> f32 {
     std::env::var("LYCORIS_DOF_STRENGTH")
@@ -164,8 +163,16 @@ fn coc_pixels(focus: &FrameFocus, rect_width: f32, distance: f32) -> f32 {
     };
     let scale = pixels_per_unit(rect_width);
     let tolerance = tolerance_pixels(focus, rect_width, FOCUS_TOLERANCE_CONSOLE_PIXELS);
-    let strength = if side > 0.0 { 1.0 } else { STRENGTH };
-    let pixels = ((raw.min(cap) * scale - tolerance).max(0.0) * strength).min(cap * scale);
+    let optics = raw.min(cap) * scale;
+    let pixels = if side > 0.0 {
+        if optics <= tolerance {
+            0.0
+        } else {
+            cap * scale
+        }
+    } else {
+        ((optics - tolerance).max(0.0) * STRENGTH).min(cap * scale)
+    };
     if pixels < 0.5 { 0.0 } else { side * pixels }
 }
 

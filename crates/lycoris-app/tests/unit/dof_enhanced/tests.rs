@@ -68,8 +68,9 @@ fn blur_grows_monotonically_away_from_focus_on_both_sides() {
 
 /// The caps are the plan's own: the behind layer's radius and the near
 /// radius the layer palette saturates to, scaled by the disc factor.
-/// The near side reaches its cap through the strength; the far side keeps
-/// the bare optics (less the focus tolerance), under its cap.
+/// The near side ramps by the strength up to its cap; past the focus
+/// tolerance the far side blurs at the behind layer's whole radius, as the
+/// game's behind layer does before its opacity fades it in.
 #[test]
 fn each_side_stops_at_the_plan_s_cap() {
     let focus = fade_in(576.0);
@@ -77,16 +78,19 @@ fn each_side_stops_at_the_plan_s_cap() {
     let far = coc_pixels(&focus, 576.0, 1.0e7);
     let near = coc_pixels(&focus, 576.0, 40.0);
     let (far_cap, near_cap) = side_caps(&focus);
-    let image = 1.0e7 * focus.focal / (1.0e7 - focus.focal);
-    let raw = (image - focus.focused).abs() * focus.gain;
-    let tolerance = tolerance_pixels(&focus, 576.0, FOCUS_TOLERANCE_CONSOLE_PIXELS);
-    let optics = (raw.min(far_cap) * scale - tolerance).max(0.0);
     assert!(
-        (far - optics).abs() < 1e-3,
-        "far {far} against the optics' {optics}"
+        (far - far_cap * scale).abs() < 1e-3,
+        "far {far} against the layer's {}",
+        far_cap * scale
     );
-    assert!(far <= far_cap * scale + 1e-3, "far {far} past its cap");
-    assert!((near + near_cap * scale).abs() < 1e-3, "near {near}");
+    // Just behind the focus, inside the tolerance, nothing blurs.
+    assert_eq!(
+        coc_pixels(&focus, 576.0, focus.focus_distance * 1.0001),
+        0.0
+    );
+    let tolerance = tolerance_pixels(&focus, 576.0, FOCUS_TOLERANCE_CONSOLE_PIXELS);
+    let expected_near = ((near_cap * scale - tolerance) * STRENGTH).min(near_cap * scale);
+    assert!((near + expected_near).abs() < 1e-3, "near {near}");
     // The fixture's plan: behind radius 0.672, near radius 5.399.
     assert!((far_cap - 0.672_245_6).abs() < 1e-3, "far cap {far_cap}");
     assert!((near_cap - 5.399_26).abs() < 5e-3, "near cap {near_cap}");
