@@ -351,6 +351,21 @@ fn uses_nvidia_dx12_msaa_boundary(backend: wgpu::Backend, vendor: u32, sample_co
     backend == wgpu::Backend::Dx12 && vendor == 0x10DE && sample_count > 1
 }
 
+/// Multisampled DX12 keeps every span's target clear in a pass of its own:
+/// its blended draws need a pass or attachment-binding boundary after earlier
+/// attachment writes, and a clear loaded into their pass has none.
+fn keeps_separate_clear_pass(backend: wgpu::Backend, sample_count: u32) -> bool {
+    backend == wgpu::Backend::Dx12 && sample_count > 1
+}
+
+/// Whether a span's target clear can be the load operation of its first
+/// colour group's pass instead of a clear-only pass before it. A first group
+/// that captures a destination snapshot needs the cleared target stored
+/// before that capture.
+fn clear_in_first_group(first_reads_destination: bool, separate_clear_pass: bool) -> bool {
+    !first_reads_destination && !separate_clear_pass
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Dx12PassPolicy {
     one_public_pass: bool,
@@ -2611,6 +2626,8 @@ pub struct ScenePass {
     /// NVIDIA DX12 MSAA uses one public pass and lets the bounded HAL
     /// workaround rebind OM attachments at blended draw boundaries.
     nvidia_dx12_msaa_boundary: bool,
+    /// Span clears always get a clear-only pass ([`keeps_separate_clear_pass`]).
+    separate_clear_pass: bool,
     clip: RefCell<ClipState>,
     /// Each portrait's order, clipped against its camera and compacted into
     /// a disjoint range at the tail of the shared index buffer.
@@ -3122,6 +3139,7 @@ impl ScenePass {
         let adapter_info = device.adapter_info();
         let nvidia_dx12_msaa_boundary =
             uses_nvidia_dx12_msaa_boundary(adapter_info.backend, adapter_info.vendor, sample_count);
+        let separate_clear_pass = keeps_separate_clear_pass(adapter_info.backend, sample_count);
         let mut probe = LayoutProbe::new();
         let mut diagnostics = Vec::new();
         let discovery = multipass_sources(packages)?;
@@ -3452,6 +3470,7 @@ impl ScenePass {
             feedback_layout,
             sample_count,
             nvidia_dx12_msaa_boundary,
+            separate_clear_pass,
             clip: RefCell::new(ClipState::default()),
             bustup_clip: std::array::from_fn(|_| RefCell::new(ClipState::default())),
             scene_indices: Cell::new(0),
@@ -4015,6 +4034,7 @@ impl ScenePass {
             rewrite.unpack_misses = prepared.stats.unpack_misses;
             rewrite.unpack_bytes = prepared.stats.unpack_bytes;
             rewrite.shade_refused = prepared.stats.shade_refused;
+            rewrite.seeded = prepared.stats.seeded;
         }
         // The tick's particles. Their key is the published sprite page and the
         // camera basis, so a repeated picture writes none of this; a live count
@@ -5137,6 +5157,12 @@ impl ScenePass {
         self.materials.register_filter_texture(device, view)
     }
 
+    /// The registered capture was replaced: the FilterTexture slot is pending
+    /// again until the frame owner registers the new one.
+    pub(crate) fn forget_filter_texture(&mut self) {
+        self.materials.forget_filter_texture();
+    }
+
     /// Whether this frame's paint list draws a FilterTexture record, so the
     /// bucket-8 copy is taken only for frames that read it.
     pub(crate) fn draws_filter_texture(&self) -> bool {
@@ -5580,9 +5606,20 @@ impl ScenePass {
     ) -> io::Result<()> {
         let draws = &state.draws;
         let ranges = self.feedback_pass_ranges(state, target, ranges, one_partition)?;
-        // Clear before the first capture, including a span whose first draw
-        // is Alpha. Later boundaries preserve both depth and colour samples.
-        if target.clear_colour.is_some() || target.clear_depth {
+        let mut first = ranges
+            .first()
+            .map(|group| self.colour_group(draws, group))
+            .transpose()?;
+        let clears = target.clear_colour.is_some() || target.clear_depth;
+        let clear_in_first = clears
+            && clear_in_first_group(
+                first.as_ref().is_some_and(|(_, feedback)| *feedback),
+                self.separate_clear_pass,
+            );
+        // A clear that cannot load into the first group's pass gets its own,
+        // so a first snapshot capture sees the cleared target. Later
+        // boundaries preserve both depth and colour samples.
+        if clears && !clear_in_first {
             let _pass = encoder
                 .raw()
                 .timed_render_pass(&wgpu::RenderPassDescriptor {
@@ -5615,24 +5652,11 @@ impl ScenePass {
         }
         let mut stencil_layer = 0u32;
         for (index, group) in ranges.iter().enumerate() {
-            let mut selected = Vec::new();
-            for range in group {
-                if range.indices.is_some() {
-                    selected.push(self.range_triangle_draw(draws, range)?);
-                } else {
-                    selected.extend_from_slice(
-                        draws.get(range.submissions.clone()).ok_or_else(|| {
-                            other("submission span is outside the prepared order")
-                        })?,
-                    );
-                }
-            }
-            let feedback = group.first().is_some_and(|range| range.indices.is_some())
-                && selected.first().is_some_and(|&(item, _, _)| {
-                    self.items
-                        .get(item)
-                        .is_some_and(|item| self.reads_destination_snapshot(item))
-                });
+            let (selected, feedback) = match first.take() {
+                Some(group_zero) => group_zero,
+                None => self.colour_group(draws, group)?,
+            };
+            let clear_here = index == 0 && clear_in_first;
             // The preceding pass has ended. Rotate only here, before the
             // complete snapshot capture + colour draw dependency pair.
             if let Some(probe) = &self.alpha_input_probe {
@@ -5699,14 +5723,21 @@ impl ScenePass {
                             None
                         },
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
+                            load: match target.clear_colour {
+                                Some(colour) if clear_here => wgpu::LoadOp::Clear(colour),
+                                _ => wgpu::LoadOp::Load,
+                            },
                             store: wgpu::StoreOp::Store,
                         },
                     })],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: target.depth,
                         depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
+                            load: if clear_here && target.clear_depth {
+                                wgpu::LoadOp::Clear(1.0)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
                             store: wgpu::StoreOp::Store,
                         }),
                         stencil_ops,
@@ -5745,6 +5776,34 @@ impl ScenePass {
             }
         }
         Ok(())
+    }
+
+    /// The draws one colour group records, and whether its pass first
+    /// captures a destination snapshot for them.
+    fn colour_group(
+        &self,
+        draws: &[(usize, u32, u32)],
+        group: &[ScenePassRange],
+    ) -> io::Result<(Vec<(usize, u32, u32)>, bool)> {
+        let mut selected = Vec::new();
+        for range in group {
+            if range.indices.is_some() {
+                selected.push(self.range_triangle_draw(draws, range)?);
+            } else {
+                selected.extend_from_slice(
+                    draws
+                        .get(range.submissions.clone())
+                        .ok_or_else(|| other("submission span is outside the prepared order"))?,
+                );
+            }
+        }
+        let feedback = group.first().is_some_and(|range| range.indices.is_some())
+            && selected.first().is_some_and(|&(item, _, _)| {
+                self.items
+                    .get(item)
+                    .is_some_and(|item| self.reads_destination_snapshot(item))
+            });
+        Ok((selected, feedback))
     }
 
     pub(crate) fn bundle_stats(&self) -> BundleStats {
@@ -6890,6 +6949,9 @@ pub struct ContentRewrite {
     /// pure function of the published sprite page and the camera basis, so a
     /// repeated picture writes none.
     pub particles_rewritten: bool,
+    /// Of the placements, the ones continued from the previous picture's
+    /// content instead of this content's own build or a build from nothing.
+    pub seeded: usize,
 }
 
 impl ContentRewrite {
@@ -7427,7 +7489,8 @@ struct PackageBuild {
     /// decoding the same records again for every picture. It is released with
     /// the rest of this build — a scene rebuild, or a slot whose package
     /// changed — and bounded by its own byte budget, which
-    /// `lycoris_render::pose::PackageUnpack` enforces and reports.
+    /// `lycoris_render::pose::PackageUnpack` enforces and reports. A build
+    /// continued in another content shares the decoded records.
     unpack: lycoris_render::pose::PackageUnpack,
 
     colours: Vec<Vec<[u8; 4]>>,
@@ -7595,6 +7658,299 @@ impl PackageBuild {
     fn paint(&self) -> &[DrawItem] {
         self.plan.as_ref().map_or(&[], |plan| plan.items.as_slice())
     }
+
+    /// A copy of this build that another prepared content continues the same
+    /// slot from. The decoded records are shared, and the UV island answers
+    /// start empty because they were worked out from this build's own earlier
+    /// writes. With `written`, the written content travels too, for a slot
+    /// that may be taken whole or colour-patched; without it the copy keeps
+    /// only what a whole write reuses: the plan, its items and their
+    /// per-record shader inputs.
+    fn continued(&self, written: bool) -> io::Result<Self> {
+        let mut copy = Self {
+            bustup: self.bustup,
+            bustup_node: self.bustup_node,
+            package_id: self.package_id,
+            plan: self.plan.clone(),
+            unpack: self.unpack.share()?,
+            colours: Vec::new(),
+            uv_shift_pairs: self.uv_shift_pairs.clone(),
+            fresnel_ops: self.fresnel_ops.clone(),
+            uv_scratch: Vec::new(),
+            uv_islands: Vec::new(),
+            colour_scratch: Vec::new(),
+            shade: ShadeInputs::default(),
+            positions: Vec::new(),
+            vertex_bytes: Vec::new(),
+            reflect_records: Vec::new(),
+            camera_scroll_records: Vec::new(),
+            items: self.items.clone(),
+            shadows: Vec::new(),
+            sphere_centers: Vec::new(),
+            sort_spheres: Vec::new(),
+            stats: SceneStats::default(),
+            bounds: None,
+            wave_filters: Vec::new(),
+            block_filters: Vec::new(),
+        };
+        if written {
+            copy.colours.clone_from(&self.colours);
+            copy.shade.clone_from_source(&self.shade);
+            copy.positions.clone_from(&self.positions);
+            copy.vertex_bytes.clone_from(&self.vertex_bytes);
+            copy.reflect_records.clone_from(&self.reflect_records);
+            copy.camera_scroll_records
+                .clone_from(&self.camera_scroll_records);
+            copy.shadows.clone_from(&self.shadows);
+            copy.sphere_centers.clone_from(&self.sphere_centers);
+            copy.sort_spheres.clone_from(&self.sort_spheres);
+            copy.stats.clone_from(&self.stats);
+            copy.bounds = self.bounds;
+            copy.wave_filters.clone_from(&self.wave_filters);
+            copy.block_filters.clone_from(&self.block_filters);
+        }
+        Ok(copy)
+    }
+
+    /// The first output this build differs from `other` in, by name, for the
+    /// continued-content check. Floats compare by bit pattern.
+    #[allow(clippy::too_many_lines)]
+    fn difference(&self, other: &Self) -> Option<&'static str> {
+        let items = self.items.len() == other.items.len()
+            && self.items.iter().zip(&other.items).all(|(left, right)| {
+                left.node == right.node
+                    && left.key == right.key
+                    && left.material == right.material
+                    && left.tex1_1 == right.tex1_1
+                    && left.sphere_map == right.sphere_map
+                    && left.multipass_target == right.multipass_target
+                    && left.shadow == right.shadow
+                    && left.vertex_base == right.vertex_base
+                    && left.vertex_count == right.vertex_count
+                    && left.triangles == right.triangles
+                    && left.bustup == right.bustup
+            });
+        let bounds = |build: &Self| {
+            build
+                .bounds
+                .map(|(low, high)| (low.map(f32::to_bits), high.map(f32::to_bits)))
+        };
+        let spheres = |build: &Self| {
+            build
+                .sort_spheres
+                .iter()
+                .map(|&sphere| {
+                    sphere.map(|sphere| (sphere.center.map(f32::to_bits), sphere.radius.to_bits()))
+                })
+                .collect::<Vec<_>>()
+        };
+        let scrolls = self.camera_scroll_records.len() == other.camera_scroll_records.len()
+            && self
+                .camera_scroll_records
+                .iter()
+                .zip(&other.camera_scroll_records)
+                .all(|(left, right)| {
+                    left.item == right.item
+                        && float_rows(left.world.as_slice()) == float_rows(right.world.as_slice())
+                        && left.bustup == right.bustup
+                        && left.screen_locked == right.screen_locked
+                        && left.render_pass == right.render_pass
+                        && left.clone_passes == right.clone_passes
+                });
+        let filters = self
+            .wave_filters
+            .iter()
+            .map(|filter| &filter.instance)
+            .eq(other.wave_filters.iter().map(|filter| &filter.instance))
+            && self
+                .block_filters
+                .iter()
+                .map(|filter| &filter.instance)
+                .eq(other.block_filters.iter().map(|filter| &filter.instance));
+        let checks = [
+            ("vertex bytes", self.vertex_bytes == other.vertex_bytes),
+            (
+                "positions",
+                float_rows(&self.positions) == float_rows(&other.positions),
+            ),
+            ("colours", self.colours == other.colours),
+            ("items", items),
+            ("plan", plans_match(self.plan.as_ref(), other.plan.as_ref())),
+            ("shadows", shadows_match(&self.shadows, &other.shadows)),
+            (
+                "shadow centres",
+                float_rows(&self.sphere_centers) == float_rows(&other.sphere_centers),
+            ),
+            ("sort spheres", spheres(self) == spheres(other)),
+            ("bounds", bounds(self) == bounds(other)),
+            ("portrait camera", self.bustup == other.bustup),
+            (
+                "portrait node",
+                self.bustup_node
+                    .map(|rows| rows.map(|row| row.map(f32::to_bits)))
+                    == other
+                        .bustup_node
+                        .map(|rows| rows.map(|row| row.map(f32::to_bits))),
+            ),
+            (
+                "shade inputs",
+                shade_inputs_match(&self.shade, &other.shade),
+            ),
+            (
+                "reflect records",
+                reflect_records_match(&self.reflect_records, &other.reflect_records),
+            ),
+            ("camera scroll records", scrolls),
+            ("fresnel", self.fresnel_ops == other.fresnel_ops),
+            (
+                "uv shift pairs",
+                self.uv_shift_pairs == other.uv_shift_pairs,
+            ),
+            ("filters", filters),
+            ("stats", self.stats == other.stats),
+        ];
+        checks
+            .into_iter()
+            .find(|&(_, same)| !same)
+            .map(|(field, _)| field)
+    }
+}
+
+/// Float rows as bit patterns, so a signed zero or a NaN payload compares.
+fn float_rows<const N: usize>(values: &[[f32; N]]) -> Vec<[u32; N]> {
+    values.iter().map(|value| value.map(f32::to_bits)).collect()
+}
+
+fn plans_match(left: Option<&PackagePlan>, right: Option<&PackagePlan>) -> bool {
+    let (Some(left), Some(right)) = (left, right) else {
+        return left.is_none() && right.is_none();
+    };
+    let draws = |plan: &PackagePlan| {
+        plan.items
+            .iter()
+            .map(|item| format!("{item:?}"))
+            .collect::<Vec<_>>()
+    };
+    left.model_camera_binding == right.model_camera_binding
+        && left.paint == right.paint
+        && left.renderer_constructor_flags_59d == right.renderer_constructor_flags_59d
+        && left.constructor_persistence == right.constructor_persistence
+        && left.morph == right.morph
+        && left.morph_record_digest == right.morph_record_digest
+        && left.texture_record_digest == right.texture_record_digest
+        && left.static_texture_comparison == right.static_texture_comparison
+        && left.bustup_slot == right.bustup_slot
+        && draws(left) == draws(right)
+        && left.sources == right.sources
+        && left.submissions.len() == right.submissions.len()
+        && left
+            .submissions
+            .iter()
+            .zip(&right.submissions)
+            .all(|(left, right)| {
+                left.segment_index == right.segment_index
+                    && left.mesh == right.mesh
+                    && left.material == right.material
+                    && left.address == right.address
+                    && left.tex1_1 == right.tex1_1
+                    && left.multipass_target == right.multipass_target
+                    && left.animation == right.animation
+                    && left.key == right.key
+                    && left.flags == right.flags
+                    && left.tint == right.tint
+            })
+        && format!("{:?}", left.tints) == format!("{:?}", right.tints)
+        && left.hidden_at_spawn == right.hidden_at_spawn
+        && left.hidden_by_script_items == right.hidden_by_script_items
+        && left.hidden_by_script_nodes == right.hidden_by_script_nodes
+        && left.empty == right.empty
+}
+
+fn shadows_match(left: &[RetainedShadow], right: &[RetainedShadow]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            left.framebuffer_alpha_msb == right.framebuffer_alpha_msb
+                && left.native == right.native
+                && left.model_index == right.model_index
+                && left.registration == right.registration
+                && left.sorted_at_map_attach == right.sorted_at_map_attach
+                && left.records == right.records
+                && format!("{:?}", left.projected_parameters)
+                    == format!("{:?}", right.projected_parameters)
+                && left.attachment == right.attachment
+                && left.mesh_segment == right.mesh_segment
+                && left.flags == right.flags
+                && format!("{:?}", left.parameters) == format!("{:?}", right.parameters)
+                && float_rows(&left.vertices) == float_rows(&right.vertices)
+                && left.shadow_position.map(f32::to_bits) == right.shadow_position.map(f32::to_bits)
+                && left.caster_position.map(f32::to_bits) == right.caster_position.map(f32::to_bits)
+                && left.caster_light_mask == right.caster_light_mask
+                && left.probe_y_offset.to_bits() == right.probe_y_offset.to_bits()
+                && left.root_local_y.to_bits() == right.root_local_y.to_bits()
+                && left.programmable_colour_rate.map(f32::to_bits)
+                    == right.programmable_colour_rate.map(f32::to_bits)
+        })
+}
+
+fn shade_inputs_match(left: &ShadeInputs, right: &ShadeInputs) -> bool {
+    let alpha = |inputs: &ShadeInputs| {
+        inputs
+            .projected_alpha
+            .iter()
+            .map(|&alpha| {
+                alpha.map(|alpha| {
+                    (
+                        alpha.rate.map(f32::to_bits),
+                        alpha.cap,
+                        alpha.renderer.to_bits(),
+                    )
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let objects = |inputs: &ShadeInputs| {
+        inputs
+            .objects
+            .iter()
+            .map(|&object| {
+                object.map(|(mask, position, ordinal, node, flags)| {
+                    (mask, position.map(f32::to_bits), ordinal, node, flags)
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let lights = |inputs: &ShadeInputs| {
+        inputs
+            .projected_lights
+            .as_deref()
+            .map(materials::LightBindings::shading_digest)
+    };
+    left.complete == right.complete
+        && left.lit_scene == right.lit_scene
+        && left.stored == right.stored
+        && float_rows(&left.normals) == float_rows(&right.normals)
+        && left.pose_nodes == right.pose_nodes
+        && left.instances == right.instances
+        && left.shaded == right.shaded
+        && objects(left) == objects(right)
+        && alpha(left) == alpha(right)
+        && lights(left) == lights(right)
+}
+
+fn reflect_records_match(left: &[ReflectRecord], right: &[ReflectRecord]) -> bool {
+    left.len() == right.len()
+        && left.iter().zip(right).all(|(left, right)| {
+            left.vertex_base == right.vertex_base
+                && float_rows(&left.positions) == float_rows(&right.positions)
+                && float_rows(&left.normals) == float_rows(&right.normals)
+                && float_rows(left.world.as_slice()) == float_rows(right.world.as_slice())
+                && left.blocks == right.blocks
+                && left.fresnel == right.fresnel
+                && left.bustup == right.bustup
+                && left.screen_locked == right.screen_locked
+                && left.render_pass == right.render_pass
+                && left.clone_passes == right.clone_passes
+        })
 }
 
 #[derive(Default)]
@@ -7622,6 +7978,8 @@ pub struct PreparedSceneContent {
     /// picture worker sends these to the accuracy report.
     pub(crate) unsupported: Vec<lycoris_engine::accuracy::UnsupportedBehavior>,
     stats: ContentRewrite,
+    /// The slots this picture continued from the previous picture's content.
+    seeded_slots: Vec<usize>,
     valid: bool,
 }
 
@@ -7708,6 +8066,117 @@ impl PreparedSceneContent {
         self.particle_sources.clear();
     }
 
+    /// The build of this content another picture's slot may continue from:
+    /// the same package in the same role, with a plan that draws something,
+    /// within the vertex budget left. An equal key is preferred, then the same
+    /// index, then any build of the same slot.
+    fn seed_source(&self, index: usize, key: &ContentKey, budget: usize) -> Option<usize> {
+        if !self.valid {
+            return None;
+        }
+        let usable = |source: usize| {
+            self.keys
+                .get(source)
+                .is_some_and(|held| held.same_slot(key))
+                && self.builds.get(source).is_some_and(|build| {
+                    build.plan.as_ref().is_some_and(|plan| !plan.empty)
+                        && build.positions.len() <= budget
+                })
+        };
+        self.keys
+            .iter()
+            .position(|held| held == key)
+            .filter(|&source| usable(source))
+            .or_else(|| usable(index).then_some(index))
+            .or_else(|| (0..self.keys.len()).find(|&source| usable(source)))
+    }
+
+    /// Put `seed`'s build of `key`'s package at `index` when it has one this
+    /// slot may continue from, and say whether it did.
+    fn seed_slot(
+        &mut self,
+        index: usize,
+        package: &ScenePackage<'_>,
+        key: &ContentKey,
+        seed: Option<&Self>,
+        budget: usize,
+    ) -> bool {
+        let Some(seed) = seed else {
+            return false;
+        };
+        let Some(source) = seed.seed_source(index, key, budget) else {
+            return false;
+        };
+        let (Some(build), Some(&held)) = (seed.builds.get(source), seed.keys.get(source)) else {
+            return false;
+        };
+        // Only a slot without a live pose whose geometry did not move may be
+        // taken whole or colour-patched; every other continued slot is
+        // written whole and needs none of the written content.
+        let written = !key.live && held.same_geometry(key);
+        let mut copy = match build.continued(written) {
+            Ok(copy) => copy,
+            Err(error) => {
+                self.diagnostics.push(format!(
+                    "picture.seed: {} could not be continued from the previous picture \
+                     ({error}); it is prepared from nothing",
+                    package.label
+                ));
+                return false;
+            }
+        };
+        // The portrait camera's parameters are not in the key, so this
+        // picture's are taken, as a build from nothing takes them.
+        copy.bustup = package.bustup;
+        if self.builds.len() == index && self.keys.len() == index {
+            self.builds.push(copy);
+            self.keys.push(held);
+        } else if let (Some(slot), Some(slot_key)) =
+            (self.builds.get_mut(index), self.keys.get_mut(index))
+        {
+            *slot = copy;
+            *slot_key = held;
+        } else {
+            return false;
+        }
+        self.stats.seeded += 1;
+        self.seeded_slots.push(index);
+        true
+    }
+
+    /// Packages this picture continued from the previous picture's content.
+    pub(crate) fn seeded_packages(&self) -> usize {
+        self.stats.seeded
+    }
+
+    /// The first continued package whose output differs from `cold`, the same
+    /// picture prepared from nothing, as `label: field`; `None` when every
+    /// continued package matches.
+    pub(crate) fn seeded_difference(
+        &self,
+        cold: &Self,
+        packages: &[ScenePackage<'_>],
+    ) -> Option<String> {
+        self.seeded_slots.iter().find_map(|&index| {
+            let field = if self.keys.get(index) == cold.keys.get(index) {
+                match (self.builds.get(index), cold.builds.get(index)) {
+                    (Some(seeded), Some(fresh)) => seeded.difference(fresh),
+                    _ => Some("build"),
+                }
+            } else {
+                Some("key")
+            };
+            let label = packages
+                .get(index)
+                .map_or("?", |package| package.label.as_str());
+            field.map(|field| format!("{label}: {field}"))
+        })
+    }
+
+    /// Prepare this picture's content. `seed` is the content the previous
+    /// picture prepared: a slot this content cannot continue from its own
+    /// build continues from the seed's build of the same package.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare_picture(
         &mut self,
         packages: &[ScenePackage<'_>],
@@ -7716,11 +8185,13 @@ impl PreparedSceneContent {
         particles: Option<&SceneParticles>,
         options: SceneOptions,
         fog_camera: Option<&GameCamera>,
+        seed: Option<&PreparedSceneContent>,
     ) -> io::Result<()> {
         let was_valid = self.valid;
         self.valid = false;
         self.diagnostics.clear();
         self.unsupported.clear();
+        self.seeded_slots.clear();
         self.stats = ContentRewrite {
             placements: packages.len(),
             ..Default::default()
@@ -7741,14 +8212,34 @@ impl PreparedSceneContent {
                 fog_key,
                 options.polygon_alpha_cap_enabled,
             );
-            if was_valid && self.keys.get(index) == Some(&key) {
+            // A slot this content cannot continue continues from the previous
+            // picture's build of the same package, when it has one.
+            let seeded = !self
+                .keys
+                .get(index)
+                .is_some_and(|retained| retained.same_slot(&key))
+                && self.seed_slot(index, package, &key, seed, context.budget);
+            // A continued live slot is written whole: its UV island answers
+            // and portrait camera come from this picture's pose, as they do in
+            // a build from nothing. Without a live pose the content is a
+            // function of the key, so it may be taken whole or colour-patched.
+            let shortcut = if seeded { !key.live } else { was_valid };
+            if shortcut && self.keys.get(index) == Some(&key) {
+                if seeded {
+                    // A build from nothing would have spent these vertices.
+                    let vertices = self
+                        .builds
+                        .get(index)
+                        .map_or(0, |build| build.positions.len());
+                    context.budget = context.budget.saturating_sub(vertices);
+                }
                 self.stats.unchanged += 1;
                 continue;
             }
             // Only the colour half moved: the geometry this build holds is the
             // geometry this picture draws, so the kernel is re-run and the
             // colour lane patched. See [`shade_only_content`].
-            let shade_only = was_valid
+            let shade_only = shortcut
                 && context.colour_lane
                 && self
                     .keys
@@ -7761,6 +8252,9 @@ impl PreparedSceneContent {
             if shade_only && let Some(build) = self.builds.get_mut(index) {
                 match shade_only_content(placement, &context, package.colour_rate, build) {
                     Ok(()) => {
+                        if seeded {
+                            context.budget = context.budget.saturating_sub(build.positions.len());
+                        }
                         self.stats.rewritten += 1;
                         self.stats.shaded_only += 1;
                         self.stats.colour_bytes += build.positions.len() * COLOUR_LANE_BYTES;
@@ -7786,6 +8280,10 @@ impl PreparedSceneContent {
                 self.keys.push(key);
             } else if !self.keys[index].same_slot(&key) {
                 self.builds[index] = PackageBuild::new(None);
+            } else if !key.live && self.keys[index].position != key.position {
+                // Island answers were worked out where the package stood; a
+                // moved package works them out again, as a build from nothing.
+                self.builds[index].uv_islands.clear();
             }
             let build = self
                 .builds
@@ -10122,6 +10620,9 @@ fn shade_only_rows(
     // which the geometry half of the key says have not moved.
     let mut object_states: Vec<Option<materials::ObjectLightState>> = Vec::new();
     build.shade.projected_alpha.clear();
+    // The light rows in reach move with the lights, so they are counted again.
+    build.stats.shaded_objects = 0;
+    build.stats.light_rows = 0;
     if build.shade.projected_lights.is_some() {
         build.shade.projected_lights = lights.map(|bindings| Arc::new(bindings.clone()));
     }
@@ -10141,13 +10642,16 @@ fn shade_only_rows(
                             rate,
                             context.options.polygon_alpha_cap_enabled,
                         )?));
-                    object_states.push(Some(bindings.object_state_with_persistence(
+                    let state = bindings.object_state_with_persistence(
                         mask,
                         position,
-                        lighting_colour_rate(placement, ordinal, pose_node, colour_rate),
+                        rate,
                         context.options.polygon_alpha_cap_enabled,
                         object_persistence_flags(placement, pose_node).or(constructor_flags),
-                    )?));
+                    )?;
+                    build.stats.shaded_objects += 1;
+                    build.stats.light_rows += state.rows.len();
+                    object_states.push(Some(state));
                 }
                 None => {
                     build.shade.projected_alpha.push(None);

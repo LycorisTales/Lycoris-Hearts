@@ -393,6 +393,9 @@ impl crate::Surface for super::Surface {
                     height: extent.height,
                     depth: 1,
                 },
+                // Lets the drawable's presentation be observed through the
+                // texture; released with it when the texture is presented.
+                drawable: Some(ProtocolObject::from_retained(drawable.clone())),
                 _drop_guard: None,
             },
             drawable: ProtocolObject::from_retained(drawable),

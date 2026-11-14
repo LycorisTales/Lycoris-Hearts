@@ -106,6 +106,7 @@ impl PreparedSceneContent {
             particles,
             SceneOptions::default(),
             None,
+            None,
         )
     }
 }

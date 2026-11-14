@@ -1763,13 +1763,16 @@ pub fn report_lines(
 pub mod cadence_probe {
     use std::fs::File;
     use std::io::{BufWriter, Write};
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock, mpsc};
     use std::time::Instant;
 
     /// Rows buffered before the writer is flushed. A run killed at the ceiling
     /// loses at most this many rows, which is under a second of frames.
     const FLUSH_ROWS: u64 = 256;
+
+    /// Rows one per-frame kind may write: about two hours at 60 a second.
+    pub const KIND_ROWS: u32 = 432_000;
 
     /// A row, or a request to flush and reply.
     enum Message {
@@ -1831,7 +1834,13 @@ pub mod cadence_probe {
                         b"kind,ms,a,b,c,d,e\n\
                           # sel,ms,eligible,basis,position_frames,newest_published,taken\n\
                           # pre,ms,outcome,tick,interval_ms,,\n\
-                          # clk,ms,runs_executed,audio_tick,drift_ticks,playing,position_frames\n",
+                          # clk,ms,runs_executed,audio_tick,drift_ticks,playing,position_frames\n\
+                          # redraw_late,ms,gap_ms,start_ms,late_ms,acquire_ms,polls,wait_polls,lock_polls,poll_gap_ms,requests,wakes,wake_ms,skips,reason,detail\n\
+                          # redraw_skip,ms,late_ms,stage,reason,detail\n\
+                          # redraw_wake,ms,delay_ms,requests\n\
+                          # gpu_done,ms,serial,after_submit_ms\n\
+                          # drawable_shown,ms,serial,drawable,shown_ms,after_present_ms\n\
+                          # surface_submit_present,ms,tick,submit_ms,present_ms,serial\n",
                     )
                     .ok()?;
                 let (sender, receiver) = mpsc::channel::<Message>();
@@ -1877,6 +1886,27 @@ pub mod cadence_probe {
             return true;
         }
         probe().is_some()
+    }
+
+    /// The probe clock now, in the `ms` column's units; 0 when the probe is off.
+    #[must_use]
+    pub fn now_ms() -> f64 {
+        probe().map_or(0.0, |probe| probe.origin.elapsed().as_secs_f64() * 1000.0)
+    }
+
+    /// Append one row while `rows`, the count kept for its kind, is under
+    /// [`KIND_ROWS`]. Callable from any thread; `fields` runs only for a
+    /// row that is written.
+    pub fn record_bounded(rows: &AtomicU32, kind: &str, fields: impl FnOnce() -> String) {
+        if enabled()
+            && rows
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+                    (count < KIND_ROWS).then_some(count + 1)
+                })
+                .is_ok()
+        {
+            record(kind, &fields());
+        }
     }
 
     /// Append one row. `fields` is already comma-separated; the timestamp and

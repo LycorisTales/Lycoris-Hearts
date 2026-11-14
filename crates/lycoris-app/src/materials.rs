@@ -376,7 +376,8 @@ fn probe_cloud_material_upload(
     filter: TextureFilter,
     filtering: TextureFiltering,
     bind: usize,
-    image: &fis::RgbaImage,
+    image: &UploadLevels<'_>,
+    alpha: fis::AlphaScale,
 ) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     static ROWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -398,7 +399,7 @@ fn probe_cloud_material_upload(
     let mut nonwhite_rgb = 0_usize;
     let mut nonzero_alpha = 0_usize;
     let mut hash = 0xCBF2_9CE4_8422_2325_u64;
-    for pixel in &image.pixels {
+    for pixel in image.pixels {
         if pixel[..3] != [u8::MAX; 3] {
             nonwhite_rgb += 1;
         }
@@ -424,7 +425,7 @@ fn probe_cloud_material_upload(
         owner.index(),
         filter.setting(),
         image.dimensions,
-        image.alpha,
+        alpha,
         image.pixels.len(),
     );
 }
@@ -553,6 +554,24 @@ type SlotKey = (
     Vec<palette_morph::RecordLiveValue>,
     TextureFiltering,
 );
+
+/// The texels one upload writes: level 0, and the chain below it when one was
+/// built ahead of time.
+struct UploadLevels<'a> {
+    dimensions: [u32; 2],
+    pixels: &'a [[u8; 4]],
+    mips: Option<&'a [decode::MipLevel]>,
+}
+
+impl<'a> UploadLevels<'a> {
+    fn of(image: &'a fis::RgbaImage) -> Self {
+        Self {
+            dimensions: image.dimensions,
+            pixels: &image.pixels,
+            mips: None,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct CameraScrollSurface {
@@ -1015,6 +1034,13 @@ impl MaterialLibrary {
         self.filter_texture.is_some() && !self.filter_texture_registered
     }
 
+    /// The registered capture was replaced: a slot that exists is pending
+    /// again until the frame owner registers the new capture. Its binding
+    /// keeps the old capture until then.
+    pub(crate) fn forget_filter_texture(&mut self) {
+        self.filter_texture_registered = false;
+    }
+
     /// Point the FilterTexture slot at the frame owner's capture.
     pub(crate) fn register_filter_texture(
         &mut self,
@@ -1387,12 +1413,6 @@ impl MaterialLibrary {
             );
         }
         for (level, (width, height, pixels)) in levels.into_iter().enumerate() {
-            let mut rgba = Vec::new();
-            rgba.try_reserve_exact(pixels.len() * 4)
-                .map_err(io::Error::other)?;
-            for pixel in pixels {
-                rgba.extend_from_slice(&pixel);
-            }
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &surface.texture,
@@ -1400,7 +1420,7 @@ impl MaterialLibrary {
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                &rgba,
+                pixels.as_flattened(),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(width * 4),
@@ -1590,8 +1610,8 @@ impl MaterialLibrary {
             self.palette_pixels.remove(retired);
             self.camera_scroll.borrow_mut().remove(retired);
         }
-        self.palette_pixels
-            .insert(index, Arc::new(image.pixels.clone()));
+        let image_pixels = image.pixels.len();
+        self.palette_pixels.insert(index, Arc::new(image.pixels));
         if let Some(pristine) = pristine {
             let texture = self
                 .last_uploaded_texture
@@ -1613,7 +1633,7 @@ impl MaterialLibrary {
             );
         }
         self.remaining_pixels = budget
-            .checked_sub(image.pixels.len())
+            .checked_sub(image_pixels)
             .ok_or_else(|| io::Error::other("animated material pixel budget exceeded"))?;
         self.animated.insert(key, (animation.clone(), index));
         self.decoded = self
@@ -1728,9 +1748,8 @@ impl MaterialLibrary {
                 .saturating_add(self.bind_pixels.get(*index).copied().unwrap_or_default());
         }
         let started = self.timing.map(|_| Instant::now());
-        // Borrow immutable prepared pixels; every live owner still receives its
+        // Share immutable prepared pixels; every live owner still receives its
         // own texture/bind and is charged its own original GPU pixel allowance.
-        let cold;
         // Loader preparation decodes at the authored morph parameter, which is
         // the right image only while nothing has changed the live one; a live
         // set decodes here instead. `PreparedMaterials` is never re-prepared, so the
@@ -1750,11 +1769,16 @@ impl MaterialLibrary {
         let planes = prepared.and_then(|prepared| prepared.indices(segment_index, reference));
         let prepared = prepared.filter(|_| !live);
         let decoded = match prepared.and_then(|prepared| prepared.get(segment_index, reference)) {
-            Some(decode::PreparedImage::Decoded(image))
-                if image.pixels.len() <= self.remaining_pixels =>
+            Some(decode::PreparedImage::Decoded(texture))
+                if texture.pixels.len() <= self.remaining_pixels =>
             {
-                self.remaining_pixels -= image.pixels.len();
-                Ok(image)
+                self.remaining_pixels -= texture.pixels.len();
+                Ok((
+                    texture.dimensions,
+                    texture.alpha,
+                    Arc::clone(&texture.pixels),
+                    texture.mips.as_deref(),
+                ))
             }
             found => {
                 if let Some(timing) = &mut self.timing {
@@ -1768,7 +1792,7 @@ impl MaterialLibrary {
                 // diagnostic, including its ordering before malformed transfer
                 // validation. Cached failures are rechecked under this budget.
                 // A preparation-budget deferral is never a material fault.
-                cold = self.decode(
+                self.decode(
                     package,
                     owner,
                     segment_index,
@@ -1778,8 +1802,8 @@ impl MaterialLibrary {
                     &live_morph,
                     &record_morph,
                     planes,
-                );
-                cold.as_ref().map_err(Clone::clone)
+                )
+                .map(|image| (image.dimensions, image.alpha, Arc::new(image.pixels), None))
             }
         };
         if let (Some(timing), Some(started)) = (&mut self.timing, started) {
@@ -1787,12 +1811,12 @@ impl MaterialLibrary {
             timing.misses += 1;
         }
         let index = match decoded {
-            Ok(image) => {
+            Ok((dimensions, alpha, pixels, mips)) => {
                 if let Some((old_key, old_index)) = &prior_palette
                     && self
                         .palette_pixels
                         .get(old_index)
-                        .is_some_and(|pixels| **pixels == image.pixels)
+                        .is_some_and(|held| Arc::ptr_eq(held, &pixels) || **held == *pixels)
                 {
                     self.remaining_pixels = before_remaining;
                     self.cache.remove(old_key);
@@ -1800,9 +1824,14 @@ impl MaterialLibrary {
                     return Ok(*old_index);
                 }
                 let started = self.timing.map(|_| Instant::now());
-                let index = self.upload(device, queue, image, address)?;
-                self.palette_pixels
-                    .insert(index, Arc::new(image.pixels.clone()));
+                let levels = UploadLevels {
+                    dimensions,
+                    pixels: &pixels,
+                    mips,
+                };
+                let index =
+                    self.upload_kind(device, queue, &levels, address, SamplerKind::Filtered)?;
+                self.palette_pixels.insert(index, Arc::clone(&pixels));
                 probe_cloud_material_upload(
                     owner,
                     segment_index,
@@ -1812,7 +1841,8 @@ impl MaterialLibrary {
                     self.filter,
                     self.filtering,
                     index,
-                    image,
+                    &levels,
+                    alpha,
                 );
                 if let (Some(timing), Some(started)) = (&mut self.timing, started) {
                     timing.upload += started.elapsed();
@@ -2002,7 +2032,13 @@ impl MaterialLibrary {
         image: &fis::RgbaImage,
         address: AddressMode,
     ) -> io::Result<usize> {
-        self.upload_kind(device, queue, image, address, SamplerKind::Filtered)
+        self.upload_kind(
+            device,
+            queue,
+            &UploadLevels::of(image),
+            address,
+            SamplerKind::Filtered,
+        )
     }
 
     /// Upload one image that keeps the GS-exact sampling whatever the selected
@@ -2014,14 +2050,20 @@ impl MaterialLibrary {
         image: &fis::RgbaImage,
         address: AddressMode,
     ) -> io::Result<usize> {
-        self.upload_kind(device, queue, image, address, SamplerKind::Console)
+        self.upload_kind(
+            device,
+            queue,
+            &UploadLevels::of(image),
+            address,
+            SamplerKind::Console,
+        )
     }
 
     fn upload_kind(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        image: &fis::RgbaImage,
+        image: &UploadLevels<'_>,
         address: AddressMode,
         kind: SamplerKind,
     ) -> io::Result<usize> {
@@ -2041,15 +2083,27 @@ impl MaterialLibrary {
             ));
         }
 
-        let mips = if kind == SamplerKind::Filtered && self.filtering.generates_mips() {
-            decode::box_mip_chain(image.dimensions, &image.pixels)?
-        } else {
-            Vec::new()
-        };
+        // A chain built ahead of time is written as it stands; anything else
+        // is built here from level 0.
+        let built;
+        let mips: &[decode::MipLevel] =
+            if kind == SamplerKind::Filtered && self.filtering.generates_mips() {
+                match image
+                    .mips
+                    .filter(|mips| decode::mip_chain_fits(image.dimensions, mips))
+                {
+                    Some(prepared) => prepared,
+                    None => {
+                        built = decode::box_mip_chain(image.dimensions, image.pixels)?;
+                        &built
+                    }
+                }
+            } else {
+                &[]
+            };
         let alpha_extent = self.alpha_uploads.as_ref().and_then(|_| {
             crate::scene_pass::alpha_probe::TextureExtent::from_levels(
-                std::iter::once(image.pixels.as_slice())
-                    .chain(mips.iter().map(|mip| mip.pixels.as_slice())),
+                std::iter::once(image.pixels).chain(mips.iter().map(|mip| mip.pixels.as_slice())),
             )
         });
         let mip_level_count = u32::try_from(mips.len())
@@ -2070,15 +2124,9 @@ impl MaterialLibrary {
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let mut rgba = Vec::new();
-        rgba.try_reserve_exact(image.pixels.len() * 4)
-            .map_err(io::Error::other)?;
-        for pixel in &image.pixels {
-            rgba.extend_from_slice(pixel);
-        }
         queue.write_texture(
             gpu.as_image_copy(),
-            &rgba,
+            image.pixels.as_flattened(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(width * 4),
@@ -2092,13 +2140,6 @@ impl MaterialLibrary {
         );
         self.uploaded_texels = self.uploaded_texels.saturating_add(image.pixels.len());
         for (level, mip) in mips.iter().enumerate() {
-            let mut bytes = Vec::new();
-            bytes
-                .try_reserve_exact(mip.pixels.len() * 4)
-                .map_err(io::Error::other)?;
-            for pixel in &mip.pixels {
-                bytes.extend_from_slice(pixel);
-            }
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &gpu,
@@ -2109,7 +2150,7 @@ impl MaterialLibrary {
                     origin: wgpu::Origin3d::ZERO,
                     aspect: wgpu::TextureAspect::All,
                 },
-                &bytes,
+                mip.pixels.as_flattened(),
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(mip.width * 4),

@@ -874,6 +874,8 @@ pub struct Texture {
     array_layers: u32,
     mip_levels: u32,
     copy_size: crate::CopyExtent,
+    /// The drawable a surface texture presents; `None` for any other texture.
+    drawable: Option<Retained<ProtocolObject<dyn MTLDrawable>>>,
 
     // The `drop_guard` field must be the last field of this struct so it is dropped last.
     // Do not add new fields after it.
@@ -883,6 +885,11 @@ pub struct Texture {
 impl Texture {
     pub fn raw_handle(&self) -> &ProtocolObject<dyn MTLTexture> {
         &self.raw
+    }
+
+    /// The drawable a surface texture presents; `None` for any other texture.
+    pub fn raw_drawable(&self) -> Option<&ProtocolObject<dyn MTLDrawable>> {
+        self.drawable.as_deref()
     }
 }
 

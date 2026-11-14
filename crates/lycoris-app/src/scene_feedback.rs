@@ -79,29 +79,8 @@ impl GsBlendSnapshot {
         samples: u32,
     ) -> io::Result<Self> {
         validate_target(target, samples, device.limits().max_texture_dimension_2d)?;
-        let scratch = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("GS destination snapshot"),
-            size: wgpu::Extent3d {
-                width: target[0],
-                height: target[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: samples,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = scratch.create_view(&Default::default());
-        let feedback_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("GS destination snapshot binding"),
-            layout: shared_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            }],
-        });
+        let (scratch, view, feedback_bind) =
+            snapshot_scratch(device, shared_layout, target, samples);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("GS destination copy"),
             bind_group_layouts: &[Some(shared_layout)],
@@ -136,6 +115,33 @@ impl GsBlendSnapshot {
             staged,
             target,
             samples,
+        })
+    }
+
+    /// The same snapshot for a target of a new size: new scratch and stencil
+    /// textures, the copy pipelines kept. Its marks start again from zero, as
+    /// a new snapshot's do.
+    pub(crate) fn resized(&self, device: &wgpu::Device, target: [u32; 2]) -> io::Result<Self> {
+        validate_target(
+            target,
+            self.samples,
+            device.limits().max_texture_dimension_2d,
+        )?;
+        let (scratch, scratch_view, feedback_bind) =
+            snapshot_scratch(device, &self.layout, target, self.samples);
+        let staged = self
+            .staged
+            .as_ref()
+            .and_then(|staged| staged.resized(device, target, self.samples));
+        Ok(Self {
+            scratch,
+            scratch_view,
+            layout: self.layout.clone(),
+            feedback_bind,
+            copy: self.copy.clone(),
+            staged,
+            target,
+            samples: self.samples,
         })
     }
 
@@ -277,22 +283,7 @@ impl StagedCopy {
     ) -> Option<Self> {
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let stencil = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("GS destination snapshot stencil"),
-                size: wgpu::Extent3d {
-                    width: target[0],
-                    height: target[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: samples,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Stencil8,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
+        let stencil = mark_stencil(device, target, samples);
         let stencil_state = |compare, pass_op, write_mask| {
             let face = wgpu::StencilFaceState {
                 compare,
@@ -359,6 +350,76 @@ impl StagedCopy {
             mark: AtomicU32::new(0),
         })
     }
+
+    /// A new stencil for a target of a new size, with these pipelines. `None`
+    /// when the stencil cannot be created.
+    fn resized(&self, device: &wgpu::Device, target: [u32; 2], samples: u32) -> Option<Self> {
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let stencil = mark_stencil(device, target, samples);
+        let failed = pollster::block_on(validation.pop()).is_some()
+            | pollster::block_on(memory.pop()).is_some();
+        (!failed).then(|| Self {
+            stencil,
+            pixel: self.pixel.clone(),
+            edges: self.edges.clone(),
+            reset: self.reset.clone(),
+            mark: AtomicU32::new(0),
+        })
+    }
+}
+
+/// The snapshot's scratch target and the feedback binding that samples it.
+fn snapshot_scratch(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    target: [u32; 2],
+    samples: u32,
+) -> (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("GS destination snapshot"),
+        size: wgpu::Extent3d {
+            width: target[0],
+            height: target[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: samples,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("GS destination snapshot binding"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    });
+    (texture, view, bind)
+}
+
+/// The staged copy's mark stencil.
+fn mark_stencil(device: &wgpu::Device, target: [u32; 2], samples: u32) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("GS destination snapshot stencil"),
+            size: wgpu::Extent3d {
+                width: target[0],
+                height: target[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Stencil8,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
 }
 
 fn copy_pipeline(
@@ -803,6 +864,48 @@ fn read_fragment(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
         if eight {
             check_staged_captures(&device, &queue, 8)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_resized_snapshot_keeps_its_pipelines_and_takes_new_size_sources() -> io::Result<()> {
+        let adapter =
+            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()));
+        let Ok(adapter) = adapter else {
+            return Ok(());
+        };
+        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default()))
+            .map_err(io::Error::other)?;
+        let layout = layout(&device, 4);
+        let snapshot = GsBlendSnapshot::new(&device, &layout, SIZE, 4)?;
+        let resized = snapshot.resized(&device, [80, 40])?;
+        assert_eq!(resized.target, [80, 40]);
+        assert_eq!(resized.scratch.size().width, 80);
+        assert_eq!(resized.scratch.size().height, 40);
+        assert_eq!(resized.copy, snapshot.copy);
+        assert_eq!(resized.staged.is_some(), snapshot.staged.is_some());
+        let source = |size: [u32; 2]| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size: wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 4,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        assert!(resized.source_bind(&device, &source([80, 40])).is_ok());
+        assert!(resized.source_bind(&device, &source(SIZE)).is_err());
+        assert!(snapshot.resized(&device, [0, 40]).is_err());
         Ok(())
     }
 

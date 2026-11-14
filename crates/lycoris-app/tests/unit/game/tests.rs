@@ -741,3 +741,44 @@ fn mod_logo_png_refuses_oversized_or_broken_files() {
     assert!(decode_logo_png(&square[..square.len() / 2], MOD_LOGO_MAX_SIDE).is_err());
     assert!(decode_logo_png(&[], MOD_LOGO_MAX_SIDE).is_err());
 }
+
+/// Each hidden-window edge is one line: which signals hid it, and on return
+/// what was retired unseen and the first tick painted again.
+#[test]
+fn hidden_window_lines_name_their_signals_and_retired_pictures() {
+    use super::{EndedHiddenSpan, HiddenSignals, HiddenSpan, hidden_end_line, hidden_start_line};
+    assert!(!HiddenSignals::default().any());
+    let surface = HiddenSignals {
+        surface: true,
+        ..Default::default()
+    };
+    assert!(surface.any());
+    assert_eq!(
+        hidden_start_line(578, surface),
+        "window.hidden: on at world tick 578 (occluded event no, surface occluded yes, minimised no)"
+    );
+    let mut span = HiddenSpan::new(578);
+    span.retired_game_picture(578);
+    span.retired_game_picture(579);
+    span.retired_game_picture(1450);
+    let ended = EndedHiddenSpan {
+        span,
+        duration: std::time::Duration::from_millis(14_530),
+        world_tick: 1456,
+    };
+    assert_eq!(
+        hidden_end_line(&ended, Some(1451)),
+        "window.hidden: off after 14.53 s; 3 game picture(s) and 0 movie picture(s) retired \
+         unseen (ticks 578..1450); world tick 578 -> 1456; first painted tick 1451"
+    );
+    let quiet = EndedHiddenSpan {
+        span: HiddenSpan::new(9),
+        duration: std::time::Duration::from_millis(250),
+        world_tick: 9,
+    };
+    assert_eq!(
+        hidden_end_line(&quiet, None),
+        "window.hidden: off after 0.25 s; 0 game picture(s) and 0 movie picture(s) retired \
+         unseen (ticks none); world tick 9 -> 9; first painted tick none"
+    );
+}

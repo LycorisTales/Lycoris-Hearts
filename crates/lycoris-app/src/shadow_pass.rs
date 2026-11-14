@@ -261,6 +261,8 @@ pub struct SceneTargets<'a> {
     /// Native camera rectangle. Volume clip rows may already include its
     /// letterbox transform; alpha sprites still need this actual GS scissor.
     pub scissor: Option<[u32; 4]>,
+    /// Slots zero and one. The single fetched pass ([`draws_in_one_pass`])
+    /// never touches slot one.
     pub colour: [&'a wgpu::TextureView; 2],
     pub resolved: &'a wgpu::TextureView,
     pub depth: &'a wgpu::TextureView,
@@ -388,6 +390,19 @@ fn source_binding(
     Ok(binding)
 }
 
+/// Whether [`encode_scene_slots`] draws every batch in the single fetched
+/// pass, which never reads or writes colour slot one. A caller that gets
+/// `true` may pass slot zero twice; the ping-pong pass refuses that.
+#[must_use]
+pub fn draws_in_one_pass(
+    colour: &crate::shadow_resolve::ShadowResolve,
+    viewport: Option<[u32; 2]>,
+    whole_target_copy: bool,
+) -> bool {
+    // The measurement switches keep the ping-pong path they measure.
+    colour.fetches() && viewport.is_some() && !whole_target_copy && probe() == Probe::default()
+}
+
 /// As [`encode_scene`], returning the colour slot the last batch wrote into so
 /// the caller can keep drawing into it. With no batches the scene colour has
 /// not moved and slot zero is still current.
@@ -427,9 +442,8 @@ pub fn encode_scene_slots(
     if let Some(cache) = cache.as_deref_mut() {
         cache.for_views(slots);
     }
-    // On Metal one pass draws every batch (`shadow_fetch`). The measurement
-    // switches keep the ping-pong path they measure.
-    if colour.fetches() && viewport.is_some() && !whole_target_copy && probe() == Probe::default() {
+    // On Metal one pass draws every batch (`shadow_fetch`).
+    if draws_in_one_pass(colour, viewport, whole_target_copy) {
         return encode_scene_fetched(
             device,
             encoder,
@@ -447,6 +461,11 @@ pub fn encode_scene_slots(
             },
             batches,
         );
+    }
+    if !batches.is_empty() && slots[0] == slots[1] {
+        return Err(std::io::Error::other(
+            "the ping-pong shadow pass needs two distinct colour slots",
+        ));
     }
     // Validate and retain every immutable colour binding before recording any
     // passes, so invalid later input cannot leave a partial encoded sequence.

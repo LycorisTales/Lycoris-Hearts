@@ -1,5 +1,9 @@
-//! Metal shading language modules, which wgpu hands to Metal untranslated.
+//! Metal shading language modules, which wgpu hands to Metal untranslated,
+//! and when a frame's drawable reached the screen.
+use objc2::runtime::ProtocolObject;
+use objc2_metal::MTLDrawable;
 use std::borrow::Cow;
+use std::ptr::NonNull;
 
 /// A shader module from Metal source exporting the render entry point
 /// `entry`. The device needs `Features::PASSTHROUGH_SHADERS`. wgpu neither
@@ -27,4 +31,49 @@ pub fn msl_module(
             ..Default::default()
         })
     }
+}
+
+/// Calls `shown` once the drawable behind the surface texture `texture` has
+/// been on screen, with its drawable number and the seconds from this call
+/// until it appeared, or `None` when the system dropped it unseen. Call it
+/// before presenting `texture`. Returns false, and never calls `shown`, when
+/// `texture` is not a Metal drawable.
+pub fn when_drawable_shown(
+    texture: &wgpu::Texture,
+    shown: impl Fn(u64, Option<f64>) + Send + Sync + 'static,
+) -> bool {
+    // SAFETY: the texture is only read, and the guard, which holds wgpu's
+    // snatch lock, is dropped when this returns: before the texture is
+    // presented, which takes that lock for writing.
+    let Some(hal) = (unsafe { texture.as_hal::<wgpu::hal::api::Metal>() }) else {
+        return false;
+    };
+    let Some(drawable) = hal.raw_drawable() else {
+        return false;
+    };
+    let called = host_seconds();
+    let handler: block2::RcBlock<dyn Fn(NonNull<ProtocolObject<dyn MTLDrawable>>)> =
+        block2::RcBlock::new(move |drawable: NonNull<ProtocolObject<dyn MTLDrawable>>| {
+            // SAFETY: Metal passes the drawable this handler was added to,
+            // alive for the call.
+            let drawable = unsafe { drawable.as_ref() };
+            let at = drawable.presentedTime();
+            shown(
+                drawable.drawableID() as u64,
+                (at > 0.0).then_some(at - called),
+            );
+        });
+    // SAFETY: `handler` is a valid block of the handler's signature; Metal
+    // copies it and keeps that copy until it has been called.
+    unsafe { drawable.addPresentedHandler(block2::RcBlock::as_ptr(&handler)) };
+    true
+}
+
+/// The host clock drawables report presentation times on, in seconds.
+fn host_seconds() -> f64 {
+    #[link(name = "QuartzCore", kind = "framework")]
+    unsafe extern "C" {
+        safe fn CACurrentMediaTime() -> f64;
+    }
+    CACurrentMediaTime()
 }

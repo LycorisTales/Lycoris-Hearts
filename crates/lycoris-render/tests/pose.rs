@@ -1075,6 +1075,28 @@ fn the_retained_unpack_reproduces_the_single_stage_geometry() -> io::Result<()> 
     }
     assert_eq!(warm.hits(), 6, "three calls, two attachments each");
     assert_eq!(warm.misses(), 2, "and nothing unpacked again");
+    // A shared copy serves the same decoded records to another content, with
+    // its own empty pool: the same geometry and no unpack.
+    let mut copy = warm.share()?;
+    assert_eq!(copy.len(), warm.len());
+    assert_eq!(copy.retained_bytes(), warm.retained_bytes());
+    let shared =
+        pose::prepare_posed_retained(&segments, root, mode, fixture_limits(), &posed, &mut copy)?;
+    assert_eq!(
+        instance_bits(&shared),
+        expected,
+        "a shared copy is the same geometry"
+    );
+    assert_eq!(
+        copy.misses(),
+        2,
+        "the shared records were not unpacked again"
+    );
+    assert_eq!(
+        copy.hits(),
+        8,
+        "both attachments served from the shared records"
+    );
     Ok(())
 }
 

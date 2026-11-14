@@ -10,6 +10,7 @@
 use crate::dof_pass::FrameFocus;
 use crate::pass_timing::TimedPasses;
 use egui_wgpu::wgpu;
+use std::sync::Arc;
 
 /// `Lens`'s size in bytes: nine `vec4<f32>`.
 const UNIFORM_BYTES: usize = 9 * 16;
@@ -301,18 +302,11 @@ fn bar_rows(focus: &FrameFocus, rect: [u32; 4], half: u32, work_scale: u32) -> [
     ]
 }
 
-/// Textures, bind groups and pipelines for one target size.
-pub(crate) struct EnhancedPass {
-    uniform: wgpu::Buffer,
-    /// The prefilter's half-resolution output, then at a quarter scale the
-    /// reduced working texture the gather reads.
-    prefiltered: Vec<wgpu::TextureView>,
-    tiles: wgpu::TextureView,
-    tile_ping: wgpu::TextureView,
-    dilated: wgpu::TextureView,
-    background: wgpu::TextureView,
-    foreground: wgpu::TextureView,
-    groups: Groups,
+/// The shader's layout, sampler and pipelines for one output format, sample
+/// count and working scale; every target size with that scale shares them.
+struct EnhancedPrograms {
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
     prefilter_pipeline: wgpu::RenderPipeline,
     reduce_pipeline: wgpu::RenderPipeline,
     tile_pipeline: wgpu::RenderPipeline,
@@ -321,41 +315,19 @@ pub(crate) struct EnhancedPass {
     gather_pipeline: wgpu::RenderPipeline,
     composite_pipeline: wgpu::RenderPipeline,
     composite_msaa_pipeline: Option<wgpu::RenderPipeline>,
-    /// Allocated working size, for the whole target.
-    half: (u32, u32),
+    format: wgpu::TextureFormat,
     /// Full-resolution pixels per working texel ([`work_scale`]).
     scale: u32,
     samples: u32,
 }
 
-struct Groups {
-    prefilter: wgpu::BindGroup,
-    reduce: wgpu::BindGroup,
-    tile: wgpu::BindGroup,
-    dilate_h: wgpu::BindGroup,
-    dilate_v: wgpu::BindGroup,
-    gather: wgpu::BindGroup,
-    composite: wgpu::BindGroup,
-}
-
-impl EnhancedPass {
-    /// Build for one target. `source` is the resolved colour view and `depth`
-    /// the scene's depth-only attachment view.
-    pub(crate) fn new(
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        width: u32,
-        height: u32,
-        samples: u32,
-        source: &wgpu::TextureView,
-        depth: &wgpu::TextureView,
-    ) -> Self {
+impl EnhancedPrograms {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32, scale: u32) -> Self {
         let depth_kind = if samples > 1 {
             "texture_depth_multisampled_2d"
         } else {
             "texture_depth_2d"
         };
-        let scale = work_scale(height);
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("enhanced depth of field"),
             source: wgpu::ShaderSource::Wgsl(
@@ -364,47 +336,6 @@ impl EnhancedPass {
                     .replace("WORK_SCALE", &scale.to_string())
                     .into(),
             ),
-        });
-        let half = (width.div_ceil(scale).max(1), height.div_ceil(scale).max(1));
-        let tile_grid = (half.0.div_ceil(TILE).max(1), half.1.div_ceil(TILE).max(1));
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let make = |label, (w, h): (u32, u32)| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: w,
-                        height: h,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: WORK_FORMAT,
-                    usage,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
-        };
-        let mut prefiltered = vec![make(
-            "enhanced dof prefilter",
-            (width.div_ceil(2).max(1), height.div_ceil(2).max(1)),
-        )];
-        if scale > 2 {
-            prefiltered.push(make("enhanced dof reduce", half));
-        }
-        let working = &prefiltered[prefiltered.len() - 1];
-        let background = make("enhanced dof background", half);
-        let foreground = make("enhanced dof foreground", half);
-        let tiles = make("enhanced dof tiles", tile_grid);
-        let tile_ping = make("enhanced dof tile ping", tile_grid);
-        let dilated = make("enhanced dof dilated tiles", tile_grid);
-        let placeholder = make("enhanced dof placeholder", (1, 1));
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("enhanced dof lens"),
-            size: UNIFORM_BYTES as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("enhanced dof linear"),
@@ -459,48 +390,6 @@ impl EnhancedPass {
                 },
             ],
         });
-        // No group names the texture its own draw writes.
-        let group = |label, first: &wgpu::TextureView, second: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(source),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: uniform.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(first),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(second),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(depth),
-                    },
-                ],
-            })
-        };
-        let groups = Groups {
-            prefilter: group("enhanced dof prefilter", &placeholder, &placeholder),
-            reduce: group("enhanced dof reduce", &prefiltered[0], &placeholder),
-            tile: group("enhanced dof tile max", working, &placeholder),
-            dilate_h: group("enhanced dof dilate h", &tiles, &placeholder),
-            dilate_v: group("enhanced dof dilate v", &tile_ping, &placeholder),
-            gather: group("enhanced dof gather", working, &dilated),
-            composite: group("enhanced dof composite", &background, &foreground),
-        };
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("enhanced dof"),
             bind_group_layouts: &[Some(&layout)],
@@ -563,6 +452,185 @@ impl EnhancedPass {
                     samples,
                 )
             }),
+            layout,
+            sampler,
+            format,
+            scale,
+            samples,
+        }
+    }
+}
+
+/// Textures and bind groups for one target size, drawn by shared programs.
+pub(crate) struct EnhancedPass {
+    programs: Arc<EnhancedPrograms>,
+    uniform: wgpu::Buffer,
+    /// The prefilter's half-resolution output, then at a quarter scale the
+    /// reduced working texture the gather reads.
+    prefiltered: Vec<wgpu::TextureView>,
+    tiles: wgpu::TextureView,
+    tile_ping: wgpu::TextureView,
+    dilated: wgpu::TextureView,
+    background: wgpu::TextureView,
+    foreground: wgpu::TextureView,
+    groups: Groups,
+    /// Allocated working size, for the whole target.
+    half: (u32, u32),
+}
+
+struct Groups {
+    prefilter: wgpu::BindGroup,
+    reduce: wgpu::BindGroup,
+    tile: wgpu::BindGroup,
+    dilate_h: wgpu::BindGroup,
+    dilate_v: wgpu::BindGroup,
+    gather: wgpu::BindGroup,
+    composite: wgpu::BindGroup,
+}
+
+impl EnhancedPass {
+    /// Build for one target. `source` is the resolved colour view and `depth`
+    /// the scene's depth-only attachment view.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        width: u32,
+        height: u32,
+        samples: u32,
+        source: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) -> Self {
+        let programs = EnhancedPrograms::new(device, format, samples, work_scale(height));
+        Self::with_programs(device, Arc::new(programs), width, height, source, depth)
+    }
+
+    /// The same filter for a new target size and views: the programs are
+    /// kept when the size keeps their working scale, else built afresh.
+    pub(crate) fn resized(
+        &self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        source: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) -> Self {
+        if self.programs.scale == work_scale(height) {
+            Self::with_programs(
+                device,
+                Arc::clone(&self.programs),
+                width,
+                height,
+                source,
+                depth,
+            )
+        } else {
+            Self::new(
+                device,
+                self.programs.format,
+                width,
+                height,
+                self.programs.samples,
+                source,
+                depth,
+            )
+        }
+    }
+
+    /// The working textures and bind groups for a `width` x `height` target.
+    fn with_programs(
+        device: &wgpu::Device,
+        programs: Arc<EnhancedPrograms>,
+        width: u32,
+        height: u32,
+        source: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) -> Self {
+        let scale = programs.scale;
+        let half = (width.div_ceil(scale).max(1), height.div_ceil(scale).max(1));
+        let tile_grid = (half.0.div_ceil(TILE).max(1), half.1.div_ceil(TILE).max(1));
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let make = |label, (w, h): (u32, u32)| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: WORK_FORMAT,
+                    usage,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let mut prefiltered = vec![make(
+            "enhanced dof prefilter",
+            (width.div_ceil(2).max(1), height.div_ceil(2).max(1)),
+        )];
+        if scale > 2 {
+            prefiltered.push(make("enhanced dof reduce", half));
+        }
+        let working = &prefiltered[prefiltered.len() - 1];
+        let background = make("enhanced dof background", half);
+        let foreground = make("enhanced dof foreground", half);
+        let tiles = make("enhanced dof tiles", tile_grid);
+        let tile_ping = make("enhanced dof tile ping", tile_grid);
+        let dilated = make("enhanced dof dilated tiles", tile_grid);
+        let placeholder = make("enhanced dof placeholder", (1, 1));
+        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("enhanced dof lens"),
+            size: UNIFORM_BYTES as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        // No group names the texture its own draw writes.
+        let group = |label, first: &wgpu::TextureView, second: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &programs.layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(source),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&programs.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(first),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(second),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(depth),
+                    },
+                ],
+            })
+        };
+        let groups = Groups {
+            prefilter: group("enhanced dof prefilter", &placeholder, &placeholder),
+            reduce: group("enhanced dof reduce", &prefiltered[0], &placeholder),
+            tile: group("enhanced dof tile max", working, &placeholder),
+            dilate_h: group("enhanced dof dilate h", &tiles, &placeholder),
+            dilate_v: group("enhanced dof dilate v", &tile_ping, &placeholder),
+            gather: group("enhanced dof gather", working, &dilated),
+            composite: group("enhanced dof composite", &background, &foreground),
+        };
+        Self {
+            programs,
             uniform,
             prefiltered,
             tiles,
@@ -572,8 +640,6 @@ impl EnhancedPass {
             foreground,
             groups,
             half,
-            scale,
-            samples,
         }
     }
 
@@ -594,14 +660,22 @@ impl EnhancedPass {
     ) {
         let [x, y, width, height] = rect;
         let half = (
-            width.div_ceil(self.scale).clamp(1, self.half.0),
-            height.div_ceil(self.scale).clamp(1, self.half.1),
+            width.div_ceil(self.programs.scale).clamp(1, self.half.0),
+            height.div_ceil(self.programs.scale).clamp(1, self.half.1),
         );
         let tiles = (half.0.div_ceil(TILE).max(1), half.1.div_ceil(TILE).max(1));
         queue.write_buffer(
             &self.uniform,
             0,
-            &lens(focus, rect, half, tiles, self.samples, self.scale).to_bytes(),
+            &lens(
+                focus,
+                rect,
+                half,
+                tiles,
+                self.programs.samples,
+                self.programs.scale,
+            )
+            .to_bytes(),
         );
         let mut draw = |label,
                         targets: &[&wgpu::TextureView],
@@ -638,7 +712,7 @@ impl EnhancedPass {
         draw(
             "enhanced dof prefilter",
             &[&self.prefiltered[0]],
-            &self.prefilter_pipeline,
+            &self.programs.prefilter_pipeline,
             &self.groups.prefilter,
             (width.div_ceil(2).max(1), height.div_ceil(2).max(1)),
         );
@@ -646,7 +720,7 @@ impl EnhancedPass {
             draw(
                 "enhanced dof reduce",
                 &[working],
-                &self.reduce_pipeline,
+                &self.programs.reduce_pipeline,
                 &self.groups.reduce,
                 half,
             );
@@ -654,28 +728,28 @@ impl EnhancedPass {
         draw(
             "enhanced dof tile max",
             &[&self.tiles],
-            &self.tile_pipeline,
+            &self.programs.tile_pipeline,
             &self.groups.tile,
             tiles,
         );
         draw(
             "enhanced dof dilate h",
             &[&self.tile_ping],
-            &self.dilate_h_pipeline,
+            &self.programs.dilate_h_pipeline,
             &self.groups.dilate_h,
             tiles,
         );
         draw(
             "enhanced dof dilate v",
             &[&self.dilated],
-            &self.dilate_v_pipeline,
+            &self.programs.dilate_v_pipeline,
             &self.groups.dilate_v,
             tiles,
         );
         draw(
             "enhanced dof gather",
             &[&self.background, &self.foreground],
-            &self.gather_pipeline,
+            &self.programs.gather_pipeline,
             &self.groups.gather,
             half,
         );
@@ -701,11 +775,12 @@ impl EnhancedPass {
         pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
         pass.set_scissor_rect(x, y, width, height);
         pass.set_pipeline(if resolve.is_some() {
-            self.composite_msaa_pipeline
+            self.programs
+                .composite_msaa_pipeline
                 .as_ref()
-                .unwrap_or(&self.composite_pipeline)
+                .unwrap_or(&self.programs.composite_pipeline)
         } else {
-            &self.composite_pipeline
+            &self.programs.composite_pipeline
         });
         pass.set_bind_group(0, &self.groups.composite, &[]);
         pass.draw(0..3, 0..1);

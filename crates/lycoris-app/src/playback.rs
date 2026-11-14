@@ -10,6 +10,7 @@
 //! reach a Run. [`PictureSelector`] follows the audio timeline and falls back
 //! to the wall clock only when nothing plays, saying which it used. Every
 //! queue has a fixed capacity and a named refusal.
+use gate_miss::GateMiss;
 use lycoris_core::{DiskIndex, GameBuild, SessionGeneration, Tick};
 use lycoris_engine::{
     actors::ActorId,
@@ -2482,7 +2483,10 @@ impl PacketSlot {
     /// stays here and the caller records a redraw: nothing new was owed.
     pub fn take(&self) -> Option<FramePacket> {
         let eligibility = if let Some(clock) = &self.clock {
-            let status = clock.simulation.try_lock().ok()?;
+            let Ok(status) = clock.simulation.try_lock() else {
+                gate_miss::note(GateMiss::SimulationLock);
+                return None;
+            };
             let (epoch, active_nanos) = (status.epoch, status.active_nanos);
             if let Some(tick) = held_picture_admission_tick(&status) {
                 // Keep the status lock through collection. Expiry and transport
@@ -2491,7 +2495,10 @@ impl PacketSlot {
                 return self.take_matching(CollectionEligibility::Exact { epoch, tick });
             }
             drop(status);
-            let audio = clock.audio.try_lock().ok()?;
+            let Ok(audio) = clock.audio.try_lock() else {
+                gate_miss::note(GateMiss::AudioLock);
+                return None;
+            };
             let position = audio
                 .position_frames()
                 .map(|frames| (frames, audio.sample_rate()));
@@ -2514,7 +2521,10 @@ impl PacketSlot {
         let eligibility = self.collection_eligibility()?;
         // This is only a wake hint. Never block the window thread behind the
         // producer; actual collection keeps its ordinary authoritative lock.
-        let slot = self.inner.try_lock().ok()?;
+        let Ok(slot) = self.inner.try_lock() else {
+            gate_miss::note(GateMiss::SlotLock);
+            return None;
+        };
         if let Some((packet, due)) = slot.packets.front()
             && packet.ordered_presentation
         {
@@ -2524,13 +2534,21 @@ impl PacketSlot {
                 }
                 _ => eligibility.matches(packet, *due),
             };
+            if !eligible {
+                note_nothing_due(&slot.packets, eligibility);
+            }
             return eligible.then_some((packet.epoch, packet.tick));
         }
-        slot.packets
+        let newest = slot
+            .packets
             .iter()
             .filter(|(packet, due)| eligibility.matches(packet, *due))
             .max_by_key(|(packet, _)| packet.tick.0)
-            .map(|(packet, _)| (packet.epoch, packet.tick))
+            .map(|(packet, _)| (packet.epoch, packet.tick));
+        if newest.is_none() {
+            note_nothing_due(&slot.packets, eligibility);
+        }
+        newest
     }
 
     /// Remove exactly the successor of the last painted tick for default-off
@@ -2575,6 +2593,7 @@ impl PacketSlot {
     /// canonical mailbox while transport is no longer advancing it.
     pub fn ahead_readiness(&self, ahead: &AheadPacket) -> AheadReadiness {
         if !Arc::ptr_eq(&self.sets, &ahead.sets) {
+            gate_miss::note(GateMiss::Discard);
             return AheadReadiness::Discard;
         }
         let Some(clock) = &self.clock else {
@@ -2585,12 +2604,15 @@ impl PacketSlot {
             };
         };
         let Ok(status) = clock.simulation.try_lock() else {
+            gate_miss::note(GateMiss::SimulationLock);
             return AheadReadiness::Waiting;
         };
         let Some(packet) = ahead.packet() else {
+            gate_miss::note(GateMiss::Discard);
             return AheadReadiness::Discard;
         };
         if status.epoch != packet.epoch {
+            gate_miss::note(GateMiss::Discard);
             return AheadReadiness::Discard;
         }
         let active_nanos = status.active_nanos;
@@ -2598,16 +2620,19 @@ impl PacketSlot {
             // First-picture and post-egui capture holds stay on the existing
             // synchronous exact path. It owns both the admission exception and
             // the acknowledgement that releases the hold.
+            gate_miss::note(GateMiss::Restore);
             return AheadReadiness::Restore;
         }
         if !matches!(
             status.phase,
             PlaybackPhase::Playing | PlaybackPhase::Completed
         ) {
+            gate_miss::note(GateMiss::Restore);
             return AheadReadiness::Restore;
         }
         drop(status);
         let Ok(audio) = clock.audio.try_lock() else {
+            gate_miss::note(GateMiss::AudioLock);
             return AheadReadiness::Waiting;
         };
         let position = audio
@@ -2617,6 +2642,10 @@ impl PacketSlot {
         if packet.tick.0 <= tick.0 {
             AheadReadiness::Due
         } else {
+            gate_miss::note(GateMiss::NotDue {
+                tick: packet.tick.0,
+                eligible: Some(tick.0),
+            });
             AheadReadiness::Waiting
         }
     }
@@ -2698,13 +2727,19 @@ impl PacketSlot {
         let Some(clock) = &self.clock else {
             return Some(CollectionEligibility::Deadline(now));
         };
-        let status = clock.simulation.try_lock().ok()?;
+        let Ok(status) = clock.simulation.try_lock() else {
+            gate_miss::note(GateMiss::SimulationLock);
+            return None;
+        };
         let (epoch, active_nanos) = (status.epoch, status.active_nanos);
         if let Some(tick) = held_picture_admission_tick(&status) {
             return Some(CollectionEligibility::Exact { epoch, tick });
         }
         drop(status);
-        let audio = clock.audio.try_lock().ok()?;
+        let Ok(audio) = clock.audio.try_lock() else {
+            gate_miss::note(GateMiss::AudioLock);
+            return None;
+        };
         let position = audio
             .position_frames()
             .map(|frames| (frames, audio.sample_rate()));
@@ -2727,6 +2762,7 @@ impl PacketSlot {
                 _ => eligibility.matches(packet, *due),
             };
             if !eligible {
+                note_nothing_due(&slot.packets, eligibility);
                 return None;
             }
             let (packet, _) = slot.packets.pop_front()?;
@@ -2734,13 +2770,17 @@ impl PacketSlot {
             self.collected.notify_all();
             return Some(packet);
         }
-        let selected = slot
+        let Some(selected) = slot
             .packets
             .iter()
             .enumerate()
             .filter(|(_, (packet, due))| eligibility.matches(packet, *due))
             .max_by_key(|(_, (packet, _))| packet.tick.0)
-            .map(|(index, _)| index)?;
+            .map(|(index, _)| index)
+        else {
+            note_nothing_due(&slot.packets, eligibility);
+            return None;
+        };
         let (taken, _) = slot.packets.remove(selected)?;
         let mut index = 0;
         while index < slot.packets.len() {
@@ -2784,6 +2824,94 @@ impl PacketSlot {
     }
 }
 
+/// Why the last packet-gate reading on this thread showed nothing, for the
+/// cadence probe's redraw rows. Written only while the probe is on; nothing
+/// in presentation reads it.
+pub mod gate_miss {
+    use std::cell::Cell;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum GateMiss {
+        #[default]
+        Unknown,
+        SimulationLock,
+        AudioLock,
+        SlotLock,
+        Empty,
+        OtherEpoch,
+        /// The oldest waiting picture and the newest tick the clock allows.
+        NotDue {
+            tick: u64,
+            eligible: Option<u64>,
+        },
+        Restore,
+        Discard,
+    }
+
+    impl GateMiss {
+        pub fn code(self) -> &'static str {
+            match self {
+                Self::Unknown => "none",
+                Self::SimulationLock => "sim_lock",
+                Self::AudioLock => "audio_lock",
+                Self::SlotLock => "slot_lock",
+                Self::Empty => "empty",
+                Self::OtherEpoch => "other_epoch",
+                Self::NotDue { .. } => "not_due",
+                Self::Restore => "restore",
+                Self::Discard => "discard",
+            }
+        }
+
+        /// `tick>eligible` for a picture not yet due, else `-`.
+        pub fn detail(self) -> String {
+            match self {
+                Self::NotDue { tick, eligible } => format!(
+                    "{tick}>{}",
+                    eligible.map_or_else(|| "-".to_owned(), |eligible| eligible.to_string())
+                ),
+                _ => "-".to_owned(),
+            }
+        }
+
+        /// A busy lock or a staged picture handed back is what kept the
+        /// picture off screen, so a later reading in the same redraw does
+        /// not replace it.
+        fn sticky(self) -> bool {
+            matches!(
+                self,
+                Self::SimulationLock
+                    | Self::AudioLock
+                    | Self::SlotLock
+                    | Self::Restore
+                    | Self::Discard
+            )
+        }
+    }
+
+    thread_local! {
+        static LAST: Cell<GateMiss> = const { Cell::new(GateMiss::Unknown) };
+    }
+
+    pub(crate) fn note(miss: GateMiss) {
+        if crate::metrics::cadence_probe::enabled() {
+            LAST.with(|last| {
+                if !last.get().sticky() {
+                    last.set(miss);
+                }
+            });
+        }
+    }
+
+    pub fn clear() {
+        LAST.with(|last| last.set(GateMiss::Unknown));
+    }
+
+    pub fn take() -> GateMiss {
+        LAST.with(|last| last.replace(GateMiss::Unknown))
+    }
+}
+
 impl CollectionEligibility {
     fn matches(self, packet: &FramePacket, due: Instant) -> bool {
         match self {
@@ -2792,6 +2920,41 @@ impl CollectionEligibility {
             Self::Exact { epoch, tick } => packet.epoch == epoch && packet.tick == tick,
         }
     }
+
+    fn tick(self) -> Option<u64> {
+        match self {
+            Self::Deadline(_) => None,
+            Self::AtMost { tick, .. } | Self::Exact { tick, .. } => Some(tick.0),
+        }
+    }
+
+    fn epoch(self) -> Option<u64> {
+        match self {
+            Self::Deadline(_) => None,
+            Self::AtMost { epoch, .. } | Self::Exact { epoch, .. } => Some(epoch),
+        }
+    }
+}
+
+/// Record what the slot held when none of it could be shown.
+fn note_nothing_due(
+    packets: &std::collections::VecDeque<(FramePacket, Instant)>,
+    eligibility: CollectionEligibility,
+) {
+    gate_miss::note(match packets.front() {
+        None => GateMiss::Empty,
+        Some((packet, _))
+            if eligibility
+                .epoch()
+                .is_some_and(|epoch| epoch != packet.epoch) =>
+        {
+            GateMiss::OtherEpoch
+        }
+        Some((packet, _)) => GateMiss::NotDue {
+            tick: packet.tick.0,
+            eligible: eligibility.tick(),
+        },
+    });
 }
 
 impl Drop for PacketSlot {

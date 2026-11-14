@@ -87,10 +87,43 @@ bash platform/apple/macos/trace-macos.sh --game-path ~/Games/game.iso
 ```
 
 Same as a run, plus scene, scene-build and preparation timings in the log, a
-`cadence-<date_time>.csv` beside it, and the Metal HUD (top right) showing GPU
-time per frame. When the game closes, the log and CSV are copied to the
+`cadence-<date_time>.csv` beside it, a `memory-<date_time>.log` with the
+Mac's memory statistics, and the Metal HUD (top right) showing GPU time per
+frame. When the game closes, the log, CSV and memory log are copied to the
 checkout's `artifacts/apple/` (on the network share that's the PC's folder).
-Then the same with audio pacing off:
+
+The memory log gets a sample every 5 seconds while the game runs: the time,
+`vm_stat` (counts in 16 KB pages, totals since the Mac started) and three
+`sysctl` values. `vm.swapusage` is the swap file in use,
+`kern.memorystatus_vm_pressure_level` is the memory pressure (1 normal,
+2 warning, 4 critical) and `kern.memorystatus_level` is the free percentage
+that `memory_pressure` reports. If Swapouts, Pageouts or Compressions climb
+between samples while the game lags, the Mac is short of memory rather than
+GPU time. For the game's own memory as well, add `LYCORIS_GPU_PASS_TIMING=1`
+(see [Logs and options](#logs-and-options)):
+
+```sh
+LYCORIS_GPU_PASS_TIMING=1 bash platform/apple/macos/trace-macos.sh --game-path ~/Games/game.iso
+```
+
+The cadence CSV also says why a single frame repeated. A `redraw_late` row
+marks a present 20 ms or more after the previous one, with what held it: the
+last reason the pacer waited (`sim_lock`, `audio_lock` and `slot_lock` are busy
+locks; `not_due` gives the waiting tick and the newest tick the audio clock
+allows), how many redraws were skipped (`redraw_skip` rows: `not_ready`,
+`acquire`, or `repeat` for a UI paint that showed the old picture), how late
+redraw events arrived (`wake_ms`) and the longest main-thread gap
+(`poll_gap_ms`). `gpu_done` gives each frame's GPU finish and `drawable_shown`
+when macOS showed it (-1 when it was dropped unseen); both are matched to
+`surface_submit_present` by serial. `window_hidden` rows mark spans when the
+window was hidden (another Space, minimised), during which pictures are drawn
+but not shown. For timing runs, leave the HUD off:
+
+```sh
+HUD=0 bash platform/apple/macos/trace-macos.sh --game-path ~/Games/game.iso
+```
+
+Then a second trace with audio pacing off:
 
 ```sh
 PACER=0 bash platform/apple/macos/trace-macos.sh --game-path ~/Games/game.iso
@@ -180,6 +213,23 @@ LYCORIS_SCENE_TIMING=1
 
 `LYCORIS_GPU_PASS_TIMING=1` writes the GPU time of every render pass to the
 log every two seconds (`GPU passes:` lines), to find what makes a scene slow.
+On a Mac, put it before the run or trace command. After the GPU time, each
+line gives the game's memory at that moment, in MB of a million bytes:
+
+- `Metal allocated`: everything the game's Metal device holds (textures,
+  render targets and buffers), which grows with Resolution and
+  Anti-Aliasing.
+- `footprint`: the whole game process as the system counts it (Activity
+  Monitor's Memory column on a Mac, the memory limit on iOS), Metal memory
+  included.
+- `compressed`: how much of the footprint the system has compressed. If it
+  keeps growing, the system is compressing the game's memory to make room.
+
+The line then reads like this (the numbers here are made up):
+
+```text
+GPU passes: picture 3456x2160 x4; 38 frames in 2.0 s (18.7 fps); GPU ms per frame 51.73; Metal allocated 900.0 MB; footprint 1600.0 MB, 0.0 MB compressed | scene colour span 35.60 x2.0 | …
+```
 
 ## Run the tests
 

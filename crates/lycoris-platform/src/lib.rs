@@ -16,6 +16,9 @@ pub mod ios_scene;
 pub mod launch;
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
+pub mod memory;
+#[cfg(target_vendor = "apple")]
+#[allow(unsafe_code)]
 pub mod metal;
 #[allow(unsafe_code)]
 pub mod thread_qos;

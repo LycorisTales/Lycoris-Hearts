@@ -20,18 +20,19 @@ pub(crate) fn set_fxaa(enabled: bool) {
 
 pub(crate) struct HostAaPass {
     dimensions: [u32; 2],
-    /// The raw blended output the next picture blends with. Its alpha follows
-    /// CDB FIX.
-    history: wgpu::Texture,
-    /// Compute scratch becomes the opaque GUI derivative after raw history copy.
+    /// Raw blended outputs in turn: each picture blends with the newest and
+    /// writes the other. Their alpha follows CDB FIX.
+    history: [wgpu::Texture; 2],
+    /// The history slot holding the last applied picture.
+    newest: usize,
+    /// The opaque GUI derivative: FXAA's output when chosen, otherwise the
+    /// blend's own copy. Every texel is stored with alpha 255.
     display: wgpu::Texture,
-    /// Built on first use while FXAA is chosen and dropped once it is not.
+    /// Built the first time FXAA is chosen; it holds no image of its own.
     fxaa: Option<Fxaa>,
     pub texture_id: egui::TextureId,
-    pipeline: wgpu::ComputePipeline,
-    layout: wgpu::BindGroupLayout,
+    blend: Blend,
     parameters: wgpu::Buffer,
-    seal: crate::display_alpha::DisplayAlpha,
     initialized: bool,
 }
 
@@ -58,83 +59,18 @@ impl HostAaPass {
                 view_formats: &[],
             })
         };
-        let history = make(
-            "host AA raw previous output",
-            wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST,
-        );
+        let history = ["host AA raw output A", "host AA raw output B"].map(|label| {
+            make(
+                label,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            )
+        });
         let display = make(
             "host AA opaque GUI output",
             wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::STORAGE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                | wgpu::TextureUsages::COPY_SRC,
         );
-        let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let layout = render
-            .device
-            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("host AA bindings"),
-                entries: &[
-                    texture_entry(0),
-                    texture_entry(1),
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::StorageTexture {
-                            access: wgpu::StorageTextureAccess::WriteOnly,
-                            format: wgpu::TextureFormat::Rgba8Unorm,
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 3,
-                        visibility: wgpu::ShaderStages::COMPUTE,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ],
-            });
-        let pipeline_layout =
-            render
-                .device
-                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("host AA pipeline layout"),
-                    bind_group_layouts: &[Some(&layout)],
-                    immediate_size: 0,
-                });
-        let shader = render
-            .device
-            .create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("host AA integer ALPHA"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("host_aa_pass.wgsl").into()),
-            });
-        let pipeline = render
-            .device
-            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("host AA completed picture"),
-                layout: Some(&pipeline_layout),
-                module: &shader,
-                entry_point: Some("composite"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
         let parameters = render.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("host AA current coefficient"),
             size: 16,
@@ -149,13 +85,12 @@ impl HostAaPass {
         Ok(Self {
             dimensions,
             history,
+            newest: 0,
             display,
             fxaa: None,
             texture_id,
-            pipeline,
-            layout,
+            blend: Blend::new(&render.device),
             parameters,
-            seal: crate::display_alpha::DisplayAlpha::new(&render.device),
             initialized: false,
         })
     }
@@ -202,19 +137,22 @@ impl HostAaPass {
             *chunk = value.to_le_bytes();
         }
         render.queue.write_buffer(&self.parameters, 0, &words);
+        let fxaa = FXAA.load(Ordering::Relaxed);
+        let written = 1 - self.newest;
         let current = source.create_view(&Default::default());
         // A fresh pass (the first picture, after a load or a resize) has no
         // previous output: the picture blends with itself and shows as is.
         // Refusing it left the screen black until the blend switched off.
         let preceding = if self.initialized {
-            self.history.create_view(&Default::default())
+            self.history[self.newest].create_view(&Default::default())
         } else {
             source.create_view(&Default::default())
         };
-        let output = self.display.create_view(&Default::default());
+        let raw = self.history[written].create_view(&Default::default());
+        let shown = self.display.create_view(&Default::default());
         let bindings = render.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("host AA accepted picture"),
-            layout: &self.layout,
+            layout: &self.blend.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
@@ -226,21 +164,27 @@ impl HostAaPass {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&output),
+                    resource: wgpu::BindingResource::TextureView(&raw),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: self.parameters.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&shown),
+                },
             ],
         });
+        // Without FXAA the blend writes the shown copy itself.
+        let pipeline = self.blend.pipeline(&render.device, !fxaa);
         let mut encoder = render.device.create_command_encoder(&Default::default());
         {
             let mut pass = encoder.timed_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("host AA one accepted picture"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bindings, &[]);
             pass.dispatch_workgroups(
                 self.dimensions[0].div_ceil(8),
@@ -248,53 +192,38 @@ impl HostAaPass {
                 1,
             );
         }
-        encoder.copy_texture_to_texture(
-            self.display.as_image_copy(),
-            self.history.as_image_copy(),
-            self.history.size(),
-        );
-        self.finish_display(render, &mut encoder);
+        if fxaa {
+            self.filter(render, &mut encoder, written);
+        }
         render.queue.submit([encoder.finish()]);
+        self.newest = written;
         self.initialized = true;
         Ok(())
     }
 
-    /// `display` equals raw history here. FXAA, when chosen, replaces only
-    /// this GUI copy before the alpha seal; history and checkpoints never
-    /// see it, so toggling the option cannot change the native blend.
-    fn finish_display(&mut self, render: &RenderState, encoder: &mut wgpu::CommandEncoder) {
-        if FXAA.load(Ordering::Relaxed) {
-            let fxaa = self
-                .fxaa
-                .get_or_insert_with(|| Fxaa::new(render, &self.display));
-            {
-                let mut pass = encoder.timed_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("host FXAA shown picture"),
-                    timestamp_writes: None,
-                });
-                pass.set_pipeline(&fxaa.pipeline);
-                pass.set_bind_group(0, &fxaa.bindings, &[]);
-                pass.dispatch_workgroups(
-                    self.dimensions[0].div_ceil(8),
-                    self.dimensions[1].div_ceil(8),
-                    1,
-                );
-            }
-            encoder.copy_texture_to_texture(
-                fxaa.filtered.as_image_copy(),
-                self.display.as_image_copy(),
-                self.display.size(),
-            );
-        } else {
-            self.fxaa = None;
-        }
-        self.seal
-            .encode(encoder, &self.display.create_view(&Default::default()));
+    /// FXAA from the raw picture in history `slot` into the shown copy.
+    /// History and checkpoints never see it, so toggling the option cannot
+    /// change the native blend.
+    fn filter(&mut self, render: &RenderState, encoder: &mut wgpu::CommandEncoder, slot: usize) {
+        let fxaa = self
+            .fxaa
+            .get_or_insert_with(|| Fxaa::new(render, &self.history, &self.display));
+        let mut pass = encoder.timed_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("host FXAA shown picture"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&fxaa.pipeline);
+        pass.set_bind_group(0, &fxaa.bindings[slot], &[]);
+        pass.dispatch_workgroups(
+            self.dimensions[0].div_ceil(8),
+            self.dimensions[1].div_ceil(8),
+            1,
+        );
     }
 
-    /// Whether the shown copy holds the last [`Self::apply`]. That copy's
-    /// alpha is sealed to 255, so a centre texel that reads anything else
-    /// means the texture kept nothing. A Vulkan render target kept no
+    /// Whether the shown copy holds the last [`Self::apply`]. Every shown
+    /// texel is stored with alpha 255, so a centre texel that reads anything
+    /// else means the texture kept nothing. A Vulkan render target kept no
     /// contents on an NVIDIA GTX 970 when its memory block had been released
     /// and allocated again: every picture was black while the
     /// presenter reported Presenting. Read once per new pass, never per
@@ -389,26 +318,105 @@ impl HostAaPass {
     }
 }
 
-/// Host-side FXAA from the unsealed GUI copy into `filtered`, which is then
-/// copied back. Its objects drop with the pass; nothing is registered.
+/// The blend's bindings and shader, shared by its two entry points.
+struct Blend {
+    layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    shader: wgpu::ShaderModule,
+    /// Raw history only, and raw history plus the shown copy; each is built
+    /// on first use.
+    pipelines: [Option<wgpu::ComputePipeline>; 2],
+}
+
+impl Blend {
+    fn new(device: &wgpu::Device) -> Self {
+        let texture_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let storage_entry = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::StorageTexture {
+                access: wgpu::StorageTextureAccess::WriteOnly,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                view_dimension: wgpu::TextureViewDimension::D2,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("host AA bindings"),
+            entries: &[
+                texture_entry(0),
+                texture_entry(1),
+                storage_entry(2),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                storage_entry(4),
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("host AA pipeline layout"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("host AA integer ALPHA"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("host_aa_pass.wgsl").into()),
+        });
+        Self {
+            layout,
+            pipeline_layout,
+            shader,
+            pipelines: [None, None],
+        }
+    }
+
+    /// With `shown`, the blend also stores its opaque copy for the display.
+    fn pipeline(&mut self, device: &wgpu::Device, shown: bool) -> &wgpu::ComputePipeline {
+        let (label, entry_point) = if shown {
+            ("host AA completed and shown picture", "composite_shown")
+        } else {
+            ("host AA completed picture", "composite")
+        };
+        let (layout, shader) = (&self.pipeline_layout, &self.shader);
+        self.pipelines[usize::from(shown)].get_or_insert_with(|| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                module: shader,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        })
+    }
+}
+
+/// Host-side FXAA from a raw history slot into the opaque shown copy. Its
+/// objects drop with the pass; nothing is registered.
 struct Fxaa {
     pipeline: wgpu::ComputePipeline,
-    bindings: wgpu::BindGroup,
-    filtered: wgpu::Texture,
+    /// One per history slot, each writing the shown copy.
+    bindings: [wgpu::BindGroup; 2],
 }
 
 impl Fxaa {
-    fn new(render: &RenderState, display: &wgpu::Texture) -> Self {
-        let filtered = render.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("host FXAA filtered GUI output"),
-            size: display.size(),
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+    fn new(render: &RenderState, history: &[wgpu::Texture; 2], display: &wgpu::Texture) -> Self {
         let sampler = render.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("host FXAA linear clamp"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -475,37 +483,34 @@ impl Fxaa {
                 compilation_options: Default::default(),
                 cache: None,
             });
-        let bindings = render.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("host FXAA shown picture"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(
-                        &display.create_view(&Default::default()),
-                    ),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(
-                        &filtered.create_view(&Default::default()),
-                    ),
-                },
-            ],
+        let output = display.create_view(&Default::default());
+        let bindings = history.each_ref().map(|input| {
+            render.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("host FXAA shown picture"),
+                layout: &layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(
+                            &input.create_view(&Default::default()),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&output),
+                    },
+                ],
+            })
         });
-        Self {
-            pipeline,
-            bindings,
-            filtered,
-        }
+        Self { pipeline, bindings }
     }
 }
 
-/// Whether every RGBA texel carries the display seal's alpha.
+/// Whether every RGBA texel is opaque, as every shown texel is stored.
 fn sealed(texels: &[u8]) -> bool {
     texels.chunks_exact(4).all(|texel| texel[3] == 255)
 }

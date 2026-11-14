@@ -182,6 +182,62 @@ fn hidden_submissions_never_count_as_painted_and_held_images_keep_their_tick() {
 }
 
 #[test]
+fn an_unseen_picture_is_retired_apart_from_swaps_and_intervals() {
+    let mut presenter = Presenter {
+        texture: Some(egui::TextureId::User(7)),
+        uploaded_tick: Some(20),
+        pending_picture: Some(PendingPicture {
+            tick: 20,
+            preparation_ms: 1.0,
+            submission_ms: Some(2.0),
+        }),
+        last_swap: Some(
+            Instant::now()
+                .checked_sub(std::time::Duration::from_secs(5))
+                .unwrap_or_else(Instant::now),
+        ),
+        ..Default::default()
+    };
+    presenter.counters.swapped(19);
+    assert_eq!(presenter.mark_unseen(), Some(20));
+    assert!(
+        !presenter.picture_pending_paint(),
+        "the next due picture can be collected"
+    );
+    assert_eq!(presenter.unseen_pictures(), 1);
+    assert_eq!(presenter.counters.swaps, 1);
+    assert_eq!(presenter.counters.redraws, 0);
+    assert_eq!(presenter.counters.last_tick(), Some(19));
+    assert!(presenter.joined_window().0.is_empty());
+    assert!(presenter.last_swap.is_none());
+    // Nothing waits for a paint now.
+    assert_eq!(presenter.mark_unseen(), None);
+    assert_eq!(presenter.unseen_pictures(), 1);
+
+    // The first painted picture after the hidden span records no interval.
+    presenter.uploaded_tick = Some(21);
+    presenter.pending_picture = Some(PendingPicture {
+        tick: 21,
+        preparation_ms: 1.1,
+        submission_ms: Some(2.1),
+    });
+    assert_eq!(presenter.mark_painted(true), Some(21));
+    assert_eq!(presenter.counters.swaps, 2);
+    assert_eq!(presenter.timings.presentation_interval.count(), 0);
+    assert_eq!(presenter.joined_window().0, &[21]);
+
+    // A reset runtime's picture is not retired: its texture is gone.
+    presenter.pending_picture = Some(PendingPicture {
+        tick: 22,
+        preparation_ms: 1.2,
+        submission_ms: Some(2.2),
+    });
+    presenter.runtime_reset_pending = true;
+    assert_eq!(presenter.mark_unseen(), None);
+    assert_eq!(presenter.unseen_pictures(), 1);
+}
+
+#[test]
 fn a_renderer_reset_does_not_retain_an_invisible_pending_picture() {
     let mut presenter = Presenter {
         texture: Some(egui::TextureId::User(7)),

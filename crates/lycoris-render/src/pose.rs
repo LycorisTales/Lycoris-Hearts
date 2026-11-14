@@ -2312,9 +2312,9 @@ struct UnpackScope {
 /// One package's retained pose-independent unpack, keyed by `(tree segment, attached segment)` and
 /// bounded by a byte budget.
 ///
-/// It lives beside the package's retained content (one per `PackageBuild`), so it is released
-/// exactly when that content is: a scene rebuild, or a slot whose package changed. The budget is
-/// the ceiling on what one package may hold before the cache goes back to unpacking per call.
+/// It lives beside the package's retained content (one per `PackageBuild`); copies made by
+/// [`Self::share`] share the decoded records, which are released with the last copy. The budget
+/// is the ceiling on what one package may hold before the cache goes back to unpacking per call.
 ///
 /// It never serves a different package's records: every entry records the address and length of the
 /// segment bytes it was unpacked from and is refused if the segment now offered is not the same
@@ -2338,7 +2338,8 @@ struct UnpackEntry {
     /// The segment bytes this was unpacked from, as `(address, length)`.
     source: (usize, usize),
     bytes: usize,
-    unpacked: lycoris_formats::model::Unpacked,
+    /// Immutable once decoded, so copies of the cache share it.
+    unpacked: std::sync::Arc<lycoris_formats::model::Unpacked>,
     /// One slot per record: the geometry that record was last handed out in,
     /// returned by [`PackageUnpack::recycle`]. Its positions and normals are
     /// last tick's posed ones and are overwritten; its triangles, UVs and
@@ -2349,7 +2350,7 @@ struct UnpackEntry {
     /// The FPS record's trailing VU skin stream is immutable package data.
     /// `None` in the outer option means it has not been decoded; `None` in one
     /// record slot is the validated IDOM fallback for that record.
-    record_skins: Option<Vec<Option<lycoris_formats::fps::RecordSkin>>>,
+    record_skins: Option<std::sync::Arc<Vec<Option<lycoris_formats::fps::RecordSkin>>>>,
 }
 
 /// What one package's retained unpack may hold before it stops retaining.
@@ -2459,6 +2460,44 @@ impl PackageUnpack {
         self.bytes = 0;
     }
 
+    /// A copy of this cache for another prepared content of the same package.
+    ///
+    /// The decoded records and record skins are shared, and every pooled
+    /// geometry slot starts empty, so the copy's first use of a record copies
+    /// it from the shared decode, which is what a first unpack hands out. The
+    /// totals and counters are this cache's, so budget decisions in the copy
+    /// are the ones this cache would make.
+    pub fn share(&self) -> io::Result<Self> {
+        let mut entries = std::collections::BTreeMap::new();
+        for (key, entry) in &self.entries {
+            let mut pool = Vec::new();
+            pool.try_reserve_exact(entry.pool.len())
+                .map_err(io::Error::other)?;
+            pool.resize_with(entry.pool.len(), || None);
+            entries.insert(
+                *key,
+                UnpackEntry {
+                    source: entry.source,
+                    bytes: entry.bytes,
+                    unpacked: std::sync::Arc::clone(&entry.unpacked),
+                    pool,
+                    record_skins: entry.record_skins.clone(),
+                },
+            );
+        }
+        Ok(Self {
+            scope: self.scope,
+            entries,
+            bytes: self.bytes,
+            budget: self.budget,
+            hits: self.hits,
+            misses: self.misses,
+            evictions: self.evictions,
+            record_skin_hits: self.record_skin_hits,
+            record_skin_decodes: self.record_skin_decodes,
+        })
+    }
+
     /// Scope this cache to one package, mode and limit set, emptying it when
     /// any of the three moved.
     fn begin(
@@ -2533,7 +2572,7 @@ impl PackageUnpack {
             UnpackEntry {
                 source,
                 bytes,
-                unpacked,
+                unpacked: std::sync::Arc::new(unpacked),
                 pool,
                 record_skins: None,
             },
@@ -2597,7 +2636,7 @@ impl PackageUnpack {
             return;
         };
         entry.bytes = entry.bytes.saturating_add(retained);
-        entry.record_skins = Some(skins);
+        entry.record_skins = Some(std::sync::Arc::new(skins));
         self.bytes = self.bytes.saturating_add(retained);
     }
 }

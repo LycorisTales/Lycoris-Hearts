@@ -1,6 +1,6 @@
 // Host-side FXAA smoothing option (FXAA 3.11 "quality" luma edge search) for
-// the shown host AA picture. Host-only: it filters only the GUI derivative,
-// never the game's blend history or a checkpoint.
+// the shown host AA picture. Host-only: it reads the raw blend history and
+// writes only the opaque GUI derivative, never history or a checkpoint.
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var linear_clamp: sampler;
 @group(0) @binding(2) var result: texture_storage_2d<rgba8unorm, write>;
@@ -43,7 +43,7 @@ fn fxaa(@builtin(global_invocation_id) position: vec3<u32>) {
     let highest = max(m, max(max(n, s), max(w, e)));
     let range = highest - min(m, min(min(n, s), min(w, e)));
     if range < max(EDGE_THRESHOLD_MIN, highest * EDGE_THRESHOLD) {
-        textureStore(result, at, centre);
+        textureStore(result, at, vec4<f32>(centre.rgb, 1.0));
         return;
     }
     let nw = luma_at(uv - texel);
@@ -116,5 +116,5 @@ fn fxaa(@builtin(global_invocation_id) position: vec3<u32>) {
         pick.x += offset * across;
     }
     let rgb = textureSampleLevel(source, linear_clamp, pick, 0.0).rgb;
-    textureStore(result, at, vec4<f32>(rgb, centre.a));
+    textureStore(result, at, vec4<f32>(rgb, 1.0));
 }

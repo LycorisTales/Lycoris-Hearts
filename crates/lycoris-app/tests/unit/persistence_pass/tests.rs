@@ -51,3 +51,26 @@ fn a_checkpoint_undoes_one_advance_only() -> Result<(), Box<dyn std::error::Erro
     assert!(!other.rewind(before));
     Ok(())
 }
+
+#[test]
+fn a_new_size_replaces_only_the_scene_copy() -> Result<(), Box<dyn std::error::Error>> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let mut pass = PersistencePass::new(&device, [64, 32])?;
+    pass.active = 1;
+    pass.initialized = true;
+    pass.advances = 3;
+    let before = pass.checkpoint();
+    let history = pass.history.clone();
+    let composite = pass.composite_pipeline.clone();
+    pass.configure_target(&device, [80, 32], 1)?;
+    assert_eq!(pass.target, [80, 32]);
+    assert_eq!([pass.scene.width(), pass.scene.height()], [80, 32]);
+    // The game's history and the pipelines stay.
+    assert_eq!(pass.checkpoint(), before);
+    assert_eq!(pass.history, history);
+    assert_eq!(pass.composite_pipeline, composite);
+    assert!(pass.configure_target(&device, [0, 32], 1).is_err());
+    Ok(())
+}

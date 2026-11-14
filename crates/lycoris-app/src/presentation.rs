@@ -352,6 +352,9 @@ pub struct Presenter {
     /// Offscreen submission is counted only after this texture reaches the
     /// acquired window frame. A hidden tab can replace it without a swap.
     pending_picture: Option<PendingPicture>,
+    /// Pictures retired while the window could not be painted
+    /// ([`Self::mark_unseen`]); never swaps.
+    unseen: u64,
     uploaded_tick: Option<u64>,
     /// Camera admission of the committed display image, not a staged packet.
     uploaded_native_camera: bool,
@@ -413,6 +416,13 @@ pub struct Presenter {
     refused_layout: Option<u64>,
     /// Rebuilds that failed, each remembered under `refused_layout`.
     refused_rebuilds: u64,
+    /// A picture size the view could not be resized to. It is not tried
+    /// again until the size changes; the view is rebuilt for it instead.
+    refused_resize: Option<CaptureTarget>,
+    /// The view was resized and has not yet drawn content prepared for the
+    /// new size: the next picture with geometry rewrites it, as a rebuild
+    /// would have.
+    resized_content_pending: bool,
     /// Packets that were collected under a refused layout and therefore
     /// rendered nothing. They are not swaps.
     unrendered: u64,
@@ -819,6 +829,7 @@ impl Default for Presenter {
             staged: None,
             ahead_trace_rows: 0,
             pending_picture: None,
+            unseen: 0,
             uploaded_tick: None,
             uploaded_native_camera: false,
             uploaded_display: None,
@@ -845,6 +856,8 @@ impl Default for Presenter {
             layout_reuses: 0,
             refused_layout: None,
             refused_rebuilds: 0,
+            refused_resize: None,
+            resized_content_pending: false,
             unrendered: 0,
             epoch: 0,
             runtime_reset_pending: false,
@@ -1126,7 +1139,8 @@ impl Presenter {
     ///
     /// A pre-acquire upload keeps this set while the swapchain is unavailable,
     /// so a retry cannot replace the packet before `mark_painted` records it and
-    /// releases any exact first-picture or capture hold.
+    /// releases any exact first-picture or capture hold. While the window
+    /// cannot be painted at all, `mark_unseen` retires it instead.
     #[must_use]
     pub fn picture_pending_paint(&self) -> bool {
         self.pending_picture.is_some() && !self.runtime_reset_pending
@@ -1162,6 +1176,7 @@ impl Presenter {
         self.timings = StageTimings::default();
         self.last_swap = None;
         self.pending_picture = None;
+        self.unseen = 0;
         self.uploaded_tick = None;
         self.uploaded_native_camera = false;
         self.uploaded_display = None;
@@ -1653,6 +1668,27 @@ impl Presenter {
         self.uploaded_tick
     }
 
+    /// Retire the picture waiting for a paint when the window cannot be
+    /// painted (hidden or minimised), so the next due picture can be taken.
+    /// Returns its tick. It is counted apart from swaps, redraws and the
+    /// joined rows, and the next real swap starts a fresh interval rather
+    /// than measuring the hidden span.
+    pub fn mark_unseen(&mut self) -> Option<u64> {
+        if self.texture().is_none() {
+            return None;
+        }
+        let picture = self.pending_picture.take()?;
+        self.unseen = self.unseen.saturating_add(1);
+        self.last_swap = None;
+        probe("unseen", picture.tick as i64, None);
+        Some(picture.tick)
+    }
+
+    /// Pictures retired unseen since the measurements were last reset.
+    pub fn unseen_pictures(&self) -> u64 {
+        self.unseen
+    }
+
     fn record_picture(&mut self, picture: PendingPicture) {
         self.counters.swapped(picture.tick as i64);
         let now = Instant::now();
@@ -1950,6 +1986,8 @@ impl Presenter {
         if self.view.take().is_some() {
             self.retired_layouts = self.retired_layouts.saturating_add(1);
         }
+        self.refused_resize = None;
+        self.resized_content_pending = false;
         // The shadow plan names the retired scene's casters, so it is released
         // with the geometry it was prepared against and never outlives it.
         self.shadows = None;
@@ -2005,9 +2043,9 @@ impl Presenter {
             .as_mut()
             .and_then(|snapshots| snapshots.get_mut(snapshot))
             .ok_or_else(|| "the lookahead display snapshot was retired".to_owned())?;
-        // A Resolution or Anti-Aliasing change rebuilds the work target at a
-        // new size. The inactive snapshot is replaced at that size before the
-        // copy; the displayed one keeps its picture until its own turn.
+        // A picture-size change gives the work target a new size. The
+        // inactive snapshot is replaced at that size before the copy; the
+        // displayed one keeps its picture until its own turn.
         let size = [view.target.width, view.target.height];
         if [target.texture.width(), target.texture.height()] != size {
             let replacement = DisplaySnapshot::new(render, size, snapshot);
@@ -2689,20 +2727,38 @@ impl Presenter {
             && packet.camera.frame.is_some()
             && packet.camera.focus.active();
         let clear_only = clear_only_picture(packet, resolved.is_empty(), focus_filter);
+        // A size-only change recreates the view's targets and keeps its
+        // scene. When `resize_view` refuses, the view is rebuilt below.
+        let picture_target = CaptureTarget::picture();
+        if self
+            .refused_resize
+            .is_some_and(|refused| refused != picture_target)
+        {
+            self.refused_resize = None;
+        }
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|view| view.target != picture_target)
+            && self.resize_view(render, packet, picture_target)
+        {
+            self.resized_content_pending = true;
+        }
         let target_changed = self
             .view
             .as_ref()
-            .is_some_and(|view| view.target != CaptureTarget::picture());
+            .is_some_and(|view| view.target != picture_target);
         let layout_changed = self.view.is_none()
             || (!clear_only
                 && (self.layout != Some(packet.layout)
                     || self.uploaded_map_hidden != map_hidden
                     || target_changed));
         let content_changed = self.content != Some(packet.content);
-        let content_upload = !clear_only
-            && !layout_changed
-            && content_changed
-            && self.pose_upload == PoseUploadPolicy::PerTick;
+        let revision = content_changed && self.pose_upload == PoseUploadPolicy::PerTick;
+        // A resized view takes the content prepared for the new size, as a
+        // rebuild at that size would: its fog flags follow the new canvas.
+        let content_upload =
+            !clear_only && !layout_changed && (revision || self.resized_content_pending);
         if !clear_only && !layout_changed && content_changed && !content_upload {
             self.stale_content = self.stale_content.saturating_add(1);
         }
@@ -2781,7 +2837,8 @@ impl Presenter {
             self.layout = Some(packet.layout);
             self.content = Some(packet.content);
             self.uploaded_map_hidden = map_hidden.to_vec();
-            if content_upload {
+            self.resized_content_pending = false;
+            if content_upload && revision {
                 self.content_uploads = self.content_uploads.saturating_add(1);
             }
         }
@@ -4308,6 +4365,73 @@ impl Presenter {
         }
     }
 
+    /// Follow a picture-size change by recreating the view's size-bound
+    /// targets, keeping its scene, pipelines and material library. False when
+    /// the view has to be rebuilt instead: another sample count, another
+    /// sub-camera size (the scene reads it only when built), or targets that
+    /// could not be made at this size, which is then not tried again until
+    /// the size changes.
+    fn resize_view(
+        &mut self,
+        render: &RenderState,
+        packet: &FramePacket,
+        target: CaptureTarget,
+    ) -> bool {
+        if self.refused_resize == Some(target) {
+            return false;
+        }
+        let sub_camera = packet
+            .global_visual
+            .native_dimensions()
+            .map(|dimensions| dimensions.draw);
+        let outcome = match self.view.as_mut() {
+            Some(view)
+                if view.target.sample_count == target.sample_count
+                    && view.scene().options.sub_camera_dimensions == sub_camera =>
+            {
+                view.resize_targets(&render.device, target)
+            }
+            _ => return false,
+        };
+        if let Err(error) = outcome {
+            self.refused_resize = Some(target);
+            self.fault_once(
+                "picture.resize-refused",
+                format!(
+                    "picture.resize-refused: {}x{}: {error}; the view is rebuilt at that size \
+                     instead",
+                    target.width, target.height
+                ),
+            );
+            return false;
+        }
+        self.refused_resize = None;
+        // The window's texture id stays the same and now shows the new target.
+        if let Some(view) = self.view.as_ref() {
+            let picture = view.texture.create_view(&Default::default());
+            let mut renderer = render.renderer.write();
+            match self.texture.filter(|id| renderer.texture(id).is_some()) {
+                Some(id) => renderer.update_egui_texture_from_wgpu_texture(
+                    &render.device,
+                    &picture,
+                    wgpu::FilterMode::Linear,
+                    id,
+                ),
+                None => {
+                    if let Some(old) = self.texture.take() {
+                        renderer.free_texture(&old);
+                    }
+                    self.texture = Some(renderer.register_native_texture(
+                        &render.device,
+                        &picture,
+                        wgpu::FilterMode::Linear,
+                    ));
+                }
+            }
+        }
+        true
+    }
+
     /// Replace scene content after validation, retaining targets and pipelines.
     fn rebuild(
         &mut self,
@@ -4322,8 +4446,8 @@ impl Presenter {
             .as_ref()
             .and_then(crate::playback::MapPlacement::lights);
         let fog = packet.map.as_ref().and_then(|map| map.fog);
-        // A Resolution or Anti-Aliasing change needs targets of the new size,
-        // so it is built as a new view. Any other layout, one that adds or
+        // A sample-count change, or a size change `resize_view` could not
+        // follow, is built as a new view. Any other layout, one that adds or
         // drops a multipass context included, replaces the content in place.
         if let Some(view) = self.view.as_ref()
             && view.target != CaptureTarget::picture()
@@ -4822,8 +4946,9 @@ static STORED_POSE: std::sync::LazyLock<lycoris_render::pose::ScenePose> =
 /// frame, and the swap-to-swap interval when a picture was actually presented.
 ///
 /// `outcome` is `empty` (the slot held nothing, so the frame was a redraw),
-/// `stale` (a packet from a retired epoch) or `swap`. Nothing here is read
-/// back; the switch is off unless a file was named.
+/// `stale` (a packet from a retired epoch), `swap`, or `unseen` (retired
+/// while the window could not be painted). Nothing here is read back; the
+/// switch is off unless a file was named.
 fn probe(outcome: &str, tick: i64, interval_ms: Option<f64>) {
     if !crate::metrics::cadence_probe::enabled() {
         return;

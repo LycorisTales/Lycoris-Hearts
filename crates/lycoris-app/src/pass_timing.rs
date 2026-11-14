@@ -8,7 +8,9 @@
 //! Every two seconds the log gets one `GPU passes` line: picture size and
 //! samples, frames shown and, per pass label, GPU milliseconds per shown frame
 //! and passes per frame, largest first. A tile GPU overlaps passes, so the
-//! parts can add up to more than a frame. Copies are not timed.
+//! parts can add up to more than a frame. Copies are not timed. On Apple
+//! platforms the line also gives the memory the Metal device has allocated
+//! and the process's footprint, before the pass labels.
 use egui_wgpu::wgpu;
 use std::{
     collections::BTreeMap,
@@ -99,9 +101,35 @@ pub(crate) fn frame_presented() {
     ledger.collect();
     ledger.window.frames += 1;
     if ledger.window.started.elapsed() >= WINDOW {
-        eprintln!("{}", ledger.window.line());
+        let memory = memory_figures(&ledger.device);
+        eprintln!("{}", ledger.window.line(&memory));
         ledger.window = Window::new();
     }
+}
+
+/// The Metal device's allocation and the process footprint for the summary
+/// line, each led by `; `; a figure the system does not report is left out.
+#[cfg(target_vendor = "apple")]
+fn memory_figures(device: &wgpu::Device) -> String {
+    let megabytes = |bytes: u64| bytes as f64 / 1e6;
+    let mut text = String::new();
+    if let Some(bytes) = lycoris_platform::memory::metal_allocated(device) {
+        let _ = write!(text, "; Metal allocated {:.1} MB", megabytes(bytes));
+    }
+    if let Some(process) = lycoris_platform::memory::footprint() {
+        let _ = write!(
+            text,
+            "; footprint {:.1} MB, {:.1} MB compressed",
+            megabytes(process.footprint),
+            megabytes(process.compressed)
+        );
+    }
+    text
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn memory_figures(_device: &wgpu::Device) -> String {
+    String::new()
 }
 
 #[derive(Default)]
@@ -127,7 +155,8 @@ impl Window {
             labels: BTreeMap::new(),
         }
     }
-    fn line(&self) -> String {
+    /// The summary line; `memory` goes after the GPU time, before the labels.
+    fn line(&self, memory: &str) -> String {
         let seconds = self.started.elapsed().as_secs_f64();
         let frames = self.frames.max(1) as f64;
         let mut labels: Vec<_> = self.labels.iter().collect();
@@ -135,7 +164,7 @@ impl Window {
         let total: f64 = labels.iter().map(|(_, total)| total.milliseconds).sum();
         let picture = crate::geometry_view::CaptureTarget::picture();
         let mut line = format!(
-            "GPU passes: picture {}x{} x{}; {} frames in {seconds:.1} s ({:.1} fps); GPU ms per frame {:.2}",
+            "GPU passes: picture {}x{} x{}; {} frames in {seconds:.1} s ({:.1} fps); GPU ms per frame {:.2}{memory}",
             picture.width,
             picture.height,
             picture.sample_count,

@@ -219,3 +219,88 @@ fn every_shader_variant_validates_and_translates_to_metal() {
         }
     }
 }
+
+fn gpu() -> Result<(wgpu::Device, wgpu::Queue), Box<dyn std::error::Error>> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    Ok(pollster::block_on(
+        adapter.request_device(&Default::default()),
+    )?)
+}
+
+fn view(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    (width, height): (u32, u32),
+    samples: u32,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("dof fixture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default())
+}
+
+/// A new size keeps the compiled programs while it keeps their working
+/// scale, and one across 1440 lines builds its own.
+#[test]
+fn a_resize_keeps_the_programs_while_the_working_scale_holds()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (device, _queue) = gpu()?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let colour = view(&device, format, (8, 8), 1);
+    let depth = view(&device, wgpu::TextureFormat::Depth32Float, (8, 8), 1);
+    let pass = EnhancedPass::new(&device, format, 1280, 720, 1, &colour, &depth);
+    let narrower = pass.resized(&device, 1152, 720, &colour, &depth);
+    assert!(Arc::ptr_eq(&pass.programs, &narrower.programs));
+    assert_eq!(narrower.half, (576, 360));
+    let taller = pass.resized(&device, 2560, 1440, &colour, &depth);
+    assert!(!Arc::ptr_eq(&pass.programs, &taller.programs));
+    assert_eq!((taller.programs.scale, taller.half), (4, (640, 360)));
+    Ok(())
+}
+
+/// Every pass of a frame, a multisampled continuation included, is accepted
+/// as built and encoded.
+#[test]
+fn a_frame_encodes_without_validation_errors() -> Result<(), Box<dyn std::error::Error>> {
+    let (device, queue) = gpu()?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let focus = fade_in(64.0);
+    for samples in [1, 4] {
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let size = (64, 48);
+        let colour = view(&device, format, size, 1);
+        let depth = view(&device, wgpu::TextureFormat::Depth32Float, size, samples);
+        let composite = view(&device, format, size, 1);
+        let continuation = (samples > 1).then(|| view(&device, format, size, samples));
+        let pass = EnhancedPass::new(&device, format, size.0, size.1, samples, &colour, &depth);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for rect in [[0, 0, 64, 48], [0, 6, 64, 36]] {
+            pass.encode(
+                &queue,
+                &mut encoder,
+                rect,
+                &focus,
+                continuation.as_ref().unwrap_or(&composite),
+                continuation.as_ref().map(|_| &composite),
+            );
+        }
+        queue.submit([encoder.finish()]);
+        if let Some(error) = pollster::block_on(scope.pop()) {
+            panic!("{samples} samples: {error}");
+        }
+    }
+    Ok(())
+}

@@ -430,6 +430,9 @@ impl<'a> HostEffects<'a> {
         self.game
             .presenter
             .set_texture_filtering(target.app.texture_filtering);
+        if let Some(runtime) = &self.game.runtime {
+            runtime.set_texture_filtering(target.app.texture_filtering);
+        }
         self.game.presenter.depth_of_field_enabled = target.app.depth_of_field.enabled();
         self.game.presenter.black_bars = target.app.black_bars;
         self.game.presenter.keep_events_framed = target.game.keep_events_framed;

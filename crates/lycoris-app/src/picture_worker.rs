@@ -463,6 +463,9 @@ pub struct LoadingService {
     state: Mutex<LoadingState>,
     signal: Condvar,
     stop: AtomicBool,
+    /// Whether preparations also build mip chains, as the texture filtering
+    /// in use would at upload.
+    mip_chains: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -492,6 +495,7 @@ impl LoadingService {
             }),
             signal: Condvar::new(),
             stop: AtomicBool::new(false),
+            mip_chains: AtomicBool::new(false),
             thread: Mutex::new(None),
         })
     }
@@ -1212,6 +1216,9 @@ impl LoadingService {
         let mut limits = PredecodeLimits::default();
         limits.max_bytes = limits.max_bytes.saturating_sub(unpublished_bytes);
         limits.max_pixels = limits.max_pixels.saturating_sub(unpublished_pixels);
+        // Chains built here are what the upload would build; a library whose
+        // mode differs ignores them or builds its own.
+        limits.mip_chains = self.mip_chains.load(Ordering::Relaxed);
         // Texture headers only: what this source would pre-decode in full.
         let need = PreparedMaterials::estimate(&source);
         {
@@ -1779,6 +1786,13 @@ pub struct PictureWorker {
 }
 
 impl PictureWorker {
+    /// Build mip chains while preparing textures, for filtering that
+    /// generates them.
+    pub fn set_texture_filtering(&self, filtering: crate::materials::TextureFiltering) {
+        self.loading
+            .mip_chains
+            .store(filtering.generates_mips(), Ordering::Relaxed);
+    }
     pub fn preparation_service(
         &self,
     ) -> Option<&Arc<lycoris_session_assets::preparation_service::Service>> {
@@ -1844,6 +1858,7 @@ impl PictureWorker {
                         tree_lights_absent: std::collections::BTreeSet::new(),
                         tree_light_notes: Vec::new(),
                         projectors: None,
+                        last_prepared: None,
                     };
                     worker.run();
                 })
@@ -2007,6 +2022,9 @@ struct Picture {
     /// The map's published projectors for the picture being prepared
     /// (`MapPresentation::projectors`); `None` when it has none.
     projectors: Option<Arc<lycoris_engine::projector::ProjectorPresentation>>,
+    /// The last prepared picture's content. A buffer set continues from it the
+    /// slots its own content cannot.
+    last_prepared: Option<Arc<crate::scene_pass::PreparedSceneContent>>,
 }
 
 struct TreeLightRequest {
@@ -2059,6 +2077,25 @@ struct MapFacts {
     live_rates: Option<lycoris_render::lighting::LiveLightRates>,
 
     pose_tracks: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ContentSeed {
+    On,
+    Off,
+    Verify,
+}
+
+/// `LYCORIS_CONTENT_SEED`: `off` prepares each buffer set from its own content
+/// only; `verify` also prepares every continued picture from nothing and prints
+/// whether the continued packages match it.
+fn content_seed_mode() -> ContentSeed {
+    static MODE: std::sync::OnceLock<ContentSeed> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var_os("LYCORIS_CONTENT_SEED") {
+        Some(value) if value.eq_ignore_ascii_case("off") => ContentSeed::Off,
+        Some(value) if value.eq_ignore_ascii_case("verify") => ContentSeed::Verify,
+        _ => ContentSeed::On,
+    })
 }
 
 fn map_morph_probe_tick(tick: u64) -> bool {
@@ -2173,6 +2210,23 @@ impl PoseFacts {
     }
 }
 
+/// Where one picture's scene preparation spent its time, for the
+/// `LYCORIS_PICTURE_TIMING` line.
+#[derive(Debug, Clone, Copy, Default)]
+struct SceneStages {
+    /// Composing the scene's packages and live placements.
+    compose: Duration,
+    /// Writing the retained content from them.
+    content: Duration,
+    /// Why the retained content started empty: `map` when the picture shows
+    /// another map than this buffer last prepared, `fresh` when the buffer's
+    /// content was still held elsewhere. `None` when it was kept.
+    cold: Option<&'static str>,
+    packages: usize,
+    /// Packages continued from the previous picture's content.
+    seeded: usize,
+}
+
 /// Decide whether one prepared packet should be replaced by a newer snapshot
 /// that became eligible while it was being built. `already_retried` is the
 /// liveness bound: at most one consecutive packet may be discarded.
@@ -2246,6 +2300,7 @@ impl Picture {
             self.published_epoch = Some(epoch);
             self.catchup_retry = false;
             self.discovered_maps.clear();
+            self.last_prepared = None;
         }
     }
 
@@ -2369,12 +2424,24 @@ impl Picture {
             let picture_timing = *PICTURE_TIMING
                 .get_or_init(|| std::env::var_os("LYCORIS_PICTURE_TIMING").is_some());
             let filled = picture_timing.then(Instant::now);
+            // The seed is never the set being prepared: sharing it would make
+            // that set start empty.
+            if self
+                .last_prepared
+                .as_ref()
+                .is_some_and(|seed| Arc::ptr_eq(seed, &packet.prepared_scene))
+            {
+                self.last_prepared = None;
+            }
             // A typed accuracy refusal rejects the package that raised it,
             // not the picture: that package is left out (its
             // `picture.package-left-out` line is in the diagnostics) and the
             // rest of the scene is shown. Emptying the whole scene here read
             // as a black or frozen picture.
-            for fault in self.prepare_scene(&mut packet) {
+            let (faults, stages) = self.prepare_scene(&mut packet, picture_timing);
+            // The next picture's buffer set continues from this content.
+            self.last_prepared = Some(Arc::clone(&packet.prepared_scene));
+            for fault in faults {
                 let _ = self.accuracy_faults.submit(epoch, fault);
             }
             // The lens flare pass seeds restored coverage only for this
@@ -2391,10 +2458,16 @@ impl Picture {
             }
             if let Some(filled) = filled {
                 eprintln!(
-                    "PICTURETIMING tick={} fill_ms={:.4} scene_ms={:.4}",
+                    "PICTURETIMING tick={} fill_ms={:.4} scene_ms={:.4} compose_ms={:.4} \
+                     content_ms={:.4} packages={} content={} seeded={}",
                     packet.tick.0,
                     filled.duration_since(started).as_secs_f64() * 1000.0,
                     filled.elapsed().as_secs_f64() * 1000.0,
+                    stages.compose.as_secs_f64() * 1000.0,
+                    stages.content.as_secs_f64() * 1000.0,
+                    stages.packages,
+                    stages.cold.unwrap_or("retained"),
+                    stages.seeded,
                 );
             }
             if let Some(note) = settle {
@@ -2720,17 +2793,24 @@ impl Picture {
 
     /// Prepare the packet's scene content. Returns the unported engine
     /// behaviour met on the way, for the accuracy report; whatever raised it
-    /// is already left out of the prepared scene.
+    /// is already left out of the prepared scene. With `timing`, the stages
+    /// are also timed for the `LYCORIS_PICTURE_TIMING` line.
     fn prepare_scene(
         &self,
         packet: &mut crate::playback::FramePacket,
-    ) -> Vec<lycoris_engine::accuracy::UnsupportedBehavior> {
+        timing: bool,
+    ) -> (
+        Vec<lycoris_engine::accuracy::UnsupportedBehavior>,
+        SceneStages,
+    ) {
         let mut accuracy_faults = Vec::new();
+        let mut stages = SceneStages::default();
         let mut retained = std::mem::take(&mut packet.prepared_scene);
         if Arc::get_mut(&mut retained).is_none() {
             // A diagnostic clone may retain the old packet. Never mutate a
             // held picture; start a new bounded set in that exceptional case.
             retained = Arc::default();
+            stages.cold = Some("fresh");
         }
         if let Some(content) = Arc::get_mut(&mut retained) {
             // Map lights shade actors too. A different prepared map must
@@ -2740,13 +2820,26 @@ impl Picture {
             let selected_map = packet.map.as_ref().map(|map| (map.map, map.revision));
             if previous_map != selected_map {
                 content.invalidate();
+                stages.cold = stages.cold.or(Some("map"));
             }
+            // Only content prepared under this map may seed this picture, by
+            // the same test that keeps a set's own content.
+            let seed = self
+                .last_prepared
+                .as_deref()
+                .filter(|_| content_seed_mode() != ContentSeed::Off)
+                .filter(|seed| {
+                    seed.map_pin.as_ref().map(|map| (map.map, map.revision)) == selected_map
+                });
+            let started = timing.then(Instant::now);
             let resolved: Vec<_> = packet
                 .placements
                 .iter()
                 .filter(|placement| placement.package.is_some() && placement.visible)
                 .collect();
             let (packages, live) = crate::presentation::compose_scene(packet, &resolved);
+            let composed = timing.then(Instant::now);
+            stages.packages = packages.len();
 
             let lights = packet
                 .map
@@ -2769,7 +2862,40 @@ impl Picture {
                 self.particles.as_ref(),
                 options,
                 fog_camera.as_ref(),
+                seed,
             );
+            if let (Some(started), Some(composed)) = (started, composed) {
+                stages.compose = composed.duration_since(started);
+                stages.content = composed.elapsed();
+            }
+            stages.seeded = content.seeded_packages();
+            if stages.seeded > 0 && content_seed_mode() == ContentSeed::Verify {
+                // The same picture from nothing, compared package by package.
+                let mut cold = crate::scene_pass::PreparedSceneContent::default();
+                let cold_result = cold.prepare_picture(
+                    &packages,
+                    &live,
+                    lights,
+                    self.particles.as_ref(),
+                    options,
+                    fog_camera.as_ref(),
+                    None,
+                );
+                let difference = match (&result, &cold_result) {
+                    (Ok(()), Ok(())) => content.seeded_difference(&cold, &packages),
+                    (Err(_), Err(_)) => None,
+                    _ => Some("the preparation result".to_owned()),
+                };
+                eprintln!(
+                    "CONTENTSEED tick={} seeded={} identical={}{}",
+                    packet.tick.0,
+                    stages.seeded,
+                    difference.is_none(),
+                    difference
+                        .map(|difference| format!(" differs={difference}"))
+                        .unwrap_or_default(),
+                );
+            }
             // Pin every address used by the retained content keys until the
             // next successful or failed preparation has stopped reading it.
             content.pins.clone_from(&packet.placements);
@@ -2834,7 +2960,7 @@ impl Picture {
             }
         }
         packet.prepared_scene = retained;
-        accuracy_faults
+        (accuracy_faults, stages)
     }
 
     fn fill_map(&mut self, snapshot: &TickSnapshot, packet: &mut crate::playback::FramePacket) {

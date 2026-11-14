@@ -456,6 +456,7 @@ fn idle_picture(loading: &Arc<LoadingService>) -> Picture {
         tree_lights_absent: std::collections::BTreeSet::new(),
         tree_light_notes: Vec::new(),
         projectors: None,
+        last_prepared: None,
     }
 }
 
@@ -468,17 +469,23 @@ fn a_new_epoch_starts_the_picture_state_afresh() {
     picture.published_tick = Some(3);
     picture.catchup_retry = true;
     picture.discovered_maps.insert(303);
+    picture.last_prepared = Some(Arc::default());
     picture.enter_epoch(7);
     assert_eq!(
         picture.published_tick,
         Some(3),
         "the same epoch keeps its state"
     );
+    assert!(picture.last_prepared.is_some());
     picture.enter_epoch(8);
     assert_eq!(picture.published_epoch, Some(8));
     assert_eq!(picture.published_tick, None);
     assert!(!picture.catchup_retry);
     assert!(picture.discovered_maps.is_empty());
+    assert!(
+        picture.last_prepared.is_none(),
+        "a new epoch is never seeded from the old one's content"
+    );
 }
 
 /// Reproduce the adverse phase from the 416/25 Vulkan trace: the presenter
@@ -777,6 +784,7 @@ fn predecode_reclaim_evicts_unreferenced_materials_least_recently_used_first() -
         max_pixels: usize::MAX,
         max_bytes: 4 * empty,
         max_references: 1,
+        mip_chains: false,
     };
     let mut state = service.state.lock().map_err(|_| "loader lock")?;
     // Three entries hold 3 * empty; room for 2 * empty takes one: disk 2.

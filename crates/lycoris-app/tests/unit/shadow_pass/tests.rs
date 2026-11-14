@@ -229,3 +229,67 @@ fn trimmed_batches_draw_the_whole_target_picture() -> Result<(), Box<dyn std::er
     }
     Ok(())
 }
+
+/// Only the single fetched pass may be given slot zero as both colour slots;
+/// the ping-pong pass refuses that before encoding anything.
+#[test]
+fn the_ping_pong_pass_refuses_one_view_as_both_slots() -> Result<(), Box<dyn std::error::Error>> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let colour = crate::shadow_resolve::ShadowResolve::new(&device, 1);
+    let volume = crate::shadow_volume::ShadowVolume::new(&device, 1);
+    let view = |format, usage| {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d {
+                    width: 4,
+                    height: 4,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+            .create_view(&Default::default())
+    };
+    let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    let slot = view(
+        crate::scene_pass::COLOUR_FORMAT,
+        attachment | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let resolved = view(crate::scene_pass::COLOUR_FORMAT, attachment);
+    let depth = view(crate::scene_pass::DEPTH_FORMAT, attachment);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let refused = encode_scene_slots(
+        &device,
+        &mut encoder,
+        &colour,
+        &volume,
+        SceneTargets {
+            scissor: None,
+            colour: [&slot, &slot],
+            resolved: &resolved,
+            depth: &depth,
+            viewport: None,
+            samples: 1,
+            bindings: None,
+            whole_target_copy: false,
+        },
+        &[SceneBatch {
+            volumes: &[],
+            rgb: [0; 3],
+            alpha: 0x80,
+            setup: SCENE_COUNTER_SETUP,
+            phase: ShadowPhase::COLOUR,
+        }],
+        1,
+    );
+    assert!(!draws_in_one_pass(&colour, None, false));
+    assert!(refused.is_err());
+    Ok(())
+}

@@ -21,5 +21,11 @@ a block that the allocator had released and allocated again kept no contents.
 `LYCORIS_VULKAN_SHARED_ATTACHMENTS=1` restores the upstream behaviour for
 diagnosis.
 
-These changes affect files under src/dx12, src/vulkan and related graphics diagnostics.
+Lycoris Tales modifies the Metal backend's texture (`src/metal/mod.rs`,
+`device.rs`, `surface.rs`): a texture acquired from a surface keeps a
+reference to its drawable, returned by `Texture::raw_drawable`, so the game's
+cadence probe can learn when each frame reached the screen. Other textures
+hold none.
+
+These changes affect files under src/dx12, src/vulkan, src/metal and related graphics diagnostics.
 This notice accompanies the modified source and generated third-party notices.

@@ -701,6 +701,12 @@ impl PlaybackRuntime {
         self.picture.status()
     }
 
+    /// The texture filtering the presenter uploads with, so prepared textures
+    /// carry the mip chains it would build.
+    pub fn set_texture_filtering(&self, filtering: crate::materials::TextureFiltering) {
+        self.picture.set_texture_filtering(filtering);
+    }
+
     pub fn epoch(&self) -> u64 {
         self.simulation.epoch()
     }

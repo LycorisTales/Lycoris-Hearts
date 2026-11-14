@@ -80,11 +80,7 @@ impl PersistencePass {
                 view_formats: &[],
             })
         };
-        let scene = make(
-            "persistence preceding buckets 0..3",
-            target,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
-        );
+        let scene = scene_texture(device, target);
         let history_usage = wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::STORAGE_BINDING
             | wgpu::TextureUsages::COPY_SRC
@@ -273,13 +269,15 @@ impl PersistencePass {
 
     /// Host target changes replace only presentation resources. The 128x256
     /// history image and its initialization bit belong to the running game.
+    /// A new size replaces only the picture-sized scene copy; a new sample
+    /// count rebuilds the pipelines too.
     pub fn configure_target(
         &mut self,
         device: &wgpu::Device,
         target: [u32; 2],
         samples: u32,
     ) -> Result<(), String> {
-        if self.target != target || self.samples != samples {
+        if self.samples != samples {
             let mut replacement = Self::with_samples(device, target, samples)?;
             std::mem::swap(&mut replacement.history, &mut self.history);
             replacement.active = self.active;
@@ -289,6 +287,12 @@ impl PersistencePass {
             replacement.imports = self.imports;
             replacement.advances = self.advances;
             *self = replacement;
+        } else if self.target != target {
+            if target.contains(&0) {
+                return Err("persistence requires a nonempty supported presentation target".into());
+            }
+            self.scene = scene_texture(device, target);
+            self.target = target;
         }
         Ok(())
     }
@@ -513,6 +517,25 @@ impl PersistencePass {
         buffer.unmap();
         Ok(Some(output))
     }
+}
+
+/// The picture-sized copy of the frame before bucket 4, which the history
+/// update and the composite sample.
+fn scene_texture(device: &wgpu::Device, target: [u32; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("persistence preceding buckets 0..3"),
+        size: wgpu::Extent3d {
+            width: target[0],
+            height: target[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    })
 }
 
 fn texture_binding(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEntry<'_> {

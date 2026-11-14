@@ -562,6 +562,88 @@ impl PadDelivery {
     }
 }
 
+/// What says the window cannot be seen: the system's occlusion event, the
+/// surface's last acquisition, and minimisation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HiddenSignals {
+    event: bool,
+    surface: bool,
+    minimised: bool,
+}
+
+impl HiddenSignals {
+    fn any(self) -> bool {
+        self.event || self.surface || self.minimised
+    }
+}
+
+/// A span in which the window could not be seen: the pictures retired
+/// unseen, for its log lines.
+#[derive(Debug)]
+struct HiddenSpan {
+    since: Instant,
+    world_tick: u64,
+    game_pictures: u64,
+    movie_pictures: u64,
+    /// The first and last game picture ticks retired unseen.
+    ticks: Option<(u64, u64)>,
+}
+
+impl HiddenSpan {
+    fn new(world_tick: u64) -> Self {
+        Self {
+            since: Instant::now(),
+            world_tick,
+            game_pictures: 0,
+            movie_pictures: 0,
+            ticks: None,
+        }
+    }
+
+    fn retired_game_picture(&mut self, tick: u64) {
+        self.game_pictures = self.game_pictures.saturating_add(1);
+        self.ticks = Some(self.ticks.map_or((tick, tick), |(first, _)| (first, tick)));
+    }
+}
+
+/// A hidden span that has ended; its line waits for the first paint back.
+#[derive(Debug)]
+struct EndedHiddenSpan {
+    span: HiddenSpan,
+    duration: Duration,
+    world_tick: u64,
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+fn hidden_start_line(world_tick: u64, signals: HiddenSignals) -> String {
+    format!(
+        "window.hidden: on at world tick {world_tick} (occluded event {}, surface occluded {}, minimised {})",
+        yes_no(signals.event),
+        yes_no(signals.surface),
+        yes_no(signals.minimised)
+    )
+}
+
+fn hidden_end_line(ended: &EndedHiddenSpan, first_painted: Option<u64>) -> String {
+    let span = &ended.span;
+    format!(
+        "window.hidden: off after {:.2} s; {} game picture(s) and {} movie picture(s) retired unseen (ticks {}); world tick {} -> {}; first painted tick {}",
+        ended.duration.as_secs_f64(),
+        span.game_pictures,
+        span.movie_pictures,
+        span.ticks.map_or_else(
+            || "none".to_owned(),
+            |(first, last)| format!("{first}..{last}")
+        ),
+        span.world_tick,
+        ended.world_tick,
+        first_painted.map_or_else(|| "none".to_owned(), |tick| tick.to_string())
+    )
+}
+
 struct Game {
     backend: crate::backend_selection::BackendRequest,
     captures: Vec<frame_surface::WindowCaptureRequest>,
@@ -683,6 +765,11 @@ struct Game {
     /// The system says no part of the window can be seen (macOS: another
     /// Space, or covered whole).
     occluded: bool,
+    /// The window cannot be seen now ([`Game::update_window_hidden`]): due
+    /// pictures are drawn offscreen and retired unseen.
+    hidden: Option<HiddenSpan>,
+    /// The last hidden span, until the first paint after it is logged.
+    hidden_ended: Option<EndedHiddenSpan>,
     paused: bool,
     /// iOS put the app in the background: no simulation, sound or GPU work
     /// until it returns (an app drawing there is stopped by the system).
@@ -742,6 +829,7 @@ struct Game {
     window_interacting: bool,
     next_ui_paint: Instant,
     cadence_rows: u32,
+    redraw_probe: crate::redraw_probe::RedrawProbe,
     scripted_cross: Option<(u64, u64)>,
     last_movie_picture: Option<(u64, egui::TextureId)>,
     deferred_boot_picture: Vec<BootRequest>,
@@ -1003,6 +1091,8 @@ impl Game {
             next_tick: Instant::now(),
             focused: true,
             occluded: false,
+            hidden: None,
+            hidden_ended: None,
             paused: false,
             suspended: false,
             endpoint: None,
@@ -1050,6 +1140,7 @@ impl Game {
             window_interacting: false,
             next_ui_paint: Instant::now(),
             cadence_rows: 0,
+            redraw_probe: Default::default(),
             scripted_cross: args.cross_tick.zip(args.cross_release_tick),
             last_movie_picture: None,
             deferred_boot_picture: Vec::new(),
@@ -1720,6 +1811,7 @@ impl Game {
         };
         self.presenter
             .set_overlay(overlay, Some(runtime.overlay_channel()));
+        runtime.set_texture_filtering(self.presenter.texture_filtering);
         // Title EOF precedes the global-audio transition; poll_playback decides its
         // lifetime from the title's selection flags. Field EOF drains in the worker.
         if let Some(command) = worker_audio_completion_request(field.is_some())
@@ -2456,6 +2548,129 @@ impl Game {
             self.error = Some(format!("Native title movie failed: {error}"));
         }
     }
+    /// What says the window cannot be seen. Before its first paint it has not
+    /// been shown yet, and an iOS app in the background keeps its own pause.
+    fn hidden_signals(&self) -> HiddenSignals {
+        let Some(state) = &self.window else {
+            return HiddenSignals::default();
+        };
+        if self.suspended || self.frames == 0 {
+            return HiddenSignals::default();
+        }
+        HiddenSignals {
+            event: self.occluded,
+            surface: state.surface.reports_occluded(),
+            minimised: state.window.is_minimized() == Some(true),
+        }
+    }
+
+    /// Follow whether the window can be seen, log each change and tell the
+    /// simulation. Returns whether it is hidden now.
+    fn update_window_hidden(&mut self) -> bool {
+        let signals = self.hidden_signals();
+        let hidden = signals.any();
+        if hidden != self.hidden.is_some() {
+            let world_tick = self
+                .runtime
+                .as_ref()
+                .map_or(0, |runtime| runtime.game_status().tick.0);
+            let mut unseen = 0;
+            if hidden {
+                // An earlier span that never reached a paint.
+                if let Some(ended) = self.hidden_ended.take() {
+                    eprintln!("{}", hidden_end_line(&ended, None));
+                }
+                eprintln!("{}", hidden_start_line(world_tick, signals));
+                self.hidden = Some(HiddenSpan::new(world_tick));
+            } else if let Some(span) = self.hidden.take() {
+                unseen = span.game_pictures;
+                self.hidden_ended = Some(EndedHiddenSpan {
+                    duration: span.since.elapsed(),
+                    span,
+                    world_tick,
+                });
+                // The window shows the current picture as soon as it can.
+                self.ui_redraw_pending = true;
+            }
+            if crate::metrics::cadence_probe::enabled() {
+                // No redraw_late row spans the change.
+                self.redraw_probe.forget_present();
+                crate::metrics::cadence_probe::record(
+                    "window_hidden",
+                    &format!(
+                        "{},{},{},{},{unseen},{world_tick}",
+                        if hidden { "on" } else { "off" },
+                        u8::from(signals.event),
+                        u8::from(signals.surface),
+                        u8::from(signals.minimised)
+                    ),
+                );
+            }
+        }
+        if let Some(runtime) = &self.runtime {
+            runtime.set_window_hidden(hidden);
+        }
+        hidden
+    }
+
+    /// The window cannot be painted: retire what this redraw drew offscreen
+    /// as a paint would, under the same ownership. The game picture lets the
+    /// next due picture be taken; a playing movie's frame lets it end.
+    fn retire_unseen_picture(&mut self, movie_owns_picture: bool) {
+        self.ui_redraw_pending = false;
+        if movie_owns_picture && self.movies.texture().is_some() {
+            if let Some(stamp) = self.movies.picture_stamp() {
+                if self.last_movie_picture != Some(stamp)
+                    && let Some(span) = &mut self.hidden
+                {
+                    span.movie_pictures = span.movie_pictures.saturating_add(1);
+                }
+                self.last_movie_picture = Some(stamp);
+                self.movies.acknowledge_picture_painted(stamp);
+            }
+            return;
+        }
+        if !movie_owns_picture {
+            self.last_movie_picture = None;
+        }
+        // Retired only where a paint would show the game picture.
+        if self.source.is_none()
+            || self.logo_visible
+            || self.settings_session.is_some()
+            || self.title_load_menu.is_some()
+        {
+            return;
+        }
+        // No swapchain holds the CPU back while hidden, so wait for the GPU
+        // here; a picture still drawing stays pending for the next redraw.
+        let gpu_caught_up = self.window.as_ref().is_none_or(|state| {
+            state
+                .surface
+                .render_state()
+                .device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(Duration::from_millis(100)),
+                })
+                .is_ok()
+        });
+        if !gpu_caught_up {
+            return;
+        }
+        if let Some(tick) = self.presenter.mark_unseen()
+            && let Some(runtime) = &mut self.runtime
+        {
+            self.present_pacer
+                .record(self.frames as u32, runtime.epoch(), tick, None);
+            runtime.poll_presented(runtime.epoch(), tick);
+            // The GPU pass summary counts pictures drawn while hidden too.
+            crate::pass_timing::frame_presented();
+            if let Some(span) = &mut self.hidden {
+                span.retired_game_picture(tick);
+            }
+        }
+    }
+
     fn movie_owns_picture(&self) -> bool {
         self.movies.script_picture_pending_or_owned()
             && self.runtime.as_ref().is_none_or(|runtime| {
@@ -2464,22 +2679,42 @@ impl Game {
                     .is_some_and(|status| !status.picture_paint_pending())
             })
     }
-    fn redraw_admission(&self) -> crate::frame_pacing::RedrawAdmission {
+    /// Whether a redraw may paint now, and, for Wait, why not (for the
+    /// cadence probe).
+    fn redraw_admission(
+        &self,
+    ) -> (
+        crate::frame_pacing::RedrawAdmission,
+        crate::redraw_probe::WaitReason,
+    ) {
+        use crate::redraw_probe::WaitReason;
         if self.title_load_menu.is_some() {
-            return crate::frame_pacing::RedrawAdmission::Ui;
+            return (
+                crate::frame_pacing::RedrawAdmission::Ui,
+                WaitReason::Admitted,
+            );
         }
         if self.movie_owns_picture() && self.present_pacer.enabled {
             if self.ui_redraw_pending || self.settings_session.is_some() || self.fade.is_some() {
-                return crate::frame_pacing::RedrawAdmission::Ui;
+                return (
+                    crate::frame_pacing::RedrawAdmission::Ui,
+                    WaitReason::Admitted,
+                );
             }
             return if self
                 .movies
                 .picture_stamp()
                 .is_some_and(|stamp| Some(stamp) != self.last_movie_picture)
             {
-                crate::frame_pacing::RedrawAdmission::Picture
+                (
+                    crate::frame_pacing::RedrawAdmission::Picture,
+                    WaitReason::Admitted,
+                )
             } else {
-                crate::frame_pacing::RedrawAdmission::Wait
+                (
+                    crate::frame_pacing::RedrawAdmission::Wait,
+                    WaitReason::Movie,
+                )
             };
         }
         let title_visible = self.runtime.is_some()
@@ -2497,6 +2732,10 @@ impl Game {
                     crate::frame_pacing::PacingPhase::from(status.phase),
                 )
             });
+        let probing = crate::metrics::cadence_probe::enabled();
+        if probing {
+            crate::playback::gate_miss::clear();
+        }
         let ready = self.runtime.as_ref().and_then(|runtime| {
             if self.presenter.has_staged_picture() {
                 self.presenter.staged_due_tick(runtime.slot())
@@ -2504,17 +2743,25 @@ impl Game {
                 self.presenter.ready_tick(runtime.slot())
             }
         });
+        let gate = if probing {
+            crate::playback::gate_miss::take()
+        } else {
+            Default::default()
+        };
         // Live settings may publish a replacement for the already painted
         // tick. Its queued packet, rather than a newer world tick, admits the
         // redraw. Keep this identity until the next edit/session: an offer
         // acknowledgement can arrive before picture preparation completes.
         if ready.is_some_and(|(epoch, tick)| self.settings_refresh_picture == Some((epoch, tick.0)))
         {
-            return crate::frame_pacing::RedrawAdmission::Ui;
+            return (
+                crate::frame_pacing::RedrawAdmission::Ui,
+                WaitReason::Admitted,
+            );
         }
         // A state dialog or write holds the picture; repainting it every
         // refresh keeps presentation steady instead of stopping for seconds.
-        crate::frame_pacing::paced_redraw_admission(
+        let admission = crate::frame_pacing::paced_redraw_admission(
             self.present_pacer.enabled,
             self.ui_redraw_pending
                 || self.settings_session.is_some()
@@ -2527,12 +2774,22 @@ impl Game {
             status,
             self.present_pacer.last_picture,
             ready,
-        )
+        );
+        let reason = if admission == crate::frame_pacing::RedrawAdmission::Wait {
+            WaitReason::of(status, ready, self.present_pacer.last_picture, gate)
+        } else {
+            WaitReason::Admitted
+        };
+        (admission, reason)
     }
     fn redraw(&mut self) -> Result<(), String> {
-        if let Some(state) = &mut self.window
-            && !state.surface.prepare()?
-        {
+        // A window minimised to nothing still takes its due pictures; a
+        // visible window settling after a resize waits as before.
+        let unprepared = match &mut self.window {
+            Some(state) => !state.surface.prepare()?,
+            None => false,
+        };
+        if unprepared && !self.update_window_hidden() {
             return Ok(());
         }
         let vibration_available = self.native_vibration_available();
@@ -2543,6 +2800,9 @@ impl Game {
             .set_texture_filter(self.playback_settings.texture_filter);
         self.presenter
             .set_texture_filtering(self.playback_settings.texture_filtering);
+        if let Some(runtime) = &self.runtime {
+            runtime.set_texture_filtering(self.playback_settings.texture_filtering);
+        }
         self.presenter.depth_of_field_enabled = self.playback_settings.depth_of_field.enabled();
         self.presenter.black_bars = self.playback_settings.black_bars;
         self.presenter.keep_events_framed = self.settings.keep_events_framed;
@@ -2552,10 +2812,18 @@ impl Game {
             lycoris_render::view::DisplayMode::FourThree
         };
         self.poll_playback();
-        let admission = self.redraw_admission();
+        let (admission, wait_reason) = self.redraw_admission();
         let frame_started = Instant::now();
+        let probing = crate::metrics::cadence_probe::enabled();
+        if probing {
+            self.redraw_probe
+                .poll(frame_started, admission, wait_reason);
+        }
         if !redraw_due(admission, frame_started, self.next_ui_paint) {
             return Ok(());
+        }
+        if probing {
+            self.redraw_probe.started(frame_started, self.next_ui_paint);
         }
         self.next_ui_paint = next_redraw_deadline(self.next_ui_paint, frame_started);
         let settings_first_paint = self.capture_settings
@@ -2580,6 +2848,9 @@ impl Game {
         };
         let render_started = Instant::now();
         if !movie_owns_picture && let Some(runtime) = &self.runtime {
+            if probing {
+                crate::playback::gate_miss::clear();
+            }
             let ready = (self.presenter.epoch() == runtime.epoch()
                 && self.presenter.picture_pending_paint())
                 || self
@@ -2591,6 +2862,17 @@ impl Game {
                         runtime.slot(),
                         runtime.epoch(),
                     ));
+            if probing && !ready {
+                let gate = crate::playback::gate_miss::take();
+                if admission == crate::frame_pacing::RedrawAdmission::Picture {
+                    self.redraw_probe
+                        .skipped("not_ready", gate.code(), &gate.detail());
+                } else if self.presenter.has_staged_picture() {
+                    // A UI redraw paints the old game picture while the one
+                    // drawn ahead waits.
+                    self.redraw_probe.repeated(gate.code(), &gate.detail());
+                }
+            }
             if let Some(id) = self.presenter.take_dissolve_capture_ready() {
                 let _ = runtime.send(TransportCommand::DissolveCaptureReady {
                     epoch: runtime.epoch(),
@@ -2642,7 +2924,26 @@ impl Game {
                 && (!self.capture_title_return || self.title_return_capture_armed);
         let render_ms = render_started.elapsed().as_secs_f64() * 1000.0;
         let acquire_started = Instant::now();
-        let Some(frame) = state.surface.acquire()? else {
+        let acquired = if unprepared {
+            None
+        } else {
+            state.surface.acquire()?
+        };
+        let Some(frame) = acquired else {
+            // Nothing can be painted while the window is hidden: what was
+            // drawn offscreen counts as shown, so the game carries on.
+            if unprepared || self.update_window_hidden() {
+                self.retire_unseen_picture(movie_owns_picture);
+                if probing {
+                    self.redraw_probe.forget_present();
+                }
+            } else if probing {
+                let outcome = self
+                    .window
+                    .as_ref()
+                    .map_or("none", |state| state.surface.last_acquire());
+                self.redraw_probe.skipped("acquire", outcome, "-");
+            }
             return Ok(());
         };
         let acquire_ms = acquire_started.elapsed().as_secs_f64() * 1000.0;
@@ -3201,7 +3502,11 @@ impl Game {
         let manual_readback = state.surface.take_manual_readback();
         // A verification file can fail after this surface was already presented.
         // Consume its manual readback now, while its picture metadata is current.
-        let presented = state.surface.take_presentation().is_some();
+        let presented_at = state.surface.take_presentation();
+        let presented = presented_at.is_some();
+        if probing && let Some(at) = presented_at {
+            self.redraw_probe.presented(at, acquire_ms);
+        }
         let native_picture_tick = (included
             && menu_picture.is_none()
             && self.settings_session.is_none()
@@ -3366,12 +3671,14 @@ impl Game {
         }
         // The verification editor gets one layout paint at the held picture
         // before capture; do not acknowledge/release that hold on its sizing frame.
-        if let Some(tick) = self.presenter.mark_painted(
+        let painted_tick = self.presenter.mark_painted(
             included
                 && !settings_first_paint
                 && menu_picture.is_none()
                 && self.settings_session.is_none(),
-        ) && let Some(runtime) = &mut self.runtime
+        );
+        if let Some(tick) = painted_tick
+            && let Some(runtime) = &mut self.runtime
         {
             self.present_pacer
                 .record(self.frames as u32, runtime.epoch(), tick, None);
@@ -3379,6 +3686,16 @@ impl Game {
             runtime.sample_presented_audio(tick);
         }
         apply_window_mode(&state.window, &self.settings);
+        // The surface gave a frame again: a hidden span may end here, and
+        // its line names the first tick painted after it.
+        if self.hidden.is_some() {
+            self.update_window_hidden();
+        }
+        if self.hidden.is_none()
+            && let Some(ended) = self.hidden_ended.take()
+        {
+            eprintln!("{}", hidden_end_line(&ended, painted_tick));
+        }
         if back_to_title {
             self.endpoint = None;
             self.boot = BootController::default();
@@ -3612,7 +3929,7 @@ impl ApplicationHandler for Game {
                 adapter.name, adapter.backend, adapter.device_type
             );
             eprintln!(
-                "game presentation: monitor_refresh_millihertz={:?} mode={:?} requested={} supported={:?} maximum_frame_latency={} audio_present_pacer={} msaa_samples={msaa_samples}",
+                "game presentation: monitor_refresh_millihertz={:?} mode={:?} requested={} supported={:?} maximum_frame_latency={} audio_present_pacer={} msaa_samples={msaa_samples} drawable={}x{} scale={:.2}",
                 window
                     .current_monitor()
                     .and_then(|monitor| monitor.refresh_rate_millihertz()),
@@ -3624,6 +3941,9 @@ impl ApplicationHandler for Game {
                 surface.supported_present_modes(),
                 surface.desired_maximum_frame_latency(),
                 self.present_pacer.enabled,
+                surface.drawable_size()[0],
+                surface.drawable_size()[1],
+                window.scale_factor(),
             );
             let input = egui_winit::State::new(
                 self.ctx.clone(),
@@ -3777,6 +4097,11 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
+                // Paint once on return even if no picture is due, so the
+                // surface is asked again and the window shows the game.
+                if !occluded {
+                    self.ui_redraw_pending = true;
+                }
             }
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
@@ -3880,6 +4205,9 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::RedrawRequested if self.suspended => {}
             WindowEvent::RedrawRequested => {
+                if crate::metrics::cadence_probe::enabled() {
+                    self.redraw_probe.redraw_event(Instant::now());
+                }
                 let frames = self.frames;
                 if let Err(error) = self.redraw() {
                     eprintln!("game redraw: {error}");
@@ -3895,6 +4223,9 @@ impl ApplicationHandler for Game {
                     }
                     if let Some(state) = &self.window {
                         state.window.request_redraw();
+                        if crate::metrics::cadence_probe::enabled() {
+                            self.redraw_probe.requested(Instant::now());
+                        }
                     }
                 }
             }
@@ -3997,13 +4328,7 @@ impl Game {
         self.poll_state_io();
         self.poll_normal_save();
         self.pause_if_needed();
-        if let Some(runtime) = &self.runtime {
-            let minimised = self
-                .window
-                .as_ref()
-                .is_some_and(|state| state.window.is_minimized() == Some(true));
-            runtime.set_window_hidden(self.occluded || minimised);
-        }
+        self.update_window_hidden();
         self.poll_playback();
         self.poll_playtest();
         self.poll_field_save_menu();
@@ -4872,11 +5197,30 @@ impl Game {
             self.presenter
                 .stage_ahead(state.surface.render_state(), runtime.slot());
         }
-        let admission = self.redraw_admission();
-        if redraw_due(admission, now, self.next_ui_paint)
-            && let Some(state) = &self.window
-        {
-            state.window.request_redraw();
+        let (admission, wait_reason) = self.redraw_admission();
+        let probing = crate::metrics::cadence_probe::enabled();
+        // A hidden window's direct redraw below makes its own check.
+        if probing && self.hidden.is_none() {
+            self.redraw_probe
+                .poll(Instant::now(), admission, wait_reason);
+        }
+        if redraw_due(admission, now, self.next_ui_paint) && self.window.is_some() {
+            if self.hidden.is_some() {
+                // A hidden window may never be asked to paint (Windows sends
+                // a minimised window no paint message): draw its due picture
+                // from here. The redraw deadline keeps this to one per frame.
+                if let Err(error) = self.redraw() {
+                    eprintln!("game redraw: {error}");
+                    self.error = Some(error);
+                    events.exit();
+                    return;
+                }
+            } else if let Some(state) = &self.window {
+                state.window.request_redraw();
+                if probing {
+                    self.redraw_probe.requested(Instant::now());
+                }
+            }
         }
         events.set_control_flow(ControlFlow::WaitUntil(
             now + crate::frame_pacing::AudioPresentPacer::POLL_INTERVAL,

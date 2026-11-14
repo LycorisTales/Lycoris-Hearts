@@ -29,6 +29,11 @@ pub struct PredecodeLimits {
     pub max_pixels: usize,
     pub max_bytes: usize,
     pub max_references: usize,
+    /// Also build each decoded image's box-filtered mip chain, for a library
+    /// whose filtering generates mips. Chains are built after every image and
+    /// only into the bytes the images leave free, so a chain never displaces
+    /// an image; an image without one has its chain built at upload.
+    pub mip_chains: bool,
 }
 
 /// The loader shares one budget across every package and map it holds,
@@ -43,6 +48,7 @@ impl Default for PredecodeLimits {
             max_pixels: 64 * 1024 * 1024,
             max_bytes: 256 * 1024 * 1024,
             max_references: 65536,
+            mip_chains: false,
         }
     }
 }
@@ -53,6 +59,8 @@ pub struct PredecodeStats {
     pub unresolved: usize,
     pub deferred: usize,
     pub scan_failures: usize,
+    /// Decoded images that also carry their mip chain.
+    pub mip_chains: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -63,8 +71,61 @@ struct Reference {
 
 #[derive(Debug)]
 pub(super) enum PreparedImage {
-    Decoded(fis::RgbaImage),
+    Decoded(PreparedTexture),
     Unresolved(String),
+}
+
+/// One decoded image, ready to upload as it stands.
+#[derive(Debug)]
+pub(super) struct PreparedTexture {
+    pub(super) dimensions: [u32; 2],
+    /// Shared with the library's reuse comparison, so a bind copies nothing.
+    pub(super) pixels: Arc<Vec<[u8; 4]>>,
+    pub(super) alpha: fis::AlphaScale,
+    /// The levels below level 0, when preparation had the bytes for them.
+    pub(super) mips: Option<Vec<MipLevel>>,
+}
+
+/// The Arc counts and the vector header a shared pixel buffer adds.
+const SHARED_PIXELS_HEADER: usize = 2 * size_of::<usize>() + size_of::<Vec<[u8; 4]>>();
+
+impl PreparedTexture {
+    fn new(image: fis::RgbaImage) -> Self {
+        Self {
+            dimensions: image.dimensions,
+            pixels: Arc::new(image.pixels),
+            alpha: image.alpha,
+            mips: None,
+        }
+    }
+
+    fn retained_bytes(&self) -> usize {
+        SHARED_PIXELS_HEADER
+            + self.pixels.capacity() * size_of::<[u8; 4]>()
+            + self.mips.as_ref().map_or(0, |mips| {
+                mips.capacity() * size_of::<MipLevel>()
+                    + mips
+                        .iter()
+                        .map(|level| level.pixels.capacity() * size_of::<[u8; 4]>())
+                        .sum::<usize>()
+            })
+    }
+}
+
+/// The bytes [`box_mip_chain`] retains for an image of these dimensions.
+fn mip_chain_bytes(dimensions: [u32; 2]) -> usize {
+    let [mut width, mut height] = dimensions;
+    let mut bytes = 0usize;
+    while width > 1 || height > 1 {
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+        bytes = bytes.saturating_add(size_of::<MipLevel>()).saturating_add(
+            (width as usize)
+                .saturating_mul(height as usize)
+                .saturating_mul(size_of::<[u8; 4]>()),
+        );
+    }
+    bytes
 }
 
 #[derive(Debug)]
@@ -103,7 +164,7 @@ impl PreparedMaterials {
                 .entries
                 .iter()
                 .map(|(_, image)| match image {
-                    PreparedImage::Decoded(image) => image.pixels.capacity() * size_of::<[u8; 4]>(),
+                    PreparedImage::Decoded(texture) => texture.retained_bytes(),
                     PreparedImage::Unresolved(reason) => reason.capacity(),
                 })
                 .sum::<usize>()
@@ -130,10 +191,23 @@ impl PreparedMaterials {
     /// Edit decoded pixels in place, by FPS segment and material reference.
     /// The source bytes and their digest are untouched; the caller owns the
     /// view these pixels are drawn in (Speaker Settings' localized prompts).
+    /// An image that carries a mip chain has it built again from the edited
+    /// pixels.
     pub fn edit_images(&mut self, mut edit: impl FnMut(usize, [u32; 2], &mut fis::RgbaImage)) {
         for (reference, image) in &mut self.entries {
-            if let PreparedImage::Decoded(image) = image {
-                edit(reference.segment, reference.material, image);
+            if let PreparedImage::Decoded(texture) = image {
+                let mut owned = fis::RgbaImage {
+                    dimensions: texture.dimensions,
+                    pixels: std::mem::take(Arc::make_mut(&mut texture.pixels)),
+                    alpha: texture.alpha,
+                };
+                edit(reference.segment, reference.material, &mut owned);
+                texture.dimensions = owned.dimensions;
+                texture.alpha = owned.alpha;
+                *Arc::make_mut(&mut texture.pixels) = owned.pixels;
+                if texture.mips.is_some() {
+                    texture.mips = box_mip_chain(texture.dimensions, &texture.pixels).ok();
+                }
             }
         }
     }
@@ -255,11 +329,11 @@ impl PreparedMaterials {
                     _ => None,
                 };
                 let image = match decoded {
-                    Ok(image) => PreparedImage::Decoded(image),
+                    Ok(image) => PreparedImage::Decoded(PreparedTexture::new(image)),
                     Err(reason) => PreparedImage::Unresolved(reason),
                 };
                 let image_bytes = match &image {
-                    PreparedImage::Decoded(image) => image.pixels.capacity() * 4,
+                    PreparedImage::Decoded(texture) => texture.retained_bytes(),
                     PreparedImage::Unresolved(reason) => reason.capacity(),
                 };
                 if base.saturating_add(entry_bytes).saturating_add(image_bytes) > limits.max_bytes {
@@ -272,8 +346,8 @@ impl PreparedMaterials {
                     .try_reserve_exact(1)
                     .map_err(io::Error::other)?;
                 match &image {
-                    PreparedImage::Decoded(image) => {
-                        result.pixels += image.pixels.len();
+                    PreparedImage::Decoded(texture) => {
+                        result.pixels += texture.pixels.len();
                         result.stats.decoded += 1;
                     }
                     PreparedImage::Unresolved(_) => result.stats.unresolved += 1,
@@ -297,13 +371,50 @@ impl PreparedMaterials {
                 }
             }
         }
+        if limits.mip_chains {
+            result.attach_mip_chains(limits.max_bytes, &mut cancelled)?;
+        }
         check_cancelled(&mut cancelled)?;
         Ok(result)
+    }
+
+    /// Build each decoded image's mip chain in reference order while the
+    /// retained bytes stay within `max_bytes`; an image left without one
+    /// builds it at upload.
+    fn attach_mip_chains(
+        &mut self,
+        max_bytes: usize,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> io::Result<()> {
+        let mut retained = self.retained_bytes();
+        for (_, image) in &mut self.entries {
+            check_cancelled(&mut *cancelled)?;
+            let PreparedImage::Decoded(texture) = image else {
+                continue;
+            };
+            if retained.saturating_add(mip_chain_bytes(texture.dimensions)) > max_bytes {
+                continue;
+            }
+            let Ok(mips) = box_mip_chain(texture.dimensions, &texture.pixels) else {
+                continue;
+            };
+            let before = texture.retained_bytes();
+            texture.mips = Some(mips);
+            let after = retained.saturating_add(texture.retained_bytes().saturating_sub(before));
+            if after > max_bytes {
+                texture.mips = None;
+                continue;
+            }
+            retained = after;
+            self.stats.mip_chains += 1;
+        }
+        Ok(())
     }
 
     /// What [`Self::prepare`] would pre-decode from `source` with no budget:
     /// the pixels of every image whose size its header states, and the bytes
     /// they would retain. Reads texture headers only; nothing is decoded.
+    /// Mip chains are not counted: they only use bytes the images leave free.
     pub fn estimate(source: &PreparedMaterialSource) -> (usize, usize) {
         let bytes = source.bytes();
         let entry_bytes = size_of::<(Reference, PreparedImage)>();
@@ -325,6 +436,7 @@ impl PreparedMaterials {
                     pixels = pixels.saturating_add(needed);
                     retained = retained
                         .saturating_add(entry_bytes)
+                        .saturating_add(SHARED_PIXELS_HEADER)
                         .saturating_add(needed.saturating_mul(size_of::<[u8; 4]>()));
                 }
             }
@@ -613,6 +725,28 @@ pub(super) struct MipLevel {
 pub(super) fn mip_level_count(dimensions: [u32; 2]) -> u32 {
     let longest = dimensions[0].max(dimensions[1]).max(1);
     32 - longest.leading_zeros()
+}
+
+/// Whether `mips` has the shape of [`box_mip_chain`]'s chain for an image of
+/// these dimensions: every level below level 0, each at its own size.
+pub(super) fn mip_chain_fits(dimensions: [u32; 2], mips: &[MipLevel]) -> bool {
+    let [mut width, mut height] = dimensions;
+    let mut levels = mips.iter();
+    while width > 1 || height > 1 {
+        width = (width / 2).max(1);
+        height = (height / 2).max(1);
+        let Some(level) = levels.next() else {
+            return false;
+        };
+        let count = usize::try_from(width)
+            .ok()
+            .zip(usize::try_from(height).ok())
+            .and_then(|(w, h)| w.checked_mul(h));
+        if level.width != width || level.height != height || count != Some(level.pixels.len()) {
+            return false;
+        }
+    }
+    levels.next().is_none()
 }
 
 pub(super) fn box_mip_chain(dimensions: [u32; 2], pixels: &[[u8; 4]]) -> io::Result<Vec<MipLevel>> {

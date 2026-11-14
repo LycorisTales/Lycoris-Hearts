@@ -642,19 +642,22 @@ impl ShadowTimingLog {
 }
 
 pub struct GeometryView {
-    /// Size and sample count this view's offscreen targets were created with.
+    /// Size and sample count this view's offscreen targets currently have.
     pub target: CaptureTarget,
     pub texture: wgpu::Texture,
     /// Triangles in every first-pass submission the paint list carries.
     pub triangles: usize,
     scene: crate::scene_pass::ScenePass,
-    /// The four attachment views every frame binds, created once, so
-    /// `shadow_bindings` can keep the batches' immutable source bindings
+    /// The attachment views every frame binds, created once per target size,
+    /// so `shadow_bindings` can keep the batches' immutable source bindings
     /// across frames instead of minting a uniform buffer and a bind group per
     /// batch per frame.
     views: TargetViews,
     blend_snapshot: crate::scene_feedback::GsBlendSnapshot,
     blend_sources: BlendSources,
+    /// Colour slot one, present only while the shadow batches take the
+    /// ping-pong pass; the single fetched pass never needs it.
+    shadow_slot: std::cell::OnceCell<ShadowSlot>,
     shadow_colour: crate::shadow_resolve::ShadowResolve,
     shadow_volume: crate::shadow_volume::ShadowVolume,
     /// Source-colour bindings kept for as long as `views` are these views.
@@ -716,20 +719,20 @@ pub struct GeometryView {
     pub unresolved_assets: usize,
 }
 
-/// The attachment views one [`GeometryView`]'s passes bind, minted once.
+/// The attachment views one [`GeometryView`]'s passes bind, minted once per
+/// target size.
 ///
 /// A `wgpu::TextureView` owns a handle to the texture it was created from, so
-/// these four are what keeps the MSAA colour, the shadow slot and the
-/// depth/stencil attachment alive; the view holds no separate texture field for
-/// them. `resolved` names the same texture as [`GeometryView::texture`], which
-/// stays public because readback and the overlay pass copy out of it.
+/// these are what keeps the MSAA colour and the depth/stencil attachment
+/// alive; the view holds no separate texture field for them. `resolved` names
+/// the same texture as [`GeometryView::texture`], which stays public because
+/// readback and the overlay pass copy out of it. Colour slot one is
+/// [`ShadowSlot`].
 struct TargetViews {
     /// The single-sample target every readback and the overlay pass use.
     resolved: wgpu::TextureView,
     /// Colour slot zero: the scene's own multisampled attachment.
     msaa: wgpu::TextureView,
-    /// Colour slot one: the shadow batches' other ping-pong slot.
-    shadow: wgpu::TextureView,
     depth: wgpu::TextureView,
     /// The same attachment with only its depth aspect, which is what a bind
     /// group can sample: `DEPTH_FORMAT` is `Depth24PlusStencil8` and a view
@@ -737,12 +740,129 @@ struct TargetViews {
     depth_sample: wgpu::TextureView,
 }
 
-/// Feedback bindings follow the actual colour attachment, including the final
-/// shadow slot. The resolved target is bindable only on the single-sample path.
+/// Feedback bindings follow the actual colour attachment; slot one's is
+/// [`ShadowSlot::source`]. The resolved target is bindable only on the
+/// single-sample path.
 struct BlendSources {
     msaa: wgpu::BindGroup,
-    shadow: wgpu::BindGroup,
     resolved: Option<wgpu::BindGroup>,
+}
+
+impl BlendSources {
+    fn new(
+        device: &wgpu::Device,
+        snapshot: &crate::scene_feedback::GsBlendSnapshot,
+        views: &TargetViews,
+        samples: u32,
+    ) -> io::Result<Self> {
+        Ok(Self {
+            msaa: snapshot.source_bind(device, &views.msaa)?,
+            resolved: (samples == 1)
+                .then(|| snapshot.source_bind(device, &views.resolved))
+                .transpose()?,
+        })
+    }
+}
+
+/// The picture's resolved colour target, with its MSAA colour and
+/// depth/stencil attachments behind the views every frame binds.
+fn target_attachments(
+    device: &wgpu::Device,
+    target: CaptureTarget,
+) -> (wgpu::Texture, TargetViews) {
+    let size = wgpu::Extent3d {
+        width: target.width,
+        height: target.height,
+        depth_or_array_layers: 1,
+    };
+    let make_texture = |label, format, samples, usage| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size,
+            mip_level_count: 1,
+            sample_count: samples,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let texture = make_texture(
+        "geometry view",
+        crate::scene_pass::COLOUR_FORMAT,
+        1,
+        wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            // `dof_pass` composites into its own target and copies the
+            // answer back over the resolved frame, as the filter writes
+            // the frame buffer it read.
+            | wgpu::TextureUsages::COPY_DST,
+    );
+    let msaa = make_texture(
+        "geometry MSAA",
+        crate::scene_pass::COLOUR_FORMAT,
+        target.sample_count,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let depth = make_texture(
+        "geometry depth",
+        crate::scene_pass::DEPTH_FORMAT,
+        target.sample_count,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+    );
+    let views = TargetViews {
+        resolved: texture.create_view(&Default::default()),
+        msaa: msaa.create_view(&Default::default()),
+        depth: depth.create_view(&Default::default()),
+        depth_sample: depth.create_view(&wgpu::TextureViewDescriptor {
+            aspect: wgpu::TextureAspect::DepthOnly,
+            ..Default::default()
+        }),
+    };
+    (texture, views)
+}
+
+/// Colour slot one, the shadow batches' other ping-pong slot, with its
+/// feedback binding for the draws that continue in it.
+struct ShadowSlot {
+    view: wgpu::TextureView,
+    source: wgpu::BindGroup,
+}
+
+impl ShadowSlot {
+    /// A device error while creating the slot is returned, not raised through
+    /// the device's error handler.
+    fn new(
+        device: &wgpu::Device,
+        snapshot: &crate::scene_feedback::GsBlendSnapshot,
+        target: CaptureTarget,
+    ) -> io::Result<Self> {
+        crate::scene_pass::ordered_alpha_admission::scoped_attempt(device, || {
+            let view = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("scene shadow MSAA"),
+                    size: wgpu::Extent3d {
+                        width: target.width,
+                        height: target.height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: target.sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: crate::scene_pass::COLOUR_FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            let source = snapshot
+                .source_bind(device, &view)
+                .map_err(|error| error.to_string())?;
+            Ok(Self { view, source })
+        })
+        .map_err(|error| io::Error::other(format!("shadow colour slot one: {error}")))
+    }
 }
 
 /// The bust-up portraits of one picture, held back from its scene pass: each
@@ -922,6 +1042,34 @@ impl GeometryView {
     /// Name the picture the next frame draws, for its log lines.
     pub(crate) fn set_picture_tick(&self, tick: Option<u64>) {
         self.picture_tick.set(tick);
+    }
+    /// Whether this view's shadow batches take the ping-pong pass, the only
+    /// one that draws into colour slot one. It is asked with the attachment
+    /// size and copy switch [`Self::render_frame`] encodes the batches with.
+    fn ping_pong_shadows(&self) -> bool {
+        !crate::shadow_pass::draws_in_one_pass(
+            &self.shadow_colour,
+            Some([self.target.width, self.target.height]),
+            crate::shadow_pass::probe().legacy_copy,
+        )
+    }
+    /// Colour slot one, created the first time a frame needs it.
+    fn shadow_slot_one(&self, device: &wgpu::Device) -> io::Result<&ShadowSlot> {
+        if let Some(slot) = self.shadow_slot.get() {
+            return Ok(slot);
+        }
+        let slot = ShadowSlot::new(device, &self.blend_snapshot, self.target)?;
+        Ok(self.shadow_slot.get_or_init(|| slot))
+    }
+    /// A view whose shadows take the ping-pong pass creates slot one with
+    /// its other targets. A failure here is retried, and reported, by the
+    /// first frame with shadow batches.
+    fn prime_shadow_slot(&self, device: &wgpu::Device) {
+        if self.ping_pong_shadows()
+            && let Ok(slot) = ShadowSlot::new(device, &self.blend_snapshot, self.target)
+        {
+            let _ = self.shadow_slot.set(slot);
+        }
     }
     /// An optional effect cannot run for this picture. The picture is drawn
     /// without it, and the log says so ([`crate::fault_log`]): failing the
@@ -1566,6 +1714,157 @@ impl GeometryView {
         self.attach_filter_texture(device)
     }
 
+    /// Give the view targets of `target`'s size while keeping its scene, the
+    /// scene's pipelines and material library, and the game's persistence
+    /// history and projector memory. Everything bound to the old targets is
+    /// rebound or dropped, so the view draws what a new view of this size
+    /// draws. A sample-count change is refused: it needs new pipelines. On
+    /// an error the view keeps its old targets and still draws at that size.
+    pub(crate) fn resize_targets(
+        &mut self,
+        device: &wgpu::Device,
+        target: CaptureTarget,
+    ) -> io::Result<()> {
+        if target == self.target {
+            return Ok(());
+        }
+        target.validate()?;
+        if target.sample_count != self.target.sample_count {
+            return Err(io::Error::other(format!(
+                "a change from {}x to {}x samples needs a new view",
+                self.target.sample_count, target.sample_count
+            )));
+        }
+        let started = std::env::var_os("LYCORIS_LAYOUT_PROBE").map(|_| std::time::Instant::now());
+        let previous = self.target;
+        // Caches rebuilt on their next use go before the new targets are
+        // made, so less of the old set is held while they are.
+        self.forget_size_bound_state(device);
+        let size = [target.width, target.height];
+        let built = crate::scene_pass::ordered_alpha_admission::scoped_attempt(device, || {
+            let (texture, views) = target_attachments(device, target);
+            let blend_snapshot = self
+                .blend_snapshot
+                .resized(device, size)
+                .map_err(|error| error.to_string())?;
+            let blend_sources =
+                BlendSources::new(device, &blend_snapshot, &views, target.sample_count)
+                    .map_err(|error| error.to_string())?;
+            Ok((texture, views, blend_snapshot, blend_sources))
+        });
+        let (texture, views, blend_snapshot, blend_sources) = built.map_err(|error| {
+            io::Error::other(format!(
+                "picture targets at {}x{}: {error}",
+                target.width, target.height
+            ))
+        })?;
+        self.target = target;
+        self.texture = texture;
+        self.views = views;
+        self.blend_snapshot = blend_snapshot;
+        self.blend_sources = blend_sources;
+        self.prime_shadow_slot(device);
+        // The filter-texture copy is the resolved target's size and samples
+        // it, so a new one is made, and registered when the scene names it.
+        self.filter_texture = None;
+        self.scene.forget_filter_texture();
+        if let Err(error) = self.attach_filter_texture(device) {
+            self.skip_effect("filter texture", &error);
+        }
+        // The depth of field is rebound to the new targets, or left out and
+        // rebuilt on its next use; it never stays bound to the old ones.
+        let dof = self.dof.get_mut().take();
+        let dof = match dof {
+            Some(pass) => match pass.into_resized(
+                device,
+                target.width,
+                target.height,
+                &self.views.resolved,
+                &self.views.depth_sample,
+            ) {
+                Ok(pass) => {
+                    *self.dof.get_mut() = Some(pass);
+                    "resized"
+                }
+                Err(error) => {
+                    self.skip_effect("depth of field", &error);
+                    "left out"
+                }
+            },
+            None => "none",
+        };
+        if let Some(started) = started {
+            eprintln!(
+                "LAYOUTTIMING resize {}x{} to {}x{} samples={} total={:.3}ms dof={dof}",
+                previous.width,
+                previous.height,
+                target.width,
+                target.height,
+                target.sample_count,
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        Ok(())
+    }
+
+    /// Reset what a resize cannot carry over: objects bound to the old
+    /// targets, or holding what was read at the old size. Each is rebuilt on
+    /// its next use. Every field is named, so a new one has to be sorted here.
+    fn forget_size_bound_state(&mut self, device: &wgpu::Device) {
+        let Self {
+            // Replaced by `resize_targets` once the new targets exist.
+            target: _,
+            texture: _,
+            views: _,
+            blend_snapshot: _,
+            blend_sources: _,
+            filter_texture: _,
+            dof: _,
+            // Independent of the target size.
+            triangles: _,
+            scene: _,
+            shadow_colour: _,
+            shadow_volume,
+            shadow_timing: _,
+            gpu_timing: _,
+            light_flare_pass: _,
+            display_alpha: _,
+            msaa_seed: _,
+            decoded_assets: _,
+            unresolved_assets: _,
+            // Follows the new size on its next use and keeps the game's history.
+            persistence_pass: _,
+            // Set for every picture.
+            myopia_state: _,
+            mosaic_state: _,
+            light_filters_state: _,
+            lens_flare_axis: _,
+            black_bar_rows: _,
+            frame_canvas: _,
+            picture_tick: _,
+            persistence_state: _,
+            persistence_advance: _,
+            defer_portraits: _,
+            // Bound to the old targets or read at the old size.
+            shadow_slot,
+            shadow_bindings,
+            shadow_batch_rows,
+            shadow_volumes,
+            wave_filter,
+            myopia_pass,
+            lens_flare_pass,
+            deferred_portraits,
+        } = self;
+        *shadow_slot = std::cell::OnceCell::new();
+        *shadow_bindings.get_mut() = Default::default();
+        shadow_batch_rows.get_mut().clear();
+        *shadow_volumes.get_mut() = shadow_volume.retained(device);
+        *wave_filter.get_mut() = None;
+        *myopia_pass.get_mut() = None;
+        *lens_flare_pass.get_mut() = None;
+        *deferred_portraits.get_mut() = None;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_scene_content(
         device: &wgpu::Device,
@@ -1698,79 +1997,17 @@ impl GeometryView {
                 shadow.parameters
             );
         }
-        let size = wgpu::Extent3d {
-            width: target.width,
-            height: target.height,
-            depth_or_array_layers: 1,
-        };
-        let make_texture = |label, format, samples, usage| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size,
-                mip_level_count: 1,
-                sample_count: samples,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats: &[],
-            })
-        };
-        let texture = make_texture(
-            "geometry view",
-            crate::scene_pass::COLOUR_FORMAT,
-            1,
-            wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC
-                // `dof_pass` composites into its own target and copies the
-                // answer back over the resolved frame, as the filter writes
-                // the frame buffer it read.
-                | wgpu::TextureUsages::COPY_DST,
-        );
-        let msaa = make_texture(
-            "geometry MSAA",
-            crate::scene_pass::COLOUR_FORMAT,
-            target.sample_count,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-        let shadow_msaa = make_texture(
-            "scene shadow MSAA",
-            crate::scene_pass::COLOUR_FORMAT,
-            target.sample_count,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-
-        let depth = make_texture(
-            "geometry depth",
-            crate::scene_pass::DEPTH_FORMAT,
-            target.sample_count,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
+        let (texture, views) = target_attachments(device, target);
         let shadow_volume = crate::shadow_volume::ShadowVolume::new(device, target.sample_count);
         let shadow_volumes = std::cell::RefCell::new(shadow_volume.retained(device));
-        let views = TargetViews {
-            resolved: texture.create_view(&Default::default()),
-            msaa: msaa.create_view(&Default::default()),
-            shadow: shadow_msaa.create_view(&Default::default()),
-            depth: depth.create_view(&Default::default()),
-            depth_sample: depth.create_view(&wgpu::TextureViewDescriptor {
-                aspect: wgpu::TextureAspect::DepthOnly,
-                ..Default::default()
-            }),
-        };
         let blend_snapshot = crate::scene_feedback::GsBlendSnapshot::new(
             device,
             scene.feedback_layout(),
             [target.width, target.height],
             target.sample_count,
         )?;
-        let blend_sources = BlendSources {
-            msaa: blend_snapshot.source_bind(device, &views.msaa)?,
-            shadow: blend_snapshot.source_bind(device, &views.shadow)?,
-            resolved: (target.sample_count == 1)
-                .then(|| blend_snapshot.source_bind(device, &views.resolved))
-                .transpose()?,
-        };
+        let blend_sources =
+            BlendSources::new(device, &blend_snapshot, &views, target.sample_count)?;
         let mut result = Self {
             target,
             texture,
@@ -1781,6 +2018,7 @@ impl GeometryView {
             views,
             blend_snapshot,
             blend_sources,
+            shadow_slot: std::cell::OnceCell::new(),
             shadow_colour: shadow_colour(device, queue, admission, target.sample_count),
             shadow_volume,
             shadow_bindings: std::cell::RefCell::default(),
@@ -1809,6 +2047,7 @@ impl GeometryView {
             deferred_portraits: std::cell::RefCell::new(None),
             msaa_seed: std::cell::RefCell::new(None),
         };
+        result.prime_shadow_slot(device);
         result.attach_filter_texture(device)?;
         // Playback immediately submits its own selected camera. The inspection
         // draw would never be shown and must not add a second full pass at
@@ -1876,7 +2115,7 @@ impl GeometryView {
         queue: &wgpu::Queue,
         request: &FrameRequest<'_>,
     ) -> io::Result<()> {
-        let (clip, view_matrix, shadows) = (request.clip, request.view, request.shadows);
+        let (clip, view_matrix, mut shadows) = (request.clip, request.view, request.shadows);
         if let Some([x, y, width, height]) = request.viewport
             && (width == 0
                 || height == 0
@@ -1896,6 +2135,19 @@ impl GeometryView {
             return Err(io::Error::other(
                 "shadow submission uses a stale receiver transform",
             ));
+        }
+        // The ping-pong shadow pass needs colour slot one. When it cannot be
+        // created, this picture is drawn without its shadows, decided before
+        // anything picks the colour attachment for them.
+        let mut shadow_slot = self.shadow_slot.get();
+        if shadow_slot.is_none() && !shadows.is_empty() && self.ping_pong_shadows() {
+            match self.shadow_slot_one(device) {
+                Ok(slot) => shadow_slot = Some(slot),
+                Err(error) => {
+                    self.skip_effect("shadows", &error);
+                    shadows = &[];
+                }
+            }
         }
         let restrict = |pass: &mut wgpu::RenderPass<'_>| {
             if let Some([x, y, width, height]) = request.viewport {
@@ -2329,7 +2581,6 @@ impl GeometryView {
                 )?;
             }
         }
-        let shadow_view = &self.views.shadow;
         self.scene.encode_projected_shadows(
             device,
             &mut encoder,
@@ -2353,7 +2604,9 @@ impl GeometryView {
             &self.shadow_volume,
             crate::shadow_pass::SceneTargets {
                 scissor: request.viewport,
-                colour: [msaa_view, shadow_view],
+                // Without slot one the batches take the single fetched pass,
+                // which never touches it, or there are none.
+                colour: [msaa_view, shadow_slot.map_or(msaa_view, |one| &one.view)],
                 resolved: view,
                 depth: depth_view,
                 viewport: Some([self.target.width, self.target.height]),
@@ -2372,10 +2625,11 @@ impl GeometryView {
                     .as_ref()
                     .ok_or_else(|| io::Error::other("single-sample blend source absent"))?,
             )
-        } else if slot == 0 {
-            (msaa_view, &self.blend_sources.msaa)
         } else {
-            (shadow_view, &self.blend_sources.shadow)
+            match shadow_slot {
+                Some(one) if slot != 0 => (&one.view, &one.source),
+                _ => (msaa_view, &self.blend_sources.msaa),
+            }
         };
         if split {
             // Map admission appends a stencil-clear object after the shadow
@@ -2667,8 +2921,7 @@ impl GeometryView {
                 .as_ref()
                 .is_some_and(lycoris_engine::depth_of_field::FocusDepthState::active);
         if filter_before_bustup {
-            let continuation =
-                multisampled.then_some(if slot == 0 { msaa_view } else { shadow_view });
+            let continuation = multisampled.then_some(continued_view);
             self.gpu_timing.borrow_mut().end(&mut encoder, gpu_sample);
             let world = encoder.finish()?;
             if crate::dof_pass::coalesce_submit_by_environment() {

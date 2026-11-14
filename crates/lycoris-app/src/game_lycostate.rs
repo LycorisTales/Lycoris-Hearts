@@ -673,6 +673,7 @@ impl Game {
         );
         self.presenter
             .set_overlay(Some(Arc::new(overlay)), Some(runtime.overlay_channel()));
+        runtime.set_texture_filtering(self.presenter.texture_filtering);
         self.settings_refresh_picture = None;
         self.settings_picture_refresh = None;
         self.runtime_generation = self.runtime_generation.saturating_add(1);

@@ -29,7 +29,7 @@ use std::{
     process::{Child, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -55,7 +55,18 @@ pub struct FrameSurface {
     last_presentation: Option<Instant>,
     /// Consecutive acquisitions that returned no image, for the cadence probe.
     skipped_acquires: u32,
+    /// The last acquisition answered `Occluded`: the system says no part of
+    /// the window can be seen. Timeouts and lost or outdated surfaces leave it.
+    occluded: bool,
+    /// The drawable size and scale last written to the log.
+    logged_drawable: Option<([u32; 2], u64)>,
     gpu_timing: crate::geometry_view::gpu_timing::GpuTiming,
+    /// Paints so far; the cadence probe's rows name each frame by it.
+    paint_serial: u64,
+    /// The last acquisition's outcome, as the cadence probe names it.
+    last_acquire: &'static str,
+    /// Runs finished-work callbacks while the cadence probe is on.
+    _work_poller: Option<WorkPoller>,
 }
 
 /// Pixels copied from the submitted post-egui surface, then read back only
@@ -221,6 +232,7 @@ impl FrameSurface {
         let composition_probe = composition_probe
             .then(DwmCompositionProbe::start)
             .transpose()?;
+        let work_poller = WorkPoller::start(&render.device);
         let mut result = Self {
             render,
             surface,
@@ -240,7 +252,12 @@ impl FrameSurface {
             manual_readback_result: None,
             last_presentation: None,
             skipped_acquires: 0,
+            occluded: false,
+            logged_drawable: None,
             gpu_timing: Default::default(),
+            paint_serial: 0,
+            last_acquire: "none",
+            _work_poller: work_poller,
         };
         result.prepare()?;
         Ok(result)
@@ -264,6 +281,24 @@ impl FrameSurface {
 
     pub fn supported_present_modes(&self) -> &[wgpu::PresentMode] {
         &self.supported_present_modes
+    }
+
+    /// The configured drawable size in pixels.
+    pub fn drawable_size(&self) -> [u32; 2] {
+        [self.configuration.width, self.configuration.height]
+    }
+
+    /// Whether the last acquisition was refused because the system reports
+    /// the window as not visible (macOS: another Space, minimised, hidden or
+    /// fully covered). Cleared by the next acquisition that returns an image.
+    pub fn reports_occluded(&self) -> bool {
+        self.occluded
+    }
+
+    /// The last acquisition's outcome (`success`, `timeout`, `occluded`,
+    /// `unready` and so on), kept while the cadence probe is on.
+    pub fn last_acquire(&self) -> &'static str {
+        self.last_acquire
     }
 
     /// DWM's desktop-composition refresh counter. This is evidence about the
@@ -480,6 +515,8 @@ impl FrameSurface {
         self.surface
             .configure(&self.render.device, &self.configuration);
         self.diagnostics.check()?;
+        // Only its resolve into the frame is kept: on tile GPUs (Apple) the
+        // samples never leave tile memory.
         self.multisample = (self.samples > 1).then(|| {
             self.render
                 .device
@@ -494,13 +531,35 @@ impl FrameSurface {
                     sample_count: self.samples,
                     dimension: wgpu::TextureDimension::D2,
                     format: self.configuration.format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
                     view_formats: &[],
                 })
                 .create_view(&Default::default())
         });
         self.reconfigure = false;
-        self.diagnostics.check()
+        self.diagnostics.check()?;
+        self.log_drawable();
+        Ok(())
+    }
+
+    /// One line each time the drawable's size or scale changes, so a log
+    /// shows what the window really draws at (full screen included).
+    fn log_drawable(&mut self) {
+        let size = [self.configuration.width, self.configuration.height];
+        let scale = self.window.scale_factor();
+        if self.logged_drawable == Some((size, scale.to_bits())) {
+            return;
+        }
+        self.logged_drawable = Some((size, scale.to_bits()));
+        eprintln!(
+            "window.surface: drawable {}x{} at scale {scale:.2} ({}x{} points), UI samples {}",
+            size[0],
+            size[1],
+            (f64::from(size[0]) / scale).round(),
+            (f64::from(size[1]) / scale).round(),
+            self.samples
+        );
     }
 
     pub fn resize(&mut self, width: u32, height: u32) {
@@ -544,6 +603,7 @@ impl FrameSurface {
     /// A skipped surface attempt cannot acknowledge a picture as shown.
     pub fn acquire(&mut self) -> Result<Option<wgpu::SurfaceTexture>, String> {
         if !self.prepare()? {
+            self.last_acquire = "unready";
             return Ok(None);
         }
         let started = Instant::now();
@@ -551,14 +611,20 @@ impl FrameSurface {
         self.probe_acquire(&frame, started);
         self.diagnostics.check()?;
         match frame {
-            wgpu::CurrentSurfaceTexture::Success(frame) => Ok(Some(frame)),
+            wgpu::CurrentSurfaceTexture::Success(frame) => {
+                self.occluded = false;
+                Ok(Some(frame))
+            }
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                self.occluded = false;
                 self.reconfigure = true;
                 Ok(Some(frame))
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+            wgpu::CurrentSurfaceTexture::Occluded => {
+                self.occluded = true;
                 Ok(None)
             }
+            wgpu::CurrentSurfaceTexture::Timeout => Ok(None),
             wgpu::CurrentSurfaceTexture::Outdated => {
                 self.reconfigure = true;
                 Ok(None)
@@ -603,6 +669,7 @@ impl FrameSurface {
             wgpu::CurrentSurfaceTexture::Lost => ("lost", false),
             wgpu::CurrentSurfaceTexture::Validation => ("validation", false),
         };
+        self.last_acquire = outcome;
         let skipped = self.skipped_acquires;
         self.skipped_acquires = if acquired {
             0
@@ -670,10 +737,14 @@ impl FrameSurface {
             ],
         );
         let target = frame.texture.create_view(&Default::default());
-        let (view, resolve_target) = self
+        // The multisampled attachment lives only inside this pass: it is
+        // resolved into the frame and its samples are discarded.
+        let (view, resolve_target, store) = self
             .multisample
             .as_ref()
-            .map_or((&target, None), |multisample| (multisample, Some(&target)));
+            .map_or((&target, None, wgpu::StoreOp::Store), |multisample| {
+                (multisample, Some(&target), wgpu::StoreOp::Discard)
+            });
         {
             let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("window egui paint"),
@@ -687,7 +758,7 @@ impl FrameSurface {
                             b: 0.05,
                             a: 1.0,
                         }),
-                        store: wgpu::StoreOp::Store,
+                        store,
                     },
                     depth_slice: None,
                 })],
@@ -796,6 +867,18 @@ impl FrameSurface {
         self.diagnostics.check()?;
         let submit_seconds = start.elapsed().as_secs_f64();
         let mut submission_seconds = submit_seconds;
+        self.paint_serial = self.paint_serial.wrapping_add(1);
+        let serial = self.paint_serial;
+        let probing = crate::metrics::cadence_probe::enabled();
+        if probing {
+            // `gpu_done`: this frame's GPU work was seen finished.
+            let submitted = Instant::now();
+            self.render.queue.on_submitted_work_done(move || {
+                crate::metrics::cadence_probe::record_bounded(&GPU_DONE_ROWS, "gpu_done", || {
+                    format!("{serial},{:.3}", submitted.elapsed().as_secs_f64() * 1000.0)
+                });
+            });
+        }
         // Preserve egui's free-after-submit lifetime rule.
         {
             let mut renderer = self.render.renderer.write();
@@ -804,6 +887,10 @@ impl FrameSurface {
             }
         }
         self.window.pre_present_notify();
+        if probing {
+            // Before the present: the drawable is only reachable until then.
+            probe_drawable_shown(&frame.texture, serial);
+        }
         let start = Instant::now();
         self.render.queue.present(frame);
         self.diagnostics.check()?;
@@ -811,11 +898,11 @@ impl FrameSurface {
         submission_seconds += present_seconds;
         let presented_at = Instant::now();
         crate::pass_timing::frame_presented();
-        if crate::metrics::cadence_probe::enabled() {
+        if probing {
             crate::metrics::cadence_probe::record(
                 "surface_submit_present",
                 &format!(
-                    "{},{:.6},{:.6}",
+                    "{},{:.6},{:.6},{serial}",
                     picture.map_or(-1i128, |(tick, _)| i128::from(tick)),
                     submit_seconds * 1000.0,
                     present_seconds * 1000.0
@@ -858,6 +945,86 @@ impl FrameSurface {
         }
         self.diagnostics.check()?;
         Ok(submission_seconds)
+    }
+}
+
+/// Rows written by GPU and display callbacks, each kind under its own bound.
+static GPU_DONE_ROWS: AtomicU32 = AtomicU32::new(0);
+#[cfg(target_vendor = "apple")]
+static DRAWABLE_SHOWN_ROWS: AtomicU32 = AtomicU32::new(0);
+
+/// `drawable_shown,ms,serial,drawable,shown_ms,after_present_ms` once the
+/// system has shown this frame's drawable; -1,-1 when it dropped it unshown.
+/// `shown_ms` is on the probe clock.
+#[cfg(target_vendor = "apple")]
+fn probe_drawable_shown(texture: &wgpu::Texture, serial: u64) {
+    let presented_ms = crate::metrics::cadence_probe::now_ms();
+    lycoris_platform::metal::when_drawable_shown(texture, move |drawable, after| {
+        crate::metrics::cadence_probe::record_bounded(
+            &DRAWABLE_SHOWN_ROWS,
+            "drawable_shown",
+            || match after {
+                Some(seconds) => format!(
+                    "{serial},{drawable},{:.3},{:.3}",
+                    presented_ms + seconds * 1000.0,
+                    seconds * 1000.0
+                ),
+                None => format!("{serial},{drawable},-1,-1"),
+            },
+        );
+    });
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn probe_drawable_shown(_texture: &wgpu::Texture, _serial: u64) {}
+
+/// With the cadence probe on, runs finished-work callbacks about every
+/// millisecond on its own thread, so `gpu_done` lands when the GPU finishes
+/// even while the window thread waits for a drawable. Each pass is a
+/// non-blocking poll, which holds wgpu's locks only briefly; a waiting poll
+/// would hold them through the wait and stall presents.
+struct WorkPoller {
+    alive: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl WorkPoller {
+    fn start(device: &wgpu::Device) -> Option<Self> {
+        if !crate::metrics::cadence_probe::enabled() {
+            return None;
+        }
+        let device = device.clone();
+        let alive = Arc::new(AtomicBool::new(true));
+        let running = Arc::clone(&alive);
+        let spawned = std::thread::Builder::new()
+            .name("lycoris-gpu-done-probe".to_owned())
+            .spawn(move || {
+                while running.load(Ordering::Acquire) {
+                    let _ = device.poll(wgpu::PollType::Poll);
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+        let thread = match spawned {
+            Ok(thread) => thread,
+            Err(error) => {
+                // `gpu_done` rows then land at the window thread's own polls.
+                eprintln!("cadence probe: no GPU completion poller: {error}");
+                return None;
+            }
+        };
+        Some(Self {
+            alive,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for WorkPoller {
+    fn drop(&mut self) {
+        self.alive.store(false, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 }
 

@@ -9,19 +9,22 @@ publish.workspace = true
 windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
+# `metal::when_drawable_shown`: the block for a drawable's presented handler.
+block2 = "0.6.2"
 libc = "0.2"
-# The game's own wgpu (its features come from lycoris-app).
-wgpu = { version = "30.0.1", default-features = false }
+objc2 = "0.6.4"
+# `metal::when_drawable_shown`: a drawable's presented handler and time.
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-core-foundation", "MTLDrawable"] }
+# The game's own wgpu; `metal` lets `memory` reach the Metal device.
+wgpu = { version = "30.0.1", default-features = false, features = ["metal"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The Touch Bar (`touch_bar`).
-objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSBitmapImageRep", "NSButton", "NSCell", "NSControl", "NSCustomTouchBarItem", "NSGraphics", "NSImage", "NSImageRep", "NSImageView", "NSPopoverTouchBarItem", "NSResponder", "NSTouchBar", "NSTouchBarItem", "NSView", "NSWindow"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSGeometry", "NSObject", "NSSet", "NSString"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
-objc2 = "0.6.4"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSError", "NSEnumerator", "NSSet", "NSString", "NSURL", "NSValue"] }
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-uniform-type-identifiers", "UIApplication", "UIDocumentPickerViewController", "UIFeedbackGenerator", "UIImpactFeedbackGenerator", "objc2-core-foundation", "UIResponder", "UIScene", "UISceneOptions", "UIScreen", "UISceneSession", "UIView", "UIViewController", "UIWindow", "UIWindowScene"] }
 objc2-uniform-type-identifiers = { version = "0.3.2", default-features = false, features = ["std", "UTType", "UTCoreTypes"] }

@@ -231,21 +231,7 @@ impl DofPass {
         // Invalid shader/pipeline creation must fail admission, rather than
         // silently dropping a later scene submission.
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let composite_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("depth of field composite"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let composite_view = composite_texture.create_view(&Default::default());
+        let (composite_texture, composite_view) = composite_target(device, format, width, height);
         let enhanced = crate::dof_enhanced::EnhancedPass::new(
             device, format, width, height, samples, source, depth,
         );
@@ -267,6 +253,61 @@ impl DofPass {
             samples,
             format,
             enhanced,
+            composite_texture,
+            composite_view,
+        })
+    }
+
+    /// This filter for a target of a new size, bound to that target's
+    /// `source` and `depth`. The old composite target is released before the
+    /// new one is made; the enhanced filter keeps its compiled programs when
+    /// they suit the new height. An error leaves no pass.
+    pub(crate) fn into_resized(
+        self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+        source: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) -> io::Result<Self> {
+        let probe = std::env::var_os("LYCORIS_UPLOAD_PROBE")
+            .is_some_and(|value| value == "1")
+            .then(Instant::now);
+        if width == 0 || height == 0 {
+            return Err(io::Error::other("depth of field needs a non-empty target"));
+        }
+        let Self {
+            samples,
+            format,
+            enhanced,
+            composite_texture,
+            composite_view,
+            ..
+        } = self;
+        drop(composite_view);
+        drop(composite_texture);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let (composite_texture, composite_view) = composite_target(device, format, width, height);
+        let resized = enhanced.resized(device, width, height, source, depth);
+        drop(enhanced);
+        if let Some(error) = pollster::block_on(validation.pop()) {
+            return Err(io::Error::other(format!(
+                "enhanced depth of field could not be resized: {error}"
+            )));
+        }
+        if let Some(start) = probe {
+            eprintln!(
+                "DOFTIMING resize width={width} height={height} samples={samples} total_ms={:.6}",
+                start.elapsed().as_secs_f64() * 1000.0,
+            );
+        }
+        Ok(Self {
+            gpu_timing: Default::default(),
+            width,
+            height,
+            samples,
+            format,
+            enhanced: resized,
             composite_texture,
             composite_view,
         })
@@ -387,6 +428,31 @@ impl DofPass {
         }
         Ok(())
     }
+}
+
+/// The private target the filter composites into before its copy back.
+fn composite_target(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("depth of field composite"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&Default::default());
+    (texture, view)
 }
 
 #[cfg(test)]

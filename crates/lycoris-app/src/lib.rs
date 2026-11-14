@@ -87,6 +87,7 @@ pub mod playtest_log;
 pub mod presentation;
 pub mod profile_model;
 pub mod projector_pass;
+pub(crate) mod redraw_probe;
 pub mod save_load_draw;
 pub mod save_load_fade;
 pub mod save_load_io;

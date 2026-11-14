@@ -388,3 +388,45 @@ fn stored_hemisphere_colours_rebuild_the_ambient_and_the_row() {
     let row = bindings.hemisphere.map(|hemisphere| hemisphere.colour);
     assert_eq!(row, Some([0.25, 0.25, 0.0]));
 }
+
+/// A forgotten FilterTexture capture leaves its slot pending until the next
+/// registration, which takes the same slot.
+#[test]
+fn a_forgotten_filter_texture_is_registered_again_in_its_slot() -> io::Result<()> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()));
+    let Ok(adapter) = adapter else {
+        return Ok(());
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        .map_err(io::Error::other)?;
+    let mut library = MaterialLibrary::new(&device, &queue, 1 << 20)?;
+    // Nothing names the slot yet, so nothing is pending.
+    library.forget_filter_texture();
+    assert!(!library.filter_texture_pending());
+    let slot = library.filter_texture_material()?;
+    let capture = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        })
+        .create_view(&Default::default());
+    library.register_filter_texture(&device, &capture)?;
+    assert!(!library.filter_texture_pending());
+    library.forget_filter_texture();
+    assert!(library.filter_texture_pending());
+    library.register_filter_texture(&device, &capture)?;
+    assert!(!library.filter_texture_pending());
+    assert_eq!(library.filter_texture_index(), Some(slot));
+    Ok(())
+}

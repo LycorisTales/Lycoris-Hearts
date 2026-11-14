@@ -428,6 +428,7 @@ impl super::Device {
             array_layers,
             mip_levels,
             copy_size,
+            drawable: None,
             _drop_guard: DropGuard::from_option(drop_callback),
         }
     }
@@ -600,6 +601,7 @@ impl crate::Device for super::Device {
                 mip_levels: desc.mip_level_count,
                 array_layers: desc.array_layer_count(),
                 copy_size: desc.copy_extent(),
+                drawable: None,
                 _drop_guard: None,
             })
         })

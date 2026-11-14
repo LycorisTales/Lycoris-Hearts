@@ -967,6 +967,106 @@ fn a_slot_that_changed_package_is_not_rewritable() {
     assert_ne!(key, content_key(&package(1, &first), Some(&moved), 0, 0));
 }
 
+/// A cold slot without a live pose continues from the previous picture's
+/// build of the same package, found at another index, and is taken whole
+/// with its island answers dropped. Left-out builds, builds over the budget
+/// and an unfinished seed are never continued from.
+#[test]
+fn a_cold_slot_continues_from_the_previous_picture() -> io::Result<()> {
+    let bytes = [0u8; 8];
+    let other = [0u8; 8];
+    let scene = package(1, &bytes);
+    let key = content_key(&scene, None, 0, 0);
+    let mut seed = PreparedSceneContent {
+        builds: vec![build(2, 6, 2, 1), build(1, 6, 2, 1)],
+        keys: vec![content_key(&package(2, &other), None, 0, 0), key],
+        valid: true,
+        ..Default::default()
+    };
+    seed.builds[1]
+        .uv_islands
+        .push(Some((uv_islands::Key::of(&[]), Vec::new())));
+    assert_eq!(seed.seed_source(0, &key, usize::MAX), Some(1));
+    assert_eq!(
+        seed.seed_source(0, &key, 5),
+        None,
+        "six vertices do not fit"
+    );
+
+    let mut cold = PreparedSceneContent::default();
+    cold.prepare_picture(
+        std::slice::from_ref(&scene),
+        &[],
+        None,
+        None,
+        SceneOptions::default(),
+        None,
+        Some(&seed),
+    )?;
+    assert!(cold.valid);
+    assert_eq!(cold.seeded_packages(), 1);
+    assert_eq!(cold.stats.unchanged, 1, "an equal key is taken whole");
+    assert_eq!(cold.keys, vec![key]);
+    assert_eq!(cold.builds[0].vertex_bytes, seed.builds[1].vertex_bytes);
+    assert_eq!(cold.builds[0].positions, seed.builds[1].positions);
+    assert_eq!(cold.builds[0].paint().len(), 2);
+    assert!(cold.builds[0].uv_islands.is_empty());
+
+    if let Some(plan) = seed.builds[1].plan.as_mut() {
+        plan.empty = true;
+    }
+    assert_eq!(seed.seed_source(0, &key, usize::MAX), None, "left out");
+    if let Some(plan) = seed.builds[1].plan.as_mut() {
+        plan.empty = false;
+    }
+    seed.valid = false;
+    assert_eq!(seed.seed_source(0, &key, usize::MAX), None, "unfinished");
+    Ok(())
+}
+
+/// A continued slot with a live pose is written whole even when its key is
+/// unchanged: its island answers and portrait camera follow this picture's
+/// pose, not the pose the previous picture's build first saw.
+#[test]
+fn a_continued_live_slot_is_written_whole() -> io::Result<()> {
+    let bytes = [0u8; 8];
+    let scene = package(1, &bytes);
+    let stored = lycoris_render::pose::ScenePose::stored();
+    let live = [Some(LivePlacement {
+        root: placement(0x1000, 4.0),
+        pose: &stored,
+        page: 0x1000,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    })];
+    let key = content_key(&scene, live[0].as_ref(), 0, 0);
+    let seed = PreparedSceneContent {
+        builds: vec![build(1, 6, 2, 1)],
+        keys: vec![key],
+        valid: true,
+        ..Default::default()
+    };
+    let mut cold = PreparedSceneContent::default();
+    cold.prepare_picture(
+        std::slice::from_ref(&scene),
+        &live,
+        None,
+        None,
+        SceneOptions::default(),
+        None,
+        Some(&seed),
+    )?;
+    assert_eq!(cold.seeded_packages(), 1);
+    assert_eq!(cold.stats.unchanged, 0, "a live slot is never taken whole");
+    assert_eq!(cold.keys, vec![key]);
+    assert!(
+        cold.builds[0].vertex_bytes.is_empty(),
+        "the slot was written from its own package bytes, not taken from the seed"
+    );
+    Ok(())
+}
+
 /// Assembly records where each package landed, and a splice writes back
 /// over exactly that range. The item splice is skipped when the plan was
 /// reused, because then only the vertices the submissions index moved.
@@ -1510,5 +1610,25 @@ fn scene_shader_validates_with_the_destination_alpha_entry_at_every_sample_count
             .unwrap_or_else(|error| panic!("{samples}x collector: {error}"));
         projected::projected_source(&scene_shader_source(samples), "projected_shadow.rows")
             .unwrap_or_else(|error| panic!("{samples}x projected: {error}"));
+    }
+}
+
+#[test]
+fn span_clears_load_into_the_first_pass_unless_a_capture_or_dx12_msaa_needs_their_own() {
+    for (backend, samples, separate) in [
+        (wgpu::Backend::Metal, 1, false),
+        (wgpu::Backend::Metal, 4, false),
+        (wgpu::Backend::Vulkan, 4, false),
+        (wgpu::Backend::Dx12, 1, false),
+        (wgpu::Backend::Dx12, 4, true),
+    ] {
+        assert_eq!(
+            keeps_separate_clear_pass(backend, samples),
+            separate,
+            "{backend:?} {samples}x"
+        );
+        assert_eq!(clear_in_first_group(false, separate), !separate);
+        // A first snapshot capture must read the cleared target.
+        assert!(!clear_in_first_group(true, separate));
     }
 }
