@@ -2,7 +2,7 @@
   "schema": 1,
   "target": "x86_64-pc-windows-msvc",
   "scope": "locked workspace default-feature graph, including build and development dependencies",
-  "cargo_lock_sha256": "1b039d4c35a730cfbe2d47bf73debef1c23801f6f19894a121c2ff579acf69f6",
+  "cargo_lock_sha256": "b15d39379781e03a462650ea984c11e7ae7c95075f118fca3e3b1a3be631c43e",
   "packages": [
     {
       "name": "ab_glyph",
@@ -308,6 +308,26 @@
       ]
     },
     {
+      "name": "base64",
+      "version": "0.23.1",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/marshallpierce/rust-base64",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "text_id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "ab499c75a0f0da8e0fe83bf9ba3a27e5c39705310f07107c6c66b69958d2401c",
+          "text_id": "ab499c75a0f0da8e0fe83bf9ba3a27e5c39705310f07107c6c66b69958d2401c"
+        }
+      ]
+    },
+    {
       "name": "bit-set",
       "version": "0.10.0",
       "declared_license": "Apache-2.0 OR MIT",
@@ -349,6 +369,26 @@
     },
     {
       "name": "bitflags",
+      "version": "1.3.2",
+      "declared_license": "MIT/Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/bitflags/bitflags",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "text_id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
+          "text_id": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ]
+    },
+    {
+      "name": "bitflags",
       "version": "2.13.1",
       "declared_license": "MIT OR Apache-2.0",
       "selected_license": null,
@@ -364,6 +404,26 @@
           "source": "LICENSE-MIT",
           "sha256": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb",
           "text_id": "6485b8ed310d3f0340bf1ad1f47645069ce4069dcc6bb46c7d5c6faf41de1fdb"
+        }
+      ]
+    },
+    {
+      "name": "bs58",
+      "version": "0.5.1",
+      "declared_license": "MIT/Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/Nullus157/bs58-rs",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "text_id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "42d3bf7e7d4d49d72c0555d14ed99c3ee7ce9ce3cbffbc38bbafe8c103f50969",
+          "text_id": "42d3bf7e7d4d49d72c0555d14ed99c3ee7ce9ce3cbffbc38bbafe8c103f50969"
         }
       ]
     },
@@ -474,6 +534,21 @@
           "source": "NOTICES.md",
           "sha256": "1e2b7ade3fb228130408b9990cae6a7618eb314c75aa0b164bfe485d9d9756ee",
           "text_id": "1e2b7ade3fb228130408b9990cae6a7618eb314c75aa0b164bfe485d9d9756ee"
+        }
+      ]
+    },
+    {
+      "name": "chrono",
+      "version": "0.4.45",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/chronotope/chrono",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE.txt",
+          "sha256": "946c9835d8034d24404f8cfec5f4654cee5dad17e944afc3d06d742cf2882831",
+          "text_id": "2200505ceae34bd9ff69176a068316956062b8827fe6b5bdb2746362ef638122"
         }
       ]
     },
@@ -689,6 +764,51 @@
       ]
     },
     {
+      "name": "darling",
+      "version": "0.24.1",
+      "declared_license": "MIT",
+      "selected_license": null,
+      "repository": "https://github.com/TedDriggs/darling",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE",
+          "sha256": "8ea93490d74a5a1b1af3ff71d786271b3f1e5f0bea79ac16e02ec533cef040d6",
+          "text_id": "8ea93490d74a5a1b1af3ff71d786271b3f1e5f0bea79ac16e02ec533cef040d6"
+        }
+      ]
+    },
+    {
+      "name": "darling_core",
+      "version": "0.24.1",
+      "declared_license": "MIT",
+      "selected_license": null,
+      "repository": "https://github.com/TedDriggs/darling",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE",
+          "sha256": "8ea93490d74a5a1b1af3ff71d786271b3f1e5f0bea79ac16e02ec533cef040d6",
+          "text_id": "8ea93490d74a5a1b1af3ff71d786271b3f1e5f0bea79ac16e02ec533cef040d6"
+        }
+      ]
+    },
+    {
+      "name": "darling_macro",
+      "version": "0.24.1",
+      "declared_license": "MIT",
+      "selected_license": null,
+      "repository": "https://github.com/TedDriggs/darling",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE",
+          "sha256": "8ea93490d74a5a1b1af3ff71d786271b3f1e5f0bea79ac16e02ec533cef040d6",
+          "text_id": "8ea93490d74a5a1b1af3ff71d786271b3f1e5f0bea79ac16e02ec533cef040d6"
+        }
+      ]
+    },
+    {
       "name": "dasp_sample",
       "version": "0.11.0",
       "declared_license": "MIT OR Apache-2.0",
@@ -707,6 +827,86 @@
           "sha256": "b1d6df41ed3aa96806e74c729444d7c121d90e6660a6aed01d298e03fde475a0",
           "text_id": "b1d6df41ed3aa96806e74c729444d7c121d90e6660a6aed01d298e03fde475a0",
           "source_url": "https://raw.githubusercontent.com/RustAudio/dasp/97c3bb9b2363c0b46ac1633858bf1054fd02a980/LICENSE-MIT"
+        }
+      ]
+    },
+    {
+      "name": "defmt",
+      "version": "1.2.0",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/knurling-rs/defmt",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90",
+          "text_id": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "2710a622a896bba67356913d4d0492cab5465f61b2ecce6d880aeb483834fb50",
+          "text_id": "0d17b75c1867fd568bcbb735f329d0d4253846c4b756a65e4d440c1e4bd59187"
+        }
+      ]
+    },
+    {
+      "name": "defmt-macros",
+      "version": "1.2.0",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/knurling-rs/defmt",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90",
+          "text_id": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "2710a622a896bba67356913d4d0492cab5465f61b2ecce6d880aeb483834fb50",
+          "text_id": "0d17b75c1867fd568bcbb735f329d0d4253846c4b756a65e4d440c1e4bd59187"
+        }
+      ]
+    },
+    {
+      "name": "defmt-parser",
+      "version": "1.1.0",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/knurling-rs/defmt",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90",
+          "text_id": "8173d5c29b4f956d532781d2b86e4e30f83e6b7878dce18c919451d6ba707c90"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "2710a622a896bba67356913d4d0492cab5465f61b2ecce6d880aeb483834fb50",
+          "text_id": "0d17b75c1867fd568bcbb735f329d0d4253846c4b756a65e4d440c1e4bd59187"
+        }
+      ]
+    },
+    {
+      "name": "deranged",
+      "version": "0.5.9",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/jhpratt/deranged",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-Apache",
+          "sha256": "edd65bdd88957a205c47d53fa499eed8865a70320f0f03f6391668cb304ea376",
+          "text_id": "edd65bdd88957a205c47d53fa499eed8865a70320f0f03f6391668cb304ea376"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "231c837c45eb53f108fb48929e488965bc4fcc14e9ea21d35f50e6b99d98685b",
+          "text_id": "231c837c45eb53f108fb48929e488965bc4fcc14e9ea21d35f50e6b99d98685b"
         }
       ]
     },
@@ -767,6 +967,26 @@
           "source": "LICENSE-LIBM-MIT",
           "sha256": "9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997",
           "text_id": "9eff396a99bafd208e7126602420d6864f6066c08b84485a5b032320a9c01997"
+        }
+      ]
+    },
+    {
+      "name": "dyn-clone",
+      "version": "1.0.20",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/dtolnay/dyn-clone",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "text_id": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "text_id": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
         }
       ]
     },
@@ -1286,6 +1506,26 @@
     },
     {
       "name": "hashbrown",
+      "version": "0.12.3",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/rust-lang/hashbrown",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "text_id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2",
+          "text_id": "ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2"
+        }
+      ]
+    },
+    {
+      "name": "hashbrown",
       "version": "0.16.1",
       "declared_license": "MIT OR Apache-2.0",
       "selected_license": null,
@@ -1341,6 +1581,26 @@
           "source": "LICENSE-MIT",
           "sha256": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0",
           "text_id": "7b63ecd5f1902af1b63729947373683c32745c16a10e8e6292e2e2dcd7e90ae0"
+        }
+      ]
+    },
+    {
+      "name": "hex",
+      "version": "0.4.3",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/KokaKiwi/rust-hex",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+          "text_id": "b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "f7bdb3426d045cd50efd4953026e3eb5a83d0199f458a075602611b9344da5b9",
+          "text_id": "f7bdb3426d045cd50efd4953026e3eb5a83d0199f458a075602611b9344da5b9"
         }
       ]
     },
@@ -1450,6 +1710,21 @@
       ]
     },
     {
+      "name": "ident_case",
+      "version": "1.0.1",
+      "declared_license": "MIT/Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/TedDriggs/ident_case",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE",
+          "sha256": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1",
+          "text_id": "508a77d2e7b51d98adeed32648ad124b7b30241a8e70b2e72c99f92d8e5874d1"
+        }
+      ]
+    },
+    {
       "name": "idna",
       "version": "1.1.0",
       "declared_license": "MIT OR Apache-2.0",
@@ -1506,6 +1781,26 @@
           "source": "LICENSE-MIT",
           "sha256": "c77a4cf9da729987d0fe7ccd811e3bd27393914ddf3d23467c18cc22954513b3",
           "text_id": "c77a4cf9da729987d0fe7ccd811e3bd27393914ddf3d23467c18cc22954513b3"
+        }
+      ]
+    },
+    {
+      "name": "indexmap",
+      "version": "1.9.3",
+      "declared_license": "Apache-2.0 OR MIT",
+      "selected_license": null,
+      "repository": "https://github.com/bluss/indexmap",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "text_id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "ecc269ef87fd38a1d98e30bfac9ba964a9dbd9315c3770fed98d4d7cb5882055",
+          "text_id": "ecc269ef87fd38a1d98e30bfac9ba964a9dbd9315c3770fed98d4d7cb5882055"
         }
       ]
     },
@@ -1586,6 +1881,106 @@
           "source": "LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
           "text_id": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "jiff",
+      "version": "0.2.39",
+      "declared_license": "Unlicense OR MIT",
+      "selected_license": null,
+      "repository": "https://github.com/BurntSushi/jiff",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "COPYING",
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "text_id": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "text_id": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+        },
+        {
+          "source": "UNLICENSE",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "text_id": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+        }
+      ]
+    },
+    {
+      "name": "jiff-core",
+      "version": "0.1.2",
+      "declared_license": "Unlicense OR MIT",
+      "selected_license": null,
+      "repository": "https://github.com/BurntSushi/jiff",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "COPYING",
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "text_id": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "text_id": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+        },
+        {
+          "source": "UNLICENSE",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "text_id": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+        }
+      ]
+    },
+    {
+      "name": "jiff-tzdb",
+      "version": "0.1.9",
+      "declared_license": "Unlicense OR MIT",
+      "selected_license": null,
+      "repository": "https://github.com/BurntSushi/jiff",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "COPYING",
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "text_id": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "text_id": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+        },
+        {
+          "source": "UNLICENSE",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "text_id": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
+        }
+      ]
+    },
+    {
+      "name": "jiff-tzdb-platform",
+      "version": "0.1.3",
+      "declared_license": "Unlicense OR MIT",
+      "selected_license": null,
+      "repository": "https://github.com/BurntSushi/jiff",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "COPYING",
+          "sha256": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f",
+          "text_id": "01c266bced4a434da0051174d6bee16a4c82cf634e2679b6155d40d75012390f"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f",
+          "text_id": "0f96a83840e146e43c0ec96a22ec1f392e0680e6c1226e6f3ba87e0740af850f"
+        },
+        {
+          "source": "UNLICENSE",
+          "sha256": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c",
+          "text_id": "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
         }
       ]
     },
@@ -1900,6 +2295,26 @@
       ]
     },
     {
+      "name": "num-conv",
+      "version": "0.2.2",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/jhpratt/num-conv",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-Apache",
+          "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "text_id": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "e2e245f2b566d0bfafb0f6a04c16b82d710c4e6e7d799e39bb4ef6e541b85b98",
+          "text_id": "e2e245f2b566d0bfafb0f6a04c16b82d710c4e6e7d799e39bb4ef6e541b85b98"
+        }
+      ]
+    },
+    {
       "name": "num-traits",
       "version": "0.2.19",
       "declared_license": "MIT OR Apache-2.0",
@@ -2165,6 +2580,26 @@
       ]
     },
     {
+      "name": "powerfmt",
+      "version": "0.2.1",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/jhpratt/powerfmt",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-Apache",
+          "sha256": "155420c6403d4e0fca34105e3c03fdd6939b64c393c7ec6f95f5b72c5474eab0",
+          "text_id": "155420c6403d4e0fca34105e3c03fdd6939b64c393c7ec6f95f5b72c5474eab0"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "070dbc7dda03a29296f2d58bdb9b7331af90f2abc9f31df22875d1eabaf29852",
+          "text_id": "070dbc7dda03a29296f2d58bdb9b7331af90f2abc9f31df22875d1eabaf29852"
+        }
+      ]
+    },
+    {
       "name": "presser",
       "version": "0.3.1",
       "declared_license": "MIT OR Apache-2.0",
@@ -2372,6 +2807,46 @@
       ]
     },
     {
+      "name": "ref-cast",
+      "version": "1.0.27",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/dtolnay/ref-cast",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "text_id": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "text_id": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "ref-cast-impl",
+      "version": "1.0.27",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/dtolnay/ref-cast",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
+          "text_id": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
+          "text_id": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
       "name": "renderdoc-sys",
       "version": "1.1.0",
       "declared_license": "MIT OR Apache-2.0",
@@ -2388,6 +2863,36 @@
           "source": "LICENSE-MIT",
           "sha256": "24b2f2eff5a7622e87162823e260f00c6dfbce0e26d585d3d28c785f1edc80ed",
           "text_id": "24b2f2eff5a7622e87162823e260f00c6dfbce0e26d585d3d28c785f1edc80ed"
+        }
+      ]
+    },
+    {
+      "name": "rmp",
+      "version": "0.8.15",
+      "declared_license": "MIT",
+      "selected_license": null,
+      "repository": "https://github.com/3Hren/msgpack-rust",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE",
+          "sha256": "979d35e1d157289100ba2a7eb13fffe4e7a1b93506c755c4c66890918e467c4e",
+          "text_id": "979d35e1d157289100ba2a7eb13fffe4e7a1b93506c755c4c66890918e467c4e"
+        }
+      ]
+    },
+    {
+      "name": "rmp-serde",
+      "version": "1.3.1",
+      "declared_license": "MIT",
+      "selected_license": null,
+      "repository": "https://github.com/3Hren/msgpack-rust",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE",
+          "sha256": "979d35e1d157289100ba2a7eb13fffe4e7a1b93506c755c4c66890918e467c4e",
+          "text_id": "979d35e1d157289100ba2a7eb13fffe4e7a1b93506c755c4c66890918e467c4e"
         }
       ]
     },
@@ -2448,6 +2953,36 @@
           "source": "LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
           "text_id": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "schemars",
+      "version": "0.9.0",
+      "declared_license": "MIT",
+      "selected_license": null,
+      "repository": "https://github.com/GREsau/schemars",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE",
+          "sha256": "1954992a2b32e8a2af24a4c11b726902e344c1934b947a77f04d404908f8db30",
+          "text_id": "1954992a2b32e8a2af24a4c11b726902e344c1934b947a77f04d404908f8db30"
+        }
+      ]
+    },
+    {
+      "name": "schemars",
+      "version": "1.2.3",
+      "declared_license": "MIT",
+      "selected_license": null,
+      "repository": "https://github.com/GREsau/schemars",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE",
+          "sha256": "1954992a2b32e8a2af24a4c11b726902e344c1934b947a77f04d404908f8db30",
+          "text_id": "1954992a2b32e8a2af24a4c11b726902e344c1934b947a77f04d404908f8db30"
         }
       ]
     },
@@ -2563,6 +3098,46 @@
           "source": "LICENSE-MIT",
           "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3",
           "text_id": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
+      "name": "serde_with",
+      "version": "3.24.0",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/jonasbb/serde_with/",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "text_id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545",
+          "text_id": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545"
+        }
+      ]
+    },
+    {
+      "name": "serde_with_macros",
+      "version": "3.24.0",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/jonasbb/serde_with/",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+          "text_id": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545",
+          "text_id": "7576269ea71f767b99297934c0b2367532690f8c4badc695edf8e04ab6a1e545"
         }
       ]
     },
@@ -2828,6 +3403,66 @@
       ]
     },
     {
+      "name": "time",
+      "version": "0.3.55",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/time-rs/time",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-Apache",
+          "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "text_id": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc",
+          "text_id": "2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc"
+        }
+      ]
+    },
+    {
+      "name": "time-core",
+      "version": "0.1.9",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/time-rs/time",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-Apache",
+          "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "text_id": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc",
+          "text_id": "2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc"
+        }
+      ]
+    },
+    {
+      "name": "time-macros",
+      "version": "0.2.32",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/time-rs/time",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-Apache",
+          "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+          "text_id": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+        },
+        {
+          "source": "LICENSE-MIT",
+          "sha256": "2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc",
+          "text_id": "2537228d9a1b44a5dc595241349cae7090b326c8de165aaf89bfddef4a00d0fc"
+        }
+      ]
+    },
+    {
       "name": "tinystr",
       "version": "0.8.4",
       "declared_license": "Unicode-3.0",
@@ -2839,6 +3474,31 @@
           "source": "LICENSE",
           "sha256": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2",
           "text_id": "f367c1b8e1aa262435251e442901da4607b4650e0e63a026f5044473ecfb90f2"
+        }
+      ]
+    },
+    {
+      "name": "tinyvec",
+      "version": "1.13.3",
+      "declared_license": "Zlib OR Apache-2.0 OR MIT",
+      "selected_license": null,
+      "repository": "https://github.com/Lokathor/tinyvec",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "LICENSE-APACHE.md",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "text_id": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "source": "LICENSE-MIT.md",
+          "sha256": "fd80a26fbb3f644af1fa994134446702932968519797227e07a1368dea80f0bc",
+          "text_id": "fd80a26fbb3f644af1fa994134446702932968519797227e07a1368dea80f0bc"
+        },
+        {
+          "source": "LICENSE-ZLIB.md",
+          "sha256": "84b34dd7608f7fb9b17bd588a6bf392bf7de504e2716f024a77d89f1b145a151",
+          "text_id": "84b34dd7608f7fb9b17bd588a6bf392bf7de504e2716f024a77d89f1b145a151"
         }
       ]
     },
@@ -3633,6 +4293,26 @@
       ]
     },
     {
+      "name": "windows-sys",
+      "version": "0.61.2",
+      "declared_license": "MIT OR Apache-2.0",
+      "selected_license": null,
+      "repository": "https://github.com/microsoft/windows-rs",
+      "source": "crates.io",
+      "notices": [
+        {
+          "source": "license-apache-2.0",
+          "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+          "text_id": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
+        },
+        {
+          "source": "license-mit",
+          "sha256": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383",
+          "text_id": "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+        }
+      ]
+    },
+    {
       "name": "windows-targets",
       "version": "0.52.6",
       "declared_license": "MIT OR Apache-2.0",
@@ -4022,8 +4702,8 @@
     },
     {
       "source": "vendor/wgpu-hal-30.0.1/PATCHES.md",
-      "sha256": "2059d26f30653a217d60c565799403cfeb0772bc52a460217dc5589c4aad8fc4",
-      "text_id": "2059d26f30653a217d60c565799403cfeb0772bc52a460217dc5589c4aad8fc4"
+      "sha256": "f16d387a4f9eb31c8f94ef64537ced349067fa28b2a20a36123a3db15085afda",
+      "text_id": "f16d387a4f9eb31c8f94ef64537ced349067fa28b2a20a36123a3db15085afda"
     }
   ],
   "rust_standard_library": {

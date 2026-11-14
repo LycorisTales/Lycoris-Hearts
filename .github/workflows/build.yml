@@ -1,10 +1,17 @@
-# Release builds of the game for Windows, macOS and iOS, started by hand:
-# Actions tab -> Build -> Run workflow. Nothing here runs on push or pull
-# request. Each run uploads three downloads, kept for 7 days:
+# Release builds of the game for Windows, macOS and iOS, started by hand
+# (Actions tab -> Build -> Run workflow) or by the Release workflow. Nothing
+# here runs on push or pull request. Each run uploads three downloads, kept
+# for 7 days:
 #
-#   lycoris-tales-windows-<run>  LycorisTales.exe
-#   lycoris-tales-macos-<run>    Lycoris Tales.app (zipped, ad-hoc signed)
-#   lycoris-tales-ios-<run>      Lycoris Tales.ipa (unsigned; sign with Feather)
+#   lycoris-tales-windows-<run>  LycorisTales.exe and the licence notices
+#   lycoris-tales-macos-<run>    Lycoris Tales.app (ad-hoc signed) and the
+#                                licence notices, zipped
+#   lycoris-tales-ios-<run>      Lycoris Tales.ipa (unsigned; sign with
+#                                Feather), the notices inside the app
+#
+# The licence notices are generated for each platform's own target at build
+# time (tools/license-notices.py), so every package lists the dependencies
+# compiled into it.
 #
 # In a private repository every minute is billed against the account's
 # included Actions usage, and a macOS minute costs about six Windows minutes,
@@ -13,13 +20,15 @@ name: Build
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
-# A second run of the same branch replaces one still in progress.
+# A second run of the same branch replaces one still in progress. The
+# workflow name keeps a Release run's builds out of a manual run's group.
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -34,7 +43,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # rust-toolchain.toml names the toolchain.
       - name: Rust toolchain
@@ -42,20 +51,27 @@ jobs:
           rustup toolchain install
           rustc --version
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: windows-release
 
       - name: Build
         run: cargo build --release --locked -p lycoris-app --bin LycorisTales
 
+      # The notice tool reads every dependency's sources offline.
+      - name: Licence notices
+        run: |
+          cargo fetch --locked
+          python tools/license-notices.py --target x86_64-pc-windows-msvc
+
       - name: Package
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/LycorisTales.exe dist/
+          New-Item -ItemType Directory -Force dist/licensing | Out-Null
+          Copy-Item target/release/LycorisTales.exe, LICENSE, THIRD_PARTY_LICENSES.md dist/
+          Copy-Item -Recurse licensing/rust dist/licensing/
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lycoris-tales-windows-${{ github.run_number }}
           path: dist/
@@ -71,7 +87,7 @@ jobs:
       # below finds it.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Rust toolchain
         run: |
@@ -80,7 +96,7 @@ jobs:
           rustc --version
           xcodebuild -version
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: apple-release
 
@@ -91,21 +107,38 @@ jobs:
         run: bash platform/apple/ios/build-ipa.sh
 
       # The artifact upload drops executable bits and symlinks, so the app
-      # travels inside a zip that keeps them (and its signature).
+      # travels inside a zip that keeps them (and its signature). The IPA is
+      # unsigned, so the notices can be added to its app afterwards.
       - name: Package
         run: |
-          mkdir -p dist/macos dist/ios
-          ditto -c -k --keepParent "target/bundle/Lycoris Tales.app" "dist/macos/Lycoris Tales macOS.zip"
-          cp "target/ipa/Lycoris Tales.ipa" dist/ios/
+          set -euo pipefail
+          cargo fetch --locked
+          notices() {
+            mkdir -p "$1/licensing"
+            cp LICENSE THIRD_PARTY_LICENSES.md "$1/"
+            cp -R licensing/rust "$1/licensing/"
+          }
 
-      - uses: actions/upload-artifact@v7
+          python3 tools/license-notices.py --target aarch64-apple-darwin
+          mkdir -p "stage/macos/Lycoris Tales" dist/macos
+          ditto "target/bundle/Lycoris Tales.app" "stage/macos/Lycoris Tales/Lycoris Tales.app"
+          notices "stage/macos/Lycoris Tales"
+          ditto -c -k --keepParent "stage/macos/Lycoris Tales" "dist/macos/Lycoris Tales macOS.zip"
+
+          python3 tools/license-notices.py --target aarch64-apple-ios
+          mkdir -p dist/ios
+          cp "target/ipa/Lycoris Tales.ipa" dist/ios/
+          notices "stage/ios/Payload/Lycoris Tales.app/Licenses"
+          (cd stage/ios && zip -qry "$GITHUB_WORKSPACE/dist/ios/Lycoris Tales.ipa" "Payload/Lycoris Tales.app/Licenses")
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lycoris-tales-macos-${{ github.run_number }}
           path: dist/macos/
           if-no-files-found: error
           retention-days: 7
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lycoris-tales-ios-${{ github.run_number }}
           path: dist/ios/
