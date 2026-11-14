@@ -858,7 +858,9 @@ impl ScenePass {
             .ok()
             .and_then(|count| count.checked_mul(3))
             .ok_or_else(|| other("projected index count overflow"))?;
-        let (layers, _) = layer_spatial_feedback_footprints(0, total, |triangle| {
+        let size = target.colour.texture().size();
+        let tile = feedback_tile_pixels([size.width, size.height]);
+        let (layers, _) = layer_spatial_feedback_footprints(0, total, tile, |triangle| {
             footprints[(triangle / 3) as usize]
         })?;
         for ranges in layers {

@@ -88,8 +88,16 @@ fn shared_edge_proof_refuses_near_matches_degeneracy_and_clipping() {
         left.overlaps(collapsed),
         "raster guard includes degenerate tip"
     );
+    // Past the viewport's side, inside the guard band, a corner keeps its
+    // position and the shared edge still separates the two.
+    let beside = coverage([[0.5, -0.5, 0.5], [1.1, 0.5, 0.5], [-0.5, 0.5, 0.5]]);
+    assert!(beside.corners.is_some());
+    assert!(
+        !left.overlaps(beside),
+        "a corner past the viewport's side keeps the shared-edge proof"
+    );
     for clipped in [
-        [[0.5, -0.5, 0.5], [1.1, 0.5, 0.5], [-0.5, 0.5, 0.5]],
+        [[0.5, -0.5, 0.5], [200.0, 0.5, 0.5], [-0.5, 0.5, 0.5]],
         [[0.5, -0.5, 0.5], [0.5, 0.5, 0.0], [-0.5, 0.5, 0.5]],
         [[0.5, -0.5, 0.5], [0.5, 0.5, 1.0], [-0.5, 0.5, 0.5]],
     ] {
@@ -143,10 +151,35 @@ fn boxed_coverage(minimum: [f64; 2], maximum: [f64; 2]) -> TriangleCoverage {
     }
 }
 
-fn assert_spatial_dependencies(footprints: &[Option<TriangleCoverage>]) -> io::Result<()> {
-    let (layers, _) = layer_spatial_feedback_footprints(12, 3 * footprints.len() as u32, |i| {
-        footprints[((i - 12) / 3) as usize]
+#[test]
+fn feedback_tiles_grow_with_the_target_so_screen_wide_triangles_share_a_layer() -> io::Result<()> {
+    assert_eq!(feedback_tile_pixels([1280, 720]), 64.0);
+    assert_eq!(feedback_tile_pixels([1920, 1080]), 128.0);
+    assert_eq!(feedback_tile_pixels([3840, 2160]), 256.0);
+    // The upper and lower halves of a 2160-line picture do not overlap: one
+    // layer, where 64-pixel tiles made each a barrier with its own layer.
+    let halves = [
+        boxed_coverage([0.0, 0.0], [3840.0, 1080.0]),
+        boxed_coverage([0.0, 1080.0], [3840.0, 2160.0]),
+    ];
+    let tile = feedback_tile_pixels([3840, 2160]);
+    let (layers, _) =
+        layer_spatial_feedback_footprints(0, 6, tile, |i| Some(halves[(i / 3) as usize]))?;
+    assert_eq!(layers.len(), 1);
+    let (layers, _) = layer_spatial_feedback_footprints(0, 6, FEEDBACK_TILE_PIXELS, |i| {
+        Some(halves[(i / 3) as usize])
     })?;
+    assert_eq!(layers.len(), 2);
+    Ok(())
+}
+
+fn assert_spatial_dependencies(footprints: &[Option<TriangleCoverage>]) -> io::Result<()> {
+    let (layers, _) = layer_spatial_feedback_footprints(
+        12,
+        3 * footprints.len() as u32,
+        FEEDBACK_TILE_PIXELS,
+        |i| footprints[((i - 12) / 3) as usize],
+    )?;
     let mut assigned = vec![None; footprints.len()];
     for (layer, ranges) in layers.iter().enumerate() {
         for index in ranges.iter().flat_map(|range| range.clone().step_by(3)) {

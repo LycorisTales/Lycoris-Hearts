@@ -298,6 +298,10 @@ fn preparing_worker_with_payload(
     Ok(Worker {
         lens_flare_coverage: LensFlareCoverageSender::default(),
         view_extent: ViewExtentSlot::default(),
+        host_frames: HostFrameSlot::default(),
+        host_frames_seen: 0,
+        host_frame_at: None,
+        hold_clock_at: Instant::now(),
         fast_forward: None,
         capture_hold: None,
         window_capture_holds: VecDeque::new(),
@@ -762,6 +766,85 @@ fn step_budget_survives_first_picture_wait_without_clock_debt() -> std::io::Resu
 #[test]
 fn opaque_fade_hold_stops_runs_and_debt_until_exact_acknowledgement() -> std::io::Result<()> {
     assert_transition_picture_hold(TransitionPicture::OpaqueFade)
+}
+
+#[test]
+fn a_transition_hold_keeps_its_time_while_the_game_picture_is_not_shown() -> io::Result<()> {
+    let mut worker = preparing_worker(5)?;
+    worker.awaiting_preparation = None;
+    let now = Instant::now();
+    let (Some(last_frame), Some(armed)) = (
+        now.checked_sub(Duration::from_secs(30)),
+        now.checked_sub(Duration::from_secs(20)),
+    ) else {
+        return Ok(());
+    };
+    // Settings has covered the game for 30 seconds; the hold armed 20 seconds ago.
+    worker.host_frame_at = Some(last_frame);
+    worker.hold_clock_at = armed;
+    worker.awaiting_transition_picture = Some((5, Tick(3), TransitionPicture::OpaqueFade));
+    worker.transition_picture_started = Some(armed);
+    worker.stop_hold_clocks_while_unseen(now);
+    worker.expire_transition_picture(now);
+    assert!(worker.awaiting_transition_picture.is_some());
+    assert!(!matches!(
+        worker.status.lock().unwrap().phase,
+        PlaybackPhase::Failed { .. }
+    ));
+
+    // The game picture shows again: the hold's clock runs from here.
+    worker.host_frames.mark();
+    worker.stop_hold_clocks_while_unseen(now);
+    worker.expire_transition_picture(now + FIRST_PICTURE_TIMEOUT);
+    assert!(worker.awaiting_transition_picture.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_hidden_window_releases_picture_holds_at_once() -> io::Result<()> {
+    let mut worker = preparing_worker(7)?;
+    worker.awaiting_preparation = None;
+    worker.awaiting_transition_picture = Some((7, Tick(5), TransitionPicture::OpaqueFade));
+    worker.transition_picture_started = Some(Instant::now());
+    // Visible: the hold waits for its painted picture.
+    worker.release_holds_while_hidden();
+    assert!(worker.awaiting_transition_picture.is_some());
+    // On another Space nothing can be painted: the game carries on.
+    worker.host_frames.set_hidden(true);
+    worker.release_holds_while_hidden();
+    assert!(worker.awaiting_transition_picture.is_none());
+    assert!(worker.playing);
+    assert!(!matches!(
+        worker.status.lock().unwrap().phase,
+        PlaybackPhase::Failed { .. }
+    ));
+    Ok(())
+}
+
+#[test]
+fn an_unacknowledged_transition_hold_releases_without_failing_playback() -> io::Result<()> {
+    let mut worker = preparing_worker(6)?;
+    worker.awaiting_preparation = None;
+    let now = Instant::now();
+    let Some(armed) = now.checked_sub(FIRST_PICTURE_TIMEOUT + Duration::from_secs(1)) else {
+        return Ok(());
+    };
+    worker.awaiting_transition_picture = Some((6, Tick(4), TransitionPicture::OpaqueFade));
+    worker.transition_picture_started = Some(armed);
+    worker.stop_hold_clocks_while_unseen(now);
+    worker.expire_transition_picture(now);
+    assert!(worker.awaiting_transition_picture.is_none());
+    assert!(worker.playing);
+    let status = worker.status.lock().unwrap();
+    assert!(!matches!(status.phase, PlaybackPhase::Failed { .. }));
+    assert!(
+        status
+            .diagnostics
+            .iter()
+            .any(|note| note.contains("OpaqueFade picture admission")
+                && note.contains("playback continued"))
+    );
+    Ok(())
 }
 
 #[test]

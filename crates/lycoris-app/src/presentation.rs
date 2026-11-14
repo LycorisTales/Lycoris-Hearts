@@ -755,6 +755,12 @@ pub(crate) fn composed_viewport(
     ]
 }
 
+/// Whether `packet`'s obi stays at the composed frame's edges ("Keep events
+/// framed" during an event) rather than at the window's.
+fn obi_framed(keep_events_framed: bool, packet: &FramePacket) -> bool {
+    keep_events_framed && packet.camera.event_framing
+}
+
 fn capture_epoch_admitted(after: Option<u64>, presented: u64) -> bool {
     after.is_none_or(|origin| presented > origin)
 }
@@ -2999,13 +3005,16 @@ impl Presenter {
         view.set_picture_tick(Some(packet.tick.0));
         // The overlay draws the bars over the filtered picture; what they
         // cover is not spread into it.
-        view.set_black_bar_rows(if self.black_bars {
-            packet.overlay.message.as_ref().map_or(0.0, |message| {
-                lycoris_render::overlay::obi_band_rows(message.obi.ramp) as f32
-            })
-        } else {
-            0.0
-        });
+        view.set_black_bar_rows(
+            if self.black_bars {
+                packet.overlay.message.as_ref().map_or(0.0, |message| {
+                    lycoris_render::overlay::obi_band_rows(message.obi.ramp) as f32
+                })
+            } else {
+                0.0
+            },
+            obi_framed(self.keep_events_framed, packet),
+        );
         view.set_persistence(packet.global_visual.persistence);
         let persistence_stamp = crate::picture_media::PreparedStamp {
             tick: packet.tick.0,
@@ -4102,7 +4111,7 @@ impl Presenter {
         // height, so a taller window shows more picture between the bands;
         // kept framed, an event's obi stays at the composed frame's edges,
         // as 4:3 and 16:9 draw it, with the host's bars beyond.
-        let framed = self.keep_events_framed && packet.camera.event_framing;
+        let framed = obi_framed(self.keep_events_framed, packet);
         for item in &mut composed.items {
             if let lycoris_render::overlay::Reach::Band { at_frame_edge } = &mut item.reach {
                 *at_frame_edge = !framed;

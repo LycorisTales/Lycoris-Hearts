@@ -66,6 +66,9 @@ pub(crate) struct FrameFocus {
     /// and at the bottom of the picture; zero when they are hidden or down.
     /// Under Fit to window they are rows of the composed frame.
     pub covered_rows: f32,
+    /// Under Fit to window, whether the bars sit at the composed frame's top
+    /// and bottom (events kept framed) rather than at the canvas's.
+    pub bars_framed: bool,
     /// Fit to window's composed 16:9 frame inside the filtered canvas, in
     /// target pixels: the optics' radii are 128ths of its width, so a blur
     /// is as many pixels as 16:9 mode draws at that frame size. `None` when
@@ -140,6 +143,7 @@ impl FrameFocus {
                 console_axis(state.window_height),
             ),
             covered_rows: 0.0,
+            bars_framed: false,
             composed: None,
             plan,
         })

@@ -16,8 +16,8 @@ use crate::bgm_output::{
 };
 use crate::bgm_schedule::{
     BgmAction, BgmLibrary, BgmProducerCheckpoint, BgmSchedule, BgmStream, BgmStreamCheckpoint,
-    LateBgm, NATIVE_BGM_EE_ADMISSION_RUNS, PLAYBACK_RAMP_TARGET, ScheduledBgm,
-    native_sac_fresh_start_frames,
+    LateBgm, NATIVE_BGM_DISC_READ_RUNS, NATIVE_BGM_EE_ADMISSION_RUNS, PLAYBACK_RAMP_TARGET,
+    ScheduledBgm, native_sac_fresh_start_frames,
 };
 use crate::clock::{ClockError, SampleClock, tick_to_sample};
 use crate::device::MixGains;
@@ -1082,8 +1082,9 @@ impl<'a> AudioTimeline<'a> {
     }
 
     fn native_bgm_startup_frames(&self, tick: u64, fresh: bool) -> io::Result<u64> {
+        // Every started piece is read from disc before its first block.
         let ready_tick = tick
-            .checked_add(NATIVE_BGM_EE_ADMISSION_RUNS)
+            .checked_add(NATIVE_BGM_EE_ADMISSION_RUNS + NATIVE_BGM_DISC_READ_RUNS)
             .ok_or_else(|| io::Error::other("native BGM admission tick overflowed"))?;
         let start = self
             .clock

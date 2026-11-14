@@ -957,6 +957,7 @@ impl super::World {
                         voice_timing: self.policy.voice_timing,
                         dual_voice_wait: self.policy.dual_voice_wait,
                         voice_slot_release: self.policy.voice_slot_release_runs,
+                        voice_load: self.policy.voice_load_runs,
                         state: &mut self.audio,
                         assets,
                         requests: &mut self.audio_requests,

@@ -26,8 +26,9 @@ struct Lens {
     // Linear-light flag, the largest CoC this frame can reach (working
     // pixels), focus tolerance (full-resolution pixels), strength.
     misc: vec4<f32>,
-    // The working rows between the shown black bars: top, bottom (exclusive).
-    visible: vec4<f32>,
+    // The working rows the shown black bars cover: the top bar's start and
+    // end (exclusive), then the bottom bar's.
+    covered: vec4<f32>,
     // The behind layer's knot radius, alpha, mask gain and palette alpha
     // floor; a zero knot radius leaves the far blur opaque.
     far: vec4<f32>,
@@ -307,8 +308,9 @@ fn half_texel(at: vec2<f32>) -> vec4<f32> {
         // Clamping such a tap onto the edge row would repeat whatever touches
         // the edge, and a near surface under a bar would spread out from it
         // as a solid band.
-        if any(q < vec2(0.)) || any(q >= lens.half.xy) || q.y < lens.visible.x
-            || q.y >= lens.visible.y {
+        if any(q < vec2(0.)) || any(q >= lens.half.xy)
+            || (q.y >= lens.covered.x && q.y < lens.covered.y)
+            || (q.y >= lens.covered.z && q.y < lens.covered.w) {
             continue;
         }
         inside += 1.;

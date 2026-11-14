@@ -32,6 +32,8 @@ struct Entry {
     slot: Option<u32>,
     /// The HID interface path of a recognized Sony pad, for its output reports.
     hid_path: Option<String>,
+    /// The HID interface of a pad read from its own input reports.
+    report_path: Option<String>,
 }
 
 /// One opened Sony HID interface: its path, handle and report capability.
@@ -164,13 +166,16 @@ pub struct InputManager {
     /// False while the host drives a DualSense's haptics: any HID rumble
     /// report would switch the pad to rumble emulation.
     hid_rumble: bool,
+    reach: StickReach,
+    reports: Option<crate::switch2::Reader>,
+    loose: LooseSticks,
 }
 impl InputManager {
     /// `window_handle` is a live HWND owned by the caller. Invalid HWNDs produce
     /// Windows errors; ownership is never transferred or dereferenced by Rust.
     pub fn new(window_handle: usize) -> Result<Self, InputError> {
         let direct = create_direct()?;
-        let discovery = crate::discovery::Discovery::spawn(create_direct, discover_devices)?;
+        let discovery = crate::discovery::Discovery::spawn(create_provider, discover_devices)?;
         let mut result = Self {
             direct,
             window: HWND(window_handle as *mut c_void),
@@ -182,6 +187,9 @@ impl InputManager {
             // Off until the host chooses: even a zero rumble report switches
             // a DualSense from audio haptics to rumble emulation.
             hid_rumble: false,
+            reach: StickReach::default(),
+            reports: None,
+            loose: LooseSticks::starting_at(SWITCH2_STICK_REACH),
         };
         result.refresh_devices()?;
         Ok(result)
@@ -257,6 +265,8 @@ impl InputManager {
         // device first, retain this ID, and wait for discovery to reconnect it.
         // Zero the exact previous endpoint before overwriting selection/handles.
         let _ = self.motors.release();
+        self.reach = StickReach::default();
+        self.reports = None;
         if let Some(previous) = replace_selection(&mut self.selected, &mut self.active, id) {
             let _ = unsafe { previous.Unacquire() };
         }
@@ -267,6 +277,7 @@ impl InputManager {
     }
     fn release(&mut self) {
         let _ = self.motors.release();
+        self.reports = None;
         if let Some(device) = self.active.take() {
             let _ = unsafe { device.Unacquire() };
         }
@@ -281,6 +292,12 @@ impl InputManager {
             return self
                 .motors
                 .admit(crate::motors::MotorEndpoint::XInput(slot));
+        }
+        if self.entries.iter().any(|e| {
+            Some(e.info.id.as_str()) == self.selected.as_deref() && e.report_path.is_some()
+        }) {
+            self.motors.unsupported_selected_backend();
+            return Ok(());
         }
         let guid = self
             .entries
@@ -311,6 +328,10 @@ impl InputManager {
             std::array::from_fn::<_, 128, _>(|i| entry.info.available_buttons.contains(&i));
         let available_hats =
             std::array::from_fn::<_, 4, _>(|i| entry.info.available_hats.contains(&i));
+        let short_sticks = entry.info.kind == DeviceKind::SwitchPro;
+        if let Some(path) = entry.report_path.clone() {
+            return self.poll_reports(&path);
+        }
         if let Some(slot) = entry.slot {
             let raw = xbox(slot);
             if raw.connected {
@@ -376,6 +397,9 @@ impl InputManager {
         for (index, present) in available_axes.into_iter().enumerate() {
             if present {
                 result.axes[index] = normalize_signed(values[index], 0, 65535);
+                if short_sticks {
+                    result.axes[index] = self.reach.stretch(index, result.axes[index]);
+                }
             }
         }
         result.buttons =
@@ -390,10 +414,56 @@ impl InputManager {
         result
     }
 }
+impl InputManager {
+    fn poll_reports(&mut self, path: &str) -> RawInputState {
+        if self.reports.as_ref().is_none_or(|r| r.path() != path) {
+            self.reports = None;
+            self.loose = LooseSticks::starting_at(SWITCH2_STICK_REACH);
+            match crate::switch2::Reader::open(path) {
+                Ok(reader) => self.reports = Some(reader),
+                Err(_) => return RawInputState::default(),
+            }
+        }
+        let Some(reader) = self.reports.as_mut() else {
+            return RawInputState::default();
+        };
+        match reader.drain() {
+            Ok(Some(report)) => {
+                read_switch2_pro(report, &mut self.loose).unwrap_or(RawInputState {
+                    connected: true,
+                    ..RawInputState::default()
+                })
+            }
+            // Attached, but no report yet.
+            Ok(None) => RawInputState {
+                connected: true,
+                ..RawInputState::default()
+            },
+            Err(_) => {
+                self.reports = None;
+                RawInputState::default()
+            }
+        }
+    }
+}
+/// Uncalibrated, the Switch 2 Pro's sticks travel about this far either side.
+const SWITCH2_STICK_REACH: f32 = 0.7;
 impl Drop for InputManager {
     fn drop(&mut self) {
         self.release();
     }
+}
+
+/// The discovery worker's own DirectInput object and started Switch 2 pads.
+struct Provider {
+    direct: IDirectInput8W,
+    switch2: crate::switch2::Starter,
+}
+fn create_provider() -> Result<Provider, InputError> {
+    Ok(Provider {
+        direct: create_direct()?,
+        switch2: crate::switch2::Starter::default(),
+    })
 }
 
 fn create_direct() -> Result<IDirectInput8W, InputError> {
@@ -425,7 +495,9 @@ fn create_device(direct: &IDirectInput8W, guid: &GUID) -> Result<IDirectInputDev
 // Called exclusively by the discovery worker with its independently created
 // DirectInput object. Only Entry's owned strings, capabilities and GUID values
 // leave this function; none of its temporary device interfaces are transferred.
-fn discover_devices(direct: &mut IDirectInput8W) -> Result<Vec<Entry>, InputError> {
+fn discover_devices(provider: &mut Provider) -> Result<Vec<Entry>, InputError> {
+    provider.switch2.start_attached();
+    let direct = &provider.direct;
     let mut instances = Vec::<DIDEVICEINSTANCEW>::new();
     unsafe {
         // EnumDevices calls the callback synchronously and cannot retain it.
@@ -460,6 +532,7 @@ fn discover_devices(direct: &mut IDirectInput8W) -> Result<Vec<Entry>, InputErro
                 guid: None,
                 slot: Some(slot),
                 hid_path: None,
+                report_path: None,
             });
         }
     }
@@ -484,7 +557,8 @@ fn discover_devices(direct: &mut IDirectInput8W) -> Result<Vec<Entry>, InputErro
             unsafe { device.GetProperty(12usize as *const GUID, &mut path.diph) }.is_ok();
         let interface_path = known_path.then(|| String::from_utf16_lossy(&path.wszPath));
         let is_shadow = is_xinput_duplicate(interface_path.as_deref(), vid, pid, &excluded);
-        if is_shadow {
+        // Switch 2 pads are read from their own reports below.
+        if is_shadow || (vid, pid) == (crate::switch2::VENDOR, crate::switch2::PRO) {
             continue;
         }
         let mut caps = DIDEVCAPS {
@@ -537,6 +611,28 @@ fn discover_devices(direct: &mut IDirectInput8W) -> Result<Vec<Entry>, InputErro
             guid: Some(instance.guidInstance),
             slot: None,
             hid_path,
+            report_path: None,
+        });
+    }
+    for path in crate::switch2::pro_paths() {
+        entries.push(Entry {
+            info: DeviceInfo {
+                id: format!("hid:{}", path.to_ascii_lowercase()),
+                name: DeviceKind::Switch2Pro.friendly_name().into(),
+                kind: DeviceKind::Switch2Pro,
+                vendor_id: Some(crate::switch2::VENDOR),
+                product_id: Some(crate::switch2::PRO),
+                axis_count: 4,
+                button_count: 17,
+                hat_count: 1,
+                available_axes: vec![0, 1, 3, 4],
+                available_buttons: (0..17).collect(),
+                available_hats: vec![0],
+            },
+            guid: None,
+            slot: None,
+            hid_path: None,
+            report_path: Some(path),
         });
     }
     Ok(entries)

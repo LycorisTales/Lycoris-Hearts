@@ -5,7 +5,7 @@ fn action_profile_round_trip_and_section_reset() -> io::Result<()> {
         "lycoris-action-profile-{}.json",
         std::process::id()
     ));
-    let mut profile = ControllerProfile::built_in("custom-device".into(), true, false);
+    let mut profile = ControllerProfile::built_in("custom-device".into(), PadLayout::Xbox);
     profile
         .buttons
         .iter_mut()
@@ -213,7 +213,14 @@ fn xbox_and_sony_physical_controls_drive_expected_ps2_buttons() {
             ],
         ),
     ] {
-        let profile = ControllerProfile::built_in("recognized".into(), xbox, !xbox);
+        let profile = ControllerProfile::built_in(
+            "recognized".into(),
+            if xbox {
+                PadLayout::Xbox
+            } else {
+                PadLayout::Sony
+            },
+        );
         for (index, target) in expected.into_iter().enumerate() {
             let mut buttons = [false; 128];
             buttons[index] = true;
@@ -246,7 +253,7 @@ fn xbox_and_sony_physical_controls_drive_expected_ps2_buttons() {
 }
 #[test]
 fn sony_trigger_button_cannot_bypass_configured_analog_threshold() {
-    let profile = ControllerProfile::built_in("sony".into(), false, true);
+    let profile = ControllerProfile::built_in("sony".into(), PadLayout::Sony);
     let mut buttons = [false; 128];
     buttons[6] = true;
     buttons[7] = true;
@@ -281,6 +288,18 @@ fn controller_fixture(kind: DeviceKind) -> ControllerDeviceView {
             "Wireless Controller",
             vec![0, 1, 2, 3, 4, 5],
             (0..15).collect(),
+        ),
+        DeviceKind::SwitchPro => (
+            "directinput:pro",
+            "Wireless Gamepad",
+            vec![0, 1, 3, 4],
+            (0..16).collect(),
+        ),
+        DeviceKind::Switch2Pro => (
+            "hid:switch2",
+            "Switch 2 Pro Controller",
+            vec![0, 1, 3, 4],
+            (0..17).collect(),
         ),
         DeviceKind::Generic => ("directinput:sparse", "Custom Pad", vec![0, 5], vec![7]),
     };
@@ -448,15 +467,12 @@ fn restore_controls_defaults_selects_simple_ps2_and_keeps_inactive_overrides() {
     );
 }
 #[test]
-fn unknown_controller_defaults_never_dispatch_keyboard_columns_as_controller_inputs() {
+fn unknown_controllers_start_on_the_common_directinput_layout() {
     let device = controller_fixture(DeviceKind::Generic);
     let mut settings = GameSettings::default();
     let mut editor = ControlsEditor::new();
     assert!(editor.restore_controls_defaults(&mut settings, std::slice::from_ref(&device)));
     assert_eq!(settings.controls_mode(), ControlsMode::Simple);
-    let base = settings.controls_base().unwrap();
-    assert!(base.buttons.iter().all(|row| row.controller.is_none()));
-    assert!(base.axes.iter().all(|row| row.controller.is_none()));
     let mut raw_buttons = device.buttons.clone();
     raw_buttons[7] = true;
     let input = settings.resolve_controller(
@@ -465,15 +481,106 @@ fn unknown_controller_defaults_never_dispatch_keyboard_columns_as_controller_inp
         &[1.0, 0.0, 0.0, 0.0, 0.0, -1.0],
         &[None, None, Some(0)],
     );
-    assert_eq!(input.held, 0);
-    assert_eq!(input.sticks, [0.0; 4]);
-    assert_eq!(input.pressure, [0; 12]);
+    // Button 7 is R2, the only hat is the D-pad, X is the left stick, and a
+    // lone Rz is no right stick.
+    assert_eq!(input.held, Ps2Button::R2.bit() | Ps2Button::Up.bit());
+    assert!(input.sticks[0] > 0.9);
+    assert_eq!(input.sticks[1..], [0.0; 3]);
     assert_eq!(
         settings
             .resolve_keyboard(InputContext::Menus, &["KeyZ".into()])
             .held,
         Ps2Button::Cross.bit()
     );
+
+    for (axes, right) in [(vec![0, 1, 2, 5], [2, 5]), (vec![0, 1, 2, 3, 4], [3, 4])] {
+        let device = ControllerDeviceView {
+            available_axes: axes,
+            available_buttons: (0..12).collect(),
+            available_hats: vec![0],
+            ..device.clone()
+        };
+        let profile = ControllerProfile::for_device(&device);
+        let mut buttons = vec![false; 12];
+        buttons[1] = true;
+        assert!(profile.mapped_button_down(Ps2Button::Cross, &buttons, &[], &[None]));
+        let mut raw = vec![0.0; 6];
+        raw[right[0]] = 1.0;
+        raw[right[1]] = -1.0;
+        assert_eq!(profile.raw_axis_value(Ps2Axis::RightX, &raw), 1.0);
+        assert_eq!(profile.raw_axis_value(Ps2Axis::RightY, &raw), -1.0);
+        // Unknown axes never act as analog triggers.
+        assert!(profile.buttons.iter().all(|b| b.trigger_axis.is_none()));
+    }
+}
+#[test]
+fn switch_pro_faces_follow_their_positions() {
+    for kind in [DeviceKind::SwitchPro, DeviceKind::Switch2Pro] {
+        switch_pro_faces(kind);
+    }
+}
+fn switch_pro_faces(kind: DeviceKind) {
+    let device = controller_fixture(kind);
+    let profile = ControllerProfile::for_device(&device);
+    let mut buttons = vec![false; 16];
+    for (index, target) in [
+        (0, Ps2Button::Cross),
+        (1, Ps2Button::Circle),
+        (2, Ps2Button::Square),
+        (3, Ps2Button::Triangle),
+        (6, Ps2Button::L2),
+        (9, Ps2Button::Start),
+    ] {
+        buttons.fill(false);
+        buttons[index] = true;
+        assert!(profile.mapped_button_down(target, &buttons, &[], &[None]));
+    }
+    let raw = [0.0, 0.0, 0.0, 0.5, -0.5, 0.0];
+    assert_eq!(profile.raw_axis_value(Ps2Axis::RightX, &raw), 0.5);
+    assert_eq!(profile.raw_axis_value(Ps2Axis::RightY, &raw), -0.5);
+    assert!(profile.mapped_button_down(Ps2Button::Down, &[], &[], &[Some(18000)]));
+}
+#[test]
+fn a_saved_profile_that_reads_no_controller_takes_the_pads_layout() {
+    let device = controller_fixture(DeviceKind::SwitchPro);
+    let mut settings = GameSettings {
+        selected_device: Some(device.id.clone()),
+        profiles: vec![ControllerProfile::unmapped(device.id.clone())],
+        controls_initialized: true,
+        ..Default::default()
+    };
+    settings.profiles[0].stick_deadzone = 0.3;
+    settings.profiles[0]
+        .base_mapping
+        .as_mut()
+        .unwrap()
+        .buttons
+        .iter_mut()
+        .find(|row| row.target == Ps2Button::Cross)
+        .unwrap()
+        .keyboard = Some("KeyC".into());
+    assert!(settings.needs_controller_setup(std::slice::from_ref(&device)));
+    assert!(!settings.needs_controller_setup(&[]));
+    assert!(settings.initialize_connected_controller(std::slice::from_ref(&device)));
+    let profile = settings.selected_profile().unwrap();
+    assert!(profile.reads_controller());
+    assert_eq!(profile.stick_deadzone, 0.3);
+    let expected = ControllerProfile::for_device(&device);
+    let base = profile.base_mapping.as_ref().unwrap();
+    let cross = base
+        .buttons
+        .iter()
+        .find(|row| row.target == Ps2Button::Cross)
+        .unwrap();
+    assert_eq!(cross.keyboard.as_deref(), Some("KeyC"));
+    assert_eq!(cross.controller, Some(PhysicalBinding::Button(0)));
+    for (row, from) in base.axes.iter().zip(&expected.base_mapping.unwrap().axes) {
+        assert_eq!(row.controller, from.controller);
+    }
+    let settled = settings.clone();
+    assert!(!settings.needs_controller_setup(std::slice::from_ref(&device)));
+    assert!(!settings.initialize_connected_controller(std::slice::from_ref(&device)));
+    assert_eq!(settings, settled);
 }
 #[test]
 fn simple_keyboard_covers_the_entire_pad_in_every_context() {

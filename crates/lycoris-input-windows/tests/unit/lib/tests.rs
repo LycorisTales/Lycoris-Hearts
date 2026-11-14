@@ -99,3 +99,79 @@ fn reported_sony_layout_requires_actual_indices_and_preserves_models() {
         );
     }
 }
+#[test]
+fn switch_pro_needs_its_one_right_stick_pair() {
+    let buttons: Vec<_> = (0..16).collect();
+    for axes in [[0, 1, 3, 4], [0, 1, 2, 5]] {
+        assert_eq!(
+            classify_reported_device(0x057e, 0x2009, &axes, &buttons, &[0]),
+            DeviceKind::SwitchPro
+        );
+        assert_eq!(
+            classify_reported_device(0x1234, 0x2009, &axes, &buttons, &[0]),
+            DeviceKind::Generic
+        );
+    }
+    for axes in [&[0, 1, 2, 3, 4, 5][..], &[0, 1, 3, 5], &[0, 1, 3]] {
+        assert_eq!(
+            classify_reported_device(0x057e, 0x2009, axes, &buttons, &[0]),
+            DeviceKind::Generic
+        );
+    }
+    assert_eq!(DeviceKind::SwitchPro.button_name(0), Some("B"));
+    assert_eq!(DeviceKind::SwitchPro.stick_axis(4), Some((true, true)));
+    assert_eq!(DeviceKind::SwitchPro.trigger_name(6), None);
+}
+#[test]
+fn stick_reach_stretches_each_half_to_the_furthest_value_seen() {
+    let mut reach = StickReach::default();
+    assert_eq!(reach.stretch(0, 0.25), 0.5);
+    assert_eq!(reach.stretch(0, 0.8), 1.0);
+    assert_eq!(reach.stretch(0, 0.4), 0.5);
+    assert_eq!(reach.stretch(0, -0.25), -0.5);
+    assert_eq!(reach.stretch(1, 0.25), 0.5);
+    assert_eq!(reach.stretch(0, f32::NAN), 0.0);
+}
+#[test]
+fn switch2_pro_report_reads_buttons_sticks_and_dpad() {
+    // A resting report from the pad: no buttons, sticks near centre.
+    let mut report = [0u8; 64];
+    report[..17].copy_from_slice(&[
+        0x05, 0x8b, 0xc5, 0x04, 0, 0, 0, 0, 0, 0, 0, 0x23, 0xc8, 0x89, 0xa7, 0x68, 0x7e,
+    ]);
+    let mut sticks = LooseSticks::starting_at(0.7);
+    let rest = read_switch2_pro(&report, &mut sticks).unwrap();
+    assert!(rest.connected);
+    assert!(rest.buttons.iter().all(|b| !b));
+    assert_eq!(rest.hats[0], None);
+    // The first report's rest is each stick's centre.
+    assert_eq!(rest.axes, [0.0; 8]);
+    // B, ZL, Home and GL; D-pad up and left.
+    report[5] = 0x04;
+    report[6] = 0x10;
+    report[7] = 0x80 | 0x02 | 0x08;
+    report[8] = 0x02;
+    // Left stick full up (raw 4095), right stick full left (raw 0).
+    report[12] = (report[12] & 0x0f) | 0xf0;
+    report[13] = 0xff;
+    report[14] = 0;
+    report[15] &= 0xf0;
+    let pressed = read_switch2_pro(&report, &mut sticks).unwrap();
+    let down: Vec<_> = (0..17).filter(|i| pressed.buttons[*i]).collect();
+    assert_eq!(down, [0, 6, 12, 16]);
+    assert_eq!(pressed.hats[0], Some(31500));
+    assert_eq!(pressed.axes[1], -1.0);
+    assert_eq!(pressed.axes[3], -1.0);
+    assert_eq!(DeviceKind::Switch2Pro.button_name(16), Some("GL"));
+    assert_eq!(DeviceKind::Switch2Pro.stick_axis(3), Some((true, false)));
+    assert!(read_switch2_pro(&report[..16], &mut sticks).is_none());
+    report[0] = 0x09;
+    assert!(read_switch2_pro(&report, &mut sticks).is_none());
+}
+#[test]
+fn loose_sticks_centre_on_the_first_rest_unless_held() {
+    let mut sticks = LooseSticks::starting_at(0.5);
+    assert_eq!(sticks.read(&[(0, 0.125), (1, 0.625)])[..2], [0.0, 1.0]);
+    // Measured from the 0.125 centre; the held axis keeps the true middle.
+    assert_eq!(sticks.read(&[(0, 0.375), (1, 0.0)])[..2], [0.5, 0.0]);
+}

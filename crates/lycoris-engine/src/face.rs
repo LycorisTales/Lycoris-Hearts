@@ -107,7 +107,9 @@ impl MorphChannel {
         }
         let magnitude = if speed < 0.0 { -speed } else { speed };
         let to = if to < 0.0 { -to } else { to };
-        self.speed = if self.source <= to {
+        // The ramp heads from the value now shown toward the target, so a
+        // release to a lower level eases down instead of snapping to it.
+        self.speed = if self.level <= to {
             magnitude
         } else {
             -magnitude
@@ -171,8 +173,10 @@ impl MorphChannel {
             if self.level == self.target && self.hold != 0.0 {
                 self.flags = (self.flags & !CHANNEL_PARKED) | CHANNEL_PARKED;
             } else {
-                self.flags &= !CHANNEL_PARKED;
-                self.flags |= CHANNEL_RUNNING;
+                // Only the outward leg re-marks the channel as running, so a
+                // drop during the return leg or while parked keeps the
+                // direction it already has.
+                self.flags &= !(CHANNEL_PARKED | CHANNEL_RUNNING);
                 self.level += self.speed * sync;
                 if self.source < self.target {
                     if self.speed <= 0.0 {

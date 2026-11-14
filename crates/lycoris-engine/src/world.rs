@@ -300,6 +300,7 @@ pub struct PlaybackPolicy {
     pub dual_voice_wait: bool,
 
     pub voice_slot_release_runs: u64,
+    pub voice_load_runs: u64,
     /// A headless session owns no loading service. With this set, a background
     /// slot that has started a load reports itself complete on the next Run so
     /// a map wait can release; with it clear the application must call
@@ -350,7 +351,8 @@ impl Default for PlaybackPolicy {
             frame_scale: 1.0,
             voice_timing: true,
             dual_voice_wait: false,
-            voice_slot_release_runs: 12,
+            voice_slot_release_runs: 0,
+            voice_load_runs: 12,
             map_load_completes_immediately: true,
             face_lip_envelope: true,
             world_clock_start_ticks: None,
@@ -512,7 +514,12 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "voice_slot_release_runs",
-                reason: "Runs the prepared playback slot remains allocated after its body; the slot is freed on an IOP reply, while this port has the whole voice prepared before Play and starts audio at the request, so no disc-read pre-roll separates audio from the lip sync. The measured total surplus is retained as the release tail; 0 restores the body-only hold",
+                reason: "Runs the playback slot stays allocated after its body; the slot is freed on the IOP's reply that the clip ended",
+                default: "0",
+            },
+            PolicyKnob {
+                name: "voice_load_runs",
+                reason: "Runs a page voice is read for before it plays: the talk waits on it, and the clip and its lip envelope start when it ends. The console reads each clip from disc; the measured median of that read is used",
                 default: "12",
             },
             PolicyKnob {
@@ -7428,6 +7435,7 @@ impl World {
             voice_timing: self.policy.voice_timing,
             dual_voice_wait: self.policy.dual_voice_wait,
             voice_slot_release: self.policy.voice_slot_release_runs,
+            voice_load: self.policy.voice_load_runs,
             state: &mut self.audio,
             assets,
             requests: &mut self.audio_requests,
@@ -13950,7 +13958,9 @@ impl World {
         self.arm_balloon();
         // The voice channel plays on regardless of the frame sync count: one Run is
         // one NTSC field of the IOP's own clock.
-        self.audio.advance_voice();
+        if let Some(request) = self.audio.advance_voice() {
+            self.push_audio_request(request);
+        }
         let persisted_message_speed = self
             .session_seed
             .as_ref()
@@ -14020,6 +14030,7 @@ impl World {
                 voice_timing: policy.voice_timing,
                 dual_voice_wait: policy.dual_voice_wait,
                 voice_slot_release: policy.voice_slot_release_runs,
+                voice_load: policy.voice_load_runs,
                 state: audio,
                 assets,
                 requests: audio_requests,
@@ -14084,6 +14095,7 @@ impl World {
                     voice_timing: policy.voice_timing,
                     dual_voice_wait: policy.dual_voice_wait,
                     voice_slot_release: policy.voice_slot_release_runs,
+                    voice_load: policy.voice_load_runs,
                     state: audio,
                     assets,
                     requests: audio_requests,
@@ -18372,7 +18384,8 @@ impl crate::face::FaceVoice for FaceVoiceChannel {
             return false;
         };
 
-        let position = self.state.elapsed as f32;
+        // The lip clock starts with the body, once the clip's read has ended.
+        let position = self.state.body_position() as f32;
         lip.value_at(position, 6.0) != 0
     }
 }

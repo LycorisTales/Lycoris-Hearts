@@ -154,6 +154,72 @@ fn the_mouth_flaps_only_while_the_voice_record_plays() {
     assert_eq!(control.flags() & FLAG_VOICE_DRIVEN, 0);
 }
 
+fn levels(control: &mut FaceControl, random: &mut FastRandom, channel: usize) -> Vec<f32> {
+    let mut applied = Vec::new();
+    (0..6)
+        .map(|_| {
+            applied.clear();
+            control.process(1.0, random, &mut SilentVoice, &mut applied);
+            control.channels()[channel].level
+        })
+        .collect()
+}
+
+/// Changing expression eases the outgoing channels down at the expression
+/// speed, the same way the incoming ones ease up.
+#[test]
+fn leaving_an_expression_ramps_its_channels_back_down() {
+    let record = |entries: Vec<(u8, u8)>| ExpressionRecord {
+        flags: 0x30,
+        blink_level: 100,
+        entries,
+        ..ExpressionRecord::default()
+    };
+    let table = Arc::new(FaceTable {
+        blink_base: 120,
+        blink_range: 121,
+        records: vec![record(Vec::new()), record(vec![(7, 100)])],
+        unreadable_records: 0,
+    });
+    let mut random = FastRandom::from_seed(1);
+    let mut control = FaceControl::default();
+    control.init(
+        Some(table),
+        &[0, 1, 4, 6],
+        TextureOrderFaces::default(),
+        &mut random,
+    );
+    control.request_face(1);
+    assert_eq!(
+        levels(&mut control, &mut random, 7),
+        [20.0, 40.0, 60.0, 80.0, 100.0, 100.0]
+    );
+    control.request_face(0);
+    assert_eq!(
+        levels(&mut control, &mut random, 7),
+        [80.0, 60.0, 40.0, 20.0, 0.0, 0.0]
+    );
+    assert_eq!(control.channels()[7].speed, 0.0);
+}
+
+/// Releasing a held blink lets the parked lid open on the next frame: the
+/// drop leaves the return speed it already has.
+#[test]
+fn a_released_held_blink_opens_without_lingering() {
+    let (mut control, mut random) = control(0x10);
+    let channel = usize::try_from(control.blink_channel).unwrap_or(0);
+    control.blink_control(2, 0.0, &mut random);
+    assert_eq!(
+        levels(&mut control, &mut random, channel),
+        [20.0, 40.0, 60.0, 80.0, 100.0, 100.0]
+    );
+    control.blink_control(7, 0.0, &mut random);
+    assert_eq!(
+        levels(&mut control, &mut random, channel),
+        [80.0, 60.0, 40.0, 20.0, 0.0, 0.0]
+    );
+}
+
 #[test]
 fn blink_modes_four_and_five_pause_and_resume_the_countdown() {
     let (mut control, mut random) = control(0x10);

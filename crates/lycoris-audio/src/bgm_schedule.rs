@@ -34,6 +34,9 @@ pub const NATIVE_SAC_FRESH_START_FRAMES: u64 = (NATIVE_SAC_FIRST_KEY_ON_BYTES
     / NATIVE_SAC_STEREO_FRAME_BYTES;
 
 pub const NATIVE_BGM_EE_ADMISSION_RUNS: u64 = 2;
+/// Runs a started piece is read from disc before its first block reaches the
+/// output ring.
+pub const NATIVE_BGM_DISC_READ_RUNS: u64 = 17;
 
 /// Convert the fresh, inactive SAC output-ring latency to this timeline's
 /// media rate. The driver geometry itself is always measured in 48 kHz stereo

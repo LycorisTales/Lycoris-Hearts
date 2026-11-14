@@ -127,43 +127,58 @@ fn taps_under_shown_black_bars_lie_outside_the_picture() {
     let mut focus = fade_in(1280.0);
     let rect = |height| [0, 0, 1280, height];
     assert_eq!(
-        visible_rows(&focus, rect(720), 360, 2),
-        [0.0, 360.0, 0.0, 0.0]
+        bar_rows(&focus, rect(720), 360, 2),
+        [0.0, 0.0, 360.0, 360.0]
     );
     // 52 of the 416 native rows are 90 of 720, 45 working rows at half
     // and 22.5 at a quarter.
     focus.covered_rows = 52.0;
     assert_eq!(
-        visible_rows(&focus, rect(720), 360, 2),
-        [45.0, 315.0, 0.0, 0.0]
+        bar_rows(&focus, rect(720), 360, 2),
+        [0.0, 45.0, 315.0, 360.0]
     );
     assert_eq!(
-        visible_rows(&focus, rect(1440), 360, 4),
-        [45.0, 315.0, 0.0, 0.0]
+        bar_rows(&focus, rect(1440), 360, 4),
+        [0.0, 45.0, 315.0, 360.0]
     );
     assert_eq!(
-        visible_rows(&focus, rect(720), 180, 4),
-        [22.5, 157.5, 0.0, 0.0]
+        bar_rows(&focus, rect(720), 180, 4),
+        [0.0, 22.5, 157.5, 180.0]
     );
 }
 
 /// Fit to window: a Hor+ canvas blurs by its composed frame's width, and a
-/// Vert+ canvas's bars are the composed frame's rows carried to its edges.
+/// Vert+ canvas's bars are as tall as the composed frame's.
 #[test]
 fn fit_to_window_measures_against_the_composed_frame() {
     let mut focus = fade_in(1280.0);
     focus.composed = Some([320, 0, 1280, 720]);
     let wide = lens(&focus, [0, 0, 1920, 720], (960, 360), (60, 23), 1, 2);
     assert_eq!(wide.coc[0], pixels_per_unit(1280.0));
-    // A 4:3 canvas around a 960x540 frame: 52 of 416 rows are 67.5 of 540,
-    // under the 90 rows above it; 78.75 working rows each side.
     focus.composed = Some([0, 90, 960, 540]);
     let tall = [0, 0, 960, 720];
-    assert_eq!(visible_rows(&focus, tall, 360, 2), [0.0, 360.0, 0.0, 0.0]);
+    assert_eq!(bar_rows(&focus, tall, 360, 2), [0.0, 0.0, 360.0, 360.0]);
+}
+
+/// A 4:3 canvas around a 960x540 16:9 frame: 52 of 416 rows
+/// are 67.5 of 540, 33.75 working rows. The bars sit at the window's top and
+/// bottom, so the 90 rows the canvas adds above and below the frame are
+/// picture the gather reaches; kept framed, the bars move in to the frame's
+/// edges and the rows beyond them are picture still.
+#[test]
+fn a_taller_canvas_covers_only_the_bars_own_rows() {
+    let mut focus = fade_in(1280.0);
+    focus.composed = Some([0, 90, 960, 540]);
     focus.covered_rows = 52.0;
+    let tall = [0, 0, 960, 720];
+    assert_eq!(bar_rows(&focus, tall, 360, 2), [0.0, 33.75, 326.25, 360.0]);
+    focus.bars_framed = true;
+    assert_eq!(bar_rows(&focus, tall, 360, 2), [45.0, 78.75, 281.25, 315.0]);
+    // Without a canvas the frame is the picture, framed or not.
+    focus.composed = None;
     assert_eq!(
-        visible_rows(&focus, tall, 360, 2),
-        [78.75, 281.25, 0.0, 0.0]
+        bar_rows(&focus, [0, 0, 1280, 720], 360, 2),
+        [0.0, 45.0, 315.0, 360.0]
     );
 }
 

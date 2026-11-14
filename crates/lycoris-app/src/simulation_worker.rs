@@ -56,6 +56,11 @@ const FIRST_PICTURE_TIMEOUT: Duration = Duration::from_secs(10);
 // once and can take over ten seconds; keep a separate finite host budget
 // without changing transition admission or executing extra Runs.
 const RESTORED_PICTURE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long after its last frame showing the game picture the host still
+/// counts as showing it. Picture holds time out only while the game is on
+/// screen: Settings or a menu over the game stop their clocks, since no
+/// picture can be painted then.
+const HOST_FRAME_GRACE: Duration = Duration::from_millis(250);
 /// Runs executed per iteration of the loop while [`PlayRequest::fast_forward`]
 /// is in force. One checkpoint interval: long enough that the unpaced span is
 /// bounded by the Runs and not by the loop, short enough that a transport
@@ -612,6 +617,7 @@ pub struct SimulationWorker {
     epoch: Arc<AtomicU64>,
     lens_flare_coverage: LensFlareCoverageSender,
     view_extent: ViewExtentSlot,
+    host_frames: HostFrameSlot,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -642,6 +648,36 @@ impl ViewExtentSlot {
             f32::from_bits(bits as u32),
             f32::from_bits((bits >> 32) as u32),
         ]
+    }
+}
+
+/// Frames the host painted with the game picture showing, and whether its
+/// window can be seen at all, written by the host and read by the worker.
+/// Picture holds of a host that never counts a frame keep timing out on
+/// wall-clock time.
+#[derive(Clone, Default)]
+struct HostFrameSlot(Arc<HostFrames>);
+#[derive(Default)]
+struct HostFrames {
+    painted: AtomicU64,
+    hidden: AtomicBool,
+}
+
+impl HostFrameSlot {
+    fn mark(&self) {
+        self.0.painted.fetch_add(1, Ordering::Release);
+    }
+
+    fn count(&self) -> u64 {
+        self.0.painted.load(Ordering::Acquire)
+    }
+
+    fn set_hidden(&self, hidden: bool) {
+        self.0.hidden.store(hidden, Ordering::Release);
+    }
+
+    fn hidden(&self) -> bool {
+        self.0.hidden.load(Ordering::Acquire)
     }
 }
 
@@ -842,6 +878,18 @@ impl SimulationWorker {
         self.view_extent.set(extent);
     }
 
+    /// The host painted a frame showing the game picture. Picture holds count
+    /// toward their time limit only while these keep arriving.
+    pub fn host_showed_game_picture(&self) {
+        self.host_frames.mark();
+    }
+
+    /// The window can't be seen (another Space, minimised). Nothing can be
+    /// painted until it is back, so picture holds let the game carry on.
+    pub fn set_window_hidden(&self, hidden: bool) {
+        self.host_frames.set_hidden(hidden);
+    }
+
     /// Move the live widescreen option, applied at the next Run boundary the
     /// way the game's own config menu moves it under a running scene.
     pub fn set_wide_display(&self, on: bool) -> Result<(), TransportError> {
@@ -960,8 +1008,10 @@ impl SimulationWorker {
         let epoch = Arc::new(AtomicU64::new(0));
         let lens_flare_coverage = LensFlareCoverageSender::default();
         let view_extent = ViewExtentSlot::default();
+        let host_frames = HostFrameSlot::default();
         let thread = {
             let view_extent = view_extent.clone();
+            let host_frames = host_frames.clone();
             let status = Arc::clone(&status);
             let cancel_start = Arc::clone(&cancel_start);
             let freeze_for_capture = Arc::clone(&freeze_for_capture);
@@ -1037,6 +1087,10 @@ impl SimulationWorker {
                         run_observer: None,
                         lens_flare_coverage,
                         view_extent,
+                        host_frames,
+                        host_frames_seen: 0,
+                        host_frame_at: None,
+                        hold_clock_at: Instant::now(),
                     };
                     if worker.restore_snapshot.is_some() {
                         worker.start();
@@ -1053,6 +1107,7 @@ impl SimulationWorker {
             epoch,
             lens_flare_coverage,
             view_extent,
+            host_frames,
             thread,
         }
     }
@@ -1435,6 +1490,12 @@ struct Worker {
     freeze_for_capture: Arc<AtomicBool>,
     epoch: Arc<AtomicU64>,
     view_extent: ViewExtentSlot,
+    host_frames: HostFrameSlot,
+    /// The host frame count last read, and when it last moved.
+    host_frames_seen: u64,
+    host_frame_at: Option<Instant>,
+    /// When the picture holds' clocks were last advanced.
+    hold_clock_at: Instant,
     session: Option<PlaybackSession>,
     pending_normal_save_reply:
         Option<SyncSender<Result<lycoris_engine::normal_save::SaveGame, String>>>,
@@ -1792,7 +1853,7 @@ impl Worker {
             || message.starts_with("audio service stopped")
             || message.starts_with("run failed")
             || message.starts_with("first picture preparation failed")
-            || message.contains("picture admission failed")
+            || message.contains("picture admission")
         {
             crate::accuracy_log::record(&message);
         }
@@ -2157,6 +2218,8 @@ impl Worker {
             }
             let delta = now.saturating_duration_since(last);
             last = now;
+            self.stop_hold_clocks_while_unseen(now);
+            self.release_holds_while_hidden();
             self.expire_first_picture(now);
             self.expire_capture_hold(now);
             self.expire_transition_picture(now);
@@ -4222,39 +4285,83 @@ impl Worker {
         self.refresh_motor_publication();
     }
 
+    /// While the window can't be seen, a hold would stop the game until it is
+    /// back; the game carries on instead, as it does behind the window.
+    fn release_holds_while_hidden(&mut self) {
+        if !self.host_frames.hidden() {
+            return;
+        }
+        if let Some((epoch, tick)) = self.awaiting_first_picture {
+            self.finish_first_picture(epoch, tick, Ok(()));
+        }
+        if let Some((epoch, tick)) = self.awaiting_capture {
+            self.release_capture_hold(epoch, tick, false);
+        }
+        if let Some((epoch, tick, _)) = self.awaiting_transition_picture {
+            self.finish_transition_picture(epoch, tick, Ok(()));
+        }
+    }
+
+    /// Push the picture holds' deadlines back by the time the host has not
+    /// shown the game picture. A hold waits for a painted picture, and none
+    /// can be painted while Settings or a menu covers the game.
+    fn stop_hold_clocks_while_unseen(&mut self, now: Instant) {
+        let elapsed = now.saturating_duration_since(self.hold_clock_at);
+        self.hold_clock_at = now;
+        let count = self.host_frames.count();
+        if count != self.host_frames_seen {
+            self.host_frames_seen = count;
+            self.host_frame_at = Some(now);
+        }
+        let unseen = self
+            .host_frame_at
+            .is_some_and(|at| now.saturating_duration_since(at) > HOST_FRAME_GRACE);
+        if !unseen {
+            return;
+        }
+        for started in [
+            &mut self.first_picture_started,
+            &mut self.capture_hold_started,
+            &mut self.transition_picture_started,
+        ] {
+            if let Some(at) = started.as_mut() {
+                *at = at.checked_add(elapsed).unwrap_or(*at);
+            }
+        }
+    }
+
+    /// A transition picture that was never acknowledged while the game was on
+    /// screen releases its hold: the boundary may show without its painted
+    /// endpoint, and the game carries on.
     fn expire_transition_picture(&mut self, now: Instant) {
         if let (Some((epoch, tick, boundary)), Some(started)) = (
             self.awaiting_transition_picture,
             self.transition_picture_started,
         ) && now.saturating_duration_since(started) >= FIRST_PICTURE_TIMEOUT
         {
-            self.finish_transition_picture(
-                epoch,
-                tick,
-                Err(format!(
-                    "{boundary:?} picture admission timed out after {} seconds at tick {}",
-                    FIRST_PICTURE_TIMEOUT.as_secs(),
-                    tick.0
-                )),
-            );
+            self.note(format!(
+                "{boundary:?} picture admission: tick {} waited {} seconds with the game on screen \
+                 and no painted picture of it was acknowledged; playback continued",
+                tick.0,
+                FIRST_PICTURE_TIMEOUT.as_secs(),
+            ));
+            self.finish_transition_picture(epoch, tick, Ok(()));
         }
     }
 
+    /// As [`Self::expire_transition_picture`], for a session's first picture.
     fn expire_first_picture(&mut self, now: Instant) {
         if let (Some((epoch, tick)), Some(started)) =
             (self.awaiting_first_picture, self.first_picture_started)
             && now.saturating_duration_since(started) >= self.first_picture_timeout
         {
             let seconds = self.first_picture_timeout.as_secs();
-            self.finish_first_picture(
-                epoch,
-                tick,
-                Err(format!(
-                    "first picture admission timed out after {seconds} seconds: epoch {epoch}, tick {}; \
-                 no painted image was acknowledged",
-                    tick.0
-                )),
-            );
+            self.note(format!(
+                "first picture admission: epoch {epoch}, tick {} waited {seconds} seconds with the \
+                 game on screen and no painted picture of it was acknowledged; playback continued",
+                tick.0,
+            ));
+            self.finish_first_picture(epoch, tick, Ok(()));
         }
     }
 }

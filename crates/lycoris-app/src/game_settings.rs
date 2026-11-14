@@ -562,14 +562,11 @@ impl ControllerProfile {
             trigger_deadzone: 0.10,
         }
     }
-    /// Caller must identify these layouts from supported device identity and capabilities.
-    pub(crate) fn built_in(device_id: String, xbox: bool, sony: bool) -> Self {
+    /// Faces follow the pad's positions: its bottom face button is Cross.
+    pub(crate) fn built_in(device_id: String, layout: PadLayout) -> Self {
         let mut p = Self::unmapped(device_id);
-        if !xbox && !sony {
-            return p;
-        }
-        let pairs = if xbox {
-            vec![
+        let pairs = match layout {
+            PadLayout::Xbox => vec![
                 (Ps2Button::Cross, 0),
                 (Ps2Button::Circle, 1),
                 (Ps2Button::Square, 2),
@@ -580,9 +577,22 @@ impl ControllerProfile {
                 (Ps2Button::Start, 7),
                 (Ps2Button::L3, 8),
                 (Ps2Button::R3, 9),
-            ]
-        } else {
-            vec![
+            ],
+            PadLayout::SwitchPro => vec![
+                (Ps2Button::Cross, 0),
+                (Ps2Button::Circle, 1),
+                (Ps2Button::Square, 2),
+                (Ps2Button::Triangle, 3),
+                (Ps2Button::L1, 4),
+                (Ps2Button::R1, 5),
+                (Ps2Button::L2, 6),
+                (Ps2Button::R2, 7),
+                (Ps2Button::Select, 8),
+                (Ps2Button::Start, 9),
+                (Ps2Button::L3, 10),
+                (Ps2Button::R3, 11),
+            ],
+            PadLayout::Sony | PadLayout::Standard => vec![
                 (Ps2Button::Square, 0),
                 (Ps2Button::Cross, 1),
                 (Ps2Button::Circle, 2),
@@ -595,7 +605,7 @@ impl ControllerProfile {
                 (Ps2Button::Start, 9),
                 (Ps2Button::L3, 10),
                 (Ps2Button::R3, 11),
-            ]
+            ],
         };
         for (target, index) in pairs {
             if let Some(binding) = p.buttons.iter_mut().find(|b| b.target == target) {
@@ -612,28 +622,53 @@ impl ControllerProfile {
                 binding.hat_direction = Some(angle);
             }
         }
-        for (binding, index) in
-            p.axes
-                .iter_mut()
-                .zip(if xbox { [0, 1, 2, 3] } else { [0, 1, 2, 5] })
-        {
+        let sticks = match layout {
+            PadLayout::Xbox => [0, 1, 2, 3],
+            PadLayout::SwitchPro => [0, 1, 3, 4],
+            PadLayout::Sony | PadLayout::Standard => [0, 1, 2, 5],
+        };
+        for (binding, index) in p.axes.iter_mut().zip(sticks) {
             binding.axis = Some(index);
         }
-        if let Some(binding) = p.buttons.iter_mut().find(|b| b.target == Ps2Button::L2) {
-            binding.trigger_axis = Some(if xbox { 4 } else { 3 });
-        }
-        if let Some(binding) = p.buttons.iter_mut().find(|b| b.target == Ps2Button::R2) {
-            binding.trigger_axis = Some(if xbox { 5 } else { 4 });
+        let triggers = match layout {
+            PadLayout::Xbox => Some([4, 5]),
+            PadLayout::Sony => Some([3, 4]),
+            // Digital ZL/ZR; an unknown pad's spare axes may not rest like triggers.
+            PadLayout::SwitchPro | PadLayout::Standard => None,
+        };
+        for (target, index) in [Ps2Button::L2, Ps2Button::R2]
+            .into_iter()
+            .zip(triggers.into_iter().flatten())
+        {
+            if let Some(binding) = p.buttons.iter_mut().find(|b| b.target == target) {
+                binding.trigger_axis = Some(index);
+            }
         }
         p.base_mapping = Ps2Mapping::from_legacy(&p);
         p
     }
+    /// Every attached controller starts mapped: recognized pads by their own
+    /// layout, any other pad by the common DirectInput one.
     pub(crate) fn for_device(device: &ControllerDeviceView) -> Self {
-        let mut profile = Self::built_in(
-            device.id.clone(),
-            device.kind == DeviceKind::Xbox,
-            matches!(device.kind, DeviceKind::DualShock4 | DeviceKind::DualSense),
-        );
+        let layout = PadLayout::of(device.kind);
+        let mut profile = Self::built_in(device.id.clone(), layout);
+        if matches!(layout, PadLayout::SwitchPro | PadLayout::Standard) {
+            // The right stick is Z/Rz on most pads and Rx/Ry on the rest.
+            let has = |index: &usize| device.available_axes.contains(index);
+            let right = [[2, 5], [3, 4]]
+                .into_iter()
+                .find(|pair| pair.iter().all(has));
+            for (binding, index) in profile.axes.iter_mut().skip(2).zip([0, 1]) {
+                binding.axis = right.map(|pair| pair[index]);
+            }
+            // An unknown pad's D-pad is its first hat.
+            if let Some(hat) = device.available_hats.first() {
+                for binding in &mut profile.buttons {
+                    binding.hat_index = *hat;
+                }
+            }
+            profile.base_mapping = Ps2Mapping::from_legacy(&profile);
+        }
         for binding in &mut profile.buttons {
             binding.button = binding
                 .button
@@ -663,6 +698,36 @@ impl ControllerProfile {
             }
         }
         profile
+    }
+    /// Whether any row reads the controller; keyboard columns don't count.
+    pub(crate) fn reads_controller(&self) -> bool {
+        let physical = |binding: &PhysicalBinding| {
+            !matches!(
+                binding,
+                PhysicalBinding::Key(_) | PhysicalBinding::DigitalAxis { .. }
+            )
+        };
+        self.base_mapping.as_ref().is_some_and(|base| {
+            base.buttons.iter().any(|row| row.controller.is_some())
+                || base.axes.iter().any(|row| row.controller.is_some())
+        }) || self
+            .actions
+            .iter()
+            .flatten()
+            .any(|row| row.bindings.iter().any(physical))
+            || self.buttons.iter().any(|b| {
+                b.button.is_some() || b.trigger_axis.is_some() || b.hat_direction.is_some()
+            })
+            || self.axes.iter().any(|a| a.axis.is_some())
+    }
+    /// The attached pad's starting layout, for a profile that reads nothing
+    /// from it (saved before every pad was mapped).
+    fn starting_layout(&self, attached: &[ControllerDeviceView]) -> Option<Self> {
+        if self.reads_controller() {
+            return None;
+        }
+        let device = attached.iter().find(|d| d.id == self.device_id)?;
+        Some(Self::for_device(device)).filter(Self::reads_controller)
     }
     #[cfg(test)]
     pub(crate) fn action_bindings(&self) -> std::borrow::Cow<'_, [ActionBinding]> {
@@ -1074,6 +1139,7 @@ impl GameSettings {
         &mut self,
         attached_devices: &[ControllerDeviceView],
     ) -> bool {
+        let mapped = self.map_unmapped_profiles(attached_devices);
         if self.controls_initialized
             || self.selected_device.is_some()
             || !self.profiles.is_empty()
@@ -1081,18 +1147,62 @@ impl GameSettings {
             || !self.keyboard_actions.is_empty()
             || self.keyboard_base != Some(Ps2Mapping::keyboard_default())
         {
-            return false;
+            return mapped;
         }
         let Some(device) = attached_devices.first() else {
             // With no controller, the complete Simple keyboard map remains
             // ready. A later first connection can still initialize a profile.
-            return false;
+            return mapped;
         };
         self.selected_device = Some(device.id.clone());
         self.profiles.push(ControllerProfile::for_device(device));
         self.controls_initialized = true;
         self.binding_revision = self.binding_revision.wrapping_add(1);
         true
+    }
+    /// Whether `initialize_connected_controller` has anything to do.
+    pub(crate) fn needs_controller_setup(&self, attached: &[ControllerDeviceView]) -> bool {
+        !self.controls_initialized
+            || self
+                .profiles
+                .iter()
+                .any(|profile| profile.starting_layout(attached).is_some())
+    }
+    /// Profiles that read nothing from their attached pad take its starting
+    /// layout. Keyboard columns, modes and dead zones stay.
+    fn map_unmapped_profiles(&mut self, attached: &[ControllerDeviceView]) -> bool {
+        let mut changed = false;
+        for profile in &mut self.profiles {
+            let Some(layout) = profile.starting_layout(attached) else {
+                continue;
+            };
+            profile.buttons = layout.buttons;
+            profile.axes = layout.axes;
+            match (&mut profile.base_mapping, layout.base_mapping) {
+                (Some(base), Some(layout)) => {
+                    for row in &mut base.buttons {
+                        row.controller = layout
+                            .buttons
+                            .iter()
+                            .find(|from| from.target == row.target)
+                            .and_then(|from| from.controller.clone());
+                    }
+                    for row in &mut base.axes {
+                        row.controller = layout
+                            .axes
+                            .iter()
+                            .find(|from| from.target == row.target)
+                            .and_then(|from| from.controller.clone());
+                    }
+                }
+                (base, layout) => *base = layout,
+            }
+            changed = true;
+        }
+        if changed {
+            self.binding_revision = self.binding_revision.wrapping_add(1);
+        }
+        changed
     }
     /// Hot-plug: a newly attached controller, or the first remaining one when
     /// the selected controller is unplugged, becomes the selection. Each
@@ -1578,7 +1688,28 @@ fn resolve_mapping(
     result.applications = custom.applications;
     result
 }
-/// Host supplies only raw readings and stable IDs; no guessed controller layout.
+/// The starting map a controller family gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PadLayout {
+    Xbox,
+    Sony,
+    SwitchPro,
+    /// Buttons 0-11 as Square, Cross, Circle, Triangle, L1, R1, L2, R2,
+    /// Select, Start, L3, R3: the order most DirectInput pads report.
+    Standard,
+}
+impl PadLayout {
+    pub(crate) fn of(kind: DeviceKind) -> Self {
+        match kind {
+            DeviceKind::Xbox => Self::Xbox,
+            DeviceKind::DualShock4 | DeviceKind::DualSense => Self::Sony,
+            DeviceKind::SwitchPro | DeviceKind::Switch2Pro => Self::SwitchPro,
+            DeviceKind::Generic => Self::Standard,
+        }
+    }
+}
+
+/// Host supplies only raw readings and stable IDs.
 #[derive(Clone, Debug)]
 pub(crate) struct ControllerDeviceView {
     pub id: String,

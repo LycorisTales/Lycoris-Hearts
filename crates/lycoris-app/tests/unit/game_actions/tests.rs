@@ -1,5 +1,5 @@
 use super::*;
-use crate::game_settings::ControllerProfile;
+use crate::game_settings::{ControllerProfile, PadLayout};
 #[test]
 fn modal_focus_disconnect_and_rebind_gate_require_release() {
     let mut gate = InputReleaseGate::default();
@@ -16,7 +16,7 @@ fn modal_focus_disconnect_and_rebind_gate_require_release() {
 }
 #[test]
 fn held_stick_and_direction_resume_across_area_and_dialogue_contexts() {
-    let profile = ControllerProfile::built_in("held-stick".into(), true, false);
+    let profile = ControllerProfile::built_in("held-stick".into(), PadLayout::Xbox);
     let bindings = profile.action_bindings();
     let axes = [0.6, -0.8, 0.0, 0.0, -1.0, -1.0];
     let keys = keyboard_defaults();
@@ -171,8 +171,13 @@ fn default_bindings_and_context_isolation() {
         .held,
         16384
     );
-    for (xbox, sony, cross, circle) in [(true, false, 0, 1), (false, true, 1, 2)] {
-        let profile = ControllerProfile::built_in("device".into(), xbox, sony);
+    for (layout, cross, circle) in [
+        (PadLayout::Xbox, 0, 1),
+        (PadLayout::Sony, 1, 2),
+        (PadLayout::SwitchPro, 0, 1),
+        (PadLayout::Standard, 1, 2),
+    ] {
+        let profile = ControllerProfile::built_in("device".into(), layout);
         let bindings = profile.action_bindings();
         let mut buttons = [false; 12];
         buttons[cross] = true;

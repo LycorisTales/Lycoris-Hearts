@@ -694,6 +694,10 @@ pub struct VoiceChannelState {
     pub ticks: u64,
     /// Runs the prepared slot remains allocated after its body ends.
     pub release_ticks: u64,
+    /// Runs the clip is read for before its body plays.
+    pub load_ticks: u64,
+    /// The play request, held until the read ends.
+    pub pending: Option<AudioRequestKind>,
     /// Runs since the request.
     pub elapsed: u64,
     /// The last Run [`Self::playing`] was asked and answered yes, so a hold is
@@ -702,15 +706,23 @@ pub struct VoiceChannelState {
 }
 
 impl VoiceChannelState {
-    /// Runs the record stays allocated: the unowned span plus the body.
+    /// Runs the record stays allocated: the read, the body and the tail.
     #[must_use]
     pub fn slot_ticks(&self) -> u64 {
-        self.release_ticks.saturating_add(self.ticks)
+        self.load_ticks
+            .saturating_add(self.ticks)
+            .saturating_add(self.release_ticks)
     }
 
     #[must_use]
     pub fn playing(&self) -> bool {
         self.alias.is_some() && self.elapsed < self.slot_ticks()
+    }
+
+    /// The clip is still being read: allocated, not yet sounding.
+    #[must_use]
+    pub fn loading(&self) -> bool {
+        self.alias.is_some() && self.elapsed < self.load_ticks
     }
 
     #[must_use]
@@ -719,12 +731,20 @@ impl VoiceChannelState {
         if !self.playing() {
             return slot::FREE;
         }
+        if self.loading() {
+            return slot::LOADING;
+        }
         slot::ALLOCATED
     }
     /// The body is being fed to the SPU2 this Run.
     #[must_use]
     pub fn audible(&self) -> bool {
-        self.alias.is_some() && self.elapsed < self.ticks
+        !self.loading() && self.alias.is_some() && self.body_position() < self.ticks
+    }
+    /// Runs into the body; zero while the clip is still being read.
+    #[must_use]
+    pub fn body_position(&self) -> u64 {
+        self.elapsed.saturating_sub(self.load_ticks)
     }
     /// Runs the slot still holds the page for.
     #[must_use]
@@ -1194,6 +1214,8 @@ impl AudioState {
             self.voice.started_tick,
             self.voice.ticks,
             self.voice.elapsed,
+            self.voice.load_ticks,
+            u64::from(self.voice.pending.is_some()),
         ] {
             word(value as u32);
             word((value >> 32) as u32);
@@ -1266,8 +1288,9 @@ impl AudioState {
     }
 
     /// One Run of the voice channel, stepped before the message phase asks
-    /// whether it is still sounding.
-    pub fn advance_voice(&mut self) {
+    /// whether it is still sounding. Returns the voice's play request on the
+    /// Run its read ends, for the caller to publish.
+    pub fn advance_voice(&mut self) -> Option<AudioRequestKind> {
         // The second lane runs on the same Run clock as the first, so the two
         // clips are compared on one timebase. It is idle unless the
         // dual-language mode armed it.
@@ -1275,12 +1298,16 @@ impl AudioState {
             self.voice_secondary.elapsed = self.voice_secondary.elapsed.saturating_add(1);
         }
         if !self.voice.playing() {
-            return;
+            return None;
         }
         self.voice.elapsed = self.voice.elapsed.saturating_add(1);
         if !self.voice.playing() {
             self.voices_completed = self.voices_completed.saturating_add(1);
         }
+        if self.voice.loading() {
+            return None;
+        }
+        self.voice.pending.take()
     }
 
     /// The bank slot a `0x70`-`0x73` names, when it is one of the three.
@@ -1496,6 +1523,8 @@ pub struct VoiceChannel<'a> {
     pub dual_voice_wait: bool,
     /// `PlaybackPolicy::voice_slot_release_runs`: the post-body record tail.
     pub voice_slot_release: u64,
+    /// `PlaybackPolicy::voice_load_runs`: the read before the body plays.
+    pub voice_load: u64,
     pub state: &'a mut AudioState,
     pub assets: &'a mut dyn super::EventAssets,
     pub requests: &'a mut Vec<AudioRequestRecord>,
@@ -1591,7 +1620,7 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
         };
         self.state.voice_key = self.state.voice_key.wrapping_add(1) & 0xff;
         let key = 0x2000_0000 | self.state.voice_key;
-        self.publish(AudioRequestKind::Voice {
+        let request = AudioRequestKind::Voice {
             base_word,
             page_voice: u32::from(page_voice),
             alias,
@@ -1610,9 +1639,10 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
                     ..volume
                 })
             }),
-        });
+        };
         self.state.voices_started = self.state.voices_started.saturating_add(1);
         if !self.voice_timing {
+            self.publish(request);
             self.note(AudioNote::VoiceTimingDisabled { alias });
             return false;
         }
@@ -1655,23 +1685,36 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
                 started_tick: self.tick,
                 ticks: length.ticks(),
                 release_ticks: self.voice_slot_release,
+                load_ticks: self.voice_load,
+                pending: None,
                 elapsed: 0,
                 counted_tick: None,
             },
             None => VoiceChannelState::default(),
         };
         let Some(length) = length else {
+            // Without its length the clip has no timeline to wait on.
+            self.publish(request);
             self.state.voice_lengths_unavailable =
                 self.state.voice_lengths_unavailable.saturating_add(1);
             self.note(AudioNote::VoiceLengthUnavailable { alias });
 
             return self.state.voice_secondary.playing();
         };
+        // The clip plays once its read ends (`AudioState::advance_voice`).
+        let pending = if self.voice_load == 0 {
+            self.publish(request);
+            None
+        } else {
+            Some(request)
+        };
         self.state.voice = VoiceChannelState {
             alias: Some(alias),
             started_tick: self.tick,
             ticks: length.ticks(),
             release_ticks: self.voice_slot_release,
+            load_ticks: self.voice_load,
+            pending,
             elapsed: 0,
             counted_tick: None,
         };
@@ -1720,6 +1763,7 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
             self.state.voices_cut = self.state.voices_cut.saturating_add(1);
         }
         self.state.voice.alias = None;
+        self.state.voice.pending = None;
 
         self.state.voice_secondary.alias = None;
     }

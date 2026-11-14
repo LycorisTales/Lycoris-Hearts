@@ -56,6 +56,9 @@ pub(crate) struct SettingsArtwork {
     messages: BTreeMap<u16, MessageAsset>,
     layout: MenuLayout,
     text: Option<BitmapText>,
+    /// The text atlas being built off the frame: the Smooth font's cells take
+    /// longer to draw than a frame lasts.
+    text_build: Option<std::thread::JoinHandle<BitmapTextImage>>,
     /// The disc's character roster, for [`ScreenText::Name`].
     roster: Option<lycoris_session_assets::item_window::CharaNameWords>,
     surface: Option<SaveLoadSurface>,
@@ -136,6 +139,7 @@ impl SettingsArtwork {
             messages,
             layout,
             text: None,
+            text_build: None,
             roster,
             surface: None,
             room,
@@ -155,8 +159,28 @@ impl SettingsArtwork {
         if !same {
             self.glyphs = glyphs;
             self.text = None;
+            self.text_build = None;
             self.text_images.clear();
         }
+        self.prepare_text();
+    }
+    /// Starts building the text atlas on a worker unless it exists or is
+    /// on its way, so the first page that draws text finds it ready.
+    fn prepare_text(&mut self) {
+        if self.text.is_some() || self.text_build.is_some() {
+            return;
+        }
+        let font = self.font.clone();
+        let glyphs = self.glyphs.clone();
+        self.text_build = std::thread::Builder::new()
+            .name("lycoris-settings-text".into())
+            .spawn(move || {
+                let raster = glyphs
+                    .as_deref()
+                    .and_then(crate::live_message::OverlayAssets::glyph_raster);
+                BitmapText::build(&font, raster.as_ref())
+            })
+            .ok();
     }
     pub(crate) fn layout(&self) -> &MenuLayout {
         &self.layout
@@ -702,13 +726,20 @@ impl SettingsArtwork {
         Ok(())
     }
     pub(crate) fn bitmap_text(&mut self, ctx: &egui::Context) -> &BitmapText {
-        let raster = self
-            .glyphs
-            .as_deref()
-            .and_then(crate::live_message::OverlayAssets::glyph_raster);
-        let font = &self.font;
-        self.text
-            .get_or_insert_with(|| BitmapText::load(ctx, font, raster.as_ref()))
+        let (build, font, glyphs) = (&mut self.text_build, &self.font, &self.glyphs);
+        self.text.get_or_insert_with(|| {
+            // Waits only if the worker hasn't finished; without one, builds here.
+            let image = build
+                .take()
+                .and_then(|build| build.join().ok())
+                .unwrap_or_else(|| {
+                    let raster = glyphs
+                        .as_deref()
+                        .and_then(crate::live_message::OverlayAssets::glyph_raster);
+                    BitmapText::build(font, raster.as_ref())
+                });
+            BitmapText::upload(ctx, image)
+        })
     }
     pub(crate) fn retire(&mut self, render: &egui_wgpu::RenderState) {
         if let Some(mut surface) = self.surface.take() {
@@ -919,16 +950,33 @@ pub(crate) struct BitmapText {
     texture: egui::TextureHandle,
     glyphs: BTreeMap<char, BitmapGlyph>,
 }
+/// A text atlas before upload.
+struct BitmapTextImage {
+    name: &'static str,
+    size: [usize; 2],
+    pixels: Vec<egui::Color32>,
+    glyphs: BTreeMap<char, BitmapGlyph>,
+}
 impl BitmapText {
-    fn load(
-        ctx: &egui::Context,
+    fn upload(ctx: &egui::Context, image: BitmapTextImage) -> Self {
+        let texture = ctx.load_texture(
+            image.name,
+            egui::ColorImage::new(image.size, image.pixels),
+            egui::TextureOptions::LINEAR,
+        );
+        Self {
+            texture,
+            glyphs: image.glyphs,
+        }
+    }
+    fn build(
         font: &Font,
         raster: Option<&crate::live_message::GlyphRaster<'_>>,
-    ) -> Self {
+    ) -> BitmapTextImage {
         // Smooth: the Tekton cells the game's own text uses, in the camp
         // text colours. A font that cannot supply them leaves the disc's.
         if let Some(raster) = raster.filter(|_| !font.fixed_pitch()) {
-            match Self::load_outline(ctx, font, raster) {
+            match Self::build_outline(font, raster) {
                 Ok(text) => return text,
                 Err(error) => eprintln!("settings.text-font: Smooth text unavailable: {error}"),
             }
@@ -1027,21 +1075,20 @@ impl BitmapText {
                 },
             );
         }
-        let texture = ctx.load_texture(
-            "native-settings-source-latin",
-            egui::ColorImage::new([512, 192], pixels),
-            egui::TextureOptions::LINEAR,
-        );
-        Self { texture, glyphs }
+        BitmapTextImage {
+            name: "native-settings-source-latin",
+            size: [512, 192],
+            pixels,
+            glyphs,
+        }
     }
     /// The English path's layout (whole cells at half width, the source
     /// spacing table's advances) with the raster's colour cells in place of
     /// the 32-texel tiles, `cell_scale` times finer.
-    fn load_outline(
-        ctx: &egui::Context,
+    fn build_outline(
         font: &Font,
         raster: &crate::live_message::GlyphRaster<'_>,
-    ) -> io::Result<Self> {
+    ) -> io::Result<BitmapTextImage> {
         use lycoris_render::font_glyphs::{AtlasRequest, CellFormat, font_page_atlas_scaled};
         const COLUMNS: usize = 16;
         const ROWS: usize = 6;
@@ -1053,10 +1100,6 @@ impl BitmapText {
         let (width, height) = (COLUMNS * cell_w, ROWS * cell_h);
         let mut pixels = vec![egui::Color32::TRANSPARENT; width * height];
         let mut glyphs = BTreeMap::new();
-        let mut outline = raster
-            .font
-            .lock()
-            .map_err(|_| io::Error::other("the Smooth font's lock was poisoned"))?;
         for (index, byte) in (b'!'..=b'~').enumerate() {
             let Some(word) = source_word(font, byte) else {
                 continue;
@@ -1079,7 +1122,14 @@ impl BitmapText {
                 cell_scale: raster.cell_scale,
                 format: CellFormat::Colour,
             };
-            let (cell, _) = font_page_atlas_scaled(tiles, clut, &request, Some(&mut outline))?;
+            // Locked per glyph: the game's own text shares this font.
+            let (cell, _) = {
+                let mut outline = raster
+                    .font
+                    .lock()
+                    .map_err(|_| io::Error::other("the Smooth font's lock was poisoned"))?;
+                font_page_atlas_scaled(tiles, clut, &request, Some(&mut outline))?
+            };
             if cell.dimensions != [cell_w as u32, cell_h as u32] {
                 return Err(io::Error::other("a Smooth glyph cell has the wrong size"));
             }
@@ -1137,12 +1187,12 @@ impl BitmapText {
                 },
             );
         }
-        let texture = ctx.load_texture(
-            "native-settings-smooth-latin",
-            egui::ColorImage::new([width, height], pixels),
-            egui::TextureOptions::LINEAR,
-        );
-        Ok(Self { texture, glyphs })
+        Ok(BitmapTextImage {
+            name: "native-settings-smooth-latin",
+            size: [width, height],
+            pixels,
+            glyphs,
+        })
     }
     fn supported(&self, text: &str) -> bool {
         text.chars()

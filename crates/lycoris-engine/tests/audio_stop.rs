@@ -86,14 +86,14 @@ fn stop_type_se_is_a_class_masked_stop_and_the_map_change_uses_it() -> io::Resul
 }
 
 #[test]
-fn the_prepared_voice_slot_answers_one_through_body_and_release_then_zero() {
+fn the_voice_slot_answers_loading_through_the_read_then_one_through_the_body() {
     let mut state = VoiceChannelState {
         alias: Some(10_101_001),
         started_tick: 645,
         ticks: 233,
-        release_ticks: 12,
-        elapsed: 0,
-        counted_tick: None,
+        release_ticks: 0,
+        load_ticks: 12,
+        ..VoiceChannelState::default()
     };
     assert_eq!(
         state.slot_ticks(),
@@ -101,15 +101,16 @@ fn the_prepared_voice_slot_answers_one_through_body_and_release_then_zero() {
         "the record is allocated 12 + 233 Runs"
     );
     assert_eq!(state.remaining(), 245);
-    for elapsed in 0..233 {
+    for elapsed in 0..12 {
+        state.elapsed = elapsed;
+        assert_eq!(state.is_playing_se(), slot::LOADING, "Run {elapsed}");
+        assert!(state.playing() && !state.audible());
+    }
+    for elapsed in 12..245 {
         state.elapsed = elapsed;
         assert_eq!(state.is_playing_se(), slot::ALLOCATED, "Run {elapsed}");
         assert!(state.playing() && state.audible());
-    }
-    for elapsed in 233..245 {
-        state.elapsed = elapsed;
-        assert_eq!(state.is_playing_se(), slot::ALLOCATED, "Run {elapsed}");
-        assert!(state.playing() && !state.audible());
+        assert_eq!(state.body_position(), elapsed - 12);
     }
     state.elapsed = 245;
     assert_eq!(state.is_playing_se(), slot::FREE);

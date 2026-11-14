@@ -38,7 +38,7 @@ title = "Keep Events Framed"
 on = "On"
 on_help = "Scenes will maintain an aspect ratio of either 4:3 or 16:9."
 off = "Off"
-off_help = "Scenes will play in the selected aspect ratio.."
+off_help = "Scenes will play in the selected aspect ratio."
 
 [movie_aspect]
 title = "Movie Aspect Ratio"
@@ -60,13 +60,13 @@ fullscreen_help = "Play in Exclusive Fullscreen mode."
 [resolution]
 title = "Resolution Scale"
 720p = "1x"
-720p_help = "720p."
+720p_help = "Play at 1x resolution scale."
 1080p = "1.5x"
-1080p_help = "1080p."
+1080p_help = "Play at 1.5x resolution scale."
 1440p = "2x"
-1440p_help = "1440p."
+1440p_help = "Play at 2x resolution scale."
 4k = "3x"
-4k_help = "2160p."
+4k_help = "Play at 3x resolution scale."
 
 [anti_aliasing]
 title = "Anti-Aliasing"

@@ -680,6 +680,9 @@ struct Game {
     native_title_reset_resume_start: bool,
     next_tick: Instant,
     focused: bool,
+    /// The system says no part of the window can be seen (macOS: another
+    /// Space, or covered whole).
+    occluded: bool,
     paused: bool,
     /// iOS put the app in the background: no simulation, sound or GPU work
     /// until it returns (an app drawing there is stopped by the system).
@@ -999,6 +1002,7 @@ impl Game {
             native_title_reset_resume_start: false,
             next_tick: Instant::now(),
             focused: true,
+            occluded: false,
             paused: false,
             suspended: false,
             endpoint: None,
@@ -3350,6 +3354,16 @@ impl Game {
         } else if !movie_owns_picture {
             self.last_movie_picture = None;
         }
+        // Picture holds time out only while the game picture is on screen,
+        // not under Settings, the title menu or a movie.
+        if !settings_first_paint
+            && menu_picture.is_none()
+            && self.settings_session.is_none()
+            && !movie_owns_picture
+            && let Some(runtime) = &self.runtime
+        {
+            runtime.host_showed_game_picture();
+        }
         // The verification editor gets one layout paint at the held picture
         // before capture; do not acknowledge/release that hold on its sizing frame.
         if let Some(tick) = self.presenter.mark_painted(
@@ -3761,6 +3775,9 @@ impl ApplicationHandler for Game {
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
             }
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+            }
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
                 // Background Input: the controller carries on across a focus
@@ -3980,6 +3997,13 @@ impl Game {
         self.poll_state_io();
         self.poll_normal_save();
         self.pause_if_needed();
+        if let Some(runtime) = &self.runtime {
+            let minimised = self
+                .window
+                .as_ref()
+                .is_some_and(|state| state.window.is_minimized() == Some(true));
+            runtime.set_window_hidden(self.occluded || minimised);
+        }
         self.poll_playback();
         self.poll_playtest();
         self.poll_field_save_menu();
@@ -4181,7 +4205,6 @@ impl Game {
             }
             if devices_refreshed
                 && !self.devices.is_empty()
-                && !self.settings.controls_initialized
                 && !self.controls_editor.capturing()
                 && self.controls_editor.pending_conflict().is_none()
                 && self.settings_finishing.is_none()
@@ -4198,7 +4221,9 @@ impl Game {
                 } else {
                     &self.devices
                 };
-                let initialized = if let Some(service) = &mut self.settings_service {
+                let initialized = if !self.settings.needs_controller_setup(attached) {
+                    false
+                } else if let Some(service) = &mut self.settings_service {
                     let result = if let Some(session) = &mut self.settings_session {
                         service.initialize_connected_controller_in_session(session, attached)
                     } else {

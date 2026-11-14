@@ -104,7 +104,7 @@ mod tests {
     use crate::game_actions::{ActionBinding, PhysicalBinding};
     use crate::game_settings::{
         BindingEditTarget, BindingSource, ControllerProfile, ControlsEditor, ControlsMode,
-        GameSettings, Ps2Button, Ps2Target,
+        GameSettings, PadLayout, Ps2Button, Ps2Target,
     };
     use lycoris_engine::pad::InputContext;
 
@@ -180,7 +180,7 @@ mod tests {
                 .held,
             0
         );
-        let mut profile = ControllerProfile::built_in("second".into(), true, false);
+        let mut profile = ControllerProfile::built_in("second".into(), PadLayout::Xbox);
         profile.mode = ControlsMode::Advanced;
         profile.keyboard_overrides = vec![
             ActionBinding {

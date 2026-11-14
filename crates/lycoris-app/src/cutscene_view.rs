@@ -585,6 +585,16 @@ impl PlaybackRuntime {
             .map_err(|error| error.to_string())
     }
 
+    /// The host painted a frame showing the game picture; see
+    /// [`SimulationWorker::host_showed_game_picture`].
+    pub fn host_showed_game_picture(&self) {
+        self.simulation.host_showed_game_picture();
+    }
+    /// [`SimulationWorker::set_window_hidden`].
+    pub fn set_window_hidden(&self, hidden: bool) {
+        self.simulation.set_window_hidden(hidden);
+    }
+
     /// Fail the exact picture admission hold instead of leaving a state
     /// capture or restore waiting for an upload that was already refused.
     pub(crate) fn fail_first_picture(

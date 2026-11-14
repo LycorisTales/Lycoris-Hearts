@@ -17,6 +17,7 @@ fn dialogue_stop_is_unconditional_and_keeps_publication_order() {
         voice_timing: true,
         dual_voice_wait: false,
         voice_slot_release: 12,
+        voice_load: 0,
         state: &mut state,
         assets: &mut assets,
         requests: &mut requests,
@@ -85,4 +86,107 @@ fn lip_sync_uses_the_voice_keys_with_a_lookahead_and_bias() -> io::Result<()> {
     assert_eq!(lip.value_at(12.0, 6.0), 0, "t=21 selects values[2]");
     assert_eq!(lip.value_at(22.0, 6.0), 0, "past the final key is closed");
     Ok(())
+}
+
+struct OneSecondVoice;
+impl super::super::EventAssets for OneSecondVoice {
+    fn voice_length(&mut self, _alias: u32) -> io::Result<Option<VoiceLength>> {
+        Ok(Some(VoiceLength {
+            samples: 48_000,
+            sample_rate: 48_000,
+        }))
+    }
+}
+
+#[test]
+fn a_page_voice_is_read_before_it_plays_and_its_slot_frees_on_time() {
+    use crate::message::talk::slot;
+    let mut state = AudioState::default();
+    state.voice_base_word = Some(1);
+    let mut assets = OneSecondVoice;
+    let mut requests = Vec::new();
+    let mut notes = Vec::new();
+    let mut channel = VoiceChannel {
+        tick: 100,
+        generation: 0,
+        voice_timing: true,
+        dual_voice_wait: false,
+        voice_slot_release: 0,
+        voice_load: 12,
+        state: &mut state,
+        assets: &mut assets,
+        requests: &mut requests,
+        notes: &mut notes,
+        speaker_pans: &[],
+    };
+    assert!(channel.play_voice(3, None));
+    // Nothing sounds yet: the talk sees the read and waits.
+    assert!(channel.requests.is_empty());
+    assert_eq!(channel.is_playing_se(), slot::LOADING);
+    let mut published = None;
+    for run in 1..=12 {
+        let due = state.advance_voice();
+        assert!(!state.voice.audible() || run == 12);
+        if let Some(request) = due {
+            published = Some((run, request));
+        }
+    }
+    let (run, request) = published.expect("the voice plays when its read ends");
+    assert_eq!(run, 12);
+    assert!(matches!(
+        request,
+        AudioRequestKind::Voice { alias: 1003, .. }
+    ));
+    assert!(state.voice.audible());
+    assert_eq!(state.voice.body_position(), 0);
+    assert_eq!(state.voice.is_playing_se(), slot::ALLOCATED);
+    // The slot holds for the read plus the 60-Run body, as long as before.
+    for _ in 0..59 {
+        assert!(state.advance_voice().is_none());
+    }
+    assert!(state.voice.playing());
+    assert!(state.advance_voice().is_none());
+    assert!(!state.voice.playing());
+    assert_eq!(state.voice.is_playing_se(), slot::FREE);
+}
+
+#[test]
+fn a_voice_stopped_while_it_is_read_never_plays() {
+    let mut state = AudioState::default();
+    state.voice_base_word = Some(1);
+    let mut assets = OneSecondVoice;
+    let mut requests = Vec::new();
+    let mut notes = Vec::new();
+    let mut channel = VoiceChannel {
+        tick: 5,
+        generation: 0,
+        voice_timing: true,
+        dual_voice_wait: false,
+        voice_slot_release: 0,
+        voice_load: 12,
+        state: &mut state,
+        assets: &mut assets,
+        requests: &mut requests,
+        notes: &mut notes,
+        speaker_pans: &[],
+    };
+    assert!(channel.play_voice(1, None));
+    state.advance_voice();
+    let mut channel = VoiceChannel {
+        tick: 6,
+        generation: 0,
+        voice_timing: true,
+        dual_voice_wait: false,
+        voice_slot_release: 0,
+        voice_load: 12,
+        state: &mut state,
+        assets: &mut assets,
+        requests: &mut requests,
+        notes: &mut notes,
+        speaker_pans: &[],
+    };
+    channel.stop_voice();
+    for _ in 0..20 {
+        assert!(state.advance_voice().is_none());
+    }
 }

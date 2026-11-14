@@ -215,6 +215,15 @@ fn vs_main(
     return output;
 }
 
+// The texture coordinate before any island clamp. Its change across a pixel
+// is the tap's footprint, which picks the mip level.
+fn footprint_texture_coordinate(input: VertexOutput) -> vec2<f32> {
+    if (input.flags & (FLAG_SPHERE_MAP | FLAG_PROJECTOR)) != 0u {
+        return input.sphere_stq.xy / input.sphere_stq.z;
+    }
+    return input.uv;
+}
+
 fn resolved_texture_coordinate(input: VertexOutput) -> vec2<f32> {
     if (input.flags & (FLAG_SPHERE_MAP | FLAG_PROJECTOR)) != 0u {
         return input.sphere_stq.xy / input.sphere_stq.z;
@@ -254,6 +263,14 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
     let native = vec2((input.ndc.x * 0.5 + 0.5) * NATIVE_DRAW.x,
                       (0.5 - input.ndc.y * 0.5) * NATIVE_DRAW.y);
     let native_step = vec2(dpdx(native.x), dpdy(native.y));
+    // The mip level follows the unclamped coordinate. The island clamp snaps
+    // a tap to texel centres, and on an island edge that lies on a texel
+    // boundary interpolation noise flips the snap from pixel to pixel; its
+    // own derivatives would read that as a wide footprint and pull blurred
+    // texels from far outside the island into single pixels.
+    let footprint = footprint_texture_coordinate(input);
+    let footprint_dx = dpdx(footprint);
+    let footprint_dy = dpdy(footprint);
     var rgb: vec3<f32>;
     var alpha_byte: f32;
     // The texture's own alpha at the base level, for smooth cut-outs.
@@ -261,7 +278,8 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
     if (input.flags & FLAG_TEXTURED) != 0u {
         // Rgba8Unorm sampling returns byte/255; multiplying back recovers the
         // exact stored byte for every value a texel can hold.
-        var texel = textureSample(image, image_sampler, resolved_texture_coordinate(input)) * GS_MAX;
+        var texel = textureSampleGrad(
+            image, image_sampler, resolved_texture_coordinate(input), footprint_dx, footprint_dy) * GS_MAX;
         if (input.flags & FLAG_ALPHA_TEST) != 0u {
             // The GS samples with MXL 0, so an alpha-tested cut-out's coverage
             // is the base level's. A host mip chain spreads each transparent
@@ -455,13 +473,8 @@ fn hardware_blend_output(input: VertexOutput, source: vec4<f32>) -> SceneOutput 
     return SceneOutput(vec4(out_rgb, framebuffer_alpha(source.a, input.flags)), cutout_mask());
 }
 
-@fragment
-fn fs_feedback(input: VertexOutput GS_SAMPLE_PARAM) -> SceneOutput {
-    let source = shade_fragment(input);
-    let previous = textureLoad(destination, vec2<i32>(input.clip.xy), GS_SAMPLE_INDEX);
-    if !date_test_passes(previous, input.flags) {
-        discard;
-    }
+// The GS Alpha equation over one destination value.
+fn feedback_blend(input: VertexOutput, source: vec4<f32>, previous: vec4<f32>) -> SceneOutput {
     // Rgba8Unorm stores whole destination bytes. Round only the normalized
     // texture decode; the GS multiply itself uses a signed arithmetic shift.
     let cs = vec3<i32>(source.rgb);
@@ -473,4 +486,34 @@ fn fs_feedback(input: VertexOutput GS_SAMPLE_PARAM) -> SceneOutput {
         vec4(vec3<f32>(rgb) / GS_MAX, framebuffer_alpha(source.a, input.flags)),
         cutout_mask(),
     );
+}
+
+// Multisampled Alpha, shaded once per pixel where every destination sample
+// holds the same value: one blended colour is then exact for each covered
+// sample. Elsewhere it discards, and fs_feedback draws those samples one by
+// one in a second draw that the stencil limits to them.
+@fragment
+fn fs_feedback_pixel(input: VertexOutput) -> SceneOutput {
+    let source = shade_fragment(input);
+    let pixel = vec2<i32>(input.clip.xy);
+    let previous = textureLoad(destination, pixel, 0);
+    for (var sample = 1u; sample < GS_SAMPLE_COUNT; sample += 1u) {
+        if any(textureLoad(destination, pixel, i32(sample)) != previous) {
+            discard;
+        }
+    }
+    if !date_test_passes(previous, input.flags) {
+        discard;
+    }
+    return feedback_blend(input, source, previous);
+}
+
+@fragment
+fn fs_feedback(input: VertexOutput GS_SAMPLE_PARAM) -> SceneOutput {
+    let source = shade_fragment(input);
+    let previous = textureLoad(destination, vec2<i32>(input.clip.xy), GS_SAMPLE_INDEX);
+    if !date_test_passes(previous, input.flags) {
+        discard;
+    }
+    return feedback_blend(input, source, previous);
 }

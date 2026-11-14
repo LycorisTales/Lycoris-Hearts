@@ -99,7 +99,7 @@ pub(crate) struct Lens {
     pub optics: [f32; 4],
     pub coc: [f32; 4],
     pub misc: [f32; 4],
-    pub visible: [f32; 4],
+    pub covered: [f32; 4],
     pub far: [f32; 4],
 }
 
@@ -114,7 +114,7 @@ impl Lens {
             self.optics,
             self.coc,
             self.misc,
-            self.visible,
+            self.covered,
             self.far,
         ]
         .iter()
@@ -213,7 +213,7 @@ fn lens(
             tolerance_pixels(focus, frame_width, focus_tolerance()),
             strength(),
         ],
-        visible: visible_rows(focus, rect, half.1, work_scale),
+        covered: bar_rows(focus, rect, half.1, work_scale),
         far: far_layer(focus),
     }
 }
@@ -262,18 +262,20 @@ fn far_opacity(focus: &FrameFocus, distance: f32) -> f32 {
     mask_weight(layer, g)
 }
 
-/// The working rows of `rect` between the shown black bars, `[top, bottom)`;
-/// the whole picture without them. The bars' rows are the composed frame's;
-/// under Fit to window they reach on to the canvas's edges, so the rows
-/// above and below a taller canvas's composed frame are covered with them.
+/// The working rows of `rect` the shown black bars cover: the top bar's
+/// `[start, end)`, then the bottom bar's; empty spans without them. Each bar
+/// is as tall as its rows of the composed frame. Under Fit to window a
+/// taller canvas has them at its own top and bottom, or at the composed
+/// frame's when events are kept framed; the picture beyond a bar is still
+/// picture.
 #[expect(
     clippy::cast_precision_loss,
     reason = "target axes this path never brings near 2^24"
 )]
-fn visible_rows(focus: &FrameFocus, rect: [u32; 4], half: u32, work_scale: u32) -> [f32; 4] {
+fn bar_rows(focus: &FrameFocus, rect: [u32; 4], half: u32, work_scale: u32) -> [f32; 4] {
     let frame = focus.optics_frame(rect);
     let band = focus.covered_rows.max(0.0) * frame[3] as f32 / focus.console_frame.1.max(1) as f32;
-    let (above, below) = if band > 0.0 {
+    let (above, below) = if focus.bars_framed {
         (
             frame[1].saturating_sub(rect[1]) as f32,
             (rect[1] + rect[3]).saturating_sub(frame[1] + frame[3]) as f32,
@@ -282,9 +284,14 @@ fn visible_rows(focus: &FrameFocus, rect: [u32; 4], half: u32, work_scale: u32) 
         (0.0, 0.0)
     };
     let limit = half as f32 / 2.0;
-    let top = ((above + band) / work_scale as f32).min(limit);
-    let bottom = ((below + band) / work_scale as f32).min(limit);
-    [top, half as f32 - bottom, 0.0, 0.0]
+    let rows = |rows: f32| (rows / work_scale as f32).min(limit);
+    let half = half as f32;
+    [
+        rows(above),
+        rows(above + band),
+        half - rows(below + band),
+        half - rows(below),
+    ]
 }
 
 /// Textures, bind groups and pipelines for one target size.

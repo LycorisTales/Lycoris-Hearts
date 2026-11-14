@@ -687,8 +687,9 @@ pub struct GeometryView {
     lens_flare_pass: std::cell::RefCell<Option<crate::lens_flare_pass::LensFlarePass>>,
     /// The active camera's distance, the lens flares' axis distance.
     lens_flare_axis: std::cell::Cell<f32>,
-    /// Native rows each shown black bar covers, for the depth of field.
-    black_bar_rows: std::cell::Cell<f32>,
+    /// Native rows each shown black bar covers, for the depth of field, and
+    /// whether Fit to window keeps them at the composed frame's edges.
+    black_bar_rows: std::cell::Cell<(f32, bool)>,
     /// This frame's Fit to window canvas, for the light filters.
     frame_canvas: std::cell::Cell<lycoris_render::view::CanvasExtent>,
     /// The tick of the picture being drawn, when the presenter draws one. It
@@ -962,9 +963,10 @@ impl GeometryView {
         Ok((boundary, self.scene.persistence_tex1()?))
     }
     /// The native rows each black bar covers at the top and bottom of the
-    /// picture this frame: zero when they are hidden or down.
-    pub(crate) fn set_black_bar_rows(&self, rows: f32) {
-        self.black_bar_rows.set(rows);
+    /// picture this frame: zero when they are hidden or down. `framed`: Fit
+    /// to window draws them at the composed frame's edges, not the canvas's.
+    pub(crate) fn set_black_bar_rows(&self, rows: f32, framed: bool) {
+        self.black_bar_rows.set((rows, framed));
     }
     /// Hold the next scene render's bust-up portraits back for
     /// [`Self::composite_overlay`] to draw over the event obi band. The next
@@ -1794,7 +1796,7 @@ impl GeometryView {
             light_flare_pass: std::cell::RefCell::new(None),
             lens_flare_pass: std::cell::RefCell::new(None),
             lens_flare_axis: std::cell::Cell::new(0.0),
-            black_bar_rows: std::cell::Cell::new(0.0),
+            black_bar_rows: std::cell::Cell::new((0.0, false)),
             frame_canvas: std::cell::Cell::new(lycoris_render::view::CanvasExtent::NONE),
             picture_tick: std::cell::Cell::new(None),
             myopia_pass: std::cell::RefCell::new(None),
@@ -2921,7 +2923,7 @@ impl GeometryView {
         // FrameRequest::camera names the game camera that supplied clip/view.
         // Every GameCamera shares GS Z; inspection matrices remain independent.
         focus.native_gs_depth = request.camera.is_some();
-        focus.covered_rows = self.black_bar_rows.get();
+        (focus.covered_rows, focus.bars_framed) = self.black_bar_rows.get();
         focus.composed = composed;
         if let Err(error) = self.prepare_depth_of_field(device) {
             // The world is drawn; only its focus filter is left out.

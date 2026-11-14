@@ -57,6 +57,10 @@ mod projector_tests;
 mod interpolation_tests;
 
 #[cfg(test)]
+#[path = "../tests/unit/scene_mip_footprint_tests.rs"]
+mod mip_footprint_tests;
+
+#[cfg(test)]
 #[path = "../tests/unit/scene_feedback_coverage_tests.rs"]
 mod feedback_coverage_tests;
 
@@ -1961,11 +1965,27 @@ fn layer_disjoint_footprints<T: Copy>(
 
 // These limits bound host scheduling work, never scene content. Reaching any
 // limit emits the pending layers and starts a new exact destination snapshot.
+/// The smallest feedback tile; see [`feedback_tile_pixels`].
 const FEEDBACK_TILE_PIXELS: f64 = 64.0;
 const MAX_FEEDBACK_TILE_MEMBERS: usize = 64;
 const MAX_FEEDBACK_WINDOW_TRIANGLES: usize = 4096;
 const MAX_FEEDBACK_FOOTPRINT_TILES: usize = 256;
 const MAX_FEEDBACK_WINDOW_MEMBERSHIPS: usize = 16_384;
+
+/// The feedback tile size for a target: 64 pixels, doubled until the whole
+/// target spans at most [`MAX_FEEDBACK_FOOTPRINT_TILES`] tiles. Content grows
+/// with the resolution, so the grid keeps the density it has at 720 lines and
+/// a triangle covering most of the picture stays an ordinary footprint rather
+/// than a barrier drawn as its own layer.
+fn feedback_tile_pixels(target: [u32; 2]) -> f64 {
+    let tiles =
+        |tile: f64| (f64::from(target[0]) / tile).ceil() * (f64::from(target[1]) / tile).ceil();
+    let mut tile = FEEDBACK_TILE_PIXELS;
+    while tiles(tile) > MAX_FEEDBACK_FOOTPRINT_TILES as f64 {
+        tile *= 2.0;
+    }
+    tile
+}
 
 #[derive(Clone, Copy)]
 struct FeedbackTiles {
@@ -1974,7 +1994,7 @@ struct FeedbackTiles {
 }
 
 impl FeedbackTiles {
-    fn covering(bounds: PixelBounds) -> Option<Self> {
+    fn covering(bounds: PixelBounds, tile: f64) -> Option<Self> {
         let mut minimum = [0; 2];
         let mut maximum = [0; 2];
         for axis in 0..2 {
@@ -1986,8 +2006,8 @@ impl FeedbackTiles {
             // Division by a power of two is exact for the retained finite
             // integral pixel bounds. Half-open touching tiles need not share
             // an entry; every positive-area bounds overlap necessarily does.
-            let first = (low / FEEDBACK_TILE_PIXELS).floor();
-            let after_last = (high / FEEDBACK_TILE_PIXELS).ceil();
+            let first = (low / tile).floor();
+            let after_last = (high / tile).ceil();
             if after_last > f64::from(u32::MAX) || first >= after_last {
                 return None;
             }
@@ -2014,9 +2034,11 @@ impl FeedbackTiles {
 /// Keep the original exact coverage predicate and dependency layering, but
 /// bound the active work by local screen occupancy instead of flushing every
 /// 64 triangles even when they cover independent regions of the target.
+/// `tile` is the occupancy grid's cell size ([`feedback_tile_pixels`]).
 fn layer_spatial_feedback_footprints(
     start: u32,
     count: u32,
+    tile: f64,
     mut coverage: impl FnMut(u32) -> Option<TriangleCoverage>,
 ) -> io::Result<(Vec<Vec<std::ops::Range<u32>>>, DisjointPassStats)> {
     if !count.is_multiple_of(3) {
@@ -2041,7 +2063,8 @@ fn layer_spatial_feedback_footprints(
             stats.offscreen_triangles += 1;
             continue;
         }
-        let covered = footprint.and_then(|footprint| FeedbackTiles::covering(footprint.bounds));
+        let covered =
+            footprint.and_then(|footprint| FeedbackTiles::covering(footprint.bounds, tile));
         let full = preceding.len() == MAX_FEEDBACK_WINDOW_TRIANGLES
             || covered.is_some_and(|covered| {
                 memberships + covered.len() > MAX_FEEDBACK_WINDOW_MEMBERSHIPS
@@ -2412,6 +2435,11 @@ fn particle_triangle_coverage(
     triangle_coverage(&[0, 1, 2], &positions, clip_rows, frame)
 }
 
+/// How far past the viewport's sides, in pixels, a corner may lie and still
+/// be rasterized from its own position. Desktop GPUs scissor rather than
+/// clip well beyond this.
+const GUARD_BAND_PIXELS: f64 = 8192.0;
+
 fn triangle_coverage(
     triangle: &[u32],
     positions: &[[f32; 3]],
@@ -2438,16 +2466,22 @@ fn triangle_coverage(
             corner.world_bits = point.map(f32::to_bits);
             for axis in 0..2 {
                 let ndc = quotient_interval(clip_interval(&clip_rows[axis], point)?, w)?;
-                if ndc.0 <= -1.0 || ndc.1 >= 1.0 {
-                    return None;
-                }
                 let (low, high) = if axis == 0 { ndc } else { (-ndc.1, -ndc.0) };
                 let origin = f64::from(frame.viewport[axis]);
                 let extent = f64::from(frame.viewport[axis + 2]);
-                corner.screen[axis] = (
+                let screen = (
                     (low * 0.5 + 0.5) * extent + origin - 1.0,
                     (high * 0.5 + 0.5) * extent + origin + 1.0,
                 );
+                // Past the viewport's sides the rasterizer scissors inside its
+                // guard band instead of clipping, so a corner there keeps its
+                // exact position. Farther out it may be clipped.
+                if screen.0 < origin - GUARD_BAND_PIXELS
+                    || screen.1 > origin + extent + GUARD_BAND_PIXELS
+                {
+                    return None;
+                }
+                corner.screen[axis] = screen;
             }
         }
         Some(corners)
@@ -2507,6 +2541,10 @@ pub struct ScenePass {
     /// Alpha keys drawn with framebuffer fetch, in the ordinary pass; `None`
     /// keeps Alpha on the snapshot paths (layered or ordered).
     fetch_pipelines: Option<BTreeMap<PipelineKey, wgpu::RenderPipeline>>,
+    /// Multisampled layered Alpha: each Alpha key's per-pixel and per-sample
+    /// stage pipelines ([`build_alpha_stage_pipelines`]). Empty at one sample
+    /// or with framebuffer fetch.
+    alpha_stage_pipelines: BTreeMap<PipelineKey, [wgpu::RenderPipeline; 2]>,
     front_face: wgpu::FrontFace,
     camera_buffer: wgpu::Buffer,
     camera_bind: wgpu::BindGroup,
@@ -3373,10 +3411,11 @@ impl ScenePass {
             .collect::<io::Result<Vec<_>>>()?;
         let fetch_pipelines =
             fetch_pipelines(device, queue, admission, &layout, &shader, sample_count);
-        let scene = Self {
+        let mut scene = Self {
             lens_flares: lights.map_or_else(Vec::new, materials::LightBindings::lens_flare_sources),
             pipelines,
             fetch_pipelines,
+            alpha_stage_pipelines: BTreeMap::new(),
             front_face: front_face(),
             camera_buffer,
             camera_layout,
@@ -3448,11 +3487,37 @@ impl ScenePass {
             center: assembled.center,
             extent: assembled.extent,
         };
+        scene.build_missing_alpha_stage_pipelines(device);
         // Projected shadows join the same finite prepared set.
         if prepared.is_some() {
             scene.prewarm_projected(device)?;
         }
         Ok(scene)
+    }
+
+    /// The stage pipelines of every Alpha key [`Self::pipelines`] holds that
+    /// has none yet, when multisampled Alpha takes the layered path.
+    fn build_missing_alpha_stage_pipelines(&mut self, device: &wgpu::Device) {
+        if self.sample_count <= 1 || self.fetch_pipelines.is_some() {
+            return;
+        }
+        let missing: Vec<PipelineKey> = self
+            .pipelines
+            .keys()
+            .filter(|key| key.blend == BlendMode::Alpha)
+            .filter(|key| !self.alpha_stage_pipelines.contains_key(key))
+            .copied()
+            .collect();
+        for key in missing {
+            let stages = build_alpha_stage_pipelines(
+                device,
+                &self.pipeline_layout,
+                &self.shader,
+                key,
+                self.sample_count,
+            );
+            self.alpha_stage_pipelines.insert(key, stages);
+        }
     }
 
     /// Replace a layout transactionally, retaining compatible GPU resources.
@@ -3680,6 +3745,7 @@ impl ScenePass {
         }
         queue.write_buffer(&self.vertices, 0, &assembled.vertex_bytes);
         self.pipelines.extend(added_pipelines);
+        self.build_missing_alpha_stage_pipelines(device);
         self.builds = builds;
         self.keys = keys;
         self.materials = library;
@@ -4172,6 +4238,7 @@ impl ScenePass {
             );
             self.pipelines.insert(key, pipeline);
         }
+        self.build_missing_alpha_stage_pipelines(device);
         self.stats.distinct_pipelines = self.pipelines.len();
         for diagnostic in diagnostics {
             if self.diagnostics.len() >= MAX_REWRITE_DIAGNOSTICS
@@ -4601,23 +4668,6 @@ impl ScenePass {
     /// picture. [`lycoris_render::view::CanvasExtent::NONE`] keeps every bit.
     pub(crate) fn set_canvas(&self, canvas: lycoris_render::view::CanvasExtent) {
         self.canvas.set(canvas);
-    }
-
-    /// The screen-locked sub camera's scissor under a Fit to window canvas:
-    /// the composed 16:9 frame inside `viewport`, within `outer` (the
-    /// scissor the draw already has). None without a canvas, which keeps
-    /// every draw as it was.
-    pub(crate) fn sub_camera_frame(
-        &self,
-        viewport: Option<[u32; 4]>,
-        outer: Option<[u32; 4]>,
-    ) -> Option<[u32; 4]> {
-        let canvas = self.canvas.get();
-        if canvas.is_none() {
-            return None;
-        }
-        let frame = crate::presentation::composed_viewport(viewport?, canvas);
-        Some(outer.map_or(frame, |outer| scissor_intersection(frame, outer)))
     }
 
     /// Render every active authored multipass producer into its runtime texture.
@@ -5263,7 +5313,9 @@ impl ScenePass {
             .ok()
             .and_then(|n| n.checked_mul(3))
             .ok_or_else(|| other("feedback triangle count overflow"))?;
-        let (groups, stats) = layer_spatial_feedback_footprints(0, count, |triangle| {
+        let size = target.colour.texture().size();
+        let tile = feedback_tile_pixels([size.width, size.height]);
+        let (groups, stats) = layer_spatial_feedback_footprints(0, count, tile, |triangle| {
             let (_, item, index) = triangles[(triangle / 3) as usize];
             self.feedback_triangle_coverage(state, target, item, index)
         })?;
@@ -5411,32 +5463,32 @@ impl ScenePass {
         Some(coverage.with_cull(self.items.get(item)?.key.cull, self.front_face))
     }
 
-    fn feedback_capture_scissor(
+    /// Rectangles covering every fragment of `triangles` within the target's
+    /// scissor, or the whole scissor when a triangle has no bounds.
+    fn feedback_capture_rects(
         &self,
         state: &ClipState,
         target: &SceneColourTarget<'_>,
         triangles: impl Iterator<Item = (usize, u32)>,
-    ) -> Option<[u32; 4]> {
-        let mut minimum = [f64::INFINITY; 2];
-        let mut maximum = [f64::NEG_INFINITY; 2];
+    ) -> Vec<[u32; 4]> {
+        let size = target.colour.texture().size();
+        let scissor = target.scissor.unwrap_or([0, 0, size.width, size.height]);
+        let [x, y, width, height] = scissor;
+        let mut boxes = Vec::new();
         for (item, triangle) in triangles {
             let Some(bounds) = self.feedback_triangle_bounds(state, target, item, triangle) else {
-                return target.scissor;
+                return vec![scissor];
             };
-            for axis in 0..2 {
-                minimum[axis] = minimum[axis].min(bounds.minimum[axis]);
-                maximum[axis] = maximum[axis].max(bounds.maximum[axis]);
-            }
+            // Bounds are finite, integral, nonnegative target pixels. A box
+            // left empty by the scissor cannot cover a sample.
+            boxes.push([
+                (bounds.minimum[0] as u32).max(x),
+                (bounds.minimum[1] as u32).max(y),
+                (bounds.maximum[0] as u32).min(x.saturating_add(width)),
+                (bounds.maximum[1] as u32).min(y.saturating_add(height)),
+            ]);
         }
-        let size = target.colour.texture().size();
-        let [x, y, width, height] = target.scissor.unwrap_or([0, 0, size.width, size.height]);
-        // Bounds are finite, integral, nonnegative target pixels. Preserve an
-        // empty intersection: the corresponding draw cannot cover a sample.
-        let x0 = (minimum[0] as u32).max(x);
-        let y0 = (minimum[1] as u32).max(y);
-        let x1 = (maximum[0] as u32).min(x.saturating_add(width));
-        let y1 = (maximum[1] as u32).min(y.saturating_add(height));
-        Some([x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)])
+        scene_feedback::covering_rects(boxes)
     }
 
     fn range_triangle_draw(
@@ -5561,6 +5613,7 @@ impl ScenePass {
                     ..Default::default()
                 });
         }
+        let mut stencil_layer = 0u32;
         for (index, group) in ranges.iter().enumerate() {
             let mut selected = Vec::new();
             for range in group {
@@ -5589,10 +5642,10 @@ impl ScenePass {
             }
             encoder.before_colour_group()?;
             if feedback {
-                snapshot.capture(
+                snapshot.capture_rects(
                     encoder.raw(),
                     source,
-                    self.feedback_capture_scissor(
+                    &self.feedback_capture_rects(
                         state,
                         target,
                         selected.iter().flat_map(|&(item, start, count)| {
@@ -5603,6 +5656,32 @@ impl ScenePass {
                     ),
                 )?;
             }
+            // A multisampled Alpha layer draws in two stages: once per pixel
+            // where the destination's samples agree, marking the samples it
+            // writes with this layer's stencil value, then per sample on the
+            // rest. Each layer has its own value; the first staged layer of
+            // this call clears the stencil, which only shadow batches use and
+            // clear for themselves.
+            let staged = feedback
+                && !self.alpha_stage_pipelines.is_empty()
+                && selected.iter().all(|&(item, _, _)| {
+                    self.items
+                        .get(item)
+                        .is_some_and(|item| self.alpha_stage_pipelines.contains_key(&item.key))
+                });
+            let stencil_ops = staged.then(|| {
+                let load = if stencil_layer == 0 || stencil_layer == u32::from(u8::MAX) {
+                    stencil_layer = 1;
+                    wgpu::LoadOp::Clear(0)
+                } else {
+                    stencil_layer += 1;
+                    wgpu::LoadOp::Load
+                };
+                wgpu::Operations {
+                    load,
+                    store: wgpu::StoreOp::Store,
+                }
+            });
             let mut pass = encoder
                 .raw()
                 .timed_render_pass(&wgpu::RenderPassDescriptor {
@@ -5630,7 +5709,7 @@ impl ScenePass {
                             load: wgpu::LoadOp::Load,
                             store: wgpu::StoreOp::Store,
                         }),
-                        stencil_ops: None,
+                        stencil_ops,
                     }),
                     ..Default::default()
                 });
@@ -5641,13 +5720,29 @@ impl ScenePass {
                 pass.set_scissor_rect(x, y, width, height);
             }
             pass.set_bind_group(2, snapshot.feedback_bind(), &[]);
-            self.encode_draws(
-                &mut pass,
-                &selected,
-                camera,
-                allow_sub_camera,
-                Some((state, target)),
-            )?;
+            let coverage = Some((state, target));
+            if staged {
+                pass.set_stencil_reference(stencil_layer);
+                for stage in [AlphaStage::Pixel, AlphaStage::Edges] {
+                    self.encode_draws(
+                        &mut pass,
+                        &selected,
+                        camera,
+                        allow_sub_camera,
+                        coverage,
+                        stage,
+                    )?;
+                }
+            } else {
+                self.encode_draws(
+                    &mut pass,
+                    &selected,
+                    camera,
+                    allow_sub_camera,
+                    coverage,
+                    AlphaStage::Whole,
+                )?;
+            }
         }
         Ok(())
     }
@@ -5951,7 +6046,8 @@ impl ScenePass {
         Ok(ranges)
     }
 
-    /// One prepared order, recorded against one camera bind group.
+    /// One prepared order, recorded against one camera bind group. `stage`
+    /// picks the Alpha keys' stage pipelines for a staged layer.
     fn encode_draws(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
@@ -5959,6 +6055,7 @@ impl ScenePass {
         camera: &wgpu::BindGroup,
         allow_sub_camera: bool,
         coverage: Option<(&ClipState, &SceneColourTarget<'_>)>,
+        stage: AlphaStage,
     ) -> io::Result<()> {
         if draws.is_empty() {
             return Ok(());
@@ -5977,11 +6074,6 @@ impl ScenePass {
         let mut current = None;
         let mut material = None;
         let mut camera_is_sub = false;
-        // Fit to window: screen-locked draws stay in the composed frame.
-        let outer = coverage.and_then(|(_, target)| target.scissor.or(target.viewport));
-        let sub_frame = coverage
-            .and_then(|(_, target)| self.sub_camera_frame(target.viewport, outer))
-            .zip(outer);
         let mut previous_was_isolated = false;
         let mut saw_draw = false;
         let mut stats = self.draw_stats.get();
@@ -6018,10 +6110,6 @@ impl ScenePass {
                     },
                     &[],
                 );
-                if let Some((frame, outer)) = sub_frame {
-                    let [x, y, width, height] = if use_sub { frame } else { outer };
-                    pass.set_scissor_rect(x, y, width, height);
-                }
                 camera_is_sub = use_sub;
             }
             if current != Some(item.key) {
@@ -6031,12 +6119,18 @@ impl ScenePass {
                     // A DATE record keeps the snapshot pipeline: its layers
                     // were captured for it like the non-fetch Alpha path.
                     .filter(|_| item.key.blend == BlendMode::Alpha && !item.key.destination_alpha);
-                pass.set_pipeline(
-                    fetched
+                let staged = match stage {
+                    AlphaStage::Whole => None,
+                    AlphaStage::Pixel => self.alpha_stage_pipelines.get(&item.key).map(|p| &p[0]),
+                    AlphaStage::Edges => self.alpha_stage_pipelines.get(&item.key).map(|p| &p[1]),
+                };
+                pass.set_pipeline(match staged {
+                    Some(pipeline) => pipeline,
+                    None => fetched
                         .unwrap_or(&self.pipelines)
                         .get(&item.key)
                         .ok_or_else(|| other("no pipeline for a submitted state"))?,
-                );
+                });
                 current = Some(item.key);
                 stats.pipeline_sets += 1;
             }
@@ -12244,6 +12338,7 @@ fn fetch_pipelines(
                         (&module, FETCH_ENTRY),
                         key,
                         samples,
+                        wgpu::StencilState::default(),
                     );
                     (key, pipeline)
                 })
@@ -12301,10 +12396,78 @@ fn build_pipeline(
         (shader, key.fragment_entry()),
         key,
         sample_count,
+        wgpu::StencilState::default(),
     )
 }
 
-/// [`build_pipeline`] with another fragment stage.
+/// The two pipelines a multisampled Alpha layer draws with: once per pixel
+/// where the destination's samples agree, marking the samples it writes with
+/// the layer's stencil reference, then per sample on the samples left.
+fn build_alpha_stage_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    key: PipelineKey,
+    sample_count: u32,
+) -> [wgpu::RenderPipeline; 2] {
+    let stencil = |compare, pass_op, write_mask| {
+        let face = wgpu::StencilFaceState {
+            compare,
+            fail_op: wgpu::StencilOperation::Keep,
+            depth_fail_op: wgpu::StencilOperation::Keep,
+            pass_op,
+        };
+        wgpu::StencilState {
+            front: face,
+            back: face,
+            read_mask: 0xFF,
+            write_mask,
+        }
+    };
+    let mark = stencil(
+        wgpu::CompareFunction::Always,
+        wgpu::StencilOperation::Replace,
+        0xFF,
+    );
+    let unmarked = stencil(
+        wgpu::CompareFunction::NotEqual,
+        wgpu::StencilOperation::Keep,
+        0,
+    );
+    [
+        build_pipeline_with(
+            device,
+            layout,
+            shader,
+            (shader, "fs_feedback_pixel"),
+            key,
+            sample_count,
+            mark,
+        ),
+        build_pipeline_with(
+            device,
+            layout,
+            shader,
+            (shader, key.fragment_entry()),
+            key,
+            sample_count,
+            unmarked,
+        ),
+    ]
+}
+
+/// Which pipeline [`ScenePass::encode_draws`] binds for an Alpha key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlphaStage {
+    /// The key's own pipeline.
+    Whole,
+    /// Once per pixel where the destination samples agree.
+    Pixel,
+    /// Per sample, on the samples the pixel stage did not mark.
+    Edges,
+}
+
+/// [`build_pipeline`] with another fragment stage and stencil state.
 fn build_pipeline_with(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
@@ -12312,6 +12475,7 @@ fn build_pipeline_with(
     fragment: (&wgpu::ShaderModule, &str),
     key: PipelineKey,
     sample_count: u32,
+    stencil: wgpu::StencilState,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("scene record"),
@@ -12366,7 +12530,7 @@ fn build_pipeline_with(
                     wgpu::CompareFunction::LessEqual
                 },
             ),
-            stencil: Default::default(),
+            stencil,
             bias: Default::default(),
         }),
         multisample: wgpu::MultisampleState {
@@ -12543,12 +12707,3 @@ mod bustup_tests;
 
 #[cfg(test)]
 include!("../tests/unit/scene_pass/helpers.rs");
-
-/// The overlap of two `[x, y, width, height]` scissors (empty when apart).
-pub(crate) fn scissor_intersection(a: [u32; 4], b: [u32; 4]) -> [u32; 4] {
-    let x0 = a[0].max(b[0]);
-    let y0 = a[1].max(b[1]);
-    let x1 = (a[0] + a[2]).min(b[0] + b[2]);
-    let y1 = (a[1] + a[3]).min(b[1] + b[3]);
-    [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)]
-}
