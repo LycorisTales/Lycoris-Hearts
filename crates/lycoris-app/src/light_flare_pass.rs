@@ -2,7 +2,7 @@
 //! list and before the filter-texture pass; the light glare, an alpha-masked
 //! blur; and the glare prepare pass, the masked mode's alpha clear. Both
 //! filters share one set of mip textures.
-use crate::pass_timing::TimedPasses;
+use crate::pass_timing::{TimedPass, TimedPasses};
 use egui_wgpu::wgpu;
 use lycoris_engine::world::background_environment::LightState;
 use lycoris_render::view::{CanvasExtent, FIT_EXTENSION_MAX};
@@ -739,10 +739,12 @@ impl LightFlarePass {
         self.samples
     }
 
-    /// Draw the whole effect. `frame` is the GS destination snapshot of the
-    /// target as it stands after the transparent list; `viewport` is the
-    /// game picture rectangle (the CDB W×H the packet derives everything from).
-    /// `canvas` is the picture's Fit to window canvas ([`level_grid`]).
+    /// Draw the whole effect. `frame` binds the target's colour as it stands
+    /// after the transparent list: level 0 reads it only inside `viewport`,
+    /// before the composite writes the target, so it needs no snapshot.
+    /// `viewport` is the game picture rectangle (the CDB W×H the packet
+    /// derives everything from). `canvas` is the picture's Fit to window
+    /// canvas ([`level_grid`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &self,
@@ -758,6 +760,12 @@ impl LightFlarePass {
         let [x, y, width, height] = viewport;
         if width == 0 || height == 0 {
             return Ok(());
+        }
+        let extent = target.texture().size();
+        if !rect_inside(viewport, [extent.width, extent.height]) {
+            return Err(io::Error::other(
+                "the light flare viewport lies outside its target",
+            ));
         }
         let grid = level_grid(canvas);
         let size = |level: usize| [grid[0] >> level, grid[1] >> level];
@@ -833,53 +841,29 @@ impl LightFlarePass {
         let offset = |stage: usize| (stage as u64 * PARAM_STRIDE) as u32;
 
         let mut stage = 0;
-        // `texels`: the part of `target` this frame's grid uses.
-        let draw = |encoder: &mut wgpu::CommandEncoder,
-                    target: &wgpu::TextureView,
-                    texels: [u32; 2],
-                    clear: Option<wgpu::Color>,
+        let draw = |pass: &mut TimedPass<'_>,
                     pipeline: &wgpu::RenderPipeline,
                     source: &wgpu::BindGroup,
                     stage: usize| {
-            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("light flare level"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                ..Default::default()
-            });
-            let [columns, rows] = texels;
-            pass.set_viewport(0.0, 0.0, columns as f32, rows as f32, 0.0, 1.0);
-            pass.set_scissor_rect(0, 0, columns, rows);
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, source, &[]);
             pass.set_bind_group(1, &self.params_bind, &[offset(stage)]);
             pass.draw(0..3, 0..1);
         };
+        let clear = wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT);
         // Masked mode prefills level 0 with black A=0; the frame
         // pass writes every texel either way, so a clear covers both.
         draw(
-            encoder,
-            &self.levels[0].view,
-            grid,
-            Some(wgpu::Color::TRANSPARENT),
+            &mut level_pass(encoder, &self.levels[0].view, grid, clear),
             &self.frame,
             frame,
             stage,
         );
         stage += 1;
+        // The bright pass writes every grid texel, and nothing reads past
+        // the grid.
         draw(
-            encoder,
-            &self.accumulator.view,
-            grid,
-            None,
+            &mut level_pass(encoder, &self.accumulator.view, grid, clear),
             &self.bright,
             &self.levels[0].source,
             stage,
@@ -892,28 +876,30 @@ impl LightFlarePass {
                 &self.levels[level - 1].source
             };
             draw(
-                encoder,
-                &self.levels[level].view,
-                size(level),
-                None,
+                &mut level_pass(
+                    encoder,
+                    &self.levels[level].view,
+                    size(level),
+                    wgpu::LoadOp::Load,
+                ),
                 &self.level,
                 source,
                 stage,
             );
             stage += 1;
         }
+        // The layers add onto the bright pass in table order, in one pass.
+        let mut layers = level_pass(encoder, &self.accumulator.view, grid, wgpu::LoadOp::Load);
         for &(level, _) in &weights {
             draw(
-                encoder,
-                &self.accumulator.view,
-                grid,
-                None,
+                &mut layers,
                 &self.accumulate,
                 &self.levels[level].source,
                 stage,
             );
             stage += 1;
         }
+        drop(layers);
         let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("light flare composite (ALPHA48)"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -936,6 +922,40 @@ impl LightFlarePass {
         pass.draw(0..3, 0..1);
         Ok(())
     }
+}
+
+/// A pass drawing only the `texels` corner of a level target, the part this
+/// frame's grid uses.
+fn level_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    target: &wgpu::TextureView,
+    texels: [u32; 2],
+    load: wgpu::LoadOp<wgpu::Color>,
+) -> TimedPass<'e> {
+    let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("light flare level"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        ..Default::default()
+    });
+    let [columns, rows] = texels;
+    pass.set_viewport(0.0, 0.0, columns as f32, rows as f32, 0.0, 1.0);
+    pass.set_scissor_rect(0, 0, columns, rows);
+    pass
+}
+
+/// Whether `[x, y, width, height]` lies within a `size` target.
+fn rect_inside([x, y, width, height]: [u32; 4], size: [u32; 2]) -> bool {
+    x.checked_add(width).is_some_and(|end| end <= size[0])
+        && y.checked_add(height).is_some_and(|end| end <= size[1])
 }
 
 /// `light_glare.wgsl` `GlareParams`: origin, size, colour, five layers
@@ -1045,5 +1065,15 @@ mod tests {
             level_grid(CanvasExtent { x: 1.0, y: 2.0 }),
             [256, level_room()]
         );
+    }
+
+    /// The flare reads its frame only inside a viewport within the target.
+    #[test]
+    fn the_flare_frame_must_lie_inside_the_target() {
+        assert!(rect_inside([160, 0, 1600, 1080], [1920, 1080]));
+        assert!(rect_inside([0, 0, 1920, 1080], [1920, 1080]));
+        assert!(!rect_inside([320, 0, 1601, 1080], [1920, 1080]));
+        assert!(!rect_inside([0, 1, 1920, 1080], [1920, 1080]));
+        assert!(!rect_inside([u32::MAX, 0, 1, 1], [1920, 1080]));
     }
 }

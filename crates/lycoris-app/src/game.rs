@@ -828,6 +828,9 @@ struct Game {
     /// the next real `about_to_wait`; meanwhile each paint drives the frame.
     window_interacting: bool,
     next_ui_paint: Instant,
+    /// The refresh a picture redraw gave back when its picture was not
+    /// ready, for one more try; a second miss in it keeps the refresh used.
+    redraw_retried: Option<Instant>,
     cadence_rows: u32,
     redraw_probe: crate::redraw_probe::RedrawProbe,
     scripted_cross: Option<(u64, u64)>,
@@ -1139,6 +1142,7 @@ impl Game {
             ui_redraw_pending: true,
             window_interacting: false,
             next_ui_paint: Instant::now(),
+            redraw_retried: None,
             cadence_rows: 0,
             redraw_probe: Default::default(),
             scripted_cross: args.cross_tick.zip(args.cross_release_tick),
@@ -2825,6 +2829,7 @@ impl Game {
         if probing {
             self.redraw_probe.started(frame_started, self.next_ui_paint);
         }
+        let slot = self.next_ui_paint;
         self.next_ui_paint = next_redraw_deadline(self.next_ui_paint, frame_started);
         let settings_first_paint = self.capture_settings
             && capture_phase_armed(self.smoke_field || self.capture_field, self.field_mode)
@@ -2886,6 +2891,13 @@ impl Game {
                 });
             }
             if admission == crate::frame_pacing::RedrawAdmission::Picture && !ready {
+                // Usually a lock the picture worker held for a moment: the
+                // next poll, a millisecond on, can still show the picture in
+                // this refresh rather than the next.
+                if self.redraw_retried != Some(slot) {
+                    self.next_ui_paint = slot;
+                    self.redraw_retried = Some(slot);
+                }
                 return Ok(());
             }
         }
@@ -4257,6 +4269,13 @@ impl ApplicationHandler for Game {
         eprintln!("game: the system reported low memory");
     }
     fn exiting(&mut self, _events: &ActiveEventLoop) {
+        // Closing hides the window first, so without this the log ends on a
+        // hidden line that reads like a stall.
+        let world_tick = self
+            .runtime
+            .as_ref()
+            .map_or(0, |runtime| runtime.game_status().tick.0);
+        eprintln!("game: closing at world tick {world_tick}");
         self.stop_motor_output(true);
         // `run_app` never returns on iOS, so what `run` does after it
         // happens here.

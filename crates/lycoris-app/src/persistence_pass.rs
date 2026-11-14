@@ -545,6 +545,9 @@ fn texture_binding(binding: u32, view: &wgpu::TextureView) -> wgpu::BindGroupEnt
     }
 }
 
+/// One full-screen triangle over the whole of `view`, with no viewport,
+/// scissor, blending or discard: every texel and sample is written, so the
+/// old contents are cleared rather than loaded.
 fn render(
     encoder: &mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
@@ -560,7 +563,7 @@ fn render(
             resolve_target,
             depth_slice: None,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 store: wgpu::StoreOp::Store,
             },
         })],

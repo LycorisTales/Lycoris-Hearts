@@ -38,6 +38,8 @@ struct Lens {
 const WORK: f32 = WORK_SCALE.0;
 const K: f32 = 2. / WORK;
 const TILE: f32 = 16.0;
+// Working texels per side of the tile maximum's first step.
+const TILE_STEP: i32 = 4;
 const GOLDEN_ANGLE: f32 = 2.39996323;
 const GS_Z_MAX: f32 = 16777215.0;
 
@@ -47,6 +49,8 @@ const GS_Z_MAX: f32 = 16777215.0;
 @group(0) @binding(3) var first: texture_2d<f32>;
 @group(0) @binding(4) var second: texture_2d<f32>;
 @group(0) @binding(5) var scene_depth: DEPTH_TEXTURE_TYPE;
+// The composite's near texels around each working texel (`near_columns`).
+@group(0) @binding(6) var third: texture_2d<f32>;
 
 @vertex fn fullscreen(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     let p = array<vec2<f32>, 3>(vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.));
@@ -208,20 +212,33 @@ fn clamp_full(p: vec2<f32>) -> vec2<i32> {
     return vec4(colour / weight, coc);
 }
 
-// E3: per 16x16 working tile, the largest near CoC and largest |CoC|.
-@fragment fn tile_max(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    let origin = vec2<i32>(floor(p.xy) * TILE);
+// E3: the largest near CoC and largest |CoC| per 16x16 working tile, in two
+// steps: 4x4 working texels, then 4x4 of those.
+@fragment fn tile_reduce(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let origin = vec2<i32>(floor(p.xy)) * TILE_STEP;
     let limit = vec2<i32>(lens.half.xy) - vec2(1);
     var near = 0.;
     var widest = 0.;
-    for (var y = 0; y < i32(TILE); y = y + 1) {
-        for (var x = 0; x < i32(TILE); x = x + 1) {
+    for (var y = 0; y < TILE_STEP; y = y + 1) {
+        for (var x = 0; x < TILE_STEP; x = x + 1) {
             let c = textureLoad(first, min(origin + vec2(x, y), limit), 0).a;
             near = max(near, -c);
             widest = max(widest, abs(c));
         }
     }
     return vec4(near, widest, 0., 1.);
+}
+
+@fragment fn tile_max(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let origin = vec2<i32>(floor(p.xy)) * TILE_STEP;
+    let limit = vec2<i32>(ceil(lens.half.xy / f32(TILE_STEP))) - vec2(1);
+    var out = vec2(0.);
+    for (var y = 0; y < TILE_STEP; y = y + 1) {
+        for (var x = 0; x < TILE_STEP; x = x + 1) {
+            out = max(out, textureLoad(first, min(origin + vec2(x, y), limit), 0).xy);
+        }
+    }
+    return vec4(out, 0., 1.);
 }
 
 // E4: spread each tile's near CoC to every tile it can reach. Separable, so
@@ -248,6 +265,38 @@ fn dilate(p: vec2<f32>, axis: vec2<i32>) -> vec4<f32> {
 
 @fragment fn dilate_v(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return dilate(p.xy, vec2(0, 1));
+}
+
+// Working texels the composite's choice of near path looks across:
+// `foreground` reads two texels each way, so a near blur no wider than the
+// window reaches two texels past the window's.
+const NEAR_SPAN: i32 = NEAR_WINDOW / i32(WORK) + 2;
+// Working texels each way that hold every pixel of the window.
+const NEAR_HOLD: i32 = NEAR_WINDOW / i32(WORK);
+
+// E4b: the near texels around each working texel, for the composite: the
+// widest near CoC within `NEAR_SPAN` texels and the widest within
+// `NEAR_HOLD`, each a maximum taken along rows here, then along columns.
+@fragment fn near_rows(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let here = vec2<i32>(floor(p.xy));
+    let limit = vec2<i32>(lens.half.xy) - vec2(1);
+    var span = vec2(0.);
+    for (var d = -NEAR_SPAN; d <= NEAR_SPAN; d = d + 1) {
+        let c = textureLoad(first, clamp(here + vec2(d, 0), vec2(0), limit), 0).a;
+        span = max(span, vec2(-c, select(0., -c, abs(d) <= NEAR_HOLD)));
+    }
+    return vec4(span, 0., 1.);
+}
+
+@fragment fn near_columns(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let here = vec2<i32>(floor(p.xy));
+    let limit = vec2<i32>(lens.half.xy) - vec2(1);
+    var span = vec2(0.);
+    for (var d = -NEAR_SPAN; d <= NEAR_SPAN; d = d + 1) {
+        let row = textureLoad(first, clamp(here + vec2(0, d), vec2(0), limit), 0).xy;
+        span = max(span, vec2(row.x, select(0., row.y, abs(d) <= NEAR_HOLD)));
+    }
+    return vec4(span, 0., 1.);
 }
 
 struct Gathered {
@@ -350,13 +399,24 @@ const PI: f32 = 3.14159265;
 // its texels. The working texels count as near when any of their four
 // pixels is, so a silhouette blurred by a few pixels came out on their 2x2
 // grid, a sawtooth along a cheek; here it keeps the shape the picture drew.
-// Premultiplied linear colour and coverage.
-fn near_field(pixel: vec2<i32>) -> vec4<f32> {
+// Premultiplied linear colour and coverage. No near pixel `reach` or more
+// away blurs as far as `pixel`, so only the taps inside it are read.
+fn near_field(pixel: vec2<i32>, reach: f32) -> vec4<f32> {
     var out = vec4(0.);
     let lo = vec2<i32>(lens.rect.xy);
     let hi = vec2<i32>(lens.rect.xy + lens.rect.zw) - vec2(1);
-    for (var dy = -NEAR_WINDOW; dy <= NEAR_WINDOW; dy = dy + 1) {
-        for (var dx = -NEAR_WINDOW; dx <= NEAR_WINDOW; dx = dx + 1) {
+    let span = min(NEAR_WINDOW, i32(reach));
+    for (var dy = -span; dy <= span; dy = dy + 1) {
+        // The row's taps inside the circle, with one to spare.
+        let room = reach * reach - f32(dy * dy);
+        if room <= 0. {
+            continue;
+        }
+        let row = min(span, i32(sqrt(room)) + 1);
+        for (var dx = -row; dx <= row; dx = dx + 1) {
+            if f32(dx * dx + dy * dy) >= reach * reach {
+                continue;
+            }
             let at = pixel + vec2(dx, dy);
             if any(at < lo) || any(at > hi) {
                 continue;
@@ -377,33 +437,20 @@ fn near_field(pixel: vec2<i32>) -> vec4<f32> {
     return out / max(out.a, 1.);
 }
 
-// The near texels around `p` that the working gather could spread to it:
-// `foreground` reads two texels each way, so a near blur no wider than the
-// window reaches two texels past the window's.
+// Which near surfaces lie within `NEAR_SPAN` texels, the reach of the
+// working gather's spread: none, only blurs that fit the window (whose
+// full-resolution gather is then the whole answer, no coverage included),
+// or a wider one, which the working gather keeps. `widest` is the widest
+// near CoC there, in working pixels.
 const NEAR_NONE: i32 = 0;
 const NEAR_NARROW: i32 = 1;
 const NEAR_WIDE: i32 = 2;
 
-// Which near surfaces lie within that reach of `p`: none, only blurs that
-// fit the window (whose full-resolution gather is then the whole answer,
-// no coverage included), or a wider one, which the working gather keeps.
-fn near_texels(p: vec2<f32>) -> i32 {
-    let here = vec2<i32>(floor((p - lens.rect.xy) / WORK));
-    let span = NEAR_WINDOW / i32(WORK) + 2;
-    let limit = vec2<i32>(lens.half.xy) - vec2(1);
-    var kind = NEAR_NONE;
-    for (var dy = -span; dy <= span; dy = dy + 1) {
-        for (var dx = -span; dx <= span; dx = dx + 1) {
-            let c = textureLoad(first, clamp(here + vec2(dx, dy), vec2(0), limit), 0).a * WORK;
-            if c < 0. {
-                if -c > f32(NEAR_WINDOW) {
-                    return NEAR_WIDE;
-                }
-                kind = NEAR_NARROW;
-            }
-        }
+fn near_kind(widest: f32) -> i32 {
+    if widest <= 0. {
+        return NEAR_NONE;
     }
-    return kind;
+    return select(NEAR_NARROW, NEAR_WIDE, widest * WORK > f32(NEAR_WINDOW));
 }
 
 // Whether near-field blur may cover `pixel`: false only when a near pixel
@@ -503,11 +550,17 @@ fn foreground(p: vec2<f32>) -> vec4<f32> {
     // is gathered at full resolution, and that is the whole of it: past the
     // window it has no coverage, whatever the working texels' fringe holds.
     var narrow = false;
-    if ((coc < 0. && fg.a < 0.98) || (coc >= 0. && fg.a > 0.))
-        && near_texels(p.xy) == NEAR_NARROW
-    {
-        fg = near_field(pixel);
-        narrow = true;
+    if (coc < 0. && fg.a < 0.98) || (coc >= 0. && fg.a > 0.) {
+        let around = textureLoad(third, vec2<i32>(floor((p.xy - lens.rect.xy) / WORK)), 0);
+        if near_kind(around.x) == NEAR_NARROW {
+            // Every near pixel within the window blurs at most `around.y`
+            // texels, give or take the half-float rounding of its stored
+            // CoC, and reaches half a pixel past that. A pixel blurred by a
+            // pixel or less may be missing from its texel, hence the floor.
+            let reach = max(around.y * WORK, 1.) * (1. + 1. / 512.) + 0.5 + 1. / 64.;
+            fg = near_field(pixel, reach);
+            narrow = true;
+        }
     }
     // A wider near blur keeps the working coverage. A working texel counts
     // as near when any of its pixels is, so a far pixel takes that coverage

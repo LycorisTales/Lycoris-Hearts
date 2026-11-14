@@ -1234,12 +1234,12 @@ impl GeometryView {
                     )?;
                 }
                 LightEffect::Flare(settings) => {
-                    self.blend_snapshot
-                        .capture(encoder, source, Some(viewport))?;
+                    // The flare reads the frame before it first writes
+                    // `target`, so it reads the colour source itself.
                     pass.encode(
                         queue,
                         encoder,
-                        self.blend_snapshot.feedback_bind(),
+                        source,
                         target,
                         resolve,
                         viewport,

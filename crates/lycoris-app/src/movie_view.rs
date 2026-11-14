@@ -1413,6 +1413,33 @@ impl MovieWorkspace {
         let clock = self
             .claimed_epoch
             .and_then(|epoch| self.media.movie_clock(epoch));
+        // The consumed sample is read through [`MovieClockFilter`]: the
+        // endpoint's counter advances one device callback at a time, and
+        // comparing a stepped counter against a stepped sampler makes the
+        // *detection* of "the next picture is due" jitter by a callback,
+        // which reaches the eye as an irregular cadence even when nothing
+        // is late. The rate the filter tracks is still the device's own.
+        let (audio_target, audio_due) =
+            match clock.filter(|clock| clock.playing && clock.sample_rate != 0 && fps > 0.0) {
+                Some(clock) => {
+                    let rate = f64::from(clock.sample_rate);
+                    let smoothed = self.clock_filter.sample(
+                        entered,
+                        clock.consumed_sample as f64,
+                        rate,
+                        rate * MAX_PICTURE_LAG_FRAMES as f64 / fps,
+                    );
+                    let lead = self.clock_filter.presentation_lead_samples(rate);
+                    let base = self.restored_frame_index_base;
+                    let picture =
+                        |samples: f64| base.saturating_add((samples * fps / rate).floor() as u64);
+                    (Some(picture(smoothed + lead)), Some(picture(smoothed)))
+                }
+                None => {
+                    self.clock_filter.reset();
+                    (None, None)
+                }
+            };
         let gate = PictureGate {
             drain_due: final_video_drain_due(
                 status.phase,
@@ -1425,34 +1452,8 @@ impl MovieWorkspace {
             ),
             has_sequence: sequence.is_some(),
             has_clock: clock.is_some(),
-            // The consumed sample is read through [`MovieClockFilter`]: the
-            // endpoint's counter advances one device callback at a time, and
-            // comparing a stepped counter against a stepped sampler makes the
-            // *detection* of "the next picture is due" jitter by a callback,
-            // which reaches the eye as an irregular cadence even when nothing
-            // is late. The rate the filter tracks is still the device's own.
-            audio_target: match clock
-                .filter(|clock| clock.playing && clock.sample_rate != 0 && fps > 0.0)
-            {
-                Some(clock) => {
-                    let rate = f64::from(clock.sample_rate);
-                    let smoothed = self.clock_filter.sample(
-                        entered,
-                        clock.consumed_sample as f64,
-                        rate,
-                        rate * MAX_PICTURE_LAG_FRAMES as f64 / fps,
-                    );
-                    let lead = self.clock_filter.presentation_lead_samples(rate);
-                    Some(
-                        self.restored_frame_index_base
-                            .saturating_add(((smoothed + lead) * fps / rate).floor() as u64),
-                    )
-                }
-                None => {
-                    self.clock_filter.reset();
-                    None
-                }
-            },
+            audio_target,
+            audio_due,
             wall_due: self
                 .last_presented
                 .is_none_or(|last| last.elapsed().as_secs_f64() >= 1.0 / fps.max(1.0)),
@@ -2867,8 +2868,18 @@ struct PictureGate {
     has_sequence: bool,
     /// A movie endpoint exists for this epoch.
     has_clock: bool,
-    /// The newest picture index the consumed audio has already passed.
+    /// The newest picture whose due time the consumed audio reaches within
+    /// half a pass.
     audio_target: Option<u64>,
+    /// The newest picture whose due time the consumed audio has already
+    /// reached.
+    ///
+    /// The phase lock may spend the half-pass lead but never waits past
+    /// this. Timed from the previous picture alone, every picture is taken
+    /// on the first pass after its wait expires, so with passes much shorter
+    /// than a picture each one lands a little later than the last and the
+    /// movie walks a whole picture behind its own audio.
+    audio_due: Option<u64>,
     /// The wall-clock fallback says one frame interval has elapsed.
     wall_due: bool,
     /// A picture period, less half a pass, has elapsed since the last picture
@@ -2880,7 +2891,8 @@ struct PictureGate {
     /// grid, makes the rhythm self-locking: at 30 fps on 60 Hz the next
     /// picture becomes due 1.5 refreshes after the last, unambiguously the
     /// second refresh. The clock still decides *which* picture and whether
-    /// there is one at all. A backlog of more than one picture bypasses it.
+    /// there is one at all. A backlog of more than one picture bypasses it,
+    /// and so does a picture already due on the clock ([`Self::audio_due`]).
     cadence_due: bool,
 }
 
@@ -2910,7 +2922,10 @@ impl PictureGate {
             // bounded because a larger backlog is skipped down to the
             // tolerance inside one pass.
             Some(target) if taken == 0 => candidate.is_none_or(|frame| {
-                frame < target && (self.cadence_due || frame.saturating_add(1) < target)
+                frame < target
+                    && (self.cadence_due
+                        || frame.saturating_add(1) < target
+                        || self.audio_due.is_some_and(|due| frame < due))
             }),
             Some(target) => {
                 candidate.is_none_or(|frame| frame.saturating_add(MAX_PICTURE_LAG_FRAMES) < target)

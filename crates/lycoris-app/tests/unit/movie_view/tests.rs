@@ -296,6 +296,7 @@ fn a_movie_due_on_every_second_pass_is_shown_on_every_second_pass() {
                 has_sequence: true,
                 has_clock: true,
                 audio_target: Some(((filtered + lead) * FPS / RATE).floor() as u64),
+                audio_due: Some((filtered * FPS / RATE).floor() as u64),
                 cadence_due: !locked
                     || shown.is_none()
                     || at - shown_at >= 1.0 / FPS - 0.5 * filter.pass_period_seconds(),
@@ -333,6 +334,82 @@ fn a_movie_due_on_every_second_pass_is_shown_on_every_second_pass() {
     assert!(
         unlocked_faults > 0,
         "the sampling-phase fault the lock corrects must be reproducible"
+    );
+}
+
+/// Polls far shorter than a picture follow the movie clock without drifting.
+///
+/// Timed from the previous picture alone, each picture waited for the first
+/// poll after a picture period less half a poll, so every take landed a
+/// little later than the last and a 29.97 fps movie walked a whole picture
+/// behind its own audio. This drives the real filter and gate with polls
+/// about 0.6 ms apart against a sample-accurate endpoint: every take lands
+/// within one poll of its due time and never earlier than the lead allows,
+/// and without the clock's due bound the walk is reproduced.
+#[test]
+fn polls_far_shorter_than_a_picture_follow_the_movie_clock_without_drift() {
+    const RATE: f64 = 48_000.0;
+    const FPS: f64 = 30_000.0 / 1_001.0;
+    const TOLERANCE: f64 = 2.0 * RATE / FPS;
+    const POLLS: [f64; 5] = [0.000_55, 0.000_65, 0.000_6, 0.000_7, 0.000_5];
+    const LONGEST_POLL: f64 = 0.000_7;
+    const PICTURES: usize = 101;
+
+    /// Seconds after its due time each picture was taken.
+    fn lateness(bounded: bool) -> Vec<f64> {
+        let start = Instant::now();
+        let mut filter = MovieClockFilter::default();
+        let mut shown: Option<u64> = None;
+        let mut shown_at = 0.0_f64;
+        let mut late = Vec::new();
+        let mut at = 0.0_f64;
+        for poll in 0..20_000_usize {
+            if late.len() == PICTURES {
+                break;
+            }
+            let smoothed = filter.sample(
+                start + Duration::from_secs_f64(at),
+                (at * RATE).floor(),
+                RATE,
+                TOLERANCE,
+            );
+            let lead = filter.presentation_lead_samples(RATE);
+            let gate = PictureGate {
+                has_sequence: true,
+                has_clock: true,
+                audio_target: Some(((smoothed + lead) * FPS / RATE).floor() as u64),
+                audio_due: bounded.then(|| (smoothed * FPS / RATE).floor() as u64),
+                cadence_due: shown.is_none()
+                    || at - shown_at >= 1.0 / FPS - 0.5 * filter.pass_period_seconds(),
+                ..PictureGate::default()
+            };
+            if gate.eligible(shown, 0) {
+                let next = shown.map_or(0, |frame| frame + 1);
+                late.push(at - next as f64 / FPS);
+                shown = Some(next);
+                shown_at = at;
+            }
+            at += POLLS[poll % POLLS.len()];
+        }
+        late
+    }
+
+    // One endpoint sample of slack: the endpoint counts whole samples.
+    let slack = 1.0 / RATE;
+    let bounded = lateness(true);
+    assert_eq!(bounded.len(), PICTURES);
+    for (picture, late) in bounded.iter().enumerate() {
+        assert!(
+            *late > -0.5 * LONGEST_POLL - slack && *late < LONGEST_POLL + slack,
+            "picture {picture} was taken {:.3} ms from its due time",
+            late * 1_000.0
+        );
+    }
+    let walked = lateness(false);
+    assert!(
+        walked.last().is_some_and(|late| *late > 0.5 / FPS),
+        "timing each picture from the last alone must reproduce the walk: {:?}",
+        walked.last()
     );
 }
 
@@ -376,6 +453,24 @@ fn the_movie_clock_decides_how_many_ready_pictures_a_pass_consumes() {
     assert!(!early.eligible(Some(12), 0), "one due, but too soon");
     assert!(early.eligible(Some(11), 0), "a backlog is never held back");
     assert!(early.eligible(None, 0), "the first picture never waits");
+    // The lock may spend the half-pass lead but never waits past the
+    // picture's due time on the clock.
+    assert!(
+        !PictureGate {
+            audio_due: Some(12),
+            ..early
+        }
+        .eligible(Some(12), 0),
+        "13 is only inside the lead"
+    );
+    assert!(
+        PictureGate {
+            audio_due: Some(13),
+            ..early
+        }
+        .eligible(Some(12), 0),
+        "13 is due on the clock"
+    );
 
     let primed = PictureGate {
         has_sequence: true,
