@@ -203,8 +203,8 @@ fn only_an_init_trigger_inherits_step3s_held_black_fade() -> io::Result<()> {
             .history()
             .peek(lycoris_core::Tick(1))
             .and_then(|snapshot| snapshot.fade[0]),
-        Some([map_change::CHANGE_FADE_END; 4]),
-        "Command67's first frame starts from black"
+        Some([0x7d00_0000; 4]),
+        "Command67's own frame already shows one step from black"
     );
     let authored = session
         .world()

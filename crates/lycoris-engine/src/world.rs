@@ -9248,7 +9248,9 @@ impl World {
             } => {
                 let effect = ColorFade::new(start, end, duration, flags, curve)?;
                 self.fade.replace(0, effect)?;
-                Ok(())
+                // Setting a fade runs every fade once at once, so the frame
+                // that starts it already shows its first step.
+                self.run_fade_with_random(self.game_speed * self.policy.frame_scale, random)
             }
             FadeRequest::Dissolve {
                 start,
@@ -9266,7 +9268,7 @@ impl World {
                     flags,
                     value,
                 )?);
-                Ok(())
+                self.run_fade_with_random(self.game_speed * self.policy.frame_scale, random)
             }
             FadeRequest::BattleIn { duration, flags } => {
                 let random = random.ok_or_else(|| {
