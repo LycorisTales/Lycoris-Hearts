@@ -53,6 +53,24 @@ fn settings_carry_the_mute_and_the_device_into_the_lane() {
     );
 }
 
+/// Second Audio Track off: the lane gets no second source or device even
+/// with both stored. On: both come through.
+#[test]
+fn second_audio_track_gates_the_second_lane() {
+    let mut settings = crate::config::AudioSettings {
+        voice_source_2: Some(PathBuf::from("second.iso")),
+        device_2: Some("Recording Cable".to_owned()),
+        ..Default::default()
+    };
+    let off = AudioOptions::from_settings(&settings);
+    assert!(off.voice_source_2.is_none());
+    assert!(off.device_2.is_none());
+    settings.second_track = true;
+    let on = AudioOptions::from_settings(&settings);
+    assert_eq!(on.voice_source_2, Some(PathBuf::from("second.iso")));
+    assert_eq!(on.device_2.as_deref(), Some("Recording Cable"));
+}
+
 /// The one funnel both producers take: the event lane's own
 /// `MediaOutputConfig` and the movie claim's `from_settings` must name the
 /// same endpoint, or a movie would open the host default while the event

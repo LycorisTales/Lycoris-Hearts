@@ -100,6 +100,7 @@ pub enum SettingId {
     RememberGameSource,
     BootSource,
     RecentSources,
+    SecondAudioTrack,
     SecondVoiceSource,
     SecondAudioOutput,
     DualVoiceWait,
@@ -107,7 +108,7 @@ pub enum SettingId {
 }
 
 impl SettingId {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::AspectRatio,
         Self::KeepEventsFramed,
         Self::MovieAspect,
@@ -142,6 +143,7 @@ impl SettingId {
         Self::RememberGameSource,
         Self::BootSource,
         Self::RecentSources,
+        Self::SecondAudioTrack,
         Self::SecondVoiceSource,
         Self::SecondAudioOutput,
         Self::DualVoiceWait,
@@ -184,6 +186,7 @@ impl SettingId {
             Self::RememberGameSource => "application.remember_source",
             Self::BootSource => "application.boot_source",
             Self::RecentSources => "application.recent_sources",
+            Self::SecondAudioTrack => "application.second_audio_track",
             Self::SecondVoiceSource => "application.second_voice_source",
             Self::SecondAudioOutput => "application.second_audio_output",
             Self::DualVoiceWait => "application.dual_voice_wait",
@@ -1614,6 +1617,9 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
         SettingId::RecentSources => {
             target.game.recent_sources = source.game.recent_sources.clone();
         }
+        SettingId::SecondAudioTrack => {
+            target.app.audio.second_track = source.app.audio.second_track
+        }
         SettingId::SecondVoiceSource => {
             target.app.audio.voice_source_2 = source.app.audio.voice_source_2.clone()
         }
@@ -1649,11 +1655,12 @@ fn default_capability(id: SettingId) -> SettingCapability {
         SettingId::AntiAliasing => SettingCapability::deferred(
             "The picture's sample count is fixed when the renderer starts; this applies the next time the game starts.",
         ),
-        SettingId::SecondVoiceSource | SettingId::SecondAudioOutput | SettingId::DualVoiceWait => {
-            SettingCapability::deferred(
-                "This preference applies when the next game or playback session is prepared.",
-            )
-        }
+        SettingId::SecondAudioTrack
+        | SettingId::SecondVoiceSource
+        | SettingId::SecondAudioOutput
+        | SettingId::DualVoiceWait => SettingCapability::deferred(
+            "This preference applies when the next game or playback session is prepared.",
+        ),
         SettingId::PreloadTriggerMap => SettingCapability {
             support: SettingSupport::ViewerOnly,
             reason: "This preference currently affects the cutscene viewer.".into(),

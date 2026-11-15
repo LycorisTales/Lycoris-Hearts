@@ -156,6 +156,55 @@ fn speaker_angles_round_trip_and_default_to_the_game_bits() {
     }
 }
 
+/// Second Audio Track persists as on/off; a file without the key, or with an
+/// unknown value, reads as off.
+#[test]
+fn second_audio_track_round_trips_and_defaults_off() {
+    assert!(!AudioSettings::default().second_track);
+    assert!(!parse_settings("audio_dual_voice_wait = on\n").second_track);
+    assert!(!parse_settings("audio_second_track = perhaps\n").second_track);
+    for (value, on) in [
+        ("on", true),
+        ("true", true),
+        ("1", true),
+        ("off", false),
+        ("false", false),
+        ("0", false),
+    ] {
+        let text = format!("audio_second_track = {value}\n");
+        assert_eq!(parse_settings(&text).second_track, on, "{value}");
+    }
+    for on in [true, false] {
+        let mut settings = AppSettings::default();
+        settings.audio.second_track = on;
+        let text = String::from_utf8(settings.serialized().unwrap()).unwrap();
+        let line = format!("audio_second_track = {}", if on { "on" } else { "off" });
+        assert!(text.lines().any(|written| written == line), "{text}");
+        assert_eq!(parse_app_settings(&text).audio.second_track, on);
+    }
+}
+
+/// With the track off a session sees no second source, device or wait; the
+/// stored setup comes back when it is turned on.
+#[test]
+fn second_audio_track_off_hides_the_stored_setup() {
+    let mut audio = AudioSettings {
+        voice_source_2: Some(PathBuf::from("second.iso")),
+        device_2: Some("Recording Cable".to_owned()),
+        dual_voice_wait: true,
+        ..AudioSettings::default()
+    };
+    assert_eq!(audio.active_voice_source_2(), None);
+    assert_eq!(audio.active_device_2(), None);
+    assert!(!audio.active_dual_voice_wait());
+    audio.second_track = true;
+    assert_eq!(audio.active_voice_source_2(), Some(Path::new("second.iso")));
+    assert_eq!(audio.active_device_2(), Some("Recording Cable"));
+    assert!(audio.active_dual_voice_wait());
+    audio.dual_voice_wait = false;
+    assert!(!audio.active_dual_voice_wait());
+}
+
 #[test]
 fn a_partial_or_malformed_settings_file_keeps_the_defaults() {
     // Unknown keys, comments and junk lines are ignored, not fatal.

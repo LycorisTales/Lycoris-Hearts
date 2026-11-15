@@ -1201,16 +1201,23 @@ impl NativeSettings {
                 rows
             }
             Page::Recording => vec![
+                Row::setting(
+                    "Second Audio Track",
+                    on_off(app.audio.second_track),
+                    "Record a second mix with the other language's voices on the second output device. Applies at the next session.",
+                    "Recording",
+                    SettingId::SecondAudioTrack,
+                ),
                 Row::command(
                     "Second Voice Source ISO",
                     path_label(app.audio.voice_source_2.as_deref()),
-                    "Supply a source for simultaneous dual-language recording. This is separate from primary Audio Language and applies at the next session.",
+                    "Used when Second Audio Track is on: the other release's ISO for the second track's voices. Separate from primary Audio Language.",
                     RowAction::Picker(NativeSettingsPicker::SecondVoiceIso),
                 ),
                 Row::command(
                     "Second Voice Folder",
                     "Browse",
-                    "Use extracted data for the recording voice lane. Only supported dialogue clips are rendered on that lane.",
+                    "Used when Second Audio Track is on: extracted data for the second track's voices. Only supported dialogue clips are rendered on it.",
                     RowAction::Picker(NativeSettingsPicker::SecondVoiceFolder),
                 ),
                 Row::page(
@@ -1219,20 +1226,20 @@ impl NativeSettings {
                         .device_2
                         .as_deref()
                         .unwrap_or("No playback device"),
-                    "Lane two may be rendered for recording without audible playback. An explicit device begins playing it at the next session.",
+                    "Used when Second Audio Track is on: the device that plays the second track. Without one it is rendered but not played.",
                     Page::AudioOutputs { second: true },
                 ),
                 Row::setting(
                     "Dual Voice Wait",
                     on_off(app.audio.dual_voice_wait),
-                    "Next session: wait for both recorded voice clips before a voiced page advances. This deliberately changes dialogue timing.",
+                    "Used when Second Audio Track is on: wait for both voice clips before a voiced page advances. This changes dialogue timing.",
                     "Recording",
                     SettingId::DualVoiceWait,
                 ),
                 Row::command(
                     "Clear Second Voice Source",
-                    "Off",
-                    "Turn simultaneous dual-language recording off without changing the primary Audio Language preference.",
+                    "Clear",
+                    "Forget the second voice source without changing the primary Audio Language preference.",
                     RowAction::ClearSecondVoice,
                 ),
             ],
@@ -2810,6 +2817,7 @@ impl NativeSettings {
                             game.boot_source = context.source.map(Path::to_path_buf);
                         }
                     }
+                    SettingId::SecondAudioTrack => app.audio.second_track = !app.audio.second_track,
                     SettingId::DualVoiceWait => {
                         app.audio.dual_voice_wait = !app.audio.dual_voice_wait
                     }
@@ -3495,6 +3503,49 @@ mod tests {
         );
         assert!(session.draft.game.battle_camera_homing);
         assert_eq!(applied.edited, vec![SettingId::BattleCamera]);
+    }
+    /// Recording opens on the Second Audio Track switch; each press flips it,
+    /// edits only that preference and keeps the stored second source.
+    #[test]
+    fn second_audio_track_is_the_first_recording_row_and_toggles() {
+        let mut menu = NativeSettings::new();
+        let mut session = session();
+        session.draft.app.audio.voice_source_2 = Some(std::path::PathBuf::from("second.iso"));
+        let mut controls = ControlsEditor::new();
+        let context = NativeSettingsContext::default();
+        menu.push_page(Page::Recording);
+        let rows = menu.rows(&session, &controls, &[], &context);
+        assert!(rows.len() <= PAGE_ROWS);
+        assert_eq!(rows[0].label, "Second Audio Track");
+        assert_eq!(rows[0].value, "Off");
+        assert!(matches!(
+            rows[0].action,
+            RowAction::Setting(SettingId::SecondAudioTrack)
+        ));
+        for (expected, value) in [(true, "On"), (false, "Off")] {
+            let rows = menu.rows(&session, &controls, &[], &context);
+            let mut actions = Vec::new();
+            menu.activate_row(
+                &rows[0],
+                1,
+                &mut session,
+                &mut controls,
+                &[],
+                &context,
+                true,
+                &mut actions,
+            );
+            assert_eq!(session.draft.app.audio.second_track, expected);
+            assert_eq!(edits(&actions), vec![SettingId::SecondAudioTrack]);
+            assert_eq!(
+                menu.rows(&session, &controls, &[], &context)[0].value,
+                value
+            );
+        }
+        assert_eq!(
+            session.draft.app.audio.voice_source_2.as_deref(),
+            Some(std::path::Path::new("second.iso"))
+        );
     }
     #[test]
     fn fixed_escape_can_leave_a_waiting_controller_but_end_cannot() {

@@ -1741,8 +1741,12 @@ impl Game {
             message_auto_advance: false,
             primary_voice_source: None,
             primary_voice_plan: Default::default(),
-            voice_source_2: self.playback_settings.audio.voice_source_2.clone(),
-            dual_voice_wait: self.playback_settings.audio.dual_voice_wait,
+            voice_source_2: self
+                .playback_settings
+                .audio
+                .active_voice_source_2()
+                .map(std::path::Path::to_path_buf),
+            dual_voice_wait: self.playback_settings.audio.active_dual_voice_wait(),
         };
         let mut audio_options =
             audio_lane::AudioOptions::from_settings(&self.playback_settings.audio);

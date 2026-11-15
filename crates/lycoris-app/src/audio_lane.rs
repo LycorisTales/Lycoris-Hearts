@@ -105,7 +105,8 @@ pub struct AudioOptions {
     /// read from it. `None` — the default — leaves the lane single-laned and
     /// every counter, digest and WAV below exactly as it was.
     ///
-    /// Persisted as `audio_voice_source_2`, overridden by `--voice-source-2`.
+    /// Persisted as `audio_voice_source_2` and taken only while
+    /// `audio_second_track` is on; overridden by `--voice-source-2`.
     pub voice_source_2: Option<PathBuf>,
 
     pub device_2: Option<String>,
@@ -155,8 +156,10 @@ impl AudioOptions {
             volume: volume_scale(settings.volume),
             mix: mix_gains(settings),
             device: settings.device.clone(),
-            voice_source_2: settings.voice_source_2.clone(),
-            device_2: settings.device_2.clone(),
+            voice_source_2: settings
+                .active_voice_source_2()
+                .map(std::path::Path::to_path_buf),
+            device_2: settings.active_device_2().map(str::to_owned),
         }
     }
 }

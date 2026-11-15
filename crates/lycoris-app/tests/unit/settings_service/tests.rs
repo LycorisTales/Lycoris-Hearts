@@ -850,6 +850,49 @@ fn next_session_promotion_applies_deferred_preferences_and_preserves_cli_choices
     assert!(service.pending_restart().is_empty());
 }
 
+/// Second Audio Track is its own preference: it copies alone, sits with the
+/// other recording rows and, like them, waits for the next session.
+#[test]
+fn second_audio_track_is_a_deferred_recording_preference() {
+    let id = SettingId::SecondAudioTrack;
+    assert_eq!(id.stable_id(), "application.second_audio_track");
+    assert_eq!(id.tab(), SettingId::DualVoiceWait.tab());
+    assert!(SettingId::ALL.contains(&id));
+    let mut source = SettingsBundle::default();
+    source.app.audio.second_track = true;
+    source.app.audio.dual_voice_wait = true;
+    let mut target = SettingsBundle::default();
+    copy_setting(id, &source, &mut target);
+    assert!(target.app.audio.second_track);
+    assert!(!target.app.audio.dual_voice_wait);
+    assert_eq!(
+        changed_app_ids(&AppSettings::default(), &target.app),
+        BTreeSet::from([id])
+    );
+
+    let mut service = SettingsService::from_settings(
+        GameSettings::default(),
+        AppSettings::default(),
+        SettingsOverrides::default(),
+    );
+    assert_eq!(
+        service.capability(id),
+        service.capability(SettingId::DualVoiceWait)
+    );
+    assert_eq!(service.capability(id).support, SettingSupport::NextBoot);
+    let mut session = service.begin_session(SettingsCaller::Application);
+    session.draft.app.audio.second_track = true;
+    session.mark_edited(id);
+    let mut effects = Effects::new(&service);
+    service.save(&mut session, &mut effects).unwrap();
+    assert!(service.persisted().app.audio.second_track);
+    assert!(!effects.state.app.audio.second_track);
+    assert_eq!(service.pending_restart(), vec![id]);
+    service.promote_pending_with_effects(&mut effects).unwrap();
+    assert!(effects.state.app.audio.second_track);
+    assert!(service.pending_restart().is_empty());
+}
+
 #[test]
 fn corrupt_preferences_use_defaults_with_an_explicit_status() {
     let profile = Profile::new();

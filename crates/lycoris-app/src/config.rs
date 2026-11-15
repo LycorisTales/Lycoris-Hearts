@@ -172,6 +172,12 @@ pub struct AudioSettings {
     pub effects_volume: f32,
     pub voice_volume: f32,
     pub device: Option<String>,
+    /// The Second Audio Track switch. Off — the default — leaves the second
+    /// source, device and wait stored but unused, so a session loads, opens
+    /// and waits on nothing for lane 2. Sessions read them through
+    /// [`Self::active_voice_source_2`], [`Self::active_device_2`] and
+    /// [`Self::active_dual_voice_wait`].
+    pub second_track: bool,
     /// The dual-language recording mode's **second** voice asset source: the
     /// other release, as an extracted folder or an ISO. Only kind-3 dialogue
     /// voices are read from it; BGM and SE stay with the game path, which is
@@ -217,6 +223,7 @@ impl Default for AudioSettings {
             effects_volume: 1.0,
             voice_volume: 1.0,
             device: None,
+            second_track: false,
             voice_source_2: None,
             device_2: None,
             dual_voice_wait: false,
@@ -272,9 +279,33 @@ impl AudioSettings {
         }
     }
 
+    /// The second voice source a session loads: none while the second track
+    /// is off.
+    #[must_use]
+    pub fn active_voice_source_2(&self) -> Option<&Path> {
+        self.voice_source_2.as_deref().filter(|_| self.second_track)
+    }
+
+    /// The second output device a session opens: none while the second track
+    /// is off.
+    #[must_use]
+    pub fn active_device_2(&self) -> Option<&str> {
+        self.device_2.as_deref().filter(|_| self.second_track)
+    }
+
+    /// Whether a session holds voiced pages for both lanes: never while the
+    /// second track is off.
+    #[must_use]
+    pub fn active_dual_voice_wait(&self) -> bool {
+        self.second_track && self.dual_voice_wait
+    }
+
     /// The status sentence the dual-language row shows.
     #[must_use]
     pub fn dual_voice_line(&self) -> String {
+        if !self.second_track {
+            return "Second audio track: off. Dual-language recording is off.".to_owned();
+        }
         match &self.voice_source_2 {
             None => "Second voice source: none. Dual-language recording is off.".to_owned(),
             Some(path) => {
@@ -703,6 +734,11 @@ impl AppSettings {
             "audio_device = {}",
             self.audio.device.as_deref().unwrap_or("")
         )?;
+        writeln!(
+            handle,
+            "audio_second_track = {}",
+            if self.audio.second_track { "on" } else { "off" }
+        )?;
         if let Some(device) = &self.audio.device_2 {
             writeln!(handle, "audio_device_2 = {device}")?;
         }
@@ -847,6 +883,11 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                 // clears a device that no longer exists.
                 audio.device = (!value.is_empty()).then(|| value.to_owned());
             }
+            "audio_second_track" => match value {
+                "on" | "true" | "1" => audio.second_track = true,
+                "off" | "false" | "0" => audio.second_track = false,
+                _ => {}
+            },
             "audio_device_2" => {
                 audio.device_2 = (!value.is_empty()).then(|| value.to_owned());
             }

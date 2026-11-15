@@ -2676,8 +2676,12 @@ impl CutsceneState {
             // The Settings > Audio dual-language rows.
             primary_voice_source,
             primary_voice_plan,
-            voice_source_2: self.settings.audio.voice_source_2.clone(),
-            dual_voice_wait: self.settings.audio.dual_voice_wait,
+            voice_source_2: self
+                .settings
+                .audio
+                .active_voice_source_2()
+                .map(std::path::Path::to_path_buf),
+            dual_voice_wait: self.settings.audio.active_dual_voice_wait(),
             session_seed: Some(session_seed),
             field_entry: None,
             normal_playtime: None,
@@ -3460,8 +3464,9 @@ impl CutsceneState {
         }
     }
 
-    /// The dual-language recording rows: a second voice asset source, the
-    /// second output endpoint, and the dual wait.
+    /// The dual-language recording rows: the Second Audio Track switch, a
+    /// second voice asset source, the second output endpoint, and the dual
+    /// wait.
     ///
     /// One take can carry English on track 1 and Japanese on track 2. The
     /// session runs in English and drives all timing; only the kind-3 dialogue
@@ -3472,6 +3477,13 @@ impl CutsceneState {
         let mut changed = false;
         ui.separator();
         ui.label("Dual-language recording (English track 1, Japanese track 2)");
+        // Off keeps the rows below stored but unused.
+        changed |= ui
+            .checkbox(&mut self.settings.audio.second_track, "Second audio track")
+            .on_hover_text(
+                "Record a second mix with the other language's voices on the second output device. Applies at the next session.",
+            )
+            .changed();
         if self.voice_source_2_text.is_empty()
             && let Some(path) = self.settings.audio.voice_source_2.as_ref()
         {
@@ -3553,7 +3565,7 @@ impl CutsceneState {
         });
         self.settings.audio.dual_voice_wait = wait && armed;
         let line = self.settings.audio.dual_voice_line();
-        if armed {
+        if armed && self.settings.audio.second_track {
             ui.label(line);
         } else {
             ui.small(line);
