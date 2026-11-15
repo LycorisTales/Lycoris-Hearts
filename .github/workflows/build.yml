@@ -7,7 +7,8 @@
 #   lycoris-tales-macos-<run>    Lycoris Tales.app (ad-hoc signed) and the
 #                                licence notices, zipped
 #   lycoris-tales-ios-<run>      Lycoris Tales.ipa (unsigned; sign with
-#                                Feather), the notices inside the app
+#                                Feather), the notices inside the app; only
+#                                when the "Also build iOS" box is ticked
 #
 # The licence notices are generated for each platform's own target at build
 # time (tools/license-notices.py), so every package lists the dependencies
@@ -20,7 +21,18 @@ name: Build
 
 on:
   workflow_dispatch:
+    inputs:
+      ios:
+        description: Also build iOS
+        required: false
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      ios:
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -79,23 +91,27 @@ jobs:
           retention-days: 7
 
   apple:
-    name: macOS and iOS
+    name: ${{ inputs.ios && 'macOS and iOS' || 'macOS' }}
     runs-on: macos-26
     timeout-minutes: 120
     env:
       # The Mac scripts build here instead of ~/lycoris-target, so the cache
       # below finds it.
       CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      IOS: ${{ inputs.ios }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Rust toolchain
         run: |
           rustup toolchain install
-          rustup target add aarch64-apple-ios
+          if [ "$IOS" = "true" ]; then
+            rustup target add aarch64-apple-ios
+          fi
           rustc --version
           xcodebuild -version
 
+      # One cache with and without iOS: it holds the macOS dependencies either way.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: apple-release
@@ -104,6 +120,7 @@ jobs:
         run: bash platform/apple/macos/bundle-macos.sh
 
       - name: iOS IPA
+        if: ${{ inputs.ios }}
         run: bash platform/apple/ios/build-ipa.sh
 
       # The artifact upload drops executable bits and symlinks, so the app
@@ -125,11 +142,13 @@ jobs:
           notices "stage/macos/Lycoris Tales"
           ditto -c -k --keepParent "stage/macos/Lycoris Tales" "dist/macos/Lycoris Tales macOS.zip"
 
-          python3 tools/license-notices.py --target aarch64-apple-ios
-          mkdir -p dist/ios
-          cp "target/ipa/Lycoris Tales.ipa" dist/ios/
-          notices "stage/ios/Payload/Lycoris Tales.app/Licenses"
-          (cd stage/ios && zip -qry "$GITHUB_WORKSPACE/dist/ios/Lycoris Tales.ipa" "Payload/Lycoris Tales.app/Licenses")
+          if [ "$IOS" = "true" ]; then
+            python3 tools/license-notices.py --target aarch64-apple-ios
+            mkdir -p dist/ios
+            cp "target/ipa/Lycoris Tales.ipa" dist/ios/
+            notices "stage/ios/Payload/Lycoris Tales.app/Licenses"
+            (cd stage/ios && zip -qry "$GITHUB_WORKSPACE/dist/ios/Lycoris Tales.ipa" "Payload/Lycoris Tales.app/Licenses")
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -139,6 +158,7 @@ jobs:
           retention-days: 7
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ inputs.ios }}
         with:
           name: lycoris-tales-ios-${{ github.run_number }}
           path: dist/ios/

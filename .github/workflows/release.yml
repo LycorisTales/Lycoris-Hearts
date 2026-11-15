@@ -1,7 +1,8 @@
 # Publishes a release of the game, started by hand: Actions tab -> Release ->
 # Run workflow, on main. Nothing here runs on push, pull request or tag.
 #
-# The Build workflow builds Windows, macOS and iOS from the commit main is on,
+# The Build workflow builds Windows and macOS (and iOS when "Include iOS" is
+# ticked) from the commit main is on,
 # and the release is published under the version given, tagged on that same
 # commit. The title and description are defaults; edit them on the release
 # page afterwards. The downloads, their checksums and attestations stay as
@@ -29,6 +30,11 @@ on:
         required: false
         type: boolean
         default: true
+      ios:
+        description: Include iOS
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -89,6 +95,8 @@ jobs:
     name: Build
     needs: check
     uses: ./.github/workflows/build.yml
+    with:
+      ios: ${{ inputs.ios }}
 
   publish:
     name: Publish
@@ -102,6 +110,7 @@ jobs:
     env:
       VERSION: ${{ inputs.version }}
       RUN: ${{ github.run_number }}
+      IOS: ${{ inputs.ios }}
     steps:
       # Full history and tags, for the list of changes since the last release.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -120,7 +129,9 @@ jobs:
           cp -R "artifacts/lycoris-tales-windows-$RUN/." "stage/Lycoris Tales/"
           (cd stage && zip -qrX "$GITHUB_WORKSPACE/release/Lycoris-Tales-$VERSION-windows-x64.zip" "Lycoris Tales")
           cp "artifacts/lycoris-tales-macos-$RUN/Lycoris Tales macOS.zip" "release/Lycoris-Tales-$VERSION-macos-arm64.zip"
-          cp "artifacts/lycoris-tales-ios-$RUN/Lycoris Tales.ipa" "release/Lycoris-Tales-$VERSION-ios.ipa"
+          if [ "$IOS" = "true" ]; then
+            cp "artifacts/lycoris-tales-ios-$RUN/Lycoris Tales.ipa" "release/Lycoris-Tales-$VERSION-ios.ipa"
+          fi
           (cd release && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       # Attestations need a public repository (or GitHub Enterprise Cloud).
@@ -128,9 +139,7 @@ jobs:
         if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            release/*.zip
-            release/*.ipa
+          subject-path: release/Lycoris-Tales-*
 
       - name: Default description
         env:
@@ -149,7 +158,9 @@ jobs:
             echo
             echo "- **Windows** (64-bit): \`Lycoris-Tales-$VERSION-windows-x64.zip\`. Unzip it and run \`LycorisTales.exe\`. The program is not code-signed, so Windows may warn about an unknown publisher: choose **More info → Run anyway**."
             echo "- **macOS** (Apple silicon): \`Lycoris-Tales-$VERSION-macos-arm64.zip\`. The app is not notarized, so macOS refuses to open a downloaded copy: unzip it, then run \`xattr -dr com.apple.quarantine \"Lycoris Tales.app\"\` once in Terminal from the unzipped folder."
-            echo "- **iPhone and iPad** (iOS 16 or later): \`Lycoris-Tales-$VERSION-ios.ipa\`. It is unsigned; install it with a sideloading app such as Feather, which signs it."
+            if [ "$IOS" = "true" ]; then
+              echo "- **iPhone and iPad** (iOS 16 or later): \`Lycoris-Tales-$VERSION-ios.ipa\`. It is unsigned; install it with a sideloading app such as Feather, which signs it."
+            fi
             if [ -n "$previous" ]; then
               echo
               echo "## Changes since $previous"
