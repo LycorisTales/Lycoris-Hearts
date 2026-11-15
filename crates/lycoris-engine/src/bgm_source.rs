@@ -11,6 +11,10 @@ use lycoris_formats::sac::work;
 use rapidhash::v3::{RapidSecrets, RapidStreamHasherV3};
 use std::{io, sync::Arc};
 
+/// IOP wakes a disc Play or Pop waits for its first input read before the
+/// producer can run.
+pub const NATIVE_SAC_DISC_READ_WAKES: u16 = 14;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct BgmToken {
@@ -324,6 +328,9 @@ pub struct BgmSourceOwner {
     pub stop_pending: bool,
     pub retiring_stage: u8,
     pub fault: Option<String>,
+    /// Active wakes left before the disc read fills the input; the producer
+    /// takes no input and prepares nothing until it reaches zero.
+    pub input_read_wakes: u16,
 }
 #[serde_with::serde_as]
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -554,6 +561,7 @@ impl BgmWorkState {
             if owner.descriptor.identity != owner.checkpoint.identity
                 || !(0..=1).contains(&owner.handle)
                 || owner.retiring_stage > 3
+                || owner.input_read_wakes > NATIVE_SAC_DISC_READ_WAKES
                 || owner
                     .fault
                     .as_ref()
@@ -657,6 +665,7 @@ impl BgmWorkState {
             word(owner.handle as u32);
             word(owner.stop_pending as u32);
             word(owner.retiring_stage as u32);
+            word(owner.input_read_wakes as u32);
             word(owner.fault.is_some() as u32);
             if let Some(reason) = &owner.fault {
                 fold_hash(work::hash(reason.as_bytes()), word);
@@ -886,6 +895,7 @@ impl BgmWorkState {
                     start_offset,
                     resume,
                     ramp,
+                    on_memory,
                 } => {
                     if step
                         .next
@@ -937,6 +947,9 @@ impl BgmWorkState {
                         owner.token = token;
                         owner.handle = 1;
                         owner.fault = None;
+                        // A Pop empties the input and reads the saved chunk
+                        // from the disc again.
+                        owner.input_read_wakes = NATIVE_SAC_DISC_READ_WAKES;
                         // Successful driver admission consumes the saved-valid
                         // flag. A later Push may establish another snapshot.
                         step.next.retained = None;
@@ -963,6 +976,13 @@ impl BgmWorkState {
                             stop_pending: false,
                             retiring_stage: 0,
                             fault: None,
+                            // An on-memory play has its input resident; a
+                            // disc play, or a Pop starting fresh, reads first.
+                            input_read_wakes: if on_memory {
+                                0
+                            } else {
+                                NATIVE_SAC_DISC_READ_WAKES
+                            },
                         });
                         // The legacy start_offset name denotes the Play
                         // request's fade word: the driver latches its low 16
@@ -1151,6 +1171,11 @@ impl BgmWorkState {
                 step.output.push(span);
             }
             if step.next.current.as_ref().unwrap().fault.is_none() {
+                // While the disc read is outstanding the producer takes no
+                // input and prepares nothing; transfer and return run as usual.
+                let owner = step.next.current.as_mut().unwrap();
+                let reading = owner.input_read_wakes > 0;
+                owner.input_read_wakes = owner.input_read_wakes.saturating_sub(1);
                 let input_end = step
                     .next
                     .current
@@ -1170,7 +1195,7 @@ impl BgmWorkState {
                     .offset;
                 let target = (cursor as usize + super_input_window())
                     .min(admission.work.identity.bytes as usize);
-                if target > input_end as usize {
+                if !reading && target > input_end as usize {
                     apply_lower(
                         &mut step,
                         &admission.work,
@@ -1181,7 +1206,8 @@ impl BgmWorkState {
                         budget,
                     )?;
                 }
-                for _ in 0..10 {
+                let prepares = if reading { 0 } else { 10 };
+                for _ in 0..prepares {
                     if step.next.current.as_ref().unwrap().checkpoint.cells.len() >= 2 {
                         break;
                     }
@@ -1731,3 +1757,7 @@ fn fold_hash(value: [u8; 32], word: &mut dyn FnMut(u32)) {
 #[cfg(test)]
 #[path = "../tests/unit/bgm_source/digest_batching.rs"]
 mod digest_batching_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/bgm_source/disc_read_hold.rs"]
+mod disc_read_hold;

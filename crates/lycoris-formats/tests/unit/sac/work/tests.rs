@@ -251,3 +251,75 @@ fn different_source_pop_restores_producer_and_keeps_live_synthesis_ring_and_rece
     assert_eq!(live.ring_origins, before.ring_origins);
     Ok(())
 }
+
+#[test]
+fn fresh_dma_starts_at_frame_512_of_the_new_half_and_crosses_into_new_source() -> io::Result<()> {
+    // First-on starts the DMA 0x800 bytes into the half the twelfth return
+    // has just filled. What follows is that half's own blocks and then the
+    // next half; no older ring tail plays first.
+    let source = fixture_with(|bytes| bytes[8..10].copy_from_slice(&7u16.to_le_bytes()))?;
+    let parameters = FrameParameters {
+        gain: 1,
+        pass1_entry_vf1: [[0; 4]; 2],
+        pass3_entry_vf2: [[0; 4]; 2],
+    };
+    let mut state = source.checkpoint();
+    for block in 0..24u16 {
+        while state.pending_return.is_none() {
+            while state.cells.is_empty() {
+                for request in [
+                    WorkRequest::FillInput {
+                        bytes: source.identity.bytes,
+                    },
+                    WorkRequest::Prepare {
+                        parameters: parameters.clone(),
+                    },
+                ] {
+                    state = source.apply(&state, request)?.next;
+                }
+            }
+            for request in [
+                WorkRequest::BeginTransfer,
+                WorkRequest::CompleteTransfer,
+                WorkRequest::Reconstruct,
+            ] {
+                state = source.apply(&state, request)?.next;
+            }
+        }
+        let returned = state
+            .pending_return
+            .as_mut()
+            .ok_or_else(|| io::Error::other("fixture reconstruction produced no block"))?;
+        for (frame, pair) in Arc::make_mut(&mut returned.pcm).iter_mut().enumerate() {
+            *pair = [block as i16, frame as i16];
+        }
+        for request in [WorkRequest::SubmitReturn, WorkRequest::AcceptReturn] {
+            state = source.apply(&state, request)?.next;
+        }
+        if block == 10 {
+            assert!(!state.first_on);
+            let read = source.apply(&state, WorkRequest::DmaRead { frames: 800 })?;
+            assert!(read.output.is_empty());
+        }
+        if block == 11 {
+            assert!(state.first_on);
+            assert_eq!(state.ring_write as usize, HALF_BYTES);
+        }
+    }
+    let mut spans = Vec::new();
+    let mut pcm: Vec<[i16; 2]> = Vec::new();
+    while pcm.len() <= 11776 {
+        let read = source.apply(&state, WorkRequest::DmaRead { frames: 800 })?;
+        state = read.next;
+        for span in read.output {
+            pcm.extend_from_slice(&span.pcm);
+            spans.push(span);
+        }
+    }
+    let first = &spans[0];
+    assert_eq!((first.ring_before, first.source_frame_start), (0x800, 0));
+    assert_eq!(pcm[0], [0, 512]);
+    assert_eq!(pcm[11775], [11, 1023]);
+    assert_eq!(pcm[11776], [12, 0]);
+    Ok(())
+}

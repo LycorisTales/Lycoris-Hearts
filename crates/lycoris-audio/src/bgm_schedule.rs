@@ -19,24 +19,19 @@ pub const NATIVE_SAC_OUTPUT_RING_BYTES: u64 = 0x18000;
 pub const NATIVE_SAC_MIX_BLOCK_BYTES: u64 = 0x1000;
 /// Stereo i16: two two-byte samples per media frame.
 pub const NATIVE_SAC_STEREO_FRAME_BYTES: u64 = 4;
-/// `Csd_ 0x2110`-`0x21A8`: AutoDMA first keys on after the producer reaches
-/// the ring midpoint, twelve `0x1000`-byte mixer returns from empty.
+/// AutoDMA first keys on after the producer reaches the ring midpoint, twelve
+/// `0x1000`-byte mixer returns from empty; it starts inside the half just filled.
 pub const NATIVE_SAC_FIRST_KEY_ON_BYTES: u64 = NATIVE_SAC_OUTPUT_RING_BYTES / 2;
-/// The first AutoDMA source is midpoint + `0x800`. Libsd halves the loop size,
-/// so it traverses this many bytes before wrapping to the newly filled first
-/// half (`libsd 0x2CB0`-`0x2D4C`).
-pub const NATIVE_SAC_POST_KEY_ON_TAIL_BYTES: u64 =
+/// This route has no disc-read stage: these output bytes stand in for the
+/// driver's first input read, so with the twelve returns a disc start sounds
+/// when it was measured to.
+pub const NATIVE_SAC_LEGACY_READ_BYTES: u64 =
     NATIVE_SAC_OUTPUT_RING_BYTES - (NATIVE_SAC_FIRST_KEY_ON_BYTES + 0x800);
-/// Bounded startup latency in source-rate frames. The half-ring key-on threshold and post-key-on
-/// tail determine the model; the producer cadence remains an approximation.
-pub const NATIVE_SAC_FRESH_START_FRAMES: u64 = (NATIVE_SAC_FIRST_KEY_ON_BYTES
-    + NATIVE_SAC_POST_KEY_ON_TAIL_BYTES)
-    / NATIVE_SAC_STEREO_FRAME_BYTES;
+/// Startup latency after the EE admission, in source-rate frames.
+pub const NATIVE_SAC_FRESH_START_FRAMES: u64 =
+    (NATIVE_SAC_FIRST_KEY_ON_BYTES + NATIVE_SAC_LEGACY_READ_BYTES) / NATIVE_SAC_STEREO_FRAME_BYTES;
 
 pub const NATIVE_BGM_EE_ADMISSION_RUNS: u64 = 2;
-/// Runs a started piece is read from disc before its first block reaches the
-/// output ring.
-pub const NATIVE_BGM_DISC_READ_RUNS: u64 = 17;
 
 /// Convert the fresh, inactive SAC output-ring latency to this timeline's
 /// media rate. The driver geometry itself is always measured in 48 kHz stereo

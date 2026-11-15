@@ -2274,6 +2274,7 @@ fn fold_command(row: &StampedBgmSourceCommand, word: &mut dyn FnMut(u32)) {
             start_offset,
             resume,
             ramp,
+            on_memory,
         } => {
             word(1);
             token.fold_digest(word);
@@ -2281,6 +2282,7 @@ fn fold_command(row: &StampedBgmSourceCommand, word: &mut dyn FnMut(u32)) {
             word(*start_offset);
             word(*resume as u32);
             word(*ramp as u32);
+            word(*on_memory as u32);
         }
         BgmSourceCommand::Stop {
             token,

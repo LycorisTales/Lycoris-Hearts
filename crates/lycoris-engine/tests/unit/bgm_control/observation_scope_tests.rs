@@ -51,6 +51,7 @@ fn pending_stop(controller: &mut BgmController, packed: u32, order: u32) -> io::
                     },
                 },
                 origin(order),
+                0,
             )
             .map_err(io::Error::other)?,
         BgmCommandOutcome::Accepted,

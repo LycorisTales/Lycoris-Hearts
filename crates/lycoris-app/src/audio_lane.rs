@@ -390,6 +390,15 @@ fn open_secondary_device(
     notes: &mut Vec<String>,
 ) -> Option<lycoris_audio::recovery::DeviceSession> {
     let name = options.device_2.as_deref()?;
+    // Without second-language dialogue the lane would carry music alone, and
+    // a recorder that captures the whole game hears that music twice.
+    if options.voice_source_2.is_none() {
+        notes.push(format!(
+            "the second audio lane stays closed: {name:?} is set as the second output \
+             device, but there is no second voice source"
+        ));
+        return None;
+    }
     let config = lycoris_audio::recovery::SessionConfig {
         timeline_rate: 48_000,
         requested_device_rate: options.rate,

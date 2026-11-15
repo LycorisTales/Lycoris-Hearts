@@ -160,7 +160,14 @@ impl World {
         matches!(*bank, -3..=8)
     }
 
-    pub(super) fn publish_native_bgm_request(&mut self, kind: &AudioRequestKind, order: usize) {
+    /// `file_read_runs` is the disc read a file sound waits for before it
+    /// plays; 0 for a voice whose read the talk's channel already held.
+    pub(super) fn publish_native_bgm_request(
+        &mut self,
+        kind: &AudioRequestKind,
+        order: usize,
+        file_read_runs: u64,
+    ) {
         if self.audio.native_bgm.is_none() {
             return;
         }
@@ -197,12 +204,12 @@ impl World {
             order,
             serial,
         };
-        let result = self
-            .audio
-            .native_bgm
-            .as_mut()
-            .unwrap()
-            .request_audio(kind, origin);
+        let result =
+            self.audio
+                .native_bgm
+                .as_mut()
+                .unwrap()
+                .request_audio(kind, origin, file_read_runs);
         if let Err(error) = result {
             self.refuse_accuracy("SC17", &format!("native BGM command dependency: {error}"));
         }
@@ -234,10 +241,13 @@ impl super::audio::AudioState {
 
 impl crate::bgm_control::BgmController {
     /// Common request mapping for World and the retained title sound owner.
+    /// A file sound (bank below 0, a voice included) is read for
+    /// `file_read_runs` before it plays.
     pub fn request_audio(
         &mut self,
         kind: &AudioRequestKind,
         origin: BgmOrigin,
+        file_read_runs: u64,
     ) -> Result<(), crate::bgm_control::BgmUnsupported> {
         let request = match *kind {
             AudioRequestKind::BgmSet {
@@ -296,6 +306,7 @@ impl crate::bgm_control::BgmController {
                         reverb: spatial.map_or(0, |value| value.reverb),
                     },
                     origin,
+                    file_read_runs,
                 ),
                 AudioRequestKind::SeStop { key, mask, fade } => {
                     self.stop_se(key, mask, fade, origin)
@@ -318,6 +329,7 @@ impl crate::bgm_control::BgmController {
                         reverb: 0,
                     },
                     origin,
+                    file_read_runs,
                 ),
                 _ => unreachable!(),
             }
@@ -325,3 +337,7 @@ impl crate::bgm_control::BgmController {
         .map(|_| ())
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/file_sound_read_tests.rs"]
+mod file_sound_read_tests;

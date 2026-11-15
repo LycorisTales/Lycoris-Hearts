@@ -102,6 +102,11 @@ impl World {
         // zero, which reads the saved hero position and posture on field entry
         // rather than a stale entrance stand.
         state.config.set_field_map_and_stand(map, 0);
+        // The music now playing, which a load of this save brings back.
+        state.config.set_saved_bgm(
+            self.native_save_bgm_state(),
+            self.audio.bgm[2].staged_music.unwrap_or(0) as u16,
+        );
 
         if !camp_save {
             let position = hero.local_position();

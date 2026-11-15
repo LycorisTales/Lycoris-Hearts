@@ -1523,7 +1523,9 @@ pub struct VoiceChannel<'a> {
     pub dual_voice_wait: bool,
     /// `PlaybackPolicy::voice_slot_release_runs`: the post-body record tail.
     pub voice_slot_release: u64,
-    /// `PlaybackPolicy::voice_load_runs`: the read before the body plays.
+    /// `PlaybackPolicy::voice_load_runs`: the read before a file sound plays.
+    /// A page voice is held here for it; any other file sound is held by its
+    /// native row.
     pub voice_load: u64,
     pub state: &'a mut AudioState,
     pub assets: &'a mut dyn super::EventAssets,
@@ -1565,6 +1567,7 @@ impl VoiceChannel<'_> {
                                 order,
                                 serial,
                             },
+                            self.voice_load,
                         )
                         .map_err(|error| error.to_string())
                 });

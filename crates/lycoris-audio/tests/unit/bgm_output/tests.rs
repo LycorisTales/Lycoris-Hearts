@@ -405,3 +405,26 @@ fn credits_staged_before_a_restore_continue_the_restored_cut() -> io::Result<()>
     assert_eq!(output.as_slice(), expected);
     Ok(())
 }
+
+#[test]
+fn the_second_lane_is_silent_when_source_sound_has_no_second_language_bus() -> io::Result<()> {
+    let banks = crate::bank::SeBankSet::new();
+    for (alternate, silent) in [(None, true), (Some([300, -200]), false)] {
+        let mut timeline = crate::timeline::AudioTimeline::try_new(48000, 60, 1, 800)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        timeline.arm_secondary_voice_lane();
+        let mut value = sound_batch(1, 1, 1, [100, -100], alternate);
+        value.output = vec![span(1, 1, 1, 1, 800)].into();
+        timeline.commit_bgm(&value, 1)?;
+        let mut primary = [0i16; 1600];
+        let mut secondary = [0i16; 1600];
+        timeline.render_tick_dual(&banks, &mut primary, Some(&mut secondary))?;
+        assert!(primary.iter().any(|sample| *sample != 0));
+        assert_eq!(
+            secondary.iter().all(|sample| *sample == 0),
+            silent,
+            "alternate bus {alternate:?}"
+        );
+    }
+    Ok(())
+}

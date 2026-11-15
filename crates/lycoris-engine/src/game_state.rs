@@ -156,6 +156,8 @@ impl DialogueMode {
     }
 }
 
+const SAVED_BGM_BANK_AT: usize = 0x850;
+const SAVED_BANK2_MUSIC_AT: usize = 0x852;
 const SPEAKER_ANGLES_AT: usize = 0x854;
 /// The default speaker angles: 45, 135, 220 and 320 degrees.
 pub const DEFAULT_SPEAKER_ANGLES: [f32; 4] = [
@@ -255,6 +257,19 @@ impl ConfigState {
             let at = SPEAKER_ANGLES_AT + 4 * index;
             self.bytes[at..at + 4].copy_from_slice(&angle.to_le_bytes());
         }
+    }
+
+    /// The music bank that was playing when the save was made (0xFFFF: none).
+    pub fn saved_bgm_bank(&self) -> u16 {
+        self.u16(SAVED_BGM_BANK_AT)
+    }
+    /// Bank 2's track when the save was made, whether or not it was playing.
+    pub fn saved_bank2_music(&self) -> u16 {
+        self.u16(SAVED_BANK2_MUSIC_AT)
+    }
+    pub fn set_saved_bgm(&mut self, bank: u16, bank2_music: u16) {
+        self.put_u16(SAVED_BGM_BANK_AT, bank);
+        self.put_u16(SAVED_BANK2_MUSIC_AT, bank2_music);
     }
 
     /// Config byte 0 bits 6..7 hold the battle camera mode.

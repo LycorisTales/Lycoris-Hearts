@@ -439,11 +439,8 @@ fn bgm_control_pause_push_precedes_fade_and_pop_retains_shared_positive_readines
     )));
 }
 
-#[test]
-fn bgm_control_pop_after_a_foreign_set_resumes_the_pushed_music() {
-    // The sound run pops the music for a paused bank without looking at the
-    // current word; the pop plays the pushed word, and the run still records
-    // the bank's own music.
+/// Bank 0 paused on music 6 and stopped, then given `music` and played.
+fn replay_paused_bank(music: u32) -> (BgmController, Vec<BgmSourceCommand>) {
     let mut controller = settled();
     controller
         .request(BgmRequest::Pause { bank: -1, fade: 0 }, origin(9, 0))
@@ -452,40 +449,72 @@ fn bgm_control_pop_after_a_foreign_set_resumes_the_pushed_music() {
         sound(&mut controller, tick);
     }
     assert_eq!(controller.playing(), -1);
+    assert!(controller.bank(0).unwrap().paused);
     controller
         .request(
             BgmRequest::Set(BgmInfo {
                 bank: 0,
-                music: 9,
+                music,
                 volume: 25000,
                 ..BgmInfo::default()
             }),
             origin(13, 0),
         )
         .unwrap();
-    assert!(controller.bank(0).unwrap().paused);
     controller
         .request(BgmRequest::Play { bank: 0 }, origin(13, 1))
         .unwrap();
-    sound(&mut controller, 13);
-    sound(&mut controller, 14);
-    let token = controller.state.pending_token.unwrap();
-    observe(
-        &mut controller,
-        token,
-        None,
-        BgmReceiptKind::Prepared { music: 9 },
-    );
-    sound(&mut controller, 15);
-    assert_eq!(controller.state.manager.task, 7);
-    assert_eq!(controller.state.manager.music, 6);
-    assert_eq!(controller.state.manager.slots[0].music, 6);
-    assert_eq!(controller.state.manager.slots[0].word, 6);
+    let mut commands = Vec::new();
+    let mut prepared = false;
+    for tick in 13..20 {
+        let step = sound(&mut controller, tick);
+        commands.extend(step.commands.into_iter().map(|entry| entry.command));
+        if !prepared
+            && let Some(token) = controller.state.pending_token
+            && controller
+                .state
+                .preparation_callbacks
+                .iter()
+                .any(|request| request.token == token)
+        {
+            observe(
+                &mut controller,
+                token,
+                None,
+                BgmReceiptKind::Prepared { music },
+            );
+            prepared = true;
+        }
+    }
+    (controller, commands)
+}
+
+#[test]
+fn bgm_control_a_new_track_on_a_stopped_paused_bank_plays_fresh() {
+    let (controller, commands) = replay_paused_bank(9);
+    assert!(!controller.bank(0).unwrap().paused);
     assert_eq!(controller.bank(0).unwrap().music, 9);
-    assert!(controller.state.manager.retained.is_none());
-    let step = sound(&mut controller, 16);
-    assert!(step.commands.iter().any(|entry| matches!(
-        entry.command,
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        BgmSourceCommand::Play {
+            music: 9,
+            resume: false,
+            ..
+        }
+    )));
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, BgmSourceCommand::Play { resume: true, .. }))
+    );
+}
+
+#[test]
+fn bgm_control_the_same_track_on_a_paused_bank_resumes_the_pushed_music() {
+    let (controller, commands) = replay_paused_bank(6);
+    assert_eq!(controller.bank(0).unwrap().music, 6);
+    assert!(commands.iter().any(|command| matches!(
+        command,
         BgmSourceCommand::Play {
             music: 6,
             resume: true,
@@ -1090,4 +1119,77 @@ fn on_memory_music_past_the_table_runs_without_refusal() {
     assert_eq!(fails.phase(), BgmPhase::Idle);
     assert!(fails.pending().is_none());
     assert_eq!(fails.bank(0).unwrap().music, 0);
+}
+
+#[test]
+fn an_on_memory_play_marks_its_play_command() {
+    // The in-memory play (task 8) has its input resident; a stream play and
+    // a pop read the disc first.
+    let mut buffer = controller();
+    stage_on_memory(&mut buffer, 6);
+    let mut plays = Vec::new();
+    let mut prepared = false;
+    for tick in 2..=6 {
+        for entry in sound(&mut buffer, tick).commands {
+            if matches!(entry.command, BgmSourceCommand::Play { .. }) {
+                plays.push(entry.command);
+            }
+        }
+        if !prepared
+            && let Some(token) = buffer.state.pending_token
+            && buffer
+                .state
+                .preparation_callbacks
+                .iter()
+                .any(|request| request.token == token)
+        {
+            observe(
+                &mut buffer,
+                token,
+                None,
+                BgmReceiptKind::Prepared { music: 6 },
+            );
+            prepared = true;
+        }
+    }
+    assert_eq!(buffer.state.manager.task, 8);
+    assert_eq!(plays.len(), 1);
+    assert!(matches!(
+        plays[0],
+        BgmSourceCommand::Play {
+            resume: false,
+            on_memory: true,
+            ..
+        }
+    ));
+
+    let mut stream = controller();
+    stage_start(&mut stream, 1, 0, 6);
+    let step = sound(&mut stream, 4);
+    assert_eq!(stream.state.manager.task, 3);
+    assert!(step.commands.iter().any(|entry| matches!(
+        entry.command,
+        BgmSourceCommand::Play {
+            resume: false,
+            on_memory: false,
+            ..
+        }
+    )));
+
+    let (_, commands) = replay_paused_bank(6);
+    assert!(commands.iter().any(|command| matches!(
+        command,
+        BgmSourceCommand::Play {
+            resume: true,
+            on_memory: false,
+            ..
+        }
+    )));
+    assert!(!commands.iter().any(|command| matches!(
+        command,
+        BgmSourceCommand::Play {
+            on_memory: true,
+            ..
+        }
+    )));
 }

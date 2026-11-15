@@ -18,6 +18,8 @@ pub(crate) struct NativeSoundConsumer {
     /// A snapshot-restored lane knows its service cut but not the IOP ordinal
     /// at it; the first accepted body supplies that, then the chain is strict.
     iop_unanchored: bool,
+    /// Every frame of the last read came with a second-language sound bus.
+    alternate_read: bool,
 }
 impl NativeSoundConsumer {
     /// An empty lane continuing after `service`/`iop` (a delivery rebind).
@@ -117,11 +119,13 @@ impl NativeSoundConsumer {
         }
         let mut written = 0;
         let mut sounding = [0; 2];
+        let mut alternate_read = true;
         while written < primary.len() / 2 {
             let Some(next) = self.queue.front_mut() else {
                 break;
             };
             let count = (next.body.pcm.len() - next.offset).min(primary.len() / 2 - written);
+            alternate_read &= count == 0 || next.body.alternate_pcm.is_some();
             for index in 0..count {
                 primary[(written + index) * 2..][..2]
                     .copy_from_slice(&next.body.pcm[next.offset + index]);
@@ -148,7 +152,12 @@ impl NativeSoundConsumer {
                 self.queue.pop_front();
             }
         }
+        self.alternate_read = alternate_read && written > 0;
         Ok((sounding, written))
+    }
+    /// Whether the last read filled the second-language bus for every frame.
+    pub fn alternate_read(&self) -> bool {
+        self.alternate_read
     }
     pub fn fold_future(&self, word: &mut dyn FnMut(u32)) {
         if !self.enabled {

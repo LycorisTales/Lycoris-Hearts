@@ -4801,11 +4801,12 @@ where
             ),
         );
     }
-    // The second lane is armed by any of three things: prepared second-lane
-    // containers, the explicit config switch (a lazy loader that has not read
-    // one yet), or a sink that has a second endpoint. None of them true is the
-    // mode off, and then the timeline is exactly the single-laned one.
-    let dual_lane = config.dual_voice_lane || !voices_secondary.is_empty() || sink.has_secondary();
+    // The second lane is armed by prepared second-lane containers or the
+    // explicit config switch (a lazy loader that has not read one yet). A
+    // second endpoint alone does not arm it: without second-language dialogue
+    // the lane would carry the music alone. Neither true is the mode off, and
+    // then the timeline is exactly the single-laned one.
+    let dual_lane = config.dual_voice_lane || !voices_secondary.is_empty();
     if dual_lane {
         let library = timeline.arm_secondary_voice_lane();
         for (alias, bytes) in voices_secondary {

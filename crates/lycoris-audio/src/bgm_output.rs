@@ -241,6 +241,10 @@ impl NativeBgmConsumer {
         }
         self.sound.read(primary, alternate, speech)
     }
+    /// Whether the last sound read carried a second-language bus throughout.
+    pub(crate) fn sound_alternate_read(&self) -> bool {
+        self.sound.alternate_read()
+    }
 
     /// Leave a delivery in its existing bounded transport reservation while
     /// one render can free the consumer's PCM capacity. A missing predecessor,

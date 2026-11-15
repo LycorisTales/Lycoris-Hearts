@@ -300,6 +300,7 @@ pub struct PlaybackPolicy {
     pub dual_voice_wait: bool,
 
     pub voice_slot_release_runs: u64,
+    /// Runs every file sound (banks -1, -2, -3) is read before it plays.
     pub voice_load_runs: u64,
     /// A headless session owns no loading service. With this set, a background
     /// slot that has started a load reports itself complete on the next Run so
@@ -519,7 +520,7 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "voice_load_runs",
-                reason: "Runs a page voice is read for before it plays: the talk waits on it, and the clip and its lip envelope start when it ends. The console reads each clip from disc; the measured median of that read is used",
+                reason: "Runs a file sound (a page voice, a character sound, a scripted voice clip) is read from disc before it plays: a page voice holds the talk meanwhile and its lips start when it ends. The console reads each clip; the measured median of a page voice's read is used for all of them",
                 default: "12",
             },
             PolicyKnob {
@@ -13621,6 +13622,22 @@ impl World {
     }
 
     fn push_audio_request(&mut self, kind: AudioRequestKind) {
+        let file_read_runs = self.policy.voice_load_runs;
+        self.push_audio_request_read(kind, file_read_runs);
+    }
+
+    /// Steps the page voice's channel and publishes its held voice on the Run
+    /// its read ends. That read is over, so the voice's row takes no second
+    /// one.
+    fn advance_page_voice(&mut self) {
+        if let Some(request) = self.audio.advance_voice() {
+            self.push_audio_request_read(request, 0);
+        }
+    }
+
+    /// `file_read_runs` is the disc read a file sound waits for before it
+    /// plays.
+    fn push_audio_request_read(&mut self, kind: AudioRequestKind, file_read_runs: u64) {
         if let AudioRequestKind::SeStop { key, mask, fade } = kind {
             self.audio.spatial.stop(key, mask, fade, self.tick);
         }
@@ -13640,7 +13657,7 @@ impl World {
             return;
         }
         let order = self.audio_requests.len();
-        self.publish_native_bgm_request(&kind, order);
+        self.publish_native_bgm_request(&kind, order, file_read_runs);
         self.audio_requests.push(AudioRequestRecord {
             tick: self.tick,
             generation: self.audio_generation,
@@ -13958,9 +13975,7 @@ impl World {
         self.arm_balloon();
         // The voice channel plays on regardless of the frame sync count: one Run is
         // one NTSC field of the IOP's own clock.
-        if let Some(request) = self.audio.advance_voice() {
-            self.push_audio_request(request);
-        }
+        self.advance_page_voice();
         let persisted_message_speed = self
             .session_seed
             .as_ref()

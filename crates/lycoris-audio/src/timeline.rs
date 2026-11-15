@@ -16,8 +16,8 @@ use crate::bgm_output::{
 };
 use crate::bgm_schedule::{
     BgmAction, BgmLibrary, BgmProducerCheckpoint, BgmSchedule, BgmStream, BgmStreamCheckpoint,
-    LateBgm, NATIVE_BGM_DISC_READ_RUNS, NATIVE_BGM_EE_ADMISSION_RUNS, PLAYBACK_RAMP_TARGET,
-    ScheduledBgm, native_sac_fresh_start_frames,
+    LateBgm, NATIVE_BGM_EE_ADMISSION_RUNS, PLAYBACK_RAMP_TARGET, ScheduledBgm,
+    native_sac_fresh_start_frames,
 };
 use crate::clock::{ClockError, SampleClock, tick_to_sample};
 use crate::device::MixGains;
@@ -289,6 +289,9 @@ struct SecondaryVoiceLane {
     unavailable: u64,
     /// Requests this lane started.
     started: u64,
+    /// The source sound came without a second-language bus, so the lane
+    /// went silent; reported once.
+    bus_missing_reported: bool,
 }
 
 impl<'a> AudioTimeline<'a> {
@@ -386,6 +389,7 @@ impl<'a> AudioTimeline<'a> {
             accumulator: vec![0; block_frames * 2],
             unavailable: 0,
             started: 0,
+            bus_missing_reported: false,
         });
         &mut lane.library
     }
@@ -1082,9 +1086,8 @@ impl<'a> AudioTimeline<'a> {
     }
 
     fn native_bgm_startup_frames(&self, tick: u64, fresh: bool) -> io::Result<u64> {
-        // Every started piece is read from disc before its first block.
         let ready_tick = tick
-            .checked_add(NATIVE_BGM_EE_ADMISSION_RUNS + NATIVE_BGM_DISC_READ_RUNS)
+            .checked_add(NATIVE_BGM_EE_ADMISSION_RUNS)
             .ok_or_else(|| io::Error::other("native BGM admission tick overflowed"))?;
         let start = self
             .clock
@@ -1361,6 +1364,26 @@ impl<'a> AudioTimeline<'a> {
     /// bit-identical.
     fn mix_secondary(&mut self, samples: usize, out: Option<&mut [i16]>) -> io::Result<()> {
         let source_sound = self.native_sound_delivery();
+        // Source sound without a second-language bus would leave the lane
+        // with the music alone; it stays silent instead.
+        let bus_missing = source_sound
+            && !self
+                .native_bgm
+                .as_ref()
+                .is_some_and(NativeBgmConsumer::sound_alternate_read);
+        if bus_missing
+            && let Some(lane) = self.secondary.as_mut()
+            && !lane.bus_missing_reported
+        {
+            lane.bus_missing_reported = true;
+            self.report(
+                "audio.secondary.no_second_language_bus",
+                format!(
+                    "tick {}: the source sound carries no second-language bus; the second lane is silent",
+                    self.clock.tick()
+                ),
+            );
+        }
         let Self {
             secondary,
             se_block,
@@ -1377,6 +1400,10 @@ impl<'a> AudioTimeline<'a> {
                 io::ErrorKind::InvalidInput,
                 "the second audio block is shorter than the tick it must hold",
             ));
+        }
+        if bus_missing {
+            out[..samples].fill(0);
+            return Ok(());
         }
         let (accumulator, block) = (&mut lane.accumulator, &lane.block);
         mix_into_master(

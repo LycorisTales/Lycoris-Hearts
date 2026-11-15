@@ -606,6 +606,17 @@ pub struct SeAdminRow {
     /// The administration row's push flag; Push/Pop are per started
     /// incarnation.
     pub pushed: bool,
+    /// The clip is still being read; nothing has been sent to the sound
+    /// driver.
+    pub read: Option<FileSoundRead>,
+}
+
+/// A file sound whose clip is still being read; its Play waits for the read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FileSoundRead {
+    pub request: NativeSePlay,
+    /// The first Sync tick at which the read has ended.
+    pub ready_tick: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -744,11 +755,15 @@ impl NativeSoundControl {
             .ok_or_else(|| invalid("native sound identity overflow"))?;
         Ok(value)
     }
+    /// `tick` is the request's Run; a file sound (bank below 0) with
+    /// `file_read_runs` set is read for that many Runs before its Play.
     pub fn play(
         &mut self,
         request: NativeSePlay,
         manager_task: u8,
         disabled: bool,
+        tick: u64,
+        file_read_runs: u64,
     ) -> io::Result<(bool, Vec<NativeSoundCommand>)> {
         if disabled {
             return Ok((true, Vec::new()));
@@ -777,6 +792,12 @@ impl NativeSoundControl {
             self.next_native_index = self.next_native_index.wrapping_add(1) & 0x7fff_ffff;
         }
         let admin = self.identity()?;
+        // A file sound takes its row now and is read from disc before its
+        // Play is sent.
+        let read = (request.bank < 0 && file_read_runs > 0).then(|| FileSoundRead {
+            request,
+            ready_tick: tick.saturating_add(file_read_runs),
+        });
         self.rows[index] = Some(SeAdminRow {
             admin,
             native_index: self.next_native_index,
@@ -787,10 +808,39 @@ impl NativeSoundControl {
             stop_pending: false,
             stop_fade: 0,
             pushed: false,
+            read,
         });
         self.next_native_index = self.next_native_index.wrapping_add(1) & 0x7fff_ffff;
+        if read.is_some() {
+            return Ok((true, Vec::new()));
+        }
         Ok((true, vec![NativeSoundCommand::Play { admin, request }]))
     }
+    /// Sends the Play of every file sound whose read has ended, in row
+    /// order. A row stopped during its read is freed without sounding.
+    fn finish_file_reads(&mut self, tick: u64) -> Vec<NativeSoundCommand> {
+        let mut commands = Vec::new();
+        for slot in &mut self.rows {
+            let Some(row) = *slot else {
+                continue;
+            };
+            let Some(read) = row.read.filter(|read| tick >= read.ready_tick) else {
+                continue;
+            };
+            if row.stop_pending {
+                *slot = None;
+            } else {
+                *slot = Some(SeAdminRow { read: None, ..row });
+                commands.push(NativeSoundCommand::Play {
+                    admin: row.admin,
+                    request: read.request,
+                });
+            }
+        }
+        commands
+    }
+    /// A row still being read, or waiting for its Play callback, only
+    /// records the stop.
     pub fn stop(&mut self, key: u32, mask: u32, fade: u16) -> Vec<NativeSoundCommand> {
         let mut commands = Vec::new();
         for row in self
@@ -949,8 +999,13 @@ impl NativeSoundControl {
         Ok(Vec::new())
     }
 
-    /// The task9 portion of Sync, before its ordinary fifteen-row query tail.
-    pub fn sync_room(&mut self, manager_task: &mut u8) -> io::Result<Vec<NativeSoundCommand>> {
+    /// The task9 portion of Sync, before its ordinary fifteen-row query tail
+    /// and the file sounds whose read has ended.
+    pub fn sync_room(
+        &mut self,
+        manager_task: &mut u8,
+        tick: u64,
+    ) -> io::Result<Vec<NativeSoundCommand>> {
         let mut commands = Vec::new();
         if *manager_task == 9 {
             match self.room_stage {
@@ -1028,6 +1083,11 @@ impl NativeSoundControl {
                 commands.push(NativeSoundCommand::Query { request, rows });
             }
         }
+        // Finished reads are taken after the completion query, only while
+        // the manager is idle or setting a room.
+        if matches!(*manager_task, 0 | 9) {
+            commands.extend(self.finish_file_reads(tick));
+        }
         Ok(commands)
     }
 
@@ -1038,18 +1098,25 @@ impl NativeSoundControl {
         manager_task: &mut u8,
         manager_busy: bool,
         disabled: bool,
+        tick: u64,
     ) -> io::Result<Vec<NativeSoundCommand>> {
         if self.pending_room < 0 {
-            return self.sync_room(manager_task);
+            return self.sync_room(manager_task, tick);
         }
         if self.pending_room == 0x100 {
-            let commands = self.sync_room(manager_task)?;
+            let commands = self.sync_room(manager_task, tick)?;
             if *manager_task == 0 {
                 self.pending_room = -1;
             }
             return Ok(commands);
         }
         if *manager_task != 0 || manager_busy {
+            // The room waits, but the per-frame sync still runs while the
+            // manager is idle or setting a room: it finishes a room set
+            // already under way and ends reads.
+            if matches!(*manager_task, 0 | 9) {
+                return self.sync_room(manager_task, tick);
+            }
             return Ok(Vec::new());
         }
         let room = self.pending_room as u8;
@@ -1061,7 +1128,7 @@ impl NativeSoundControl {
             self.reverb_reply = None;
             *manager_task = 9;
         }
-        let mut commands = self.sync_room(manager_task)?;
+        let mut commands = self.sync_room(manager_task, tick)?;
         if *manager_task == 9 {
             commands.extend(self.stop(0, 0, 0));
         }
@@ -1095,6 +1162,12 @@ impl NativeSoundControl {
             if row.admin == 0
                 || row.admin >= self.next_identity
                 || !matches!(row.bank, -3..=8)
+                || row.read.is_some_and(|read| {
+                    read.request.bank >= 0
+                        || read.request.bank != row.bank
+                        || row.handle.is_some()
+                        || row.pushed
+                })
                 || self.rows[..index]
                     .iter()
                     .flatten()
@@ -1170,6 +1243,15 @@ impl NativeSoundControl {
                 word(u32::from(row.stop_pending));
                 word(u32::from(row.stop_fade));
                 word(u32::from(row.pushed));
+                word(u32::from(row.read.is_some()));
+                if let Some(read) = row.read {
+                    fold64(read.ready_tick, word);
+                    NativeSoundCommand::Play {
+                        admin: row.admin,
+                        request: read.request,
+                    }
+                    .fold_digest(word);
+                }
             }
         }
     }

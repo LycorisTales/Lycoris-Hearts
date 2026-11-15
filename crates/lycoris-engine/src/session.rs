@@ -3636,6 +3636,8 @@ impl PlaybackSession {
             if !world.publish_camp_application_artifact(camp) {
                 return Err(io::Error::other("camp preload publication refused"));
             }
+            // Before the field task and the map's first script.
+            world.install_loaded_save_bgm();
             if startup_script {
                 world.enter_native_script_field(assets.as_mut())?;
                 // Step 0 route 1 (New Game and Strong seeds) only: the default

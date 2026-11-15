@@ -374,6 +374,9 @@ pub enum BgmSourceCommand {
         /// first IOP wake; producer Pop uses sixty wakes from level0. This is
         /// a duration, never the requested/current volume register or gain.
         ramp: u16,
+        /// The in-memory play: its input is already resident, so no disc
+        /// read comes before the producer.
+        on_memory: bool,
     },
     Stop {
         token: BgmToken,
@@ -815,9 +818,10 @@ impl BgmController {
         &mut self,
         request: crate::native_sound::NativeSePlay,
         origin: BgmOrigin,
+        file_read_runs: u64,
     ) -> Result<BgmCommandOutcome, BgmUnsupported> {
         self.sound_request(origin, |sound, task, disabled| {
-            sound.play(request, task, disabled)
+            sound.play(request, task, disabled, origin.tick, file_read_runs)
         })
     }
     pub fn stop_se(
@@ -929,13 +933,16 @@ impl BgmController {
                     return Ok(BgmCommandOutcome::Ignored);
                 };
                 if self.playing() != info.bank {
+                    // A new track on a bank that is not playing clears its
+                    // pause, so a later play starts it instead of resuming.
+                    let record = self.state.banks[index];
                     self.state.banks[index] = BgmBank {
                         flags: info.flags,
                         music: info.music,
                         volume: info.volume,
                         field_08: info.field_08,
                         field_0c: info.field_0c,
-                        paused: self.state.banks[index].paused,
+                        paused: record.paused && record.music == info.music,
                     };
                 } else {
                     let pending_bank = self.state.pending.map_or(-1, |pending| pending.bank);
@@ -1181,6 +1188,7 @@ impl BgmController {
                     &mut candidate.state.manager.task,
                     candidate.state.manager.busy,
                     candidate.state.manager.disabled,
+                    boundary.ee_tick,
                 )
                 .map_err(|error| unsupported(error.to_string()))?;
             let origin = BgmOrigin {
@@ -1520,11 +1528,12 @@ impl BgmController {
         if self.state.manager.task != 0 || self.state.manager.slots.len() == 3 {
             return Ok(false);
         }
-        // A pop plays the pushed word whatever music the paused bank was
-        // given since the push (the sound run pops a paused bank without
-        // looking at its music): the music and slot words become the pushed
-        // word, task 7, fade 60, and the pushed word clears. The source
-        // resumes the pushed slot's producer.
+        // A pop plays the pushed word whatever music the paused bank holds
+        // (the sound run pops a paused bank without looking at its music; a
+        // new track set on the stopped bank has already cleared its pause):
+        // the music and slot words become the pushed word, task 7, fade 60,
+        // and the pushed word clears. The source resumes the pushed slot's
+        // producer.
         let Some(source_music) = saved.map(|saved| saved.source).or(source) else {
             // An on-memory buffer that is not a music stream (on_memory_file).
             // The in-memory play stores word 30000; what the IOP does with
@@ -1610,6 +1619,7 @@ impl BgmController {
                         },
                         resume,
                         ramp: if resume { 60 } else { 0 },
+                        on_memory: self.state.manager.task == 8,
                     },
                 )?;
                 let index = self.state.manager.selected_slot as usize;
@@ -2584,6 +2594,7 @@ impl BgmSourceCommand {
                 start_offset,
                 resume,
                 ramp,
+                on_memory,
             } => {
                 word(1);
                 token.fold_digest(word);
@@ -2591,6 +2602,7 @@ impl BgmSourceCommand {
                 word(*start_offset);
                 word(u32::from(*resume));
                 word(u32::from(*ramp));
+                word(u32::from(*on_memory));
             }
             Self::Stop {
                 token,

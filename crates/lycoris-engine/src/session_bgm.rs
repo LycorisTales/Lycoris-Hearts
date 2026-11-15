@@ -111,6 +111,7 @@ impl PlaybackSession {
                     .checked_mul(1u64 << 32)
                     .and_then(|value| value.checked_add(u64::from(order) + 1))
                     .ok_or_else(|| io::Error::other("retained sound producer serial overflow"))?;
+                // Title and menu sounds are bank sounds; none is read from disc.
                 owner
                     .request_audio(
                         &record.kind,
@@ -120,6 +121,7 @@ impl PlaybackSession {
                             order,
                             serial,
                         },
+                        0,
                     )
                     .map_err(io::Error::other)?;
             }

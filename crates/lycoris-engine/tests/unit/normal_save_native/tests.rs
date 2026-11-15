@@ -183,6 +183,9 @@ fn japanese_native_writer_preserves_header_config_and_all_personal_records() -> 
             );
         }
     }
+    // A load reads the saved music back from the config.
+    assert_eq!(restored.config.saved_bgm_bank(), 0xffff);
+    assert_eq!(restored.config.saved_bank2_music(), 0x0205);
     assert_eq!(state, before, "save construction cannot change live state");
     Ok(())
 }
