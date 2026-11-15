@@ -1,5 +1,6 @@
 //! Metal shading language modules, which wgpu hands to Metal untranslated,
-//! and when a frame's drawable reached the screen.
+//! when a frame's drawable reached the screen, and how long each frame stays
+//! up before the next replaces it.
 use objc2::runtime::ProtocolObject;
 use objc2_metal::MTLDrawable;
 use std::borrow::Cow;
@@ -66,6 +67,23 @@ pub fn when_drawable_shown(
     // SAFETY: `handler` is a valid block of the handler's signature; Metal
     // copies it and keeps that copy until it has been called.
     unsafe { drawable.addPresentedHandler(block2::RcBlock::as_ptr(&handler)) };
+    true
+}
+
+/// Makes every present on `surface` keep the frame before it on screen for
+/// at least `seconds`; `None` shows each frame from the next refresh.
+/// Returns false, changing nothing, when `surface` is not a Metal surface.
+pub fn set_minimum_present_duration(surface: &wgpu::Surface<'_>, seconds: Option<f64>) -> bool {
+    // SAFETY: the surface is only read through the guard, which destroys
+    // nothing and is dropped here; the setting is an atomic the next present
+    // reads.
+    let Some(hal) = (unsafe { surface.as_hal::<wgpu::hal::api::Metal>() }) else {
+        return false;
+    };
+    let duration = seconds
+        .and_then(|seconds| std::time::Duration::try_from_secs_f64(seconds).ok())
+        .unwrap_or_default();
+    hal.set_minimum_present_duration(duration);
     true
 }
 

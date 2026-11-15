@@ -3708,6 +3708,7 @@ impl Game {
             runtime.sample_presented_audio(tick);
         }
         apply_window_mode(&state.window, &self.settings);
+        state.surface.follow_window_mode();
         // The surface gave a frame again: a hidden span may end here, and
         // its line names the first tick painted after it.
         if self.hidden.is_some() {
@@ -4112,7 +4113,11 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::Moved(_) => {
                 self.window_interacting = true;
+                state.surface.update_picture_hold();
                 state.window.request_redraw();
+            }
+            WindowEvent::ScaleFactorChanged { .. } => {
+                state.surface.update_picture_hold();
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
@@ -4127,6 +4132,10 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                // A refresh rate changed in the system settings shows here.
+                if focused {
+                    state.surface.update_picture_hold();
+                }
                 // Background Input: the controller carries on across a focus
                 // change, so its motors and held buttons are left alone.
                 let background = self.settings.background_input;

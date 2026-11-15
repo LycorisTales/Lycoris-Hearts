@@ -1,6 +1,6 @@
 //! Window pacing shared by the game and the viewer: when a redraw may acquire
-//! a surface image, the present mode and MSAA requests, and the audio-clock
-//! present pacer.
+//! a surface image, the present mode and MSAA requests, how many refreshes
+//! each picture stays up, and the audio-clock present pacer.
 
 use crate::{config, metrics, simulation_worker};
 use egui_wgpu::wgpu;
@@ -153,6 +153,30 @@ pub fn paced_redraw_admission(
 pub fn holds_pictures_evenly(refresh_millihertz: u32) -> bool {
     let multiple = refresh_millihertz.saturating_add(30_000) / 60_000;
     multiple > 0 && refresh_millihertz.abs_diff(multiple * 60_000) <= multiple * 1_000
+}
+
+/// Refreshes each 60 Hz picture should stay on screen: the whole multiple of
+/// 60 Hz above 60 (2 at 120 Hz, 4 at 240 Hz), else 1, so the next refresh
+/// shows the next picture.
+pub fn even_present_interval(refresh_millihertz: u32) -> u32 {
+    if holds_pictures_evenly(refresh_millihertz) {
+        (refresh_millihertz.saturating_add(30_000) / 60_000).max(1)
+    } else {
+        1
+    }
+}
+
+/// Seconds each picture must stay up before the next may replace it, for a
+/// hold of more than one refresh: that many refreshes less 2 ms or half a
+/// refresh, whichever is shorter, so rounding never adds a refresh. `None`
+/// for a hold of one.
+pub fn minimum_present_duration(refresh_millihertz: u32) -> Option<f64> {
+    let interval = even_present_interval(refresh_millihertz);
+    if interval < 2 {
+        return None;
+    }
+    let period = 1000.0 / f64::from(refresh_millihertz);
+    Some(f64::from(interval) * period - (period / 2.0).min(0.002))
 }
 
 /// Exclusive fullscreen mode order: an even picture hold first, then the

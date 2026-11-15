@@ -93,7 +93,11 @@ mod types;
 mod view;
 
 use alloc::{borrow::ToOwned as _, string::String, sync::Arc, vec::Vec};
-use core::{ffi, fmt, mem, ops::Deref, sync::atomic::AtomicU64};
+use core::{
+    ffi, fmt, mem,
+    ops::Deref,
+    sync::atomic::{AtomicU32, AtomicU64},
+};
 
 use arrayvec::ArrayVec;
 use hashbrown::HashMap;
@@ -559,6 +563,7 @@ impl Instance {
             swap_chain: RwLock::new(None),
             options: self.options.clone(),
             hdr_source: None,
+            present_interval: AtomicU32::new(1),
         }
     }
 
@@ -578,6 +583,7 @@ impl Instance {
             swap_chain: RwLock::new(None),
             options: self.options.clone(),
             hdr_source: None,
+            present_interval: AtomicU32::new(1),
         }
     }
 
@@ -596,6 +602,7 @@ impl Instance {
             swap_chain: RwLock::new(None),
             options: self.options.clone(),
             hdr_source: None,
+            present_interval: AtomicU32::new(1),
         }
     }
 }
@@ -641,6 +648,8 @@ pub struct Surface {
     /// HDR-info source for HWND-backed targets; `None` for composition /
     /// SwapChainPanel / surface-handle targets, which have no monitor identity.
     hdr_source: Option<auxil::dxgi::hdr::DxgiHdrSource>,
+    /// Refreshes each FIFO present stays on screen for at least.
+    present_interval: AtomicU32,
 }
 
 unsafe impl Send for Surface {}
@@ -649,6 +658,13 @@ unsafe impl Sync for Surface {}
 impl Surface {
     pub fn swap_chain(&self) -> Option<Dxgi::IDXGISwapChain3> {
         Some(self.swap_chain.read().as_ref()?.raw.clone())
+    }
+
+    /// Keeps each frame presented in FIFO mode on screen for at least
+    /// `interval` refreshes (1 to 4); the other present modes ignore it.
+    pub fn set_present_interval(&self, interval: u32) {
+        self.present_interval
+            .store(interval.clamp(1, 4), core::sync::atomic::Ordering::Relaxed);
     }
 
     /// Returns the waitable handle associated with this swap chain, if any.
@@ -2040,7 +2056,13 @@ impl crate::Queue for Queue {
             // We only allow immediate if ALLOW_TEARING is valid.
             wgt::PresentMode::Immediate => (0, Dxgi::DXGI_PRESENT_ALLOW_TEARING),
             wgt::PresentMode::Mailbox => (0, Dxgi::DXGI_PRESENT::default()),
-            wgt::PresentMode::Fifo => (1, Dxgi::DXGI_PRESENT::default()),
+            wgt::PresentMode::Fifo => (
+                surface
+                    .present_interval
+                    .load(core::sync::atomic::Ordering::Relaxed)
+                    .max(1),
+                Dxgi::DXGI_PRESENT::default(),
+            ),
             m => unreachable!("Cannot make surface with present mode {m:?}"),
         };
 

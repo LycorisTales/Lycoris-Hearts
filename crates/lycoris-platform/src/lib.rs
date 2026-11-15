@@ -20,6 +20,9 @@ pub mod memory;
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
 pub mod metal;
+#[cfg(any(windows, target_os = "android"))]
+#[allow(unsafe_code)]
+pub mod present_hold;
 #[allow(unsafe_code)]
 pub mod thread_qos;
 #[cfg(target_os = "macos")]

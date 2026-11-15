@@ -1,6 +1,7 @@
 use std::sync::LazyLock;
 
 use alloc::borrow::ToOwned as _;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use objc2::{
     available,
@@ -40,6 +41,7 @@ impl super::Surface {
             render_layer: Mutex::new(layer),
             swapchain_format: RwLock::new(None),
             extent: RwLock::new(wgt::Extent3d::default()),
+            minimum_present_micros: AtomicU32::new(0),
         }
     }
 
@@ -50,6 +52,21 @@ impl super::Surface {
 
     pub fn render_layer(&self) -> &Mutex<Retained<CAMetalLayer>> {
         &self.render_layer
+    }
+
+    /// Makes each present keep the frame before it on screen for at least
+    /// `duration`; zero shows each frame at the next refresh.
+    pub fn set_minimum_present_duration(&self, duration: core::time::Duration) {
+        let micros = u32::try_from(duration.as_micros()).unwrap_or(u32::MAX);
+        self.minimum_present_micros.store(micros, Ordering::Relaxed);
+    }
+
+    /// The minimum on-screen time in seconds, or `None` when it is off or the
+    /// OS cannot present after a minimum duration.
+    pub(super) fn minimum_present_seconds(&self) -> Option<f64> {
+        let micros = self.minimum_present_micros.load(Ordering::Relaxed);
+        (micros > 0 && available!(macos = 10.15.4, ios = 10.3, tvos = 10.3, visionos = 1.0))
+            .then(|| f64::from(micros) / 1_000_000.0)
     }
 
     /// Returns the EDR headroom of the screen hosting this surface, as a

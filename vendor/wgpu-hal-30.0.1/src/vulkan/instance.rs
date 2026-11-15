@@ -556,6 +556,7 @@ impl super::Instance {
         super::Surface {
             swapchain: RwLock::new(None),
             inner: Box::new(native_surface),
+            present_hold: core::sync::atomic::AtomicU32::new(0),
         }
     }
 

@@ -146,6 +146,12 @@ pub struct PhysicalDeviceFeatures {
     vulkan_memory_model: Option<vk::PhysicalDeviceVulkanMemoryModelFeaturesKHR<'static>>,
 
     shader_draw_parameters: Option<vk::PhysicalDeviceShaderDrawParametersFeatures<'static>>,
+
+    /// Features provided by `VK_KHR_present_id`, used to hold presents.
+    present_id: Option<vk::PhysicalDevicePresentIdFeaturesKHR<'static>>,
+
+    /// Features provided by `VK_KHR_present_wait`, used to hold presents.
+    present_wait: Option<vk::PhysicalDevicePresentWaitFeaturesKHR<'static>>,
 }
 
 impl PhysicalDeviceFeatures {
@@ -237,7 +243,19 @@ impl PhysicalDeviceFeatures {
         if let Some(ref mut feature) = self.shader_draw_parameters {
             info = info.push_next(feature);
         }
+        if let Some(ref mut feature) = self.present_id {
+            info = info.push_next(feature);
+        }
+        if let Some(ref mut feature) = self.present_wait {
+            info = info.push_next(feature);
+        }
         info
+    }
+
+    /// Whether `vkWaitForPresentKHR` on ids from `VkPresentIdKHR` can be used.
+    fn supports_present_wait(&self) -> bool {
+        self.present_id.is_some_and(|f| f.present_id != 0)
+            && self.present_wait.is_some_and(|f| f.present_wait != 0)
     }
 
     fn supports_storage_input_output_16(&self) -> bool {
@@ -644,6 +662,22 @@ impl PhysicalDeviceFeatures {
                 Some(
                     vk::PhysicalDeviceShaderDrawParametersFeatures::default()
                         .shader_draw_parameters(needed),
+                )
+            } else {
+                None
+            },
+            present_id: if enabled_extensions.contains(&khr::present_id::NAME) {
+                Some(
+                    vk::PhysicalDevicePresentIdFeaturesKHR::default()
+                        .present_id(phd_features.supports_present_wait()),
+                )
+            } else {
+                None
+            },
+            present_wait: if enabled_extensions.contains(&khr::present_wait::NAME) {
+                Some(
+                    vk::PhysicalDevicePresentWaitFeaturesKHR::default()
+                        .present_wait(phd_features.supports_present_wait()),
                 )
             } else {
                 None
@@ -2205,6 +2239,20 @@ impl super::InstanceShared {
                 features2 = features2.push_next(next);
             }
 
+            if capabilities.supports_extension(khr::present_id::NAME) {
+                let next = features
+                    .present_id
+                    .insert(vk::PhysicalDevicePresentIdFeaturesKHR::default());
+                features2 = features2.push_next(next);
+            }
+
+            if capabilities.supports_extension(khr::present_wait::NAME) {
+                let next = features
+                    .present_wait
+                    .insert(vk::PhysicalDevicePresentWaitFeaturesKHR::default());
+                features2 = features2.push_next(next);
+            }
+
             unsafe { get_device_properties.get_physical_device_features2(phd, &mut features2) };
             features2.features
         } else {
@@ -2514,7 +2562,7 @@ impl super::Adapter {
     }
 
     pub fn required_device_extensions(&self, features: wgt::Features) -> Vec<&'static CStr> {
-        let (supported_extensions, unsupported_extensions) = self
+        let (mut supported_extensions, unsupported_extensions) = self
             .phd_capabilities
             .get_required_extensions(features)
             .iter()
@@ -2524,6 +2572,26 @@ impl super::Adapter {
 
         if !unsupported_extensions.is_empty() {
             log::debug!("Missing extensions: {unsupported_extensions:?}");
+        }
+
+        // Optional `VK_KHR_present_id` and `VK_KHR_present_wait`, with both
+        // features, for `Surface::set_present_hold`.
+        if self.phd_features.supports_present_wait() {
+            for extension in [khr::present_id::NAME, khr::present_wait::NAME] {
+                if !supported_extensions.contains(&extension) {
+                    supported_extensions.push(extension);
+                }
+            }
+        }
+
+        // Optional `VK_GOOGLE_display_timing` on Android, for the same.
+        if cfg!(target_os = "android")
+            && self
+                .phd_capabilities
+                .supports_extension(google::display_timing::NAME)
+            && !supported_extensions.contains(&google::display_timing::NAME)
+        {
+            supported_extensions.push(google::display_timing::NAME);
         }
 
         log::debug!("Supported extensions: {supported_extensions:?}");
@@ -2658,6 +2726,26 @@ impl super::Adapter {
         };
         let external_memory_fd_fn = if enabled_extensions.contains(&khr::external_memory_fd::NAME) {
             Some(khr::external_memory_fd::Device::new(
+                &self.instance.raw,
+                &raw_device,
+            ))
+        } else {
+            None
+        };
+        // `physical_device_features` turns the features on with the extensions.
+        let present_wait_fn = if enabled_extensions.contains(&khr::present_id::NAME)
+            && enabled_extensions.contains(&khr::present_wait::NAME)
+            && self.phd_features.supports_present_wait()
+        {
+            Some(khr::present_wait::Device::new(
+                &self.instance.raw,
+                &raw_device,
+            ))
+        } else {
+            None
+        };
+        let display_timing_fn = if enabled_extensions.contains(&google::display_timing::NAME) {
+            Some(google::display_timing::Device::new(
                 &self.instance.raw,
                 &raw_device,
             ))
@@ -2919,6 +3007,8 @@ impl super::Adapter {
                 ray_tracing_pipelines: ray_tracing_pipeline_fns,
                 mesh_shading: mesh_shading_fns,
                 external_memory_fd: external_memory_fd_fn,
+                present_wait: present_wait_fn,
+                display_timing: display_timing_fn,
             },
             pipeline_cache_validation_key,
             vendor_id: self.phd_capabilities.properties.vendor_id,

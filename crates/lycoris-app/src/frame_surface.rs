@@ -65,6 +65,12 @@ pub struct FrameSurface {
     paint_serial: u64,
     /// The last acquisition's outcome, as the cadence probe names it.
     last_acquire: &'static str,
+    /// Refreshes each picture is held for on this surface, once set.
+    picture_hold: Option<u32>,
+    /// The hold the log last named.
+    logged_picture_hold: u32,
+    /// The full-screen mode the hold was last checked under.
+    hold_window_mode: Option<egui_winit::winit::window::Fullscreen>,
     /// Runs finished-work callbacks while the cadence probe is on.
     _work_poller: Option<WorkPoller>,
 }
@@ -257,6 +263,9 @@ impl FrameSurface {
             gpu_timing: Default::default(),
             paint_serial: 0,
             last_acquire: "none",
+            picture_hold: None,
+            logged_picture_hold: 1,
+            hold_window_mode: None,
             _work_poller: work_poller,
         };
         result.prepare()?;
@@ -515,6 +524,7 @@ impl FrameSurface {
         self.surface
             .configure(&self.render.device, &self.configuration);
         self.diagnostics.check()?;
+        self.update_picture_hold();
         // Only its resolve into the frame is kept: on tile GPUs (Apple) the
         // samples never leave tile memory.
         self.multisample = (self.samples > 1).then(|| {
@@ -566,6 +576,66 @@ impl FrameSurface {
         if self.resize.request(width, height, Instant::now()) {
             self.diagnostics
                 .record(format!("resize requested {width}x{height}"));
+        }
+    }
+
+    /// On a display at a whole multiple of 60 Hz above 60, holds every
+    /// picture for the same number of refreshes, so a few milliseconds of
+    /// present timing cannot show one picture for one refresh and the next
+    /// for three. Reads the window's monitor; changes the surface only when
+    /// the hold changes. Call it when the window may have changed monitor.
+    pub fn update_picture_hold(&mut self) {
+        let refresh = self
+            .window
+            .current_monitor()
+            .and_then(|monitor| monitor.refresh_rate_millihertz())
+            .unwrap_or(0);
+        // `LYCORIS_PICTURE_HOLD=<refreshes>` forces a DX12 or Vulkan hold, for
+        // testing it on any display.
+        let interval = std::env::var("LYCORIS_PICTURE_HOLD")
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|&value| (1..=8).contains(&value))
+            .unwrap_or_else(|| crate::frame_pacing::even_present_interval(refresh));
+        if self.picture_hold == Some(interval) {
+            return;
+        }
+        self.picture_hold = Some(interval);
+        let applied = apply_picture_hold(&self.surface, interval, refresh);
+        if interval == self.logged_picture_hold {
+            return;
+        }
+        self.logged_picture_hold = interval;
+        let refreshes = if interval == 1 {
+            "refresh"
+        } else {
+            "refreshes"
+        };
+        let rate = if refresh == 0 {
+            "an unknown refresh rate".to_owned()
+        } else {
+            format!("{} Hz", f64::from(refresh) / 1000.0)
+        };
+        if applied || interval == 1 {
+            eprintln!("picture hold: {interval} {refreshes} at {rate}");
+        } else {
+            eprintln!(
+                "picture hold: {interval} {refreshes} wanted at {rate}; {:?} shows each picture from the next refresh",
+                self.render.adapter.get_info().backend
+            );
+        }
+    }
+
+    /// Checks the hold again when the window's full-screen mode changed,
+    /// which can change the monitor's refresh without a resize.
+    pub fn follow_window_mode(&mut self) {
+        if !crate::game_settings::WINDOW_MODE_SETTING {
+            return;
+        }
+        let mode = self.window.fullscreen();
+        if mode != self.hold_window_mode {
+            self.hold_window_mode = mode;
+            self.update_picture_hold();
         }
     }
 
@@ -638,6 +708,8 @@ impl FrameSurface {
                     .create_surface(self.window.clone())
                     .map_err(|error| format!("window.surface.recreate: {error}"))?;
                 self.reconfigure = true;
+                // The new surface starts without the hold; configure sets it.
+                self.picture_hold = None;
                 Ok(None)
             }
             wgpu::CurrentSurfaceTexture::Validation => {
@@ -977,6 +1049,36 @@ fn probe_drawable_shown(texture: &wgpu::Texture, serial: u64) {
 
 #[cfg(not(target_vendor = "apple"))]
 fn probe_drawable_shown(_texture: &wgpu::Texture, _serial: u64) {}
+
+/// Gives the surface's backend a hold of `interval` refreshes at
+/// `refresh_millihertz`; Metal keeps it as a minimum on-screen time. Returns
+/// false when the backend shows each frame from the next refresh regardless.
+#[cfg(target_vendor = "apple")]
+fn apply_picture_hold(
+    surface: &wgpu::Surface<'_>,
+    _interval: u32,
+    refresh_millihertz: u32,
+) -> bool {
+    lycoris_platform::metal::set_minimum_present_duration(
+        surface,
+        crate::frame_pacing::minimum_present_duration(refresh_millihertz),
+    )
+}
+
+#[cfg(any(windows, target_os = "android"))]
+fn apply_picture_hold(surface: &wgpu::Surface<'_>, interval: u32, refresh_millihertz: u32) -> bool {
+    let period = if refresh_millihertz == 0 {
+        std::time::Duration::ZERO
+    } else {
+        std::time::Duration::from_nanos(1_000_000_000_000 / u64::from(refresh_millihertz))
+    };
+    lycoris_platform::present_hold::set_present_hold(surface, interval, period)
+}
+
+#[cfg(not(any(target_vendor = "apple", windows, target_os = "android")))]
+fn apply_picture_hold(_surface: &wgpu::Surface<'_>, _interval: u32, _refresh: u32) -> bool {
+    false
+}
 
 /// With the cadence probe on, runs finished-work callbacks about every
 /// millisecond on its own thread, so `gpu_done` lands when the GPU finishes

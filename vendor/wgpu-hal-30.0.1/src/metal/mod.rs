@@ -644,6 +644,9 @@ pub struct Surface {
     render_layer: Mutex<Retained<CAMetalLayer>>,
     swapchain_format: RwLock<Option<wgt::TextureFormat>>,
     extent: RwLock<wgt::Extent3d>,
+    /// Microseconds each present keeps the frame before it on screen for at
+    /// least; 0 presents at the next refresh.
+    minimum_present_micros: atomic::AtomicU32,
 }
 
 unsafe impl Send for Surface {}
@@ -801,9 +804,10 @@ impl crate::Queue for Queue {
     }
     unsafe fn present(
         &self,
-        _surface: &Surface,
+        surface: &Surface,
         texture: SurfaceTexture,
     ) -> Result<(), crate::SurfaceError> {
+        let minimum = surface.minimum_present_seconds();
         autoreleasepool(|_| {
             // We do not bother adjusting `command_buffer_created_not_submitted`
             // because we immediately commit this buffer.
@@ -812,14 +816,36 @@ impl crate::Queue for Queue {
 
             // https://developer.apple.com/documentation/quartzcore/cametallayer/1478157-presentswithtransaction?language=objc
             if !texture.present_with_transaction {
-                command_buffer.presentDrawable(&texture.drawable);
+                match minimum {
+                    // SAFETY: `presentDrawable:afterMinimumDuration:` takes a
+                    // drawable and a CFTimeInterval (seconds) and returns
+                    // nothing; `minimum_present_seconds` checked the OS has it.
+                    Some(seconds) => unsafe {
+                        let _: () = objc2::msg_send![
+                            &*command_buffer,
+                            presentDrawable: &*texture.drawable,
+                            afterMinimumDuration: seconds
+                        ];
+                    },
+                    None => command_buffer.presentDrawable(&texture.drawable),
+                }
             }
 
             command_buffer.commit();
 
             if texture.present_with_transaction {
                 command_buffer.waitUntilScheduled();
-                texture.drawable.present();
+                match minimum {
+                    // SAFETY: `presentAfterMinimumDuration:` takes a
+                    // CFTimeInterval (seconds) and returns nothing.
+                    Some(seconds) => unsafe {
+                        let _: () = objc2::msg_send![
+                            &*texture.drawable,
+                            presentAfterMinimumDuration: seconds
+                        ];
+                    },
+                    None => texture.drawable.present(),
+                }
             }
         });
         Ok(())

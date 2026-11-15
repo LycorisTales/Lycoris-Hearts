@@ -12,7 +12,9 @@ use crate::vulkan::{
     conv, map_host_device_oom_and_lost_err,
     semaphore_list::SemaphoreType,
     swapchain::{
-        Surface, SurfaceTextureMetadata, Swapchain, SwapchainSubmissionSemaphoreGuard, WindowHandle,
+        pacing::{Paced, PresentPacing},
+        PresentHold, Surface, SurfaceTextureMetadata, Swapchain, SwapchainSubmissionSemaphoreGuard,
+        WindowHandle,
     },
     DeviceShared, InstanceShared,
 };
@@ -460,6 +462,7 @@ impl Surface for NativeSurface {
             present_semaphores,
             next_present_time: None,
             acquire_probe,
+            pacing: PresentPacing::new(&device.shared, raw),
         }))
     }
 
@@ -529,10 +532,15 @@ pub(crate) struct NativeSwapchain {
 
     /// Opt-in timing only; removed after its fixed log budget is exhausted.
     acquire_probe: Option<AcquireProbe>,
+
+    /// Holds vsynced pictures for a set number of refreshes when asked to.
+    pacing: PresentPacing,
 }
 
 impl Drop for NativeSwapchain {
     fn drop(&mut self) {
+        // The present waiter must be off the swapchain before it goes.
+        self.pacing.stop();
         unsafe {
             self.functor.destroy_swapchain(self.raw, None);
         }
@@ -542,6 +550,7 @@ impl Drop for NativeSwapchain {
 impl Swapchain for NativeSwapchain {
     unsafe fn release_resources(&mut self, device: &crate::vulkan::Device) {
         profiling::scope!("Swapchain::release_resources");
+        self.pacing.stop();
         {
             profiling::scope!("vkDeviceWaitIdle");
             // We need to also wait until all presentation work is done. Because there is no way to portably wait until
@@ -639,6 +648,7 @@ impl Swapchain for NativeSwapchain {
         let acquire_khr_started = probe_enabled.then(Instant::now);
         let acquire_result = unsafe {
             profiling::scope!("vkAcquireNextImageKHR");
+            let _access = self.pacing.lock();
             self.functor.acquire_next_image(
                 self.raw,
                 timeout_ns,
@@ -742,6 +752,7 @@ impl Swapchain for NativeSwapchain {
         &mut self,
         queue: &crate::vulkan::Queue,
         texture: crate::vulkan::SurfaceTexture,
+        hold: Option<PresentHold>,
     ) -> Result<(), crate::SurfaceError> {
         let metadata = texture
             .metadata
@@ -771,35 +782,71 @@ impl Swapchain for NativeSwapchain {
             .image_indices(&image_indices)
             .wait_semaphores(&wait_semaphores);
 
-        let mut display_timing;
-        let present_times;
-        let vk_info = if let Some(present_time) = self.next_present_time.take() {
+        let user_time = self.next_present_time.take();
+        if user_time.is_some() {
             debug_assert!(
                 self.device
                     .features
                     .contains(wgt::Features::VULKAN_GOOGLE_DISPLAY_TIMING),
                 "`next_present_time` should only be set if `VULKAN_GOOGLE_DISPLAY_TIMING` is enabled"
             );
+        }
+
+        // A hold applies to vsynced presents whose time the caller left open.
+        let vsync = matches!(
+            self.config.present_mode,
+            wgt::PresentMode::Fifo | wgt::PresentMode::FifoRelaxed
+        );
+        let paced = match hold.filter(|_| vsync && user_time.is_none()) {
+            Some(hold) => self.pacing.prepare(self.raw, hold),
+            None => {
+                self.pacing.unpaced();
+                Paced::No
+            }
+        };
+
+        let mut display_timing;
+        let present_times;
+        let vk_info = if let Some(present_time) = user_time.or(paced.time()) {
             present_times = [present_time];
             display_timing = vk::PresentTimesInfoGOOGLE::default().times(&present_times);
-            // SAFETY: We know that VK_GOOGLE_display_timing is present because of the safety contract on `next_present_time`.
+            // SAFETY: We know that VK_GOOGLE_display_timing is present because of the safety
+            // contract on `next_present_time`, and the pacer only times presents with it enabled.
             vk_info.push_next(&mut display_timing)
         } else {
             vk_info
         };
 
-        let suboptimal = {
-            profiling::scope!("vkQueuePresentKHR");
-            unsafe { self.functor.queue_present(queue.raw, &vk_info) }.map_err(|error| {
-                match error {
-                    vk::Result::ERROR_OUT_OF_DATE_KHR => crate::SurfaceError::Outdated,
-                    vk::Result::ERROR_SURFACE_LOST_KHR => crate::SurfaceError::Lost,
-                    // We don't use VK_EXT_full_screen_exclusive
-                    // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
-                    _ => map_host_device_oom_and_lost_err(error).into(),
-                }
-            })?
+        let mut present_id;
+        let present_ids;
+        let vk_info = if let Some(id) = paced.id() {
+            present_ids = [id];
+            present_id = vk::PresentIdKHR::default().present_ids(&present_ids);
+            // SAFETY: the pacer only hands out ids with VK_KHR_present_id and its feature enabled.
+            vk_info.push_next(&mut present_id)
+        } else {
+            vk_info
         };
+
+        let (result, queued_at) = {
+            let _access = self.pacing.lock();
+            let queued_at = matches!(paced, Paced::Id(_)).then(Instant::now);
+            profiling::scope!("vkQueuePresentKHR");
+            (
+                unsafe { self.functor.queue_present(queue.raw, &vk_info) },
+                queued_at,
+            )
+        };
+        self.pacing.finish(&paced, queued_at, result.is_ok());
+        let suboptimal = result.map_err(|error| {
+            match error {
+                vk::Result::ERROR_OUT_OF_DATE_KHR => crate::SurfaceError::Outdated,
+                vk::Result::ERROR_SURFACE_LOST_KHR => crate::SurfaceError::Lost,
+                // We don't use VK_EXT_full_screen_exclusive
+                // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
+                _ => map_host_device_oom_and_lost_err(error).into(),
+            }
+        })?;
         if suboptimal {
             // We treat `VK_SUBOPTIMAL_KHR` as `VK_SUCCESS` on Android.
             // On Android 10+, libvulkan's `vkQueuePresentKHR` implementation returns `VK_SUBOPTIMAL_KHR` if not doing pre-rotation

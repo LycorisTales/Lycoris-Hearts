@@ -1,7 +1,7 @@
 use super::{
-    AudioPresentPacer, PacingPhase, RedrawAdmission, exclusive_mode_rank, holds_pictures_evenly,
-    paced_redraw_admission, presentation_work_state, request_redraw_from_event,
-    retry_picture_before_acquire,
+    AudioPresentPacer, PacingPhase, RedrawAdmission, even_present_interval, exclusive_mode_rank,
+    holds_pictures_evenly, minimum_present_duration, paced_redraw_admission,
+    presentation_work_state, request_redraw_from_event, retry_picture_before_acquire,
 };
 
 #[test]
@@ -254,6 +254,55 @@ fn only_whole_multiples_of_sixty_hold_pictures_evenly() {
     ] {
         assert!(!holds_pictures_evenly(uneven), "{uneven}");
     }
+}
+
+#[test]
+fn an_even_refresh_holds_each_picture_for_its_multiple() {
+    for (refresh, interval) in [
+        (60_000, 1),
+        (59_000, 1),
+        (59_940, 1),
+        (120_000, 2),
+        (119_000, 2),
+        (119_880, 2),
+        (180_000, 3),
+        (240_000, 4),
+        (239_000, 4),
+        (144_000, 1),
+        (165_000, 1),
+        (75_000, 1),
+        (0, 1),
+    ] {
+        assert_eq!(even_present_interval(refresh), interval, "{refresh}");
+    }
+}
+
+#[test]
+fn a_held_picture_waits_just_under_its_refreshes() {
+    for refresh in [0, 59_000, 60_000, 75_000, 144_000, 165_000] {
+        assert_eq!(minimum_present_duration(refresh), None, "{refresh}");
+    }
+    for (refresh, seconds) in [
+        (120_000, 2.0 / 120.0 - 0.002),
+        (119_000, 2.0 / 119.0 - 0.002),
+        (180_000, 3.0 / 180.0 - 0.002),
+        (240_000, 4.0 / 240.0 - 0.002),
+        // Half a refresh is the smaller margin here.
+        (480_000, 8.0 / 480.0 - 0.5 / 480.0),
+    ] {
+        let held = minimum_present_duration(refresh);
+        assert!(
+            held.is_some_and(|held| (held - seconds).abs() < 1e-9),
+            "{refresh}: {held:?}"
+        );
+        let interval = f64::from(even_present_interval(refresh));
+        let period = 1000.0 / f64::from(refresh);
+        assert!(
+            held.is_some_and(|held| held > (interval - 1.0) * period && held < interval * period),
+            "{refresh}: {held:?}"
+        );
+    }
+    assert!(minimum_present_duration(120_000).is_some_and(|held| (held - 0.014_667).abs() < 1e-6));
 }
 
 #[test]

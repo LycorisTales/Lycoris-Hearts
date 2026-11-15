@@ -6,6 +6,41 @@ use crate::vulkan::{semaphore_list::SemaphoreType, DeviceShared};
 pub(super) use native::*;
 
 mod native;
+mod pacing;
+
+/// How many refreshes each FIFO picture stays on screen before the next one
+/// replaces it, as set by [`super::Surface::set_present_hold`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct PresentHold {
+    /// Refreshes per picture, 2 or more.
+    pub refreshes: u32,
+    /// One refresh of the display.
+    pub period: Duration,
+}
+
+impl PresentHold {
+    const PERIOD_BITS: u32 = 27;
+    const PERIOD_MASK: u32 = (1 << Self::PERIOD_BITS) - 1;
+
+    /// Packs a hold into one atomic word; 0 is no hold. A period too long to
+    /// pack (over about 134 ms) is no hold too.
+    pub fn pack(refreshes: u32, period: Duration) -> u32 {
+        let nanos = u32::try_from(period.as_nanos()).unwrap_or(u32::MAX);
+        if refreshes <= 1 || nanos == 0 || nanos > Self::PERIOD_MASK {
+            return 0;
+        }
+        (refreshes.min(u32::MAX >> Self::PERIOD_BITS) << Self::PERIOD_BITS) | nanos
+    }
+
+    pub fn unpack(packed: u32) -> Option<Self> {
+        let refreshes = packed >> Self::PERIOD_BITS;
+        let nanos = packed & Self::PERIOD_MASK;
+        (refreshes > 1 && nanos > 0).then(|| Self {
+            refreshes,
+            period: Duration::from_nanos(u64::from(nanos)),
+        })
+    }
+}
 
 /// Win32 `HWND`, handed to a Win32 [`NativeSurface`] at construction so it can
 /// build its [`DxgiHdrSource`](crate::auxil::dxgi::hdr::DxgiHdrSource) for the
@@ -80,11 +115,13 @@ pub(super) trait Swapchain: Send + Sync + 'static {
         texture: super::SurfaceTexture,
     ) -> Result<(), crate::SurfaceError>;
 
-    /// Presents the given surface texture using the queue.
+    /// Presents the given surface texture using the queue, holding the
+    /// picture before it on screen for `hold` when one is set.
     unsafe fn present(
         &mut self,
         queue: &super::Queue,
         texture: crate::vulkan::SurfaceTexture,
+        hold: Option<PresentHold>,
     ) -> Result<(), crate::SurfaceError>;
 
     /// Allows downcasting to the concrete type.

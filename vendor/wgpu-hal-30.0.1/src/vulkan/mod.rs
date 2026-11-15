@@ -41,7 +41,7 @@ use alloc::{boxed::Box, ffi::CString, sync::Arc, vec::Vec};
 use core::{borrow::Borrow, ffi::CStr, fmt, marker::PhantomData, mem, num::NonZeroU32};
 
 use arrayvec::ArrayVec;
-use ash::{ext, khr, vk};
+use ash::{ext, google, khr, vk};
 use bytemuck::{Pod, Zeroable};
 use hashbrown::HashSet;
 use parking_lot::{Mutex, RwLock};
@@ -218,6 +218,8 @@ pub struct Instance {
 pub struct Surface {
     swapchain: RwLock<Option<Box<dyn swapchain::Swapchain>>>,
     inner: Box<dyn swapchain::Surface>,
+    /// The packed `swapchain::PresentHold` the next present reads; 0 is none.
+    present_hold: core::sync::atomic::AtomicU32,
 }
 
 impl Surface {
@@ -275,6 +277,20 @@ impl Surface {
             .expect("Surface should have a native Vulkan swapchain")
             .set_next_present_time(present_timing);
     }
+
+    /// Keeps each picture presented in FIFO or FIFO-relaxed mode on screen
+    /// for `refreshes` refreshes of `refresh_period` before the next one
+    /// replaces it; a picture ready late is presented at once. Needs
+    /// `VK_KHR_present_wait` (presents then sleep until their refresh), or
+    /// `VK_GOOGLE_display_timing` on Android; without either it changes
+    /// nothing. One refresh or a zero period presents each picture as soon
+    /// as it is ready. Takes effect from the next present.
+    pub fn set_present_hold(&self, refreshes: u32, refresh_period: core::time::Duration) {
+        self.present_hold.store(
+            swapchain::PresentHold::pack(refreshes, refresh_period),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+    }
 }
 
 #[derive(Debug)]
@@ -328,6 +344,10 @@ struct DeviceExtensionFunctions {
     mesh_shading: Option<ext::mesh_shader::Device>,
     #[cfg_attr(not(unix), allow(dead_code))]
     external_memory_fd: Option<khr::external_memory_fd::Device>,
+    /// Loaded when `VK_KHR_present_id` and `VK_KHR_present_wait` are enabled
+    /// with their features.
+    present_wait: Option<khr::present_wait::Device>,
+    display_timing: Option<google::display_timing::Device>,
 }
 
 struct RayTracingDeviceExtensionFunctions {
@@ -1501,9 +1521,14 @@ impl crate::Queue for Queue {
         surface: &Surface,
         texture: SurfaceTexture,
     ) -> Result<(), crate::SurfaceError> {
+        let hold = swapchain::PresentHold::unpack(
+            surface
+                .present_hold
+                .load(core::sync::atomic::Ordering::Relaxed),
+        );
         let mut swapchain = surface.swapchain.write();
 
-        unsafe { swapchain.as_mut().unwrap().present(self, texture) }
+        unsafe { swapchain.as_mut().unwrap().present(self, texture, hold) }
     }
 
     unsafe fn get_timestamp_period(&self) -> f32 {
