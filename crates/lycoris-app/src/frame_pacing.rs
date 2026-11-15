@@ -147,6 +147,24 @@ pub fn paced_redraw_admission(
     RedrawAdmission::Wait
 }
 
+/// Whether a display at this refresh shows every 60 Hz picture for the same
+/// number of refreshes: whole multiples of 60 Hz, including the 1000/1001
+/// rates (reported as 59 or 59.94 Hz).
+pub fn holds_pictures_evenly(refresh_millihertz: u32) -> bool {
+    let multiple = refresh_millihertz.saturating_add(30_000) / 60_000;
+    multiple > 0 && refresh_millihertz.abs_diff(multiple * 60_000) <= multiple * 1_000
+}
+
+/// Exclusive fullscreen mode order: an even picture hold first, then the
+/// highest refresh, then colour depth.
+pub fn exclusive_mode_rank(refresh_millihertz: u32, bit_depth: u16) -> (bool, u32, u16) {
+    (
+        holds_pictures_evenly(refresh_millihertz),
+        refresh_millihertz,
+        bit_depth,
+    )
+}
+
 pub fn presentation_work_state(
     status: simulation_worker::PresentationStatus,
     last_picture: Option<(u64, u64)>,

@@ -1,6 +1,7 @@
 use super::{
-    AudioPresentPacer, PacingPhase, RedrawAdmission, paced_redraw_admission,
-    presentation_work_state, request_redraw_from_event, retry_picture_before_acquire,
+    AudioPresentPacer, PacingPhase, RedrawAdmission, exclusive_mode_rank, holds_pictures_evenly,
+    paced_redraw_admission, presentation_work_state, request_redraw_from_event,
+    retry_picture_before_acquire,
 };
 
 #[test]
@@ -239,4 +240,43 @@ fn paused_step_and_completed_drain_poll_until_their_picture_is_painted() {
     let mut held = status(PresentationPhase::Paused, 22, 22, Some(22));
     held.first_picture_pending = Some(Tick(22));
     assert!(presentation_work_state(held, Some((8, 22)), None).0);
+}
+
+#[test]
+fn only_whole_multiples_of_sixty_hold_pictures_evenly() {
+    for even in [
+        60_000, 59_000, 59_940, 120_000, 119_000, 119_880, 180_000, 240_000, 239_000,
+    ] {
+        assert!(holds_pictures_evenly(even), "{even}");
+    }
+    for uneven in [
+        0, 30_000, 50_000, 75_000, 100_000, 143_000, 144_000, 165_000,
+    ] {
+        assert!(!holds_pictures_evenly(uneven), "{uneven}");
+    }
+}
+
+#[test]
+fn exclusive_fullscreen_prefers_an_even_refresh_over_a_higher_one() {
+    let pick = |modes: &[(u32, u16)]| {
+        modes
+            .iter()
+            .copied()
+            .max_by_key(|&(refresh, depth)| exclusive_mode_rank(refresh, depth))
+            .map(|(refresh, _)| refresh)
+    };
+    assert_eq!(
+        pick(&[(144_000, 8), (120_000, 8), (119_000, 8), (60_000, 8)]),
+        Some(120_000)
+    );
+    assert_eq!(
+        pick(&[(144_000, 10), (119_000, 8), (59_000, 8)]),
+        Some(119_000)
+    );
+    assert_eq!(
+        pick(&[(240_000, 8), (144_000, 8), (120_000, 8)]),
+        Some(240_000)
+    );
+    // No even rate: the highest, as before.
+    assert_eq!(pick(&[(165_000, 8), (144_000, 8)]), Some(165_000));
 }

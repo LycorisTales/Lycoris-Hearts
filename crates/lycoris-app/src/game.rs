@@ -418,8 +418,9 @@ fn title_initial_picture_ready(
 }
 /// Bundled startup artwork is available before a game source is opened.
 /// Windowed, borderless on the current monitor, or exclusive at the
-/// monitor's own size and its highest refresh rate. Changes the window only
-/// when its mode differs.
+/// monitor's own size and the highest refresh rate that shows every picture
+/// for the same number of refreshes (120 Hz on a 144 Hz monitor), else its
+/// highest. Changes the window only when its mode differs.
 pub(crate) fn apply_window_mode(window: &Window, settings: &crate::game_settings::GameSettings) {
     if !crate::game_settings::WINDOW_MODE_SETTING {
         return;
@@ -443,7 +444,12 @@ pub(crate) fn apply_window_mode(window: &Window, settings: &crate::game_settings
         monitor
             .video_modes()
             .filter(|mode| mode.size() == size)
-            .max_by_key(|mode| (mode.refresh_rate_millihertz(), mode.bit_depth()))
+            .max_by_key(|mode| {
+                crate::frame_pacing::exclusive_mode_rank(
+                    mode.refresh_rate_millihertz(),
+                    mode.bit_depth(),
+                )
+            })
             .map_or(Some(Fullscreen::Borderless(Some(monitor))), |mode| {
                 Some(Fullscreen::Exclusive(mode))
             })
