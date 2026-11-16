@@ -3236,6 +3236,23 @@ impl Picture {
                     }
                     _ => (pose, wave_pose),
                 };
+                // Named background visibility writes each reached object's
+                // visibility and bit 0x40, which can show an object the file
+                // hides at spawn.
+                let (pose, wave_pose) = match scene.prepared.pose_with_named_visibility(
+                    &snapshot.map.visibility,
+                    pose.clone(),
+                    wave_pose.clone(),
+                ) {
+                    Ok(posed) => posed,
+                    Err(error) => {
+                        pose_notes.push(format!(
+                            "picture: the map's named visibility could not be applied to its \
+                             pose ({error}); objects it shows that the file hides stay hidden"
+                        ));
+                        (pose, wave_pose)
+                    }
+                };
                 let pose_digest = pose
                     .as_ref()
                     .map(|pose| &pose.pose)

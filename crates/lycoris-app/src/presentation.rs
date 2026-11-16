@@ -4799,10 +4799,9 @@ pub(crate) fn map_facing_fade(packet: &FramePacket) -> Option<&crate::playback::
             alphas.extend_from_slice(&map.object_alphas);
             let applied = !alphas.is_empty() || !map.object_rates.is_empty();
             let mut pose = map
-                .pose
-                .as_ref()
-                .map_or_else(lycoris_render::pose::ScenePose::stored, |pose| {
-                    pose.pose.clone()
+                .pose()
+                .map_or_else(lycoris_render::pose::ScenePose::stored, |(pose, _)| {
+                    pose.clone()
                 });
             let count = pose
                 .node_count()

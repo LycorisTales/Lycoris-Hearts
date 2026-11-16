@@ -1583,7 +1583,8 @@ pub struct MapPlacement {
     pub animation_frame: Option<f32>,
 
     pub pose: Option<std::sync::Arc<lycoris_render::map_pose::MapPose>>,
-    /// A static map's stored pose carrying only its wave modifier grids.
+    /// A static map's stored pose: its wave modifier grids, billboard turns and
+    /// named background visibility.
     pub wave_pose: Option<std::sync::Arc<lycoris_render::pose::ScenePose>>,
     /// [`lycoris_render::map_pose::pose_digest`] of [`Self::pose`], computed
     /// once where the pose is sampled. [`FramePacket::content_word`] folds it,

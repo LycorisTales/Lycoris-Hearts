@@ -510,6 +510,52 @@ impl PreparedMap {
         )
     }
 
+    /// The map's pose with slot 0's named visibility requests applied, so a
+    /// request can show an object the file hides at spawn. A map with no
+    /// sampled pose takes them on its stored pose.
+    pub fn pose_with_named_visibility(
+        &self,
+        visibility: &lycoris_engine::background::BackgroundVisibility,
+        pose: Option<std::sync::Arc<lycoris_render::map_pose::MapPose>>,
+        stored: Option<std::sync::Arc<lycoris_render::pose::ScenePose>>,
+    ) -> io::Result<(
+        Option<std::sync::Arc<lycoris_render::map_pose::MapPose>>,
+        Option<std::sync::Arc<lycoris_render::pose::ScenePose>>,
+    )> {
+        let requests: Vec<&lycoris_engine::background::VisibilityRequest> =
+            visibility.ops().iter().filter(|op| op.slot == 0).collect();
+        if requests.is_empty() {
+            return Ok((pose, stored));
+        }
+        let segments = chain::segments(&self.scene, NODE_LIMIT)?;
+        let Some(segment) = segments.iter().find(|segment| segment.magic == *b"FSS\0") else {
+            return Ok((pose, stored));
+        };
+        let tree = ssf::parse(segment, NODE_LIMIT, NODE_LIMIT)?;
+        match pose {
+            Some(sampled) => {
+                let mut posed = (*sampled).clone();
+                if posed.pose.apply_named_visibility(
+                    &tree,
+                    segment.offset,
+                    requests.iter().copied(),
+                )? {
+                    Ok((Some(std::sync::Arc::new(posed)), stored))
+                } else {
+                    Ok((Some(sampled), stored))
+                }
+            }
+            None => {
+                let mut posed = stored.as_deref().cloned().unwrap_or_default();
+                if posed.apply_named_visibility(&tree, segment.offset, requests.iter().copied())? {
+                    Ok((None, Some(std::sync::Arc::new(posed))))
+                } else {
+                    Ok((None, stored))
+                }
+            }
+        }
+    }
+
     /// Whether slot 0 draws at all: its display write, unless a later
     /// ChangeBgZone showed "Zone" objects of a hidden map, which are then
     /// drawn alone ([`Self::live_hidden_nodes`] hides the rest per object).
