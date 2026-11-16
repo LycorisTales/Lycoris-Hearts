@@ -19,6 +19,8 @@ pub(super) struct WindowIcon {
     /// The pair last applied or refused, so a missing face is not decoded
     /// again every loop. `None` is the app icon.
     shown: Option<(u16, u8)>,
+    /// Whether the window was full screen at the last `sync`.
+    fullscreen: bool,
 }
 
 /// Show `portrait`, or the app icon without one, on the title bar and, on
@@ -75,8 +77,13 @@ impl WindowIcon {
     }
 
     pub(super) fn sync(&mut self, window: &Window, face: Option<(u16, u8)>) {
+        // Windows keeps an icon set while the window had no title bar but
+        // draws none when the title bar comes back, so leaving full screen
+        // applies the icon again.
+        let fullscreen = window.fullscreen().is_some();
+        let title_bar_back = std::mem::replace(&mut self.fullscreen, fullscreen) && !fullscreen;
         let face = face.filter(|_| self.faces.is_some());
-        if face == self.shown {
+        if face == self.shown && !title_bar_back {
             return;
         }
         self.shown = face;
