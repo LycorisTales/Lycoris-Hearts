@@ -1578,9 +1578,22 @@ impl WindowRuntime {
         sequence: u64,
         result: Result<[super::save_load_window::SlotKind; 99], String>,
         completed: [bool; 99],
+        opening: Option<u8>,
     ) -> std::io::Result<()> {
         self.save_load_mut()?
-            .complete_catalog_with_completed(sequence, result, completed)
+            .complete_catalog_with_completed(sequence, result, completed, opening)
+    }
+    /// Note the header checksum of the save the open window is writing.
+    pub(crate) fn note_save_load_encoded_crc(&mut self, crc: u32) {
+        if let Ok(window) = self.save_load_mut() {
+            window.note_encoded_header_crc(crc);
+        }
+    }
+    /// The header checksum of a save the open window has just written.
+    pub(crate) fn take_save_load_saved_crc(&mut self) -> Option<u32> {
+        self.save_load_mut()
+            .ok()
+            .and_then(SaveLoadRuntime::take_saved_header_crc)
     }
     pub fn complete_save_load_catalog(
         &mut self,

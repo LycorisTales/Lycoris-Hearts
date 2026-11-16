@@ -101,6 +101,9 @@ impl World {
         let fast = FastRandom::from_seed(seed);
         self.particles.random_mut().set_fast_state(fast);
         self.faces.set_fast_random_state(fast);
+        self.messages
+            .windows
+            .note_save_load_encoded_crc(crate::normal_save::native_header_crc(&bytes)?);
         Ok(bytes)
     }
 }

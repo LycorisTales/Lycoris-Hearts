@@ -79,6 +79,26 @@ impl Sound {
         }
     }
 }
+/// One save's identity and age, for where the list opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SaveStamp {
+    pub slot: u8,
+    /// The memory-card image's header checksum; host saves have none.
+    pub header_crc: Option<u32>,
+    /// Seconds since 1970: the date the save records, else its file time.
+    pub saved_at: u64,
+}
+
+/// The slot the list opens on: the save this game was loaded from or last
+/// saved to, else the newest save, the later slot on a tie.
+pub fn opening_slot(saves: &[SaveStamp], own_crc: Option<u32>) -> Option<u8> {
+    let listed = || saves.iter().filter(|save| (1..=99).contains(&save.slot));
+    own_crc
+        .and_then(|own| listed().find(|save| save.header_crc == Some(own)))
+        .or_else(|| listed().max_by_key(|save| (save.saved_at, save.slot)))
+        .map(|save| save.slot)
+}
+
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Input {
@@ -178,6 +198,13 @@ impl SaveLoadWindow {
         self.catalog_available = true;
         self.state = State::Select;
         Ok(())
+    }
+    /// Put the cursor on `slot`, with up to three slots above it in view.
+    pub fn open_on(&mut self, slot: u8) {
+        if (1..=99).contains(&slot) {
+            self.selected = slot;
+            self.first = slot.saturating_sub(3).clamp(1, 96);
+        }
     }
     pub fn reading_failed(&mut self, message: String) -> io::Result<()> {
         if self.state != State::Reading {

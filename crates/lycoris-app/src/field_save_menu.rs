@@ -202,18 +202,20 @@ impl FieldSaveMenu {
                 (SaveLoadHostRequestKind::ReadCatalog,Ok(Output::Catalog(catalog)))=>{
                     let mut kinds=[SlotKind::Empty;99];
                     let mut completed=[false;99];
+                    let mut saves=Vec::new();
                     self.rows=(1..=99).map(|slot|RowMetadata{slot,playtime:0,level:0,progress:0,flags:0,party:[0;5],kind:SlotKind::Empty}).collect();
                     for entry in catalog {match entry {
                         SlotStatus::Ready(s) if (1..=99).contains(&s.slot)=>{
+                            saves.push(s.stamp());
                             let i=usize::from(s.slot-1);kinds[i]=SlotKind::Ready;completed[i]=s.flags&0x80!=0;
                             self.rows[i]=RowMetadata{slot:s.slot,playtime:s.playtime,level:s.level,progress:s.progress,flags:s.flags,party:s.party,kind:SlotKind::Ready};
                         },SlotStatus::Damaged{slot,..} if (1..=99).contains(&slot)=>{
                             kinds[usize::from(slot-1)]=SlotKind::Damaged;self.rows[usize::from(slot-1)].kind=SlotKind::Damaged;
                         },_=>{}}
                     }
-                    SaveLoadHostEvent::Catalog{sequence:done.sequence,result:Ok(kinds),completed}
+                    SaveLoadHostEvent::Catalog{sequence:done.sequence,result:Ok(kinds),completed,saves}
                 },
-                (SaveLoadHostRequestKind::ReadCatalog,Err(error))=>SaveLoadHostEvent::Catalog{sequence:done.sequence,result:Err(error.to_string()),completed:[false;99]},
+                (SaveLoadHostRequestKind::ReadCatalog,Err(error))=>SaveLoadHostEvent::Catalog{sequence:done.sequence,result:Err(error.to_string()),completed:[false;99],saves:Vec::new()},
                 (SaveLoadHostRequestKind::Load{..},Ok(Output::Loaded(save)))=>{self.loaded=Some(save);SaveLoadHostEvent::Io{sequence:done.sequence,result:Ok(())}},
                 (SaveLoadHostRequestKind::Save{..},Ok(Output::Saved(outcome)))=>SaveLoadHostEvent::Io{sequence:done.sequence,result:match outcome{
                     SaveOutcome::Saved=>{if let Some(row)=self.saved_row.take(){let index=usize::from(row.slot-1);

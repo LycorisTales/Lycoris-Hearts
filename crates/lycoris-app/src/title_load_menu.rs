@@ -5,7 +5,7 @@ use crate::{
     save_load_surface::SaveLoadSurface,
 };
 use lycoris_engine::{
-    message::save_load_window::{Mode, Request, SaveLoadWindow, SlotKind, State},
+    message::save_load_window::{self, Mode, Request, SaveLoadWindow, SlotKind, State},
     normal_save::{SaveGame, SaveStore, SlotStatus},
     pad::Ps2PadState,
 };
@@ -249,9 +249,11 @@ impl TitleLoadMenu {
                             kind: SlotKind::Empty,
                         })
                         .collect();
+                    let mut saves = Vec::new();
                     for entry in catalog {
                         match entry {
                             SlotStatus::Ready(s) if (1..=99).contains(&s.slot) => {
+                                saves.push(s.stamp());
                                 kinds[usize::from(s.slot - 1)] = SlotKind::Ready;
                                 self.rows[usize::from(s.slot - 1)] = RowMetadata {
                                     slot: s.slot,
@@ -274,6 +276,10 @@ impl TitleLoadMenu {
                     self.model.set_completed_slots(std::array::from_fn(|i| {
                         self.rows[i].flags & 0x80 != 0
                     }));
+                    // No game is running here, so the newest save is chosen.
+                    if let Some(slot) = save_load_window::opening_slot(&saves, None) {
+                        self.model.open_on(slot);
+                    }
                 }
                 Ok(Output::Loaded(save)) => {
                     self.loaded = Some(save);

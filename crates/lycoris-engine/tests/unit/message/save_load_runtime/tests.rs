@@ -88,7 +88,7 @@ fn completed_load_close_advances_without_pad_and_preserves_result_choice() -> io
         slots[0] = SlotKind::Ready;
         let mut completed = [false; 99];
         completed[0] = true;
-        window.complete_catalog_with_completed(catalog, Ok(slots), completed)?;
+        window.complete_catalog_with_completed(catalog, Ok(slots), completed, None)?;
         window.complete_animation(window.animation_sequence, true)?;
         window.run(model::PAD_CONFIRM, 0);
         assert!(matches!(window.model.state(), State::CompletedLoad { .. }));

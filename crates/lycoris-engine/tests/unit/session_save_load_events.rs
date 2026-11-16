@@ -68,6 +68,7 @@ fn catalog_service_fact_is_deferred_journalled_and_replayed() -> io::Result<()> 
         sequence: pending.sequence,
         result: Ok(slots),
         completed,
+        saves: Vec::new(),
     };
     session.queue_save_load_event(event.clone())?;
     assert_eq!(

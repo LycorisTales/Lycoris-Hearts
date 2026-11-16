@@ -30,6 +30,10 @@ pub struct SaveLoadRuntime {
     bgm_resumed: bool,
     next_sequence: u64,
     loaded: bool,
+    /// The header checksum of the save being written.
+    encoded_header_crc: Option<u32>,
+    /// The header checksum of a save just written, for the game to keep.
+    saved_header_crc: Option<u32>,
 }
 impl SaveLoadRuntime {
     pub(super) fn new(mode: Mode, generation: u64) -> Self {
@@ -45,6 +49,8 @@ impl SaveLoadRuntime {
             bgm_resumed: false,
             next_sequence: generation << 32,
             loaded: false,
+            encoded_header_crc: None,
+            saved_header_crc: None,
         };
         value.request(SaveLoadHostRequestKind::ReadCatalog);
         value
@@ -196,13 +202,15 @@ impl SaveLoadRuntime {
         sequence: u64,
         result: Result<[SlotKind; model::SLOT_COUNT], String>,
     ) -> io::Result<()> {
-        self.complete_catalog_with_completed(sequence, result, [false; model::SLOT_COUNT])
+        self.complete_catalog_with_completed(sequence, result, [false; model::SLOT_COUNT], None)
     }
+    /// `opening` is the slot the cursor starts on; `None` keeps slot 1.
     pub fn complete_catalog_with_completed(
         &mut self,
         sequence: u64,
         result: Result<[SlotKind; model::SLOT_COUNT], String>,
         completed: [bool; model::SLOT_COUNT],
+        opening: Option<u8>,
     ) -> io::Result<()> {
         if self.check(sequence)? != SaveLoadHostRequestKind::ReadCatalog {
             return Err(io::Error::other("memory-card reply is not catalog"));
@@ -211,6 +219,9 @@ impl SaveLoadRuntime {
             Ok(slots) => {
                 self.model.set_catalog(slots)?;
                 self.model.set_completed_slots(completed);
+                if let Some(slot) = opening {
+                    self.model.open_on(slot);
+                }
             }
             Err(error) => self.model.reading_failed(error)?,
         }
@@ -227,11 +238,23 @@ impl SaveLoadRuntime {
             return Err(io::Error::other("memory-card reply is not IO"));
         }
         let loaded = matches!(kind, SaveLoadHostRequestKind::Load { .. }) && result.is_ok();
+        let encoded = self.encoded_header_crc.take();
+        if matches!(kind, SaveLoadHostRequestKind::Save { .. }) && result.is_ok() {
+            self.saved_header_crc = encoded;
+        }
         self.model.complete(result)?;
         self.loaded = loaded;
         self.pending = None;
         self.invalidate_animation();
         Ok(())
+    }
+    /// Note the header checksum of the save about to be written.
+    pub(crate) fn note_encoded_header_crc(&mut self, crc: u32) {
+        self.encoded_header_crc = Some(crc);
+    }
+    /// The header checksum of a save written since the last call.
+    pub(crate) fn take_saved_header_crc(&mut self) -> Option<u32> {
+        self.saved_header_crc.take()
     }
     pub fn complete_close(&mut self, sequence: u64) -> io::Result<()> {
         let SaveLoadHostRequestKind::Close { result } = self.check(sequence)? else {
@@ -288,6 +311,10 @@ impl SaveLoadRuntime {
         word(self.captured_bgm_bank.unwrap_or(-1) as u32);
         word(u32::from(self.bgm_resumed));
         word(u32::from(self.loaded));
+        for crc in [self.encoded_header_crc, self.saved_header_crc] {
+            word(u32::from(crc.is_some()));
+            word(crc.unwrap_or(0));
+        }
         word(self.next_sequence as u32);
         word((self.next_sequence >> 32) as u32);
         word(u32::from(self.pending.is_some()));
