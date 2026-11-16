@@ -525,3 +525,97 @@ fn one_hit_adds_both_rewards_sequentially_to_a_shared_team_gauge() {
     assert_eq!(rows[0].owned_volty, rows[0].volty);
     assert_eq!(rows[1].owned_volty.value, 0);
 }
+
+#[test]
+fn death_while_frozen_lifts_the_freeze_before_the_ex_die_motion() {
+    let mut rows = roster();
+    rows[1].hp = 1;
+    rows[1].ailment = 3;
+    rows[1].action.freeze_flags = 2;
+    let facts = HitFacts {
+        reaction_motions: ReactionMotions {
+            ex_die: true,
+            damage: [true, true],
+            down: [true, true],
+            ..ReactionMotions::default()
+        },
+        ..HitFacts::default()
+    };
+    let outcome = resolve_hit(
+        &mut rows,
+        &request(),
+        facts,
+        &mut words(&[99, 0, 99, 99, 99]),
+        &mut AcceptEffects,
+    )
+    .unwrap();
+    assert!(outcome.died);
+    let action = &rows[1].action;
+    assert_eq!(action.freeze_flags, 0);
+    assert!(action.unfreeze_requested);
+    assert_eq!(
+        (
+            action.priority_floor,
+            action.pending_kind,
+            action.dying_stage
+        ),
+        (Some(18), Some(0), 0)
+    );
+    let motions = outcome
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            HitEvent::Motion { effect, .. } => Some(*effect),
+            _ => None,
+        })
+        .filter_map(|effect| match effect {
+            ActionEffect::MotionRequest {
+                motion,
+                action_kind,
+                ..
+            } => Some((motion, action_kind)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(motions, [(19, 18)]);
+}
+
+#[test]
+fn cure_by_damage_lifts_a_freeze_before_the_damage_reaction() {
+    let mut rows = roster();
+    rows[1].ailment = 3;
+    rows[1].action.freeze_flags = 2;
+    let mut hit = request();
+    hit.attack.damage.flags = 1;
+    let facts = HitFacts {
+        reaction_motions: ReactionMotions {
+            damage: [true, true],
+            down: [true, true],
+            ..ReactionMotions::default()
+        },
+        ..HitFacts::default()
+    };
+    let outcome = resolve_hit(
+        &mut rows,
+        &hit,
+        facts,
+        &mut words(&[99, 0, 99, 99, 99]),
+        &mut AcceptEffects,
+    )
+    .unwrap();
+    assert!(!outcome.died);
+    assert_eq!((rows[1].ailment, rows[1].action.freeze_flags), (0, 0));
+    let damaged = outcome.events.iter().any(|event| {
+        matches!(
+            event,
+            HitEvent::Motion {
+                effect: ActionEffect::MotionRequest {
+                    action_kind: 16,
+                    ..
+                },
+                ..
+            }
+        )
+    });
+    assert!(damaged);
+}

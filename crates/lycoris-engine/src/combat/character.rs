@@ -308,7 +308,9 @@ impl BattleCharacter {
     }
 
     /// Caller publishes the damage-number/voice/effect events from this result.
-    /// Survival checks consume their RNG draw only after lethal damage.
+    /// Survival checks consume their RNG draw only after lethal damage. A
+    /// `died` result leaves the ailment to the caller's KO state, which ends
+    /// the ailment effects before it stores ailment 10.
     pub fn set_damage(
         &mut self,
         amount: u32,
@@ -357,8 +359,6 @@ impl BattleCharacter {
             result.endured = true;
         }
         if self.hp == 0 {
-            self.ailment = 10;
-            self.ailment_elapsed = 0.0;
             result.died = true;
         }
         result.removed = old.saturating_sub(self.hp);
@@ -452,9 +452,6 @@ impl BattleCharacter {
                 } => {
                     self.ailment = 0;
                     self.ailment_elapsed = 0.0;
-                }
-                ActionEffect::Revive { fraction } => {
-                    self.set_cure((fraction * self.hp_max as f32) as u32, true);
                 }
                 _ => {}
             }

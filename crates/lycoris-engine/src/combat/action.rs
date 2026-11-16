@@ -341,6 +341,9 @@ pub struct ActionFrameFacts {
     pub grabbed_victim_struggle: f32,
     /// Whether the battle task has its conversation manager.
     pub conversation_manager: bool,
+    /// The model's motion counter is below zero: the motion is still blending in.
+    #[serde(default)]
+    pub motion_blending: bool,
 }
 impl Default for ActionFrameFacts {
     fn default() -> Self {
@@ -362,6 +365,7 @@ impl Default for ActionFrameFacts {
             grabbed_victim_pad_controlled: false,
             grabbed_victim_struggle: 0.0,
             conversation_manager: true,
+            motion_blending: false,
         }
     }
 }
@@ -483,6 +487,10 @@ pub struct ActionState {
     pub volty_cooldown: f32,
     pub revive_state: u8,
     pub special_pose: Option<u8>,
+    /// Mirrors the model's motion counter being below zero; the special pose
+    /// shows only while it is.
+    #[serde(default)]
+    pub motion_blending: bool,
     pub switched: bool,
     pub damage_side: u8,
     pub sudden_death: Vec<SuddenDeathTarget>,
@@ -576,6 +584,7 @@ impl ActionState {
             volty_cooldown: 0.0,
             revive_state: 0,
             special_pose: None,
+            motion_blending: false,
             switched: false,
             damage_side: 0xff,
             sudden_death: Vec::new(),
@@ -605,7 +614,9 @@ impl ActionState {
             6
         } else if self.guard_latch != 0 {
             5
-        } else if let Some(pose) = self.special_pose {
+        } else if let Some(pose) = self.special_pose
+            && self.motion_blending
+        {
             pose
         } else if self.kind == 0 && self.no_down_freeze {
             10
@@ -919,6 +930,63 @@ impl ActionState {
         true
     }
 
+    /// Starts the ex-die motion. When it ends the action drops to kind 0,
+    /// and leaving kind 18 requests the character's deletion.
+    pub fn set_ex_die(&mut self, effects: &mut Vec<ActionEffect>) -> bool {
+        if !self.can_interrupt(18) {
+            return false;
+        }
+        self.priority_floor = Some(18);
+        self.pending_kind = Some(0);
+        effects.push(ActionEffect::MotionRequest {
+            motion: 19,
+            action_kind: 18,
+            compensation: 0.0,
+        });
+        true
+    }
+
+    /// Clears freeze bits; clearing the last one asks the motion to resume.
+    pub fn off_freeze_flag(&mut self, mask: u8) -> bool {
+        let old = self.freeze_flags;
+        self.freeze_flags &= !mask;
+        let released = old != 0 && self.freeze_flags == 0;
+        if released {
+            self.unfreeze_requested = true;
+        }
+        released
+    }
+
+    /// The damage clip on `side`, or on the other side when that one is
+    /// absent, with the down clip queued behind it when there is one.
+    fn set_damage_motion(
+        &mut self,
+        side: u8,
+        parameters: ActionParameters,
+        source: &impl ActionSource,
+        effects: &mut Vec<ActionEffect>,
+    ) -> bool {
+        let chosen = if source.motion_exists(16 + 50 * side) {
+            side
+        } else {
+            1 - side
+        };
+        if !self.start_motion(16, 16 + 50 * chosen, 0.0, parameters, source, effects) {
+            return false;
+        }
+        self.damage_side = chosen;
+        self.pending_kind = Some(17);
+        self.no_down_freeze = !source.motion_exists(17 + 50 * chosen);
+        if !self.no_down_freeze {
+            effects.push(ActionEffect::QueueMotion {
+                motion: 17 + 50 * chosen,
+                action_kind: 17,
+                compensation: source.compensation_frame(16, 17),
+            });
+        }
+        true
+    }
+
     pub fn apply_animation_event(
         &mut self,
         event: ActionAnimationEvent,
@@ -1148,35 +1216,24 @@ impl ActionState {
         if !magnitude.is_finite() || side > 1 {
             return Err(invalid("damage-motion arguments invalid"));
         }
+        // Every request ends fake death, even a refused one.
+        self.fake_death = false;
         if magnitude == 0.0 && self.public_status() == 9 {
             return Err(refused("zero launch cannot interrupt damage"));
         }
         let mut effects = Vec::new();
-        let chosen = if source.motion_exists(16 + 50 * side) {
-            side
-        } else {
-            1 - side
-        };
-        let started =
-            self.start_motion(16, 16 + 50 * chosen, 0.0, parameters, source, &mut effects);
-        if !started && !force_fall {
+        if !self.set_damage_motion(side, parameters, source, &mut effects) && !force_fall {
             return Err(refused("damage source motion unavailable"));
-        }
-        if started {
-            self.damage_side = chosen;
-            self.pending_kind = Some(17);
-            self.no_down_freeze = !source.motion_exists(17 + 50 * chosen);
-            if !self.no_down_freeze {
-                effects.push(ActionEffect::QueueMotion {
-                    motion: 17 + 50 * chosen,
-                    action_kind: 17,
-                    compensation: source.compensation_frame(16, 17),
-                });
-            }
         }
         self.stop_attack_move(true, &mut effects);
         Ok(effects)
     }
+    /// A spoil that killed: the ex-die clip when the character has one,
+    /// whether or not it starts; otherwise the dying process starts and the
+    /// damage clip plays, or the dying wait is cut to its last tick when the
+    /// clip cannot start. Every such death ends fake death and stops the
+    /// attack move. The World gives a body without the ex-die clip its facing
+    /// and knock-back first.
     pub fn do_damage_spoil_reaction(
         &mut self,
         parameters: ActionParameters,
@@ -1186,23 +1243,22 @@ impl ActionState {
             return Ok(Vec::new());
         }
         let mut effects = Vec::new();
-        if source.motion_exists(19)
-            && self.start_motion(18, 19, 0.0, parameters, source, &mut effects)
-        {
-            self.stop_attack_move(true, &mut effects);
-            return Ok(effects);
-        }
-        if self.dying_stage == 0 {
-            self.dying_stage = 1;
-        }
-        match self.do_damage_motion_only(0.0, 0, false, parameters, source) {
-            Ok(motion) => effects.extend(motion),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+        if source.motion_exists(19) {
+            // A refused ex-die motion does not fall back to the damage fall.
+            self.set_ex_die(&mut effects);
+        } else {
+            if self.dying_stage == 0 {
+                self.dying_stage = 1;
+            }
+            if !self.set_damage_motion(0, parameters, source, &mut effects)
+                && matches!(self.dying_stage, 1 | 2)
+            {
                 self.dying_stage = 2;
                 self.dying_time = 1.0;
             }
-            Err(error) => return Err(error),
         }
+        self.fake_death = false;
+        self.stop_attack_move(true, &mut effects);
         Ok(effects)
     }
     pub fn do_provoke(
@@ -2097,10 +2153,18 @@ impl ActionState {
         if self.revive_state == 1 && facts.model_ready {
             self.revive_state = 2;
             effects.push(ActionEffect::Revive { fraction: 0.2 });
-        } else if self.revive_state == 2 && !facts.revive_colour_working {
+        }
+        // The end check follows in the same frame, and state 1 without a
+        // loaded model reaches it as well.
+        if matches!(self.revive_state, 1 | 2) && !facts.revive_colour_working {
             self.revive_state = 0;
             self.status_invincibility &= !4;
             effects.push(ActionEffect::ReviveFinished);
+        }
+        // The special pose ends once the motion has finished blending in.
+        self.motion_blending = facts.motion_blending;
+        if self.special_pose.is_some() && !self.motion_blending {
+            self.special_pose = None;
         }
         if !parameters.live && self.dying_stage < 2 && self.public_status() == 1 {
             match self.do_damage_motion_only(0.0, 1, false, parameters, source) {

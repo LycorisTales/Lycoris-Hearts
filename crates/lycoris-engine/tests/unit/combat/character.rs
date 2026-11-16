@@ -101,9 +101,11 @@ fn survival_draw_is_lethal_only_and_keeps_an_unsigned_percent() {
     c.hp = 100;
     c.revisions.stand_hp_one = 100;
     let before = random.clone();
+    c.ailment = 6;
     let hit = c.set_damage(200, true, &mut random);
     assert!(hit.died);
-    assert_eq!(c.ailment, 10);
+    // The KO state belongs to the caller, after the ailment effects end.
+    assert_eq!(c.ailment, 6);
     assert_eq!(random, before);
 }
 

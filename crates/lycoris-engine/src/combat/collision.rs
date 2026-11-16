@@ -776,6 +776,9 @@ fn resolve_hit_inner(
                         characters,
                         random,
                     )?;
+                    // Deleting the ailment's control lifts its motion freeze
+                    // before the reaction below.
+                    characters[victim].action.off_freeze_flag(2);
                     characters[victim].ailment = 0;
                     characters[victim].ailment_elapsed = 0.0;
                 }
@@ -857,19 +860,17 @@ fn resolve_hit_inner(
                 if applied.died {
                     outcome.hit_kind = 5;
                     reaction = Reaction::Damage;
+                    // The KO state replaces the ailment control first, which
+                    // lifts an ailment's motion freeze before the death reaction.
+                    characters[victim].action.off_freeze_flag(2);
                     if facts.reaction_motions.ex_die {
-                        let mut catalog = ActionCatalog::default();
-                        catalog.motions.insert(19);
-                        if reaction_motion(
-                            &mut characters[victim],
-                            18,
-                            19,
-                            0.0,
-                            &catalog,
-                            &mut outcome.events,
-                        )? {
-                            reaction = Reaction::None;
+                        let mut motion = Vec::new();
+                        characters[victim].action.set_ex_die(&mut motion);
+                        let actor = characters[victim].actor;
+                        for effect in motion {
+                            outcome.events.push(HitEvent::Motion { actor, effect });
                         }
+                        reaction = Reaction::None;
                     } else if characters[victim].action.dying_stage == 0 {
                         characters[victim].action.dying_stage = 1;
                     }

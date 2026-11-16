@@ -798,6 +798,12 @@ impl World {
             ActionEffect::CheckSuddenDeath => {
                 self.battle_check_sudden_death_runtime(assets, actor, runtime)?;
             }
+            ActionEffect::Revive { fraction } => {
+                self.battle_rebirth_start(assets, actor, fraction, runtime)?;
+            }
+            ActionEffect::ReviveFinished => {
+                self.battle_rebirth_finish(assets, actor, runtime)?;
+            }
             ActionEffect::TacticsAnnouncement { id, recipient, .. } => {
                 let line = u16::from(id)
                     + if recipient

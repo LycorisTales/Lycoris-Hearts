@@ -504,4 +504,16 @@ mod tests {
         expected.sort_unstable();
         assert_eq!(values, expected);
     }
+    #[test]
+    fn target_stand_sort_orders_nearest_first_and_swaps_ties() {
+        let mut stands: [u32; 20] = std::array::from_fn(|index| 150 + index as u32);
+        let mut distances = [f32::MAX; 20];
+        distances[1] = 2.0;
+        distances[2] = 2.0;
+        distances[10] = 5.0;
+        distances[15] = 1.0;
+        sort_target_stands(&mut stands, &mut distances);
+        assert_eq!(stands[..4], [165, 152, 151, 160]);
+        assert_eq!(distances[..4], [1.0, 2.0, 2.0, 5.0]);
+    }
 }

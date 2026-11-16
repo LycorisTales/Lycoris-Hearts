@@ -657,6 +657,41 @@ fn dying_finish_waits_down_ten_ticks_line_and_nonhero_fade() {
 }
 
 #[test]
+fn bend_pose_lasts_only_while_idle_blends_in_then_a_dead_stander_falls() -> io::Result<()> {
+    let source = catalog();
+    let mut a = idle(false);
+    a.apply_animation_event(ActionAnimationEvent::ChangeKind(15), params(), &source)?;
+    a.apply_animation_event(ActionAnimationEvent::ChangeKind(1), params(), &source)?;
+    assert_eq!(a.special_pose, Some(8));
+    a.motion_blending = true;
+    assert_eq!(a.public_status(), 8);
+    a.motion_blending = false;
+    assert_eq!(a.public_status(), 1, "a finished blend hides the pose");
+
+    let dead = ActionParameters {
+        live: false,
+        ..params()
+    };
+    let blending = ActionFrameFacts {
+        motion_blending: true,
+        ..ActionFrameFacts::default()
+    };
+    assert!(a.advance_revival_tail(blending, dead, &source)?.is_empty());
+    assert_eq!((a.special_pose, a.public_status()), (Some(8), 8));
+
+    let effects = a.advance_revival_tail(ActionFrameFacts::default(), dead, &source)?;
+    assert_eq!(a.special_pose, None);
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        ActionEffect::MotionRequest {
+            action_kind: 16,
+            ..
+        }
+    )));
+    Ok(())
+}
+
+#[test]
 fn thrown_item_turns_toward_its_target_until_facing() -> io::Result<()> {
     let source = catalog();
     let mut action = idle(true);
@@ -851,4 +886,214 @@ fn prohibited_magic_charge_sets_link_refusal_only_from_zero() {
             .is_err()
     );
     assert_eq!(a.link_refusal, 2);
+}
+
+#[test]
+fn rebirth_end_check_follows_its_body_and_a_missing_model() -> io::Result<()> {
+    let source = catalog();
+    let working = ActionFrameFacts {
+        model_ready: true,
+        revive_colour_working: true,
+        ..ActionFrameFacts::default()
+    };
+    // The loaded model runs the body; the fade keeps the rebirth going.
+    let mut a = idle(false);
+    a.revive_state = 1;
+    a.status_invincibility = 4;
+    let effects = a.advance_revival_tail(working, params(), &source)?;
+    assert_eq!(effects, [ActionEffect::Revive { fraction: 0.2 }]);
+    assert_eq!((a.revive_state, a.status_invincibility), (2, 4));
+    let effects = a.advance_revival_tail(working, params(), &source)?;
+    assert!(effects.is_empty());
+    let finished = ActionFrameFacts {
+        revive_colour_working: false,
+        ..working
+    };
+    let effects = a.advance_revival_tail(finished, params(), &source)?;
+    assert_eq!(effects, [ActionEffect::ReviveFinished]);
+    assert_eq!((a.revive_state, a.status_invincibility), (0, 0));
+    // A finished fade ends the rebirth in the frame that runs its body.
+    let mut a = idle(false);
+    a.revive_state = 1;
+    a.status_invincibility = 4;
+    let effects = a.advance_revival_tail(finished, params(), &source)?;
+    assert_eq!(
+        effects,
+        [
+            ActionEffect::Revive { fraction: 0.2 },
+            ActionEffect::ReviveFinished
+        ]
+    );
+    assert_eq!((a.revive_state, a.status_invincibility), (0, 0));
+    // State 1 without a loaded model reaches the end check directly.
+    let mut a = idle(false);
+    a.revive_state = 1;
+    a.status_invincibility = 4;
+    let effects = a.advance_revival_tail(
+        ActionFrameFacts {
+            model_ready: false,
+            ..working
+        },
+        params(),
+        &source,
+    )?;
+    assert!(effects.is_empty());
+    assert_eq!(a.revive_state, 1);
+    let effects = a.advance_revival_tail(
+        ActionFrameFacts {
+            model_ready: false,
+            ..finished
+        },
+        params(),
+        &source,
+    )?;
+    assert_eq!(effects, [ActionEffect::ReviveFinished]);
+    assert_eq!((a.revive_state, a.status_invincibility), (0, 0));
+    Ok(())
+}
+
+fn is_motion(effect: &ActionEffect) -> bool {
+    matches!(
+        effect,
+        ActionEffect::MotionRequest { .. }
+            | ActionEffect::QueueMotion { .. }
+            | ActionEffect::DirectMotion(_)
+    )
+}
+
+fn motion_request(motion: u8, action_kind: u8) -> ActionEffect {
+    ActionEffect::MotionRequest {
+        motion,
+        action_kind,
+        compensation: 0.0,
+    }
+}
+
+#[test]
+fn off_freeze_flag_requests_a_resume_only_when_the_last_bit_clears() {
+    let mut a = idle(false);
+    a.freeze_flags = 3;
+    assert!(!a.off_freeze_flag(2));
+    assert!(!a.unfreeze_requested);
+    assert!(a.off_freeze_flag(1));
+    assert!(a.unfreeze_requested);
+    a.unfreeze_requested = false;
+    assert!(!a.off_freeze_flag(1));
+    assert!(!a.unfreeze_requested);
+}
+
+#[test]
+fn spoil_death_with_an_ex_die_motion_plays_it_and_never_falls_back() {
+    let source = catalog();
+    let dead = ActionParameters {
+        live: false,
+        ..params()
+    };
+    let mut a = idle(false);
+    a.fake_death = true;
+    let effects = a.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert!(effects.contains(&motion_request(19, 18)));
+    assert_eq!(
+        (a.priority_floor, a.pending_kind, a.dying_stage),
+        (Some(18), Some(0), 0)
+    );
+    assert!(!a.fake_death);
+    let mut b = idle(false);
+    b.freeze_flags = 2;
+    b.fake_death = true;
+    let effects = b.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert!(!effects.iter().any(is_motion));
+    assert_eq!(b.dying_stage, 0);
+    assert!(!b.fake_death);
+}
+
+#[test]
+fn spoil_death_without_ex_die_restarts_a_running_damage_fall() {
+    let mut source = catalog();
+    source.motions.remove(&19);
+    let dead = ActionParameters {
+        live: false,
+        ..params()
+    };
+    let mut a = idle(false);
+    a.kind = 16;
+    a.base_status = 9;
+    let effects = a.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert!(effects.contains(&motion_request(16, 16)));
+    let down = ActionEffect::QueueMotion {
+        motion: 17,
+        action_kind: 17,
+        compensation: source.compensation_frame(16, 17),
+    };
+    assert!(effects.contains(&down));
+    assert_eq!((a.dying_stage, a.pending_kind), (1, Some(17)));
+    // A refused fall skips to the fade only from stage 1 or 2.
+    let mut b = idle(false);
+    b.freeze_flags = 4;
+    b.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert_eq!((b.dying_stage, b.dying_time), (2, 1.0));
+    let mut c = idle(false);
+    c.freeze_flags = 4;
+    c.dying_stage = 3;
+    c.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert_eq!(c.dying_stage, 3);
+}
+
+#[test]
+fn spoil_death_ex_die_keeps_no_dying_stage_even_when_refused() {
+    let source = catalog();
+    let dead = ActionParameters {
+        live: false,
+        ..params()
+    };
+    for frozen in [false, true] {
+        let mut a = idle(false);
+        a.fake_death = true;
+        a.attack_phase = 1;
+        if frozen {
+            a.freeze_flags = 2;
+        }
+        let effects = a.do_damage_spoil_reaction(dead, &source).unwrap();
+        assert_eq!(a.dying_stage, 0);
+        assert!(!a.fake_death);
+        assert_eq!(effects.contains(&motion_request(19, 18)), !frozen);
+        assert!(!effects.contains(&motion_request(16, 16)));
+        assert!(effects.contains(&ActionEffect::StopMovement));
+        assert_eq!(a.attack_phase, 0);
+    }
+}
+
+#[test]
+fn spoil_death_without_ex_die_starts_dying_with_the_damage_clip() {
+    let mut source = catalog();
+    source.motions.remove(&19);
+    let dead = ActionParameters {
+        live: false,
+        ..params()
+    };
+    let mut a = idle(false);
+    a.fake_death = true;
+    let effects = a.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert_eq!((a.dying_stage, a.dying_time), (1, 0.0));
+    assert!(effects.contains(&motion_request(16, 16)));
+    assert!(!a.fake_death);
+    let mut b = idle(false);
+    b.freeze_flags = 2;
+    let effects = b.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert_eq!((b.dying_stage, b.dying_time), (2, 1.0));
+    assert!(!effects.iter().any(is_motion));
+}
+
+#[test]
+fn damage_motion_only_ends_fake_death_even_when_refused() {
+    let source = catalog();
+    let mut a = idle(false);
+    a.kind = 16;
+    a.base_status = 9;
+    a.fake_death = true;
+    let error = a
+        .do_damage_motion_only(0.0, 0, false, params(), &source)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(!a.fake_death);
 }

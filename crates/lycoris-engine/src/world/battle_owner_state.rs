@@ -28,49 +28,51 @@ impl World {
             .action
             .freeze_flags;
         if old == 0 {
-            let actor = self
-                .actors
-                .get(id)
-                .ok_or_else(|| absent("motion freeze actor is absent"))?;
-            // The "BustupBase" signal is zero without the controller; a
-            // present signal gains 0.01.
-            let signal = if let Some(address) = actor.animation.clip {
-                actor
-                    .animation
-                    .controller_source(address)
-                    .signal(assets, address, b"BustupBase", actor.anim.counter())?
-                    .map_or(0.0, |signal| signal + f32::from_bits(0x3c23_d70a))
-            } else {
-                0.0
-            };
-            if let Some(interpreter) = interpreter {
-                crate::animation_script::stop_current(self, assets, interpreter, id)?;
-            } else {
-                if actor.anim.data_attached()
-                    && actor.anim.flags() & crate::complement::running_flags::SCRIPT_ACTIVE == 0
-                    && actor.animation.script.requires_stop_interpreter()
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "motion freeze needs the animation script interpreter",
-                    ));
+            // Without a field body there is no signal to keep and nothing to
+            // stop; the motion latches reset all the same.
+            let mut saved = None;
+            if let Some(actor) = self.actors.get(id) {
+                // The "BustupBase" signal is zero without the controller; a
+                // present signal gains 0.01.
+                let signal = if let Some(address) = actor.animation.clip {
+                    actor
+                        .animation
+                        .controller_source(address)
+                        .signal(assets, address, b"BustupBase", actor.anim.counter())?
+                        .map_or(0.0, |signal| signal + f32::from_bits(0x3c23_d70a))
+                } else {
+                    0.0
+                };
+                if let Some(interpreter) = interpreter {
+                    crate::animation_script::stop_current(self, assets, interpreter, id)?;
+                } else {
+                    if actor.anim.data_attached()
+                        && actor.anim.flags() & crate::complement::running_flags::SCRIPT_ACTIVE == 0
+                        && actor.animation.script.requires_stop_interpreter()
+                    {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "motion freeze needs the animation script interpreter",
+                        ));
+                    }
+                    self.animation.stop_animation(&mut self.actors, id);
                 }
-                self.animation.stop_animation(&mut self.actors, id);
+                saved = Some(signal);
             }
             let plugin = self
                 .battle
                 .plugins
                 .get_mut(&id)
                 .ok_or_else(|| absent("motion freeze plugin is absent"))?;
-            plugin.freeze_saved_frame = signal;
+            if let Some(signal) = saved {
+                plugin.freeze_saved_frame = signal;
+            }
             plugin.bend_replay_time = 0.0;
             plugin.observed_direct_count = 0;
             plugin.pending_motion_group = None;
-            self.actors
-                .get_mut(id)
-                .ok_or_else(|| absent("motion freeze actor was deleted"))?
-                .animation
-                .field_immediate = None;
+            if let Some(actor) = self.actors.get_mut(id) {
+                actor.animation.field_immediate = None;
+            }
             let action = &mut self
                 .battle
                 .character_mut(id)
@@ -89,18 +91,12 @@ impl World {
     }
 
     pub(crate) fn battle_off_motion_freeze(&mut self, id: ActorId, mask: u8) -> io::Result<bool> {
-        let action = &mut self
+        Ok(self
             .battle
             .character_mut(id)
             .ok_or_else(|| absent("motion unfreeze character is absent"))?
-            .action;
-        let old = action.freeze_flags;
-        action.freeze_flags &= !mask;
-        let released = old != 0 && action.freeze_flags == 0;
-        if released {
-            action.unfreeze_requested = true;
-        }
-        Ok(released)
+            .action
+            .off_freeze_flag(mask))
     }
 
     pub(crate) fn battle_ailment_owner_freeze_with_scripts(

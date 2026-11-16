@@ -272,6 +272,91 @@ fn lethal_periodic_damage_keeps_the_new_death_control_and_shared_rng_order() -> 
 }
 
 #[test]
+fn ko_ends_the_ailment_effects_before_the_death_control_is_made() -> io::Result<()> {
+    // A party member keeps its ailment elements through the Death control's
+    // battle-effect abort; anyone else loses them there.
+    for party in [[1, 2, 3, 0, 0], [2, 3, 0, 0, 0]] {
+        let (mut world, mut interpreter) = timer_world();
+        world
+            .session_seed
+            .as_mut()
+            .unwrap()
+            .state
+            .config
+            .set_party(party);
+        let actor = id(1);
+        install(&mut world, &mut interpreter, actor, 6, (-1.0f32).to_bits())?;
+        assert_eq!(world.battle.ailments[&actor].ailment, 6);
+        set_hp(&mut world, actor, 1);
+        let mut expected = interpreter.random.clone();
+        expected.draw_modulo(100); // Standard's last-HP survival check.
+        let before_requests = world.audio_requests.len();
+        world.battle_apply_effect_output_with_random(
+            EffectOutput {
+                disposition: EffectDisposition::Applied,
+                result_flags: [0; 2],
+                commands: vec![EffectCommand::SpoilHp { actor, amount: 1 }],
+            },
+            Some(&mut interpreter.random),
+        )?;
+        let character = world.battle.character(actor).unwrap();
+        assert_eq!(
+            (character.hp, character.ailment),
+            (0, 6),
+            "the damage itself leaves the ailment"
+        );
+        assert!(!character.action.untargetable, "death is not untargetable");
+        world.battle_flush_effects_with_scripts(&mut NoAssets, &mut interpreter)?;
+        let character = world.battle.character(actor).unwrap();
+        assert_eq!(character.ailment, 10, "{party:?}");
+        assert!(!character.action.untargetable);
+        assert_eq!(
+            world.battle.ailments[&actor].ailment, 10,
+            "the Death control survives its battle-effect abort ({party:?})"
+        );
+        assert!(
+            !world
+                .battle
+                .effects
+                .contains(world.battle_effect_identity(actor)?, 6, 0xfff),
+            "the full ailment cure removed the poison element ({party:?})"
+        );
+        assert_eq!(world.battle.parameters[&actor].life[0x54], 10);
+        assert_eq!(
+            world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .people
+                .get(1)
+                .unwrap()
+                .prefix()[0x54],
+            10
+        );
+        assert_eq!(
+            world.audio_requests[before_requests..]
+                .iter()
+                .filter(|request| matches!(
+                    &request.kind,
+                    audio::AudioRequestKind::SePlay {
+                        bank: 0,
+                        id: 0x4d,
+                        packed: 0x8000_0000,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "the poison control is deleted once"
+        );
+        assert_eq!(interpreter.random.state(), expected.state());
+        assert!(world.battle.progression.pending_effects.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn attach_time_order_ailment_builds_a_silent_control() -> io::Result<()> {
     use crate::combat::{
         ailments::{AilmentObservation, AilmentOp},

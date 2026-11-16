@@ -1199,18 +1199,6 @@ impl World {
                     .start(0)?;
                 self.battle_presentation_se(assets, id, 0x65)?;
             }
-            ActionEffect::Revive { .. } => {
-                // Cure type 2; initialization selects authored motion 3 for
-                // this action revival.
-                self.battle_cure_effect_with_scripts(assets, interpreter, id, 2)?;
-                self.battle
-                    .presentation
-                    .colour_controllers
-                    .entry(id)
-                    .or_default()
-                    .start(2)?;
-            }
-            ActionEffect::ReviveFinished => {}
             _ => return Ok(false),
         }
         Ok(true)

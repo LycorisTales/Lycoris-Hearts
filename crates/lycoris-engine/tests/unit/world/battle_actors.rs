@@ -1436,3 +1436,20 @@ fn deleted_holder_only_releases_its_hermite_controller() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn stand_floor_probe_refuses_rejected_and_marked_floors() {
+    use crate::world::fall_ground::BackgroundPayload;
+    let floor = BackgroundPayload::reset(false);
+    assert!(!stand_floor_refused(Some(floor)));
+    assert!(stand_floor_refused(Some(BackgroundPayload::reset(true))));
+    for (mark, refused) in [(0x40, true), (0x80, true), (0x20, false)] {
+        let mut marked = floor;
+        marked.words_1430_145f[0] = mark;
+        assert_eq!(stand_floor_refused(Some(marked)), refused);
+    }
+    assert!(
+        stand_floor_refused(None),
+        "the initial background state is a rejection"
+    );
+}

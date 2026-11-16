@@ -502,6 +502,13 @@ impl BattlePlugins {
     }
 }
 
+/// A stand is refused when its floor query accepted nothing or met a floor
+/// marked 0x40 or 0x80. Before any query the background holds a rejection.
+fn stand_floor_refused(payload: Option<super::fall_ground::BackgroundPayload>) -> bool {
+    let payload = payload.unwrap_or(super::fall_ground::BackgroundPayload::reset(true));
+    !payload.accepted() || payload.words_1430_145f[0] & 0xc0 != 0
+}
+
 fn absent(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
@@ -3152,7 +3159,7 @@ impl World {
         )
     }
 
-    fn battle_set_stand_position(
+    pub(super) fn battle_set_stand_position(
         &mut self,
         assets: &mut dyn EventAssets,
         id: ActorId,
@@ -3174,26 +3181,25 @@ impl World {
             // while it is absent or detached (status 0x2000). A staged raw
             // map is not a stand owner, and displayed may still name the old
             // map. Placing at the stand uses zero position/posture on failure.
-            let primary = &self.map.slots.slots()[0];
-            let map = primary
-                .resource
-                .filter(|_| primary.status & 0x40 != 0)
-                .map(|resource| resource.map);
             let mut pose = None;
-            if let Some(map) = map {
-                if stand == u32::from(u16::MAX) {
-                    for number in (150..249).chain(1..149) {
-                        if let Some(candidate) = assets.map_stand_position(map, number)?
-                            && !candidate.empty
-                        {
-                            pose = Some(candidate);
-                            break;
-                        }
+            if stand == u32::from(u16::MAX) {
+                for number in (150..249).chain(1..149) {
+                    if let Some(candidate) = self.battle_primary_stand_pose(assets, number)? {
+                        pose = Some(candidate);
+                        break;
                     }
-                } else {
-                    pose = assets
-                        .map_stand_position(map, stand)?
-                        .filter(|pose| !pose.empty);
+                }
+            } else {
+                pose = self.battle_primary_stand_pose(assets, stand)?;
+                // A character that walks the floor goes to the origin when
+                // its stand has no floor or the floor turns it away.
+                if let Some(found) = pose
+                    && self.actors.get(id).is_some_and(|actor| {
+                        actor.collision_present && actor.floor.attribute & 4 != 0
+                    })
+                    && self.battle_stand_floor_refused(assets, id, found.authored)?
+                {
+                    pose = None;
                 }
             }
             let (position, rotation) =
@@ -3218,6 +3224,42 @@ impl World {
         self.battle_sync_actor_facts(id)
     }
 
+    /// A stand of the primary landscape; none while that landscape is absent
+    /// or detached, or when the stand is empty.
+    pub(super) fn battle_primary_stand_pose(
+        &self,
+        assets: &mut dyn EventAssets,
+        stand: u32,
+    ) -> io::Result<Option<crate::trigger_entry::StandPose>> {
+        let primary = &self.map.slots.slots()[0];
+        let Some(map) = primary
+            .resource
+            .filter(|_| primary.status & 0x40 != 0)
+            .map(|resource| resource.map)
+        else {
+            return Ok(None);
+        };
+        Ok(assets
+            .map_stand_position(map, stand)?
+            .filter(|pose| !pose.empty))
+    }
+
+    /// The floor height query at a stand point, sharing the background query
+    /// state; whether it refuses the stand.
+    fn battle_stand_floor_refused(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        point: [f32; 3],
+    ) -> io::Result<bool> {
+        use crate::fall_control::{FallQueries, NativeQuad};
+        let mut ground = super::fall_ground::PreparedFallGround::new(self, assets)?;
+        ground.height(NativeQuad::from_f32([point[0], point[1], point[2], 1.0]))?;
+        let refused = stand_floor_refused(ground.query_state().payload);
+        ground.commit(self, id)?;
+        Ok(refused)
+    }
+
     fn battle_sync_actor_facts(&mut self, id: ActorId) -> io::Result<()> {
         let actor = self
             .actors
@@ -3236,6 +3278,17 @@ impl World {
             character.collision.hurt_enabled = attribute & 0x8000_0000 != 0;
         }
         Ok(())
+    }
+
+    /// Every character's status reads its model's live blend, so each run
+    /// refreshes them all.
+    fn battle_sync_motion_blending(&mut self) {
+        for character in &mut self.battle.characters {
+            character.action.motion_blending = self
+                .actors
+                .get(character.actor)
+                .is_some_and(|actor| actor.anim.blending());
+        }
     }
 
     /// Process consumes the stored group request at priority 3.
@@ -3537,6 +3590,7 @@ impl World {
             return Err(absent("battle actor sync is invalid"));
         }
         self.battle_sync_actor_facts(id)?;
+        self.battle_sync_motion_blending();
         self.battle_sync_shared_volty()?;
         let elapsed = self.battle.elapsed;
         self.battle
@@ -3663,6 +3717,10 @@ impl World {
                 // The battle task's conversation manager; the battle managers
                 // include it.
                 conversation_manager: self.battle.managers_present,
+                motion_blending: self
+                    .actors
+                    .get(id)
+                    .is_some_and(|actor| actor.anim.blending()),
             };
             let catalog = plugin.action_catalog();
             let parameters = character.action_parameters();
@@ -3705,6 +3763,10 @@ impl World {
             let tail_facts = ActionFrameFacts {
                 model_ready: self.actors.get(id).is_some_and(|actor| actor.data_attached),
                 revive_colour_working: self.battle_revive_colour_working(id)?,
+                motion_blending: self
+                    .actors
+                    .get(id)
+                    .is_some_and(|actor| actor.anim.blending()),
                 ..facts
             };
             let parameters = self
@@ -4239,7 +4301,7 @@ impl World {
         }
         Ok(0)
     }
-    fn battle_polar_inertia(
+    pub(super) fn battle_polar_inertia(
         &mut self,
         id: ActorId,
         magnitude: f32,
@@ -4730,21 +4792,16 @@ impl World {
                 HitEvent::HpDamage {
                     victim, died: true, ..
                 } => {
-                    self.battle_initialize_ailment_control(
+                    // Setting damage: KO state, field emotion, then withdraw
+                    // only the waiting low-HP conversation.
+                    self.battle_parameter_damage_feedback_runtime(
                         assets,
                         victim,
-                        10,
+                        true,
                         false,
-                        &mut interpreter.random,
-                    )?;
-                    // Setting damage: ailment onset, field emotion,
-                    // then withdraw only the waiting low-HP conversation.
-                    self.battle_add_emotion(victim, -25)?;
-                    self.battle_delete_waiting_conversation(
-                        assets,
-                        Some(&mut *interpreter),
-                        victim,
-                        0xcd,
+                        &mut super::battle_formation::BattleFormationRuntime::Full(
+                            &mut *interpreter,
+                        ),
                     )?;
                 }
                 HitEvent::HpDamage {
