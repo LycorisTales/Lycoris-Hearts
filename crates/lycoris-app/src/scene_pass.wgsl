@@ -118,10 +118,10 @@ struct VertexOutput {
     // alpha test can find the native pixel a fragment belongs to. Location 6
     // is the ordered-Alpha collector's.
     @location(7) @interpolate(linear) ndc: vec2<f32>,
-    // The UV's distances to its island's lowest and highest u, then v. They
-    // are the same island's at every corner, so walked exactly as `uv` is,
-    // uv - x, uv + y (and z, w for v) stay that island's edges at any pixel.
-    @location(8) @interpolate(perspective, centroid) island: vec4<f32>,
+    // The UV island's lowest and highest u, then v. Every corner of a
+    // triangle carries the same box and it is read flat, so an island edge on
+    // a texel boundary stays exactly on it at every pixel.
+    @location(8) @interpolate(flat) island: vec4<f32>,
 }
 
 @vertex
@@ -237,8 +237,8 @@ fn resolved_texture_coordinate(input: VertexOutput) -> vec2<f32> {
         // and so for every tap that does not reach an edge texel's outer
         // half, the coordinate is unchanged.
         let size = vec2<f32>(textureDimensions(image));
-        let low = floor((input.uv - input.island.xz) * size) + 0.5;
-        let high = max(ceil((input.uv + input.island.yw) * size) - 0.5, low);
+        let low = floor(input.island.xz * size) + 0.5;
+        let high = max(ceil(input.island.yw * size) - 0.5, low);
         return clamp(input.uv * size, low, high) / size;
     }
     return input.uv;
@@ -263,11 +263,9 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
     let native = vec2((input.ndc.x * 0.5 + 0.5) * NATIVE_DRAW.x,
                       (0.5 - input.ndc.y * 0.5) * NATIVE_DRAW.y);
     let native_step = vec2(dpdx(native.x), dpdy(native.y));
-    // The mip level follows the unclamped coordinate. The island clamp snaps
-    // a tap to texel centres, and on an island edge that lies on a texel
-    // boundary interpolation noise flips the snap from pixel to pixel; its
-    // own derivatives would read that as a wide footprint and pull blurred
-    // texels from far outside the island into single pixels.
+    // The mip level follows the unclamped coordinate. The island clamp holds
+    // a tap still along an island's edge; its own derivatives would read that
+    // as no footprint and drop those pixels alone to the base level.
     let footprint = footprint_texture_coordinate(input);
     let footprint_dx = dpdx(footprint);
     let footprint_dy = dpdy(footprint);

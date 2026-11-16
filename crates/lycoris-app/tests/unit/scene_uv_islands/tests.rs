@@ -37,15 +37,43 @@ fn a_mirrored_seam_is_its_island_s_highest_u() {
         &[[SEAM, 0.3], [0.9, 0.3], [SEAM, 0.9], [0.9, 0.9]],
         Some(1),
     );
-    let distances = offsets(&[left, right, other]);
-    // The left half's seam corner: on the highest u, the lowest v, and 0.3
-    // below the highest v, which the right half's last corner raised to 0.6.
-    let seam = distances[0][1];
-    assert_eq!(seam[1], 0.0);
-    assert_eq!(seam[2], 0.0);
-    assert!((seam[0] - (SEAM - 0.2)).abs() < 1e-6);
-    assert!((seam[3] - 0.3).abs() < 1e-6);
-    // The other material's corner keeps its own island: 0.9 is its highest u.
-    assert!((distances[2][0][1] - (0.9 - SEAM)).abs() < 1e-6);
-    assert_eq!(distances[2][0][0], 0.0);
+    let islands = Islands::of(&[left, right, other]);
+    // Every corner of both halves carries the halves' one box: u from 0.2 to
+    // the seam, v from 0.3 to the right half's 0.6.
+    for record in 0..2 {
+        for vertex in 0..4 {
+            assert_eq!(islands.bounds(record, vertex), Some([0.2, SEAM, 0.3, 0.6]));
+        }
+    }
+    // The other material's corners keep their own island.
+    for vertex in 0..4 {
+        assert_eq!(islands.bounds(2, vertex), Some([SEAM, 0.9, 0.3, 0.9]));
+    }
+}
+
+/// A UV modifier moves the UVs in place, in the same buffers, so the meshes
+/// keep their key. The next write measures the boxes again from the moved UVs.
+#[test]
+fn a_write_measures_the_boxes_of_moved_uvs() {
+    let mut meshes = vec![mesh(
+        &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 1., 0.]],
+        &[[0.25, 0.5], [0.5, 0.5], [0.25, 0.75], [0.5, 0.75]],
+        Some(0),
+    )];
+    let mut retained = Retained::new();
+    begin_write(&mut retained);
+    assert_eq!(
+        current(&mut retained, 0, &meshes).bounds(0, 3),
+        Some([0.25, 0.5, 0.5, 0.75])
+    );
+    if let Some(uvs) = meshes[0].geometry.uvs.as_mut() {
+        for uv in uvs {
+            uv[0] += 0.125;
+        }
+    }
+    begin_write(&mut retained);
+    assert_eq!(
+        current(&mut retained, 0, &meshes).bounds(0, 3),
+        Some([0.375, 0.625, 0.5, 0.75])
+    );
 }

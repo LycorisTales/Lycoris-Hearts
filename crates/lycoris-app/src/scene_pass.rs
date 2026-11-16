@@ -237,10 +237,10 @@ pub const COLOUR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Depth/stencil format, shared with the shadow passes.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// Bytes one scene vertex occupies: position, UV, GS colour bytes, flags, the
-/// posed world normal used by selector 8's sphere-map second pass, and the
-/// distances from the UV to its island's four edges (`uv_islands`).
+/// posed world normal used by selector 8's sphere-map second pass, and the UV
+/// box of the vertex's island (`uv_islands`).
 const VERTEX_STRIDE_BYTES: usize = 56;
-/// Where a vertex's UV-island distances sit: after the normal.
+/// Where a vertex's UV-island box sits: after the normal.
 const ISLAND_LANE_OFFSET: usize = 40;
 const VERTEX_STRIDE: u64 = VERTEX_STRIDE_BYTES as u64;
 /// Where the four GS colour bytes sit inside one scene vertex: after the
@@ -7503,8 +7503,9 @@ struct PackageBuild {
     /// The UVs one record is translated through, so the per-tick shift costs no
     /// allocation once the widest UV-shift record has been seen.
     uv_scratch: Vec<[f32; 2]>,
-    /// Each instance's UV-island distances (`uv_islands`), kept while its
-    /// meshes stay the same: static data, worked out once, not per picture.
+    /// Each instance's UV islands (`uv_islands`): membership is kept while
+    /// its meshes stay the same; the boxes are measured again on every write,
+    /// as a UV modifier moves the UVs in place.
     uv_islands: uv_islands::Retained,
     /// The shaded bytes of one record, for the same reason: `shade_block_into`
     /// clears and refills it, so the widest record in the package is allocated
@@ -11181,6 +11182,7 @@ fn write_items(
     // every exit, exactly as the stored colours are.
     let mut uv_scratch = std::mem::take(&mut build.uv_scratch);
     let mut islands = std::mem::take(&mut build.uv_islands);
+    uv_islands::begin_write(&mut islands);
     let shifted = if context.probe {
         write_item_rows::<true>(
             input,
@@ -11632,24 +11634,17 @@ fn write_item_rows<const PROBE: bool>(
         let mut vertex_flags = resolved_vertex_flags(submission.flags, object_fogged);
         // Stored UVs only: sphere-map, projector and screen-capture taps take
         // their coordinates elsewhere, and a texture shift may move part of a
-        // record's UVs, which the stored island no longer measures.
+        // record's UVs off the ones its island boxes measure.
         let island = if filtered
             && uv_scratch.is_empty()
             && vertex_flags & FLAG_TEXTURED != 0
             && vertex_flags & (FLAG_SPHERE_MAP | FLAG_PROJECTOR | FLAG_SCREEN_CAPTURE) == 0
         {
-            if islands.len() <= instance_index {
-                islands.resize_with(instance_index + 1, || None);
-            }
-            let key = uv_islands::Key::of(&instance.prepared.meshes);
-            if !matches!(&islands[instance_index], Some((kept, _)) if *kept == key) {
-                islands[instance_index] =
-                    Some((key, uv_islands::offsets(&instance.prepared.meshes)));
-            }
-            islands[instance_index]
-                .as_ref()
-                .and_then(|(_, records)| records.get(record_index))
-                .map(Vec::as_slice)
+            Some(uv_islands::current(
+                islands,
+                instance_index,
+                &instance.prepared.meshes,
+            ))
         } else {
             None
         };
@@ -11690,12 +11685,12 @@ fn write_item_rows<const PROBE: bool>(
             for (slot, value) in word[28..40].as_chunks_mut::<4>().0.iter_mut().zip(normal) {
                 *slot = value.to_le_bytes();
             }
-            if let Some(distances) = island.and_then(|island| island.get(vertex)) {
+            if let Some(bounds) = island.and_then(|island| island.bounds(record_index, vertex)) {
                 for (slot, value) in word[ISLAND_LANE_OFFSET..ISLAND_LANE_OFFSET + 16]
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
-                    .zip(distances)
+                    .zip(bounds)
                 {
                     *slot = value.to_le_bytes();
                 }

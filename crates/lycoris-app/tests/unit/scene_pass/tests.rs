@@ -1103,7 +1103,7 @@ fn a_cold_slot_continues_from_the_previous_picture() -> io::Result<()> {
     };
     seed.builds[1]
         .uv_islands
-        .push(Some((uv_islands::Key::of(&[]), Vec::new())));
+        .push(Some(uv_islands::Islands::of(&[])));
     assert_eq!(seed.seed_source(0, &key, usize::MAX), Some(1));
     assert_eq!(
         seed.seed_source(0, &key, 5),
