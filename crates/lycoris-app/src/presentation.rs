@@ -3365,6 +3365,9 @@ impl Presenter {
         packet: &FramePacket,
         viewport: [u32; 4],
     ) -> Result<(), String> {
+        if packet.overlay.battle_windows.is_none() {
+            crate::battle_window_draw::release_decoded_pages();
+        }
         if !self.overlay_enabled {
             return Ok(());
         }

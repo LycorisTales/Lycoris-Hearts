@@ -6,7 +6,85 @@ use lycoris_render::{
     paf_draw, sprites,
     view::DisplayMode,
 };
-use std::io;
+use std::{cell::RefCell, io, sync::Arc};
+
+/// One page decoded under one binding. Holding the page's `Arc` keeps its
+/// address from being reused, so pointer equality means the same bytes.
+struct DecodedPage {
+    page: Arc<paf::TexturePageImage>,
+    binding: paf::PageBinding,
+    dimensions: [u32; 2],
+    pixels: Arc<[[u8; 4]]>,
+}
+
+/// Upper bound on the texels kept decoded between pictures.
+const DECODED_PAGE_TEXELS: usize = 8 * crate::live_message::MAX_PAGE_TEXELS;
+
+thread_local! {
+    /// Pages already decoded for the battle windows, kept while the frames
+    /// still publish them, so a page is decoded once rather than per picture.
+    static DECODED_PAGES: RefCell<Vec<DecodedPage>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Drops decoded pages that `frame` no longer publishes.
+fn retain_decoded_pages(frame: &BattleWindowFrame) {
+    DECODED_PAGES.with_borrow_mut(|pages| {
+        pages.retain(|decoded| {
+            frame
+                .textures
+                .iter()
+                .any(|texture| Arc::ptr_eq(&texture.image, &decoded.page))
+        });
+    });
+}
+
+/// Drops every decoded page; called for pictures without battle windows.
+pub(crate) fn release_decoded_pages() {
+    DECODED_PAGES.with_borrow_mut(Vec::clear);
+}
+
+/// `page` read through `binding` as the overlay image `key`, decoded only when
+/// this page and binding are not already resident.
+fn decoded_page(
+    key: TextureKey,
+    page: &Arc<paf::TexturePageImage>,
+    binding: paf::PageBinding,
+) -> io::Result<OverlayImage> {
+    let resident = DECODED_PAGES.with_borrow(|pages| {
+        pages
+            .iter()
+            .find(|decoded| decoded.binding == binding && Arc::ptr_eq(&decoded.page, page))
+            .map(|decoded| (decoded.dimensions, decoded.pixels.clone()))
+    });
+    if let Some((dimensions, pixels)) = resident {
+        return Ok(OverlayImage {
+            key,
+            dimensions,
+            pixels,
+            sdf: None,
+        });
+    }
+    let rgba = page.rgba(
+        &binding,
+        crate::live_message::MAX_PAGE_BYTES,
+        crate::live_message::MAX_PAGE_TEXELS,
+        crate::live_message::MAX_PAGE_BYTES,
+    )?;
+    let image = OverlayImage::new(key, &rgba)?;
+    DECODED_PAGES.with_borrow_mut(|pages| {
+        let texels: usize = pages.iter().map(|decoded| decoded.pixels.len()).sum();
+        if texels.saturating_add(image.pixels.len()) > DECODED_PAGE_TEXELS {
+            pages.clear();
+        }
+        pages.push(DecodedPage {
+            page: page.clone(),
+            binding,
+            dimensions: image.dimensions,
+            pixels: image.pixels.clone(),
+        });
+    });
+    Ok(image)
+}
 
 pub(crate) fn draw(
     items: &mut Vec<OverlayItem>,
@@ -14,6 +92,7 @@ pub(crate) fn draw(
     frame: &BattleWindowFrame,
     display: DisplayMode,
 ) -> io::Result<()> {
+    retain_decoded_pages(frame);
     let mut sequence = items
         .iter()
         .map(|item| item.sequence)
@@ -95,14 +174,9 @@ pub(crate) fn page(
     let dimensions = if let Some(image) = images.iter().find(|image| image.key == key) {
         image.dimensions
     } else {
-        let rgba = texture.image.rgba(
-            &binding,
-            crate::live_message::MAX_PAGE_BYTES,
-            crate::live_message::MAX_PAGE_TEXELS,
-            crate::live_message::MAX_PAGE_BYTES,
-        )?;
-        let dimensions = rgba.dimensions;
-        images.push(OverlayImage::new(key, &rgba)?);
+        let image = decoded_page(key, &texture.image, binding)?;
+        let dimensions = image.dimensions;
+        images.push(image);
         dimensions
     };
     Ok(paf_draw::PageRef { key, dimensions })
@@ -310,3 +384,7 @@ mod tests {
         assert!(gauge_width(280, 1, 0).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/battle_window_draw/page_cache_tests.rs"]
+mod page_cache_tests;
