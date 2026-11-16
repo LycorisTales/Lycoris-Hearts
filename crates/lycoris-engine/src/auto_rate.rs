@@ -1,8 +1,9 @@
-use crate::movement::AutoRate;
+use crate::movement::{AutoRate, write_key_lanes};
 
 pub const PALETTE_MORPH_KIND: u8 = 2;
 
-pub const FLAG_KEEP_RUNNING: u32 = 0x0001_0000;
+/// A palette play with this flag leaves a matching running record alone.
+pub const FLAG_KEEP_RUNNING: u32 = 0x0100_0000;
 
 /// One index's live palette-morph parameter.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -83,6 +84,21 @@ enum ClonedRateCurve {
     },
 }
 
+impl ClonedRateCurve {
+    fn key(&self) -> u32 {
+        match self {
+            Self::Palette { ramp, .. }
+            | Self::Transparency { ramp, .. }
+            | Self::Visibility { ramp } => ramp.key(),
+            Self::Colour { ramp, .. } | Self::Scale { ramp } => ramp.key(),
+        }
+    }
+
+    fn copies_to_clone(&self) -> bool {
+        self.key() & crate::movement::RATE_KEY_CLONE_COPY != 0
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 struct ClonedRateRecord {
     node: u32,
@@ -124,6 +140,29 @@ pub const COLOUR_FLAG_KEEP_RUNNING: u32 = 0x0100_0000;
 pub const TRANSPARENT_KIND: u8 = 1;
 
 pub const TRANSPARENT_FLAG_KEEP_RUNNING: u32 = 0x0100_0000;
+
+/// The rate key a play gives its record: flags bit 0 picks the Hermite
+/// curve, bits 1..3 name the colour or scale lanes, bit 6 loops the record
+/// and bit 7 copies it to a clone of the character.
+fn record_key(kind: u8, flags: u32) -> u32 {
+    let mut curve = flags & 0xC1;
+    if matches!(kind, COLOUR_RATE_KIND | SCALE_KIND) {
+        curve |= ((flags >> 1) & 7) << 2;
+    }
+    curve << 8
+}
+
+/// A play meets a running record on the same object and index only when the
+/// key bits it compares agree: the curve bit, and for colour and scale also
+/// the first two lanes.
+fn key_matches(kind: u8, record: u32, play: u32) -> bool {
+    let mask = if matches!(kind, COLOUR_RATE_KIND | SCALE_KIND) {
+        0x0f00
+    } else {
+        0x0100
+    };
+    (record ^ play) & mask == 0
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ColourRateChannel {
@@ -185,8 +224,17 @@ impl CharaAutoRate {
         from: Option<f32>,
         to: f32,
     ) -> bool {
-        let mut named_changed = false;
+        let (held, released) = self.settle_linked_records(
+            PALETTE_MORPH_KIND,
+            index,
+            flags,
+            flags & FLAG_KEEP_RUNNING != 0,
+        );
+        let mut named_changed = released;
         for row in &mut self.named {
+            if held.contains(&row.node) {
+                continue;
+            }
             named_changed |= row.rates.play_palette_morph(flags, index, rate, from, to);
         }
 
@@ -216,7 +264,8 @@ impl CharaAutoRate {
             slot.ramp = None;
         } else {
             slot.value = start;
-            slot.ramp = Some(AutoRate::set_param(flags, rate, start, to));
+            let key = record_key(PALETTE_MORPH_KIND, flags);
+            slot.ramp = Some(AutoRate::set_param(key, rate, start, to));
         }
         true
     }
@@ -268,9 +317,10 @@ impl CharaAutoRate {
                     ramp.run(sync)
                 }
                 ClonedRateCurve::Colour { index, ramp } => {
-                    let value = ramp.value();
+                    let mut value = ramp.value();
                     if let Some(slot) = self.named_slot(node).colour_slot(*index) {
-                        slot.value = value;
+                        ramp.write_lanes(&mut slot.value);
+                        value = slot.value;
                     }
                     writes.push((
                         record.sequence,
@@ -314,17 +364,26 @@ impl CharaAutoRate {
                     ramp.run(sync)
                 }
                 ClonedRateCurve::Scale { ramp } => {
-                    let value = ramp.value();
-                    if let Some(slot) = self.scale.iter_mut().find(|slot| slot.node == node) {
-                        slot.value = value;
-                    } else {
-                        self.scale.push(NodeScaleChannel {
+                    let position = match self.scale.iter().position(|slot| slot.node == node) {
+                        Some(position) => position,
+                        None => {
+                            self.scale.push(NodeScaleChannel {
+                                node,
+                                value: [1.0; 3],
+                                ramp: None,
+                            });
+                            self.scale.len() - 1
+                        }
+                    };
+                    let slot = &mut self.scale[position];
+                    ramp.write_lanes(&mut slot.value);
+                    writes.push((
+                        record.sequence,
+                        NamedRateWrite::Scale {
                             node,
-                            value,
-                            ramp: None,
-                        });
-                    }
-                    writes.push((record.sequence, NamedRateWrite::Scale { node, value }));
+                            value: slot.value,
+                        },
+                    ));
                     ramp.run(sync)
                 }
             };
@@ -457,6 +516,13 @@ impl CharaAutoRate {
                 ));
             }
         }
+        self.retain_running_order();
+        writes.sort_by_key(|(sequence, _)| *sequence);
+        writes.into_iter().map(|(_, write)| write).collect()
+    }
+
+    /// Order rows stay only while their record still runs.
+    fn retain_running_order(&mut self) {
         self.named_order.retain(|entry| match entry.kind {
             PALETTE_MORPH_KIND => self
                 .named
@@ -498,8 +564,6 @@ impl CharaAutoRate {
                 .any(|slot| slot.node == entry.node && slot.ramp.is_some()),
             _ => false,
         });
-        writes.sort_by_key(|(sequence, _)| *sequence);
-        writes.into_iter().map(|(_, write)| write).collect()
     }
 
     fn run_local(&mut self, sync: f32) {
@@ -514,7 +578,7 @@ impl CharaAutoRate {
         }
         for channel in &mut self.colour {
             if let Some(ramp) = &mut channel.ramp {
-                channel.value = ramp.value();
+                ramp.write_lanes(&mut channel.value);
                 if !ramp.run(sync) {
                     channel.ramp = None;
                 }
@@ -539,7 +603,7 @@ impl CharaAutoRate {
             let Some(ramp) = &mut channel.ramp else {
                 continue;
             };
-            channel.value = ramp.value();
+            ramp.write_lanes(&mut channel.value);
             if !ramp.run(sync) {
                 channel.ramp = None;
             }
@@ -627,8 +691,17 @@ impl CharaAutoRate {
         from: Option<f32>,
         to: f32,
     ) -> bool {
-        let mut named_changed = false;
+        let (held, released) = self.settle_linked_records(
+            TRANSPARENT_KIND,
+            index,
+            flags,
+            flags & TRANSPARENT_FLAG_KEEP_RUNNING != 0,
+        );
+        let mut named_changed = released;
         for row in &mut self.named {
+            if held.contains(&row.node) {
+                continue;
+            }
             named_changed |= row.rates.play_transparency(flags, index, rate, from, to);
         }
         if self.transparency_is_working(index) {
@@ -654,7 +727,8 @@ impl CharaAutoRate {
             slot.alpha_ramp = None;
         } else {
             slot.alpha = start;
-            slot.alpha_ramp = Some(AutoRate::set_param(flags, rate, start, to));
+            let key = record_key(TRANSPARENT_KIND, flags);
+            slot.alpha_ramp = Some(AutoRate::set_param(key, rate, start, to));
         }
         true
     }
@@ -714,8 +788,17 @@ impl CharaAutoRate {
         from: Option<[f32; 3]>,
         to: [f32; 3],
     ) -> bool {
-        let mut named_changed = false;
+        let (held, released) = self.settle_linked_records(
+            COLOUR_RATE_KIND,
+            index,
+            flags,
+            flags & COLOUR_FLAG_KEEP_RUNNING != 0,
+        );
+        let mut named_changed = released;
         for row in &mut self.named {
+            if held.contains(&row.node) {
+                continue;
+            }
             named_changed |= row.rates.play_colour_rate(flags, index, rate, from, to);
         }
         if self.colour_is_working(index) {
@@ -731,16 +814,18 @@ impl CharaAutoRate {
         if start == to {
             return named_changed;
         }
+        let key = record_key(COLOUR_RATE_KIND, flags);
         let Some(slot) = self.colour_slot(index) else {
             return named_changed;
         };
         if rate <= 0.0 {
-            slot.value = to;
+            write_key_lanes(key, to, &mut slot.value);
             slot.ramp = None;
         } else {
-            slot.value = start;
-
-            slot.ramp = Some(crate::movement::VectorRate::set_param(rate, start, to, 1.0));
+            write_key_lanes(key, start, &mut slot.value);
+            slot.ramp = Some(crate::movement::VectorRate::set_key_param(
+                key, rate, start, to,
+            ));
         }
         true
     }
@@ -777,10 +862,13 @@ impl CharaAutoRate {
         from: Option<f32>,
         to: f32,
     ) -> bool {
+        let key = record_key(VISIBILITY_KIND, flags);
         let mut changed = false;
         for &node in nodes {
             if let Some(position) = self.clone_records.iter().position(|record| {
-                record.node == node && matches!(record.curve, ClonedRateCurve::Visibility { .. })
+                record.node == node
+                    && matches!(record.curve, ClonedRateCurve::Visibility { .. })
+                    && key_matches(VISIBILITY_KIND, record.curve.key(), key)
             }) {
                 if flags & 0x0100_0000 != 0 {
                     continue;
@@ -811,7 +899,7 @@ impl CharaAutoRate {
                         node,
                         sequence,
                         curve: ClonedRateCurve::Visibility {
-                            ramp: AutoRate::set_param(flags, rate, start, to),
+                            ramp: AutoRate::set_param(key, rate, start, to),
                         },
                     });
                 }
@@ -850,7 +938,7 @@ impl CharaAutoRate {
                 channel.value = to;
             } else {
                 channel.value = start;
-                channel.ramp = Some(AutoRate::set_param(flags, rate, start, to));
+                channel.ramp = Some(AutoRate::set_param(key, rate, start, to));
             }
             self.replace_named_order(node, VISIBILITY_KIND, 0xff, rate > 0.0);
             changed = true;
@@ -904,10 +992,13 @@ impl CharaAutoRate {
         from: Option<[f32; 3]>,
         to: [f32; 3],
     ) -> bool {
+        let key = record_key(SCALE_KIND, flags);
         let mut changed = false;
         for &node in nodes {
             if let Some(position) = self.clone_records.iter().position(|record| {
-                record.node == node && matches!(record.curve, ClonedRateCurve::Scale { .. })
+                record.node == node
+                    && matches!(record.curve, ClonedRateCurve::Scale { .. })
+                    && key_matches(SCALE_KIND, record.curve.key(), key)
             }) {
                 if flags & 0x0100_0000 != 0 {
                     continue;
@@ -923,14 +1014,20 @@ impl CharaAutoRate {
                     continue;
                 }
                 if rate <= 0.0 {
-                    self.sync_node_scale_value(node, to);
+                    let mut value = self
+                        .scale
+                        .iter()
+                        .find(|slot| slot.node == node)
+                        .map_or([1.0; 3], |slot| slot.value);
+                    write_key_lanes(key, to, &mut value);
+                    self.sync_node_scale_value(node, value);
                 } else {
                     let sequence = self.next_record_sequence();
                     self.clone_records.push(ClonedRateRecord {
                         node,
                         sequence,
                         curve: ClonedRateCurve::Scale {
-                            ramp: crate::movement::VectorRate::set_param(rate, start, to, 1.0),
+                            ramp: crate::movement::VectorRate::set_key_param(key, rate, start, to),
                         },
                     });
                 }
@@ -962,10 +1059,11 @@ impl CharaAutoRate {
                 continue;
             }
             if rate <= 0.0 {
-                channel.value = to;
+                write_key_lanes(key, to, &mut channel.value);
             } else {
-                channel.value = start;
-                channel.ramp = Some(crate::movement::VectorRate::set_param(rate, start, to, 1.0));
+                write_key_lanes(key, start, &mut channel.value);
+                let ramp = crate::movement::VectorRate::set_key_param(key, rate, start, to);
+                channel.ramp = Some(ramp);
             }
             self.replace_named_order(node, SCALE_KIND, 0xff, rate > 0.0);
             changed = true;
@@ -1471,6 +1569,89 @@ impl CharaAutoRate {
         Ok(())
     }
 
+    /// A clone of the character takes over only the records played with the
+    /// copy flag; every other running record stops here and leaves its object
+    /// at the value it holds now.
+    pub fn retain_clone_copied_records(&mut self) {
+        for channel in &mut self.channels {
+            if channel.ramp.is_some_and(|ramp| !ramp.copies_to_clone()) {
+                channel.ramp = None;
+            }
+        }
+        for channel in &mut self.colour {
+            if channel.ramp.is_some_and(|ramp| !ramp.copies_to_clone()) {
+                channel.ramp = None;
+            }
+            if channel
+                .alpha_ramp
+                .is_some_and(|ramp| !ramp.copies_to_clone())
+            {
+                channel.alpha_ramp = None;
+            }
+        }
+        for channel in &mut self.visibility {
+            if channel.ramp.is_some_and(|ramp| !ramp.copies_to_clone()) {
+                channel.ramp = None;
+            }
+        }
+        for channel in &mut self.scale {
+            if channel.ramp.is_some_and(|ramp| !ramp.copies_to_clone()) {
+                channel.ramp = None;
+            }
+        }
+        for row in &mut self.named {
+            row.rates.retain_clone_copied_records();
+        }
+        self.clone_records
+            .retain(|record| record.curve.copies_to_clone());
+        self.retain_running_order();
+    }
+
+    /// Records taken over from a clone source answer an object-wide play like
+    /// any record on their object: on each object the first one whose compared
+    /// key bits match either holds the object (keep-running flag) or is
+    /// removed so the play sets the object afresh. Returns the held objects and
+    /// whether a record was removed.
+    fn settle_linked_records(
+        &mut self,
+        kind: u8,
+        index: u32,
+        flags: u32,
+        keep_running: bool,
+    ) -> (Vec<u32>, bool) {
+        let key = record_key(kind, flags);
+        let mut held = Vec::new();
+        let mut freed = Vec::new();
+        self.clone_records.retain(|record| {
+            let slot = match record.curve {
+                ClonedRateCurve::Palette { index: slot, .. } if kind == PALETTE_MORPH_KIND => slot,
+                ClonedRateCurve::Colour { index: slot, .. } if kind == COLOUR_RATE_KIND => slot,
+                ClonedRateCurve::Transparency { index: slot, .. } if kind == TRANSPARENT_KIND => {
+                    slot
+                }
+                _ => return true,
+            };
+            if slot != index
+                || !key_matches(kind, record.curve.key(), key)
+                || held.contains(&record.node)
+                || freed.contains(&record.node)
+            {
+                return true;
+            }
+            if keep_running {
+                held.push(record.node);
+                true
+            } else {
+                freed.push(record.node);
+                false
+            }
+        });
+        for &node in &freed {
+            self.named_slot(node);
+        }
+        (held, !freed.is_empty())
+    }
+
     /// Named overload: each selected object gets its own kind-2 row.
     pub fn play_palette_morph_nodes(
         &mut self,
@@ -1481,12 +1662,14 @@ impl CharaAutoRate {
         from: Option<f32>,
         to: f32,
     ) -> bool {
+        let key = record_key(PALETTE_MORPH_KIND, flags);
         let mut changed = false;
         for &node in nodes {
             if let Some(position) = self.clone_records.iter().position(|record| {
                 record.node == node
                     && matches!(record.curve,
                     ClonedRateCurve::Palette { index: slot, .. } if slot == index)
+                    && key_matches(PALETTE_MORPH_KIND, record.curve.key(), key)
             }) {
                 if flags & FLAG_KEEP_RUNNING != 0 {
                     continue;
@@ -1509,7 +1692,7 @@ impl CharaAutoRate {
                         sequence,
                         curve: ClonedRateCurve::Palette {
                             index,
-                            ramp: AutoRate::set_param(flags, rate, start, to),
+                            ramp: AutoRate::set_param(key, rate, start, to),
                         },
                     });
                 }
@@ -1541,12 +1724,14 @@ impl CharaAutoRate {
         from: Option<[f32; 3]>,
         to: [f32; 3],
     ) -> bool {
+        let key = record_key(COLOUR_RATE_KIND, flags);
         let mut changed = false;
         for &node in nodes {
             if let Some(position) = self.clone_records.iter().position(|record| {
                 record.node == node
                     && matches!(record.curve,
                     ClonedRateCurve::Colour { index: slot, .. } if slot == index)
+                    && key_matches(COLOUR_RATE_KIND, record.curve.key(), key)
             }) {
                 if flags & COLOUR_FLAG_KEEP_RUNNING != 0 {
                     continue;
@@ -1558,7 +1743,7 @@ impl CharaAutoRate {
                 }
                 if rate <= 0.0 {
                     if let Some(slot) = self.named_slot(node).colour_slot(index) {
-                        slot.value = to;
+                        write_key_lanes(key, to, &mut slot.value);
                     }
                 } else {
                     let sequence = self.next_record_sequence();
@@ -1567,7 +1752,7 @@ impl CharaAutoRate {
                         sequence,
                         curve: ClonedRateCurve::Colour {
                             index,
-                            ramp: crate::movement::VectorRate::set_param(rate, start, to, 1.0),
+                            ramp: crate::movement::VectorRate::set_key_param(key, rate, start, to),
                         },
                     });
                 }
@@ -1599,12 +1784,14 @@ impl CharaAutoRate {
         from: Option<f32>,
         to: f32,
     ) -> bool {
+        let key = record_key(TRANSPARENT_KIND, flags);
         let mut changed = false;
         for &node in nodes {
             if let Some(position) = self.clone_records.iter().position(|record| {
                 record.node == node
                     && matches!(record.curve,
                     ClonedRateCurve::Transparency { index: slot, .. } if slot == index)
+                    && key_matches(TRANSPARENT_KIND, record.curve.key(), key)
             }) {
                 if flags & TRANSPARENT_FLAG_KEEP_RUNNING != 0 {
                     continue;
@@ -1627,7 +1814,7 @@ impl CharaAutoRate {
                         sequence,
                         curve: ClonedRateCurve::Transparency {
                             index,
-                            ramp: AutoRate::set_param(flags, rate, start, to),
+                            ramp: AutoRate::set_param(key, rate, start, to),
                         },
                     });
                 }

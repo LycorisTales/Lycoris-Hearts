@@ -1614,6 +1614,9 @@ impl ActorStore {
                 .into_error()
             })?;
 
+        // A clone takes over only the rate records played with the copy flag;
+        // the others stop and leave their objects as they are.
+        actor.auto_rate.retain_clone_copied_records();
         let source_rate_records = actor.auto_rate.active_record_targets();
         if !source_rate_records.is_empty() {
             let colours = actor.animation.colours.as_ref().ok_or_else(|| {

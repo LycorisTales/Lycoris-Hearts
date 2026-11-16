@@ -68,7 +68,7 @@ fn setting_map_restores_an_event_faded_background_colour_rate() -> io::Result<()
     world
         .map
         .auto_rate
-        .play_colour_rate(0, 0, 0.0, None, [0.0; 3]);
+        .play_colour_rate(0x0e, 0, 0.0, None, [0.0; 3]);
     setting_map(&mut world, &mut NoAssets, 0)?;
     assert_eq!(world.map.auto_rate.colour_rate(0), [1.0; 3]);
     Ok(())

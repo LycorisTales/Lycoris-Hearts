@@ -885,6 +885,24 @@ pub fn signed_arc(from: f32, to: f32) -> f32 {
     if positive { magnitude } else { -magnitude }
 }
 
+/// Rate key bits: the second byte of a rate record's key, kept in bits 8..15.
+/// Bits 8..9 pick the Hermite curve, bits 10..12 name the vector lanes the
+/// record writes, bit 14 loops it and bit 15 copies it to a clone.
+pub const RATE_KEY_HERMITE: u32 = 0x0300;
+pub const RATE_KEY_LANE_SHIFT: u32 = 10;
+pub const RATE_KEY_LOOP: u32 = 0x4000;
+pub const RATE_KEY_CLONE_COPY: u32 = 0x8000;
+
+/// Writes the lanes a rate key names; the other lanes keep their value.
+pub fn write_key_lanes(key: u32, value: [f32; 3], into: &mut [f32; 3]) {
+    let lanes = key >> RATE_KEY_LANE_SHIFT;
+    for (lane, (slot, value)) in into.iter_mut().zip(value).enumerate() {
+        if lanes & (1 << lane) != 0 {
+            *slot = value;
+        }
+    }
+}
+
 fn hermite_zero_tangent(from: f32, to: f32, s: f32) -> f32 {
     let two_s = 2.0 * s;
     let minus_one = s - 1.0;
@@ -919,6 +937,16 @@ impl AutoRate {
 
     pub fn hermite(self) -> bool {
         (self.flags >> 8) & 3 != 0
+    }
+
+    /// The rate key the record was set up with.
+    pub fn key(self) -> u32 {
+        self.flags
+    }
+
+    /// Whether a clone of the character takes the record over.
+    pub fn copies_to_clone(self) -> bool {
+        self.flags & RATE_KEY_CLONE_COPY != 0
     }
 
     /// Raw state identity for checkpoint digests, including a pending curve.
@@ -967,7 +995,12 @@ impl AutoRate {
             }
             return true;
         }
-        (self.flags >> 8) & 0x40 != 0
+        if self.flags & RATE_KEY_LOOP != 0 {
+            // A looping record wraps its clock and runs on.
+            self.time %= self.end;
+            return true;
+        }
+        false
     }
 }
 
@@ -979,6 +1012,9 @@ pub struct VectorRate {
     time: f32,
     speed: f32,
     end: f32,
+    /// Rate key: curve, lanes, loop and clone-copy bits.
+    #[serde(default)]
+    key: u32,
 }
 
 impl VectorRate {
@@ -993,6 +1029,7 @@ impl VectorRate {
         for word in [self.duration, self.time, self.speed, self.end] {
             emit(word.to_bits());
         }
+        emit(self.key);
     }
 
     pub fn set_param(duration: f32, from: [f32; 3], to: [f32; 3], speed: f32) -> Self {
@@ -1004,7 +1041,30 @@ impl VectorRate {
 
             speed,
             end: RATE_END_MARGIN + duration,
+            key: 0,
         }
+    }
+
+    /// A rate record's vector curve: the key picks the Hermite curve, the
+    /// lanes it writes, looping and copying to a clone.
+    pub fn set_key_param(key: u32, duration: f32, from: [f32; 3], to: [f32; 3]) -> Self {
+        Self {
+            key,
+            ..Self::set_param(duration, from, to, 1.0)
+        }
+    }
+
+    pub fn key(self) -> u32 {
+        self.key
+    }
+
+    pub fn copies_to_clone(self) -> bool {
+        self.key & RATE_KEY_CLONE_COPY != 0
+    }
+
+    /// Writes the current value into the lanes the key names.
+    pub fn write_lanes(self, into: &mut [f32; 3]) {
+        write_key_lanes(self.key, self.value(), into);
     }
 
     pub fn time(self) -> f32 {
@@ -1028,6 +1088,11 @@ impl VectorRate {
         } else {
             self.time / self.duration
         };
+        if self.key & RATE_KEY_HERMITE != 0 {
+            return std::array::from_fn(|lane| {
+                hermite_zero_tangent(self.from[lane], self.to[lane], ratio)
+            });
+        }
         std::array::from_fn(|lane| self.from[lane] + ratio * (self.to[lane] - self.from[lane]))
     }
 
@@ -1036,6 +1101,11 @@ impl VectorRate {
             if self.time >= 0.0 {
                 self.time += self.speed * sync_count;
             }
+            return true;
+        }
+        if self.key & RATE_KEY_LOOP != 0 {
+            // A looping record wraps its clock and runs on.
+            self.time %= self.end;
             return true;
         }
         false
