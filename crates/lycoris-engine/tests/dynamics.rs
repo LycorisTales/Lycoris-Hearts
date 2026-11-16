@@ -71,6 +71,23 @@ fn live_parent_changes_invalidate_descendants_and_refuse_bad_graphs_atomically()
     Ok(())
 }
 
+#[test]
+fn recomposing_after_a_direct_rotation_uses_the_unchanged_input() -> io::Result<()> {
+    let mut skeleton = two_bone_skeleton()?;
+    let input = [0., 0.707_106_77, 0., 0.707_106_77];
+    let pose = |skeleton: &mut Skeleton| {
+        skeleton.begin_input(dynamics::IDENTITY);
+        skeleton.input_rotation(0, input);
+        skeleton.commit_input();
+        skeleton.world(1)
+    };
+    let posed = pose(&mut skeleton);
+    skeleton.set_rotation(0, [0., 0., 0., 1.]);
+    assert_ne!(skeleton.world(1), posed);
+    assert_eq!(pose(&mut skeleton), posed);
+    Ok(())
+}
+
 fn joint(node: u32, fixed: bool, link_count: u32) -> JointSpec {
     JointSpec {
         node,

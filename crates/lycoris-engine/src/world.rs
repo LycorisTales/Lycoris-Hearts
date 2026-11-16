@@ -3330,6 +3330,9 @@ pub struct World {
     /// from the parent's pose every Run, so it is deliberately outside the
     /// checkpoint.
     pub attach_graphs: Vec<AttachNodeGraph>,
+    /// Each actor slot's last posed battle hit hierarchy, reused only while
+    /// its inputs are bit-identical. A cache outside the checkpoint.
+    pub(crate) hit_pose_memo: Vec<Option<battle_geometry::HitPoseMemo>>,
     /// Occluders per attached map scene and Root shift, built once
     /// (`world/occlusion.rs`). A cache: rebuilt from the provider on demand.
     pub(crate) occluder_cache: Vec<occlusion::OccluderCacheEntry>,
@@ -3765,6 +3768,7 @@ impl World {
             map_wind: world_wind::MapWindOwner::default(),
             actor_particle_owners: Vec::new(),
             attach_graphs: Vec::new(),
+            hit_pose_memo: Vec::new(),
             occluder_cache: Vec::new(),
             particle_observed_map: None,
             subsystems: SubsystemStats::default(),
@@ -5422,6 +5426,7 @@ impl World {
         self.pending_motions.clear();
         self.pending_move_arrivals.clear();
         self.attach_graphs.clear();
+        self.hit_pose_memo.clear();
         self.audio_notes.clear();
     }
     pub fn stats(&self) -> WorldStats {

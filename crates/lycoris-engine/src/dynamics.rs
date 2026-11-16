@@ -945,8 +945,22 @@ pub struct Skeleton {
     world: Vec<Matrix>,
     valid: Vec<bool>,
     dirty: Vec<bool>,
+    /// Per node, the exact position, rotation and scale bits its local was
+    /// last composed from; `None` once anything else wrote that local.
+    #[serde(skip)]
+    composed: Vec<Option<[u32; 10]>>,
     root: Matrix,
     stack: Vec<u32>,
+}
+
+/// What [`Skeleton::same_hierarchy`] compares, kept apart from any skeleton:
+/// a root, parents, locals and pivots.
+#[derive(Debug, Clone, Default)]
+pub struct HierarchyCopy {
+    parents: Vec<Option<u32>>,
+    root: Matrix,
+    local: Vec<Matrix>,
+    pivot: Vec<Matrix>,
 }
 
 fn reserved<T: Clone>(value: T, count: usize) -> io::Result<Vec<T>> {
@@ -1060,6 +1074,7 @@ impl Skeleton {
             world: reserved(IDENTITY, count)?,
             valid: reserved(false, count)?,
             dirty: reserved(false, count)?,
+            composed: reserved(None, count)?,
             root,
             stack: Vec::new(),
         };
@@ -1104,6 +1119,7 @@ impl Skeleton {
             + self.runtime_root.capacity()
             + self.valid.capacity()
             + self.dirty.capacity()
+            + self.composed.capacity() * std::mem::size_of::<Option<[u32; 10]>>()
     }
 
     pub fn nodes(&self) -> usize {
@@ -1244,6 +1260,10 @@ impl Skeleton {
 
     /// Recompose the locals of every node the tick's input touched.
     pub fn commit_input(&mut self) {
+        if self.composed.len() != self.local.len() {
+            self.composed.clear();
+            self.composed.resize(self.local.len(), None);
+        }
         for index in 0..self.local.len() {
             // A runtime-root node's local stays IDENTITY: its pose is the
             // matrix `begin_input` installed. Nothing can dirty it, because
@@ -1261,7 +1281,13 @@ impl Skeleton {
                 // composes with.
                 authored_scale(self.scale[index], true)
             };
+            // A local already composed from these exact inputs is kept.
+            let key = compose_key(self.position[index], self.rotation[index], scale);
+            if self.composed[index] == Some(key) {
+                continue;
+            }
             self.local[index] = compose(self.position[index], self.rotation[index], scale);
+            self.composed[index] = Some(key);
         }
         self.valid.fill(false);
     }
@@ -1282,6 +1308,9 @@ impl Skeleton {
                 *value = source[column] * scale[column];
             }
         }
+        if let Some(composed) = self.composed.get_mut(index) {
+            *composed = None;
+        }
         self.invalidate(index);
     }
 
@@ -1292,6 +1321,9 @@ impl Skeleton {
         *slot = value;
         for (row, value) in self.local[index].iter_mut().take(3).zip(value) {
             row[3] = value;
+        }
+        if let Some(composed) = self.composed.get_mut(index) {
+            *composed = None;
         }
         self.invalidate(index);
     }
@@ -1348,10 +1380,51 @@ impl Skeleton {
         multiply(&world, &self.pivot[index])
     }
 
+    /// Copy what [`Skeleton::same_hierarchy`] compares into `copy`, reusing
+    /// its buffers.
+    pub fn copy_hierarchy(&self, copy: &mut HierarchyCopy) {
+        copy.parents.clone_from(&self.parents);
+        copy.root = self.root;
+        copy.local.clone_from(&self.local);
+        copy.pivot.clone_from(&self.pivot);
+    }
+
+    /// Whether every [`Skeleton::world`] and [`Skeleton::render_world`]
+    /// answer equals the copied one's bit for bit: the same root, parents,
+    /// locals and pivots.
+    #[must_use]
+    pub fn same_hierarchy(&self, other: &HierarchyCopy) -> bool {
+        fn same(left: &[Matrix], right: &[Matrix]) -> bool {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .zip(right.iter().flatten().flatten())
+                    .fold(0, |differ, (a, b)| differ | (a.to_bits() ^ b.to_bits()))
+                    == 0
+        }
+        self.parents == other.parents
+            && same(&[self.root], &[other.root])
+            && same(&self.local, &other.local)
+            && same(&self.pivot, &other.pivot)
+    }
+
     fn world_translation(&mut self, index: usize) -> [f32; 3] {
         let world = self.world(index);
         [world[0][3], world[1][3], world[2][3]]
     }
+}
+
+fn compose_key(position: [f32; 3], rotation: [f32; 4], scale: [f32; 3]) -> [u32; 10] {
+    let mut key = [0; 10];
+    for (slot, value) in key
+        .iter_mut()
+        .zip(position.into_iter().chain(rotation).chain(scale))
+    {
+        *slot = value.to_bits();
+    }
+    key
 }
 
 fn compose(position: [f32; 3], rotation: [f32; 4], scale: [f32; 3]) -> Matrix {

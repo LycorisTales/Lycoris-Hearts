@@ -439,6 +439,26 @@ impl Actor {
         )
     }
 
+    /// The bits of every value [`Actor::world_matrix`] reads.
+    pub fn world_matrix_key(&self) -> [u32; 10] {
+        let position = self.placement.position.as_array();
+        let posture = self.placement.posture;
+        let slope = self.rotate.body_slope_quaternion();
+        [
+            position[0],
+            position[1],
+            position[2],
+            posture.pitch,
+            posture.yaw,
+            posture.roll,
+            slope[0],
+            slope[1],
+            slope[2],
+            slope[3],
+        ]
+        .map(f32::to_bits)
+    }
+
     /// Runs after the mask-1 callbacks. Metadata reads do not allocate the
     /// option class, and the disabled arm does not destroy an existing row.
     pub fn setting_option_class(&mut self) {

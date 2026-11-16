@@ -9,15 +9,22 @@ impl PoseSnapshot {
         &self,
         mut root: crate::dynamics::Matrix,
     ) -> crate::dynamics::Matrix {
-        let Some(local) = self.runtime_root.and_then(|node| self.entries.get(node)) else {
+        let Some(root_scale) = self.runtime_root_scale() else {
             return root;
         };
         for row in root.iter_mut().take(3) {
-            for (value, scale) in row.iter_mut().take(3).zip(local.scale) {
+            for (value, scale) in row.iter_mut().take(3).zip(root_scale) {
                 *value *= scale;
             }
         }
         root
+    }
+
+    /// The retained scale [`Self::scale_runtime_root`] applies, if any.
+    pub(crate) fn runtime_root_scale(&self) -> Option<[f32; 3]> {
+        self.runtime_root
+            .and_then(|node| self.entries.get(node))
+            .map(|local| local.scale)
     }
 
     /// Object setters update the same retained local fields a subsequent SAF

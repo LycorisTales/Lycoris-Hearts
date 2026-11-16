@@ -49,18 +49,7 @@ mod ee_float {
 
     /// The word's EE value; exponent 255 is 2^128 times 1.mantissa.
     fn value(bits: u32) -> f64 {
-        let bits = operand(bits);
-        let exponent = ((bits >> 23) & 0xff) as i32;
-        let magnitude = if exponent == 0 {
-            0.0
-        } else {
-            f64::from((bits & 0x7f_ffff) | 0x80_0000) * 2f64.powi(exponent - 150)
-        };
-        if bits & SIGN != 0 {
-            -magnitude
-        } else {
-            magnitude
-        }
+        r5900::pattern_value(operand(bits))
     }
 
     /// An exact value stored as the EE does: truncated toward zero.

@@ -1556,18 +1556,20 @@ pub mod r5900 {
 
     /// The exact value of a register pattern (`f64` holds 1.f x 2^128).
     fn register_value(value: f32) -> f64 {
-        let bits = operand(value).to_bits();
-        let exponent = (bits >> 23) & 0xff;
-        let magnitude = if exponent == 0 {
-            0.0
-        } else {
-            f64::from((bits & 0x7f_ffff) | 0x80_0000) * 2f64.powi(exponent as i32 - 150)
-        };
-        if bits & 0x8000_0000 == 0 {
-            magnitude
-        } else {
-            -magnitude
+        pattern_value(operand(value).to_bits())
+    }
+
+    /// The exact value of an operand pattern whose exponent-0 words are
+    /// already signed zero; exponent 255 is 2^128 times 1.mantissa. Built
+    /// from the bits, as `pow` is far too slow for every float operation.
+    #[must_use]
+    pub fn pattern_value(bits: u32) -> f64 {
+        let sign = u64::from(bits & 0x8000_0000) << 32;
+        let exponent = u64::from((bits >> 23) & 0xff);
+        if exponent == 0 {
+            return f64::from_bits(sign);
         }
+        f64::from_bits(sign | (exponent + 896) << 52 | u64::from(bits & 0x7f_ffff) << 29)
     }
 
     /// An exact value as a register pattern: truncated toward zero, +/-Fmax

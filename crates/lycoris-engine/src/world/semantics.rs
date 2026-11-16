@@ -1556,13 +1556,11 @@ impl World {
         if ancestors.contains(&actor) || ancestors.len() >= crate::actors::ACTOR_SLOTS {
             return Ok(None);
         }
-        // An unparented handler's world matrix includes its body slope, so
-        // a rider or node read on a tilted mount tilts with it.
-        let Some((world, attachment)) = self
+        let Some(attachment) = self
             .actors
             .get(actor)
             .filter(|entry| entry.data_attached)
-            .map(|entry| (entry.world_matrix(), entry.attachment))
+            .map(|entry| entry.attachment)
         else {
             return Ok(None);
         };
@@ -1608,7 +1606,9 @@ impl World {
                     None
                 }
             }
-            _ => Some(world),
+            // An unparented handler's world matrix includes its body slope, so
+            // a rider or node read on a tilted mount tilts with it.
+            _ => self.actors.get(actor).map(|entry| entry.world_matrix()),
         };
         ancestors.pop();
         let Some(root) = root else {

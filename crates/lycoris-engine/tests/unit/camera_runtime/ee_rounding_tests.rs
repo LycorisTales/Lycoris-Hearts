@@ -6,6 +6,30 @@
 use super::{CameraLens, r5900};
 use crate::fall_control::ee;
 
+/// A word's exact value built from its bits equals 1.mantissa x 2^(e - 127)
+/// for every exponent, 255 included, and exponent 0 keeps only the sign.
+#[test]
+fn pattern_values_are_exact_for_every_exponent() {
+    for exponent in 0u32..=255 {
+        for mantissa in [0, 1, 0x40_0000, 0x55_5555, 0x7f_ffff] {
+            for sign in [0, 0x8000_0000u32] {
+                let bits = sign | exponent << 23 | if exponent == 0 { 0 } else { mantissa };
+                let magnitude = if exponent == 0 {
+                    0.0
+                } else {
+                    f64::from(mantissa | 0x80_0000) * 2f64.powi(exponent as i32 - 150)
+                };
+                let expected = if sign == 0 { magnitude } else { -magnitude };
+                assert_eq!(
+                    r5900::pattern_value(bits).to_bits(),
+                    expected.to_bits(),
+                    "{bits:#010x}"
+                );
+            }
+        }
+    }
+}
+
 /// The camera's projector distance: `div.s` rounds to nearest. `4 - Map312`
 /// (angle 0x3F30ECA9, zooms 1.0) stores 0x44480001 and `516_01_4-3` (angle
 /// 0x3F1539D3, zooms 0.8) 0x4419999A; truncation gives 0x44480000 and

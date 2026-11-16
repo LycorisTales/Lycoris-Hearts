@@ -6,7 +6,7 @@ use crate::{
     actors::{ACTOR_SLOTS, ActorId},
     animation_precreate::collision::CollisionNode,
     combat::collision::HitGeometry,
-    dynamics::{Matrix, Skeleton},
+    dynamics::{HierarchyCopy, Matrix, Skeleton},
     placement::{Attachment, Posture},
 };
 use std::{
@@ -50,6 +50,50 @@ pub struct ShortestCollisionPoint {
     pub point: [f32; 3],
     /// The auxiliary reference point, written only when a volume is selected.
     pub reference: Option<[f32; 3]>,
+}
+
+/// Every value an unattached handler's hit root is made from: its world
+/// matrix inputs and the retained runtime-root scale.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct HitRootKey {
+    world: [u32; 10],
+    scale: Option<[u32; 3]>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct HitNodeMemo {
+    name: [u8; 16],
+    matrix: Option<Matrix>,
+    volume_matrix: Option<Matrix>,
+}
+
+/// One actor's last posed hit hierarchy. The root is reused only for the same
+/// root inputs, the node matrices only for the same names over a posed graph
+/// whose hierarchy is bit-identical to the one they were read from.
+#[derive(Debug, Clone)]
+pub(crate) struct HitPoseMemo {
+    actor: ActorId,
+    root_key: Option<HitRootKey>,
+    root: Matrix,
+    names: Vec<[u8; crate::animation_driver::TRACK_NAME_BYTES]>,
+    hierarchy: HierarchyCopy,
+    nodes: Vec<HitNodeMemo>,
+}
+
+impl HitPoseMemo {
+    fn reusable(&self, graph: &super::AttachNodeGraph, layout: &[CollisionNode]) -> bool {
+        self.nodes.len() == layout.len()
+            && self
+                .nodes
+                .iter()
+                .zip(layout)
+                .all(|(memo, node)| memo.name == node.name)
+            && self.names == graph.names
+            && graph
+                .skeleton
+                .as_deref()
+                .is_some_and(|skeleton| skeleton.same_hierarchy(&self.hierarchy))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1165,12 +1209,33 @@ impl World {
         let actor = self.actors.get(id).ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "battle geometry actor is stale")
         })?;
-        let state = actor.animation.collision_fields.clone();
+        let state = &actor.animation.collision_fields;
+        let handler_present = state.layout().handler_present;
+        let layout = if handler_present {
+            state.layout().nodes.clone()
+        } else {
+            Vec::new()
+        };
+        let volumes = state.volumes().to_vec();
         let placement = actor.placement;
         let character_bone_parent =
             matches!(actor.attachment, Some(Attachment::CharacterBone { .. }));
         let attribute = actor.collision_present.then_some(actor.floor.attribute);
         let collision_present = actor.collision_present;
+        // An unattached handler's root is its own world matrix, made from
+        // these values alone.
+        let root_key = (root_override.is_none()
+            && actor.data_attached
+            && actor.attachment.is_none())
+        .then(|| HitRootKey {
+            world: actor.world_matrix_key(),
+            scale: actor
+                .animation
+                .applied
+                .runtime_root_scale()
+                .map(|scale| scale.map(f32::to_bits)),
+        });
+        let remakes_handler = !actor.display_manager_runs();
         let attack_angle = self
             .battle
             .character(id)
@@ -1182,17 +1247,32 @@ impl World {
             attack_angle,
             collision_present,
             character_bone_parent,
-            handler_present: state.layout().handler_present,
+            handler_present,
             nodes: Vec::new(),
-            volumes: state.volumes().to_vec(),
+            volumes,
         };
-        if !state.layout().handler_present {
+        if !handler_present {
             return Ok(result);
         }
-        // The intersection refreshes dirty object matrices, including
-        // attached ancestors. `placement` can still be the preceding fold.
-        let root = self
-            .position_character_matrix(
+        let slot = usize::from(id.index);
+        let remembered_root = root_key.and_then(|key| {
+            self.hit_pose_memo
+                .get(slot)?
+                .as_ref()
+                .filter(|memo| memo.actor == id && memo.root_key == Some(key))
+                .map(|memo| memo.root)
+        });
+        let root = if let Some(root) = remembered_root {
+            // The matrix update makes this same root and remakes the handler
+            // no manager runs with it.
+            if remakes_handler && let Some(entry) = self.actors.get_mut(id) {
+                entry.handler_made = Some(root);
+            }
+            root
+        } else {
+            // The intersection refreshes dirty object matrices, including
+            // attached ancestors. `placement` can still be the preceding fold.
+            self.position_character_matrix(
                 assets,
                 id,
                 crate::commands::actor_semantics::NodeName::None,
@@ -1203,7 +1283,8 @@ impl World {
                     io::ErrorKind::Unsupported,
                     "authored RTA has no current model world matrix",
                 )
-            })?;
+            })?
+        };
         if root_override.is_none() {
             result.position = [root[0][3], root[1][3], root[2][3]];
         }
@@ -1217,33 +1298,94 @@ impl World {
         // matrix reset, even if an earlier query posed this Run.
         self.attach_graphs[graph].posed_this_run = false;
         self.pose_attach_graph(graph, root)?;
-        let mut temporary: Option<Box<Skeleton>> = self.attach_graphs[graph].skeleton.clone();
-        let Some(skeleton) = temporary.as_mut() else {
+        if root_override.is_none()
+            && let Some(memo) = self.hit_pose_memo.get_mut(slot).and_then(Option::as_mut)
+            && memo.actor == id
+            && memo.reusable(&self.attach_graphs[graph], &layout)
+        {
+            // The same names over the same posed hierarchy read the same
+            // matrices.
+            result
+                .nodes
+                .try_reserve_exact(layout.len())
+                .map_err(io::Error::other)?;
+            for (node, posed) in layout.iter().zip(&memo.nodes) {
+                result.nodes.push(PosedCollisionNode {
+                    source: *node,
+                    matrix: posed.matrix,
+                    volume_matrix: posed.volume_matrix,
+                });
+            }
+            memo.root_key = root_key;
+            memo.root = root;
+            return Ok(result);
+        }
+        let posed_graph = &mut self.attach_graphs[graph];
+        let Some(posed) = posed_graph.skeleton.as_deref_mut() else {
             return Err(invalid("prepared RTA hierarchy disappeared"));
         };
         if let Some((point, posture)) = root_override {
-            skeleton.begin_input(crate::dynamics::root_matrix(
+            // A placement test poses a copy, so the graph keeps the actor's
+            // own pose for later readers.
+            let mut moved = Skeleton::clone(posed);
+            moved.begin_input(crate::dynamics::root_matrix(
                 [posture.pitch, posture.yaw, posture.roll],
                 point,
             ));
+            read_hit_nodes(&layout, &posed_graph.names, &mut moved, &mut result.nodes)?;
+            return Ok(result);
         }
-        result
-            .nodes
-            .try_reserve_exact(state.layout().nodes.len())
-            .map_err(io::Error::other)?;
-        for node in &state.layout().nodes {
-            let index = self.attach_graphs[graph]
-                .names
-                .iter()
-                .position(|name| *name == node.name && name[0] != 0);
-            result.nodes.push(PosedCollisionNode {
-                source: *node,
-                matrix: index.map(|index| skeleton.world(index)),
-                volume_matrix: index.map(|index| skeleton.render_world(index)),
-            });
+        // The actor's own pose is read in place, as the other node readers do.
+        read_hit_nodes(&layout, &posed_graph.names, posed, &mut result.nodes)?;
+        if self.hit_pose_memo.len() <= slot {
+            self.hit_pose_memo.resize_with(slot + 1, || None);
         }
+        let memo = self.hit_pose_memo[slot].get_or_insert_with(|| HitPoseMemo {
+            actor: id,
+            root_key,
+            root,
+            names: Vec::new(),
+            hierarchy: HierarchyCopy::default(),
+            nodes: Vec::new(),
+        });
+        // The slot's previous buffers are reused.
+        memo.actor = id;
+        memo.root_key = root_key;
+        memo.root = root;
+        memo.names.clone_from(&posed_graph.names);
+        posed.copy_hierarchy(&mut memo.hierarchy);
+        memo.nodes.clear();
+        memo.nodes
+            .extend(result.nodes.iter().map(|node| HitNodeMemo {
+                name: node.source.name,
+                matrix: node.matrix,
+                volume_matrix: node.volume_matrix,
+            }));
         Ok(result)
     }
+}
+
+/// Read each collision node's hierarchy matrices from a posed graph.
+fn read_hit_nodes(
+    layout: &[CollisionNode],
+    names: &[[u8; crate::animation_driver::TRACK_NAME_BYTES]],
+    skeleton: &mut Skeleton,
+    nodes: &mut Vec<PosedCollisionNode>,
+) -> io::Result<()> {
+    nodes
+        .try_reserve_exact(layout.len())
+        .map_err(io::Error::other)?;
+    for node in layout {
+        let index = names
+            .iter()
+            .position(|name| *name == node.name && name[0] != 0);
+        nodes.push(PosedCollisionNode {
+            source: *node,
+            matrix: index.map(|index| skeleton.world(index)),
+            volume_matrix: index.map(|index| skeleton.render_world(index)),
+        });
+    }
+    Ok(())
 }
 
 fn resize_shockwave_rta(

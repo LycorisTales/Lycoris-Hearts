@@ -757,18 +757,7 @@ pub(crate) mod ee {
     }
     /// The word's EE value (`f64` holds 1.f x 2^128).
     fn value(a: f32) -> f64 {
-        let bits = r5900::operand(a).to_bits();
-        let exponent = ((bits >> 23) & 0xff) as i32;
-        let magnitude = if exponent == 0 {
-            0.0
-        } else {
-            f64::from((bits & 0x7f_ffff) | 0x80_0000) * 2f64.powi(exponent - 150)
-        };
-        if bits & 0x8000_0000 != 0 {
-            -magnitude
-        } else {
-            magnitude
-        }
+        r5900::pattern_value(r5900::operand(a).to_bits())
     }
     /// `c.lt.s`: every word is ordered by its value.
     pub(crate) fn lt(a: f32, b: f32) -> bool {

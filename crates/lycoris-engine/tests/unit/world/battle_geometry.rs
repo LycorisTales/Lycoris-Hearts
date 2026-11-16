@@ -338,6 +338,88 @@ fn attached_collision_and_world_queries_use_current_parent_base_and_own_pivot() 
     Ok(())
 }
 
+/// The actor's posed attach graph and the index of its "Bone" node.
+fn posed_bone(world: &mut World, actor: ActorId) -> (&mut Skeleton, usize) {
+    let graph = world
+        .attach_graphs
+        .iter_mut()
+        .find(|graph| graph.actor == actor)
+        .unwrap();
+    let index = graph
+        .names
+        .iter()
+        .position(|name| name[..4] == *b"Bone")
+        .unwrap();
+    (graph.skeleton.as_deref_mut().unwrap(), index)
+}
+
+#[test]
+fn repeated_hit_geometry_reuses_only_bit_identical_poses() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let actor = add_world_actor(&mut world, 1, [10.0, 0.0, 0.0])?;
+    let mut assets = PreparedAssets::default();
+    let slot = usize::from(actor.index);
+    // A remembered matrix only a reused pose can answer with.
+    let mark = Some(matrix([-1.0, -2.0, -3.0]));
+    let first = world.battle_prepare_hit_geometry(&mut assets)?;
+    let own = first.actor(actor).unwrap().nodes[0];
+    // The graph read in place holds the actor's own pose.
+    let (skeleton, index) = posed_bone(&mut world, actor);
+    assert_eq!(Some(skeleton.world(index)), own.matrix);
+    assert_eq!(Some(skeleton.render_world(index)), own.volume_matrix);
+    world.hit_pose_memo[slot].as_mut().unwrap().nodes[0].matrix = mark;
+    let reused = world.battle_prepare_hit_geometry(&mut assets)?;
+    assert_eq!(
+        reused.actor(actor).unwrap().nodes[0].matrix,
+        mark,
+        "an unchanged pose is reused"
+    );
+    world.hit_pose_memo[slot].as_mut().unwrap().nodes[0].matrix = own.matrix;
+    assert_eq!(world.battle_prepare_hit_geometry(&mut assets)?, first);
+    world.actors.get_mut(actor).unwrap().placement.posture.yaw = 0.5;
+    world.hit_pose_memo[slot].as_mut().unwrap().nodes[0].matrix = mark;
+    let turned = world.battle_prepare_hit_geometry(&mut assets)?;
+    assert_ne!(
+        turned.actor(actor).unwrap().nodes[0].matrix,
+        mark,
+        "a turned actor is posed again"
+    );
+    let mut fresh = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let other = add_world_actor(&mut fresh, 1, [10.0, 0.0, 0.0])?;
+    fresh.actors.get_mut(other).unwrap().placement.posture.yaw = 0.5;
+    let expected = fresh.battle_prepare_hit_geometry(&mut PreparedAssets::default())?;
+    let posed = turned.actor(actor).unwrap();
+    let fresh_posed = expected.actor(other).unwrap();
+    assert_eq!(posed.position, fresh_posed.position);
+    assert_eq!(posed.nodes, fresh_posed.nodes);
+    world.actors.get_mut(actor).unwrap().placement.posture.yaw = 0.0;
+    assert_eq!(world.battle_prepare_hit_geometry(&mut assets)?, first);
+    Ok(())
+}
+
+#[test]
+fn a_root_override_poses_a_copy_and_leaves_the_graph_pose() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let actor = add_world_actor(&mut world, 1, [10.0, 0.0, 0.0])?;
+    let mut assets = PreparedAssets::default();
+    let own = world.battle_geometry_actor(&mut assets, actor, None)?;
+    let posture = world.actors.get(actor).unwrap().placement.posture;
+    let point = Some(([50.0, 0.0, 0.0], posture));
+    let moved = world.battle_geometry_actor(&mut assets, actor, point)?;
+    assert_eq!(moved.position, [50.0, 0.0, 0.0]);
+    let node = moved.nodes[0].matrix.unwrap();
+    close([node[0][3], node[1][3], node[2][3]], [51.0, 0.0, 0.0]);
+    // Later readers this Run still find the actor's own pose in the graph.
+    let (skeleton, index) = posed_bone(&mut world, actor);
+    assert_eq!(Some(skeleton.world(index)), own.nodes[0].matrix);
+    assert_eq!(
+        Some(skeleton.render_world(index)),
+        own.nodes[0].volume_matrix
+    );
+    assert_eq!(world.battle_geometry_actor(&mut assets, actor, None)?, own);
+    Ok(())
+}
+
 #[test]
 fn battle_centre_refreshes_attached_parent_and_preserves_walk_and_display_gates() -> io::Result<()>
 {
