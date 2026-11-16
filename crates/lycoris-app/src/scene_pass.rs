@@ -2547,6 +2547,9 @@ pub struct RetainedShadow {
     pub root_local_y: f32,
 
     pub programmable_colour_rate: [f32; 4],
+    /// The shadow object's concatenated FSS ordinal, which names its own
+    /// object rate row.
+    pub ordinal: Option<u32>,
 }
 
 pub struct ScenePass {
@@ -7889,6 +7892,7 @@ fn shadows_match(left: &[RetainedShadow], right: &[RetainedShadow]) -> bool {
                 && left.root_local_y.to_bits() == right.root_local_y.to_bits()
                 && left.programmable_colour_rate.map(f32::to_bits)
                     == right.programmable_colour_rate.map(f32::to_bits)
+                && left.ordinal == right.ordinal
         })
 }
 
@@ -10355,29 +10359,21 @@ fn object_colour_rate(
         .unwrap_or(fallback)
 }
 
-/// A shadow object's programmable rate. The auto-rate manager's handler walk
-/// admits mesh type 1, shadow objects included, and a transparency animation
-/// writes their slot through the programmable colour rate, so a character's
-/// slot-0 fade fades its shadow with it.
+/// A shadow object's programmable rate, each slot taken once. The auto-rate
+/// manager's handler walk admits shadow objects, so a character's fade fades
+/// its shadow with it. A posed node already holds the actor's or its own named
+/// alpha, which is not applied again, and a named object rate replaces the
+/// actor rate for that object.
 fn shadow_programmable_rate(
     placement: Option<&LivePlacement<'_>>,
+    ordinal: Option<u32>,
     pose_node: Option<usize>,
     fallback: [f32; 4],
 ) -> [f32; 4] {
     let Some(live) = placement else {
         return fallback;
     };
-    let mut rate = live.shadow_colour_rate;
-    if let Some(posed) = pose_node
-        .map(|node| live.pose.node(node))
-        .filter(|node| node.colour_rate_written)
-    {
-        let own = posed.effective_colour_rate();
-        for lane in 0..4 {
-            rate[lane] *= own[lane];
-        }
-    }
-    rate
+    lighting_colour_rate(placement, ordinal, pose_node, live.shadow_colour_rate)
 }
 
 /// A pose uses local indices in one actual FSS tree. Concatenated ordinals
@@ -10519,8 +10515,6 @@ fn shade_only_content(
     build: &mut PackageBuild,
 ) -> io::Result<()> {
     let started = std::time::Instant::now();
-    let shadow_colour_rate =
-        placement.map_or(colour_rate, |placement| placement.shadow_colour_rate);
     let plan = build
         .plan
         .take()
@@ -10540,12 +10534,15 @@ fn shade_only_content(
     build.colour_scratch = scratch;
     build.plan = Some(plan);
     written?;
+    // A shadow takes the rate a full write gives it, so a faded shadow node
+    // stays faded.
     for shadow in &mut build.shadows {
-        shadow.programmable_colour_rate = shadow_colour_rate;
         let node = shadow
             .records
             .first()
             .and_then(|record| build.shade.pose_nodes.get(*record).copied().flatten());
+        shadow.programmable_colour_rate =
+            shadow_programmable_rate(placement, shadow.ordinal, node, colour_rate);
         if let Some(flags) = object_persistence_flags(placement, node) {
             shadow.framebuffer_alpha_msb = flags & 2 != 0;
         }
@@ -11124,6 +11121,7 @@ fn write_posed_content(
             stored_colours: &stored_colours,
             object_states: &object_states,
             node_world: &node_world,
+            node_ordinal: &node_ordinal,
             node_mask: &node_mask,
             node_tree_fog: &node_tree_fog,
             node_matrix: &node_matrix,
@@ -11152,6 +11150,8 @@ struct WriteItems<'a, 'data> {
     stored_colours: &'a [Vec<[u8; 4]>],
     object_states: &'a [Option<materials::ObjectLightState>],
     node_world: &'a BTreeMap<(usize, usize), [f32; 3]>,
+    /// Each FSS node's concatenated ordinal across the package's trees.
+    node_ordinal: &'a BTreeMap<(usize, usize), u32>,
     node_mask: &'a BTreeMap<(usize, usize), u32>,
 
     node_tree_fog: &'a BTreeMap<(usize, usize), bool>,
@@ -11250,6 +11250,7 @@ fn write_item_rows<const PROBE: bool>(
         stored_colours,
         object_states,
         node_world,
+        node_ordinal,
         node_mask,
         node_tree_fog,
         node_matrix,
@@ -11826,6 +11827,7 @@ fn write_item_rows<const PROBE: bool>(
                     .and_then(|parameters| usize::try_from(parameters.caster_node).ok()),
             );
             let shadow_key = tree.zip(node);
+            let shadow_ordinal = shadow_key.and_then(|key| node_ordinal.get(&key).copied());
             let shadow_position = shadow_key
                 .and_then(|key| node_world.get(&key).copied())
                 .unwrap_or([0.0; 3]);
@@ -11906,9 +11908,11 @@ fn write_item_rows<const PROBE: bool>(
                         .map_or(package.position[1], |live| live.root.world[1][3]),
                     programmable_colour_rate: shadow_programmable_rate(
                         placement,
+                        shadow_ordinal,
                         attachment_pose_node(placement, instance.attachment, segments),
                         package.colour_rate,
                     ),
+                    ordinal: shadow_ordinal,
                 },
                 sphere_center,
                 content_limits().triangles,

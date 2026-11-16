@@ -207,6 +207,123 @@ fn lighting_composes_renderer_rates_and_extra_alpha_once() -> io::Result<()> {
     Ok(())
 }
 
+/// A colour-lane rewrite gives a retained shadow the rate the full write
+/// gives it, so a shadow node faded to zero stays hidden.
+#[test]
+fn a_colour_lane_rewrite_keeps_a_faded_shadow_faded() -> io::Result<()> {
+    let root = lycoris_assets::transform::translated_root([0.0; 3])?;
+    let mut poses = lycoris_render::published::PublishedPoses::default();
+    let index = poses.push_stored()?;
+    poses.apply_node_alphas(index, 3, &[(0, 1.0), (1, 1.0), (2, 0.0)])?;
+    let pose = poses
+        .get(index)
+        .ok_or_else(|| other("the faded pose is missing"))?;
+    let live = LivePlacement {
+        root,
+        pose,
+        page: 0,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    };
+    let full = shadow_programmable_rate(Some(&live), Some(2), Some(2), [1.0; 4]);
+    assert_eq!(full, [1.0, 1.0, 1.0, 0.0]);
+    let mut retained = build(0, 3, 1, 1);
+    retained.colours = vec![Vec::new()];
+    retained.shade.complete = true;
+    retained.shade.shaded = vec![false];
+    retained.shade.pose_nodes = vec![Some(2)];
+    retained.shade.instances = vec![0];
+    retained.shade.stored = vec![[128; 4]; 3];
+    retained.shade.normals = vec![[0.0; 3]; 3];
+    retained.shadows[0].records = vec![0];
+    retained.shadows[0].ordinal = Some(2);
+    let context = ContentContext::new(SceneOptions::default(), None);
+    shade_only_content(Some(&live), &context, [1.0; 4], &mut retained)?;
+    assert_eq!(
+        retained.shadows[0].programmable_colour_rate, full,
+        "a colour-lane rewrite gives the shadow the rate a full write does"
+    );
+    assert!(retained.shadows[0].framebuffer_alpha_msb);
+    shade_only_content(None, &context, [0.25; 4], &mut retained)?;
+    assert_eq!(retained.shadows[0].programmable_colour_rate, [0.25; 4]);
+    Ok(())
+}
+
+/// Each programmable slot multiplies a shadow's rate once, and a named object
+/// rate replaces the actor rate for that object.
+#[test]
+fn a_shadow_takes_each_programmable_slot_once() -> io::Result<()> {
+    let root = lycoris_assets::transform::translated_root([0.0; 3])?;
+    let mut poses = lycoris_render::published::PublishedPoses::default();
+    let faded = poses.push_stored()?;
+    poses.apply_alpha(faded, 3, 0.5)?;
+    let named = poses.push_stored()?;
+    poses.apply_node_alphas(named, 3, &[(0, 0.5), (1, 0.5), (2, 1.0)])?;
+    let faded = poses
+        .get(faded)
+        .ok_or_else(|| other("the faded pose is missing"))?;
+    let named = poses
+        .get(named)
+        .ok_or_else(|| other("the named pose is missing"))?;
+    let live = LivePlacement {
+        root,
+        pose: faded,
+        page: 0,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0, 1.0, 1.0, 0.5],
+    };
+    assert_eq!(
+        shadow_programmable_rate(Some(&live), None, Some(2), [1.0; 4]),
+        [1.0, 1.0, 1.0, 0.5],
+        "the actor's alpha is already in the posed node"
+    );
+    let mut sampled = lycoris_render::pose::ScenePose::stored();
+    sampled.set_node_colour_rate(0x200, 3, 2, [1.0, 1.0, 1.0, 0.25])?;
+    let slot0 = LivePlacement {
+        pose: &sampled,
+        ..live
+    };
+    assert_eq!(
+        shadow_programmable_rate(Some(&slot0), None, Some(2), [1.0; 4]),
+        [1.0, 1.0, 1.0, 0.125],
+        "a sampled slot-0 rate and the actor's slots multiply once each"
+    );
+    let stored = lycoris_render::pose::ScenePose::stored();
+    let unposed = LivePlacement {
+        pose: &stored,
+        ..live
+    };
+    assert_eq!(
+        shadow_programmable_rate(Some(&unposed), None, Some(2), [1.0; 4]),
+        [1.0, 1.0, 1.0, 0.5]
+    );
+    let rows = [lycoris_engine::session::NodeColourRatePresentation {
+        node: 2,
+        value: [1.0; 4],
+    }];
+    let restored = LivePlacement {
+        pose: named,
+        node_colour_rates: &rows,
+        ..live
+    };
+    assert_eq!(
+        shadow_programmable_rate(Some(&restored), Some(2), Some(2), [1.0; 4]),
+        [1.0; 4],
+        "a named object rate replaces the actor rate for its shadow"
+    );
+    assert_eq!(
+        shadow_programmable_rate(Some(&restored), Some(0), Some(0), [1.0; 4]),
+        [1.0, 1.0, 1.0, 0.5]
+    );
+    assert_eq!(
+        shadow_programmable_rate(None, Some(2), Some(2), [0.25; 4]),
+        [0.25; 4]
+    );
+    Ok(())
+}
+
 #[test]
 fn a_global_alpha_cap_change_invalidates_the_picture_content_word() {
     let mut packet = crate::playback::FramePacket::default();
@@ -601,6 +718,7 @@ fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBu
             probe_y_offset: 0.0,
             root_local_y: 0.0,
             programmable_colour_rate: [1.0; 4],
+            ordinal: None,
         });
         build.sphere_centers.push([0.0; 3]);
     }

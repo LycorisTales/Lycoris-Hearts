@@ -201,6 +201,7 @@ fn caster(probe_y_offset: f32, root_local_y: f32) -> crate::scene_pass::Retained
         probe_y_offset,
         root_local_y,
         programmable_colour_rate: [1.0; 4],
+        ordinal: None,
     }
 }
 
