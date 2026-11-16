@@ -562,6 +562,8 @@ pub struct NativeSoundBankRecovery {
 /// Immutable checkpoint of the audio crate's sequence, sound and voice driver.
 /// Advancing clones its numeric state and consumes an existing clock credit;
 /// mutable provider caches and devices cannot influence this result.
+/// Folded words must never change after construction: the BGM service names a
+/// sealed owner by its Arc and does not re-hash it.
 pub trait NativeSoundWork: fmt::Debug + Send + Sync {
     fn profile(&self) -> &NativeSoundProfile;
     fn iop_frame(&self) -> u64;
