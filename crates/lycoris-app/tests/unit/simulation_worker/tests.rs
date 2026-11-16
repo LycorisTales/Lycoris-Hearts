@@ -306,6 +306,7 @@ fn preparing_worker_with_payload(
         capture_hold: None,
         window_capture_holds: VecDeque::new(),
         window_capture_fast_forward_lead: None,
+        scripted_pad: Vec::new(),
         awaiting_capture: None,
         capture_hold_started: None,
         capture_holds_released: 0,
@@ -1086,4 +1087,26 @@ fn reset_title_transport_refuses_a_world_without_a_reset_receipt() -> io::Result
         PlaybackPhase::Failed { .. }
     ));
     Ok(())
+}
+
+#[test]
+fn scheduled_pad_edges_land_on_the_entry_tick() {
+    let schedule = [(209_240, 0x0008, [128; 4]), (209_244, 0, [128; 4])];
+    let before = scheduled_pad(&schedule, 209_239);
+    assert_eq!((before.held, before.pressed, before.released), (0, 0, 0));
+    assert!(before.connected);
+    let press = scheduled_pad(&schedule, 209_240);
+    assert_eq!(
+        (press.held, press.pressed, press.released),
+        (0x0008, 0x0008, 0)
+    );
+    let held = scheduled_pad(&schedule, 209_241);
+    assert_eq!((held.held, held.pressed, held.released), (0x0008, 0, 0));
+    let release = scheduled_pad(&schedule, 209_244);
+    assert_eq!(
+        (release.held, release.pressed, release.released),
+        (0, 0, 0x0008)
+    );
+    let cross = scheduled_pad(&[(5, 0x4000, [128, 0, 128, 128])], 5);
+    assert_eq!((cross.pressure[6], cross.sticks[1]), (255, 0));
 }

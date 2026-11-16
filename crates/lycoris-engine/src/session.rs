@@ -4608,6 +4608,12 @@ impl PlaybackSession {
             self.pending_pad_state = Some(pad);
         }
     }
+    /// A scheduled sample owns this Run's pad: input the host queued since
+    /// the last Run is dropped. The Settings release gates still apply.
+    pub fn replace_pad_state(&mut self, pad: crate::pad::Ps2PadState) {
+        self.pending_pad_state = None;
+        self.set_pad_state(pad);
+    }
     /// Focus/pause boundary: discard pending edges and release persistent held
     /// input at the next Sync, where it is a recorded input like any other.
     pub fn flush_pad_state(&mut self) {

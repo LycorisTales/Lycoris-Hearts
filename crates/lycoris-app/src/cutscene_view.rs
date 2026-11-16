@@ -753,6 +753,13 @@ impl PlaybackRuntime {
             .map_err(|error| error.to_string())
     }
 
+    /// A verification pad schedule the simulation applies at exact Runs.
+    pub fn set_scripted_pad(&self, schedule: Vec<(u64, u16, [u8; 4])>) -> Result<(), String> {
+        self.simulation
+            .set_scripted_pad(schedule)
+            .map_err(|error| error.to_string())
+    }
+
     /// Fit to window: the picture's extent past the camera's window.
     pub fn set_view_extent(&self, extent: [f32; 2]) {
         self.simulation.set_view_extent(extent);
