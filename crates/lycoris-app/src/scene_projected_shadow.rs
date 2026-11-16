@@ -647,11 +647,9 @@ impl ScenePass {
                         let x1 = (bounds.maximum[0] as u32).min(scissor[0] + scissor[2]);
                         let y1 = (bounds.maximum[1] as u32).min(scissor[1] + scissor[3]);
                         let rect = [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)];
-                        let bytes = u64::from(rect[2])
-                            * u64::from(rect[3])
-                            * u64::from(self.sample_count)
-                            * ordered_alpha::gpu::SOURCE_RECORD_BYTES;
-                        (bytes <= ordered_alpha::gpu::SOURCE_BYTES).then_some(rect)
+                        ordered_alpha::gpu::footprint_source_bytes(rect)
+                            .is_some_and(|bytes| bytes <= ordered_alpha::gpu::SOURCE_BYTES)
+                            .then_some(rect)
                     });
                     match (rect, units.last_mut()) {
                         // No fragment inside the scissor: it draws nothing.

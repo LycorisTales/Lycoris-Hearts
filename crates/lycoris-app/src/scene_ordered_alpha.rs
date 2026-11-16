@@ -915,11 +915,7 @@ fn plan(
                     continue;
                 }
                 gpu::validate_rect(rect, size)?;
-                let source_bytes = u64::from(rect[2])
-                    .checked_mul(u64::from(rect[3]))
-                    .and_then(|n| {
-                        n.checked_mul(u64::from(scene.sample_count) * gpu::SOURCE_RECORD_BYTES)
-                    })
+                let source_bytes = gpu::footprint_source_bytes(rect)
                     .ok_or_else(|| other("ordered Alpha primitive footprint size overflow"))?;
                 if source_bytes > gpu::SOURCE_BYTES {
                     fallbacks[1] += 1;

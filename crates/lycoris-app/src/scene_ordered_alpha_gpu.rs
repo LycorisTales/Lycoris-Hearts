@@ -27,6 +27,15 @@ pub(crate) const SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 /// Every sample of a pixel then replays the same sources, and a sample whose
 /// masks and starting colour repeat the previous sample's takes its result.
 pub(crate) const SOURCE_RECORD_BYTES: u64 = 8;
+
+/// The source-arena bytes one primitive's footprint fills: one record per
+/// pixel at any sample count. `None` when the size overflows.
+pub(crate) fn footprint_source_bytes(rect: [u32; 4]) -> Option<u64> {
+    u64::from(rect[2])
+        .checked_mul(u64::from(rect[3]))?
+        .checked_mul(SOURCE_RECORD_BYTES)
+}
+
 /// Per-primitive flatten rows of the projected collector, by its instance
 /// ordinal. A grouped draw's primitives share one record and thus one light.
 pub(crate) const PROJECTED_ROWS: &str = "ordered_projected.rows[instance_ordinal]";
@@ -98,11 +107,7 @@ pub(crate) fn plan_batches(
     let mut result: Vec<BatchPlan> = Vec::new();
     for (index, &footprint) in footprints.iter().enumerate() {
         validate_rect(footprint.rect, size)?;
-        let records = u64::from(footprint.rect[2])
-            .checked_mul(u64::from(footprint.rect[3]))
-            .ok_or_else(|| error("ordered Alpha footprint size overflow"))?;
-        let bytes = records
-            .checked_mul(SOURCE_RECORD_BYTES)
+        let bytes = footprint_source_bytes(footprint.rect)
             .ok_or_else(|| error("ordered Alpha source size overflow"))?;
         if bytes > budget {
             return Err(error(
