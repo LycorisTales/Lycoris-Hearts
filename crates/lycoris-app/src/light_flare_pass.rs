@@ -5,11 +5,19 @@
 use crate::pass_timing::{TimedPass, TimedPasses};
 use egui_wgpu::wgpu;
 use lycoris_engine::world::background_environment::LightState;
+use lycoris_engine::world::global_visual::{DRAW_HEIGHT, DRAW_WIDTH};
 use lycoris_render::view::{CanvasExtent, FIT_EXTENSION_MAX};
 use std::io;
 
 /// Level k is (256 >> k)^2.
 const LEVEL_SIZES: [u32; 5] = [256, 128, 64, 32, 16];
+
+/// Console pixels per level-0 texel: the 576x416 draw buffer squashed to 256².
+/// The shaders hold the same values.
+const NATIVE_PER_TEXEL: [f32; 2] = [
+    DRAW_WIDTH as f32 / LEVEL_SIZES[0] as f32,
+    DRAW_HEIGHT as f32 / LEVEL_SIZES[0] as f32,
+];
 
 /// The texel grid `[width, height]` level 0 spreads over the picture; level
 /// k is this shifted right by k. The 576x416 window squashes into 256²; a Fit
@@ -774,7 +782,8 @@ impl LightFlarePass {
         let gain = settings.chain_gain() as f32;
         let masked = u32::from(settings.masked);
         let mut stages = Vec::new();
-        // Level 0 from the frame: UV (0.5,0.5)..(W+0.5,H+0.5) over 256².
+        // Level 0 from the frame: UV (0.5,0.5)..(W+0.5,H+0.5) in console
+        // pixels over 256², each console pixel read at its centre.
         stages.push(Params {
             scale: [
                 width as f32 / grid[0] as f32,
@@ -815,12 +824,16 @@ impl LightFlarePass {
                 ..Default::default()
             });
         }
-        // Level 0 stretched over the picture with UV 0..256.
+        // Level 0 stretched over the picture with UV 0..256. The GS evaluates
+        // UV at a console pixel's integer coordinate, half a console pixel
+        // before the picture pixel's centre.
+        let scale = [
+            grid[0] as f32 / width as f32,
+            grid[1] as f32 / height as f32,
+        ];
         stages.push(Params {
-            scale: [
-                grid[0] as f32 / width as f32,
-                grid[1] as f32 / height as f32,
-            ],
+            scale,
+            bias: [0, 1].map(|axis| 0.5 * scale[axis] - 0.5 / NATIVE_PER_TEXEL[axis]),
             origin: [x as f32, y as f32],
             limit: [grid[0] as f32 - 1.0, grid[1] as f32 - 1.0],
             alpha: settings.composite_alpha() as f32,

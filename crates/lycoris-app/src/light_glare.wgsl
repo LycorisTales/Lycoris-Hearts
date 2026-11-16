@@ -42,9 +42,15 @@ fn load(level: u32, point: vec2<i32>, size: vec2<f32>) -> vec4<i32> {
     return vec4<i32>(round(clamp(texel, vec4(0.0), vec4(1.0)) * 255.0));
 }
 
+// Console pixels per level-0 texel: the 576x416 draw buffer squashed to 256².
+const NATIVE_PER_TEXEL = vec2(576.0 / 256.0, 416.0 / 256.0);
+
 // Full-picture stretch with UV 0..size and no half-texel offset; GS bilinear.
+// The GS evaluates UV at a console pixel's integer coordinate, half a
+// console pixel before the picture pixel's centre.
 fn sample_level(level: u32, size: vec2<f32>, pixel: vec2<f32>) -> vec4<i32> {
-    let texel = pixel * size / params.size - 0.5;
+    let natives = size * exp2(f32(level)) * NATIVE_PER_TEXEL;
+    let texel = ((pixel + 0.5) / params.size * natives - 0.5) * size / natives - 0.5;
     let lower = vec2<i32>(floor(texel));
     let weight = vec2<i32>(floor(fract(texel) * 16.0));
     let inverse = vec2(16) - weight;
@@ -60,7 +66,6 @@ fn sample_level(level: u32, size: vec2<f32>, pixel: vec2<f32>) -> vec4<i32> {
     let stored = textureLoad(destination, vec2<i32>(position.xy), GS_SAMPLE_INDEX);
     var cd = vec3<i32>(round(clamp(stored.rgb, vec3(0.0), vec3(1.0)) * 255.0));
     var ad = i32(round(clamp(stored.a, 0.0, 1.0) * 255.0));
-    // UV at the pixel's integer coordinate, as the GS evaluates a sprite.
     let pixel = position.xy - 0.5 - params.origin;
     let colour = vec3<i32>(params.colour.rgb);
     for (var i = 0u; i < params.count; i++) {
