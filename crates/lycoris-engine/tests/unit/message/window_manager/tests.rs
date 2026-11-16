@@ -326,6 +326,50 @@ fn warp_result_uses_authored_selected_id_and_cancel_is_independent() {
     assert_eq!(blocked.result, 1, "config flag 787 preempts the cursor");
 }
 
+/// The world display adopts its base and goal icons at frame-in and publishes
+/// them with the map; a later seed leaves the open display alone.
+#[test]
+fn world_warp_publishes_the_icons_it_opened_with() {
+    let region = super::super::warp::WarpRegion {
+        points: vec![super::super::warp::WarpPoint {
+            id: 20,
+            map: 43,
+            x: 40,
+            y: 7,
+            radius: 1,
+            kind: 5,
+            bearing: 0,
+            floor: 0,
+            arrow: 0,
+            cover: 0,
+        }],
+        name_rmf: std::sync::Arc::from(Vec::new()),
+    };
+    let icons = super::super::warp::WarpIcons::new(&region, 500, [0, 0, 20, 0]);
+    assert!(icons.slots[2].is_some());
+    let mut manager = field_manager();
+    manager.set_warp_icons_seed(icons);
+    manager.set_warp_region(Some(region), Vec::new(), vec![None]);
+    assert!(manager.send(0, 18, message::START, None));
+    manager.set_warp_session(500, false, false);
+    assert!(manager.send(0, 18, message::OPEN, None));
+    let mut published = None;
+    for tick in 1..=30 {
+        step(&mut manager, tick, 1.0, None);
+        published = manager.publish().warp;
+        if published.is_some() {
+            break;
+        }
+    }
+    assert_eq!(published.expect("the world map is on").icons, icons);
+    manager.set_warp_icons_seed(super::super::warp::WarpIcons::EMPTY);
+    assert_eq!(
+        manager.publish().warp.map(|warp| warp.icons),
+        Some(icons),
+        "the icons are built when the display opens"
+    );
+}
+
 #[test]
 fn warp_checkpoint_and_digest_preserve_pending_name_and_cursor() {
     let mut manager = field_manager();

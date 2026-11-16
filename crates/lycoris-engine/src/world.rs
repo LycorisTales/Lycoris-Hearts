@@ -11322,10 +11322,10 @@ impl World {
     }
 
     /// The warp display's region data (other-data block 8 points and names, the
-    /// admitted ids and the town/castle base) for the current location code,
-    /// which the warp window's init and frame-in read. `strict_command` is the
-    /// dispatch that asked for it, whose Strict policy refuses a missing
-    /// region.
+    /// admitted ids, the town/castle base and the world display's base and goal
+    /// icons) for the current location code, which the warp window's init and
+    /// frame-in read. `strict_command` is the dispatch that asked for it, whose
+    /// Strict policy refuses a missing region.
     fn install_warp_region(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -11442,6 +11442,18 @@ impl World {
                 base
             });
         self.messages.windows.set_warp_base_seed(base);
+        let icons = source_region
+            .as_ref()
+            .filter(|_| region_number == Some(1))
+            .map_or(crate::message::warp::WarpIcons::EMPTY, |points| {
+                let seed = self.session_seed.as_ref();
+                crate::message::warp::WarpIcons::new(
+                    points,
+                    seed.map_or(0, |seed| seed.state.config.warp_location_code()),
+                    seed.map_or([0; 4], |seed| seed.state.config.map_icon_targets()),
+                )
+            });
+        self.messages.windows.set_warp_icons_seed(icons);
         self.messages
             .windows
             .set_warp_region(source_region, selected, names);

@@ -3868,6 +3868,8 @@ impl Presenter {
                         origin_point: 0,
                         navigable_mask: 0,
                         animation_clock_bits: 0,
+                        // The camp map's own icons are drawn with its marks.
+                        icons: lycoris_engine::message::warp::WarpIcons::EMPTY,
                     };
                     let before = composed.items.len();
                     let mark = overlay_mark(&composed);

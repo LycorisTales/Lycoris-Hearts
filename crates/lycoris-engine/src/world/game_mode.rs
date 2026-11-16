@@ -251,6 +251,9 @@ pub struct MapIcon {
     pub anim: u16,
     pub position: [i16; 2],
     pub floor: i8,
+    /// The point record it was made from. Each icon is its own window, made
+    /// in record order, and at their shared depth a later one draws on top.
+    pub record: u32,
 }
 
 impl MapIcon {
@@ -269,6 +272,50 @@ impl MapIcon {
             castle
         };
         (setup, anim)
+    }
+
+    /// The two base icons, the main goal and the sub goal, by record order.
+    /// A kind-4 record fills the first base slot when its id is the first
+    /// target, otherwise the second base slot when its id is the second; kinds
+    /// 5 and 6 keep their first match. Id 0 never matches.
+    #[must_use]
+    pub fn select(
+        points: &[crate::message::warp::WarpPoint],
+        targets: [u32; 4],
+    ) -> [Option<Self>; 4] {
+        let mut icons: [Option<Self>; 4] = [None; 4];
+        for (record, point) in points.iter().enumerate() {
+            let id = u32::from(point.id);
+            if id == 0 {
+                continue;
+            }
+            let slot = match point.kind {
+                4 if icons[0].is_none() && id == targets[0] => 0,
+                4 if icons[1].is_none() && id == targets[1] => 1,
+                5 if icons[2].is_none() && id == targets[2] => 2,
+                6 if icons[3].is_none() && id == targets[3] => 3,
+                _ => continue,
+            };
+            let (setup, anim) = Self::ids(slot, point.map);
+            icons[slot] = Some(Self {
+                setup,
+                anim,
+                position: [point.x, point.y],
+                floor: point.floor,
+                record: u32::try_from(record).unwrap_or(u32::MAX),
+            });
+        }
+        icons
+    }
+
+    /// The present icons with their slots, in drawing order: the order their
+    /// windows were made, which is record order.
+    #[must_use]
+    pub fn draw_order(icons: &[Option<Self>; 4]) -> [Option<(usize, Self)>; 4] {
+        let mut order: [Option<(usize, Self)>; 4] =
+            std::array::from_fn(|slot| icons[slot].map(|icon| (slot, icon)));
+        order.sort_unstable_by_key(|entry| entry.map_or(u32::MAX, |(_, icon)| icon.record));
+        order
     }
 }
 
@@ -336,31 +383,7 @@ impl MapCamp {
                 wrap(tau - (yaw + bearing)).to_bits()
             }),
         });
-        // The four icon windows take the first matching kind-4/5/6 record.
-        let mut icons = [None; 4];
-        for (slot, (kind, target)) in [
-            (4u8, targets[0]),
-            (4, targets[1]),
-            (5, targets[2]),
-            (6, targets[3]),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            icons[slot] = points
-                .points
-                .iter()
-                .find(|point| point.kind == kind && point.id != 0 && u32::from(point.id) == target)
-                .map(|point| {
-                    let (setup, anim) = MapIcon::ids(slot, point.map);
-                    MapIcon {
-                        setup,
-                        anim,
-                        position: [point.x, point.y],
-                        floor: point.floor,
-                    }
-                });
-        }
+        let icons = MapIcon::select(&points.points, targets);
 
         let mut warp_icons = [None; 24];
         // With flag 0x313 clear, every kind-1 record (in record order) whose id
@@ -429,6 +452,7 @@ impl MapCamp {
                     fold(u32::from(icon.position[0] as u16));
                     fold(u32::from(icon.position[1] as u16));
                     fold(icon.floor as u32);
+                    fold(icon.record);
                 }
                 None => fold(u32::MAX),
             }
