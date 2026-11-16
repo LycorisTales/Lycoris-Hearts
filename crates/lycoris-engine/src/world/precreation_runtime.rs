@@ -9,7 +9,8 @@ use crate::{
         PrecreatedSourceTable,
         modifiers::{
             ModifierModelLayout, PreparedNativeModifierRow, native_failed_row_reached_prefix,
-            prepare_native_modifier_row,
+            native_retained_row_fails, prepare_native_modifier_row,
+            prepare_retained_native_modifier_row,
         },
     },
 };
@@ -129,6 +130,13 @@ impl World {
             .and_then(|actor| actor.animation.precreated_sources[usize::from(slot)].clone())
             .map_or_else(|| PrecreatedSourceTable::new(source.clone()), Ok)?;
         let mut binding_model = model;
+        let kept: Vec<Option<Vec<Option<usize>>>> = (0..table.rows().len())
+            .map(|index| {
+                table
+                    .row_bound_targets(index)
+                    .map(<[Option<usize>]>::to_vec)
+            })
+            .collect();
         table.prepare_mode2_native(|index, _offset, retained| {
             let address = ClipAddress { disk: file.disk, set, index: index as u32, slot };
             let Some(tracks) = assets.retained_animation_binding_tracks(address, retained.clone())? else {
@@ -137,6 +145,24 @@ impl World {
             let Some(flags) = assets.retained_animation_controller_flags(address, retained.clone())? else {
                 return Ok(None);
             };
+            if let Some(kept) = kept.get(index).and_then(Option::as_deref) {
+                // A row created before keeps its bound nodes; nothing is
+                // searched again.
+                if native_retained_row_fails(&binding_model, &tracks, kept, false) {
+                    return Ok(None);
+                }
+                let row = prepare_retained_native_modifier_row(&binding_model, &tracks, kept,
+                    &layout, &texture_layout, &collision_layout, false)
+                    .map_err(|reason| crate::accuracy::UnsupportedBehavior::new("AM05",
+                        format!("actor slot {} cached slot {slot} row {index} create controllers: {reason}", id.index), self.tick).into_error())?;
+                if let Some(kind) = missing_reached_metadata(&row,
+                    metadata_present, texture_present, collision_present) {
+                    return Err(crate::accuracy::UnsupportedBehavior::new("AM05",
+                        format!("actor slot {} cached slot {slot} row {index} lacks selected-model {kind} metadata", id.index),
+                        self.tick).into_error());
+                }
+                return Ok(Some((row, flags)));
+            }
             if let Some((cursor, reached)) =
                 native_failed_row_reached_prefix(&binding_model, &tracks, false) {
                 if !reached.is_empty() {
@@ -192,6 +218,29 @@ impl World {
             }
         }
         Ok(true)
+    }
+
+    /// Bit 0x80 on a fresh mode 1 table pre-binds its rows against the
+    /// attached model, moving the model's name cursor as the lookups go.
+    pub(super) fn prebind_precreated_rows(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        slot: u8,
+    ) -> io::Result<()> {
+        AnimationDriver::prepare_colour_model(&mut self.actors, assets, id)?;
+        let Some(actor) = self.actors.get_mut(id) else {
+            return Ok(());
+        };
+        let animation = &mut actor.animation;
+        let (Some(model), Some(table)) = (
+            animation.colours.as_mut(),
+            animation.precreated_sources[usize::from(slot)].as_mut(),
+        ) else {
+            return Ok(());
+        };
+        table.prebind(|name, hash| model.search_node(name, hash));
+        Ok(())
     }
 }
 

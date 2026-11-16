@@ -178,6 +178,28 @@ pub fn native_failed_row_cursor(
     native_failed_row_reached_prefix(model, tracks, sub).map(|(cursor, _)| cursor)
 }
 
+/// Whether creating a row on its kept nodes stops at a channel with no
+/// allocation arm.
+pub fn native_retained_row_fails(
+    model: &ModelColourState,
+    tracks: &[ColourControllerTrack],
+    kept: &[Option<usize>],
+    sub: bool,
+) -> bool {
+    let mut candidate = model.clone();
+    candidate.bind_retained_tracks(tracks, kept, sub);
+    let entries = if sub {
+        candidate.sub_entries
+    } else {
+        candidate.main_entries
+    };
+    entries.unwrap_or_default().iter().any(|entry| {
+        let type_id = tracks[entry.track].channels[entry.channel].type_id;
+        entry.interface != ControllerInterface::Absent
+            && (type_id == 84 || !(0..=336).contains(&type_id))
+    })
+}
+
 /// Build name/target bindings without mutating the active handler. Only
 /// modifier branches with an exact decoded IDOM owner become qualified; all
 /// other unowned interfaces and collision targets remain typed refusals.
@@ -191,6 +213,50 @@ pub fn prepare_native_modifier_row(
 ) -> Result<PreparedNativeModifierRow, &'static str> {
     let mut candidate = model.clone();
     candidate.bind_tracks(tracks, sub);
+    qualify_native_row(
+        model,
+        candidate,
+        tracks,
+        layout,
+        texture_layout,
+        collision_layout,
+        sub,
+    )
+}
+
+/// A row created again binds the nodes it kept; nothing is searched and the
+/// cursor stays.
+pub fn prepare_retained_native_modifier_row(
+    model: &ModelColourState,
+    tracks: &[ColourControllerTrack],
+    kept: &[Option<usize>],
+    layout: &ModifierModelLayout,
+    texture_layout: &TextureModifierLayout,
+    collision_layout: &CollisionControllerLayout,
+    sub: bool,
+) -> Result<PreparedNativeModifierRow, &'static str> {
+    let mut candidate = model.clone();
+    candidate.bind_retained_tracks(tracks, kept, sub);
+    qualify_native_row(
+        model,
+        candidate,
+        tracks,
+        layout,
+        texture_layout,
+        collision_layout,
+        sub,
+    )
+}
+
+fn qualify_native_row(
+    model: &ModelColourState,
+    mut candidate: ModelColourState,
+    tracks: &[ColourControllerTrack],
+    layout: &ModifierModelLayout,
+    texture_layout: &TextureModifierLayout,
+    collision_layout: &CollisionControllerLayout,
+    sub: bool,
+) -> Result<PreparedNativeModifierRow, &'static str> {
     let (mut entries, targets) = if sub {
         (
             candidate.sub_entries.take().unwrap(),

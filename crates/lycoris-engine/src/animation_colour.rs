@@ -749,33 +749,66 @@ impl ModelColourState {
     pub fn bind_tracks(&mut self, tracks: &[ColourControllerTrack], sub: bool) {
         let mut targets = Vec::with_capacity(tracks.len());
         for track in tracks {
-            if !track.lookup_name {
-                targets.push(None);
-                continue;
-            }
-            let hash = if track.name_hash == 0 {
-                native_name_hash(&track.name)
+            let found = if track.lookup_name {
+                self.search_node(&track.name, track.name_hash)
             } else {
-                track.name_hash
+                None
             };
-            let start = self
-                .name_cursor
-                .min(self.layout.nodes.len().saturating_sub(1));
-            let found = (start..self.layout.nodes.len()).chain(0..start).find(|&i| {
-                let node = &self.layout.nodes[i];
-                node.name_hash == hash && native_name_equal(&track.name, &node.name)
-            });
-            if let Some(i) = found {
-                self.name_cursor = i;
-            }
             targets.push(found);
         }
+        self.install_bound_tracks(tracks, targets, sub, false);
+    }
+
+    /// One cached name search from the cursor, wrapping; a hit moves the
+    /// cursor to the node found.
+    pub fn search_node(&mut self, name: &[u8; TRACK_NAME_BYTES], name_hash: u32) -> Option<usize> {
+        let hash = if name_hash == 0 {
+            native_name_hash(name)
+        } else {
+            name_hash
+        };
+        let start = self
+            .name_cursor
+            .min(self.layout.nodes.len().saturating_sub(1));
+        let found = (start..self.layout.nodes.len()).chain(0..start).find(|&i| {
+            let node = &self.layout.nodes[i];
+            node.name_hash == hash && native_name_equal(name, &node.name)
+        });
+        if let Some(i) = found {
+            self.name_cursor = i;
+        }
+        found
+    }
+
+    /// Binds a row's tracks to the nodes it kept from its first creation or
+    /// pre-bind. Nothing is searched, so the cursor stays; a looked-up track
+    /// that kept no node gets no controllers.
+    pub fn bind_retained_tracks(
+        &mut self,
+        tracks: &[ColourControllerTrack],
+        kept: &[Option<usize>],
+        sub: bool,
+    ) {
+        let targets = (0..tracks.len())
+            .map(|index| kept.get(index).copied().flatten())
+            .collect();
+        self.install_bound_tracks(tracks, targets, sub, true);
+    }
+
+    fn install_bound_tracks(
+        &mut self,
+        tracks: &[ColourControllerTrack],
+        targets: Vec<Option<usize>>,
+        sub: bool,
+        retained: bool,
+    ) {
+        let entries = build_controller_entries(tracks, &targets, sub, retained);
         if sub {
-            self.sub_entries = Some(build_controller_entries(tracks, &targets, sub));
+            self.sub_entries = Some(entries);
             self.sub_targets = Some(targets);
             self.sub_tracks = Some(tracks.to_vec());
         } else {
-            self.main_entries = Some(build_controller_entries(tracks, &targets, sub));
+            self.main_entries = Some(entries);
             self.main_targets = Some(targets);
             self.main_tracks = Some(tracks.to_vec());
         }
@@ -972,18 +1005,21 @@ fn build_controller_entries(
     tracks: &[ColourControllerTrack],
     targets: &[Option<usize>],
     sub: bool,
+    retained: bool,
 ) -> Vec<ControllerEntry> {
     let mut entries = Vec::new();
     for (track_index, track) in tracks.iter().enumerate() {
         let found = targets.get(track_index).copied().flatten();
         // Allocation is skipped for the entire track when its first selector
-        // is below E0 and the model name is absent.
+        // is below E0 and the model name is absent. A retained binding skips
+        // every looked-up track that kept no node.
         let skipped = found.is_none()
             && track.lookup_name
-            && track
-                .channels
-                .first()
-                .is_some_and(|channel| channel.selector < 0xe0);
+            && (retained
+                || track
+                    .channels
+                    .first()
+                    .is_some_and(|channel| channel.selector < 0xe0));
         for (channel_index, channel) in track.channels.iter().enumerate() {
             let interface = if skipped {
                 ControllerInterface::Absent

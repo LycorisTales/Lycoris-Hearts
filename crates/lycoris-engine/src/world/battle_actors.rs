@@ -2010,6 +2010,9 @@ impl World {
                 return Ok(());
             }
         }
+        if self.battle.plugins[&id].loader_status == 4 {
+            self.battle_loader_check_animation_precreate(assets, interpreter.as_deref_mut(), id)?;
+        }
         self.battle_loader_action_run(assets, interpreter, id)?;
         let ready = self.battle_loader_resources_ready(id);
         let stage = self.battle.plugins[&id].loader_action_stage;
@@ -2971,6 +2974,7 @@ impl World {
             {
                 return Ok(-1);
             }
+            self.battle_loader_check_animation_precreate(assets, interpreter.as_deref_mut(), id)?;
             let plugin = self
                 .battle
                 .plugins
