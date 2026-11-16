@@ -87,8 +87,9 @@ impl<'a> Kods<'a> {
     /// at or past the count, which answers -1 like the sentinel without
     /// reading the table. A packer that leaves trailing sentinel slots out of the count
     /// leaves those slots absent; the bytes after the table are payload, never
-    /// more pointers.
-    fn unbounded_address(&self, index: usize) -> io::Result<Option<u64>> {
+    /// more pointers. A caller that parsed only the head of a file bounds the
+    /// address against the file's own length.
+    pub fn unbounded_address(&self, index: usize) -> io::Result<Option<u64>> {
         if index >= self.count {
             return Ok(None);
         }

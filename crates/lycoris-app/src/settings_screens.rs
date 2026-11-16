@@ -369,6 +369,8 @@ pub(crate) enum OptionId {
     StickDeadzone,
     BattleCamera,
     TextFont,
+    /// What the save and load lists name each save by.
+    SavePlaceNames,
     /// The mods in the mods folder, each with its switch.
     Mods,
     /// Leaving Mods with switches changed while a game is loaded: restart
@@ -408,6 +410,7 @@ impl OptionId {
             Self::BackgroundInput => "background_input.title",
             Self::StickDeadzone => "stick_deadzone.title",
             Self::TextFont => "text_font.title",
+            Self::SavePlaceNames => "save_place_names.title",
             Self::Mods => "mods.title",
             Self::ModsRestart => "mods_restart.title",
             Self::ChangeGame => "change_game.title",
@@ -525,6 +528,7 @@ pub(crate) fn category_rows(
             let mut rows = vec![
                 CategoryRow::option(OptionId::BattleCamera),
                 CategoryRow::option(OptionId::TextFont),
+                CategoryRow::option(OptionId::SavePlaceNames),
                 // With a game or without one: changes apply at the next load.
                 CategoryRow::option(OptionId::Mods),
             ];
@@ -1284,6 +1288,13 @@ pub(crate) fn option_window(
                 )),
             )
         }
+        OptionId::SavePlaceNames => (
+            vec![
+                OptionRow::keyed("save_place_names.save_point"),
+                OptionRow::keyed("save_place_names.location"),
+            ],
+            Some(usize::from(app.save_place_names.location())),
+        ),
         OptionId::Mods => (mods_rows(&crate::mods_page::view()), None),
         OptionId::ModsRestart => (
             vec![
@@ -1589,6 +1600,14 @@ pub(crate) fn choose(
                 lycoris_render::font_glyphs::MessageFont::TektonPro
             };
             edit(SettingId::MessageFont);
+        }
+        OptionId::SavePlaceNames => {
+            app.save_place_names = if index == 1 {
+                crate::config::SavePlaceNames::Location
+            } else {
+                crate::config::SavePlaceNames::SavePoint
+            };
+            edit(SettingId::SavePlaceNames);
         }
         OptionId::Speakers
         | OptionId::Volume

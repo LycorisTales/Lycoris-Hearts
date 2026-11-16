@@ -199,3 +199,80 @@ fn preparation_bounds_reads_and_retains_attachment_order() -> io::Result<()> {
     assert_eq!(damaged.attachments()[1..], prepared.attachments()[1..]);
     Ok(())
 }
+
+/// One attachment read takes the slot table and that block, and answers as
+/// the whole-archive read does.
+#[test]
+fn one_attachment_read_takes_only_its_block() -> io::Result<()> {
+    struct Ranged {
+        bytes: Vec<u8>,
+        read: Cell<u64>,
+    }
+    impl AssetSource for Ranged {
+        fn indices(&self) -> Vec<DiskIndex> {
+            vec![DiskIndex(509)]
+        }
+        fn size(&self, disk: DiskIndex) -> io::Result<u64> {
+            if disk == DiskIndex(509) {
+                Ok(self.bytes.len() as u64)
+            } else {
+                Err(io::ErrorKind::NotFound.into())
+            }
+        }
+        fn read_range(&self, _: DiskIndex, offset: u64, length: u64) -> io::Result<Vec<u8>> {
+            self.read.set(self.read.get() + length);
+            let start = usize::try_from(offset).map_err(io::Error::other)?;
+            let end = usize::try_from(offset + length).map_err(io::Error::other)?;
+            self.bytes
+                .get(start..end)
+                .map(<[u8]>::to_vec)
+                .ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
+        }
+    }
+    let mut bytes = b"Kods".to_vec();
+    bytes.extend_from_slice(&10u32.to_le_bytes());
+    for value in [
+        u32::MAX,
+        0,
+        u32::MAX,
+        u32::MAX,
+        u32::MAX,
+        u32::MAX,
+        20,
+        u32::MAX,
+        u32::MAX,
+        100_000,
+    ] {
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    for payload in [*b"RBAD", *b"NAME"] {
+        bytes.extend_from_slice(b"SLZ\0");
+        for word in [4u32, 4, 0] {
+            bytes.extend_from_slice(&word.to_le_bytes());
+        }
+        bytes.extend_from_slice(&payload);
+    }
+    bytes.resize(8192, 0);
+    let source = Ranged {
+        bytes,
+        read: Cell::new(0),
+    };
+    let name = PreparedMapArchive::read_attachment_in_session(&source, 303, 6, 1 << 20, 64)?;
+    assert_eq!(name, Some(Some(b"NAME".to_vec())));
+    assert!(source.read.get() < 4096, "read {} bytes", source.read.get());
+    let whole = PreparedMapArchive::load_in_session(&source, 303, 1 << 20)?
+        .ok_or_else(|| io::Error::other("missing"))?;
+    for slot in [1, 2, 6, 9, 10] {
+        assert_eq!(
+            PreparedMapArchive::read_attachment_in_session(&source, 303, slot, 1 << 20, 64)?,
+            Some(whole.decode_attachment(slot, 64)?),
+            "slot {slot}"
+        );
+    }
+    assert!(PreparedMapArchive::read_attachment_in_session(&source, 303, 6, 1 << 20, 3).is_err());
+    assert!(whole.decode_attachment(6, 3).is_err());
+    assert!(PreparedMapArchive::read_attachment_in_session(&source, 303, 6, 100, 64).is_err());
+    let absent = PreparedMapArchive::read_attachment_in_session(&source, 304, 6, 1 << 20, 64)?;
+    assert_eq!(absent, None);
+    Ok(())
+}

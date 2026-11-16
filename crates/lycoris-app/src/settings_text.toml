@@ -304,6 +304,14 @@ unavailable_help = "Only available on the English version."
 missing_help = "Tekton Pro Bold is required to be installed for this feature."
 missing_ios_help = "Copy the Tekton Pro font files into the Fonts folder of Lycoris Tales in the Files app."
 
+# The place line of each save in the save and load lists.
+[save_place_names]
+title = "Save Place Names"
+save_point = "Default"
+save_point_help = "The default location name will be displayed."
+location = "Location"
+location_help = "The exact location name will be displayed."
+
 # A mod's description is its own (the `description` in its mod.toml).
 [mods]
 title = "Mods"

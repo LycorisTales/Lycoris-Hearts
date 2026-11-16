@@ -6,6 +6,7 @@ use crate::{
     save_load_surface::SaveLoadSurface,
 };
 use lycoris_engine::{
+    game_state::{CONFIG_BYTES, ConfigState},
     message::{
         save_load_window::{LoadChoice, Mode, SlotKind},
         window_manager::{SaveLoadHostRequestKind, SaveLoadRuntime},
@@ -36,9 +37,20 @@ fn receive<T>(receiver: &Reply<T>) -> io::Result<Option<Result<T, String>>> {
         )),
     }
 }
+
+/// The field map a native save image stands on; 0 when its config block
+/// cannot be read. Read whatever the place-name setting is, so switching it
+/// while the list is open names the new row too.
+fn saved_field_map(image: &[u8]) -> u32 {
+    use lycoris_formats::save::CONFIG_OFFSET;
+    image
+        .get(CONFIG_OFFSET..CONFIG_OFFSET + CONFIG_BYTES)
+        .and_then(|config| ConfigState::from_bytes(config).ok())
+        .map_or(0, |config| u32::from(config.field_map_and_stand().0))
+}
 pub struct FieldSaveMenu {
     page: SaveLoadPage,
-    font: Font,
+    font: std::sync::Arc<Font>,
     visual: SaveLoadVisualState,
     rows: Vec<RowMetadata>,
     io: SaveLoadIo,
@@ -85,9 +97,10 @@ impl FieldSaveMenu {
                 "Invalid game source",
             ));
         }
-        let font = Font::load(source.as_ref(), build, &Limits::default())?;
+        let font = std::sync::Arc::new(Font::load(source.as_ref(), build, &Limits::default())?);
         let mut page = SaveLoadPage::load(source.as_ref(), build)?;
         page.adapt_platform_text(&font)?;
+        page.set_game(path, build, font.clone());
         let opening = crate::save_load_fade::OpenFade::new()?;
         let fade_corners = opening.corners();
         Ok(Self {
@@ -171,6 +184,7 @@ impl FieldSaveMenu {
                         flags: b[0x5a],
                         party: std::array::from_fn(|i| word(0x5c + i * 4)),
                         kind: SlotKind::Ready,
+                        map: saved_field_map(b),
                     });
                     self.io.start(
                         sequence,
@@ -203,12 +217,12 @@ impl FieldSaveMenu {
                     let mut kinds=[SlotKind::Empty;99];
                     let mut completed=[false;99];
                     let mut saves=Vec::new();
-                    self.rows=(1..=99).map(|slot|RowMetadata{slot,playtime:0,level:0,progress:0,flags:0,party:[0;5],kind:SlotKind::Empty}).collect();
+                    self.rows=(1..=99).map(|slot|RowMetadata{slot,playtime:0,level:0,progress:0,flags:0,party:[0;5],kind:SlotKind::Empty,map:0}).collect();
                     for entry in catalog {match entry {
                         SlotStatus::Ready(s) if (1..=99).contains(&s.slot)=>{
                             saves.push(s.stamp());
                             let i=usize::from(s.slot-1);kinds[i]=SlotKind::Ready;completed[i]=s.flags&0x80!=0;
-                            self.rows[i]=RowMetadata{slot:s.slot,playtime:s.playtime,level:s.level,progress:s.progress,flags:s.flags,party:s.party,kind:SlotKind::Ready};
+                            self.rows[i]=RowMetadata{slot:s.slot,playtime:s.playtime,level:s.level,progress:s.progress,flags:s.flags,party:s.party,kind:SlotKind::Ready,map:s.map};
                         },SlotStatus::Damaged{slot,..} if (1..=99).contains(&slot)=>{
                             kinds[usize::from(slot-1)]=SlotKind::Damaged;self.rows[usize::from(slot-1)].kind=SlotKind::Damaged;
                         },_=>{}}
@@ -446,6 +460,13 @@ impl FieldSaveMenu {
         frame: [u32; 2],
     ) -> io::Result<egui::TextureId> {
         self.set_display_mode(mode);
+        if let Some(model) = &self.model
+            && self
+                .page
+                .poll_location_names(&self.rows, &self.visual, &model.model)
+        {
+            self.dirty = true;
+        }
         // Source alias offsets and per-primitive wide squeeze are already
         // applied by compose. Map that native plane to the entire fitted
         // `canvas`; a centered 4:3 plane here would apply a second aspect
@@ -512,3 +533,7 @@ impl FieldSaveMenu {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/field_save_menu/tests.rs"]
+mod tests;

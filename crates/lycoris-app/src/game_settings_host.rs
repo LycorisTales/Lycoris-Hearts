@@ -435,6 +435,7 @@ impl<'a> HostEffects<'a> {
         }
         self.game.presenter.depth_of_field_enabled = target.app.depth_of_field.enabled();
         self.game.presenter.black_bars = target.app.black_bars;
+        crate::save_load_draw::set_location_names(target.app.save_place_names.location());
         self.game.presenter.keep_events_framed = target.game.keep_events_framed;
         // Only the fallback for host UI with no picture: a shown picture keeps
         // the aspect its packet was drawn for, and the engine's switch above

@@ -9,6 +9,8 @@ use std::io;
 
 /// Segments a background SAF's chain may hold.
 const SAF_SEGMENT_LIMIT: usize = 65_536;
+/// Bytes read from an archive's start to hold its slot table.
+const TABLE_READ_BYTES: u64 = 2048;
 
 pub struct PreparedMapArchive {
     pub map: u32,
@@ -122,7 +124,6 @@ impl PreparedMapArchive {
         slot: usize,
         output_limit: usize,
     ) -> io::Result<Option<Vec<u8>>> {
-        use lycoris_formats::{reader::Reader, slz};
         let Some(offset) = slot
             .checked_sub(1)
             .and_then(|index| self.attachments.get(index))
@@ -131,40 +132,81 @@ impl PreparedMapArchive {
         else {
             return Ok(None);
         };
-        let decode = || -> io::Result<Vec<u8>> {
-            let tail = self
-                .bytes
-                .get(offset..)
-                .ok_or_else(|| io::Error::other("map attachment outside owner"))?;
-            let header = slz::Header::parse(tail)?;
-            if header.raw_size as usize > output_limit {
-                return Err(io::Error::new(
-                    io::ErrorKind::OutOfMemory,
-                    "map attachments exceed output budget",
-                ));
-            }
-            let payload = Reader::new(tail)
-                .bytes(16, header.compressed_size as usize)
-                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-            let mut scratch = Vec::new();
-            let payload = if header.encrypted {
-                scratch
-                    .try_reserve_exact(payload.len())
-                    .map_err(io::Error::other)?;
-                scratch.extend_from_slice(payload);
-                slz::decrypt(&mut scratch);
-                &scratch
-            } else {
-                payload
-            };
-            slz::decode_payload(payload, header.mode, header.raw_size as usize, output_limit)
+        let decoded = match self.bytes.get(offset..) {
+            Some(tail) => decode_block(tail, output_limit),
+            None => Err(io::Error::other("map attachment outside owner")),
         };
-        decode().map(Some).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("map {} attachment {slot}: {error}", self.map),
-            )
-        })
+        decoded
+            .map(Some)
+            .map_err(|error| attachment_error(self.map, slot, error))
+    }
+
+    /// Block0 of one attachment slot (1..=9) **inside an open session**,
+    /// reading only the archive's slot table and that block instead of the
+    /// whole archive. Answers as [`PreparedMapArchive::load_in_session`]
+    /// followed by [`PreparedMapArchive::decode_attachment`] would: `Ok(None)`
+    /// when the map has no archive, `Ok(Some(None))` when the archive has no
+    /// such slot.
+    pub fn read_attachment_in_session(
+        source: &dyn AssetSource,
+        map: u32,
+        slot: usize,
+        byte_limit: usize,
+        output_limit: usize,
+    ) -> io::Result<Option<Option<Vec<u8>>>> {
+        let Some(file) = map_file(source, map)? else {
+            return Ok(None);
+        };
+        if file.bytes > byte_limit as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "map archive exceeds byte budget",
+            ));
+        }
+        let head_bytes = file.bytes.min(TABLE_READ_BYTES);
+        let head = source.read_range(file.disk, 0, head_bytes)?;
+        if head.len() as u64 != head_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "map archive short read",
+            ));
+        }
+        let table = match Kods::parse(&head, 0) {
+            Ok(table) => table,
+            // A table longer than the head read: read the archive whole.
+            Err(_) if head_bytes < file.bytes => {
+                return Self::read(source, map, file, byte_limit)?
+                    .decode_attachment(slot, output_limit)
+                    .map(Some);
+            }
+            Err(error) => return Err(error),
+        };
+        // A slot whose pointer lies past the archive is absent, as in `read`.
+        let Some(offset) = (1..=9)
+            .contains(&slot)
+            .then(|| table.unbounded_address(slot).ok().flatten())
+            .flatten()
+            .filter(|offset| *offset <= file.bytes)
+        else {
+            return Ok(Some(None));
+        };
+        let remaining = file.bytes - offset;
+        let header = source.read_range(file.disk, offset, remaining.min(16))?;
+        let block_bytes = match lycoris_formats::slz::Header::parse(&header) {
+            Ok(parsed) if (parsed.raw_size as usize) <= output_limit => {
+                remaining.min(16 + u64::from(parsed.compressed_size))
+            }
+            // The decode refuses it from the header alone.
+            _ => header.len() as u64,
+        };
+        let block = if block_bytes == header.len() as u64 {
+            header
+        } else {
+            source.read_range(file.disk, offset, block_bytes)?
+        };
+        decode_block(&block, output_limit)
+            .map(|bytes| Some(Some(bytes)))
+            .map_err(|error| attachment_error(map, slot, error))
     }
 
     /// Slot 4, the background SAF, when it creates controllers
@@ -202,4 +244,38 @@ impl PreparedMapArchive {
         }
         Ok(decoded)
     }
+}
+
+/// Block0 of the SLZ chain that starts at `tail`.
+fn decode_block(tail: &[u8], output_limit: usize) -> io::Result<Vec<u8>> {
+    use lycoris_formats::{reader::Reader, slz};
+    let header = slz::Header::parse(tail)?;
+    if header.raw_size as usize > output_limit {
+        return Err(io::Error::new(
+            io::ErrorKind::OutOfMemory,
+            "map attachments exceed output budget",
+        ));
+    }
+    let payload = Reader::new(tail)
+        .bytes(16, header.compressed_size as usize)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut scratch = Vec::new();
+    let payload = if header.encrypted {
+        scratch
+            .try_reserve_exact(payload.len())
+            .map_err(io::Error::other)?;
+        scratch.extend_from_slice(payload);
+        slz::decrypt(&mut scratch);
+        &scratch
+    } else {
+        payload
+    };
+    slz::decode_payload(payload, header.mode, header.raw_size as usize, output_limit)
+}
+
+fn attachment_error(map: u32, slot: usize, error: io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!("map {map} attachment {slot}: {error}"),
+    )
 }

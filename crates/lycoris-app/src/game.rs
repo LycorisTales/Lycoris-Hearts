@@ -962,6 +962,7 @@ impl Game {
         presenter.set_texture_filtering(playback_settings.texture_filtering);
         presenter.depth_of_field_enabled = playback_settings.depth_of_field.enabled();
         presenter.black_bars = playback_settings.black_bars;
+        crate::save_load_draw::set_location_names(playback_settings.save_place_names.location());
         let settings_captures =
             args.settings_capture_dir
                 .as_ref()
@@ -1431,6 +1432,9 @@ impl Game {
             .map_err(|error| format!("Could not normalize settings for the new game: {error}"))?;
         self.settings = service.effective().game.clone();
         self.playback_settings = service.effective().app.clone();
+        crate::save_load_draw::set_location_names(
+            self.playback_settings.save_place_names.location(),
+        );
         self.settings_alternate_audio =
             if normalized.contains(&crate::settings_service::SettingId::AlternateAudioSource) {
                 None

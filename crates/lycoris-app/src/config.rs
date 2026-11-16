@@ -419,6 +419,40 @@ impl Resolution {
     }
 }
 
+/// What an occupied save row names: the save point it was made at, or the
+/// location (map name) it was made in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SavePlaceNames {
+    #[default]
+    SavePoint,
+    Location,
+}
+
+impl SavePlaceNames {
+    /// The value the settings file carries.
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::SavePoint => "save_point",
+            Self::Location => "location",
+        }
+    }
+
+    #[must_use]
+    pub const fn location(self) -> bool {
+        matches!(self, Self::Location)
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "save_point" => Some(Self::SavePoint),
+            "location" => Some(Self::Location),
+            _ => None,
+        }
+    }
+}
+
 /// Settings persisted beside the recent-source list.
 ///
 /// [`Default`] is written out rather than derived because two rows default to
@@ -445,6 +479,8 @@ pub struct AppSettings {
     /// family, and optionally the file to read it from. `GameGlyphs` — disc
     /// file 26's own tiles — is the default.
     pub message_font: crate::live_message::MessageFontRequest,
+    /// The save and load lists' place line.
+    pub save_place_names: SavePlaceNames,
     file: Option<PathBuf>,
     /// Canonical values at load/save time, used to merge only this editor's
     /// changes into a file another settings presentation may have updated.
@@ -468,6 +504,7 @@ impl PartialEq for AppSettings {
             && self.message_font.cut == other.message_font.cut
             && self.message_font.cell_scale == other.message_font.cell_scale
             && self.message_font.path == other.message_font.path
+            && self.save_place_names == other.save_place_names
     }
 }
 
@@ -483,6 +520,7 @@ impl Default for AppSettings {
             anti_aliasing: AntiAliasing::default(),
             resolution: Resolution::default(),
             message_font: crate::live_message::MessageFontRequest::default(),
+            save_place_names: SavePlaceNames::default(),
             file: None,
             baseline: None,
             session_overrides: BTreeSet::new(),
@@ -509,6 +547,7 @@ impl AppSettings {
                 anti_aliasing: AntiAliasing::default(),
                 resolution: Resolution::default(),
                 message_font: crate::live_message::MessageFontRequest::default(),
+                save_place_names: SavePlaceNames::default(),
                 file: None,
                 baseline: None,
                 session_overrides: BTreeSet::new(),
@@ -526,6 +565,7 @@ impl AppSettings {
             anti_aliasing: AntiAliasing::default(),
             resolution: Resolution::default(),
             message_font: crate::live_message::MessageFontRequest::default(),
+            save_place_names: SavePlaceNames::default(),
             status: format!("settings: {}", file.display()),
             file: Some(file.clone()),
             baseline: None,
@@ -546,6 +586,7 @@ impl AppSettings {
                 result.anti_aliasing = settings.anti_aliasing;
                 result.resolution = settings.resolution;
                 result.message_font = settings.message_font;
+                result.save_place_names = settings.save_place_names;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => result.status = format!("settings unreadable: {error}"),
@@ -731,6 +772,11 @@ impl AppSettings {
         if let Some(path) = &self.message_font.path {
             writeln!(handle, "message_font_file = {}", path.display())?;
         }
+        writeln!(
+            handle,
+            "save_place_names = {}",
+            self.save_place_names.setting()
+        )?;
         handle.flush()
     }
 }
@@ -747,6 +793,7 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
     let mut anti_aliasing = AntiAliasing::default();
     let mut resolution = Resolution::default();
     let mut message_font = crate::live_message::MessageFontRequest::default();
+    let mut save_place_names = SavePlaceNames::default();
     let mut legacy_second_track = false;
     let mut legacy_device_2 = None;
     let mut legacy_voice_source_2 = None;
@@ -897,6 +944,11 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
             "message_font_file" if !value.is_empty() => {
                 message_font.path = Some(PathBuf::from(value));
             }
+            "save_place_names" => {
+                if let Some(parsed) = SavePlaceNames::parse(value) {
+                    save_place_names = parsed;
+                }
+            }
             // Retired keys, among them the old movie-decoder rows
             // (`movie_decoder`, `movie_decoder_path_name`,
             // `movie_decoder_executable`) and the old SAC table overrides
@@ -927,6 +979,7 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
         anti_aliasing,
         resolution,
         message_font,
+        save_place_names,
         file: None,
         baseline: None,
         session_overrides: BTreeSet::new(),

@@ -2,21 +2,81 @@
 //! Geometry comes only from PAF. Storage and animation clocks are caller-owned.
 use crate::{
     camp_dynamic_draw, camp_menu_draw, item_window_draw,
-    live_message::{GlyphRaster, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS},
+    live_message::{
+        BankedSlot, GlyphRaster, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_TOKENS, build_atlases,
+        build_chunked_atlases, page_slots,
+    },
 };
+use lycoris_core::GameBuild;
 use lycoris_engine::message::{
-    MessagePacket,
-    layout::SpacingTable,
+    MessageAsset, MessagePacket,
+    camp_windows::first_glyph_sprite,
+    layout::{Dimensions, DrawKind, LaidPage, PageStyle, SpacingTable, glyph_box},
     save_load_window::{LoadChoice, Mode, SaveLoadWindow, SlotKind, State},
 };
-use lycoris_formats::{font::Font, paf, source::AssetSource};
+use lycoris_formats::{
+    font::{Font, TilePage},
+    paf,
+    source::AssetSource,
+};
 use lycoris_render::{
     overlay::{OverlayImage, OverlayItem, TextureKey},
     paf_draw,
+    text_layout::AtlasSet,
     view::DisplayMode,
 };
 use lycoris_session_assets::item_window::{FaceIcons, read_message_data, read_texture_page};
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{Receiver, SyncSender, TryRecvError, TrySendError},
+    },
+};
+
+/// Settings → Game: save rows name the location each save stands in.
+static LOCATION_NAMES: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_location_names(on: bool) {
+    LOCATION_NAMES.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn location_names() -> bool {
+    LOCATION_NAMES.load(Ordering::Relaxed)
+}
+
+/// Location names read at once; later rows wait for a free read.
+const LOCATION_READS: usize = 4;
+/// The CLUT bank a place line's glyphs draw in.
+const PLACE_BANK: usize = 2;
+
+/// Field maps whose own name a save row can show.
+fn named_map(map: u32) -> bool {
+    (1..=999).contains(&map)
+}
+
+/// What a ready row's place line shows while location names are on.
+enum PlaceLine<'a, T> {
+    /// The map's name is still being read: the line stays empty.
+    Loading,
+    Location(&'a T),
+    /// No readable name: the save point's own name.
+    SavePoint,
+}
+
+fn place_line<T>(names: &BTreeMap<u32, Option<T>>, map: u32) -> PlaceLine<'_, T> {
+    if !named_map(map) {
+        return PlaceLine::SavePoint;
+    }
+    match names.get(&map) {
+        None => PlaceLine::Loading,
+        Some(None) => PlaceLine::SavePoint,
+        Some(Some(name)) => PlaceLine::Location(name),
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct RowMetadata {
@@ -27,6 +87,8 @@ pub struct RowMetadata {
     pub flags: u8,
     pub party: [u32; 5],
     pub kind: SlotKind,
+    /// The field map the save stands on.
+    pub map: u32,
 }
 /// Reached source animation clocks; there is no implicit completed-entry clock.
 #[derive(Debug, Clone, Copy, Default)]
@@ -43,6 +105,127 @@ pub struct SaveLoadPage {
     places: Vec<u8>,
     faces: FaceIcons,
     prompt_overrides: BTreeMap<u16, Vec<u8>>,
+    locations: LocationNames,
+}
+/// Each save's own location name, read in the background while the setting
+/// is on and kept for as long as the list is.
+#[derive(Default)]
+struct LocationNames {
+    /// The game the names are read from, and its font.
+    game: Option<(PathBuf, GameBuild, Arc<Font>)>,
+    reader: Option<LocationReader>,
+    /// Names by map; `None` when the map has no readable name.
+    names: BTreeMap<u32, Option<LocationName>>,
+    /// The setting as the last poll saw it.
+    shown: bool,
+}
+struct LocationReader {
+    /// Maps whose name to read.
+    requests: SyncSender<u32>,
+    results: Mutex<Receiver<(u32, Result<LocationName, String>)>>,
+    /// Maps asked for and not answered yet.
+    pending: BTreeSet<u32>,
+    stopped: bool,
+}
+impl LocationReader {
+    /// Each name is read, laid in `style` and given its atlases on the
+    /// reader's thread, so drawing it later only places quads.
+    fn start(path: PathBuf, build: GameBuild, font: Arc<Font>, style: Option<PageStyle>) -> Self {
+        let (requests, results) = item_window_draw::spawn_source_reader(
+            path,
+            LOCATION_READS,
+            move |source, map: &u32| {
+                let asset = item_window_draw::load_map_name_packet(source, build, *map, 0)?;
+                Ok(LocationName::prepare(&font, asset, style))
+            },
+        );
+        Self {
+            requests,
+            results: Mutex::new(results),
+            pending: BTreeSet::new(),
+            stopped: false,
+        }
+    }
+    /// Takes the names read since the last call. True when any arrived.
+    fn collect(&mut self, names: &mut BTreeMap<u32, Option<LocationName>>) -> bool {
+        let results = self
+            .results
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut arrived = false;
+        loop {
+            match results.try_recv() {
+                Ok((map, result)) => {
+                    self.pending.remove(&map);
+                    names.insert(map, result.ok());
+                    arrived = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.stopped = true;
+                    break;
+                }
+            }
+        }
+        if self.stopped {
+            for map in std::mem::take(&mut self.pending) {
+                names.insert(map, None);
+                arrived = true;
+            }
+        }
+        arrived
+    }
+}
+/// A loaded location name, its layout for the place style it last drew in
+/// and the shared game-glyph runs it draws from.
+struct LocationName {
+    asset: Arc<MessageAsset>,
+    laid: Mutex<Option<(Dimensions, Option<LaidName>)>>,
+    /// `None` when the name inks nothing or its atlases could not be built.
+    atlases: Option<NameAtlases>,
+}
+#[derive(Clone)]
+struct LaidName {
+    page: LaidPage,
+    /// First glyph sprite's left edge to the rightmost inked texel.
+    ink: i32,
+}
+/// The shared game-glyph runs a laid name's glyphs draw from.
+struct NameAtlases {
+    slots: Vec<BankedSlot>,
+    set: AtlasSet,
+    images: Vec<OverlayImage>,
+}
+impl LocationName {
+    /// The name laid and measured in `style`, with its glyph runs.
+    fn prepare(font: &Font, asset: Arc<MessageAsset>, style: Option<PageStyle>) -> Self {
+        let laid = style.map(|style| (style.dimensions, lay_location(font, &asset, style)));
+        let atlases = laid.as_ref().and_then(|(_, name)| {
+            let page = &name.as_ref()?.page;
+            let slots = page_slots(page, page.drawn, PLACE_BANK);
+            let (set, images) =
+                build_chunked_atlases(font, asset.local_tiles.as_deref(), &slots).ok()?;
+            Some(NameAtlases { slots, set, images })
+        });
+        Self {
+            asset,
+            laid: Mutex::new(laid),
+            atlases,
+        }
+    }
+    /// The name laid in `style`; laid and measured again only when the
+    /// style's glyph box changes. `None` when it draws nothing.
+    fn laid(&self, font: &Font, style: PageStyle) -> Option<LaidName> {
+        let mut cached = self.laid.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((dimensions, laid)) = &*cached
+            && *dimensions == style.dimensions
+        {
+            return laid.clone();
+        }
+        let laid = lay_location(font, &self.asset, style);
+        *cached = Some((style.dimensions, laid.clone()));
+        laid
+    }
 }
 impl SaveLoadPage {
     pub fn load(source: &dyn AssetSource, build: lycoris_core::GameBuild) -> io::Result<Self> {
@@ -81,7 +264,111 @@ impl SaveLoadPage {
             places: load_save_places(build)?,
             faces: FaceIcons::load(source)?,
             prompt_overrides: BTreeMap::new(),
+            locations: LocationNames::default(),
         })
+    }
+    /// The game at `path` that location names are read from, once the
+    /// setting is on, and the font they draw with.
+    pub fn set_game(&mut self, path: &Path, build: GameBuild, font: Arc<Font>) {
+        self.locations.game = Some((path.to_path_buf(), build, font));
+    }
+    /// With location names on, takes the names read since the last call and
+    /// asks for the ones `rows` still need: the rows on screen first, then
+    /// the nearest. Never waits for a read. True when the list should redraw.
+    pub fn poll_location_names(
+        &mut self,
+        rows: &[RowMetadata],
+        visual: &SaveLoadVisualState,
+        window: &SaveLoadWindow,
+    ) -> bool {
+        let on = location_names();
+        let locations = &mut self.locations;
+        let mut redraw = on != locations.shown;
+        locations.shown = on;
+        if !on {
+            return redraw;
+        }
+        if let Some(reader) = &mut locations.reader {
+            redraw |= reader.collect(&mut locations.names);
+        }
+        let names = &mut locations.names;
+        let unread = |row: &RowMetadata| {
+            row.kind == SlotKind::Ready && named_map(row.map) && !names.contains_key(&row.map)
+        };
+        if !rows.iter().any(|row| unread(row)) {
+            return redraw;
+        }
+        if locations.reader.is_none() {
+            let Some((path, build, font)) = &locations.game else {
+                return redraw;
+            };
+            locations.reader = Some(LocationReader::start(
+                path.clone(),
+                *build,
+                font.clone(),
+                settled_place_style(&self.members),
+            ));
+        }
+        let Some(reader) = &mut locations.reader else {
+            return redraw;
+        };
+        if reader.stopped {
+            // The reader is gone: the names it never read stay empty.
+            let missing: Vec<u32> = rows
+                .iter()
+                .filter(|&row| unread(row))
+                .map(|row| row.map)
+                .collect();
+            for map in missing {
+                names.insert(map, None);
+            }
+            return true;
+        }
+        if reader.pending.len() >= LOCATION_READS {
+            return redraw;
+        }
+        let shown = list_slots(Some(visual), window);
+        let distance = |slot: u8| {
+            shown
+                .iter()
+                .flatten()
+                .map(|visible| visible.abs_diff(slot))
+                .min()
+                .unwrap_or(u8::MAX)
+        };
+        let mut wanted: Vec<(u8, u8, u32)> = rows
+            .iter()
+            .filter(|&row| unread(row) && !reader.pending.contains(&row.map))
+            .map(|row| (distance(row.slot), row.slot, row.map))
+            .collect();
+        wanted.sort_unstable();
+        for (_, _, map) in wanted {
+            if reader.pending.len() >= LOCATION_READS {
+                break;
+            }
+            if reader.pending.contains(&map) {
+                continue;
+            }
+            match reader.requests.try_send(map) {
+                Ok(()) => {
+                    reader.pending.insert(map);
+                }
+                Err(TrySendError::Full(_)) => break,
+                Err(TrySendError::Disconnected(_)) => {
+                    reader.stopped = true;
+                    break;
+                }
+            }
+        }
+        redraw
+    }
+    /// What a ready row on `map` shows in its place line with location names on.
+    /// A page no reader can ever answer for keeps the save point's name.
+    fn place_line(&self, map: u32) -> PlaceLine<'_, LocationName> {
+        if self.locations.game.is_none() {
+            return PlaceLine::SavePoint;
+        }
+        place_line(&self.locations.names, map)
     }
     /// Card/platform wording edits, supplied as source-font RMF packets. Keeps
     /// message data 4's local glyph tile ownership.
@@ -397,6 +684,155 @@ fn packet(
     widen_window_primitive(&mut items[start..], mode, plate, object - 1);
     Ok(())
 }
+/// A location name in a row's place line, in the line's own style, squeezed
+/// horizontally to end 8 px before the row's leftmost face. False when the
+/// name draws nothing.
+#[allow(clippy::too_many_arguments)]
+fn location_place(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    plate: &paf::Paf,
+    row: usize,
+    faces: usize,
+    offset: [i16; 2],
+    name: &LocationName,
+    mode: DisplayMode,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<bool> {
+    let object = 21 + row;
+    let primitives = item_window_draw::primitives(plate);
+    let (Some(place), Some(face)) = (
+        primitives.get(object - 1),
+        primitives.get([26, 31, 36, 41][faces.clamp(1, 4) - 1] + row - 1),
+    ) else {
+        return Ok(false);
+    };
+    let style = item_window_draw::camp_text_style(place.scale);
+    let Some(LaidName { page: laid, ink }) = name.laid(font, style) else {
+        return Ok(false);
+    };
+    let start = items.len();
+    camp_dynamic_draw::draw_laid_with(
+        items,
+        images,
+        plate,
+        object - 1,
+        offset,
+        laid,
+        None,
+        PLACE_BANK,
+        sequence,
+        diagnostics,
+        |laid| {
+            let slots = page_slots(laid, laid.drawn, PLACE_BANK);
+            let local = name.asset.local_tiles.as_deref();
+            match (&name.atlases, raster) {
+                (Some(atlases), None) if atlases.slots == slots => {
+                    Ok((atlases.set.clone(), atlases.images.clone()))
+                }
+                (_, None) => build_chunked_atlases(font, local, &slots),
+                (_, Some(_)) => build_atlases(font, local, &slots, 0, raster),
+            }
+        },
+    )?;
+    let left = items[start..]
+        .iter()
+        .map(|item| item.rect[0])
+        .fold(f64::INFINITY, f64::min);
+    let face_left = f64::from(i32::from(face.position[0]) + i32::from(offset[0]));
+    let squeeze = ((face_left - 8.0 - left) / f64::from(ink)).clamp(0.0, 1.0);
+    for item in &mut items[start..] {
+        item.rect[0] = left + (item.rect[0] - left) * squeeze;
+        item.rect[2] *= squeeze;
+    }
+    widen_window_primitive(&mut items[start..], mode, plate, object - 1);
+    Ok(items.len() > start)
+}
+/// A location name laid in a place line's `style`, with its ink width.
+/// `None` when it cannot be laid or inks nothing.
+fn lay_location(font: &Font, asset: &MessageAsset, style: PageStyle) -> Option<LaidName> {
+    let packet = relative_sizes(&asset.packet, style, font.build()).ok()?;
+    let page = MessagePacket::parse(0, &packet, style, MAX_TOKENS)
+        .ok()?
+        .simple_page_with_style([0, 0], style, &SpacingTable::new(font));
+    let ink = ink_width(font, asset.local_tiles.as_deref(), &page).filter(|ink| *ink > 0)?;
+    Some(LaidName { page, ink })
+}
+/// The style a row's place line lays text in once the list has come in.
+fn settled_place_style(members: &BTreeMap<u16, paf::Paf>) -> Option<PageStyle> {
+    let mut list = members.get(&40)?.clone();
+    let entry = members.get(&42)?;
+    item_window_draw::replay_paf_animation(&mut list, entry, f32::from(entry.duration));
+    let place = item_window_draw::primitives(&list).get(20)?.scale;
+    Some(item_window_draw::camp_text_style(place))
+}
+/// The slots the list's five row objects show: four rows and, while the
+/// list scrolls, the row coming in.
+fn list_slots(visual: Option<&SaveLoadVisualState>, window: &SaveLoadWindow) -> [Option<u8>; 5] {
+    visual
+        .and_then(|v| v.scroll.as_ref().map(|(_, _, slots)| *slots))
+        .unwrap_or([
+            Some(window.first_visible_slot()),
+            Some(window.first_visible_slot() + 1),
+            Some(window.first_visible_slot() + 2),
+            Some(window.first_visible_slot() + 3),
+            None,
+        ])
+}
+/// Map names size some glyphs for the camp map screen's style; restates
+/// those sizes relative to `style` so the name keeps one size.
+fn relative_sizes(packet: &[u8], style: PageStyle, build: GameBuild) -> io::Result<Vec<u8>> {
+    let base = match build {
+        GameBuild::Japan => [0x0E66u32, 0x1000],
+        _ => [0x0B33, 0x1666],
+    };
+    let target = [
+        u32::from(style.dimensions.width),
+        u32::from(style.dimensions.height),
+    ];
+    let mut out = packet.to_vec();
+    for token in &MessagePacket::parse(0, packet, style, MAX_TOKENS)?.tokens {
+        if token.opcode() != Some(0x03) || token.subcode() != Some(0x20) {
+            continue;
+        }
+        for (axis, at) in [2, 4].into_iter().enumerate() {
+            if let (Some(size), Some(bytes)) = (
+                token.half(at),
+                out.get_mut(token.offset + at..token.offset + at + 2),
+            ) {
+                let size = u32::from(size) * target[axis] / base[axis];
+                bytes.copy_from_slice(&(size.min(0xFFFF) as u16).to_le_bytes());
+            }
+        }
+    }
+    Ok(out)
+}
+/// First glyph sprite's left edge to the rightmost inked texel.
+fn ink_width(font: &Font, local: Option<&TilePage>, laid: &LaidPage) -> Option<i32> {
+    let [first, _] = first_glyph_sprite(laid)?;
+    laid.lines
+        .iter()
+        .flat_map(|line| &line.glyphs)
+        .filter(|glyph| glyph.kind == DrawKind::Glyph)
+        .filter_map(|glyph| {
+            let slot = font.resolve(glyph.word, glyph.font_page)?;
+            let page = if slot.source == 2 {
+                local?
+            } else {
+                font.page(slot.page, slot.half)?
+            };
+            let texels = page.indices(slot.index)?;
+            let column = (0..32).rev().find(|column| {
+                (0..32).any(|row| texels.get(row * 32 + column).is_some_and(|t| *t != 0))
+            })?;
+            let width = glyph_box(glyph.dimensions)[0];
+            Some(glyph.x + ((column as i32 + 1) * width + 31) / 32 - first)
+        })
+        .max()
+}
 /// Source plates and row content. Cursor motion, scrollbar and transient row
 /// scroll ownership remain explicit diagnostics until their host controllers are attached.
 #[allow(clippy::too_many_arguments)]
@@ -498,15 +934,8 @@ fn compose_inner(
         if let Some(state) = visual.filter(|v| v.phase == Some(5)) {
             item_window_draw::replay_paf_animation(&mut list, &page.members[&44], state.exit_clock);
         }
-        let row_slots = visual
-            .and_then(|v| v.scroll.as_ref().map(|(_, _, slots)| *slots))
-            .unwrap_or([
-                Some(window.first_visible_slot()),
-                Some(window.first_visible_slot() + 1),
-                Some(window.first_visible_slot() + 2),
-                Some(window.first_visible_slot() + 3),
-                None,
-            ]);
+        let row_slots = list_slots(visual, window);
+        let named_places = location_names();
         let mut skip: Vec<usize> = (6..=45).chain(51..=55).collect();
         // The menu data update explicitly writes hidden bit 31 from the
         // completed flag. Setup inherits a hidden sprite seed; merely omitting
@@ -643,29 +1072,67 @@ fn compose_inner(
                 &mut sequence,
                 diagnostics,
             )?;
-            packet(
-                items,
-                images,
-                font,
-                raster,
-                &list,
-                40,
-                21 + index,
-                offset,
-                &page.places,
-                None,
-                row.progress,
-                None,
-                mode,
-                &mut sequence,
-                diagnostics,
-            )?;
             let count = row
                 .party
                 .iter()
                 .take(4)
                 .take_while(|p| **p & 0x00ff_ffff != 0)
                 .count();
+            // With location names on, the save's own location: the line
+            // stays empty while the name loads, and a map with no readable
+            // name keeps the save point's name.
+            let place = if named_places {
+                page.place_line(row.map)
+            } else {
+                PlaceLine::SavePoint
+            };
+            let located = match place {
+                PlaceLine::Loading => true,
+                PlaceLine::SavePoint => false,
+                PlaceLine::Location(name) => {
+                    let start = items.len();
+                    let image_start = images.len();
+                    let drawn = location_place(
+                        items,
+                        images,
+                        font,
+                        raster,
+                        &list,
+                        index,
+                        count,
+                        offset,
+                        name,
+                        mode,
+                        &mut sequence,
+                        diagnostics,
+                    )
+                    .unwrap_or(false);
+                    if !drawn {
+                        items.truncate(start);
+                        images.truncate(image_start);
+                    }
+                    drawn
+                }
+            };
+            if !located {
+                packet(
+                    items,
+                    images,
+                    font,
+                    raster,
+                    &list,
+                    40,
+                    21 + index,
+                    offset,
+                    &page.places,
+                    None,
+                    row.progress,
+                    None,
+                    mode,
+                    &mut sequence,
+                    diagnostics,
+                )?;
+            }
             for (column, packed) in row.party[..count].iter().rev().enumerate() {
                 let character = u16::try_from(packed & 0x00ff_ffff).map_err(|_| {
                     io::Error::new(

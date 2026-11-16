@@ -25,7 +25,7 @@ pub enum Action {
 pub struct TitleLoadMenu {
     model: SaveLoadWindow,
     page: SaveLoadPage,
-    font: Font,
+    font: std::sync::Arc<Font>,
     visual: SaveLoadVisualState,
     rows: Vec<RowMetadata>,
     io: SaveLoadIo,
@@ -69,9 +69,10 @@ impl TitleLoadMenu {
                 "Invalid game source",
             ));
         }
-        let font = Font::load(source.as_ref(), build, &Limits::default())?;
+        let font = std::sync::Arc::new(Font::load(source.as_ref(), build, &Limits::default())?);
         let mut page = SaveLoadPage::load(source.as_ref(), build)?;
         page.adapt_platform_text(&font)?;
+        page.set_game(path, build, font.clone());
         let mut io = SaveLoadIo::new(store);
         io.start(1, Operation::Catalog)?;
         let opening = crate::save_load_fade::OpenFade::new()?;
@@ -247,6 +248,7 @@ impl TitleLoadMenu {
                             flags: 0,
                             party: [0; 5],
                             kind: SlotKind::Empty,
+                            map: 0,
                         })
                         .collect();
                     let mut saves = Vec::new();
@@ -263,6 +265,7 @@ impl TitleLoadMenu {
                                     flags: s.flags,
                                     party: s.party,
                                     kind: SlotKind::Ready,
+                                    map: s.map,
                                 };
                             }
                             SlotStatus::Damaged { slot, .. } if (1..=99).contains(&slot) => {
@@ -417,6 +420,12 @@ impl TitleLoadMenu {
         frame: [u32; 2],
     ) -> io::Result<egui::TextureId> {
         self.set_display_mode(mode);
+        if self
+            .page
+            .poll_location_names(&self.rows, &self.visual, &self.model)
+        {
+            self.dirty = true;
+        }
         // Source alias offsets and per-primitive wide squeeze are already
         // applied by compose. Map that native plane to the entire fitted
         // `canvas`; a centered 4:3 plane here would apply a second aspect
