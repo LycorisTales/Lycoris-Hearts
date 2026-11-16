@@ -68,6 +68,7 @@ pub mod native_sound_source;
 pub mod native_visual;
 pub mod preparation_service;
 mod proper_names;
+mod retained_clips;
 pub mod session_initializer;
 mod task_artifact;
 pub mod trigger_maps;
@@ -933,8 +934,8 @@ pub struct SourceAssets {
     /// Decoded animation packages, keyed by `(disk, packed set, index)`. A
     /// clip is read from the source at most once per session.
     clips: BTreeMap<(u32, u32, u32), Option<ClipCache>>,
-
-    retained_clips: BTreeMap<(u32, u32, u32, Arc<[u8]>), Option<ClipCache>>,
+    /// Clips decoded from sources the engine retains, shared by equal bytes.
+    retained_clips: retained_clips::RetainedClips<ClipCache>,
     active_retained_clip: Option<((u32, u32, u32), Option<ClipCache>)>,
     animation_scripts: BTreeMap<(u32, u32, u32), Option<Arc<[u8]>>>,
     field_motion: field_motion::Cache,
@@ -1926,7 +1927,7 @@ impl SourceAssets {
             preparation_adjacency: None,
             preparation_batch: false,
             clips: BTreeMap::new(),
-            retained_clips: BTreeMap::new(),
+            retained_clips: retained_clips::RetainedClips::default(),
             active_retained_clip: None,
             animation_scripts: BTreeMap::new(),
             field_motion: field_motion::Cache::default(),
@@ -2087,20 +2088,14 @@ impl SourceAssets {
         operation: impl FnOnce(&mut Self) -> io::Result<T>,
     ) -> io::Result<T> {
         let key = (address.disk.0, address.set, address.index);
-        let retained = (key.0, key.1, key.2, source);
-        if !self.retained_clips.contains_key(&retained) {
-            let member = kods_member_slice(&retained.3, address.member())?;
-            let cache = match member {
+        let held = self.retained_clips.intern(&source);
+        let cache = match self.retained_clips.take(held, key) {
+            Some(cache) => cache,
+            None => match kods_member_slice(&source, address.member())? {
                 Some(bytes) => self.decode_clip(bytes.to_vec())?,
                 None => None,
-            };
-            self.retained_clips.insert(retained.clone(), cache);
-        }
-        let cache = self
-            .retained_clips
-            .get_mut(&retained)
-            .expect("prepared retained clip")
-            .take();
+            },
+        };
         let previous = self.active_retained_clip.replace((key, cache));
         let result = operation(self);
         let (_, cache) = self
@@ -2108,10 +2103,7 @@ impl SourceAssets {
             .take()
             .expect("retained clip remains installed");
         self.active_retained_clip = previous;
-        *self
-            .retained_clips
-            .get_mut(&retained)
-            .expect("retained cache entry remains present") = cache;
+        self.retained_clips.put(held, key, cache);
         result
     }
 
