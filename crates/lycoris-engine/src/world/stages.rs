@@ -1300,6 +1300,9 @@ impl World {
         // The force emitters in list order: the map's world winds and every
         // model's circle/omni winds.
         let emitters = self.force_emitter_list(assets)?;
+        // The background's landscape answers landscape-constrained joints.
+        let landscape_map = self.map.data_map();
+        let mut landscape_fault: Option<io::Error> = None;
         for id in &ids {
             let id = *id;
             // One ask per actor. `EventAssets::dynamics_rig` reads the entity
@@ -1434,6 +1437,23 @@ impl World {
                     },
                     &emitters,
                     self.particles.random_mut(),
+                    &mut |point: [f32; 3]| {
+                        crate::dynamics::background_landscape(point, |probe| {
+                            // A landscape not ready yet, or one that cannot
+                            // answer, is no ground.
+                            match assets.ground_effect_height(landscape_map, probe, 0.0) {
+                                Ok(height) => height,
+                                Err(error) => {
+                                    if error.kind() != io::ErrorKind::WouldBlock
+                                        && landscape_fault.is_none()
+                                    {
+                                        landscape_fault = Some(error);
+                                    }
+                                    None
+                                }
+                            }
+                        })
+                    },
                 )
                 .len();
             *dynamics_overrides = produced;
@@ -1481,6 +1501,16 @@ impl World {
                 .subsystems
                 .dynamics_pose_misses
                 .saturating_add(produced.saturating_sub(applied) as u64);
+        }
+        if let Some(error) = landscape_fault {
+            self.note_once(
+                "session.dynamics.landscape",
+                format!(
+                    "a landscape-constrained joint's height query failed ({error}); \
+                     that joint found no ground"
+                ),
+                Some(0x23),
+            );
         }
         self.stage_ids = ids;
         self.subsystems.dynamics_rigs = self
