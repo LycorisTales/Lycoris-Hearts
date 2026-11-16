@@ -1686,7 +1686,7 @@ impl ActorStore {
         let dynamics_was_asked = actor.dynamics_asked;
         actor.dynamics = match actor.dynamics.take() {
             Some(rig) => Some(Box::new(
-                rig.fresh_clone_at_root(crate::dynamics::IDENTITY)?,
+                rig.fresh_clone_at_root(crate::dynamics::IDENTITY, tick)?,
             )),
             None => None,
         };

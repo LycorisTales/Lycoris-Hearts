@@ -2230,9 +2230,13 @@ impl DynamicsRig {
         }
     }
 
-    pub(crate) fn fresh_clone_at_root(&self, root: crate::dynamics::Matrix) -> io::Result<Self> {
+    pub(crate) fn fresh_clone_at_root(
+        &self,
+        root: crate::dynamics::Matrix,
+        tick: u64,
+    ) -> io::Result<Self> {
         Ok(Self {
-            rig: self.rig.fresh_clone_at_root(root)?,
+            rig: self.rig.fresh_clone_at_root(root, tick)?,
             node_names: self.node_names.clone(),
             track_nodes: self.track_nodes.clone(),
             track_clip: self.track_clip,

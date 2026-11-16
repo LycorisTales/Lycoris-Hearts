@@ -1359,6 +1359,26 @@ impl Skeleton {
         self.invalidate(index);
     }
 
+    /// Puts a node's local channels back exactly as recorded.
+    fn restore_local(
+        &mut self,
+        index: usize,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        local: Matrix,
+    ) {
+        if index >= self.local.len() {
+            return;
+        }
+        self.position[index] = position;
+        self.rotation[index] = rotation;
+        self.local[index] = local;
+        if let Some(composed) = self.composed.get_mut(index) {
+            *composed = None;
+        }
+        self.invalidate(index);
+    }
+
     fn invalidate(&mut self, index: usize) {
         self.stack.clear();
         self.stack.push(index as u32);
@@ -1605,6 +1625,14 @@ impl Default for Tick {
 // Rig
 // ---------------------------------------------------------------------------
 
+/// One joint node's local channels as a tick's input left them.
+#[derive(Debug, Clone, Copy)]
+struct PreStepNode {
+    position: [f32; 3],
+    rotation: [f32; 4],
+    local: Matrix,
+}
+
 /// One character's connect-dynamics state: the immutable tables, the skeleton
 /// it drives, and the reusable per-joint store.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1623,6 +1651,10 @@ pub struct Rig {
     initialized_from_input: bool,
     /// A successful SAF323 store has changed a live collider object word.
     friction_written: bool,
+    /// Every joint node as the last stepped tick's input left it, before any
+    /// manager moved it; a clone made later in that tick starts from these.
+    #[serde(skip)]
+    pre_step: Vec<PreStepNode>,
 }
 
 impl Rig {
@@ -1647,6 +1679,7 @@ impl Rig {
             diagnostics_dropped: 0,
             initialized_from_input: true,
             friction_written: false,
+            pre_step: Vec::new(),
         };
         note_diagnostic(
             &mut rig.diagnostics,
@@ -1658,6 +1691,9 @@ impl Rig {
         }
         let outputs = rig.store.node.len();
         rig.outputs
+            .try_reserve_exact(outputs)
+            .map_err(io::Error::other)?;
+        rig.pre_step
             .try_reserve_exact(outputs)
             .map_err(io::Error::other)?;
         Ok(rig)
@@ -1684,8 +1720,15 @@ impl Rig {
         }
     }
 
-    pub(crate) fn fresh_clone_at_root(&self, root: Matrix) -> io::Result<Self> {
+    pub(crate) fn fresh_clone_at_root(&self, root: Matrix, tick: u64) -> io::Result<Self> {
         let mut skeleton = self.skeleton.clone();
+        // After this tick's step, a clone starts from the joints as the
+        // tick's input left them, not from the step's output.
+        if self.last_tick == Some(tick) {
+            for (saved, node) in self.pre_step.iter().zip(&self.store.node) {
+                skeleton.restore_local(*node as usize, saved.position, saved.rotation, saved.local);
+            }
+        }
         skeleton.root = root;
         skeleton.valid.fill(false);
         let mut cloned = Self::new(self.specs.clone(), skeleton, self.locked_root)?;
@@ -2195,6 +2238,17 @@ impl Rig {
             self.initialize_from_input();
             self.initialized_from_input = true;
         }
+        // A clone made later this tick copies the joints as the input left
+        // them, before any manager moves them.
+        self.pre_step.clear();
+        for &node in &self.store.node {
+            let node = node as usize;
+            self.pre_step.push(PreStepNode {
+                position: self.skeleton.node_position(node),
+                rotation: self.skeleton.node_rotation(node),
+                local: self.skeleton.local[node],
+            });
+        }
         if self.command_serial != tick.command_serial {
             for state in &mut self.managers {
                 state.timer = tick.strong_frames;
@@ -2311,6 +2365,7 @@ impl Rig {
             + self.skeleton.retained_bytes()
             + self.diagnostics.capacity() * std::mem::size_of::<Diagnostic>()
             + self.outputs.capacity() * std::mem::size_of::<NodeOverride>()
+            + self.pre_step.capacity() * std::mem::size_of::<PreStepNode>()
     }
 
     // -- the solver -------------------------------------------------------
@@ -3065,3 +3120,7 @@ pub fn rig_from_tree<'a>(
     let specs = tables::parse(tree, segments, limits)?;
     Rig::new(specs, skeleton, locked_root)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/dynamics/fresh_clone_tests.rs"]
+mod fresh_clone_tests;
