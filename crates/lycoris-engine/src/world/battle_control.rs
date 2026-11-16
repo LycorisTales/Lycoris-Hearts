@@ -358,6 +358,7 @@ impl World {
             }
             ActionEffect::StopRotation => self.battle_stop_rotation(id)?,
             ActionEffect::FreezeRotation => self.battle_freeze_rotation(id)?,
+            ActionEffect::SnapPosture => self.battle_snap_posture(id)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -412,6 +413,28 @@ impl World {
             .get_mut(id)
             .ok_or_else(|| invalid("battle rotation actor absent"))?;
         actor.rotate.set_chara_posture_smooth(actor.rotate.current);
+        Ok(())
+    }
+
+    /// Both rotate postures take the model's current quaternion, identity for
+    /// a null model; the mode and capture are kept.
+    pub(crate) fn battle_snap_posture(&mut self, id: ActorId) -> io::Result<()> {
+        let actor = self
+            .actors
+            .get_mut(id)
+            .ok_or_else(|| invalid("battle posture actor absent"))?;
+        if !actor.data_attached {
+            actor.rotate.set_chara_quaternion([0.0, 0.0, 0.0, 1.0]);
+            return Ok(());
+        }
+        let posture = actor.local_posture();
+        let quaternion = if actor.rotate.current == posture {
+            actor.rotate.current_quaternion()
+        } else {
+            crate::dynamics::root_quaternion([posture.pitch, posture.yaw, posture.roll])
+        };
+        actor.rotate.set_chara_quaternion(quaternion);
+        actor.set_local_posture(actor.rotate.current);
         Ok(())
     }
 

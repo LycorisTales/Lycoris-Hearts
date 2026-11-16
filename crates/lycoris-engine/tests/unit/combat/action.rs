@@ -167,6 +167,33 @@ fn status_priority_orders_pending_requests() {
 }
 
 #[test]
+fn attack_charge_magic_and_prayer_keep_facing() {
+    let source = catalog();
+    let mut a = idle(true);
+    assert!(a.can_rotate());
+    let effects = a
+        .do_attack(AttackRequest::NextCombo, None, params(), &source)
+        .unwrap();
+    assert!(effects.contains(&ActionEffect::SnapPosture));
+    let effects = a
+        .apply_animation_event(ActionAnimationEvent::ChangeKind(4), params(), &source)
+        .unwrap();
+    assert!(!effects.contains(&ActionEffect::SnapPosture));
+    assert_eq!(a.public_status(), 13);
+    assert!(!a.can_rotate());
+    let mut a = idle(true);
+    a.kind = 9;
+    a.charge_state = 1;
+    assert!(a.can_rotate());
+    a.charge_state = 3;
+    assert!(!a.can_rotate());
+    let effects = a
+        .apply_animation_event(ActionAnimationEvent::ChangeKind(6), params(), &source)
+        .unwrap();
+    assert!(effects.contains(&ActionEffect::SnapPosture));
+}
+
+#[test]
 fn interrupts_use_current_override_priority_freeze_and_anim_type() {
     let mut a = idle(true);
     assert!(a.can_interrupt(4));

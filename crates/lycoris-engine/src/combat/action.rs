@@ -12,6 +12,10 @@ pub const ACTION_KIND_COUNT: usize = 19;
 const KIND_STATUS: [u8; 19] = [
     0, 1, 5, 2, 13, 19, 6, 21, 20, 14, 16, 15, 18, 7, 11, 8, 9, 10, 12,
 ];
+/// Motion kinds that may turn: idle, guard, move, attack and magic charge.
+const fn motion_can_rotate(kind: u8) -> bool {
+    matches!(kind, 1 | 2 | 3 | 4 | 9)
+}
 const INTERRUPTS: [u32; 19] = [
     0x7ffff,
     (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3),
@@ -198,6 +202,9 @@ pub enum ActionEffect {
     StopRotation,
     /// Expire the finite facing timer while retaining an AI turn request.
     FreezeRotation,
+    /// Set both rotate postures to the model's current facing, ending any
+    /// turn in progress.
+    SnapPosture,
     AddVolty(f32),
     AttackStarted {
         index: u8,
@@ -618,8 +625,10 @@ impl ActionState {
                 .get(usize::from(requested))
                 .is_some_and(|row| current < 19 && row & (1u32 << current) != 0)
     }
+    /// Turning needs a turnable motion; attacking, charging, casting and
+    /// praying keep the current facing.
     pub fn can_rotate(&self) -> bool {
-        matches!(self.kind, 1 | 2 | 3 | 4 | 9)
+        motion_can_rotate(self.kind) && !(13..=16).contains(&self.public_status())
     }
     pub fn can_volty_break(&self) -> bool {
         self.motion_attribute & 2 != 0 && self.volty_cooldown <= 0.0
@@ -881,6 +890,9 @@ impl ActionState {
         } else {
             None
         };
+        if !motion_can_rotate(new) {
+            effects.push(ActionEffect::SnapPosture);
+        }
         self.criticaled = false;
     }
 
@@ -1428,6 +1440,7 @@ impl ActionState {
                 if !self.start_motion(4, motion, -1.0, parameters, source, &mut effects) {
                     return Err(refused("attack motion refused"));
                 }
+                effects.push(ActionEffect::SnapPosture);
             } else {
                 self.attack_target = target;
                 if self.attack_not_move == 0 {
