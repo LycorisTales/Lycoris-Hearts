@@ -804,6 +804,7 @@ struct Game {
     known_devices: Option<Vec<String>>,
     keyboard: u16,
     held_keys: Vec<String>,
+    keyboard_resolution: crate::game_settings::KeyboardResolution,
     /// Held modifier keys, for the macOS shortcuts ([`apple_shortcut`]).
     modifiers: ModifiersState,
     input_context: InputContext,
@@ -1125,6 +1126,7 @@ impl Game {
             known_devices: None,
             keyboard: 0,
             held_keys: Vec::new(),
+            keyboard_resolution: Default::default(),
             modifiers: ModifiersState::empty(),
             input_context: InputContext::default(),
             input_release_gate: game_actions::InputReleaseGate::default(),
@@ -4427,7 +4429,10 @@ impl Game {
         // The touch controls' pad bits join the keyboard's, so every gate
         // and transition rule applies to them alike.
         let touch = self.touch_input(context);
-        let mut keyboard_input = self.settings.resolve_keyboard(context, &self.held_keys);
+        let mut keyboard_input = self
+            .keyboard_resolution
+            .resolve(&self.settings, context, &self.held_keys)
+            .clone();
         touch.merge_into(&mut keyboard_input);
         if context != previous_context {
             let mut previous = self
@@ -4873,10 +4878,14 @@ impl Game {
                     }
                 }
             }
+            let controller_input = if raw.connected {
+                self.settings
+                    .resolve_controller(context, &raw.buttons, &raw.axes, &raw.hats)
+            } else {
+                Default::default()
+            };
             if raw.connected && !self.paused {
-                let resolved =
-                    self.settings
-                        .resolve_controller(context, &raw.buttons, &raw.axes, &raw.hats);
+                let resolved = &controller_input;
                 if context != previous_context {
                     let previous = self.settings.resolve_controller(
                         previous_context,
@@ -4905,12 +4914,6 @@ impl Game {
                     }
                 }
             }
-            let controller_input = if raw.connected {
-                self.settings
-                    .resolve_controller(context, &raw.buttons, &raw.axes, &raw.hats)
-            } else {
-                Default::default()
-            };
             if pad_focus && !self.settings_session.is_some() && self.input_release_gate.allows() {
                 let pressed = controller_input
                     .applications

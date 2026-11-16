@@ -1192,3 +1192,90 @@ fn recent_sources_keep_the_newest_once_each() {
     };
     assert!(old.recent_sources.is_empty());
 }
+fn keyboard_both_ways(
+    cache: &mut KeyboardResolution,
+    settings: &GameSettings,
+    context: InputContext,
+    keys: &[String],
+) -> game_actions::ResolvedInput {
+    let direct = settings.resolve_keyboard(context, keys);
+    assert_eq!(cache.resolve(settings, context, keys), &direct);
+    direct
+}
+#[test]
+fn keyboard_resolution_keeps_its_result_until_an_input_changes() {
+    let cross = Ps2Button::Cross.bit();
+    let z = vec![String::from("KeyZ")];
+    let f7 = vec![String::from("F7")];
+    let mut settings = GameSettings::default();
+    let mut cache = KeyboardResolution::default();
+    let first = keyboard_both_ways(&mut cache, &settings, InputContext::Overworld, &z);
+    assert_eq!(first.held & cross, cross);
+    // Unchanged inputs return the stored result without resolving again.
+    cache.output.held = 0x5a5a;
+    assert_eq!(
+        cache.resolve(&settings, InputContext::Overworld, &z).held,
+        0x5a5a
+    );
+    assert_eq!(
+        keyboard_both_ways(&mut cache, &settings, InputContext::Overworld, &[]).held,
+        0
+    );
+    keyboard_both_ways(&mut cache, &settings, InputContext::Menus, &z);
+    // A remap that leaves the revision alone still counts.
+    let revision = settings.binding_revision;
+    settings
+        .keyboard_base
+        .as_mut()
+        .unwrap()
+        .buttons
+        .iter_mut()
+        .find(|row| row.target == Ps2Button::Cross)
+        .unwrap()
+        .keyboard = Some("KeyP".into());
+    assert_eq!(settings.binding_revision, revision);
+    assert_eq!(
+        keyboard_both_ways(&mut cache, &settings, InputContext::Menus, &z).held & cross,
+        0
+    );
+    // The selected controller's keyboard columns replace the global ones.
+    settings
+        .profiles
+        .push(ControllerProfile::unmapped("pad".into()));
+    settings.selected_device = Some("pad".into());
+    assert_eq!(
+        keyboard_both_ways(&mut cache, &settings, InputContext::Menus, &z).held & cross,
+        cross
+    );
+    settings.selected_device = None;
+    assert_eq!(
+        keyboard_both_ways(&mut cache, &settings, InputContext::Menus, &z).held & cross,
+        0
+    );
+    // Mode and override edits.
+    assert_eq!(
+        keyboard_both_ways(&mut cache, &settings, InputContext::Overworld, &f7).applications,
+        vec![game_actions::ApplicationAction::TogglePlaytest]
+    );
+    settings.keyboard_mode = ControlsMode::Advanced;
+    keyboard_both_ways(&mut cache, &settings, InputContext::Overworld, &f7);
+    settings.keyboard_actions.push(ActionBinding {
+        action: "toggle_playtest".into(),
+        bindings: Vec::new(),
+    });
+    assert!(
+        keyboard_both_ways(&mut cache, &settings, InputContext::Overworld, &f7)
+            .applications
+            .is_empty()
+    );
+}
+#[test]
+fn application_rows_match_the_inherited_application_actions() {
+    for source in [BindingSource::Keyboard, BindingSource::Controller] {
+        let inherited: Vec<_> = inherited_actions(None, source)
+            .into_iter()
+            .filter(|a| game_actions::action(&a.action).is_some_and(|a| a.application.is_some()))
+            .collect();
+        assert_eq!(application_rows(source), inherited);
+    }
+}
