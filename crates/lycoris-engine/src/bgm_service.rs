@@ -560,14 +560,28 @@ pub struct BgmCommittedBatch {
 }
 
 impl BgmCommittedBatch {
+    /// The main mix's PCM, which the delivery bounds count. Each recording
+    /// lane's copy rides with its batch ([`Self::lane_pcm_bytes`]).
     pub fn pcm_bytes(&self) -> usize {
         self.output
             .iter()
             .map(|span| span.pcm.len() * std::mem::size_of::<[i16; 2]>())
             .sum::<usize>()
-            + self.sound_output.as_ref().map_or(0, |output| {
-                output.pcm.len() * 4 + output.alternate_pcm.as_ref().map_or(0, |pcm| pcm.len() * 4)
-            })
+            + self
+                .sound_output
+                .as_ref()
+                .map_or(0, |output| output.pcm.len() * 4)
+    }
+    /// The recording lanes' PCM.
+    pub fn lane_pcm_bytes(&self) -> usize {
+        self.sound_output.as_ref().map_or(0, |output| {
+            output
+                .alternate_pcm
+                .iter()
+                .flatten()
+                .map(|pcm| pcm.len() * 4)
+                .sum()
+        })
     }
     pub fn last_span_serial(&self) -> Option<u64> {
         self.output.last().map(|span| span.span_serial)
@@ -1616,7 +1630,11 @@ impl BgmServicePort for BgmService {
                 };
             if old.content_sha256 != admission.content_sha256
                 || !same_vocal(&old.vocal, &admission.vocal)
-                || !same_vocal(&old.alternate, &admission.alternate)
+                || !old
+                    .alternates
+                    .iter()
+                    .zip(&admission.alternates)
+                    .all(|(old, new)| same_vocal(old, new))
             {
                 return Err(invalid(
                     "native sound preparation conflicts with an admitted source",
@@ -2221,6 +2239,7 @@ fn batch_retained_bytes(batch: &BgmCommittedBatch) -> usize {
         + batch.effects.len() * std::mem::size_of::<StampedBgmEffect>()
         + batch.output.len() * std::mem::size_of::<BgmOutputSpan>()
         + batch.pcm_bytes()
+        + batch.lane_pcm_bytes()
         + batch.sound_output.as_ref().map_or(0, |output| {
             output.writes.len()
                 * std::mem::size_of::<crate::native_sound::StampedNativeReverbWrite>()
@@ -2706,7 +2725,7 @@ mod tests {
                     iop_frame: credit.iop_frame,
                     service_serial: credit.serial,
                     pcm,
-                    alternate_pcm: None,
+                    alternate_pcm: Default::default(),
                     speech_pcm: None,
                     sounding_se: 0,
                     sounding_voice: 0,

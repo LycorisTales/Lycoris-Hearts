@@ -24,7 +24,9 @@ use crate::recovery::{DeviceGap, DeviceSession, LossCause, Resume, SessionState}
 use crate::sac_playback::PreparedSac;
 use crate::se_schedule::{AudioRequest, ENGINE_TICK_RATE, ScheduledRequest};
 use crate::sequencer::{Diagnostic, PlaySe};
-use crate::timeline::{AudioPositions, AudioTimeline, BlockReport, VoiceFutureInspection};
+use crate::timeline::{
+    AudioPositions, AudioTimeline, BlockReport, LaneBlocks, RECORDING_LANES, VoiceFutureInspection,
+};
 use crate::transport::StereoFrame;
 use crate::voice_schedule::{
     PreparedVoice, ScheduledVoice, VoiceLibrary, VoiceProducerStamp, VoiceRequest,
@@ -1349,23 +1351,30 @@ pub trait BlockSink: Send {
     /// Timeline sample the device has taken out of the queue.
     fn consumed_timeline_sample(&self) -> u64;
     fn submit(&mut self, generation: u64, block: &[StereoFrame]) -> io::Result<SinkSubmit>;
-    /// The **second** lane's block for the same tick, for the dual-language
-    /// recording mode.
+    /// Recording lane `lane`'s block for the same tick, for the recording
+    /// mode.
     ///
     /// It is a *follower*: it never applies backpressure, never advances the
-    /// clock and never gates the worker. Lane 1 alone decides the tick, so a
-    /// second endpoint that cannot keep up costs lane 2 frames and lane 1
-    /// nothing — which is the right trade, because lane 1 is the mix the
-    /// simulation is synchronised to and lane 2 is a parallel recording of the
-    /// same tick. A sink with no second endpoint keeps this default and
-    /// discards the block, which is what every existing sink does.
-    fn submit_secondary(&mut self, generation: u64, block: &[StereoFrame]) -> io::Result<()> {
-        let _ = (generation, block);
+    /// clock and never gates the worker. The main lane alone decides the tick,
+    /// so a recording endpoint that cannot keep up costs that lane frames and
+    /// the main lane nothing — which is the right trade, because the main lane
+    /// is the mix the simulation is synchronised to and each recording lane is
+    /// a parallel recording of the same tick. A sink with no endpoint for the
+    /// lane keeps this default and discards the block, which is what every
+    /// existing sink does.
+    fn submit_secondary(
+        &mut self,
+        lane: usize,
+        generation: u64,
+        block: &[StereoFrame],
+    ) -> io::Result<()> {
+        let _ = (lane, generation, block);
         Ok(())
     }
-    /// Whether this sink has a second endpoint at all, so the worker can skip
-    /// rendering a mix nothing would consume.
-    fn has_secondary(&self) -> bool {
+    /// Whether this sink has an endpoint for recording lane `lane` at all, so
+    /// the worker can skip rendering a mix nothing would consume.
+    fn has_secondary(&self, lane: usize) -> bool {
+        let _ = lane;
         false
     }
     fn start(&mut self) -> io::Result<()>;
@@ -2202,7 +2211,7 @@ pub struct TickRecord {
     /// produced to reach the resumed state, never submitted, never audible.
     pub silent_replay: bool,
     pub clock: AudioClockReading,
-    /// Scoped dialogue future AFTER this rendered block, in both lanes.
+    /// Scoped dialogue future AFTER this rendered block, in every lane.
     pub voice_future: [u8; 32],
 }
 
@@ -2257,7 +2266,14 @@ pub struct VoiceHeldInspection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VoicePreparationState {
     Pending,
-    Ready { identity: [u8; 32] },
+    Ready {
+        identity: [u8; 32],
+    },
+    /// A recording-lane key: each lane's container identity, `None` where the
+    /// lane does not carry the line.
+    ReadyLanes {
+        identities: [Option<[u8; 32]>; RECORDING_LANES],
+    },
     Unavailable,
 }
 
@@ -2310,11 +2326,12 @@ pub struct ServiceConfig {
     pub poll_interval: Duration,
     /// Stop once the source is finished and the timeline has caught up.
     pub stop_when_source_finishes: bool,
-    /// Arm the second voice lane even before any second-lane container has
-    /// arrived, so the first voiced page is not missed while the loader reads.
-    /// `AudioAssets::voices_secondary` and a sink with a second endpoint arm
-    /// it too; this is the explicit switch for a lazy loader.
-    pub dual_voice_lane: bool,
+    /// Arm recording lane `i` even before any of its containers has arrived,
+    /// so the first voiced page is not missed while the loader reads.
+    /// `AudioAssets::voices_secondary` carrying a container for the lane arms
+    /// it too; this is the explicit switch for a lazy loader. A sink endpoint
+    /// alone never arms a lane.
+    pub voice_lanes: [bool; RECORDING_LANES],
     /// Reject reached sound effects whose consumer is absent.
     pub accuracy_strict: bool,
     /// How long a qualified sound owner waits, silent, for the host's rebind
@@ -2337,7 +2354,7 @@ impl Default for ServiceConfig {
             asset_hold_ticks: DEFAULT_ASSET_HOLD_TICKS,
             poll_interval: Duration::from_millis(1),
             stop_when_source_finishes: true,
-            dual_voice_lane: false,
+            voice_lanes: [false; RECORDING_LANES],
             accuracy_strict: false,
             bgm_rebind_wait: BGM_REBIND_WAIT,
             faults: FaultInjection::default(),
@@ -2353,11 +2370,11 @@ pub struct AudioAssets {
     pub bgm: Vec<(u32, PreparedSac)>,
     /// `(voice alias, container bytes)`.
     pub voices: Vec<(u32, Vec<u8>)>,
-    /// `(voice alias, container bytes)` for the **second** voice lane, the
-    /// dual-language recording mode's other release. A non-empty list — or
-    /// `ServiceConfig::dual_voice_lane` — arms the lane; empty leaves the
+    /// `(voice alias, container bytes per recording lane)`, each lane being
+    /// the recording mode's other release. A container for a lane — or
+    /// `ServiceConfig::voice_lanes` — arms that lane; none leaves the
     /// timeline single-laned and every existing run byte-identical.
-    pub voices_secondary: Vec<(u32, Vec<u8>)>,
+    pub voices_secondary: Vec<(u32, [Option<Vec<u8>>; RECORDING_LANES])>,
     pub banks: SeBankSet,
 }
 
@@ -2385,9 +2402,10 @@ pub enum AssetKey {
         alias: u32,
     },
     Voice(u32),
-    /// The same kind-3 alias, read from the **second** voice source. A
-    /// separate key so one alias can be resident on one lane and missing on
-    /// the other, which is what a line voiced in one language only is.
+    /// The same kind-3 alias, read from every recording lane's voice source.
+    /// A separate key so one alias can be resident on the main lane and
+    /// missing on a recording lane, which is what a line voiced in one
+    /// language only is.
     VoiceSecondary(u32),
     Bgm(u32),
 }
@@ -2399,7 +2417,7 @@ impl AssetKey {
             Self::Bank(slot) => format!("SE bank slot {slot}"),
             Self::FileSe { bank, alias } => format!("file SE bank {bank} alias {alias}"),
             Self::Voice(alias) => format!("page voice alias {alias}"),
-            Self::VoiceSecondary(alias) => format!("second-lane page voice alias {alias}"),
+            Self::VoiceSecondary(alias) => format!("recording-lane page voice alias {alias}"),
             Self::Bgm(music) => format!("music {music}"),
         }
     }
@@ -2472,10 +2490,11 @@ pub enum AssetEvent {
         alias: u32,
         container: Vec<u8>,
     },
-    /// The same alias's container from the second voice source.
+    /// The same alias's container from each recording lane's voice source;
+    /// `None` is a lane that does not carry the line.
     VoiceSecondary {
         alias: u32,
-        container: Vec<u8>,
+        containers: [Option<Vec<u8>>; RECORDING_LANES],
     },
     Bgm {
         music: u32,
@@ -2516,11 +2535,13 @@ impl std::fmt::Debug for AssetEvent {
             Self::Voice { alias, container } => {
                 write!(formatter, "Voice({alias}, {} bytes)", container.len())
             }
-            Self::VoiceSecondary { alias, container } => {
+            Self::VoiceSecondary { alias, containers } => {
                 write!(
                     formatter,
-                    "VoiceSecondary({alias}, {} bytes)",
-                    container.len()
+                    "VoiceSecondary({alias}, {:?} bytes)",
+                    containers
+                        .each_ref()
+                        .map(|container| container.as_ref().map(Vec::len))
                 )
             }
             Self::Bgm { music, .. } => write!(formatter, "Bgm({music})"),
@@ -3480,7 +3501,50 @@ const VOICE_COMPLETION_BUDGET: usize = 4096;
 enum VoiceCompletion {
     Pending,
     Ready(PreparedVoice),
+    /// A recording-lane key's containers, one per lane; `None` is a lane
+    /// that does not carry the line.
+    ReadyLanes([Option<PreparedVoice>; RECORDING_LANES]),
     Unavailable,
+}
+
+/// Prepare each lane's container once; a lane whose bytes match an earlier
+/// lane's shares that lane's allocation.
+fn prepare_lanes(
+    containers: [Option<Vec<u8>>; RECORDING_LANES],
+) -> [Option<PreparedVoice>; RECORDING_LANES] {
+    let mut prepared: [Option<PreparedVoice>; RECORDING_LANES] = Default::default();
+    for (lane, container) in containers.into_iter().enumerate() {
+        let Some(container) = container else {
+            continue;
+        };
+        let fresh = VoiceLibrary::prepare(container);
+        let earlier = prepared[..lane]
+            .iter()
+            .flatten()
+            .find(|earlier| earlier.1 == fresh.1)
+            .cloned();
+        prepared[lane] = Some(earlier.unwrap_or(fresh));
+    }
+    prepared
+}
+
+/// Install a recording-lane key's containers into every armed lane; a lane
+/// without one loses the alias, so it stays silent for that line.
+fn install_lanes(
+    timeline: &mut AudioTimeline<'_>,
+    alias: u32,
+    lanes: &[Option<PreparedVoice>; RECORDING_LANES],
+) {
+    for (lane, prepared) in lanes.iter().enumerate() {
+        if !timeline.secondary_voice_lane_armed(lane) {
+            continue;
+        }
+        let library = timeline.arm_secondary_voice_lane(lane);
+        match prepared {
+            Some(prepared) => library.insert_prepared(alias, prepared.clone()),
+            None => library.remove(alias),
+        }
+    }
 }
 
 struct VoiceCompletionReceipt {
@@ -3553,6 +3617,11 @@ impl VoiceCompletionHistory {
                     VoiceCompletion::Ready(prepared) => VoicePreparationState::Ready {
                         identity: prepared.1,
                     },
+                    VoiceCompletion::ReadyLanes(lanes) => VoicePreparationState::ReadyLanes {
+                        identities: lanes
+                            .each_ref()
+                            .map(|prepared| prepared.as_ref().map(|prepared| prepared.1)),
+                    },
                     VoiceCompletion::Unavailable => VoicePreparationState::Unavailable,
                 },
             })
@@ -3579,6 +3648,42 @@ impl VoiceCompletionHistory {
                 *prepared = previous.clone();
             } else {
                 added_bytes = prepared.0.len();
+            }
+        }
+        if let VoiceCompletion::ReadyLanes(lanes) = &mut completion {
+            // Each distinct body counts once, however many lanes or receipts
+            // name it.
+            for lane in 0..RECORDING_LANES {
+                let Some(identity) = lanes[lane].as_ref().map(|prepared| prepared.1) else {
+                    continue;
+                };
+                if let Some(earlier) = lanes[..lane]
+                    .iter()
+                    .flatten()
+                    .find(|earlier| earlier.1 == identity)
+                    .cloned()
+                {
+                    lanes[lane] = Some(earlier);
+                    continue;
+                }
+                let previous = self
+                    .by_key
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .find_map(|index| match &self.receipts[*index].completion {
+                        VoiceCompletion::ReadyLanes(previous) => previous
+                            .iter()
+                            .flatten()
+                            .find(|previous| previous.1 == identity),
+                        _ => None,
+                    });
+                match previous {
+                    Some(previous) => lanes[lane] = Some(previous.clone()),
+                    None => {
+                        added_bytes += lanes[lane].as_ref().map_or(0, |prepared| prepared.0.len());
+                    }
+                }
             }
         }
         let index = self.receipts.len();
@@ -3635,6 +3740,13 @@ impl VoiceCompletionHistory {
                 && payloads.insert((receipt.key, prepared.1))
             {
                 self.bytes = self.bytes.saturating_add(prepared.0.len());
+            }
+            if let VoiceCompletion::ReadyLanes(lanes) = &receipt.completion {
+                for prepared in lanes.iter().flatten() {
+                    if payloads.insert((receipt.key, prepared.1)) {
+                        self.bytes = self.bytes.saturating_add(prepared.0.len());
+                    }
+                }
             }
             moved[index] = Some(self.receipts.len());
             self.receipts.push(receipt);
@@ -3721,23 +3833,40 @@ impl VoiceCompletionHistory {
             if self.selected.get(key) == Some(&selected) {
                 continue;
             }
-            let (alias, library) = match *key {
-                AssetKey::Voice(alias) => (alias, timeline.voice_library_mut()),
-                AssetKey::VoiceSecondary(alias) => (alias, timeline.arm_secondary_voice_lane()),
+            let completion = selected.map(|index| &self.receipts[index].completion);
+            match *key {
+                AssetKey::Voice(alias) => {
+                    let library = timeline.voice_library_mut();
+                    match completion {
+                        Some(VoiceCompletion::Ready(prepared)) => {
+                            library.insert_prepared(alias, prepared.clone());
+                        }
+                        Some(
+                            VoiceCompletion::Unavailable
+                            | VoiceCompletion::ReadyLanes(_)
+                            | VoiceCompletion::Pending,
+                        )
+                        | None => library.remove(alias),
+                    }
+                }
+                AssetKey::VoiceSecondary(alias) => {
+                    // Only lanes already armed take part; a lane without a
+                    // ready container loses the alias.
+                    let none: [Option<PreparedVoice>; RECORDING_LANES] = Default::default();
+                    let lanes = match completion {
+                        Some(VoiceCompletion::ReadyLanes(lanes)) => lanes,
+                        _ => &none,
+                    };
+                    install_lanes(timeline, alias, lanes);
+                }
                 _ => unreachable!("voice completion history owns only dialogue keys"),
-            };
-            match selected.map(|index| &self.receipts[index].completion) {
-                Some(VoiceCompletion::Ready(prepared)) => {
-                    library.insert_prepared(alias, prepared.clone());
-                    pending.remove(key);
-                }
-                Some(VoiceCompletion::Unavailable) => {
-                    library.remove(alias);
-                    pending.remove(key);
-                }
+            }
+            match completion {
                 Some(VoiceCompletion::Pending) | None => {
-                    library.remove(alias);
                     pending.insert(*key);
+                }
+                Some(_) => {
+                    pending.remove(key);
                 }
             }
             self.selected.insert(*key, selected);
@@ -3970,6 +4099,17 @@ fn voice_service_future(
                         word(u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
                     }
                 }
+                VoiceCompletion::ReadyLanes(lanes) => {
+                    word(3);
+                    for prepared in lanes {
+                        word(u32::from(prepared.is_some()));
+                        if let Some(prepared) = prepared {
+                            for part in prepared.1.as_chunks::<4>().0 {
+                                word(u32::from_le_bytes(*part));
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -4170,16 +4310,14 @@ fn drain_assets<'a>(
                     .assets_loaded
                     .fetch_add(1, Ordering::Relaxed);
             }
-            AssetEvent::VoiceSecondary { alias, container } => {
-                let prepared = VoiceLibrary::prepare(container);
+            AssetEvent::VoiceSecondary { alias, containers } => {
+                let prepared = prepare_lanes(containers);
+                install_lanes(timeline, alias, &prepared);
                 lazy.voices.record(
                     timeline.clock().tick(),
                     AssetKey::VoiceSecondary(alias),
-                    VoiceCompletion::Ready(prepared.clone()),
+                    VoiceCompletion::ReadyLanes(prepared),
                 );
-                timeline
-                    .arm_secondary_voice_lane()
-                    .insert_prepared(alias, prepared);
                 pending.remove(&AssetKey::VoiceSecondary(alias));
                 shared
                     .counters
@@ -4801,42 +4939,52 @@ where
             ),
         );
     }
-    // The second lane is armed by prepared second-lane containers or the
-    // explicit config switch (a lazy loader that has not read one yet). A
-    // second endpoint alone does not arm it: without second-language dialogue
-    // the lane would carry the music alone. Neither true is the mode off, and
-    // then the timeline is exactly the single-laned one.
-    let dual_lane = config.dual_voice_lane || !voices_secondary.is_empty();
-    if dual_lane {
-        let library = timeline.arm_secondary_voice_lane();
-        for (alias, bytes) in voices_secondary {
-            library.insert(alias, bytes);
-            voice_history.record(
-                0,
-                AssetKey::VoiceSecondary(alias),
-                VoiceCompletion::Ready(
-                    library
-                        .prepared(alias)
-                        .expect("initial secondary voice was prepared"),
-                ),
-            );
+    // A recording lane is armed by prepared containers for it or the explicit
+    // config switch (a lazy loader that has not read one yet). An endpoint
+    // alone does not arm it: without its dialogue the lane would carry the
+    // music alone. No lane armed is the mode off, and then the timeline is
+    // exactly the single-laned one.
+    let dual_lanes: [bool; RECORDING_LANES] = std::array::from_fn(|lane| {
+        config.voice_lanes[lane]
+            || voices_secondary
+                .iter()
+                .any(|(_, containers)| containers[lane].is_some())
+    });
+    for (lane, armed) in dual_lanes.into_iter().enumerate() {
+        if armed {
+            timeline.arm_secondary_voice_lane(lane);
         }
+    }
+    for (alias, containers) in voices_secondary {
+        let prepared = prepare_lanes(containers);
+        install_lanes(&mut timeline, alias, &prepared);
+        voice_history.record(
+            0,
+            AssetKey::VoiceSecondary(alias),
+            VoiceCompletion::ReadyLanes(prepared),
+        );
     }
 
     let mut scratch = vec![0i16; block_frames * 2];
     let mut block: Vec<StereoFrame> = vec![[0i16; 2]; block_frames];
-    // Lane 2's scratch and block, allocated only when the lane exists.
-    let mut scratch_secondary = if dual_lane {
-        vec![0i16; block_frames * 2]
-    } else {
-        Vec::new()
-    };
-    let mut block_secondary: Vec<StereoFrame> = if dual_lane {
-        vec![[0i16; 2]; block_frames]
-    } else {
-        Vec::new()
-    };
-    let submit_secondary = dual_lane && sink.has_secondary();
+    // Each recording lane's scratch and block, allocated only when the lane
+    // exists.
+    let mut scratch_secondary: [Vec<i16>; RECORDING_LANES] = std::array::from_fn(|lane| {
+        if dual_lanes[lane] {
+            vec![0i16; block_frames * 2]
+        } else {
+            Vec::new()
+        }
+    });
+    let mut block_secondary: [Vec<StereoFrame>; RECORDING_LANES] = std::array::from_fn(|lane| {
+        if dual_lanes[lane] {
+            vec![[0i16; 2]; block_frames]
+        } else {
+            Vec::new()
+        }
+    });
+    let submit_secondary: [bool; RECORDING_LANES] =
+        std::array::from_fn(|lane| dual_lanes[lane] && sink.has_secondary(lane));
     let mut pending: Option<usize> = None;
     let mut pending_bgm_delivery: Option<BgmServiceDelivery> = None;
     let mut pending_tick_batch: Option<TickAudioRequests> = None;
@@ -5581,8 +5729,12 @@ where
         if let Some(frames) = pending {
             let submitted = sink.submit(sink.generation(), &block[..frames])?;
             if submitted.accepted() {
-                if submit_secondary {
-                    sink.submit_secondary(sink.generation(), &block_secondary[..frames])?;
+                for (lane, (pcm, submit)) in
+                    block_secondary.iter().zip(submit_secondary).enumerate()
+                {
+                    if submit {
+                        sink.submit_secondary(lane, sink.generation(), &pcm[..frames])?;
+                    }
                 }
                 queued_timeline_frames += submitted.timeline_frames as u64;
                 account_submit(shared, submitted);
@@ -5843,11 +5995,10 @@ where
             }
             let render_start_micros = if probe.on() { probe.micros() } else { 0 };
             let render_started = probe.on().then(Instant::now);
-            let second = if dual_lane {
-                Some(scratch_secondary.as_mut_slice())
-            } else {
-                None
-            };
+            // Only an armed lane has a scratch block.
+            let second: LaneBlocks<'_> = scratch_secondary
+                .each_mut()
+                .map(|lane| (!lane.is_empty()).then_some(lane.as_mut_slice()));
             let rendered = if host_hold {
                 let result = timeline.render_host_hold_dual(&banks, &mut scratch, second);
                 if let Ok(report) = &result {
@@ -5912,10 +6063,17 @@ where
                 .fetch_add(1, Ordering::Relaxed);
             account_block(shared, &report);
             copy_block(&scratch, report.frames, &mut block);
-            if submit_secondary {
-                // Retain both mixes before attempting submission: if lane 1
-                // refuses this tick, its retry must send this same lane-2 PCM.
-                copy_block(&scratch_secondary, report.frames, &mut block_secondary);
+            for ((lane_scratch, lane_block), submit) in scratch_secondary
+                .iter()
+                .zip(&mut block_secondary)
+                .zip(submit_secondary)
+            {
+                if submit {
+                    // Retain every mix before attempting submission: if lane 1
+                    // refuses this tick, its retry must send this same
+                    // recording-lane PCM.
+                    copy_block(lane_scratch, report.frames, lane_block);
+                }
             }
             let reading = publish_clock(
                 &config,
@@ -5969,9 +6127,13 @@ where
                 || timeline.bgm_consumer_probe(),
             );
             if submitted.accepted() {
-                if submit_secondary {
-                    // A follower: its result never changes lane 1's flow.
-                    sink.submit_secondary(sink.generation(), &block_secondary[..report.frames])?;
+                for (lane, (pcm, submit)) in
+                    block_secondary.iter().zip(submit_secondary).enumerate()
+                {
+                    if submit {
+                        // A follower: its result never changes lane 1's flow.
+                        sink.submit_secondary(lane, sink.generation(), &pcm[..report.frames])?;
+                    }
                 }
                 queued_timeline_frames += submitted.timeline_frames as u64;
                 account_submit(shared, submitted);

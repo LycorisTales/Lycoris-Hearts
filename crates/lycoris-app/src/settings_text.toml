@@ -363,8 +363,6 @@ keep = "Keep Existing Bindings"
 # ---------------------------------------------------------------- Developer (--debug-menu)
 
 [developer]
-startup = "Startup"
 recording = "Recording"
-playback = "Playback"
 advanced_controls = "Advanced Controls"
 font_details = "Font Details"

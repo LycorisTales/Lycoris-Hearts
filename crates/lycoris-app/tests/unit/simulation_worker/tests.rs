@@ -199,7 +199,7 @@ fn play_request() -> PlayRequest {
         sound_output: 0,
         speaker_angles: None,
         // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
-        voice_source_2: None,
+        recording: None,
         primary_voice_source: None,
         primary_voice_plan: Default::default(),
         dual_voice_wait: false,

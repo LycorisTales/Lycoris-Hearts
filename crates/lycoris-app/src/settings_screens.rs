@@ -446,6 +446,7 @@ pub(crate) fn category_rows(
     session: &SettingsSession,
     devices: &[ControllerDeviceView],
     game_loaded: bool,
+    both_languages: bool,
 ) -> Vec<CategoryRow> {
     match category {
         Category::Display => [
@@ -535,13 +536,22 @@ pub(crate) fn category_rows(
             rows.push(CategoryRow::option(OptionId::RestoreDefaults));
             rows
         }
-        Category::Developer => vec![
-            CategoryRow::page("developer.startup", Page::Startup),
-            CategoryRow::page("developer.recording", Page::Recording),
-            CategoryRow::page("developer.playback", Page::AdvancedApplication),
-            CategoryRow::page("developer.advanced_controls", Page::AdvancedControls),
-            CategoryRow::page("developer.font_details", Page::MessageText),
-        ],
+        Category::Developer => {
+            let mut rows = Vec::new();
+            // The recording tracks need both languages' voices.
+            if both_languages {
+                rows.push(CategoryRow::page("developer.recording", Page::Recording));
+            }
+            rows.push(CategoryRow::page(
+                "developer.advanced_controls",
+                Page::AdvancedControls,
+            ));
+            rows.push(CategoryRow::page(
+                "developer.font_details",
+                Page::MessageText,
+            ));
+            rows
+        }
     }
 }
 

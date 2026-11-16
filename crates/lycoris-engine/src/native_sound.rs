@@ -14,6 +14,9 @@ pub const SE_ADMIN_ROWS: usize = 60;
 pub const SE_QUERY_ROWS: usize = 15;
 pub const SOUND_BANK_LIMIT: usize = 64 * 1024 * 1024;
 pub const SOUND_WORK_LIMIT: usize = 128 * 1024 * 1024;
+/// Recording tracks rendered after the main one, each a complete mix with its
+/// own dialogue voice bytes.
+pub const RECORDING_LANES: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RoomParameters {
@@ -95,7 +98,10 @@ pub struct NativeSoundBankAdmission {
     #[serde_as(as = "crate::snapshot::SharedBytes")]
     pub bytes: Arc<Vec<u8>>,
     pub vocal: Option<NativeVocalBank>,
-    pub alternate: Option<NativeVocalBank>,
+    /// What each recording lane plays for this bank: empty `programs` is a
+    /// whole spoken container replacing `bytes`, otherwise vocal programs
+    /// replacing those programs in `bytes`.
+    pub alternates: [Option<NativeVocalBank>; RECORDING_LANES],
 }
 
 #[serde_with::serde_as]
@@ -114,7 +120,7 @@ pub struct NativeVocalBank {
 // actual SHA of one immutable allocation is reusable. A strong Arc pins both
 // its identity and bytes; Arc::make_mut must detach before changing them.
 // This process-local cache is not sound work and never enters a checkpoint.
-const BANK_HASH_CACHE_ENTRIES: usize = 64 * 3;
+const BANK_HASH_CACHE_ENTRIES: usize = 64 * (2 + RECORDING_LANES);
 
 struct BankContentHash {
     bytes: Arc<Vec<u8>>,
@@ -226,7 +232,7 @@ impl NativeSoundBankAdmission {
             content_sha256: lycoris_formats::sac::work::hash(&bytes),
             bytes,
             vocal: None,
-            alternate: None,
+            alternates: Default::default(),
         }
     }
 
@@ -243,7 +249,9 @@ impl NativeSoundBankAdmission {
         // Only a file source can be absent; a resident, map or keep bank
         // with no body has no bank-readiness equivalent in the game.
         let absent_outside_file = self.bytes.is_empty()
-            && (!matches!(self.slot, -3..=-1) || self.vocal.is_some() || self.alternate.is_some());
+            && (!matches!(self.slot, -3..=-1)
+                || self.vocal.is_some()
+                || self.alternates.iter().any(Option::is_some));
         if absent_outside_file
             || self.bytes.len() > SOUND_BANK_LIMIT
             || !matches!(self.slot, -3..=9)
@@ -255,7 +263,7 @@ impl NativeSoundBankAdmission {
         if hashes.hash(&self.bytes) != self.content_sha256 {
             return Err(invalid("native sound-bank content identity mismatch"));
         }
-        for vocal in self.vocal.iter().chain(self.alternate.iter()) {
+        for vocal in self.vocal.iter().chain(self.alternates.iter().flatten()) {
             if vocal.bytes.is_empty()
                 || vocal.bytes.len() > SOUND_BANK_LIMIT
                 || vocal.programs.len() > 4
@@ -266,10 +274,10 @@ impl NativeSoundBankAdmission {
                 ));
             }
         }
-        // The recording lane replaces whole spoken containers (battle voice
+        // Each recording lane replaces whole spoken containers (battle voice
         // kinds 0/4, file vocals 1/2, dialogue 3) or only the classified
         // vocal programs of an event bank (kind 5). Ordinary SE never moves.
-        if let Some(alternate) = &self.alternate {
+        for alternate in self.alternates.iter().flatten() {
             let spoken = if alternate.programs.is_empty() {
                 self.kind <= 4
             } else {
@@ -449,8 +457,9 @@ pub struct NativeSoundPcm {
     pub service_serial: u64,
     #[serde_as(as = "crate::snapshot::Shared")]
     pub pcm: Arc<[[i16; 2]]>,
-    #[serde_as(as = "Option<crate::snapshot::Shared>")]
-    pub alternate_pcm: Option<Arc<[[i16; 2]]>>,
+    /// Each recording lane's complete sound bus for this span.
+    #[serde_as(as = "[Option<crate::snapshot::Shared>; RECORDING_LANES]")]
+    pub alternate_pcm: [Option<Arc<[[i16; 2]]>>; RECORDING_LANES],
     /// The dry share of `pcm` that speech voices contributed, for the
     /// listener's Voices gain; `None` when no speech sounded. Derived from the
     /// same voices as `pcm`, so it is outside the digest and identity.
@@ -477,8 +486,9 @@ impl NativeSoundPcm {
         }
         if self
             .alternate_pcm
-            .as_ref()
-            .is_some_and(|pcm| pcm.len() != 800)
+            .iter()
+            .flatten()
+            .any(|pcm| pcm.len() != 800)
         {
             return Err(invalid(
                 "native alternate sound output lost its credited PCM identity",
@@ -502,7 +512,12 @@ impl NativeSoundPcm {
     }
     pub fn retained_bytes(&self) -> usize {
         self.pcm.len() * 4
-            + self.alternate_pcm.as_ref().map_or(0, |pcm| pcm.len() * 4)
+            + self
+                .alternate_pcm
+                .iter()
+                .flatten()
+                .map(|pcm| pcm.len() * 4)
+                .sum::<usize>()
             + self.speech_pcm.as_ref().map_or(0, |pcm| pcm.len() * 4)
             + self.writes.len() * std::mem::size_of::<StampedNativeReverbWrite>()
     }
@@ -512,8 +527,15 @@ impl NativeSoundPcm {
         }
         crate::bgm_source::fold_pcm(&self.pcm, word);
         word(u32::from(self.sounding_se));
-        word(u32::from(self.alternate_pcm.is_some()));
-        if let Some(pcm) = &self.alternate_pcm {
+        // One bit per lane carrying a bus, then each bus in lane order.
+        let lanes = self
+            .alternate_pcm
+            .iter()
+            .enumerate()
+            .filter(|(_, pcm)| pcm.is_some())
+            .fold(0u32, |mask, (lane, _)| mask | (1 << lane));
+        word(lanes);
+        for pcm in self.alternate_pcm.iter().flatten() {
             crate::bgm_source::fold_pcm(pcm, word);
         }
         word(u32::from(self.sounding_voice));

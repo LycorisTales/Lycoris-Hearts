@@ -536,7 +536,13 @@ impl Game {
                 crate::audio_language::validate_alternate_source(&request.game_path, path)
                     .map_err(|e| e.to_string())?;
             if validated.coverage.complete() {
-                Ok((language, validated.coverage.movie_policy))
+                Ok((
+                    language,
+                    validated
+                        .coverage
+                        .movie_policy
+                        .for_plan(&request.primary_voice_plan),
+                ))
             } else {
                 Err(validated.coverage.unresolved.join("; "))
             }
@@ -580,7 +586,7 @@ impl Game {
         }
         audio_options.primary_voice_source = request.primary_voice_source.clone();
         audio_options.primary_voice_plan = request.primary_voice_plan.clone();
-        audio_options.voice_source_2 = request.voice_source_2.clone();
+        audio_options.recording.clone_from(&request.recording);
         // Validate the media leaves before retiring the current session.
         let mut presenter = game_presenter(self.settings.aspect_ratio);
         presenter.stage_persistence_media(media.persistence.take(), saved_tick)?;

@@ -5,8 +5,10 @@ use lycoris_audio::playback_service::{AssetInbox, asset_channel};
 /// Spawn a loader over a path that holds no game, which is enough to
 /// exercise the record-and-refuse half without reading the disc.
 fn loader(delivery: AssetDelivery) -> Option<AssetLoader> {
-    AssetLoader::spawn_with_second_voice_source(
+    AssetLoader::spawn_with_voice_sources(
         PathBuf::from("this-path-holds-no-game"),
+        None,
+        VoicePlan::default(),
         None,
         delivery,
     )

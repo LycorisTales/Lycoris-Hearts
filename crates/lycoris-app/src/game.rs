@@ -1747,12 +1747,8 @@ impl Game {
             message_auto_advance: false,
             primary_voice_source: None,
             primary_voice_plan: Default::default(),
-            voice_source_2: self
-                .playback_settings
-                .audio
-                .active_voice_source_2()
-                .map(std::path::Path::to_path_buf),
-            dual_voice_wait: self.playback_settings.audio.active_dual_voice_wait(),
+            recording: None,
+            dual_voice_wait: false,
         };
         let mut audio_options =
             audio_lane::AudioOptions::from_settings(&self.playback_settings.audio);
@@ -1766,6 +1762,14 @@ impl Game {
                 audio_options.primary_movie_policy = language.movie_policy;
                 request.primary_voice_source = language.primary_voice_source.clone();
                 request.primary_voice_plan = language.plan.clone();
+                // The recording tracks open only with both languages' voices.
+                request.recording = crate::audio_language::recording_voices(
+                    &self.playback_settings.audio,
+                    language.active,
+                    language.alternate.as_ref(),
+                );
+                request.dual_voice_wait =
+                    self.playback_settings.audio.wait_all_voices && request.recording.is_some();
                 self.settings_audio_status = Some(language.status.clone());
                 self.active_voice_language = Some(language.active);
                 self.playback_settings.audio.primary_language = Some(language.effective);
@@ -3367,7 +3371,6 @@ impl Game {
                                 source: self.source.as_deref(),
                                 audio_devices: &self.settings_audio_devices,
                                 audio_output_status: self.settings_output_status.as_deref(),
-                                source_selection_enabled: self.settings_picker.is_none() && self.settings_audio_validation.is_none(),
                                 pending_restart: &self.settings_service.as_ref().map_or_else(Vec::new, SettingsService::pending_restart),
                                 available_font_cuts: &self.settings_font_cuts,
                                 active_audio_language,

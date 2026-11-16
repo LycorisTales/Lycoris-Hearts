@@ -10,13 +10,13 @@ use std::{io, sync::Arc};
 pub(super) fn cold_work(
     source: &dyn AssetSource,
     room_table: &[u8],
-    secondary: bool,
+    lanes: [bool; lycoris_engine::native_sound::RECORDING_LANES],
 ) -> io::Result<Arc<dyn lycoris_engine::native_sound::NativeSoundWork>> {
     use lycoris_engine::native_sound::{
         NativeSoundBankAdmission, NativeSoundProfile, NativeSoundWork, SOUND_BANK_LIMIT,
     };
     let profile = NativeSoundProfile::retail(room_table)?;
-    let work = lycoris_audio::native_sound::NativeSoundDriver::new(profile, secondary)?;
+    let work = lycoris_audio::native_sound::NativeSoundDriver::new(profile, lanes)?;
     let revision = source.revision()?;
     let size = source.size(DiskIndex(lycoris_formats::seqw::KEEP_SE_DISK))?;
     if size == 0 || size > SOUND_BANK_LIMIT as u64 {
@@ -41,7 +41,7 @@ pub(super) fn cold_work(
         content_sha256: lycoris_formats::sac::work::hash(&bytes),
         bytes,
         vocal: None,
-        alternate: None,
+        alternates: Default::default(),
     })
 }
 
@@ -56,6 +56,6 @@ mod tests {
     #[test]
     fn constant_profile_matches_the_embedded_room_table_and_libsd_dsp() {
         let profile = NativeSoundProfile::retail(&crate::embedded::BGM_ROOM_TABLE).unwrap();
-        assert!(lycoris_audio::native_sound::NativeSoundDriver::new(profile, false).is_ok());
+        assert!(lycoris_audio::native_sound::NativeSoundDriver::new(profile, [false; 3]).is_ok());
     }
 }

@@ -101,16 +101,19 @@ impl BlockSink for EndpointProbe {
 
 #[test]
 fn dual_lane_resume_restarts_both_streams_without_retiming_pcm() -> io::Result<()> {
-    let mut sink = DualLaneSink::new(EndpointProbe::new(10), Some(EndpointProbe::new(30)));
+    let mut sink = TrackSink::new(
+        EndpointProbe::new(10),
+        [Some(EndpointProbe::new(30)), None, None],
+    );
     let pcm = [[1, -1], [2, -2]];
     sink.submit(10, &pcm)?;
-    sink.submit_secondary(10, &pcm)?;
+    sink.submit_secondary(0, 10, &pcm)?;
     sink.start()?;
     sink.pause()?;
     sink.start()?;
-    let secondary = sink
-        .secondary
+    let secondary = sink.followers[0]
         .as_ref()
+        .map(|follower| &follower.session)
         .ok_or_else(|| io::Error::other("secondary absent"))?;
     assert_eq!((sink.primary.starts, secondary.starts), (2, 2));
     assert_eq!((sink.primary.pauses, secondary.pauses), (1, 1));
@@ -123,19 +126,22 @@ fn dual_lane_resume_restarts_both_streams_without_retiming_pcm() -> io::Result<(
 
 #[test]
 fn dual_lane_seek_discards_both_queues_and_recovery_uses_one_resume_point() -> io::Result<()> {
-    let mut sink = DualLaneSink::new(EndpointProbe::new(10), Some(EndpointProbe::new(30)));
+    let mut sink = TrackSink::new(
+        EndpointProbe::new(10),
+        [Some(EndpointProbe::new(30)), None, None],
+    );
     sink.submit(10, &[[1, 1]; 4])?;
-    sink.submit_secondary(10, &[[2, 2]; 4])?;
+    sink.submit_secondary(0, 10, &[[2, 2]; 4])?;
     sink.start()?;
     let gap = sink.reprime_at(800)?;
     assert_eq!(gap.timeline_sample_resumed_at, 800);
-    assert!(!sink.secondary_started);
+    assert!(!sink.followers[0].as_ref().unwrap().started);
     sink.submit(sink.generation(), &[[3, 3]; 2])?;
-    sink.submit_secondary(sink.generation(), &[[4, 4]; 2])?;
+    sink.submit_secondary(0, sink.generation(), &[[4, 4]; 2])?;
     sink.start()?;
-    let secondary = sink
-        .secondary
+    let secondary = sink.followers[0]
         .as_ref()
+        .map(|follower| &follower.session)
         .ok_or_else(|| io::Error::other("secondary absent"))?;
     assert_eq!(sink.primary.queued, [[3, 3]; 2]);
     assert_eq!(secondary.queued, [[4, 4]; 2]);
@@ -145,15 +151,15 @@ fn dual_lane_seek_discards_both_queues_and_recovery_uses_one_resume_point() -> i
 
     sink.primary.recover_to = 2_400;
     let gap = sink.recover(lycoris_audio::recovery::LossCause::Simulated)?;
-    let secondary = sink
-        .secondary
+    let secondary = sink.followers[0]
         .as_ref()
+        .map(|follower| &follower.session)
         .ok_or_else(|| io::Error::other("secondary absent"))?;
     assert_eq!(gap.timeline_sample_resumed_at, 2_400);
     assert_eq!(secondary.resets, [800, 2_400]);
     assert_eq!(secondary.cursor, sink.primary.cursor);
     assert!(secondary.queued.is_empty());
-    assert!(!sink.secondary_started);
+    assert!(!sink.followers[0].as_ref().unwrap().started);
     Ok(())
 }
 
@@ -161,16 +167,16 @@ fn dual_lane_seek_discards_both_queues_and_recovery_uses_one_resume_point() -> i
 fn failed_secondary_reset_cannot_receive_new_time_pcm_or_stop_primary() -> io::Result<()> {
     let mut secondary = EndpointProbe::new(30);
     secondary.fail_reset = true;
-    let mut sink = DualLaneSink::new(EndpointProbe::new(10), Some(secondary));
-    sink.submit_secondary(10, &[[1, 1]; 2])?;
+    let mut sink = TrackSink::new(EndpointProbe::new(10), [Some(secondary), None, None]);
+    sink.submit_secondary(0, 10, &[[1, 1]; 2])?;
     sink.start()?;
     sink.reprime_at(800)?;
     sink.submit(sink.generation(), &[[3, 3]; 2])?;
-    sink.submit_secondary(sink.generation(), &[[4, 4]; 2])?;
+    sink.submit_secondary(0, sink.generation(), &[[4, 4]; 2])?;
     sink.start()?;
-    let secondary = sink
-        .secondary
+    let secondary = sink.followers[0]
         .as_ref()
+        .map(|follower| &follower.session)
         .ok_or_else(|| io::Error::other("secondary absent"))?;
     assert_eq!(
         secondary.queued,
@@ -179,8 +185,8 @@ fn failed_secondary_reset_cannot_receive_new_time_pcm_or_stop_primary() -> io::R
     );
     assert_eq!(secondary.starts, 1, "failed old transport stays paused");
     assert_eq!(sink.primary.queued, [[3, 3]; 2]);
-    assert_eq!(sink.secondary_dropped_frames, 2);
-    assert_eq!(sink.secondary_errors, 1);
+    assert_eq!(sink.followers[0].as_ref().unwrap().dropped_frames, 2);
+    assert_eq!(sink.followers[0].as_ref().unwrap().errors, 1);
     assert!(sink.describe().contains("probe reset failure"));
     Ok(())
 }
@@ -189,13 +195,13 @@ fn failed_secondary_reset_cannot_receive_new_time_pcm_or_stop_primary() -> io::R
 fn primary_start_failure_does_not_leave_secondary_playing_alone() {
     let mut primary = EndpointProbe::new(10);
     primary.fail_start = true;
-    let mut sink = DualLaneSink::new(primary, Some(EndpointProbe::new(30)));
+    let mut sink = TrackSink::new(primary, [Some(EndpointProbe::new(30)), None, None]);
     assert!(sink.start().is_err());
-    let Some(secondary) = sink.secondary.as_ref() else {
+    let Some(secondary) = sink.followers[0].as_ref().map(|follower| &follower.session) else {
         panic!("secondary absent")
     };
     assert_eq!((secondary.starts, secondary.pauses), (1, 1));
-    assert!(!sink.secondary_started);
+    assert!(!sink.followers[0].as_ref().unwrap().started);
 }
 
 #[test]
@@ -204,8 +210,8 @@ fn audio_off_is_a_named_refusal_not_a_silent_one() {
         dialogue_mode: Default::default(),
         sound_output: 0,
         speaker_angles: None,
-        // The dual-voice lane is off in these fixtures (disabled by default).
-        voice_source_2: None,
+        // The recording tracks are off in these fixtures.
+        recording: None,
         primary_voice_source: None,
         primary_voice_plan: Default::default(),
         dual_voice_wait: false,

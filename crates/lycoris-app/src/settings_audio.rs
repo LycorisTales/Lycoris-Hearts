@@ -160,11 +160,11 @@ impl SettingsAudio {
         media: MediaOutputClient,
         new_game: bool,
     ) -> Self {
-        // Settings has one music/effects source and never needs the optional
-        // dual-language recording endpoint or a spoken asset override.
+        // Settings has one music/effects source and never needs the
+        // recording tracks or a spoken asset override.
         let mut menu_options = options.clone();
-        menu_options.voice_source_2 = None;
-        menu_options.device_2 = None;
+        menu_options.recording = None;
+        menu_options.track_devices = Default::default();
         menu_options.primary_voice_source = None;
         menu_options.primary_voice_plan = Default::default();
         let lane = if new_game {

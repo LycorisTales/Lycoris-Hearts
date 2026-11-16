@@ -225,7 +225,7 @@ fn assert_camp_handoff_preserves_pcm(
     }
     for _ in 0..held_frames / 800 {
         let mut block = [0i16; 1600];
-        let rendered = reference.render_host_hold_dual(&banks, &mut block, None)?;
+        let rendered = reference.render_host_hold_dual(&banks, &mut block, [None, None, None])?;
         assert_eq!(reference.clock().tick(), HOLD_TICK);
         held_cue_blocks += usize::from(rendered.se.peak > 0);
         expected.extend(block.as_chunks::<2>().0.iter().copied());
@@ -251,7 +251,7 @@ fn assert_camp_handoff_preserves_pcm(
     }
     for _ in 0..tail_held / 800 {
         let mut block = [0i16; 1600];
-        reference.render_host_hold_dual(&banks, &mut block, None)?;
+        reference.render_host_hold_dual(&banks, &mut block, [None, None, None])?;
         expected.extend(block.as_chunks::<2>().0.iter().copied());
     }
     assert_eq!(

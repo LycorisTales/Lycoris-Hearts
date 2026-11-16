@@ -9,7 +9,7 @@ fn bank(bytes: Vec<u8>) -> NativeSoundBankAdmission {
         content_sha256: lycoris_formats::sac::work::hash(&bytes),
         bytes: Arc::new(bytes),
         vocal: None,
-        alternate: None,
+        alternates: Default::default(),
     }
 }
 
@@ -26,7 +26,7 @@ fn unchanged_bank_allocations_hash_once_across_repeated_run_admissions() {
     let hashes = BankContentHashCache::new();
     let mut original = bank(vec![1, 2, 3, 4]);
     original.vocal = Some(vocal(vec![5, 6, 7], &[11, 12]));
-    original.alternate = Some(vocal(vec![8, 9], &[]));
+    original.alternates[0] = Some(vocal(vec![8, 9], &[]));
     for _ in 0..120 {
         // Both the EE service admission and the IOP work binding validate
         // the same source-provider Arc clones during every Run.

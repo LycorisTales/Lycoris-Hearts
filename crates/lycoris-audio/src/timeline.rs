@@ -38,11 +38,17 @@ use lycoris_engine::bgm_service::{BgmCommittedBatch, BgmDispatch};
 use lycoris_engine::world::audio::InGameAudioPause;
 use std::{collections::BTreeMap, io};
 
+pub use lycoris_engine::native_sound::RECORDING_LANES;
+
 pub const DEFAULT_SYNC_COUNT: f32 = 1.0;
 
+/// One optional output block per recording lane.
+pub type LaneBlocks<'b> = [Option<&'b mut [i16]>; RECORDING_LANES];
+
 /// Physical dialogue future at a worker boundary. The digest covers ordered
-/// operations, prepared source identities, driver ramps and both mixers. SE,
-/// BGM, host devices and transport queues are outside this scoped fingerprint.
+/// operations, prepared source identities, driver ramps and every lane's mixer.
+/// SE, BGM, host devices and transport queues are outside this scoped
+/// fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceFutureInspection {
     pub next_tick: u64,
@@ -50,7 +56,8 @@ pub struct VoiceFutureInspection {
     pub digest: [u8; 32],
     pub pending: Vec<ScheduledVoiceOperation>,
     pub primary: VoiceStreamInspection,
-    pub secondary: Option<VoiceStreamInspection>,
+    /// Each armed recording lane's voice driver.
+    pub secondary: [Option<VoiceStreamInspection>; RECORDING_LANES],
 }
 
 /// The engine tick a timeline runs at, and the media rate it renders to.
@@ -253,17 +260,18 @@ pub struct AudioTimeline<'a> {
     voice_schedule: VoiceSchedule,
     voice_library: VoiceLibrary,
     voices: VoiceStream,
-    /// The dual-language recording mode's **second** voice lane.
+    /// The recording mode's extra voice lanes, one per recording track.
     ///
-    /// It shares this timeline's clock, its SE driver and its BGM stream —
+    /// Each shares this timeline's clock, its SE driver and its BGM stream —
     /// there is exactly one of each, rendered once — and differs only in which
-    /// container each voice request plays. That is what makes the two outputs
+    /// container each voice request plays. That is what makes every output
     /// sample-identical everywhere except the voice: they are literally the
-    /// same `se_block` and `bgm_block` mixed twice.
+    /// same `se_block` and `bgm_block` mixed once per lane.
     ///
-    /// `None` is the mode being off, and then nothing below the voice lane
-    /// changes at all: [`Self::render_tick`] takes the same path it always did.
-    secondary: Option<SecondaryVoiceLane>,
+    /// `None` is that lane being off; with every lane off nothing below the
+    /// voice lane changes at all: [`Self::render_tick`] takes the same path
+    /// it always did.
+    secondary: [Option<SecondaryVoiceLane>; RECORDING_LANES],
     se_block: Vec<i16>,
     voice_block: Vec<i16>,
     /// The speech share already inside a source-sound `se_block`. Each mix
@@ -284,13 +292,13 @@ struct SecondaryVoiceLane {
     voices: VoiceStream,
     block: Vec<i16>,
     accumulator: Vec<i32>,
-    /// Requests this lane's library could not answer, i.e. lines the second
+    /// Requests this lane's library could not answer, i.e. lines this lane's
     /// release does not voice.
     unavailable: u64,
     /// Requests this lane started.
     started: u64,
-    /// The source sound came without a second-language bus, so the lane
-    /// went silent; reported once.
+    /// The source sound came without this lane's bus, so the lane went
+    /// silent; reported once.
     bus_missing_reported: bool,
 }
 
@@ -335,7 +343,7 @@ impl<'a> AudioTimeline<'a> {
             )?,
             voice_library: VoiceLibrary::new(),
             voices: VoiceStream::new(block_frames),
-            secondary: None,
+            secondary: Default::default(),
             se_block: vec![0; block_frames * 2],
             voice_block: vec![0; block_frames * 2],
             speech_block: vec![0; block_frames * 2],
@@ -374,15 +382,16 @@ impl<'a> AudioTimeline<'a> {
         &mut self.voice_library
     }
 
-    /// Arm the second voice lane, and return its container library so the
-    /// caller can fill it. Idempotent: a second call returns the same lane.
+    /// Arm recording lane `lane` (below [`RECORDING_LANES`]), and return its
+    /// container library so the caller can fill it. Idempotent: a second call
+    /// returns the same lane.
     ///
     /// Nothing else about the timeline changes. There is still one clock, one
-    /// SE driver and one BGM stream; the lane adds a second [`VoiceStream`]
-    /// fed from a second set of kind-3 containers.
-    pub fn arm_secondary_voice_lane(&mut self) -> &mut VoiceLibrary {
+    /// SE driver and one BGM stream; the lane adds its own [`VoiceStream`]
+    /// fed from its own set of kind-3 containers.
+    pub fn arm_secondary_voice_lane(&mut self, lane: usize) -> &mut VoiceLibrary {
         let block_frames = self.block_frames;
-        let lane = self.secondary.get_or_insert_with(|| SecondaryVoiceLane {
+        let lane = self.secondary[lane].get_or_insert_with(|| SecondaryVoiceLane {
             library: VoiceLibrary::new(),
             voices: VoiceStream::new(block_frames),
             block: vec![0; block_frames * 2],
@@ -394,26 +403,34 @@ impl<'a> AudioTimeline<'a> {
         &mut lane.library
     }
 
-    /// Whether the second voice lane is armed.
+    /// Whether any recording lane is armed.
     #[must_use]
     pub fn secondary_voice_lane(&self) -> bool {
-        self.secondary.is_some()
+        self.secondary.iter().any(Option::is_some)
     }
 
-    /// `(started, unavailable)` for the second lane, or `(0, 0)` when it is
-    /// not armed.
+    /// Whether recording lane `lane` is armed.
     #[must_use]
-    pub fn secondary_voice_counts(&self) -> (u64, u64) {
+    pub fn secondary_voice_lane_armed(&self, lane: usize) -> bool {
+        self.secondary.get(lane).is_some_and(Option::is_some)
+    }
+
+    /// `(started, unavailable)` for recording lane `lane`, or `(0, 0)` when it
+    /// is not armed.
+    #[must_use]
+    pub fn secondary_voice_counts(&self, lane: usize) -> (u64, u64) {
         self.secondary
-            .as_ref()
+            .get(lane)
+            .and_then(Option::as_ref)
             .map_or((0, 0), |lane| (lane.started, lane.unavailable))
     }
 
-    /// The second lane's currently sounding alias, for a report.
+    /// Recording lane `lane`'s currently sounding alias, for a report.
     #[must_use]
-    pub fn secondary_voice_alias(&self) -> Option<u32> {
+    pub fn secondary_voice_alias(&self, lane: usize) -> Option<u32> {
         self.secondary
-            .as_ref()
+            .get(lane)
+            .and_then(Option::as_ref)
             .and_then(|lane| lane.voices.current())
             .map(|voice| voice.alias)
     }
@@ -452,8 +469,15 @@ impl<'a> AudioTimeline<'a> {
         self.voice_library
             .fold_pending(&self.voice_schedule, &mut word);
         self.voices.fold_future(&mut word);
-        word(u32::from(self.secondary.is_some()));
-        if let Some(lane) = &self.secondary {
+        // One bit per armed lane, then each lane in order.
+        word(
+            self.secondary
+                .iter()
+                .enumerate()
+                .filter(|(_, lane)| lane.is_some())
+                .fold(0u32, |mask, (lane, _)| mask | (1 << lane)),
+        );
+        for lane in self.secondary.iter().flatten() {
             lane.library.fold_pending(&self.voice_schedule, &mut word);
             lane.voices.fold_future(&mut word);
         }
@@ -466,7 +490,10 @@ impl<'a> AudioTimeline<'a> {
             digest: self.voice_future_digest(),
             pending: self.voice_schedule.pending().to_vec(),
             primary: self.voices.inspection(),
-            secondary: self.secondary.as_ref().map(|lane| lane.voices.inspection()),
+            secondary: self
+                .secondary
+                .each_ref()
+                .map(|lane| lane.as_ref().map(|lane| lane.voices.inspection())),
         }
     }
     pub(crate) fn voice_admission_floor(&self, producer: VoiceProducerStamp) -> u64 {
@@ -481,7 +508,7 @@ impl<'a> AudioTimeline<'a> {
     pub fn set_speaker_mode(&mut self, mode: u8) {
         self.se_synth.speaker_mode = mode & 3;
         self.voices.set_speaker_mode(mode);
-        if let Some(lane) = self.secondary.as_mut() {
+        for lane in self.secondary.iter_mut().flatten() {
             lane.voices.set_speaker_mode(mode);
         }
     }
@@ -763,23 +790,23 @@ impl<'a> AudioTimeline<'a> {
     // --- rendering ---------------------------------------------------------
 
     pub fn render_tick(&mut self, banks: &SeBankSet, out: &mut [i16]) -> io::Result<BlockReport> {
-        self.render_tick_dual(banks, out, None)
+        self.render_tick_dual(banks, out, Default::default())
     }
 
-    /// [`Self::render_tick`], additionally writing the **second** lane's
-    /// complete mix into `second` when one is armed.
+    /// [`Self::render_tick`], additionally writing each armed recording
+    /// lane's complete mix into its block in `seconds`.
     ///
-    /// The two mixes share their SE and BGM blocks by construction — the same
-    /// `se_block` and `bgm_block` are mixed twice — so track 2 stands alone as
-    /// a complete second-language mix and its music and effects are
-    /// sample-identical to track 1's. The second lane's driver is always
-    /// stepped when it is armed, `second` or not, so a silent render (a device
-    /// recovery) leaves it exactly where an uninterrupted run would have.
+    /// Every mix shares its SE and BGM blocks by construction — the same
+    /// `se_block` and `bgm_block` are mixed once per lane — so each recording
+    /// track stands alone as a complete mix and its music and effects are
+    /// sample-identical to track 1's. An armed lane's driver is always
+    /// stepped, block or not, so a silent render (a device recovery) leaves
+    /// it exactly where an uninterrupted run would have.
     pub fn render_tick_dual(
         &mut self,
         banks: &SeBankSet,
         out: &mut [i16],
-        second: Option<&mut [i16]>,
+        seconds: LaneBlocks<'_>,
     ) -> io::Result<BlockReport> {
         let tick = self.clock.tick();
         let start_sample = self.clock.sample();
@@ -842,7 +869,7 @@ impl<'a> AudioTimeline<'a> {
         }
 
         let mix = self.mix(samples, out);
-        self.mix_secondary(samples, second)?;
+        self.mix_secondary(samples, seconds)?;
         self.clock
             .advance()
             .map_err(|error| io::Error::other(error.to_string()))?;
@@ -864,7 +891,7 @@ impl<'a> AudioTimeline<'a> {
         &mut self,
         banks: &SeBankSet,
         out: &mut [i16],
-        second: Option<&mut [i16]>,
+        seconds: LaneBlocks<'_>,
     ) -> io::Result<BlockReport> {
         let frames = self.frames_in_next_tick();
         let samples = frames * 2;
@@ -885,7 +912,7 @@ impl<'a> AudioTimeline<'a> {
             let (se, voice) = self.step_native_sound(samples, false)?;
             let (bgm, starved) = self.step_bgm_pcm(frames)?;
             let mix = self.mix(samples, out);
-            self.mix_secondary(samples, second)?;
+            self.mix_secondary(samples, seconds)?;
             return Ok(BlockReport {
                 tick: self.clock.tick(),
                 start_sample: self.clock.sample(),
@@ -908,7 +935,7 @@ impl<'a> AudioTimeline<'a> {
         ));
         self.voices.begin_frame();
         let voice = SourceLevels::from_stats(self.voices.render(&mut self.voice_block[..samples]));
-        if let Some(lane) = self.secondary.as_mut() {
+        for lane in self.secondary.iter_mut().flatten() {
             lane.voices.begin_frame();
             lane.voices.render(&mut lane.block[..samples]);
         }
@@ -940,7 +967,7 @@ impl<'a> AudioTimeline<'a> {
         }
         let (bgm, starved) = self.step_bgm_pcm(frames)?;
         let mix = self.mix(samples, out);
-        self.mix_secondary(samples, second)?;
+        self.mix_secondary(samples, seconds)?;
         Ok(BlockReport {
             tick: self.clock.tick(),
             start_sample: self.clock.sample(),
@@ -1139,13 +1166,13 @@ impl<'a> AudioTimeline<'a> {
             self.voice_schedule.due(self.clock.tick());
         }
         self.voice_block[..samples].fill(0);
-        let alternate = self
+        let alternates: LaneBlocks<'_> = self
             .secondary
-            .as_mut()
-            .map(|lane| &mut lane.block[..samples]);
+            .each_mut()
+            .map(|lane| lane.as_mut().map(|lane| &mut lane.block[..samples]));
         let (sounding, frames) = self.native_bgm.as_mut().unwrap().read_sound(
             &mut self.se_block[..samples],
-            alternate,
+            alternates,
             Some(&mut self.speech_block[..samples]),
         )?;
         if frames != samples / 2 {
@@ -1269,52 +1296,54 @@ impl<'a> AudioTimeline<'a> {
         Ok(levels)
     }
 
-    /// The second lane's own frame: the **same** due requests, resolved in the
-    /// second library and played by the second driver.
+    /// Each armed recording lane's own frame: the **same** due requests,
+    /// resolved in that lane's library and played by that lane's driver.
     fn step_secondary_voice(
         &mut self,
         tick: u64,
         due: &[ScheduledVoiceOperation],
         samples: usize,
     ) -> io::Result<()> {
-        let Some(lane) = self.secondary.as_mut() else {
-            return Ok(());
-        };
-        let mut missing: Vec<(u32, u32)> = Vec::new();
-        lane.voices.begin_frame();
-        for entry in due {
-            let request = match entry.operation {
-                VoiceOperation::Stop { key, mask, fade } => {
-                    lane.voices.stop(key, mask, fade);
-                    continue;
-                }
-                VoiceOperation::Play(request) => request,
+        let mut missing: Vec<(usize, u32, u32)> = Vec::new();
+        for (index, lane) in self.secondary.iter_mut().enumerate() {
+            let Some(lane) = lane else {
+                continue;
             };
-            match lane.library.container(request.alias) {
-                Some(container) => {
-                    let container = container.to_vec();
-                    let identity = lane
-                        .library
-                        .identity(request.alias)
-                        .expect("prepared secondary voice has its content identity");
-                    if lane.voices.start_prepared(request, container, identity)? {
-                        lane.started += 1;
+            lane.voices.begin_frame();
+            for entry in due {
+                let request = match entry.operation {
+                    VoiceOperation::Stop { key, mask, fade } => {
+                        lane.voices.stop(key, mask, fade);
+                        continue;
+                    }
+                    VoiceOperation::Play(request) => request,
+                };
+                match lane.library.container(request.alias) {
+                    Some(container) => {
+                        let container = container.to_vec();
+                        let identity = lane
+                            .library
+                            .identity(request.alias)
+                            .expect("prepared secondary voice has its content identity");
+                        if lane.voices.start_prepared(request, container, identity)? {
+                            lane.started += 1;
+                        }
+                    }
+                    None => {
+                        lane.unavailable += 1;
+                        missing.push((index, request.page_voice, request.alias));
                     }
                 }
-                None => {
-                    lane.unavailable += 1;
-                    missing.push((request.page_voice, request.alias));
-                }
             }
+            lane.voices.render(&mut lane.block[..samples]);
         }
-        lane.voices.render(&mut lane.block[..samples]);
         // A missing successor adds no source. An earlier driver fade continues
         // through its tail, including on the release without the new line.
-        for (page_voice, alias) in missing {
+        for (lane, page_voice, alias) in missing {
             self.report(
                 "audio.voice.secondary_alias_unavailable",
                 format!(
-                    "tick {tick} page voice {page_voice} (alias {alias}) is not in the second voice source; no successor was admitted"
+                    "tick {tick} page voice {page_voice} (alias {alias}) is not in recording lane {lane}'s voice source; no successor was admitted"
                 ),
             );
         }
@@ -1358,31 +1387,46 @@ impl<'a> AudioTimeline<'a> {
         Ok((levels, starved))
     }
 
-    /// The second lane's mix: this tick's shared SE and BGM plus the second
-    /// voice block. Nothing is re-rendered — the same two slices lane 1 used
-    /// are added again — which is why the two outputs' music and effects are
-    /// bit-identical.
-    fn mix_secondary(&mut self, samples: usize, out: Option<&mut [i16]>) -> io::Result<()> {
+    /// Each recording lane's mix: this tick's shared SE and BGM plus that
+    /// lane's voice block. Nothing is re-rendered — the same two slices lane 1
+    /// used are added again — which is why every output's music and effects
+    /// are bit-identical.
+    fn mix_secondary(&mut self, samples: usize, outs: LaneBlocks<'_>) -> io::Result<()> {
         let source_sound = self.native_sound_delivery();
-        // Source sound without a second-language bus would leave the lane
-        // with the music alone; it stays silent instead.
-        let bus_missing = source_sound
-            && !self
-                .native_bgm
-                .as_ref()
-                .is_some_and(NativeBgmConsumer::sound_alternate_read);
-        if bus_missing
-            && let Some(lane) = self.secondary.as_mut()
-            && !lane.bus_missing_reported
+        // Source sound without a lane's bus would leave that lane with the
+        // music alone; it stays silent instead.
+        let bus_missing: [bool; RECORDING_LANES] = std::array::from_fn(|lane| {
+            source_sound
+                && !self
+                    .native_bgm
+                    .as_ref()
+                    .is_some_and(|consumer| consumer.sound_alternate_read(lane))
+        });
+        let mut newly_missing = [false; RECORDING_LANES];
+        for ((lane, missing), report) in self
+            .secondary
+            .iter_mut()
+            .zip(bus_missing)
+            .zip(&mut newly_missing)
         {
-            lane.bus_missing_reported = true;
-            self.report(
-                "audio.secondary.no_second_language_bus",
-                format!(
-                    "tick {}: the source sound carries no second-language bus; the second lane is silent",
-                    self.clock.tick()
-                ),
-            );
+            if missing
+                && let Some(lane) = lane
+                && !lane.bus_missing_reported
+            {
+                lane.bus_missing_reported = true;
+                *report = true;
+            }
+        }
+        for (lane, report) in newly_missing.into_iter().enumerate() {
+            if report {
+                self.report(
+                    "audio.secondary.no_second_language_bus",
+                    format!(
+                        "tick {}: the source sound carries no bus for recording lane {lane}; that lane is silent",
+                        self.clock.tick()
+                    ),
+                );
+            }
         }
         let Self {
             secondary,
@@ -1392,32 +1436,34 @@ impl<'a> AudioTimeline<'a> {
             voice_block,
             ..
         } = self;
-        let (Some(out), Some(lane)) = (out, secondary.as_mut()) else {
-            return Ok(());
-        };
-        if out.len() < samples {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the second audio block is shorter than the tick it must hold",
-            ));
+        for ((lane, out), missing) in secondary.iter_mut().zip(outs).zip(bus_missing) {
+            let (Some(out), Some(lane)) = (out, lane.as_mut()) else {
+                continue;
+            };
+            if out.len() < samples {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "a recording lane's audio block is shorter than the tick it must hold",
+                ));
+            }
+            if missing {
+                out[..samples].fill(0);
+                continue;
+            }
+            let (accumulator, block) = (&mut lane.accumulator, &lane.block);
+            mix_into_master(
+                &mut accumulator[..samples],
+                if source_sound {
+                    &voice_block[..samples]
+                } else {
+                    &se_block[..samples]
+                },
+                &block[..samples],
+                &bgm_block[..samples / 2],
+                out,
+                in_game_pause.master_volume,
+            );
         }
-        if bus_missing {
-            out[..samples].fill(0);
-            return Ok(());
-        }
-        let (accumulator, block) = (&mut lane.accumulator, &lane.block);
-        mix_into_master(
-            &mut accumulator[..samples],
-            if source_sound {
-                &voice_block[..samples]
-            } else {
-                &se_block[..samples]
-            },
-            &block[..samples],
-            &bgm_block[..samples / 2],
-            out,
-            in_game_pause.master_volume,
-        );
         Ok(())
     }
 
@@ -1503,13 +1549,15 @@ impl<'a> AudioTimeline<'a> {
             voice_schedule: self.voice_schedule.clone(),
             voice_library: self.voice_library.snapshot_pending(&self.voice_schedule),
             voices: self.voices.snapshot(),
-            secondary_voices: self.secondary.as_ref().map(|lane| {
-                (
-                    lane.voices.snapshot(),
-                    lane.started,
-                    lane.unavailable,
-                    lane.library.snapshot_pending(&self.voice_schedule),
-                )
+            secondary_voices: self.secondary.each_ref().map(|lane| {
+                lane.as_ref().map(|lane| {
+                    (
+                        lane.voices.snapshot(),
+                        lane.started,
+                        lane.unavailable,
+                        lane.library.snapshot_pending(&self.voice_schedule),
+                    )
+                })
             }),
             diagnostics: self.diagnostics,
         }
@@ -1578,18 +1626,19 @@ impl<'a> AudioTimeline<'a> {
         self.voice_library
             .restore_pending(&checkpoint.voice_library);
         self.voices.restore(&checkpoint.voices);
-        if let Some((snapshot, started, unavailable, library)) = &checkpoint.secondary_voices {
-            self.arm_secondary_voice_lane();
-            let lane = self
-                .secondary
-                .as_mut()
-                .expect("secondary voice lane was armed");
-            lane.voices.restore(snapshot);
-            lane.started = *started;
-            lane.unavailable = *unavailable;
-            lane.library.restore_pending(library);
-        } else {
-            self.secondary = None;
+        for (index, saved) in checkpoint.secondary_voices.iter().enumerate() {
+            if let Some((snapshot, started, unavailable, library)) = saved {
+                self.arm_secondary_voice_lane(index);
+                let lane = self.secondary[index]
+                    .as_mut()
+                    .expect("secondary voice lane was armed");
+                lane.voices.restore(snapshot);
+                lane.started = *started;
+                lane.unavailable = *unavailable;
+                lane.library.restore_pending(library);
+            } else {
+                self.secondary[index] = None;
+            }
         }
         self.bgm_stopping = checkpoint.bgm_stopping;
         self.bgm_pushed = checkpoint.bgm_pushed.clone();
@@ -1734,6 +1783,10 @@ fn apply_master(out: &mut [i16], mut levels: SourceLevels, master_volume: u16) -
     levels
 }
 
+/// One recording lane's driver, its `(started, unavailable)` counts and its
+/// pending library.
+type SecondaryVoiceCheckpoint = (VoiceStreamSnapshot, u64, u64, VoiceLibrarySnapshot);
+
 /// A timeline resume point. Logical only: no device, stream or queue state.
 pub struct AudioCheckpoint<'a> {
     positions: AudioPositions,
@@ -1754,8 +1807,8 @@ pub struct AudioCheckpoint<'a> {
     voice_schedule: VoiceSchedule,
     voice_library: VoiceLibrarySnapshot,
     voices: VoiceStreamSnapshot,
-    /// The second voice lane's driver state, when one is armed.
-    secondary_voices: Option<(VoiceStreamSnapshot, u64, u64, VoiceLibrarySnapshot)>,
+    /// Each recording lane's voice driver state, when that lane is armed.
+    secondary_voices: [Option<SecondaryVoiceCheckpoint>; RECORDING_LANES],
     diagnostics: AudioDiagnostics,
 }
 

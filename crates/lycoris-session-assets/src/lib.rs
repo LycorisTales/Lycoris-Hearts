@@ -7,6 +7,7 @@ use lycoris_audio::{
     voice_schedule::{VOICE_BANK_SLOT, voice_play_se},
 };
 use lycoris_core::{DiskIndex, GameBuild, digest::Digest};
+use lycoris_engine::native_sound::RECORDING_LANES;
 use lycoris_engine::{
     actors::ActorId,
     animation_driver::{
@@ -1053,11 +1054,13 @@ pub struct SourceAssets {
     /// Which speakers' lines `voices_primary` answers for; the rest stay
     /// with the game's own source.
     voice_plan: lycoris_formats::voice_cast::VoicePlan,
-    /// The dual-language recording mode's **second** voice source: the other
-    /// release, opened read-only as a folder or an ISO. `None` — the default —
-    /// makes [`EventAssets::voice_length_secondary`] answer `Ok(None)` for
-    /// every alias, which is the mode being off.
+    /// The recording tracks' other-language source, opened read-only as a
+    /// folder or an ISO. `None` — the default — makes
+    /// [`EventAssets::voice_length_secondary`] answer `Ok(None)` for every
+    /// alias, which is the tracks being off.
     voices_secondary: Option<voice_source::SecondaryVoiceSource>,
+    /// Each recording track's plan; `None` for a track that is off.
+    recording_plans: [Option<lycoris_formats::voice_cast::VoicePlan>; RECORDING_LANES],
     build: GameBuild,
     /// Counters the report prints, so an unresolved lookup is visible even
     /// though the session already diagnoses it.
@@ -1719,21 +1722,34 @@ impl SourceAssets {
         Ok(format!("sample-v2:{}", hasher.finish_hex()))
     }
 
-    /// Attach the dual-language recording mode's **second** voice source: the
-    /// other release, as a folder or an ISO, read-only.
+    /// Attach the recording tracks: the other release, as a folder or an
+    /// ISO, read-only, and each track's plan (`None` for a track that is off).
     ///
-    /// Only kind-3 dialogue voice bodies are read from it, and only to answer
-    /// [`EventAssets::voice_length_secondary`] — the figure the dual-wait
-    /// predicate holds a page against. Nothing else about this provider
-    /// changes, so an event's scripts, packages, clips, poses, packets and
+    /// The tracks' spoken banks take the other source or the game's own as
+    /// each plan says, and [`EventAssets::voice_length_secondary`] answers the
+    /// longest take among them — the figure Wait for All Voices holds a page
+    /// against. An event's scripts, packages, clips, poses, packets and
     /// first-lane voices all still come from the primary source.
     ///
-    /// Returns the second source's one-sentence description for the report.
-    pub fn attach_second_voice_source(&mut self, path: &Path) -> io::Result<String> {
+    /// Returns the source's one-sentence description for the report.
+    pub fn attach_recording_voices(
+        &mut self,
+        path: &Path,
+        plans: &[Option<lycoris_formats::voice_cast::VoicePlan>; RECORDING_LANES],
+    ) -> io::Result<String> {
         let source = voice_source::SecondaryVoiceSource::open(path)?;
         let describe = source.describe();
         self.voices_secondary = Some(source);
+        self.recording_plans.clone_from(plans);
         Ok(describe)
+    }
+
+    /// Which recording tracks are on.
+    fn recording_lanes(&self) -> [bool; RECORDING_LANES] {
+        if self.voices_secondary.is_none() {
+            return [false; RECORDING_LANES];
+        }
+        self.recording_plans.each_ref().map(Option::is_some)
     }
 
     /// Attach a preflight-validated primary spoken source. Primary dialogue
@@ -1969,6 +1985,7 @@ impl SourceAssets {
             voices_primary: None,
             voice_plan: Default::default(),
             voices_secondary: None,
+            recording_plans: Default::default(),
             build,
             event_script_hits: 0,
             event_script_misses: 0,
@@ -3708,13 +3725,19 @@ impl EventAssets for SourceAssets {
         kind: u8,
         alias: u32,
     ) -> io::Result<Option<lycoris_engine::native_sound::NativeSoundBankAdmission>> {
-        // The other voice source answers only for the speakers the plan
-        // gives it; an event bank's crowd vocals (kind 5) go with the rest.
-        let other = if kind == 5 {
-            self.voice_plan.rest_uses_other()
-        } else {
-            self.voice_plan.uses_other(u32::from(kind), alias)
+        // The other voice source answers only for the speakers a plan gives
+        // it; an event bank's crowd vocals (kind 5) go with the rest.
+        let other = |plan: &lycoris_formats::voice_cast::VoicePlan| {
+            if kind == 5 {
+                plan.rest_uses_other()
+            } else {
+                plan.uses_other(u32::from(kind), alias)
+            }
         };
+        let lanes = self
+            .recording_plans
+            .each_ref()
+            .map(|plan| plan.as_ref().map(other));
         self.native_sound_banks.prepare(
             self.source.as_ref(),
             slot,
@@ -3722,11 +3745,12 @@ impl EventAssets for SourceAssets {
             alias,
             self.voices_primary
                 .as_ref()
-                .filter(|_| other)
+                .filter(|_| other(&self.voice_plan))
                 .map(voice_source::SecondaryVoiceSource::path),
             self.voices_secondary
                 .as_ref()
                 .map(voice_source::SecondaryVoiceSource::path),
+            lanes,
         )
     }
     fn prepare_battle_tables(
@@ -3786,11 +3810,10 @@ impl EventAssets for SourceAssets {
     fn bgm_service_port(
         &mut self,
     ) -> io::Result<Option<Arc<dyn lycoris_engine::bgm_service::BgmServicePort>>> {
+        let lanes = self.recording_lanes();
         self.bgm_factory
             .as_mut()
-            .map(|factory| {
-                factory.service_with_sound(self.source.as_ref(), self.voices_secondary.is_some())
-            })
+            .map(|factory| factory.service_with_sound(self.source.as_ref(), lanes))
             .transpose()
             .map(Option::flatten)
     }
@@ -7440,17 +7463,46 @@ impl EventAssets for SourceAssets {
         Ok(())
     }
 
-    /// The same alias's body length in the dual-language mode's **second**
-    /// source. `Ok(None)` when no second source is attached, which is the mode
-    /// off and the answer every existing run gets.
+    /// The longest take of this alias among the recording tracks: each
+    /// track's from the other source or the game's own, as its plan says.
+    /// `Ok(None)` when no track is on, the answer every other run gets.
     fn voice_length_secondary(
         &mut self,
         alias: u32,
     ) -> io::Result<Option<lycoris_engine::world::VoiceLength>> {
-        match self.voices_secondary.as_mut() {
-            Some(second) => second.length(alias),
-            None => Ok(None),
+        let Self {
+            source,
+            voices,
+            voices_secondary,
+            recording_plans,
+            ..
+        } = self;
+        let Some(second) = voices_secondary.as_mut() else {
+            return Ok(None);
+        };
+        let routes = recording_plans
+            .iter()
+            .flatten()
+            .map(|plan| plan.uses_other(3, alias));
+        let (mut other, mut own) = (false, false);
+        for uses_other in routes {
+            other |= uses_other;
+            own |= !uses_other;
         }
+        let other = if other { second.length(alias)? } else { None };
+        let own = if own {
+            voices.length(source.as_ref(), alias)?
+        } else {
+            None
+        };
+        Ok(match (other, own) {
+            (Some(other), Some(own)) => Some(if own.ticks() > other.ticks() {
+                own
+            } else {
+                other
+            }),
+            (other, own) => other.or(own),
+        })
     }
 
     fn voice_lip(

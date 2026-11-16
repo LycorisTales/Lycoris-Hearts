@@ -6,7 +6,7 @@ fn reused_arc_run_bindings_match_fresh_bytes_receipts_pcm_and_work_digest() -> i
         let mut admission = bank(if file_source { -1 } else { 1 }, 1001, [0x77, 0x25, 0xb3]);
         if file_source {
             let alternate = bank(-1, 1001, [0x13, 0x57, 0x79]);
-            admission.alternate = Some(lycoris_engine::native_sound::NativeVocalBank {
+            admission.alternates[0] = Some(lycoris_engine::native_sound::NativeVocalBank {
                 content_sha256: alternate.content_sha256,
                 bytes: alternate.bytes,
                 programs: Vec::new().into(),
@@ -24,7 +24,7 @@ fn reused_arc_run_bindings_match_fresh_bytes_receipts_pcm_and_work_digest() -> i
             assert!(Arc::ptr_eq(&admission.bytes, &reused_admission.bytes));
             let mut fresh_admission = admission.clone();
             fresh_admission.bytes = Arc::new(admission.bytes.as_ref().clone());
-            if let Some(alternate) = &mut fresh_admission.alternate {
+            if let Some(alternate) = &mut fresh_admission.alternates[0] {
                 alternate.bytes = Arc::new(alternate.bytes.as_ref().clone());
             }
             assert!(!Arc::ptr_eq(&admission.bytes, &fresh_admission.bytes));

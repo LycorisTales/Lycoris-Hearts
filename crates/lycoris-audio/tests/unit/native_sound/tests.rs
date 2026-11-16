@@ -11,10 +11,14 @@ fn driver(secondary: bool) -> io::Result<NativeSoundDriver> {
         feedback: 0,
         distance_curve: [1, 126, 100, 2500],
     };
+    let mut lanes: [Option<SoundLane>; RECORDING_LANES] = Default::default();
+    if secondary {
+        lanes[0] = Some(SoundLane::new(effect.clone())?);
+    }
     Ok(NativeSoundDriver {
         profile: NativeSoundProfile { rooms: [room; 8] },
-        primary: SoundLane::new(effect.clone())?,
-        secondary: secondary.then(|| SoundLane::new(effect)).transpose()?,
+        primary: SoundLane::new(effect)?,
+        secondary: lanes,
         iop_frame: 0,
         handle_counter: 15,
         wake_credits: 0,
@@ -43,7 +47,7 @@ fn bank(slot: i32, alias: u32, wave: [u8; 3]) -> NativeSoundBankAdmission {
         content_sha256: lycoris_formats::sac::work::hash(&bytes),
         bytes,
         vocal: None,
-        alternate: None,
+        alternates: Default::default(),
     }
 }
 
@@ -406,7 +410,7 @@ fn room_dma_preserves_partial_copy_and_descriptor_credit() {
 #[test]
 fn csm_speaker_change_refreshes_keyed_se_and_dialogue_in_both_lanes() -> io::Result<()> {
     let mut voice = bank(-1, 1001, [0x13, 0x57, 0x79]);
-    voice.alternate = Some(lycoris_engine::native_sound::NativeVocalBank {
+    voice.alternates[0] = Some(lycoris_engine::native_sound::NativeVocalBank {
         content_sha256: voice.content_sha256,
         bytes: voice.bytes.clone(),
         programs: Arc::from([]),
@@ -478,7 +482,7 @@ fn csm_speaker_change_refreshes_keyed_se_and_dialogue_in_both_lanes() -> io::Res
     );
     assert!(mono.output.pcm.iter().all(|pair| pair[0] == pair[1]));
     assert!(mono.output.pcm.iter().any(|pair| pair[0] != 0));
-    assert!(mono.output.alternate_pcm.as_deref() == Some(mono.output.pcm.as_ref()));
+    assert!(mono.output.alternate_pcm[0].as_deref() == Some(mono.output.pcm.as_ref()));
     let unchanged_stereo = checkpoint.advance(&credit(2), &[])?;
     assert!(unchanged_stereo.output.pcm.iter().all(|pair| pair[1] == 0));
     assert!(mono.output.pcm != unchanged_stereo.output.pcm);

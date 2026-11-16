@@ -8,6 +8,7 @@ use lycoris_core::digest::Digest;
 use lycoris_engine::bgm_control::{BgmControlSnapshot, BgmEffect, MAX_BGM_EFFECTS};
 use lycoris_engine::bgm_service::BgmCommittedBatch;
 use lycoris_engine::bgm_source::{BgmOutputSpan, BgmToken};
+use lycoris_engine::native_sound::RECORDING_LANES;
 use std::{
     collections::{BTreeMap, VecDeque},
     io,
@@ -230,7 +231,7 @@ impl NativeBgmConsumer {
     pub(crate) fn read_sound(
         &mut self,
         primary: &mut [i16],
-        alternate: Option<&mut [i16]>,
+        alternates: [Option<&mut [i16]>; RECORDING_LANES],
         speech: Option<&mut [i16]>,
     ) -> io::Result<([u8; 2], usize)> {
         if self.sound.ready_frames() < primary.len() / 2 {
@@ -239,11 +240,12 @@ impl NativeBgmConsumer {
                 "source sound credit is not available for the complete physical block",
             ));
         }
-        self.sound.read(primary, alternate, speech)
+        self.sound.read(primary, alternates, speech)
     }
-    /// Whether the last sound read carried a second-language bus throughout.
-    pub(crate) fn sound_alternate_read(&self) -> bool {
-        self.sound.alternate_read()
+    /// Whether the last sound read carried recording lane `lane`'s bus
+    /// throughout.
+    pub(crate) fn sound_alternate_read(&self, lane: usize) -> bool {
+        self.sound.alternate_read(lane)
     }
 
     /// Leave a delivery in its existing bounded transport reservation while

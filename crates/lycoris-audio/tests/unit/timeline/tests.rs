@@ -14,12 +14,12 @@ use super::*;
 fn the_two_lanes_mix_the_same_se_and_bgm_blocks() -> io::Result<()> {
     let mut timeline = AudioTimeline::try_new(48_000, 60, 1, 64)
         .map_err(|error| io::Error::other(error.to_string()))?;
-    timeline.arm_secondary_voice_lane();
+    timeline.arm_secondary_voice_lane(0);
     assert!(timeline.secondary_voice_lane());
     let banks = SeBankSet::new();
     let mut first = vec![7i16; 128];
     let mut second = vec![9i16; 128];
-    let report = timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+    let report = timeline.render_tick_dual(&banks, &mut first, [Some(&mut second), None, None])?;
     assert_eq!(report.frames, 64);
     assert_eq!(
         first, second,
@@ -34,12 +34,12 @@ fn the_two_lanes_mix_the_same_se_and_bgm_blocks() -> io::Result<()> {
         order: 0,
         request,
     });
-    let report = timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+    let report = timeline.render_tick_dual(&banks, &mut first, [Some(&mut second), None, None])?;
     assert_eq!(report.frames, 64);
     assert_eq!(first, second);
-    let (started, unavailable) = timeline.secondary_voice_counts();
+    let (started, unavailable) = timeline.secondary_voice_counts(0);
     assert_eq!((started, unavailable), (0, 1));
-    assert_eq!(timeline.secondary_voice_alias(), None);
+    assert_eq!(timeline.secondary_voice_alias(0), None);
     Ok(())
 }
 
@@ -52,7 +52,7 @@ fn an_unarmed_timeline_is_exactly_the_single_lane_one() -> io::Result<()> {
     let mut timeline = AudioTimeline::try_new(48_000, 60, 1, 64)
         .map_err(|error| io::Error::other(error.to_string()))?;
     assert!(!timeline.secondary_voice_lane());
-    assert_eq!(timeline.secondary_voice_counts(), (0, 0));
+    assert_eq!(timeline.secondary_voice_counts(0), (0, 0));
     let banks = SeBankSet::new();
     let mut plain = vec![0i16; 128];
     let mut dual = vec![0i16; 128];
@@ -60,13 +60,13 @@ fn an_unarmed_timeline_is_exactly_the_single_lane_one() -> io::Result<()> {
     let mut other = AudioTimeline::try_new(48_000, 60, 1, 64)
         .map_err(|error| io::Error::other(error.to_string()))?;
     // `render_tick_dual` with no second output is `render_tick`.
-    other.render_tick_dual(&banks, &mut dual, None)?;
+    other.render_tick_dual(&banks, &mut dual, Default::default())?;
     assert_eq!(plain, dual);
     // Arming twice keeps one lane and one library.
     let mut armed = AudioTimeline::try_new(48_000, 60, 1, 64)
         .map_err(|error| io::Error::other(error.to_string()))?;
-    armed.arm_secondary_voice_lane().insert(1, vec![0u8; 4]);
-    assert_eq!(armed.arm_secondary_voice_lane().len(), 1);
+    armed.arm_secondary_voice_lane(0).insert(1, vec![0u8; 4]);
+    assert_eq!(armed.arm_secondary_voice_lane(0).len(), 1);
     Ok(())
 }
 
@@ -90,10 +90,60 @@ fn prepare_dual(timeline: &mut AudioTimeline<'_>, page: u32) {
         alias,
         crate::voice_schedule::tests::looping_container([0x77, 0x25, 0xb3]),
     );
-    timeline.arm_secondary_voice_lane().insert(
+    timeline.arm_secondary_voice_lane(0).insert(
         alias,
         crate::voice_schedule::tests::looping_container([0x31, 0x43, 0x65]),
     );
+}
+
+/// Each recording lane plays its own container for the same alias over the
+/// one shared SE and BGM block: a lane holding the main container renders the
+/// main mix exactly, and an unarmed lane's block is left untouched.
+#[test]
+fn recording_lanes_play_their_own_containers_over_shared_se_and_bgm() -> io::Result<()> {
+    let mut timeline = voice_timeline()?;
+    let main = [0x77, 0x25, 0xb3];
+    let alias = fixture_voice(1, 0).alias;
+    timeline
+        .voice_library_mut()
+        .insert(alias, crate::voice_schedule::tests::looping_container(main));
+    timeline.arm_secondary_voice_lane(0).insert(
+        alias,
+        crate::voice_schedule::tests::looping_container([0x31, 0x43, 0x65]),
+    );
+    timeline
+        .arm_secondary_voice_lane(1)
+        .insert(alias, crate::voice_schedule::tests::looping_container(main));
+    assert!(!timeline.secondary_voice_lane_armed(2));
+    timeline.submit_voice(ScheduledVoice {
+        tick: 0,
+        order: 0,
+        request: fixture_voice(1, 0x2000_0001),
+    });
+    let mut first = vec![0; 1600];
+    let mut lane0 = vec![0; 1600];
+    let mut lane1 = vec![0; 1600];
+    let mut lane2 = vec![9; 1600];
+    timeline.render_tick_dual(
+        &SeBankSet::new(),
+        &mut first,
+        [
+            Some(lane0.as_mut_slice()),
+            Some(lane1.as_mut_slice()),
+            Some(lane2.as_mut_slice()),
+        ],
+    )?;
+    assert!(lane0.iter().any(|sample| *sample != 0));
+    assert_ne!(lane0, lane1, "different containers give different voices");
+    assert_eq!(
+        lane1, first,
+        "the main container over the shared SE and BGM"
+    );
+    assert!(lane2.iter().all(|sample| *sample == 9));
+    assert_eq!(timeline.secondary_voice_counts(0), (1, 0));
+    assert_eq!(timeline.secondary_voice_counts(1), (1, 0));
+    assert_eq!(timeline.secondary_voice_counts(2), (0, 0));
+    Ok(())
 }
 
 #[test]
@@ -120,11 +170,15 @@ fn same_tick_voice_play_and_stop_use_producer_order_in_both_lanes() -> io::Resul
         timeline.submit_voice(play);
         let mut first = vec![0; 1600];
         let mut second = vec![0; 1600];
-        timeline.render_tick_dual(&SeBankSet::new(), &mut first, Some(&mut second))?;
+        timeline.render_tick_dual(
+            &SeBankSet::new(),
+            &mut first,
+            [Some(&mut second), None, None],
+        )?;
         assert!(first.iter().any(|sample| *sample != 0));
         assert!(second.iter().any(|sample| *sample != 0));
         let state = timeline.voice_future_inspection();
-        for lane in [&state.primary, state.secondary.as_ref().unwrap()] {
+        for lane in [&state.primary, state.secondary[0].as_ref().unwrap()] {
             assert_eq!(lane.admissions[0].key, 0x2123_4567);
             assert_eq!(lane.sequences[0].1.key, 0xa123_4567);
             assert_eq!(
@@ -187,12 +241,12 @@ fn dual_pending_source_and_fade_checkpoint_restore_exact_future_and_pcm() -> io:
     let mut first = vec![0; 1600];
     let mut second = vec![0; 1600];
     for _ in 0..2 {
-        timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+        timeline.render_tick_dual(&banks, &mut first, [Some(&mut second), None, None])?;
     }
     let before = timeline.voice_future_inspection();
     assert_eq!(before.pending.len(), 2);
     assert_eq!(before.primary.sources.len(), 2);
-    assert_eq!(before.secondary.as_ref().unwrap().sources.len(), 2);
+    assert_eq!(before.secondary[0].as_ref().unwrap().sources.len(), 2);
     assert!(
         before
             .primary
@@ -203,7 +257,7 @@ fn dual_pending_source_and_fade_checkpoint_restore_exact_future_and_pcm() -> io:
     let checkpoint = timeline.checkpoint();
     let mut expected = Vec::new();
     for _ in 0..12 {
-        timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+        timeline.render_tick_dual(&banks, &mut first, [Some(&mut second), None, None])?;
         expected.push((
             first.clone(),
             second.clone(),
@@ -214,12 +268,12 @@ fn dual_pending_source_and_fade_checkpoint_restore_exact_future_and_pcm() -> io:
     // pending source on either lane.
     timeline.voice_library_mut().insert(third.alias, vec![0; 8]);
     timeline
-        .arm_secondary_voice_lane()
+        .arm_secondary_voice_lane(0)
         .insert(third.alias, vec![0; 8]);
     timeline.restore(&checkpoint)?;
     assert_eq!(timeline.voice_future_inspection(), before);
     for (expected_first, expected_second, expected_state) in expected {
-        timeline.render_tick_dual(&banks, &mut first, Some(&mut second))?;
+        timeline.render_tick_dual(&banks, &mut first, [Some(&mut second), None, None])?;
         assert_eq!(first, expected_first);
         assert_eq!(second, expected_second);
         assert_eq!(timeline.voice_future_inspection(), expected_state);
@@ -262,11 +316,11 @@ fn a_checkpoint_restore_reproduces_the_same_blocks() -> io::Result<()> {
 #[test]
 fn master_volume_follows_saturation_and_covers_both_voice_lanes() -> io::Result<()> {
     let mut timeline = AudioTimeline::try_new(48_000, 60, 1, 1).map_err(clock_error)?;
-    timeline.arm_secondary_voice_lane();
+    timeline.arm_secondary_voice_lane(0);
     timeline.se_block[..2].copy_from_slice(&[20_000, -20_000]);
     timeline.voice_block[..2].copy_from_slice(&[20_000, -20_000]);
     timeline.bgm_block[0] = [20_000, -20_000];
-    timeline.secondary.as_mut().unwrap().block[..2].copy_from_slice(&[20_000, -20_000]);
+    timeline.secondary[0].as_mut().unwrap().block[..2].copy_from_slice(&[20_000, -20_000]);
     timeline.in_game_pause = InGameAudioPause {
         scene_held: true,
         master_volume: 0x17ff,
@@ -274,7 +328,7 @@ fn master_volume_follows_saturation_and_covers_both_voice_lanes() -> io::Result<
     let mut first = [0; 2];
     let mut second = [0; 2];
     let levels = timeline.mix(2, &mut first);
-    timeline.mix_secondary(2, Some(&mut second))?;
+    timeline.mix_secondary(2, [Some(&mut second), None, None])?;
     // Static SPU2 volume 0x17ff becomes signed Q15 0x2ffe. The input
     // saturates before the final master multiply, including the negative floor.
     assert_eq!(first, [12_285, -12_286]);

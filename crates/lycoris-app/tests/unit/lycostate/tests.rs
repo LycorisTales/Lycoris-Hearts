@@ -30,7 +30,7 @@ fn launch() -> LaunchDto {
         player_attached: true,
         window_auto_confirm: None,
         message_auto_advance: false,
-        voice_source_2: None,
+        recording: None,
         primary_voice_source: Some(PathBuf::from("fixture-japanese")),
         primary_voice_plan: Default::default(),
         dual_voice_wait: false,
@@ -264,7 +264,7 @@ fn title_request(game_path: PathBuf) -> PlayRequest {
         message_auto_advance: false,
         primary_voice_source: None,
         primary_voice_plan: Default::default(),
-        voice_source_2: None,
+        recording: None,
         dual_voice_wait: false,
     }
 }

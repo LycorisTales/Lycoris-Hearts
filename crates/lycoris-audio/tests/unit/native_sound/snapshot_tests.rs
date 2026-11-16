@@ -5,7 +5,7 @@ use super::*;
 /// a session snapshot must carry.
 fn busy_driver() -> io::Result<Arc<dyn NativeSoundWork>> {
     let mut voice = bank(-1, 1001, [0x13, 0x57, 0x79]);
-    voice.alternate = Some(lycoris_engine::native_sound::NativeVocalBank {
+    voice.alternates[0] = Some(lycoris_engine::native_sound::NativeVocalBank {
         content_sha256: voice.content_sha256,
         bytes: voice.bytes.clone(),
         programs: Arc::from([]),

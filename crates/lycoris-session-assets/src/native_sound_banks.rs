@@ -4,7 +4,7 @@
 use lycoris_audio::bank::SeBank;
 use lycoris_core::DiskIndex;
 use lycoris_engine::native_sound::{
-    NativeSoundBankAdmission, NativeVocalBank, SOUND_BANK_LIMIT, SOUND_WORK_LIMIT,
+    NativeSoundBankAdmission, NativeVocalBank, RECORDING_LANES, SOUND_BANK_LIMIT, SOUND_WORK_LIMIT,
 };
 use lycoris_formats::{
     revision::SourceRevision,
@@ -28,7 +28,8 @@ struct Key {
     kind: u8,
     alias: u32,
     primary: Option<PathBuf>,
-    secondary: Option<PathBuf>,
+    other: Option<PathBuf>,
+    lanes: [Option<bool>; RECORDING_LANES],
 }
 struct SelectedSource {
     source: Box<dyn AssetSource>,
@@ -44,6 +45,10 @@ pub(super) struct Cache {
 }
 
 impl Cache {
+    /// `other` is the recording tracks' other-language source and `lanes`
+    /// each track's route for this bank: `None` off, `Some(true)` the other
+    /// source, `Some(false)` the game's own.
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         source: &dyn AssetSource,
@@ -51,14 +56,16 @@ impl Cache {
         kind: u8,
         alias: u32,
         primary: Option<&Path>,
-        secondary: Option<&Path>,
+        other: Option<&Path>,
+        lanes: [Option<bool>; RECORDING_LANES],
     ) -> io::Result<Option<NativeSoundBankAdmission>> {
         let key = Key {
             slot,
             kind,
             alias,
             primary: primary.map(Path::to_path_buf),
-            secondary: secondary.map(Path::to_path_buf),
+            other: other.map(Path::to_path_buf),
+            lanes,
         };
         // A retained admission was read between two revision checks when it
         // was prepared, and returning it reads no source bytes. Every frame asks
@@ -109,7 +116,7 @@ impl Cache {
             self.read_selected(path, kind, alias)?
                 .ok_or_else(|| invalid("required selected primary sound bank is missing"))?
         } else {
-            original
+            original.clone()
         };
         let _ = SeBank::load_shared(slot, format!("native source:{kind}/{alias}"), bytes.clone())?;
         let vocal = if kind == 5
@@ -124,39 +131,42 @@ impl Cache {
         } else {
             None
         };
-        // The recording lane takes the other release for every spoken family
-        // the primary-language route also selects: battle voice banks
-        // (kinds 0/4, the battle voice file slots), sound-effect -2/-3 file
-        // vocals (kinds 1/2), page dialogue (kind 3) and the classified
-        // crowd-vocal programs of the five event banks. Ordinary SE and music stay shared.
-        let alternate = match secondary {
-            Some(path) if spoken => match self.read_selected(path, kind, alias)? {
-                Some(body) => {
-                    if kind != 3 {
-                        let _ = SeBank::load_shared(
-                            slot,
-                            "native secondary vocal validation",
-                            body.clone(),
-                        )?;
+        // Each recording track takes the other release or the game's own for
+        // every spoken family the primary-language route also selects:
+        // battle voice banks (kinds 0/4, the battle voice file slots),
+        // sound-effect -2/-3 file vocals (kinds 1/2), page dialogue (kind 3)
+        // and the classified crowd-vocal programs of the five event banks.
+        // Ordinary SE and music stay shared.
+        let vocal_event = kind == 5 && VOCAL_BANKS.contains(&alias);
+        let programs: &[u16] = if vocal_event { &VOCAL_PROGRAMS } else { &[] };
+        let alternates = match other {
+            Some(path) if spoken || vocal_event => {
+                let other = if lanes.contains(&Some(true)) {
+                    match self.read_selected(path, kind, alias)? {
+                        Some(body) => {
+                            if kind != 3 {
+                                let _ = SeBank::load_shared(
+                                    slot,
+                                    "native recording vocal validation",
+                                    body.clone(),
+                                )?;
+                            }
+                            Some(vocal_bank(body, programs))
+                        }
+                        None => None,
                     }
-                    Some(vocal_bank(body, &[]))
-                }
-                None => None,
-            },
-            Some(path) if kind == 5 && VOCAL_BANKS.contains(&alias) => {
-                match self.read_selected(path, kind, alias)? {
-                    Some(body) => {
-                        let _ = SeBank::load_shared(
-                            slot,
-                            "native secondary event vocal validation",
-                            body.clone(),
-                        )?;
-                        Some(vocal_bank(body, VOCAL_PROGRAMS.as_slice()))
-                    }
-                    None => None,
-                }
+                } else {
+                    None
+                };
+                let own = lanes
+                    .contains(&Some(false))
+                    .then(|| vocal_bank(original.clone(), programs));
+                lanes.map(|lane| match lane? {
+                    true => other.clone(),
+                    false => own.clone(),
+                })
             }
-            _ => None,
+            _ => Default::default(),
         };
         let admission = NativeSoundBankAdmission {
             slot,
@@ -165,7 +175,7 @@ impl Cache {
             content_sha256: lycoris_formats::sac::work::hash(&bytes),
             bytes,
             vocal,
-            alternate,
+            alternates,
         };
         admission.validate()?;
         source.validate_revision(&revision)?;
@@ -204,7 +214,7 @@ impl Cache {
         if !self.selected.contains_key(path) {
             if self.selected.len() >= 2 {
                 return Err(invalid(
-                    "native audio supports only primary and optional secondary sources",
+                    "native audio supports only the primary and recording sources",
                 ));
             }
             let source = open_source(path, DEFAULT_READ_LIMIT)?;
@@ -232,10 +242,15 @@ fn vocal_bank(bytes: Arc<Vec<u8>>, programs: &[u16]) -> NativeVocalBank {
         programs: programs.into(),
     }
 }
+/// Bytes one admission holds, each shared allocation counted once.
 fn retained(bank: &NativeSoundBankAdmission) -> usize {
-    bank.bytes.len()
-        + bank.vocal.as_ref().map_or(0, |value| value.bytes.len())
-        + bank.alternate.as_ref().map_or(0, |value| value.bytes.len())
+    let mut seen: Vec<&Arc<Vec<u8>>> = vec![&bank.bytes];
+    for value in bank.vocal.iter().chain(bank.alternates.iter().flatten()) {
+        if !seen.iter().any(|old| Arc::ptr_eq(old, &value.bytes)) {
+            seen.push(&value.bytes);
+        }
+    }
+    seen.iter().map(|bytes| bytes.len()).sum()
 }
 fn read_disk(source: &dyn AssetSource, disk: DiskIndex) -> io::Result<Arc<Vec<u8>>> {
     let size = source.size(disk)?;

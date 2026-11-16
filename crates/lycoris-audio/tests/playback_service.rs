@@ -98,11 +98,18 @@ impl BlockSink for RecordingSink {
         }
         Ok(report)
     }
-    fn has_secondary(&self) -> bool {
-        self.secondary_log.is_some()
+    fn has_secondary(&self, lane: usize) -> bool {
+        lane == 0 && self.secondary_log.is_some()
     }
-    fn submit_secondary(&mut self, generation: u64, block: &[StereoFrame]) -> io::Result<()> {
-        if let Some(log) = &self.secondary_log {
+    fn submit_secondary(
+        &mut self,
+        lane: usize,
+        generation: u64,
+        block: &[StereoFrame],
+    ) -> io::Result<()> {
+        if lane == 0
+            && let Some(log) = &self.secondary_log
+        {
             locked(log)?.push((generation, block.to_vec()));
         }
         Ok(())
@@ -682,7 +689,7 @@ fn a_retried_primary_block_delivers_its_current_secondary_mix_exactly_once() -> 
         let mut assets = AudioAssets::default();
         assets.banks.insert(retry_test_bank()?);
         let config = ServiceConfig {
-            dual_voice_lane: true,
+            voice_lanes: [true, false, false],
             ..fast_config(800)
         };
         let report = AudioPlaybackService::start(config, assets, source, sink)?.join()?;
@@ -1222,7 +1229,7 @@ fn startup_sound_transport_batch(
         ee_tick: tick,
         iop_frame: serial,
         pcm,
-        alternate_pcm: None,
+        alternate_pcm: Default::default(),
         speech_pcm: None,
         sounding_se: 1,
         sounding_voice: 1,

@@ -100,15 +100,12 @@ pub enum SettingId {
     RememberGameSource,
     BootSource,
     RecentSources,
-    SecondAudioTrack,
-    SecondVoiceSource,
-    SecondAudioOutput,
-    DualVoiceWait,
-    PreloadTriggerMap,
+    RecordingTracks,
+    WaitAllVoices,
 }
 
 impl SettingId {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 36] = [
         Self::AspectRatio,
         Self::KeepEventsFramed,
         Self::MovieAspect,
@@ -143,11 +140,8 @@ impl SettingId {
         Self::RememberGameSource,
         Self::BootSource,
         Self::RecentSources,
-        Self::SecondAudioTrack,
-        Self::SecondVoiceSource,
-        Self::SecondAudioOutput,
-        Self::DualVoiceWait,
-        Self::PreloadTriggerMap,
+        Self::RecordingTracks,
+        Self::WaitAllVoices,
     ];
 
     pub const fn stable_id(self) -> &'static str {
@@ -186,11 +180,8 @@ impl SettingId {
             Self::RememberGameSource => "application.remember_source",
             Self::BootSource => "application.boot_source",
             Self::RecentSources => "application.recent_sources",
-            Self::SecondAudioTrack => "application.second_audio_track",
-            Self::SecondVoiceSource => "application.second_voice_source",
-            Self::SecondAudioOutput => "application.second_audio_output",
-            Self::DualVoiceWait => "application.dual_voice_wait",
-            Self::PreloadTriggerMap => "application.preload_trigger_map",
+            Self::RecordingTracks => "application.recording_tracks",
+            Self::WaitAllVoices => "application.wait_all_voices",
         }
     }
 
@@ -236,7 +227,6 @@ impl SettingId {
 pub(crate) enum SettingSupport {
     Live,
     NextBoot,
-    ViewerOnly,
     Unsupported,
 }
 
@@ -284,7 +274,6 @@ pub(crate) struct SettingsOverrides {
     /// Outer None means no override; Some(None) explicitly selects default.
     pub audio_device: Option<Option<String>>,
     pub message_font: Option<MessageFontRequest>,
-    pub preload_trigger_map: Option<bool>,
     pub excluded_font_fields: BTreeSet<SettingId>,
 }
 
@@ -341,9 +330,6 @@ impl SettingsOverrides {
                 bundle.app.message_font.path = value.path.clone();
             }
         }
-        if let Some(value) = self.preload_trigger_map {
-            bundle.app.preload_trigger_map = value;
-        }
     }
 
     fn clear(&mut self, id: SettingId) {
@@ -363,7 +349,6 @@ impl SettingsOverrides {
             | SettingId::MessageFontPath => {
                 self.excluded_font_fields.insert(id);
             }
-            SettingId::PreloadTriggerMap => self.preload_trigger_map = None,
             _ => {}
         }
     }
@@ -1617,20 +1602,13 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
         SettingId::RecentSources => {
             target.game.recent_sources = source.game.recent_sources.clone();
         }
-        SettingId::SecondAudioTrack => {
-            target.app.audio.second_track = source.app.audio.second_track
-        }
-        SettingId::SecondVoiceSource => {
-            target.app.audio.voice_source_2 = source.app.audio.voice_source_2.clone()
-        }
-        SettingId::SecondAudioOutput => {
-            target.app.audio.device_2 = source.app.audio.device_2.clone()
-        }
-        SettingId::DualVoiceWait => {
-            target.app.audio.dual_voice_wait = source.app.audio.dual_voice_wait
-        }
-        SettingId::PreloadTriggerMap => {
-            target.app.preload_trigger_map = source.app.preload_trigger_map
+        SettingId::RecordingTracks => target
+            .app
+            .audio
+            .track_devices
+            .clone_from(&source.app.audio.track_devices),
+        SettingId::WaitAllVoices => {
+            target.app.audio.wait_all_voices = source.app.audio.wait_all_voices
         }
         SettingId::Vibration => target.game.vibration = source.game.vibration,
         SettingId::DualSenseFeedback => {
@@ -1655,17 +1633,9 @@ fn default_capability(id: SettingId) -> SettingCapability {
         SettingId::AntiAliasing => SettingCapability::deferred(
             "The picture's sample count is fixed when the renderer starts; this applies the next time the game starts.",
         ),
-        SettingId::SecondAudioTrack
-        | SettingId::SecondVoiceSource
-        | SettingId::SecondAudioOutput
-        | SettingId::DualVoiceWait => SettingCapability::deferred(
+        SettingId::RecordingTracks | SettingId::WaitAllVoices => SettingCapability::deferred(
             "This preference applies when the next game or playback session is prepared.",
         ),
-        SettingId::PreloadTriggerMap => SettingCapability {
-            support: SettingSupport::ViewerOnly,
-            reason: "This preference currently affects the cutscene viewer.".into(),
-            preview: false,
-        },
         SettingId::MessageFont
         | SettingId::MessageFontCut
         | SettingId::MessageFontScale
@@ -1699,18 +1669,14 @@ fn validate_bundle(bundle: &SettingsBundle) -> io::Result<()> {
         }
         Ok(())
     };
-    for value in [
-        bundle.app.audio.device.as_deref(),
-        bundle.app.audio.device_2.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
+    for value in std::iter::once(&bundle.app.audio.device)
+        .chain(&bundle.app.audio.track_devices)
+        .flatten()
     {
         validate_text(value)?;
     }
     for path in [
         bundle.game.boot_source.as_deref(),
-        bundle.app.audio.voice_source_2.as_deref(),
         bundle.app.audio.alternate_voice_source.as_deref(),
         bundle.app.message_font.path.as_deref(),
     ]

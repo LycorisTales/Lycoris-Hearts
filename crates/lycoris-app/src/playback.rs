@@ -121,9 +121,9 @@ pub struct PlayRequest {
     /// settled before tick 1 with the trigger's stand position applied.
     ///
     /// [`lycoris_engine::world::PlaybackPolicy::preload_trigger_map`] carries
-    /// the whole rule and its addresses; the Settings row
-    /// (`AppSettings::preload_trigger_map`) is the viewer's control. It is a
-    /// session input like the clock, so the request states it.
+    /// the whole rule and its addresses. The viewer always asks for it; the
+    /// game's field follows its own map lifecycle. It is a session input
+    /// like the clock, so the request states it.
     pub preload_trigger_map: bool,
     /// Optional preview-map choice for an event with several source-derived
     /// starting maps. None uses the engine's deterministic automatic choice.
@@ -159,11 +159,10 @@ pub struct PlayRequest {
     /// (`lycoris_engine::world::PlaybackPolicy::message_auto_advance`). False
     /// waits for the player.
     pub message_auto_advance: bool,
-    /// The dual-language recording mode's **second** voice asset source
-    /// (`--voice-source-2` / `audio_voice_source_2`). Attached to the session
-    /// provider so a voiced page can be held against the other release's clip.
-    /// `None` — the default — leaves the session exactly as it was.
-    pub voice_source_2: Option<std::path::PathBuf>,
+    /// The recording tracks' voices. Attached to the session provider so a
+    /// voiced page can be held against each track's clip. `None` leaves the
+    /// session exactly as it was.
+    pub recording: Option<crate::audio_language::RecordingVoices>,
     /// Validated primary spoken source, selected at this session boundary.
     /// Text/scripts/lip data still belong to the active game; primary waits
     /// use this source's duration independently of recording-only dual wait.
@@ -171,7 +170,7 @@ pub struct PlayRequest {
     /// Which speakers take `primary_voice_source` (Mixed, Custom); the
     /// default is every one of them.
     pub primary_voice_plan: lycoris_formats::voice_cast::VoicePlan,
-    /// `--dual-voice-wait` / `audio_dual_voice_wait`
+    /// Wait for All Voices
     /// ([`lycoris_engine::world::PlaybackPolicy::dual_voice_wait`]). Off by
     /// default; it departs from the game's page timing.
     pub dual_voice_wait: bool,
@@ -256,9 +255,9 @@ fn playback_policy(request: &PlayRequest, fast_seed: u32) -> PlaybackPolicy {
         message_auto_advance: request.message_auto_advance,
         preload_trigger_map: request.preload_trigger_map,
         starting_map_override: request.starting_map,
-        // Only ever set when a second voice source is attached; without one
-        // the sink answers `None` and the predicate is the single-lane one.
-        dual_voice_wait: request.dual_voice_wait && request.voice_source_2.is_some(),
+        // Only with recording tracks; without them the provider answers
+        // `None` and the predicate is the single-lane one.
+        dual_voice_wait: request.dual_voice_wait && request.recording.is_some(),
         ..PlaybackPolicy::default()
     }
 }
@@ -376,15 +375,15 @@ pub fn start_session_with_preparation(
                 ))
             })?;
     }
-    // The dual-language recording mode's second voice source, attached before
-    // the first Run so the first voiced page can already ask it. A source that
-    // will not open is a named failure of the mode, not of the run.
-    if let Some(path) = request.voice_source_2.as_deref()
-        && let Err(error) = assets.attach_second_voice_source(path)
+    // The recording tracks' source, attached before the first Run so the
+    // first voiced page can already ask it. A source that will not open is a
+    // named failure of the tracks, not of the run.
+    if let Some(recording) = &request.recording
+        && let Err(error) = assets.attach_recording_voices(&recording.source, &recording.plans)
     {
         return Err(invalid(format!(
-            "the second voice source {} could not be opened: {error}",
-            path.display()
+            "the recording tracks' voice source {} could not be opened: {error}",
+            recording.source.display()
         )));
     }
     // A complete discovery/prewarm is one preparation boundary. Validate its

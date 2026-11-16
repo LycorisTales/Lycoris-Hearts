@@ -3065,6 +3065,8 @@ pub enum SaveLoadHostEvent {
         result: Result<[crate::message::save_load_window::SlotKind; 99], String>,
         #[serde_as(as = "[_; 99]")]
         completed: [bool; 99],
+        /// The listed saves, for the slot the cursor opens on.
+        saves: Vec<crate::message::save_load_window::SaveStamp>,
     },
     Io {
         sequence: u64,
@@ -3079,16 +3081,23 @@ pub enum SaveLoadHostEvent {
     },
 }
 impl SaveLoadHostEvent {
-    fn apply(&self, windows: &mut crate::message::window_manager::WindowRuntime) -> io::Result<()> {
+    /// `own_crc` is the game's own save checksum (global 64).
+    fn apply(
+        &self,
+        windows: &mut crate::message::window_manager::WindowRuntime,
+        own_crc: u32,
+    ) -> io::Result<()> {
         match self {
             Self::Catalog {
                 sequence,
                 result,
                 completed,
+                saves,
             } => windows.complete_save_load_catalog_with_completed(
                 *sequence,
                 result.clone(),
                 *completed,
+                crate::message::save_load_window::opening_slot(saves, Some(own_crc)),
             ),
             Self::Io { sequence, result } => {
                 windows.complete_save_load_io(*sequence, result.clone())
@@ -4302,10 +4311,11 @@ impl PlaybackSession {
             ));
         }
         let mut windows = self.world.messages.windows.clone();
+        let own_crc = self.interpreter.values.global[64];
         for pending in &self.pending_save_load_events {
-            pending.apply(&mut windows)?;
+            pending.apply(&mut windows, own_crc)?;
         }
-        event.apply(&mut windows)?;
+        event.apply(&mut windows, own_crc)?;
         self.pending_save_load_events.push(event);
         Ok(())
     }
@@ -5962,8 +5972,23 @@ impl PlaybackSession {
                     }
                     if let Some(boundary) = &boundary {
                         for event in &boundary.save_load_events {
-                            event.apply(&mut self.world.messages.windows)?;
+                            event.apply(
+                                &mut self.world.messages.windows,
+                                self.interpreter.values.global[64],
+                            )?;
                             self.world.sync_save_load_audio();
+                            // A written save becomes the game's own save.
+                            if let Some(crc) =
+                                self.world.messages.windows.take_save_load_saved_crc()
+                            {
+                                self.interpreter.values.global[64] = crc;
+                                if let Some(seed) = self.world.session_seed.as_mut() {
+                                    let flags = seed.state.flags.clone();
+                                    let mut values = seed.state.global_values;
+                                    values[64] = crc;
+                                    seed.state.update_script_domains(&flags, values);
+                                }
+                            }
                         }
                         for input in &boundary.window_inputs {
                             self.world.push_window_input(*input);

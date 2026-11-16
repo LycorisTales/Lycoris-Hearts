@@ -43,7 +43,7 @@ fn primary_voice_duration_and_lip_follow_selected_release_while_recording_stays_
             assets.voice_length_secondary(alias)?.is_none(),
             "primary choice never enables recording or dual waits"
         );
-        assets.attach_second_voice_source(active)?;
+        assets.attach_recording_voices(active, &[Some(Default::default()), None, None])?;
         assert_eq!(assets.voice_length_secondary(alias)?, Some(active_length));
         assert_eq!(assets.voice_length(alias)?, Some(selected_length));
         // Custom (and the mixes) keep some speakers on the game's own source:

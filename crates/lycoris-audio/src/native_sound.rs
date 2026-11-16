@@ -14,8 +14,8 @@ use lycoris_engine::{
     native_sound::{
         NativeBankLoad, NativeReverbWrite, NativeSePlay, NativeSoundBankAdmission,
         NativeSoundBankRecovery, NativeSoundCommand, NativeSoundPcm, NativeSoundProfile,
-        NativeSoundReceipt, NativeSoundStep, NativeSoundWork, RoomParameters, SE_ADMIN_ROWS,
-        SOUND_WORK_LIMIT, StampedNativeReverbWrite,
+        NativeSoundReceipt, NativeSoundStep, NativeSoundWork, RECORDING_LANES, RoomParameters,
+        SE_ADMIN_ROWS, SOUND_WORK_LIMIT, StampedNativeReverbWrite,
     },
 };
 use std::{collections::BTreeMap, io, mem, sync::Arc};
@@ -147,10 +147,14 @@ struct SoundLane {
 }
 
 impl SoundLane {
-    fn selected_admission(&self, admission: &NativeSoundBankAdmission, secondary: bool) -> bool {
-        let bytes = secondary
-            .then_some(admission.alternate.as_ref())
-            .flatten()
+    /// `lane` is the recording lane this one renders; `None` is the main lane.
+    fn selected_admission(
+        &self,
+        admission: &NativeSoundBankAdmission,
+        lane: Option<usize>,
+    ) -> bool {
+        let bytes = lane
+            .and_then(|lane| admission.alternates.get(lane)?.as_ref())
             .filter(|value| value.programs.is_empty())
             .map_or(&admission.bytes, |value| &value.bytes);
         let hash = effective_bank_identity(bytes, admission);
@@ -201,18 +205,18 @@ impl SoundLane {
     fn bind(
         &mut self,
         admission: &NativeSoundBankAdmission,
-        secondary: bool,
+        lane: Option<usize>,
         deferred: &[DeferredPlay],
     ) -> io::Result<()> {
-        let alternate = secondary.then_some(admission.alternate.as_ref()).flatten();
+        let alternate = lane.and_then(|lane| admission.alternates.get(lane)?.as_ref());
         // A whole spoken container (battle voice, file vocal, dialogue) or the
         // classified vocal programs of an event bank (non-empty `programs`).
         let secondary_bytes = alternate.filter(|value| value.programs.is_empty());
         let secondary_vocal = alternate.filter(|value| !value.programs.is_empty());
-        // A missing secondary-only file vocal or line remains silent. It never
-        // falls back to the primary spoken language. Ordinary SE shares
-        // original banks.
-        if secondary
+        // A file vocal or line missing from a recording lane remains silent
+        // there. It never falls back to the primary spoken language. Ordinary
+        // SE shares original banks.
+        if lane.is_some()
             && admission.slot < 0
             && matches!(admission.kind, 1..=3)
             && secondary_bytes.is_none()
@@ -489,8 +493,18 @@ impl SoundLane {
         result
     }
     fn retained_bytes(&self) -> usize {
+        self.retained_bytes_beside_bodies()
+            + self.banks.bodies().map(|body| body.len()).sum::<usize>()
+    }
+    /// Whether this lane holds the bank body allocation `body`.
+    fn holds_body(&self, body: &Arc<Vec<u8>>) -> bool {
+        self.banks.bodies().any(|held| Arc::ptr_eq(held, body))
+    }
+    /// [`Self::retained_bytes`] without the bank bodies, which a recording
+    /// lane may share with another lane.
+    fn retained_bytes_beside_bodies(&self) -> usize {
         mem::size_of::<Self>()
-            + self.banks.retained_bytes()
+            + self.banks.retained_bytes_beside_bodies()
             + self.synth.retained_bytes()
             + self.mixer.retained_bytes()
             + self
@@ -645,7 +659,8 @@ impl DmaClear {
 pub struct NativeSoundDriver {
     profile: NativeSoundProfile,
     primary: SoundLane,
-    secondary: Option<SoundLane>,
+    /// One complete sound bus per armed recording lane.
+    secondary: [Option<SoundLane>; RECORDING_LANES],
     iop_frame: u64,
     handle_counter: i32,
     wake_credits: u32,
@@ -670,12 +685,19 @@ pub struct NativeSoundDriver {
 }
 
 impl NativeSoundDriver {
-    pub fn new(profile: NativeSoundProfile, secondary: bool) -> io::Result<Self> {
+    /// `lanes[i]` arms recording lane `i`'s own sound bus.
+    pub fn new(profile: NativeSoundProfile, lanes: [bool; RECORDING_LANES]) -> io::Result<Self> {
         let effect = Arc::new(QualifiedReverbProfile::usa_libsd()?);
+        let mut secondary: [Option<SoundLane>; RECORDING_LANES] = Default::default();
+        for (lane, armed) in secondary.iter_mut().zip(lanes) {
+            if armed {
+                *lane = Some(SoundLane::new(effect.clone())?);
+            }
+        }
         Ok(Self {
             profile,
-            primary: SoundLane::new(effect.clone())?,
-            secondary: secondary.then(|| SoundLane::new(effect)).transpose()?,
+            primary: SoundLane::new(effect)?,
+            secondary,
             iop_frame: 0,
             handle_counter: 15,
             wake_credits: 0,
@@ -728,7 +750,7 @@ impl NativeSoundDriver {
             }
         };
         self.primary.cores[usize::from(core)].apply(hardware)?;
-        if let Some(lane) = &mut self.secondary {
+        for lane in self.secondary.iter_mut().flatten() {
             lane.cores[usize::from(core)].apply(hardware)?;
         }
         writes.push(StampedNativeReverbWrite {
@@ -825,13 +847,13 @@ impl NativeSoundDriver {
                 }
             }
             self.primary.begin_frame();
-            if let Some(lane) = &mut self.secondary {
+            for lane in self.secondary.iter_mut().flatten() {
                 lane.begin_frame();
             }
             self.frame_waiting = self.dma.is_some();
             if !self.frame_waiting {
                 self.primary.publish_frame();
-                if let Some(lane) = &mut self.secondary {
+                for lane in self.secondary.iter_mut().flatten() {
                     lane.publish_frame();
                 }
                 self.wet_mask = true;
@@ -887,7 +909,7 @@ impl NativeSoundDriver {
                 }
                 self.frame_waiting = false;
                 self.primary.publish_frame();
-                if let Some(lane) = &mut self.secondary {
+                for lane in self.secondary.iter_mut().flatten() {
                     lane.publish_frame();
                 }
                 self.wet_mask = true;
@@ -901,7 +923,7 @@ impl NativeSoundDriver {
             // A sound-effect play returns -1 when the sound-data lookup fails,
             // before a handle is allocated or the sound driver sees an RPC, so
             // the page stays unvoiced. Retire the EE row with no handle and
-            // consume no sound identity in either lane.
+            // consume no sound identity in any lane.
             return Ok(NativeSoundReceipt::Play {
                 admin,
                 handle: None,
@@ -913,15 +935,15 @@ impl NativeSoundDriver {
             self.handle_counter + 1
         };
         let accepted = self.primary.play(request, handle)?;
-        if let Some(lane) = &mut self.secondary {
-            // The canonical IOP attempt consumes both preparations even when
-            // its allocator refuses the new sequence. No alternate callback
-            // or independent request clock is introduced.
+        for lane in self.secondary.iter_mut().flatten() {
+            // The canonical IOP attempt consumes every lane's preparation even
+            // when its allocator refuses the new sequence. No alternate
+            // callback or independent request clock is introduced.
             lane.finish_preparation(request);
         }
         if accepted {
             self.handle_counter = handle;
-            if let Some(lane) = &mut self.secondary {
+            for lane in self.secondary.iter_mut().flatten() {
                 let _ = lane.play(request, handle)?;
             }
         }
@@ -958,9 +980,11 @@ impl NativeSoundDriver {
                 {
                     return Err(invalid("credited map bank load source identity differs"));
                 }
-                self.primary.bind(admission, false, &self.deferred_plays)?;
-                if let Some(lane) = &mut self.secondary {
-                    lane.bind(admission, true, &self.deferred_plays)?;
+                self.primary.bind(admission, None, &self.deferred_plays)?;
+                for (index, lane) in self.secondary.iter_mut().enumerate() {
+                    if let Some(lane) = lane {
+                        lane.bind(admission, Some(index), &self.deferred_plays)?;
+                    }
                 }
                 self.pending_map_bank = None;
             }
@@ -1056,7 +1080,7 @@ impl NativeSoundDriver {
             }
             NativeSoundCommand::Stop { handle, fade } => {
                 self.primary.stop(*handle, *fade)?;
-                if let Some(lane) = &mut self.secondary {
+                for lane in self.secondary.iter_mut().flatten() {
                     lane.stop(*handle, *fade)?;
                 }
                 None
@@ -1067,14 +1091,14 @@ impl NativeSoundDriver {
                 fade,
             } => {
                 self.primary.stack(*handle, *pushed, *fade)?;
-                if let Some(lane) = &mut self.secondary {
+                for lane in self.secondary.iter_mut().flatten() {
                     lane.stack(*handle, *pushed, *fade)?;
                 }
                 None
             }
             NativeSoundCommand::Spatial(volume) => {
                 self.primary.synth.update_native_spatial(*volume);
-                if let Some(lane) = &mut self.secondary {
+                for lane in self.secondary.iter_mut().flatten() {
                     lane.synth.update_native_spatial(*volume);
                 }
                 None
@@ -1108,7 +1132,7 @@ impl NativeSoundDriver {
             }),
             NativeSoundCommand::Speaker { mode } => {
                 self.primary.synth.set_native_speaker_mode(*mode);
-                if let Some(lane) = &mut self.secondary {
+                for lane in self.secondary.iter_mut().flatten() {
                     lane.synth.set_native_speaker_mode(*mode);
                 }
                 None
@@ -1167,11 +1191,11 @@ impl NativeSoundWork for NativeSoundDriver {
             // its preparation demands. Re-admitting that completed selection
             // must not create another pending load with no RPC to retire it.
             if next.pending_map_bank.is_none()
-                && next.primary.selected_admission(admission, false)
-                && next
-                    .secondary
-                    .as_ref()
-                    .is_none_or(|lane| lane.selected_admission(admission, true))
+                && next.primary.selected_admission(admission, None)
+                && next.secondary.iter().enumerate().all(|(index, lane)| {
+                    lane.as_ref()
+                        .is_none_or(|lane| lane.selected_admission(admission, Some(index)))
+                })
             {
                 next.validate()?;
                 return Ok(Arc::new(next));
@@ -1193,9 +1217,11 @@ impl NativeSoundWork for NativeSoundDriver {
             // reaches Csd, so the mark is held there alone.
             next.primary.mark_absent(admission.slot, admission.alias)?;
         } else {
-            next.primary.bind(admission, false, &next.deferred_plays)?;
-            if let Some(lane) = &mut next.secondary {
-                lane.bind(admission, true, &next.deferred_plays)?;
+            next.primary.bind(admission, None, &next.deferred_plays)?;
+            for (index, lane) in next.secondary.iter_mut().enumerate() {
+                if let Some(lane) = lane {
+                    lane.bind(admission, Some(index), &next.deferred_plays)?;
+                }
             }
         }
         next.validate()?;
@@ -1299,13 +1325,19 @@ impl NativeSoundWork for NativeSoundDriver {
         next.primary.retain_absent(&next.deferred_plays);
         let mut pcm = Vec::with_capacity(800);
         let mut speech = Vec::with_capacity(800);
-        let mut alternate = next.secondary.as_ref().map(|_| Vec::with_capacity(800));
+        let mut alternate: [Option<Vec<[i16; 2]>>; RECORDING_LANES] = std::array::from_fn(|lane| {
+            next.secondary[lane]
+                .as_ref()
+                .map(|_| Vec::with_capacity(800))
+        });
         for sample in 0..800 {
             let (frame, spoken) = next.primary.render_sample(next.wet_mask)?;
             pcm.push(frame);
             speech.push(spoken);
-            if let (Some(lane), Some(output)) = (&mut next.secondary, &mut alternate) {
-                output.push(lane.render_sample(next.wet_mask)?.0);
+            for (lane, output) in next.secondary.iter_mut().zip(&mut alternate) {
+                if let (Some(lane), Some(output)) = (lane, output) {
+                    output.push(lane.render_sample(next.wet_mask)?.0);
+                }
             }
             next.dma_cycles(
                 IOP_CYCLES_PER_SAMPLE,
@@ -1342,7 +1374,7 @@ impl NativeSoundWork for NativeSoundDriver {
             iop_frame: credit.iop_frame,
             service_serial: credit.serial,
             pcm: pcm.into(),
-            alternate_pcm: alternate.map(Into::into),
+            alternate_pcm: alternate.map(|pcm| pcm.map(Into::into)),
             speech_pcm: speech
                 .iter()
                 .any(|frame| *frame != [0, 0])
@@ -1415,7 +1447,9 @@ impl NativeSoundWork for NativeSoundDriver {
             for hash in [
                 Some(bank.content_sha256),
                 bank.vocal.as_ref().map(|value| value.content_sha256),
-                bank.alternate.as_ref().map(|value| value.content_sha256),
+                bank.alternates[0]
+                    .as_ref()
+                    .map(|value| value.content_sha256),
             ] {
                 word(u32::from(hash.is_some()));
                 if let Some(hash) = hash {
@@ -1424,7 +1458,16 @@ impl NativeSoundWork for NativeSoundDriver {
                     }
                 }
             }
-            for vocal in bank.vocal.iter().chain(bank.alternate.iter()) {
+            // Later lanes fold only when they carry a substitution.
+            for (lane, alternate) in bank.alternates.iter().enumerate().skip(1) {
+                if let Some(alternate) = alternate {
+                    word(lane as u32);
+                    for part in alternate.content_sha256.as_chunks::<4>().0 {
+                        word(u32::from_le_bytes(*part));
+                    }
+                }
+            }
+            for vocal in bank.vocal.iter().chain(bank.alternates.iter().flatten()) {
                 word(vocal.programs.len() as u32);
                 for program in vocal.programs.iter() {
                     word(u32::from(*program));
@@ -1442,23 +1485,55 @@ impl NativeSoundWork for NativeSoundDriver {
             }
         }
         self.primary.fold_future(word);
-        word(u32::from(self.secondary.is_some()));
-        if let Some(lane) = &self.secondary {
+        // One bit per armed lane, then each lane in order.
+        word(
+            self.secondary
+                .iter()
+                .enumerate()
+                .filter(|(_, lane)| lane.is_some())
+                .fold(0u32, |mask, (lane, _)| mask | (1 << lane)),
+        );
+        for lane in self.secondary.iter().flatten() {
             lane.fold_future(word);
         }
     }
     fn retained_bytes(&self) -> usize {
+        // A bank body a recording lane shares with the main lane or an
+        // earlier lane is one allocation and counts once.
+        let mut lanes = 0;
+        for (index, lane) in self.secondary.iter().enumerate() {
+            let Some(lane) = lane else {
+                continue;
+            };
+            let earlier = &self.secondary[..index];
+            lanes += lane.retained_bytes_beside_bodies()
+                + lane
+                    .banks
+                    .bodies()
+                    .filter(|body| {
+                        !self.primary.holds_body(body)
+                            && !earlier.iter().flatten().any(|other| other.holds_body(body))
+                    })
+                    .map(|body| body.len())
+                    .sum::<usize>();
+        }
         mem::size_of::<Self>()
             + self.primary.retained_bytes()
-            + self.secondary.as_ref().map_or(0, SoundLane::retained_bytes)
+            + lanes
             + self.deferred_plays.capacity() * mem::size_of::<DeferredPlay>()
             + self.pending_map_bank.as_ref().map_or(0, |bank| {
+                let vocals = || bank.vocal.iter().chain(bank.alternates.iter().flatten());
                 bank.bytes.len()
-                    + bank
-                        .vocal
-                        .iter()
-                        .chain(bank.alternate.iter())
-                        .map(|voice| voice.bytes.len() + mem::size_of_val(voice.programs.as_ref()))
+                    + vocals()
+                        .enumerate()
+                        .map(|(index, voice)| {
+                            let shared = Arc::ptr_eq(&voice.bytes, &bank.bytes)
+                                || vocals()
+                                    .take(index)
+                                    .any(|earlier| Arc::ptr_eq(&earlier.bytes, &voice.bytes));
+                            let bytes = if shared { 0 } else { voice.bytes.len() };
+                            bytes + mem::size_of_val(voice.programs.as_ref())
+                        })
                         .sum::<usize>()
             })
     }
@@ -1470,7 +1545,7 @@ impl NativeSoundWork for NativeSoundDriver {
             }
         }
         self.primary.validate_bindings()?;
-        if let Some(lane) = &self.secondary {
+        for lane in self.secondary.iter().flatten() {
             lane.validate_bindings()?;
         }
         if let Some(bank) = &self.pending_map_bank {
@@ -1527,7 +1602,7 @@ impl NativeSoundWork for NativeSoundDriver {
             ));
         }
         saved.primary.validate_restored()?;
-        if let Some(lane) = &saved.secondary {
+        for lane in saved.secondary.iter().flatten() {
             lane.validate_restored()?;
         }
         saved.validate()?;

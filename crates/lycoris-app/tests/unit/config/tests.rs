@@ -80,6 +80,61 @@ fn retired_sac_table_keys_are_ignored_and_not_written_back() {
     assert!(written.lines().any(|line| line == "audio_mute = true"));
 }
 
+/// Custom voices are written as a group and its exceptions. The older form,
+/// every Japanese speaker's name, reads the same and is written back short.
+#[test]
+fn custom_voices_round_trip_in_short_form() {
+    let rows = lycoris_formats::voice_cast::cast().rows();
+    let names = |keep: &dyn Fn(bool) -> bool| -> BTreeSet<String> {
+        rows.iter()
+            .filter(|row| keep(row.human))
+            .map(|row| row.name.to_owned())
+            .collect()
+    };
+    let humans = names(&|human| human);
+    let mut all_but_jack = names(&|_| true);
+    all_but_jack.remove("Jack");
+    let mut mixed_inverse = humans.clone();
+    mixed_inverse.remove("Genius");
+    mixed_inverse.insert("Zane".to_owned());
+    let line = |text: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix("audio_voice_custom_japanese = "))
+            .map(str::to_owned)
+    };
+    for (japanese, written) in [
+        (BTreeSet::new(), None),
+        (["Ganz", "Jack"].map(String::from).into(), Some("Ganz|Jack")),
+        (humans.clone(), Some("humans")),
+        (all_but_jack, Some("all|-Jack")),
+        (mixed_inverse, Some("humans|-Genius|+Zane")),
+    ] {
+        let mut settings = parse_app_settings("audio_voice_mix = custom\n");
+        settings.audio.voice_custom_japanese = japanese.clone();
+        let text = String::from_utf8(settings.serialized().unwrap()).unwrap();
+        assert_eq!(line(&text).as_deref(), written);
+        assert_eq!(
+            parse_app_settings(&text).audio.voice_custom_japanese,
+            japanese
+        );
+    }
+
+    let legacy = humans.iter().map(String::as_str).collect::<Vec<_>>();
+    let settings = parse_app_settings(&format!(
+        "audio_voice_custom_japanese = {}\n",
+        legacy.join("|")
+    ));
+    assert_eq!(settings.audio.voice_custom_japanese, humans);
+    let text = String::from_utf8(settings.serialized().unwrap()).unwrap();
+    assert_eq!(line(&text).as_deref(), Some("humans"));
+
+    // Hand edits: any case, unknown names skipped.
+    let edited = parse_app_settings("audio_voice_custom_japanese = HUMANS | -genius | Nobody\n");
+    let mut expected = humans;
+    expected.remove("Genius");
+    assert_eq!(edited.audio.voice_custom_japanese, expected);
+}
+
 #[test]
 fn retired_movie_decoder_keys_still_load_and_are_not_written_back() {
     // A file written while movies could be decoded by an external program.
@@ -156,53 +211,83 @@ fn speaker_angles_round_trip_and_default_to_the_game_bits() {
     }
 }
 
-/// Second Audio Track persists as on/off; a file without the key, or with an
-/// unknown value, reads as off.
+/// Each recording track is written only when it has a device, and Wait for
+/// All Voices only when on; both read back.
 #[test]
-fn second_audio_track_round_trips_and_defaults_off() {
-    assert!(!AudioSettings::default().second_track);
-    assert!(!parse_settings("audio_dual_voice_wait = on\n").second_track);
-    assert!(!parse_settings("audio_second_track = perhaps\n").second_track);
-    for (value, on) in [
-        ("on", true),
-        ("true", true),
-        ("1", true),
-        ("off", false),
-        ("false", false),
-        ("0", false),
+fn recording_tracks_are_written_compactly_and_round_trip() {
+    let text = String::from_utf8(AppSettings::default().serialized().unwrap()).unwrap();
+    assert!(
+        !text
+            .lines()
+            .any(|line| line.starts_with("audio_track_") || line.starts_with("audio_wait")),
+        "{text}"
+    );
+    let mut settings = AppSettings::default();
+    settings.audio.track_devices = [
+        Some("CABLE-A Input".to_owned()),
+        None,
+        Some("CABLE-C".to_owned()),
+    ];
+    settings.audio.wait_all_voices = true;
+    let text = String::from_utf8(settings.serialized().unwrap()).unwrap();
+    for line in [
+        "audio_track_2 = CABLE-A Input",
+        "audio_track_4 = CABLE-C",
+        "audio_wait_all_voices = on",
     ] {
-        let text = format!("audio_second_track = {value}\n");
-        assert_eq!(parse_settings(&text).second_track, on, "{value}");
-    }
-    for on in [true, false] {
-        let mut settings = AppSettings::default();
-        settings.audio.second_track = on;
-        let text = String::from_utf8(settings.serialized().unwrap()).unwrap();
-        let line = format!("audio_second_track = {}", if on { "on" } else { "off" });
         assert!(text.lines().any(|written| written == line), "{text}");
-        assert_eq!(parse_app_settings(&text).audio.second_track, on);
     }
+    assert!(!text.contains("audio_track_3"), "{text}");
+    let read = parse_app_settings(&text).audio;
+    assert_eq!(read.track_devices, settings.audio.track_devices);
+    assert!(read.wait_all_voices && read.recording_tracks_on());
 }
 
-/// With the track off a session sees no second source, device or wait; the
-/// stored setup comes back when it is turned on.
+/// Older files still load: the second track's device becomes track 2's and
+/// its voice source the other-language source, the old wait key is read,
+/// and none of the old keys, nor `preload_trigger_map`, is written back.
 #[test]
-fn second_audio_track_off_hides_the_stored_setup() {
-    let mut audio = AudioSettings {
-        voice_source_2: Some(PathBuf::from("second.iso")),
-        device_2: Some("Recording Cable".to_owned()),
-        dual_voice_wait: true,
-        ..AudioSettings::default()
-    };
-    assert_eq!(audio.active_voice_source_2(), None);
-    assert_eq!(audio.active_device_2(), None);
-    assert!(!audio.active_dual_voice_wait());
-    audio.second_track = true;
-    assert_eq!(audio.active_voice_source_2(), Some(Path::new("second.iso")));
-    assert_eq!(audio.active_device_2(), Some("Recording Cable"));
-    assert!(audio.active_dual_voice_wait());
-    audio.dual_voice_wait = false;
-    assert!(!audio.active_dual_voice_wait());
+fn older_recording_and_playback_keys_still_load() {
+    let old = "audio_second_track = on\naudio_device_2 = CABLE-B Input\n\
+               audio_voice_source_2 = D:/japan.iso\naudio_dual_voice_wait = on\n\
+               preload_trigger_map = off\n";
+    let settings = parse_app_settings(old);
+    assert_eq!(
+        settings.audio.track_devices,
+        [Some("CABLE-B Input".to_owned()), None, None]
+    );
+    assert_eq!(
+        settings.audio.alternate_voice_source.as_deref(),
+        Some(Path::new("D:/japan.iso"))
+    );
+    assert!(settings.audio.wait_all_voices);
+    let text = String::from_utf8(settings.serialized().unwrap()).unwrap();
+    for retired in [
+        "audio_second_track",
+        "audio_device_2",
+        "audio_voice_source_2",
+        "audio_dual_voice_wait",
+        "preload_trigger_map",
+    ] {
+        assert!(!text.contains(retired), "{retired}: {text}");
+    }
+
+    // A second track that was off carries nothing over, and a new key wins.
+    let settings = parse_app_settings(
+        "audio_second_track = off\naudio_device_2 = CABLE-B Input\n\
+         audio_voice_source_2 = D:/japan.iso\n",
+    );
+    assert_eq!(settings.audio.track_devices, [None, None, None]);
+    assert_eq!(settings.audio.alternate_voice_source, None);
+    let settings = parse_app_settings(
+        "audio_second_track = on\naudio_device_2 = Old\naudio_track_2 = New\n\
+         audio_alternate_voice_source = E:/other.iso\naudio_voice_source_2 = D:/japan.iso\n",
+    );
+    assert_eq!(settings.audio.track_devices[0].as_deref(), Some("New"));
+    assert_eq!(
+        settings.audio.alternate_voice_source.as_deref(),
+        Some(Path::new("E:/other.iso"))
+    );
 }
 
 #[test]

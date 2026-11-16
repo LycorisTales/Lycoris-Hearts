@@ -35,9 +35,6 @@ fn retained_lane_keeps_publication_open_until_successful_owner_completion() {
 #[test]
 fn settings_carry_the_mute_and_the_device_into_the_lane() {
     let settings = crate::config::AudioSettings {
-        voice_source_2: None,
-        device_2: None,
-        dual_voice_wait: false,
         enabled: true,
         mute: true,
         volume: 0.25,
@@ -53,22 +50,17 @@ fn settings_carry_the_mute_and_the_device_into_the_lane() {
     );
 }
 
-/// Second Audio Track off: the lane gets no second source or device even
-/// with both stored. On: both come through.
+/// The lane takes each track's device from the settings; its voices wait
+/// for the session to validate both languages.
 #[test]
-fn second_audio_track_gates_the_second_lane() {
-    let mut settings = crate::config::AudioSettings {
-        voice_source_2: Some(PathBuf::from("second.iso")),
-        device_2: Some("Recording Cable".to_owned()),
+fn settings_carry_the_track_devices_but_not_their_voices() {
+    let settings = crate::config::AudioSettings {
+        track_devices: [None, Some("Recording Cable".to_owned()), None],
         ..Default::default()
     };
-    let off = AudioOptions::from_settings(&settings);
-    assert!(off.voice_source_2.is_none());
-    assert!(off.device_2.is_none());
-    settings.second_track = true;
-    let on = AudioOptions::from_settings(&settings);
-    assert_eq!(on.voice_source_2, Some(PathBuf::from("second.iso")));
-    assert_eq!(on.device_2.as_deref(), Some("Recording Cable"));
+    let options = AudioOptions::from_settings(&settings);
+    assert_eq!(options.track_devices, settings.track_devices);
+    assert!(options.recording.is_none());
 }
 
 /// The one funnel both producers take: the event lane's own

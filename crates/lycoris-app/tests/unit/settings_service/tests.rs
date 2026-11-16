@@ -138,9 +138,8 @@ fn accepted_self_alternate_clears_only_audio_ids_and_japanese_font_is_source_sco
     let mut stored = SettingsBundle::default();
     stored.app.audio.primary_language = Some(AudioLanguage::English);
     stored.app.audio.alternate_voice_source = Some(japan.parent().unwrap().join("./japan.iso"));
-    stored.app.audio.voice_source_2 = Some(PathBuf::from("recording.iso"));
-    stored.app.audio.device_2 = Some("recording output".into());
-    stored.app.audio.dual_voice_wait = true;
+    stored.app.audio.track_devices[0] = Some("recording output".into());
+    stored.app.audio.wait_all_voices = true;
     stored.app.audio.volume = 0.35;
     stored.app.message_font.mode = MessageFont::TektonPro;
     stored.app.message_font.path = Some(PathBuf::from("inactive-custom-font.ttf"));
@@ -358,13 +357,13 @@ fn unrelated_saves_preserve_stored_choices_under_cli_overrides() {
     let profile = Profile::new();
     profile.write(
         br#"{"aspect_ratio":"Standard4x3"}"#,
-        b"preload_trigger_map = off\n",
+        b"depth_of_field = off\n",
     );
     let mut service = SettingsService::load_from_dir(
         Some(profile.current.clone()),
         SettingsOverrides {
             aspect_ratio: Some(AspectRatio::Wide16x9),
-            preload_trigger_map: Some(true),
+            depth_of_field: Some(DepthOfFieldSetting::On),
             ..SettingsOverrides::default()
         },
     );
@@ -380,9 +379,12 @@ fn unrelated_saves_preserve_stored_choices_under_cli_overrides() {
     service.save(&mut session, &mut effects).unwrap();
     let stored = profile.stored();
     assert_eq!(stored.game.aspect_ratio, AspectRatio::Standard4x3);
-    assert!(!stored.app.preload_trigger_map);
+    assert_eq!(stored.app.depth_of_field, DepthOfFieldSetting::Off);
     assert_eq!(service.effective().game.aspect_ratio, AspectRatio::Wide16x9);
-    assert!(service.effective().app.preload_trigger_map);
+    assert_eq!(
+        service.effective().app.depth_of_field,
+        DepthOfFieldSetting::On
+    );
     let mut second = service.begin_session(SettingsCaller::Application);
     second.mark_edited(SettingId::AspectRatio);
     assert!(
@@ -408,10 +410,8 @@ fn old_settings_file_with_retired_accuracy_line_still_loads() {
         AspectRatio::Standard4x3
     );
     assert_eq!(service.persisted().app.audio.volume, 0.35);
-    assert!(!service.persisted().app.preload_trigger_map);
     let viewer = AppSettings::load_from_dir(Some(profile.current.clone()));
     assert_eq!(viewer.audio.volume, 0.35);
-    assert!(!viewer.preload_trigger_map);
     let mut session = service.begin_session(SettingsCaller::Application);
     session.draft.app.audio.volume = 0.5;
     session.mark_edited(SettingId::AudioVolume);
@@ -419,6 +419,7 @@ fn old_settings_file_with_retired_accuracy_line_still_loads() {
     service.save(&mut session, &mut effects).unwrap();
     let saved = fs::read_to_string(profile.current.join(APP_FILE)).unwrap();
     assert!(!saved.contains("accuracy_preview"), "{saved}");
+    assert!(!saved.contains("preload_trigger_map"), "{saved}");
     assert_eq!(profile.stored().app.audio.volume, 0.5);
 }
 
@@ -819,12 +820,12 @@ fn next_session_promotion_applies_deferred_preferences_and_preserves_cli_choices
     session.draft.app.audio.primary_language = Some(crate::audio_language::AudioLanguage::Japanese);
     session.draft.app.audio.device = Some("live-output".into());
     session.mark_edited(SettingId::AudioOutput);
-    session.draft.app.audio.device_2 = Some("next-session-output".into());
-    session.mark_edited(SettingId::SecondAudioOutput);
+    session.draft.app.audio.track_devices[1] = Some("next-session-output".into());
+    session.mark_edited(SettingId::RecordingTracks);
     let mut effects = Effects::new(&service);
     service.save(&mut session, &mut effects).unwrap();
-    // Audio Language and the output device apply live; the second output
-    // waits for the next session.
+    // Audio Language and the output device apply live; a recording track's
+    // device waits for the next session.
     assert_eq!(
         effects.state.app.audio.primary_language,
         Some(crate::audio_language::AudioLanguage::Japanese)
@@ -833,38 +834,38 @@ fn next_session_promotion_applies_deferred_preferences_and_preserves_cli_choices
         effects.state.app.audio.device.as_deref(),
         Some("live-output")
     );
-    assert_eq!(
-        service.pending_restart(),
-        vec![SettingId::SecondAudioOutput]
-    );
+    assert_eq!(service.pending_restart(), vec![SettingId::RecordingTracks]);
     service.promote_pending_with_effects(&mut effects).unwrap();
     assert_eq!(
         effects.state.app.audio.primary_language,
         Some(crate::audio_language::AudioLanguage::Japanese)
     );
     assert_eq!(
-        effects.state.app.audio.device_2.as_deref(),
+        effects.state.app.audio.track_devices[1].as_deref(),
         Some("next-session-output")
     );
     assert_eq!(effects.state.game.aspect_ratio, AspectRatio::Wide16x9);
     assert!(service.pending_restart().is_empty());
 }
 
-/// Second Audio Track is its own preference: it copies alone, sits with the
-/// other recording rows and, like them, waits for the next session.
+/// The recording tracks' devices copy apart from Wait for All Voices and,
+/// like it, wait for the next session.
 #[test]
-fn second_audio_track_is_a_deferred_recording_preference() {
-    let id = SettingId::SecondAudioTrack;
-    assert_eq!(id.stable_id(), "application.second_audio_track");
-    assert_eq!(id.tab(), SettingId::DualVoiceWait.tab());
+fn recording_tracks_are_a_deferred_recording_preference() {
+    let id = SettingId::RecordingTracks;
+    assert_eq!(id.stable_id(), "application.recording_tracks");
+    assert_eq!(id.tab(), SettingId::WaitAllVoices.tab());
     assert!(SettingId::ALL.contains(&id));
     let mut source = SettingsBundle::default();
-    source.app.audio.second_track = true;
-    source.app.audio.dual_voice_wait = true;
+    source.app.audio.track_devices[2] = Some("CABLE-C".into());
+    source.app.audio.wait_all_voices = true;
     let mut target = SettingsBundle::default();
     copy_setting(id, &source, &mut target);
-    assert!(target.app.audio.second_track);
-    assert!(!target.app.audio.dual_voice_wait);
+    assert_eq!(
+        target.app.audio.track_devices[2].as_deref(),
+        Some("CABLE-C")
+    );
+    assert!(!target.app.audio.wait_all_voices);
     assert_eq!(
         changed_app_ids(&AppSettings::default(), &target.app),
         BTreeSet::from([id])
@@ -877,19 +878,19 @@ fn second_audio_track_is_a_deferred_recording_preference() {
     );
     assert_eq!(
         service.capability(id),
-        service.capability(SettingId::DualVoiceWait)
+        service.capability(SettingId::WaitAllVoices)
     );
     assert_eq!(service.capability(id).support, SettingSupport::NextBoot);
     let mut session = service.begin_session(SettingsCaller::Application);
-    session.draft.app.audio.second_track = true;
+    session.draft.app.audio.track_devices[0] = Some("CABLE-A".into());
     session.mark_edited(id);
     let mut effects = Effects::new(&service);
     service.save(&mut session, &mut effects).unwrap();
-    assert!(service.persisted().app.audio.second_track);
-    assert!(!effects.state.app.audio.second_track);
+    assert!(service.persisted().app.audio.recording_tracks_on());
+    assert!(!effects.state.app.audio.recording_tracks_on());
     assert_eq!(service.pending_restart(), vec![id]);
     service.promote_pending_with_effects(&mut effects).unwrap();
-    assert!(effects.state.app.audio.second_track);
+    assert!(effects.state.app.audio.recording_tracks_on());
     assert!(service.pending_restart().is_empty());
 }
 
