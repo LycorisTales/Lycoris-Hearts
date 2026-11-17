@@ -19,6 +19,8 @@ pub const STATE_ARMS: [u32; 11] = [
 
 pub const MAP_SCRIPT_MODE: u8 = 3;
 pub const MAP_SCRIPT_NUMBER: u32 = 0;
+/// The mode-3 script a fade-out map change stops when it starts the fade.
+const FADE_OUT_STOPPED_SCRIPT: u32 = 298;
 
 pub const ENTRY_SETTING_MAP_ARGUMENT: u16 = 2;
 
@@ -428,6 +430,22 @@ pub(crate) fn process_with_scripts(
                         ),
                         Some(0x44),
                     );
+                    // Then the first running mode-3 script 298, of any
+                    // character, is stopped through its cleanup block.
+                    if let Some(interpreter) = interpreter.as_deref_mut() {
+                        let query = crate::interpreter::SlotQuery {
+                            character: 0,
+                            variant: 0,
+                            mode: Some(MAP_SCRIPT_MODE),
+                            script: Some(FADE_OUT_STOPPED_SCRIPT),
+                        };
+                        if let Some(index) =
+                            crate::interpreter::search_script_slot(interpreter.slots(), query, -1)
+                        {
+                            interpreter
+                                .stop_script_slot(&mut super::WorldHost { world, assets }, index)?;
+                        }
+                    }
                 }
                 advance(world);
             }

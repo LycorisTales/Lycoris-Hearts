@@ -294,6 +294,41 @@ fn completed_map_initializer() -> MapTransition {
 }
 
 #[test]
+fn state_one_stops_a_running_mode_three_script_298() -> io::Result<()> {
+    use crate::{interpreter::Interpreter, rng::EngineRandom};
+    let mut world = map_initializer_world()?;
+    world.map.transition = Some(MapTransition {
+        state: 1,
+        ..completed_map_initializer()
+    });
+    let mut interpreter = Interpreter::new(
+        world.session_seed.as_ref().unwrap().state.flags.clone(),
+        EngineRandom::from_seed(19),
+    );
+    let started = interpreter.set_prepared_script_number(
+        &mut crate::world::WorldHost {
+            world: &mut world,
+            assets: &mut NoAssets,
+        },
+        [0x0144_5645u32, 0, 0, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>()
+            .into(),
+        MAP_SCRIPT_MODE,
+        298,
+        0,
+        0,
+        0.0,
+    )?;
+    assert!(started.slot.is_some());
+    assert!(interpreter.script_running(MAP_SCRIPT_MODE, 298));
+    process_with_scripts(&mut world, &mut NoAssets, Some(&mut interpreter))?;
+    assert!(!interpreter.script_running(MAP_SCRIPT_MODE, 298));
+    Ok(())
+}
+
+#[test]
 fn state_eight_clears_map_init_flags_after_script_completion_and_replays_checkpoint()
 -> io::Result<()> {
     use crate::{checkpoint::SessionCheckpoint, interpreter::Interpreter, rng::EngineRandom};
