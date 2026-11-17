@@ -1089,4 +1089,120 @@ mod tests {
         assert!(!rect_inside([0, 1, 1920, 1080], [1920, 1080]));
         assert!(!rect_inside([u32::MAX, 0, 1, 1], [1920, 1080]));
     }
+
+    /// ALPHA 0x42 is ((0 - Cs) * As >> 7) + Cd with an arithmetic shift, so
+    /// the bright pass takes off ceil(threshold * As / 128): 3 * 0x81 / 128
+    /// removes 4, and 100 becomes 96, doubled 192.
+    #[test]
+    fn the_bright_pass_subtracts_the_rounded_up_threshold() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let adapter =
+            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let pass = LightFlarePass::new(&device, &crate::scene_feedback::layout(&device, 1), 1);
+        let size = wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let texture = |usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let source = texture(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let target =
+            texture(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        queue.write_texture(
+            source.as_image_copy(),
+            &[100, 100, 100, 0x80],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: None,
+            },
+            size,
+        );
+        let source_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pass.bright.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(
+                    &source.create_view(&Default::default()),
+                ),
+            }],
+        });
+        let params = Params {
+            scale: [1.0; 2],
+            bias: [0.0; 2],
+            origin: [0.0; 2],
+            limit: [0.0; 2],
+            modulate: 128.0,
+            alpha: 128.0,
+            masked: 0,
+            pad: 0,
+            threshold: FlareSettings::from_state(LightState {
+                strength_a0: 0.3f32.to_bits(),
+                falloff_a4: 0,
+                colour_a8: 0x0103_0303,
+                bytes_ac_af: [4, 0, 0, 1],
+            })
+            .unwrap_or_else(|| unreachable!())
+            .threshold(),
+        };
+        assert_eq!(params.threshold, [3.0, 3.0, 3.0, 129.0]);
+        queue.write_buffer(&pass.params, 0, &params.bytes());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let view = target.create_view(&Default::default());
+            let mut render = level_pass(
+                &mut encoder,
+                &view,
+                [1, 1],
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            );
+            render.set_pipeline(&pass.bright);
+            render.set_bind_group(0, &source_bind, &[]);
+            render.set_bind_group(1, &pass.params_bind, &[0]);
+            render.draw(0..3, 0..1);
+        }
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |value| {
+                let _ = tx.send(value);
+            });
+        device.poll(wgpu::PollType::wait_indefinitely())?;
+        rx.recv()??;
+        let bytes = readback.slice(..).get_mapped_range()?;
+        assert_eq!(&bytes[..4], &[192, 192, 192, 128]);
+        Ok(())
+    }
 }

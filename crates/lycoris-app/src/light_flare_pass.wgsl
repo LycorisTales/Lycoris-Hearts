@@ -64,13 +64,13 @@ fn modulate(texel: vec4<i32>) -> vec4<i32> {
     return unbytes(modulate(bilinear(position.xy)));
 }
 
-// Level 0's bright pass, written to the accumulator: ALPHA42 subtracts
-// A8.rgb*(A8.a|0x80)>>7, then ALPHA49 doubles; RGBAQ alpha 0x80 is written.
+// Level 0's bright pass, written to the accumulator: ALPHA42 computes
+// Cd + ((-A8.rgb*(A8.a|0x80))>>7), an arithmetic shift that takes off the
+// product rounded up; then ALPHA49 doubles; RGBAQ alpha 0x80 is written.
 @fragment fn bright(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let texel = bytes(textureLoad(source, vec2<i32>(position.xy), 0));
     let threshold = vec3<i32>(params.threshold.rgb);
-    let subtract = (threshold * i32(params.threshold.a)) >> vec3<u32>(7u);
-    let reduced = max(texel.rgb - subtract, vec3(0));
+    let reduced = max(texel.rgb + ((-threshold * i32(params.threshold.a)) >> vec3<u32>(7u)), vec3(0));
     return unbytes(vec4(min(reduced * 2, vec3(255)), 128));
 }
 
