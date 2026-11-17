@@ -272,8 +272,9 @@ const FLAG_SCREEN_CAPTURE: u32 = 512;
 /// TEST_1 DATE=1, DATM=1: draw only where the destination alpha's bit 7 is
 /// set. A polygon object ORs 0x4000 into TEST_1 when its destination-alpha
 /// mode is nonzero and 0x8000 when it is 2; the scene tree sets mode 2 for
-/// node `+0x1C` bit 0x400 (types 1 and 8). Nothing sets mode 1, so DATM=0
-/// never occurs.
+/// node `+0x1C` bit 0x400 (types 1 and 8) and for a projected shadow whose
+/// node `+0x90` is set, every light's copy included. Nothing sets mode 1, so
+/// DATM=0 never occurs.
 const FLAG_DESTINATION_ALPHA_TEST: u32 = 1024;
 /// GS POINT (program 3): vs_main covers one native raster pixel.
 const FLAG_PARTICLE_POINT: u32 = 128;
@@ -10305,8 +10306,8 @@ fn build_plan(
         key.textured = textured;
         // Node flag 0x400 sets the object's destination-alpha mode to 2, which
         // becomes DATE=1, DATM=1 for every record of the packet, second passes
-        // included.
-        // Projected shadow objects keep their own destination-alpha passes.
+        // included. Shadow records take their mode from their own shadow
+        // object instead (projected: node `+0x90`).
         key.destination_alpha = !item.shadow && node_destination_alpha_test(node);
         let flags = submission_shader_flags(key, options.alpha_test, item.sphere_map)
             | if screen_capture {

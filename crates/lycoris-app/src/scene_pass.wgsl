@@ -52,8 +52,8 @@ const FLAG_FRAMEBUFFER_ALPHA: u32 = 256u;
 // projected position in the frame captured before bucket 8. The bound image is that
 // capture at target resolution, so the texel is its pixel under the fragment.
 const FLAG_SCREEN_CAPTURE: u32 = 512u;
-// TEST_1 DATE=1, DATM=1 (destination-alpha mode 2, node flag 0x400): a
-// pixel is drawn only where the
+// TEST_1 DATE=1, DATM=1 (destination-alpha mode 2: mesh node flag 0x400, or a
+// projected shadow node with its force-alpha byte set): a pixel is drawn only where the
 // destination alpha byte's bit 7 is set. The host reads that byte from the
 // destination snapshot captured before this record's layer.
 const FLAG_DESTINATION_ALPHA_TEST: u32 = 1024u;

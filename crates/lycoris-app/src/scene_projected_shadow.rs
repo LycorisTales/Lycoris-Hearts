@@ -179,8 +179,42 @@ pub(super) fn projected_source(source: &str, rows: &str) -> io::Result<String> {
         ))
 }
 
+/// The projected pass's shader: the scene shader with the light's flatten
+/// rows and colour rate bound at group 3.
+pub(super) fn projected_shader_source(samples: u32) -> io::Result<String> {
+    let mut source = projected_source(&scene_shader_source(samples), "projected_shadow.rows")?;
+    source.push_str("\nstruct ProjectedShadow { rows:array<vec4<f32>,4>, rate:vec4<f32>, };\n@group(3) @binding(0) var<uniform> projected_shadow:ProjectedShadow;\n");
+    Ok(source)
+}
+
+/// The blend one projected record draws with. `+0x90` forces Alpha and gives
+/// the object destination-alpha mode 2 (DATE=1, DATM=1), carried in every
+/// vertex's flag word: over a closed hull only the first layer at a pixel
+/// blends, and DATE triangles stay layered.
+pub(super) fn projected_record_blend(
+    renderer_alpha: f32,
+    force_alpha: bool,
+    vertices: &mut [u8],
+) -> BlendMode {
+    if force_alpha {
+        for vertex in vertices.chunks_exact_mut(VERTEX_STRIDE_BYTES) {
+            let flags = u32::from_le_bytes(vertex[24..28].try_into().unwrap());
+            vertex[24..28].copy_from_slice(&(flags | FLAG_DESTINATION_ALPHA_TEST).to_le_bytes());
+        }
+        BlendMode::Alpha
+    } else if renderer_alpha < 1.0 {
+        BlendMode::Alpha
+    } else {
+        BlendMode::Opaque
+    }
+}
+
 /// Every vertex of the triangle carries only flags with no geometry meaning.
-fn projected_known_flags(triangle: &[u32; 3], vertex_base: usize, vertices: &[u8]) -> bool {
+pub(super) fn projected_known_flags(
+    triangle: &[u32; 3],
+    vertex_base: usize,
+    vertices: &[u8],
+) -> bool {
     let known = FLAG_TEXTURED
         | FLAG_PREMULTIPLY
         | FLAG_ALPHA_TEST
@@ -240,14 +274,9 @@ impl ProjectedPass {
             ],
             ..Default::default()
         });
-        let mut source = projected_source(
-            &scene_shader_source(scene.sample_count),
-            "projected_shadow.rows",
-        )?;
-        source.push_str("\nstruct ProjectedShadow { rows:array<vec4<f32>,4>, rate:vec4<f32>, };\n@group(3) @binding(0) var<uniform> projected_shadow:ProjectedShadow;\n");
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("native projected SPF"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: wgpu::ShaderSource::Wgsl(projected_shader_source(scene.sample_count)?.into()),
         });
         Ok(Self {
             transform_layout,
@@ -472,14 +501,11 @@ impl ScenePass {
                     .get(index)
                     .filter(|item| item.shadow)
                     .ok_or_else(|| other("projected shadow material record vanished"))?;
-                let (vertex_bytes, renderer_alpha) =
+                let (mut vertex_bytes, renderer_alpha) =
                     self.projected_vertex_bytes(index, draw.colour_rate, &draw.flatten)?;
                 let mut key = item.key;
-                key.blend = if renderer_alpha < 1.0 || draw.force_alpha {
-                    BlendMode::Alpha
-                } else {
-                    BlendMode::Opaque
-                };
+                key.blend =
+                    projected_record_blend(renderer_alpha, draw.force_alpha, &mut vertex_bytes);
                 if !retained.pipelines.contains_key(&key) {
                     retained.pipelines.insert(
                         key,
