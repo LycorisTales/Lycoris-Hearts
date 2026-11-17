@@ -133,6 +133,7 @@ fn snapshot(tick: u64) -> TickSnapshot {
 
             environment_colour: None,
             ambient: None,
+            camp_clear: false,
             environment_colour_animation_active: false,
             camera_fog: Default::default(),
             hemisphere: [None; 2],
@@ -377,6 +378,7 @@ fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
 
             environment_colour: None,
             ambient: None,
+            camp_clear: false,
             environment_colour_animation_active: false,
             camera_fog: Default::default(),
             hemisphere: [None; 2],

@@ -381,6 +381,7 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
 
             colour_rate: [0.5, 0.5, 0.5, 1.0],
             environment_colour: None,
+            camp_clear: false,
             fog: None,
             transition: None,
             scene,
@@ -500,6 +501,7 @@ fn lod_hides_come_from_the_engine_bits_with_or_without_a_camera() {
                 display_visible: true,
                 colour_rate: [1.0; 4],
                 environment_colour: None,
+                camp_clear: false,
                 fog: None,
                 transition: None,
                 scene,

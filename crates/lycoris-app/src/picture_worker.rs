@@ -3415,6 +3415,7 @@ impl Picture {
                     display_visible,
                     colour_rate,
                     environment_colour,
+                    camp_clear: snapshot.map.camp_clear,
                     fog,
                     transition: transition.map(|transition| transition.map),
                     scene,

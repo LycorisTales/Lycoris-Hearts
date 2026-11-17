@@ -330,6 +330,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             colour_rate: [1.0; 4],
             environment_colour: None,
             ambient: None,
+            camp_clear: false,
             environment_colour_animation_active: false,
             camera_fog: Default::default(),
             hemisphere: [None; 2],

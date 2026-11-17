@@ -3013,6 +3013,12 @@ impl Presenter {
             viewport: Some(viewport),
             background: {
                 let mut colour = match &packet.map {
+                    Some(map) if map.camp_clear => wgpu::Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 1.0,
+                    },
                     Some(map) => match map.environment_colour {
                         Some(word) => crate::map_view::clear_colour(
                             lycoris_render::map_scene::BackgroundColour {

@@ -1574,6 +1574,8 @@ pub struct MapPlacement {
     pub colour_rate: [f32; 4],
 
     pub environment_colour: Option<u32>,
+    /// The Camp clears the frame to black.
+    pub camp_clear: bool,
 
     pub fog: Option<crate::scene_pass::SceneFog>,
 

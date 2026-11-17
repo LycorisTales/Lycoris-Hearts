@@ -1808,6 +1808,10 @@ pub struct MapPresentation {
     pub object_animation: crate::world::map_object_animation::State,
 
     pub environment_colour: Option<u32>,
+    /// The Camp clears the frame to black from its start to its exit,
+    /// whatever the map's colour.
+    #[serde(default)]
+    pub camp_clear: bool,
     /// Retained manager RGB for qualified static/script ownership.
     pub ambient: Option<[f32; 4]>,
     /// Whether the event still owns the colour; a released animation leaves
@@ -6830,6 +6834,12 @@ impl PlaybackSession {
                 projectors: self.world.map.object_display.projector_presentation(),
                 object_animation: self.world.map.object_animation.clone(),
                 environment_colour: self.world.map.environment_colour,
+                camp_clear: self
+                    .world
+                    .game_mode
+                    .environment
+                    .as_ref()
+                    .is_some_and(|environment| environment.display.is_some()),
                 ambient: self.world.map.environment.manager_colour(),
                 environment_colour_animation_active: self
                     .world
