@@ -455,6 +455,17 @@ pub struct PreparedMap {
     pub blocked: Option<String>,
     /// Anything the preparation could not answer, named rather than dropped.
     pub unsupported: Vec<String>,
+    /// The first tree as the object visibility writers read it, attach seeds
+    /// included; `None` when the chain has no tree or it could not be read.
+    pub object_visibility: Option<lycoris_session_assets::PreparedVisibilityTree>,
+}
+
+/// One picture's object visibility rows on the map's first tree.
+#[derive(Debug, Clone)]
+pub struct ObjectVisibilityFrame {
+    pub tree_offset: usize,
+    pub nodes: usize,
+    pub rows: Vec<lycoris_engine::background::ObjectVisibilityRow>,
 }
 
 /// One `RLF2` group, flattened for display.
@@ -495,50 +506,90 @@ impl PreparedMap {
         nodes
     }
 
+    /// The live hide list: the entry script's hides, every object whose bit
+    /// 0x40 decides and is set, and the zone change's no-render bits.
     #[must_use]
     pub fn live_hidden_nodes(
         &self,
         visibility: &lycoris_engine::background::BackgroundVisibility,
-        landscape: &lycoris_engine::background::LandscapeVisibility,
+        frame: Option<&ObjectVisibilityFrame>,
     ) -> Vec<(usize, u32)> {
         compose_live_hidden_nodes(
             &self.placements,
-            &self.terrain,
             self.script_hidden_nodes(),
             visibility,
-            landscape,
+            frame,
         )
     }
 
-    /// The map's pose with slot 0's named visibility requests applied, so a
-    /// request can show an object the file hides at spawn. A map with no
-    /// sampled pose takes them on its stored pose.
-    pub fn pose_with_named_visibility(
+    /// The rows slot 0's object visibility gives this map's first tree for a
+    /// picture, with the sampled pose's visibility and parent links and the
+    /// background manager's rates. `None` when nothing differs from the file
+    /// and the animation.
+    pub fn object_visibility_frame(
         &self,
-        visibility: &lycoris_engine::background::BackgroundVisibility,
+        state: &lycoris_engine::background::ObjectVisibility,
+        pose: Option<&lycoris_render::pose::ScenePose>,
+        rates: &[lycoris_engine::world::map_display::ObjectRate],
+    ) -> io::Result<Option<ObjectVisibilityFrame>> {
+        let Some(prepared) = &self.object_visibility else {
+            return Ok(None);
+        };
+        let tree = prepared.tree();
+        let rated = rates.iter().any(|rate| rate.visibility.is_some());
+        if tree.quiet(state, self.map) && !rated {
+            return Ok(None);
+        }
+        let count = prepared.nodes();
+        let mut inputs = lycoris_engine::background::VisibilityInputs::default();
+        if let Some(pose) = pose.filter(|pose| pose.applies_to(prepared.tree_offset())) {
+            let nodes = count.min(pose.node_count());
+            inputs.sampled.try_reserve_exact(nodes).map_err(other)?;
+            inputs.links.try_reserve_exact(nodes).map_err(other)?;
+            for index in 0..nodes {
+                let node = pose.node(index);
+                inputs.sampled.push(node.visibility);
+                let link = node.link_parent.map(u32::try_from).and_then(Result::ok);
+                inputs.links.push(link);
+            }
+        }
+        if rated {
+            inputs.rates.try_reserve_exact(count).map_err(other)?;
+            inputs.rates.resize(count, None);
+            for rate in rates {
+                if let Some(slot) = inputs.rates.get_mut(rate.node) {
+                    *slot = rate.visibility;
+                }
+            }
+        }
+        let mut rows = Vec::new();
+        tree.resolve(&inputs, state, self.map, &mut rows)?;
+        Ok(Some(ObjectVisibilityFrame {
+            tree_offset: prepared.tree_offset(),
+            nodes: count,
+            rows,
+        }))
+    }
+
+    /// The map's pose with a frame's object visibility rows applied, so a
+    /// write can show an object the file hides at spawn. A map with no
+    /// sampled pose takes them on its stored pose.
+    pub fn pose_with_object_visibility(
+        &self,
+        frame: &ObjectVisibilityFrame,
         pose: Option<std::sync::Arc<lycoris_render::map_pose::MapPose>>,
         stored: Option<std::sync::Arc<lycoris_render::pose::ScenePose>>,
     ) -> io::Result<(
         Option<std::sync::Arc<lycoris_render::map_pose::MapPose>>,
         Option<std::sync::Arc<lycoris_render::pose::ScenePose>>,
     )> {
-        let requests: Vec<&lycoris_engine::background::VisibilityRequest> =
-            visibility.ops().iter().filter(|op| op.slot == 0).collect();
-        if requests.is_empty() {
-            return Ok((pose, stored));
-        }
-        let segments = chain::segments(&self.scene, NODE_LIMIT)?;
-        let Some(segment) = segments.iter().find(|segment| segment.magic == *b"FSS\0") else {
-            return Ok((pose, stored));
-        };
-        let tree = ssf::parse(segment, NODE_LIMIT, NODE_LIMIT)?;
         match pose {
             Some(sampled) => {
                 let mut posed = (*sampled).clone();
-                if posed.pose.apply_named_visibility(
-                    &tree,
-                    segment.offset,
-                    requests.iter().copied(),
+                if posed.pose.apply_object_visibility(
+                    frame.tree_offset,
+                    frame.nodes,
+                    &frame.rows,
                 )? {
                     Ok((Some(std::sync::Arc::new(posed)), stored))
                 } else {
@@ -547,7 +598,7 @@ impl PreparedMap {
             }
             None => {
                 let mut posed = stored.as_deref().cloned().unwrap_or_default();
-                if posed.apply_named_visibility(&tree, segment.offset, requests.iter().copied())? {
+                if posed.apply_object_visibility(frame.tree_offset, frame.nodes, &frame.rows)? {
                     Ok((None, Some(std::sync::Arc::new(posed))))
                 } else {
                     Ok((None, stored))
@@ -571,55 +622,19 @@ impl PreparedMap {
 
 fn compose_live_hidden_nodes(
     placements: &[PlacementFacts],
-    terrain: &[TerrainFacts],
     initial: Vec<(usize, u32)>,
     visibility: &lycoris_engine::background::BackgroundVisibility,
-    landscape: &lycoris_engine::background::LandscapeVisibility,
+    frame: Option<&ObjectVisibilityFrame>,
 ) -> Vec<(usize, u32)> {
     use std::collections::BTreeSet;
 
     let mut hidden: BTreeSet<(usize, u32)> = initial.into_iter().collect();
-    for op in visibility.ops().iter().filter(|op| op.slot == 0) {
-        for placement in placements {
-            for node in &placement.visibility_nodes {
-                let matched = node.name.as_deref().is_some_and(|name| op.matches(name));
-                let descendant = op.with_children
-                    && placement.visibility_nodes.iter().any(|root| {
-                        root.name.as_deref().is_some_and(|name| op.matches(name))
-                            && node_is_descendant(
-                                node.node_index,
-                                root.node_index,
-                                &placement.visibility_nodes,
-                            )
-                    });
-                if matched || descendant {
-                    let key = (placement.tree_index, node.node_index);
-                    if op.value < 0.5 {
-                        hidden.insert(key);
-                    } else {
-                        hidden.remove(&key);
-                    }
-                }
-            }
-        }
-    }
-
-    for op in landscape.ops().iter().filter(|op| op.slot == 0) {
-        let Some(group) = terrain.iter().find(|group| {
-            group
-                .kind
-                .is_some_and(|kind| kind.index() == usize::from(op.kind))
-                && group.id == op.id
-        }) else {
-            continue;
-        };
-        let (Some(tree), Some(node)) = (group.attached_tree, group.attached_node) else {
-            continue;
-        };
-        if op.hidden {
-            hidden.insert((tree, node));
-        } else {
-            hidden.remove(&(tree, node));
+    // Bit 0x40 of the first tree's objects; a gated renderer draws by its
+    // inherited visibility instead, through the pose.
+    let rows = frame.map_or(&[][..], |frame| frame.rows.as_slice());
+    for (node, row) in rows.iter().enumerate() {
+        if row.hidden_40 && !row.gated_renderer {
+            hidden.insert((0, node as u32));
         }
     }
     // A zone change sets a "Zone" object's no-render bit while that write is
@@ -757,6 +772,10 @@ impl PreparedMap {
             + rows
             + hides
             + schedule_rows
+            + self.object_visibility.as_ref().map_or(
+                0,
+                lycoris_session_assets::PreparedVisibilityTree::retained_bytes,
+            )
     }
 
     pub fn live_ambient_at(&self, day_frame: f64) -> io::Result<Option<MapAmbient>> {
@@ -994,25 +1013,6 @@ impl PreparedMap {
     }
 }
 
-fn node_is_descendant(
-    node: u32,
-    root: u32,
-    nodes: &[lycoris_render::map_scene::RuntimeVisibilityNode],
-) -> bool {
-    let mut current = Some(node);
-    for _ in 0..=nodes.len() {
-        let Some(index) = current else { return false };
-        if index == root {
-            return true;
-        }
-        current = nodes
-            .iter()
-            .find(|candidate| candidate.node_index == index)
-            .and_then(|candidate| candidate.parent);
-    }
-    false
-}
-
 /// Prepare one map archive: `map_scene::prepare_archive`, the authored cameras
 /// of every tree in the chain, and the engine-state ambient for the requested
 /// day frame.
@@ -1172,6 +1172,11 @@ pub fn prepare(
     };
 
     let terrain_data = archive.decode_attachment(map_scene::TERRAIN_SLOT, limit)?;
+    let tree = lycoris_session_assets::visibility_tree(&bytes, terrain_data.as_deref());
+    let object_visibility = tree.unwrap_or_else(|error| {
+        unsupported.push(format!("object visibility tree: {error}"));
+        None
+    });
     let scripts = archive.decode_attachment(map_scene::SCRIPT_SLOT, limit)?;
     let blocked = submission_blocker(&bytes)?;
     let capture_mode = lycoris_render::wave_filter::package_capture_mode(&bytes)?;
@@ -1201,6 +1206,7 @@ pub fn prepare(
         report: scene.report,
         blocked,
         unsupported,
+        object_visibility,
     })
 }
 

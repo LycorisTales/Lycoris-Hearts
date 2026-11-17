@@ -241,6 +241,33 @@ fn map_owner_checkpoint_restores_all_mutable_fields_and_charges_their_heaps() ->
 }
 
 #[test]
+fn object_visibility_writes_survive_a_checkpoint() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
+    world
+        .map
+        .object_visibility
+        .record(MAP_A, 3, false, 0.0, true)?;
+    world.map.object_visibility.advance_stage();
+    world
+        .map
+        .object_visibility
+        .record(MAP_A, 5, true, 1.0, false)?;
+    let saved = WorldState::capture(&world);
+    world.map.object_visibility.clear_writes();
+    saved.restore(&mut world)?;
+    let state = &world.map.object_visibility;
+    assert_eq!(state.writes_for(MAP_A).len(), 2);
+    assert_eq!(state.stage(), 1);
+    let named = state.explicit(MAP_A, 3, false).copied();
+    assert_eq!(
+        named.map(|write| (write.value, write.latch, write.stage)),
+        Some((0.0, true, 0))
+    );
+    assert!(state.explicit(MAP_A, 5, true).is_some());
+    Ok(())
+}
+
+#[test]
 fn replays_to_either_side_of_a_map_change_keep_map_assets_state_digest_and_generation_together()
 -> io::Result<()> {
     let mut session = changing_session()?;

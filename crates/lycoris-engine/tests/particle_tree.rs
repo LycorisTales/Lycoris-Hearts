@@ -1,4 +1,6 @@
-use lycoris_engine::particles::{ParticleTreeEmitter, ParticleWorld, math, parameters};
+use lycoris_engine::particles::{
+    ParticleEvent, ParticleTreeEmitter, ParticleWorld, math, parameters,
+};
 use lycoris_formats::fisp::LoopMode;
 use std::io;
 
@@ -28,59 +30,101 @@ fn emitter(node_index: usize, together: bool, partner: i32) -> io::Result<Partic
     })
 }
 
+fn births(world: &ParticleWorld) -> usize {
+    world
+        .report()
+        .events
+        .iter()
+        .filter(|event| matches!(event, ParticleEvent::Born { .. }))
+        .count()
+}
+
+/// A hidden or no-render engine's emitters skip their Run: no age, rate
+/// clock, emission or Random draw. The engine's pool keeps ageing and its
+/// matrix keeps following the frame writes.
 #[test]
-fn hidden_engine_keeps_live_pool_rng_and_matrices_then_reshows_current_particles() -> io::Result<()>
-{
-    let mut node = emitter(1, false, -1)?;
-    node.parameters.rate = 120.0;
-    node.parameters.rate_percent = 75.0;
-    node.parameters.life = parameters::Life::Age;
-    node.parameters.life_param = 0.15;
-    let mut visible = ParticleWorld::new(5, 9);
-    visible.add_tree(&[node])?;
-    for _ in 0..3 {
-        visible.tick(1.0 / 60.0);
-    }
-    assert!(visible.live_elements() > 0);
-    let mut hidden = visible.clone();
-    assert!(hidden.set_engine_visibility(0, 0x40));
-    let mut drawn = Vec::new();
-    hidden.sprite_elements(100, &mut drawn);
-    assert!(
-        drawn.is_empty(),
-        "hiding must omit already-live elements immediately"
-    );
-    for tick in 0..12 {
-        let mut matrix = math::IDENTITY;
-        matrix[3][0] = tick as f32;
-        visible.set_live_frame(0, matrix, Some(matrix));
-        hidden.set_live_frame(0, matrix, Some(matrix));
-        visible.tick(1.0 / 60.0);
+fn a_hidden_engine_stops_its_emitters_while_its_pool_ages() -> io::Result<()> {
+    for flags in [0x40, 0x01] {
+        let mut node = emitter(1, false, -1)?;
+        node.parameters.rate = 120.0;
+        node.parameters.rate_percent = 75.0;
+        node.parameters.life = parameters::Life::Age;
+        node.parameters.life_param = 0.15;
+        let mut visible = ParticleWorld::new(5, 9);
+        visible.add_tree(&[node])?;
+        for _ in 0..3 {
+            visible.tick(1.0 / 60.0);
+        }
+        assert!(visible.live_elements() > 0);
+        let mut hidden = visible.clone();
+        assert!(hidden.set_engine_visibility(0, flags));
+        let mut drawn = Vec::new();
+        hidden.sprite_elements(100, &mut drawn);
+        assert!(
+            drawn.is_empty(),
+            "hiding omits already-live elements at once"
+        );
+        let random = hidden.random().parts();
+        let (age, accumulator) = (hidden.emitters[0].age, hidden.emitters[0].accumulator);
+        for tick in 0..12 {
+            let mut matrix = math::IDENTITY;
+            matrix[3][0] = tick as f32;
+            visible.set_live_frame(0, matrix, Some(matrix));
+            hidden.set_live_frame(0, matrix, Some(matrix));
+            visible.tick(1.0 / 60.0);
+            hidden.tick(1.0 / 60.0);
+            assert_eq!(hidden.random().parts(), random, "flags {flags:#x}");
+            assert_eq!(births(&hidden), 0);
+            assert_eq!(hidden.emitters[0].age, age);
+            assert_eq!(hidden.emitters[0].accumulator, accumulator);
+            assert_eq!(visible.engines[0].matrix, hidden.engines[0].matrix);
+        }
+        // A life of 0.15 s is nine ticks: the hidden pool aged out.
+        assert_eq!(hidden.live_elements(), 0);
+        assert_ne!(visible.random().parts(), hidden.random().parts());
+        // Shown, emission resumes from the held clock with no backlog.
+        assert!(hidden.set_engine_visibility(0, 0));
         hidden.tick(1.0 / 60.0);
-        assert_eq!(visible.random().parts(), hidden.random().parts());
-        assert_eq!(visible.report().events, hidden.report().events);
-        assert_eq!(visible.report().draws, hidden.report().draws);
-        assert_eq!(
-            visible.engines[0].pool.position,
-            hidden.engines[0].pool.position
-        );
-        assert_eq!(
-            visible.engines[0].pool.travel,
-            hidden.engines[0].pool.travel
-        );
-        assert_eq!(visible.engines[0].matrix, hidden.engines[0].matrix);
-        hidden.world_sprite_elements(100, &mut drawn);
-        assert!(drawn.is_empty());
+        assert!((1..=2).contains(&births(&hidden)));
+        assert_ne!(hidden.random().parts(), random);
     }
-    assert!(hidden.set_engine_visibility(0, 0));
-    hidden.world_sprite_elements(100, &mut drawn);
-    let mut control = Vec::new();
-    visible.world_sprite_elements(100, &mut control);
-    assert!(!control.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_together_emitter_stops_with_its_partner_engine() -> io::Result<()> {
+    let mut together = emitter(2, true, 1)?;
+    together.parameters.rate = 120.0;
+    together.parameters.rate_percent = 75.0;
+    let mut world = ParticleWorld::new(3, 9);
+    let created = world.add_tree(&[emitter(1, false, -1)?, together])?;
     assert_eq!(
-        drawn, control,
-        "show reveals the current, continuously simulated pool"
+        world.emitters[created[1]].engine,
+        world.emitters[created[0]].engine
     );
+    // Only the partner writes the shared engine.
+    assert!(!world.set_engine_visibility(created[1], 0x40));
+    assert!(world.set_engine_visibility(created[0], 0x40));
+    let random = world.random().parts();
+    for _ in 0..6 {
+        world.tick(1.0 / 60.0);
+        assert_eq!(births(&world), 0);
+    }
+    assert_eq!(world.random().parts(), random);
+    assert_eq!(world.emitters[created[1]].age, 0.0);
+    assert!(world.set_engine_visibility(created[0], 0));
+    world.tick(1.0 / 60.0);
+    assert!(births(&world) > 0);
+    Ok(())
+}
+
+#[test]
+fn emit_now_still_emits_on_a_hidden_engine() -> io::Result<()> {
+    let mut world = ParticleWorld::new(3, 9);
+    world.add_tree(&[emitter(1, false, -1)?])?;
+    assert!(world.set_engine_visibility(0, 0x40));
+    assert_eq!(world.emit_now(0, 3, None), 3);
+    assert_eq!(world.live_elements(), 3);
     Ok(())
 }
 

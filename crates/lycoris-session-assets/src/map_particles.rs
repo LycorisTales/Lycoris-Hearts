@@ -1031,7 +1031,6 @@ pub(crate) fn decode(
                 ParticleVisibilityNode {
                     name: [0; 16],
                     parent: None,
-                    accepts_named_visibility: false,
                 },
             );
             tree_base += tree.nodes.len();
@@ -1060,7 +1059,6 @@ pub(crate) fn decode(
             visibility_nodes.push(ParticleVisibilityNode {
                 name,
                 parent: hierarchy.parents[index].map(|parent| tree_base + parent),
-                accepts_named_visibility: node.category() != 1 && node.node_type() != 23,
             });
         }
         let mut matrices: Vec<Option<NodeMatrices>> = vec![None; tree.nodes.len()];
@@ -1183,9 +1181,6 @@ pub(crate) fn decode(
                 }
             }
             names.push(name);
-            if parameters.together {
-                visibility_nodes[tree_base + index].accepts_named_visibility = false;
-            }
 
             let attributes = node.attributes()?;
             let camera_frame_flags = (if attributes & 0x10 != 0 { 0x80 } else { 0 })

@@ -992,6 +992,15 @@ impl ParticleWorld {
             if !self.emitters[index].alive || self.emitters[index].engine == NO_ENGINE {
                 continue;
             }
+            // A hidden or no-render engine's emitters skip their Run.
+            if self
+                .engines
+                .get(self.emitters[index].engine)
+                .is_some_and(|engine| engine.draw_flags & 0x49 != 0)
+            {
+                self.emitters[index].last_draws = random.counts();
+                continue;
+            }
 
             // A frozen engine's emitters skip the rate draw, accumulation and
             // emission; the clock ran before.

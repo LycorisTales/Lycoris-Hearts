@@ -148,6 +148,7 @@ fn snapshot(tick: u64) -> TickSnapshot {
             clock: lycoris_engine::world::clock::WorldClock::default(),
             visibility: Default::default(),
             landscape_visibility: Default::default(),
+            object_visibility: Default::default(),
             field_landscape_digest: None,
         },
         fade: [None; 3],
@@ -389,6 +390,7 @@ fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
             clock,
             visibility: Default::default(),
             landscape_visibility: Default::default(),
+            object_visibility: Default::default(),
             field_landscape_digest: None,
         },
         ..snapshot(tick)

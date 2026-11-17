@@ -233,6 +233,9 @@ pub(crate) fn setting_map_with_random(
     // also recreates its tree. Raw-load status 4 has not registered objects
     // yet. Publish this admission before attachment callbacks can admit
     // characters or frame filters.
+    if new_tree {
+        world.map.object_visibility.clear_writes();
+    }
     world.reconcile_object_registration_maps();
     if let Some(resource) = world.map.slots.slots()[0].resource {
         world
@@ -318,6 +321,7 @@ pub(crate) fn setting_map_with_random(
     world.reset_background_pose_to_primary();
     world.map.visibility.clear();
     world.map.landscape_visibility.clear();
+    world.map.object_visibility.clear_writes();
     if let Some(map) = map {
         let changed = world.map.displayed != Some(map);
         world.map.displayed = Some(map);
@@ -567,6 +571,9 @@ pub(crate) fn process_with_scripts(
                 {
                     world.delete_background_data(0)?;
                 } else if let Some(resource) = world.map.slots.slots()[0].resource {
+                    if new_tree {
+                        world.map.object_visibility.clear_writes();
+                    }
                     world.reconcile_object_registration_maps();
                     world
                         .object_registration

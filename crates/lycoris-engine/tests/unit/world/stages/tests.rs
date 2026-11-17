@@ -517,3 +517,118 @@ fn strict_dynamics_stage_runs_a_local_collision_link() -> io::Result<()> {
     assert_eq!(rig.last_tick(), Some(world.tick()));
     Ok(())
 }
+
+const SELECT_MAP: u32 = 91;
+
+/// A landscape holding group 0x5A, recording the 0x5A write each reader saw.
+#[derive(Default)]
+struct SelectableGround {
+    /// The write the live query states took.
+    live: Option<bool>,
+    casts: Vec<Option<bool>>,
+    falls: Vec<Option<bool>>,
+}
+
+impl EventAssets for SelectableGround {
+    fn landscape_enable_groups(&mut self, map: u32) -> io::Result<Option<u8>> {
+        Ok(Some(u8::from(map == SELECT_MAP)))
+    }
+
+    fn apply_landscape_enable(
+        &mut self,
+        _resource: crate::world::MapResource,
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[crate::world::map_object_animation::Frame],
+        view: crate::background::ObjectVisibilityView<'_>,
+    ) -> io::Result<Option<bool>> {
+        self.live = view.landscape.group_hidden(0, 0, 0x5a);
+        Ok(Some(false))
+    }
+
+    fn capture_field_landscape(
+        &mut self,
+        _runtime: &mut crate::world::field_landscape::Runtime,
+    ) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    fn has_landscape(&mut self, map: u32) -> bool {
+        map == SELECT_MAP
+    }
+
+    fn ground_height(
+        &mut self,
+        _map: Option<u32>,
+        _point: [f32; 3],
+    ) -> io::Result<Option<crate::movement::GroundHit>> {
+        self.casts.push(self.live);
+        Ok(None)
+    }
+
+    fn prepare_native_fall_ground(
+        &mut self,
+        _binding: crate::world::fall_ground::GroundBinding,
+        _runtime: Option<&crate::world::field_landscape::Runtime>,
+        frame: &crate::world::fall_ground::GroundFrame,
+    ) -> io::Result<Box<dyn crate::world::fall_ground::PreparedGroundSource>> {
+        let seen = frame.landscape_visibility.group_hidden(0, 0, 0x5a);
+        self.falls.push(seen);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the fixture only records the frame",
+        ))
+    }
+}
+
+/// Character A's attribute opens group 0x5A for its casts and every later
+/// reader in the walk, B's Fall query included; B's own attribute closes it
+/// for B's casts, and the walk's end closes it again.
+#[test]
+fn a_cast_selection_lasts_until_the_next_cast_or_the_close() -> io::Result<()> {
+    use crate::background::{BackgroundSlot, BackgroundSlots};
+    use crate::world::background_global;
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let resource = crate::world::MapResource {
+        map: SELECT_MAP,
+        serial: 5,
+        disk: None,
+    };
+    world.field_active = true;
+    world.map.displayed = Some(SELECT_MAP);
+    world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|index| BackgroundSlot {
+        map: if index == 0 { SELECT_MAP as u16 } else { 0 },
+        status: if index == 0 { 0x40 } else { 0 },
+        flags: 0,
+        resource: (index == 0).then_some(resource),
+    }));
+    background_global::attach_owner(
+        &mut world.map.background_globals,
+        resource,
+        &background_global::PreparedRbad::Absent,
+    )?;
+    let a = native_collision_actor(&mut world, 1, 0.0, 0)?;
+    let b = native_collision_actor(&mut world, 2, 100.0, 1)?;
+    for (id, attribute) in [(a, 0x1001), (b, 1)] {
+        let actor = world
+            .actors
+            .get_mut(id)
+            .ok_or_else(|| io::Error::other("collision actor missing"))?;
+        actor.floor.landscape_follow = true;
+        actor.floor.attribute = attribute;
+    }
+    let mut assets = SelectableGround::default();
+    let mut frame = CollisionFrame::default();
+    world.floor_stage_selected_mode(&mut assets, 1.0, Some(a), &mut frame, false)?;
+    let after_a = assets.casts.len();
+    assert!(PreparedFallGround::new(&world, &mut assets).is_err());
+    world.floor_stage_selected_mode(&mut assets, 1.0, Some(b), &mut frame, false)?;
+    world.close_landscape_enable(&mut assets, Some(&mut frame.enable))?;
+    let (by_a, by_b) = assets.casts.split_at(after_a);
+    assert!(!by_a.is_empty() && !by_b.is_empty());
+    assert!(by_a.iter().all(|cast| *cast == Some(false)));
+    assert!(by_b.iter().all(|cast| *cast == Some(true)));
+    assert_eq!(assets.falls, [Some(false)]);
+    assert_eq!(assets.live, Some(true));
+    Ok(())
+}

@@ -48,6 +48,7 @@ pub(crate) fn map_scene_fixture(
             report,
             blocked: None,
             unsupported: Vec::new(),
+            object_visibility: None,
         }),
         prepared_materials: None,
         lights: None,

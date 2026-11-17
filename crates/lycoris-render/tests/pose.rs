@@ -593,26 +593,29 @@ fn a_posed_visibility_is_ignored_without_the_render_gate() -> io::Result<()> {
     Ok(())
 }
 
-fn named_request(
-    name: &str,
-    value: f32,
-    with_children: bool,
-) -> lycoris_engine::background::VisibilityRequest {
-    let mut bytes = [0u8; lycoris_engine::background::VISIBILITY_NAME_BYTES];
-    bytes[..name.len()].copy_from_slice(name.as_bytes());
-    lycoris_engine::background::VisibilityRequest {
-        slot: 0,
-        target: lycoris_engine::background::VisibilityTarget::Named,
+fn row(
+    value: Option<f32>,
+    hidden_40: bool,
+    gated_renderer: bool,
+) -> lycoris_engine::background::ObjectVisibilityRow {
+    lycoris_engine::background::ObjectVisibilityRow {
         value,
-        with_children,
-        light_shadow_mode: None,
-        name: bytes,
-        name_len: name.len(),
+        hidden_40,
+        gated_renderer,
     }
 }
 
+fn tree_offset(package: &[u8]) -> io::Result<usize> {
+    let segments = chain::segments(package, 64)?;
+    segments
+        .iter()
+        .find(|segment| segment.magic == *b"FSS\0")
+        .map(|segment| segment.offset)
+        .ok_or_else(|| other("fixture has no tree"))
+}
+
 #[test]
-fn a_named_visibility_request_shows_a_node_the_file_hides() -> io::Result<()> {
+fn object_visibility_shows_a_gated_node_the_file_hides() -> io::Result<()> {
     let nodes = [
         NodeSpec::new("treasure02x", 0.0),
         NodeSpec::new("treasure01", 1.0),
@@ -620,43 +623,26 @@ fn a_named_visibility_request_shows_a_node_the_file_hides() -> io::Result<()> {
     let options = BuildOptions::default();
     let package = build_package(&nodes)?;
     let segments = chain::segments(&package, 64)?;
-    let tree_segment = segments
-        .iter()
-        .find(|segment| segment.magic == *b"FSS\0")
-        .ok_or_else(|| other("fixture has no tree"))?;
-    let tree = ssf::parse(tree_segment, 64, 64)?;
-
     let stored = scene::build_package(&package, &segments, &options)?;
     assert_eq!(stored.hidden_at_spawn.len(), 1);
 
     let mut pose = ScenePose::stored();
-    let absent = named_request("absent", 1.0, true);
-    assert!(!pose.apply_named_visibility(&tree, tree_segment.offset, [&absent])?);
-    assert!(pose.is_stored());
-
-    let show = named_request("treasure02", 1.0, true);
-    assert!(pose.apply_named_visibility(&tree, tree_segment.offset, [&show])?);
+    let rows = [row(Some(1.0), false, true), row(None, false, true)];
+    assert!(pose.apply_object_visibility(tree_offset(&package)?, 2, &rows)?);
     assert_eq!(pose.node(0).visibility, Some(1.0));
     assert!(!pose.node(0).hidden_6c_40);
-    assert_eq!(pose.node(1).visibility, None, "a prefix that differs");
+    assert_eq!(pose.node(1).visibility, None);
 
     let prepared = scene::build_package_posed(&package, &segments, &options, &pose)?;
     assert!(prepared.hidden_at_spawn.is_empty());
     assert_eq!(prepared.list.items.len(), 2);
-    assert!(
-        prepared
-            .list
-            .items
-            .iter()
-            .any(|item| item.name.as_deref() == Some("treasure02x#0"))
-    );
     assert_eq!(prepared.raised_by_pose.len(), 1);
     assert_eq!(prepared.raised_by_pose[0].0, 0);
     Ok(())
 }
 
 #[test]
-fn a_named_hide_sticks_on_an_ungated_node_until_a_later_request_shows_it() -> io::Result<()> {
+fn object_visibility_bit_hides_an_ungated_node() -> io::Result<()> {
     let nodes = [NodeSpec {
         render_flags: 0,
         ..NodeSpec::new("lid", 1.0)
@@ -664,59 +650,48 @@ fn a_named_hide_sticks_on_an_ungated_node_until_a_later_request_shows_it() -> io
     let options = BuildOptions::default();
     let package = build_package(&nodes)?;
     let segments = chain::segments(&package, 64)?;
-    let tree_segment = segments
-        .iter()
-        .find(|segment| segment.magic == *b"FSS\0")
-        .ok_or_else(|| other("fixture has no tree"))?;
-    let tree = ssf::parse(tree_segment, 64, 64)?;
-    let hide = named_request("lid", 0.0, false);
-    let show = named_request("lid", 1.0, false);
+    let offset = tree_offset(&package)?;
 
     let mut hidden = ScenePose::stored();
-    assert!(hidden.apply_named_visibility(&tree, tree_segment.offset, [&hide])?);
+    assert!(hidden.apply_object_visibility(offset, 1, &[row(Some(0.0), true, false)])?);
     assert!(hidden.node(0).hidden_6c_40);
     let prepared = scene::build_package_posed(&package, &segments, &options, &hidden)?;
     assert!(prepared.list.items.is_empty());
     assert_eq!(prepared.hidden_at_spawn.len(), 1);
 
-    let mut shown = ScenePose::stored();
-    assert!(shown.apply_named_visibility(&tree, tree_segment.offset, [&hide, &show])?);
-    assert!(!shown.node(0).hidden_6c_40);
-    assert_eq!(shown.node(0).visibility, Some(1.0));
-    let prepared = scene::build_package_posed(&package, &segments, &options, &shown)?;
+    // A gated renderer takes no bit 0x40 from its row.
+    let mut gated = ScenePose::stored();
+    assert!(gated.apply_object_visibility(offset, 1, &[row(Some(0.0), true, true)])?);
+    assert!(!gated.node(0).hidden_6c_40);
+    let prepared = scene::build_package_posed(&package, &segments, &options, &gated)?;
     assert_eq!(prepared.list.items.len(), 1);
-    assert!(prepared.hidden_at_spawn.is_empty());
     Ok(())
 }
 
 #[test]
-fn a_named_request_leaves_a_sampled_visibility_lane_to_the_animation() -> io::Result<()> {
-    let nodes = [NodeSpec::new("door", 1.0)];
-    let package = build_package(&nodes)?;
-    let segments = chain::segments(&package, 64)?;
-    let tree_segment = segments
-        .iter()
-        .find(|segment| segment.magic == *b"FSS\0")
-        .ok_or_else(|| other("fixture has no tree"))?;
-    let tree = ssf::parse(tree_segment, 64, 64)?;
-    let tracks = [TrackSpec {
-        name: "door",
-        channels: vec![ChannelSpec::float(VISIBILITY, &[(0.0, 0.0), (50.0, 0.0)])],
-    }];
-    let animation_package = build_animation(&tracks)?;
-    let animation = fas::parse(&animation_package, 64, fas::Limits::default())?
-        .ok_or_else(|| other("fixture animation has no HFAS"))?;
-    let mut pose = ScenePose::sample(&tree, tree_segment.offset, &animation, 10.0, false)?;
-    assert_eq!(pose.node(0).visibility, Some(0.0));
+fn object_visibility_without_changes_keeps_the_pose() -> io::Result<()> {
+    let package = build_package(&[NodeSpec::new("door", 1.0)])?;
+    let offset = tree_offset(&package)?;
+    let mut pose = ScenePose::stored();
+    assert!(!pose.apply_object_visibility(offset, 1, &[row(None, false, false)])?);
+    assert!(pose.is_stored());
+    // A hidden gated renderer changes nothing either: its visibility decides.
+    assert!(!pose.apply_object_visibility(offset, 1, &[row(None, true, true)])?);
+    assert!(pose.is_stored());
+    Ok(())
+}
 
-    let show = named_request("door", 1.0, false);
-    assert!(pose.apply_named_visibility(&tree, tree_segment.offset, [&show])?);
-    assert_eq!(pose.node(0).visibility, Some(0.0), "animation owns it");
-    assert!(!pose.node(0).hidden_6c_40, "the call-time value shows it");
-    let options = BuildOptions::default();
-    let prepared = scene::build_package_posed(&package, &segments, &options, &pose)?;
-    assert!(prepared.list.items.is_empty());
-    assert_eq!(prepared.hidden_at_spawn.len(), 1);
+#[test]
+fn object_visibility_refuses_another_tree() -> io::Result<()> {
+    let package = build_package(&[NodeSpec::new("door", 1.0)])?;
+    let offset = tree_offset(&package)?;
+    let mut pose = ScenePose::stored();
+    assert!(pose.apply_object_visibility(offset, 1, &[row(Some(0.0), true, false)])?);
+    let other = pose.apply_object_visibility(offset + 1, 1, &[row(Some(1.0), false, false)]);
+    assert!(other.is_err());
+    // More rows than the tree has objects are refused too.
+    let rows = [row(None, false, false), row(None, false, false)];
+    assert!(pose.apply_object_visibility(offset, 1, &rows).is_err());
     Ok(())
 }
 

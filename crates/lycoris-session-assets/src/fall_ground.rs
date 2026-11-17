@@ -186,24 +186,23 @@ impl Source {
                 self.frame.animation_frame,
                 self.frame.day,
                 &self.frame.objects,
-                &self.frame.visibility,
-                &self.frame.landscape_visibility,
+                self.identity.resource.map,
+                self.frame.view(),
             )?;
         } else {
+            // No group attached an object: each takes its group writes over
+            // the retained state.
             let landscape = rlf::parse(&self.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
-            for (group, state) in landscape.groups.iter().zip(&mut targets) {
-                if let Some(op) = self
-                    .frame
-                    .landscape_visibility
-                    .ops()
-                    .iter()
-                    .rev()
-                    .find(|op| {
-                        op.slot == 0 && op.kind == (state.flags & 7) as u8 && op.id == group.id
-                    })
-                {
-                    state.flags = (state.flags & 0x7fff) | (u16::from(op.hidden) << 15);
-                }
+            let first = field_landscape::first_headers(&landscape.groups);
+            for (index, (group, state)) in landscape.groups.iter().zip(&mut targets).enumerate() {
+                let retained = *state;
+                field_landscape::apply_group_writes(
+                    state,
+                    retained,
+                    group.id,
+                    first[index],
+                    &self.frame.landscape_visibility,
+                );
             }
         }
         Ok(targets)

@@ -53,6 +53,8 @@ pub struct WorldState {
     pub background_visibility: crate::background::BackgroundVisibility,
 
     pub landscape_visibility: crate::background::LandscapeVisibility,
+    #[serde(default)]
+    pub object_visibility: crate::background::ObjectVisibility,
     pub landscape_runtimes: std::collections::BTreeMap<u64, crate::world::field_landscape::Runtime>,
     pub background_globals:
         std::collections::BTreeMap<u64, crate::world::background_global::BackgroundGlobalOwner>,
@@ -223,6 +225,7 @@ impl WorldState {
             field_party_weapon_preloads: world.field_party_weapon_preloads,
             background_visibility: world.map.visibility.clone(),
             landscape_visibility: world.map.landscape_visibility.clone(),
+            object_visibility: world.map.object_visibility.clone(),
             landscape_runtimes: world.map.landscape_runtimes.clone(),
             background_globals: world.map.background_globals.clone(),
             background_auto_rate: world.map.auto_rate.clone(),
@@ -355,6 +358,7 @@ impl WorldState {
         world.field_party_weapon_preloads = self.field_party_weapon_preloads;
         world.map.visibility = self.background_visibility.clone();
         world.map.landscape_visibility = self.landscape_visibility.clone();
+        world.map.object_visibility = self.object_visibility.clone();
         world.map.landscape_runtimes = self.landscape_runtimes.clone();
         world.map.background_globals = self.background_globals.clone();
         world.map.auto_rate = self.background_auto_rate.clone();
@@ -509,6 +513,7 @@ impl WorldState {
             + self.field_transition_flags.capacity() * std::mem::size_of::<(u32, bool)>()
             + self.background_visibility.retained_bytes()
             + self.landscape_visibility.retained_bytes()
+            + self.object_visibility.retained_bytes()
             + self
                 .landscape_runtimes
                 .values()

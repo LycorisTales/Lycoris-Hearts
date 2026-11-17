@@ -305,6 +305,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             focus: lycoris_engine::depth_of_field::FocusDepthState::off(),
             visibility: Default::default(),
             landscape_visibility: Default::default(),
+            object_visibility: Default::default(),
             animation: lycoris_engine::world::map_animation::MapAnimationClock::default(),
             object_animation: Default::default(),
             displayed: None,

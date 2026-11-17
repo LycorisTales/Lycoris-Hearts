@@ -168,6 +168,19 @@ impl<'a, 'data, Id: Copy> TerrainInstance<'a, 'data, Id> {
     }
 }
 
+/// The group lookup of Command 0x48, Command 0x49 and the selectable groups:
+/// the first header whose kind bits & 3 and id match.
+#[must_use]
+pub fn group_header_index(
+    groups: &[lycoris_formats::rlf::Group<'_>],
+    kind: u8,
+    id: u8,
+) -> Option<usize> {
+    groups
+        .iter()
+        .position(|group| group.flags & 3 == u16::from(kind) && group.id == id)
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SceneObjectName<'a> {
     pub present: bool,
@@ -757,3 +770,7 @@ pub fn search_cross_line_mode(
 #[cfg(test)]
 #[path = "../tests/unit/landscape/orbit_cross_tests.rs"]
 mod orbit_cross_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/landscape/group_header_tests.rs"]
+mod group_header_tests;

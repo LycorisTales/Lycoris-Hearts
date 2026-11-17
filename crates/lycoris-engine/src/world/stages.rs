@@ -1,4 +1,4 @@
-use super::{EventAssets, World, ground::AssetGround};
+use super::{EventAssets, World, fall_ground::PreparedFallGround, ground::AssetGround};
 use crate::{
     actors::{ACTOR_SLOTS, Actor, ActorId},
     animation_driver::AnimationDiagnostic,
@@ -98,6 +98,8 @@ pub(super) struct CollisionFrame {
     /// Live config event flag 0 or 99 for the hero's door test.
     /// `None` reads the admitted save flags, as flag 220 below.
     pub(super) door_event: Option<bool>,
+    /// The selectable landscape groups the walk's casts open.
+    pub(super) enable: super::landscape_enable::WalkEnable,
 }
 
 impl World {
@@ -907,20 +909,29 @@ impl World {
             // the battle stage to its last floor position after display
             // restoration. Only attached terrain is refreshed: a map whose
             // slot was deleted has none (bind and capture use one resource).
+            let mut bound = false;
             if (self.field_active || battle)
                 && let Some(map) = self.map.data_resource().map(|resource| resource.map)
             {
                 self.bind_field_landscape(assets)?;
+                let rates = self.object_visibility_rates(map);
+                let view = crate::background::ObjectVisibilityView {
+                    requests: &self.map.visibility,
+                    landscape: &self.map.landscape_visibility,
+                    objects: &self.map.object_visibility,
+                    rates: &rates,
+                };
                 assets.update_field_landscape(
                     map,
                     self.map.animation.evaluated_frame(),
                     self.map.background_phase()?,
                     &self.map.object_animation.frames,
-                    &self.map.visibility,
-                    &self.map.landscape_visibility,
+                    view,
                 )?;
                 self.capture_field_landscape(assets)?;
+                bound = true;
             }
+            self.resolve_landscape_enable(assets, &mut frame.enable, bound)?;
             frame.actors = self
                 .actors
                 .iter()
@@ -955,9 +966,7 @@ impl World {
         let map = self.map.data_map();
         #[cfg(feature = "step2-debug")]
         let walk_freely = self.debug_walk_freely();
-        #[cfg(not(feature = "step2-debug"))]
-        let walk_freely = false;
-        let battle_lines = if battle
+        let mut battle_lines = if battle
             && self.actors.iter().any(|actor| {
                 only.is_none_or(|id| id == actor.id)
                     && actor.collision_present
@@ -965,7 +974,7 @@ impl World {
                     && actor.floor.attribute & 4 != 0
                     && actor.attachment.is_none()
             }) {
-            super::fall_ground::PreparedFallGround::new(self, assets)?.battle_lines()?
+            PreparedFallGround::new(self, assets)?.battle_lines()?
         } else {
             Vec::new()
         };
@@ -1048,6 +1057,22 @@ impl World {
                 .battle
                 .character(id)
                 .is_some_and(|character| character.rushing);
+            // The character's collision attribute bits 12..15 open the kind-0
+            // groups 0x5A..0x5D its casts see; the selection stays until the
+            // next writer.
+            let selection = self
+                .actors
+                .get(id)
+                .filter(|actor| actor.collision_present && actor.floor.landscape_follow)
+                .map(|actor| (actor.floor.attribute >> 12) & 0xf);
+            if let Some(mask) = selection
+                && self.select_landscape_enable(query.assets_mut(), &mut frame.enable, mask)?
+                && battle
+                && !battle_lines.is_empty()
+            {
+                let mut ground = PreparedFallGround::new(self, query.assets_mut())?;
+                battle_lines = ground.battle_lines()?;
+            }
             let Some(actor) = self.actors.get_mut(id) else {
                 continue;
             };
@@ -1096,24 +1121,6 @@ impl World {
                     .any(|row| row.slot == usize::from(id.index)),
             };
             let follow = actor.floor.landscape_follow;
-            let landscape_selector = (actor.floor.attribute >> 12) & 0xf;
-            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
-                && self.field_active
-                && landscape_owned
-                && follow
-                && landscape_selector != 0
-                && !walk_freely
-            {
-                let fault = crate::accuracy::UnsupportedBehavior::new(
-                    "AM09",
-                    format!(
-                        "actor slot {} landscape selector {landscape_selector}",
-                        id.index
-                    ),
-                    self.tick,
-                );
-                return Err(fault.into_error());
-            }
             let outcome = if battle {
                 let body = battle_bodies
                     .iter()

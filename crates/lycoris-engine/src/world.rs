@@ -121,6 +121,7 @@ mod ground_water_effects;
 pub mod hero_door_hit;
 pub mod item_parameters;
 mod kick_runtime;
+mod landscape_enable;
 pub mod line_of_sight;
 #[cfg(test)]
 #[path = "../tests/unit/world/loadcheck_script_tests.rs"]
@@ -491,7 +492,7 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "map_particle_visibility",
-                reason: "Apply set visibility and set no render flag to non-together particle engines; paint admission tests engine flags, hiding existing particles immediately while rates, matrices, pools and RNG continue. False explicitly ignores map visibility writes",
+                reason: "Apply set visibility and set no render flag to non-together particle engines; paint admission tests engine flags; a hidden or no-render engine's emitters stop (no rate clock, emission or random draws) while its live pool keeps ageing. False explicitly ignores map visibility writes",
                 default: "true",
             },
             PolicyKnob {
@@ -1094,11 +1095,33 @@ pub trait EventAssets {
         frame: Option<f32>,
         day: f32,
         objects: &[map_object_animation::Frame],
-        visibility: &background::BackgroundVisibility,
-        landscape_visibility: &background::LandscapeVisibility,
+        view: background::ObjectVisibilityView<'_>,
     ) -> io::Result<()> {
-        let _ = (map, frame, day, objects, visibility, landscape_visibility);
+        let _ = (map, frame, day, objects, view);
         Ok(())
+    }
+
+    /// Which of the kind-0 groups 0x5A..0x5D the map's landscape holds, bit i
+    /// for 0x5A + i, found as the group lookup finds them. None: no prepared
+    /// answer.
+    fn landscape_enable_groups(&mut self, map: u32) -> io::Result<Option<u8>> {
+        let _ = map;
+        Ok(None)
+    }
+
+    /// The selectable groups' last writes reach the live query states of the
+    /// selected landscape now. Returns whether a state changed; None: no
+    /// prepared answer, or `resource` is not the selected owner.
+    fn apply_landscape_enable(
+        &mut self,
+        resource: MapResource,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[map_object_animation::Frame],
+        view: background::ObjectVisibilityView<'_>,
+    ) -> io::Result<Option<bool>> {
+        let _ = (resource, frame, day, objects, view);
+        Ok(None)
     }
 
     /// Snapshot an exact prepared slot0 landscape into a private Fall query
@@ -2100,6 +2123,29 @@ pub trait EventAssets {
         Ok(None)
     }
 
+    /// The map's first FSS tree as the object visibility writers read it.
+    /// None: named and landscape requests stay history only.
+    fn background_visibility_tree(
+        &mut self,
+        _map: u32,
+    ) -> io::Result<Option<Arc<background::VisibilityTree>>> {
+        Ok(None)
+    }
+
+    /// The background animation's visibility and runtime parent link per
+    /// object of the map's first tree at this frame; the rates are the
+    /// World's own.
+    fn background_node_inputs(
+        &mut self,
+        _map: u32,
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[map_object_animation::Frame],
+        _state: &mut BackgroundPoseState,
+    ) -> io::Result<Option<background::VisibilityInputs>> {
+        Ok(None)
+    }
+
     /// Colour destination identities from the selected model allocation.
     /// None means this provider does not qualify model-object colour targets.
     fn actor_colour_layout(
@@ -2407,8 +2453,6 @@ pub struct ParticleVisibilityNode {
     pub name: [u8; 16],
     /// FSS hierarchy index in the flattened package, independent of SAF.
     pub parent: Option<usize>,
-
-    pub accepts_named_visibility: bool,
 }
 
 #[serde_with::serde_as]
@@ -2800,6 +2844,9 @@ pub struct MapState {
     pub visibility: background::BackgroundVisibility,
 
     pub landscape_visibility: background::LandscapeVisibility,
+    /// The last explicit visibility write per object of slot 0's tree.
+    #[serde(default)]
+    pub object_visibility: background::ObjectVisibility,
     /// At most the four resource owners; never part of a passive bundle.
     pub landscape_runtimes: std::collections::BTreeMap<u64, field_landscape::Runtime>,
     /// Each RBAD runtime and phase offset, keyed by actual resource serial.
@@ -2900,6 +2947,7 @@ impl Default for MapState {
             world_clock: clock::WorldClock::default(),
             visibility: background::BackgroundVisibility::default(),
             landscape_visibility: background::LandscapeVisibility::default(),
+            object_visibility: background::ObjectVisibility::default(),
             landscape_runtimes: std::collections::BTreeMap::new(),
             background_globals: std::collections::BTreeMap::new(),
             auto_rate: crate::auto_rate::CharaAutoRate::default(),
@@ -5626,8 +5674,8 @@ impl World {
 
     /// One `movement::MovementDiagnostic`, folded onto its stable code.
     fn note_movement(&mut self, diagnostic: MovementDiagnostic, opcode: u8) {
-        // Typed, reached omissions only. Numerical risks, absent volumes and
-        // unqualified landscape selectors remain diagnostics, not blockers.
+        // Typed, reached omissions only. Numerical risks and absent volumes
+        // remain diagnostics, not blockers.
         // The box/cylinder pair solver (collision_check_of_chara,
         // character_box_push) is ported, so no box form is refused here.
         if let MovementDiagnostic::UnmodelledRunState(state) = diagnostic {
@@ -5700,6 +5748,9 @@ impl World {
         );
 
         self.map.auto_rate.run(sync);
+        // The animation and rates above rewrote values after this stage's
+        // explicit writes.
+        self.map.object_visibility.advance_stage();
         self.run_background_environment(assets)?;
         Ok(())
     }
@@ -6468,6 +6519,7 @@ impl World {
                         self.animation.reflect_differ(&mut self.actors);
                         // The character run at priority 0x9400.
                         self.fix_object_stage(assets, sync)?;
+                        self.close_landscape_enable(assets, None)?;
                     }
 
                     self.attached_placement_stage(assets)?;
@@ -6682,6 +6734,9 @@ impl World {
                     stairs_check::character_run(actor)?;
                 }
             }
+            // Every character has run, or none did: the selectable landscape
+            // groups close.
+            self.close_landscape_enable(assets, Some(&mut collision.enable))?;
             Ok(())
         })();
         if result.is_ok() {
@@ -7664,6 +7719,7 @@ impl World {
         if existed {
             if index == 0 {
                 self.map.animation.set_halt(0, 0xff);
+                self.map.object_visibility.clear_writes();
             } else if let Some(halt) = self.map.secondary_animation_halts.get_mut(index - 1) {
                 *halt = 0;
             }
@@ -7693,6 +7749,8 @@ impl World {
                 self.map.animation.halt_byte()
             };
             self.map.animation.set_halt(incoming, 0xff);
+            // Slot 0 now holds another tree.
+            self.map.object_visibility.clear_writes();
         }
         if changed && attached {
             self.camera_system.native_primary_detach();
@@ -8052,6 +8110,7 @@ impl World {
         pose: crate::trigger_entry::AuthoredPreviewPose,
     ) -> io::Result<()> {
         self.floor_stage(assets, 0.0)?;
+        self.close_landscape_enable(assets, None)?;
         self.note(
             Severity::Info,
             "session.entry.authored_preview_ground",
@@ -8410,7 +8469,7 @@ impl World {
                 self.executed();
             }
             0x47 => {
-                self.background_visibility(command, default_name)?;
+                self.background_visibility(assets, command, default_name)?;
             }
             0x4a => {
                 self.map.background_vibration.command(command)?;
@@ -8442,6 +8501,7 @@ impl World {
                 self.map
                     .landscape_visibility
                     .push(request, self.limits.background_visibility)?;
+                self.landscape_object_visibility(assets, request)?;
                 self.executed();
             }
             0x43 => {
@@ -9026,6 +9086,7 @@ impl World {
 
     fn background_visibility(
         &mut self,
+        assets: &mut dyn EventAssets,
         command: &DecodedCommand,
         default_name: Option<[u8; 16]>,
     ) -> io::Result<()> {
@@ -9041,6 +9102,7 @@ impl World {
             self.map
                 .visibility
                 .push(request, self.limits.background_visibility)?;
+            self.named_object_visibility(assets, &request)?;
         } else {
             self.map
                 .visibility
@@ -9070,6 +9132,199 @@ impl World {
         // binding evaluates the same rule from these ops at every query
         // (session-assets field_landscape.rs update_query_targets).
         self.executed();
+        Ok(())
+    }
+
+    /// The map whose tree slot 0's handler holds, once its data is attached.
+    fn slot0_tree_map(&self) -> Option<u32> {
+        let slot = &self.map.slots.slots()[0];
+        slot.resource
+            .filter(|_| slot.status & 0x40 != 0)
+            .map(|resource| resource.map)
+    }
+
+    /// Slot 0's tree for a writer, noting once when the provider has none.
+    fn slot0_tree(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<Option<(u32, Arc<background::VisibilityTree>)>> {
+        let Some(map) = self.slot0_tree_map() else {
+            return Ok(None);
+        };
+        let Some(tree) = assets.background_visibility_tree(map)? else {
+            self.note_once(
+                "session.background.object_visibility_tree",
+                format!(
+                    "map {map} has no prepared visibility tree: named and landscape visibility writes are kept as history only"
+                ),
+                Some(0x47),
+            );
+            return Ok(None);
+        };
+        Ok(Some((map, tree)))
+    }
+
+    /// Slot 0's tree for a reader of bit 0x40; without one nothing is hidden
+    /// by it.
+    pub(crate) fn slot0_tree_for_reading(
+        &self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<Option<(u32, Arc<background::VisibilityTree>)>> {
+        let Some(map) = self.slot0_tree_map() else {
+            return Ok(None);
+        };
+        Ok(assets
+            .background_visibility_tree(map)?
+            .map(|tree| (map, tree)))
+    }
+
+    /// The inputs the previous background stage left on `map`'s tree: the
+    /// sampled frame, the object animations and the object display rates.
+    pub(crate) fn visibility_inputs(
+        &self,
+        assets: &mut dyn EventAssets,
+        map: u32,
+    ) -> io::Result<background::VisibilityInputs> {
+        let mut inputs = match self.map.background_phase() {
+            Ok(day) => {
+                let frame = self.map.animation.evaluated_frame();
+                let mut scratch = self.map.background_pose.clone();
+                assets
+                    .background_node_inputs(
+                        map,
+                        frame,
+                        day,
+                        &self.map.object_animation.frames,
+                        &mut scratch,
+                    )?
+                    .unwrap_or_default()
+            }
+            Err(_) => background::VisibilityInputs::default(),
+        };
+        inputs.rates = self.object_visibility_rates(map);
+        Ok(inputs)
+    }
+
+    /// The background manager's visibility per object of `map`'s tree; empty
+    /// when its records belong to another map.
+    pub(crate) fn object_visibility_rates(&self, map: u32) -> Vec<Option<f32>> {
+        let display = &self.map.object_display;
+        if !display.pack.as_ref().is_some_and(|pack| pack.map == map) {
+            return Vec::new();
+        }
+        (0..display.rates.len())
+            .map(|node| self.object_rate(map, node as u32))
+            .collect()
+    }
+
+    /// One object's background manager visibility on `map`'s tree.
+    pub(crate) fn object_rate(&self, map: u32, node: u32) -> Option<f32> {
+        let display = &self.map.object_display;
+        if !display.pack.as_ref().is_some_and(|pack| pack.map == map) {
+            return None;
+        }
+        display
+            .rates
+            .get(node as usize)?
+            .node_visibilities()
+            .iter()
+            .find(|channel| channel.node == node)
+            .map(|channel| channel.value)
+    }
+
+    /// A named request reaches slot 0's tree at call time; with no handler
+    /// it changes nothing.
+    fn named_object_visibility(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        request: &background::VisibilityRequest,
+    ) -> io::Result<()> {
+        if request.slot != 0 {
+            return Ok(());
+        }
+        let Some((map, tree)) = self.slot0_tree(assets)? else {
+            return Ok(());
+        };
+        let inputs = self.visibility_inputs(assets, map)?;
+        tree.resolve_named(request, &inputs, map, &mut self.map.object_visibility)?;
+        Ok(())
+    }
+
+    /// Command 0x48 writes the object its group attached.
+    fn landscape_object_visibility(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        request: background::LandscapeVisibilityRequest,
+    ) -> io::Result<()> {
+        if request.slot != 0 {
+            return Ok(());
+        }
+        let Some((map, tree)) = self.slot0_tree(assets)? else {
+            return Ok(());
+        };
+        let Some(node) = tree.attached_node(request.kind, request.id) else {
+            return Ok(());
+        };
+        let inputs = self.visibility_inputs(assets, map)?;
+        tree.write_attached(
+            node,
+            request.hidden,
+            &inputs,
+            map,
+            &mut self.map.object_visibility,
+        )
+    }
+
+    /// The battle's landscape hide: every group of `kind` with an id below
+    /// `count` sets its hidden bit, and each object a group attached stores 0.
+    pub fn hide_landscape_groups(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        kind: u8,
+        count: u32,
+    ) -> io::Result<()> {
+        for id in 0..count {
+            self.map.landscape_visibility.push(
+                background::LandscapeVisibilityRequest {
+                    slot: 0,
+                    kind,
+                    id: id as u8,
+                    hidden: true,
+                },
+                1024,
+            )?;
+        }
+        let Some((map, tree)) = self.slot0_tree(assets)? else {
+            return Ok(());
+        };
+        let mut nodes = Vec::new();
+        for id in 0..count {
+            let Ok(id) = u8::try_from(id) else {
+                break;
+            };
+            if let Some(node) = tree.attached_node(kind, id) {
+                nodes.try_reserve(1).map_err(io::Error::other)?;
+                nodes.push(node);
+            }
+        }
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let rates = self.object_visibility_rates(map);
+        let animated = nodes.iter().any(|&node| {
+            tree.needs_inputs(node) || rates.get(node as usize).copied().flatten().is_some()
+        });
+        let inputs = if animated {
+            self.visibility_inputs(assets, map)?
+        } else {
+            background::VisibilityInputs {
+                rates,
+                ..Default::default()
+            }
+        };
+        for node in nodes {
+            tree.write_attached(node, true, &inputs, map, &mut self.map.object_visibility)?;
+        }
         Ok(())
     }
 

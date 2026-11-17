@@ -701,8 +701,6 @@ pub enum MovementDiagnostic {
 
     TrigonometrySubstituted,
 
-    LandscapeEnableIgnored(u8),
-
     CharacterCollisionUnported,
 
     FallProcUnported,
@@ -721,7 +719,6 @@ impl MovementDiagnostic {
             Self::ArrivalCallbackIgnored => "movement.point.callback_ignored",
             Self::IdleRequestUnavailable => "movement.motion.idle_request_unavailable",
             Self::TrigonometrySubstituted => "movement.trig.substituted",
-            Self::LandscapeEnableIgnored(_) => "movement.ground.landscape_enable_ignored",
             Self::CharacterCollisionUnported => "movement.ground.character_collision_unported",
             Self::FallProcUnported => "movement.run.fall_proc_unported",
         }
@@ -3075,9 +3072,6 @@ pub fn character_run_field<Q: GroundQuery + ?Sized>(
             diagnostics,
         });
     }
-    diagnostics.push(MovementDiagnostic::LandscapeEnableIgnored(
-        ((follow.attribute >> 12) & 0xF) as u8,
-    ));
     let mut group_word = u32::from(follow.group);
     if follow.attribute & 4 == 0 {
         group_word |= 0x100;

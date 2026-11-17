@@ -45,6 +45,7 @@ mod actor_material_gap;
 mod actor_particles;
 mod background_globals;
 mod background_nodes;
+pub use background_nodes::{PreparedVisibilityTree, visibility_tree};
 mod bgm_work;
 mod combat_sound;
 mod combat_source;
@@ -614,6 +615,65 @@ struct LandscapeCache {
     field_binding: Option<Result<field_landscape::Binding, String>>,
     field_prepared: bool,
     runtime_owner: Option<lycoris_engine::world::MapResource>,
+    selectable: SelectableGroups,
+}
+
+/// The kind-0 groups 0x5A..0x5D a character's collision attribute opens,
+/// and the write each one's live query state last took.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SelectableGroups {
+    /// The header the group lookup finds for 0x5A + index.
+    headers: [Option<usize>; 4],
+    /// The hidden bit the live state last took from the group's writes.
+    applied: [Option<bool>; 4],
+}
+
+impl SelectableGroups {
+    fn find(groups: &[rlf::Group<'_>]) -> Self {
+        let mut headers = [None; 4];
+        for (index, header) in (0u8..).zip(headers.iter_mut()) {
+            *header = lycoris_assets::landscape::group_header_index(groups, 0, 0x5a + index);
+        }
+        Self {
+            headers,
+            applied: [None; 4],
+        }
+    }
+
+    /// Bit i for each group 0x5A + i the landscape holds.
+    fn present(&self) -> u8 {
+        let mut bits = 0;
+        for (index, header) in (0u8..).zip(self.headers) {
+            if header.is_some() {
+                bits |= 1u8 << index;
+            }
+        }
+        bits
+    }
+
+    /// The hidden bit the group's last write gives, else its authored bit.
+    fn desired(
+        index: u8,
+        authored: lycoris_assets::landscape::GroupState,
+        writes: &lycoris_engine::background::LandscapeVisibility,
+    ) -> bool {
+        writes
+            .group_hidden(0, 0, 0x5a + index)
+            .unwrap_or(authored.flags & 0x8000 != 0)
+    }
+
+    /// The live states took every group's current write.
+    fn sync(
+        &mut self,
+        authored: &[lycoris_assets::landscape::GroupState],
+        writes: &lycoris_engine::background::LandscapeVisibility,
+    ) {
+        for (index, header) in (0u8..).zip(self.headers) {
+            self.applied[usize::from(index)] = header
+                .and_then(|header| authored.get(header).copied())
+                .map(|authored| Self::desired(index, authored, writes));
+        }
+    }
 }
 
 impl Clone for LandscapeCache {
@@ -627,6 +687,10 @@ impl Clone for LandscapeCache {
             field_binding: self.field_binding.clone(),
             field_prepared: self.field_prepared,
             runtime_owner: None,
+            selectable: SelectableGroups {
+                applied: [None; 4],
+                ..self.selectable
+            },
         }
     }
 }
@@ -634,18 +698,26 @@ impl Clone for LandscapeCache {
 impl LandscapeCache {
     fn reset_runtime(&mut self) {
         self.runtime_owner = None;
+        self.selectable.applied = [None; 4];
         self.states.copy_from_slice(&self.authored);
         if let Some(Ok(binding)) = &mut self.field_binding {
             binding.reset();
         }
     }
-    fn prepare_field_binding(&mut self, scene: Option<&[u8]>, saf: Option<Vec<u8>>) {
+    fn prepare_field_binding(
+        &mut self,
+        scene: Option<&[u8]>,
+        saf: Option<Vec<u8>>,
+        visibility: Option<Arc<lycoris_engine::background::VisibilityTree>>,
+    ) {
         if self.field_prepared {
             return;
         }
         self.field_binding = scene.map(|scene| {
             rlf::parse(&self.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)
-                .and_then(|landscape| field_landscape::Binding::prepare(&landscape, scene, saf))
+                .and_then(|landscape| {
+                    field_landscape::Binding::prepare(&landscape, scene, saf, visibility)
+                })
                 .map_err(|error| error.to_string())
         });
         self.field_prepared = true;
@@ -2276,10 +2348,23 @@ impl SourceAssets {
             .map(Arc::<[u8]>::from);
         let scene = Arc::<[u8]>::from(bytes);
         let entries = Arc::new(Self::decode_scene_cameras(&scene, None, false, 0.0)?);
+        let mut nodes = background_nodes::Nodes::prepare(&scene, animation.as_deref())?;
+        if let Some(nodes) = &mut nodes {
+            let terrain = match self.landscapes.get(&map).and_then(Option::as_ref) {
+                Some(cache) => Some(cache.bytes.clone()),
+                None => archive.decode_attachment(5, DECODE_LIMIT)?.map(Arc::new),
+            };
+            let terrain = terrain.as_deref().map(Vec::as_slice);
+            // A tree that cannot be read leaves visibility writes as history.
+            let tree = background_nodes::visibility_tree(&scene, terrain)
+                .ok()
+                .flatten();
+            nodes.set_visibility_tree(tree.map(|prepared| Arc::clone(prepared.tree())));
+        }
         Ok(SceneCameraTable {
             animation_attaches,
             environment_colour: fog::map_install_colour(Some(&scene))?,
-            background_nodes: background_nodes::Nodes::prepare(&scene, animation.as_deref())?,
+            background_nodes: nodes,
             entries,
             scene,
             animation,
@@ -3097,6 +3182,7 @@ impl SourceAssets {
                 }
             }
         }
+        let selectable = SelectableGroups::find(&landscape.groups);
         drop(landscape);
         Ok(Some(LandscapeCache {
             geometry_digest: fall_ground::hash_bytes(&bytes),
@@ -3107,6 +3193,7 @@ impl SourceAssets {
             field_binding: None,
             field_prepared: false,
             runtime_owner: None,
+            selectable,
         }))
     }
 
@@ -4584,9 +4671,8 @@ impl EventAssets for SourceAssets {
         };
         let landscape =
             lycoris_formats::rlf::parse(&cache.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
-        Ok(Some(landscape.groups.iter().any(|group| {
-            group.id == id && group.flags & 7 == u16::from(kind)
-        })))
+        let found = lycoris_assets::landscape::group_header_index(&landscape.groups, kind, id);
+        Ok(Some(found.is_some()))
     }
 
     fn background_node_exists(&mut self, map: u32, name: &[u8; 16]) -> io::Result<Option<bool>> {
@@ -4614,6 +4700,43 @@ impl EventAssets for SourceAssets {
                 lycoris_engine::world::background_vibration::RootPositionTarget::Missing,
             )),
         }
+    }
+
+    fn background_visibility_tree(
+        &mut self,
+        map: u32,
+    ) -> io::Result<Option<Arc<lycoris_engine::background::VisibilityTree>>> {
+        Ok(self
+            .scene_cameras
+            .get(&map)
+            .and_then(|table| table.background_nodes.as_ref())
+            .and_then(background_nodes::Nodes::visibility_tree))
+    }
+
+    fn background_node_inputs(
+        &mut self,
+        map: u32,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        state: &mut lycoris_engine::world::BackgroundPoseState,
+    ) -> io::Result<Option<lycoris_engine::background::VisibilityInputs>> {
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Ok(None);
+        };
+        let Some(nodes) = &table.background_nodes else {
+            return Ok(None);
+        };
+        nodes
+            .visibility_inputs(
+                &mut self.background_node_sampler,
+                map,
+                frame,
+                day,
+                objects,
+                state,
+            )
+            .map(Some)
     }
 
     fn camera_animation_spans(
@@ -6711,8 +6834,7 @@ impl EventAssets for SourceAssets {
         frame: Option<f32>,
         day: f32,
         objects: &[lycoris_engine::world::map_object_animation::Frame],
-        visibility: &lycoris_engine::background::BackgroundVisibility,
-        landscape_visibility: &lycoris_engine::background::LandscapeVisibility,
+        view: lycoris_engine::background::ObjectVisibilityView<'_>,
     ) -> io::Result<()> {
         let cached = self.landscapes.get_mut(&map).ok_or_else(|| {
             io::Error::new(
@@ -6733,17 +6855,115 @@ impl EventAssets for SourceAssets {
             // An attached group is hidden without replacing its previous
             // origin. Visible queries clear the bit and publish the current
             // matrix.
-            Some(Ok(binding)) => binding.update_query_targets(
+            Some(Ok(binding)) => {
+                binding.update_query_targets(&mut cache.states, frame, day, objects, map, view)?;
+            }
+            Some(Err(error)) => {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, error.clone()));
+            }
+            // With no scene binding no group attached an object: each takes
+            // its authored words and its group writes.
+            None => {
+                let landscape = rlf::parse(&cache.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
+                if cache.states.len() != landscape.groups.len()
+                    || cache.authored.len() != landscape.groups.len()
+                {
+                    return Err(io::Error::other("field terrain group count mismatch"));
+                }
+                let first = field_landscape::first_headers(&landscape.groups);
+                for (index, group) in landscape.groups.iter().enumerate() {
+                    field_landscape::apply_group_writes(
+                        &mut cache.states[index],
+                        cache.authored[index],
+                        group.id,
+                        first[index],
+                        view.landscape,
+                    );
+                }
+            }
+        }
+        cache.selectable.sync(&cache.authored, view.landscape);
+        Ok(())
+    }
+
+    fn landscape_enable_groups(&mut self, map: u32) -> io::Result<Option<u8>> {
+        let Some(prepared) = self.landscapes.get(&map) else {
+            return Ok(None); // map preparation has not resolved this owner
+        };
+        let present = prepared
+            .as_ref()
+            .map_or(0, |cache| cache.selectable.present());
+        Ok(Some(present))
+    }
+
+    fn apply_landscape_enable(
+        &mut self,
+        resource: lycoris_engine::world::MapResource,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        view: lycoris_engine::background::ObjectVisibilityView<'_>,
+    ) -> io::Result<Option<bool>> {
+        let Some(cache) = self
+            .landscapes
+            .get_mut(&resource.map)
+            .and_then(Option::as_mut)
+            .filter(|cache| cache.runtime_owner == Some(resource))
+        else {
+            return Ok(None);
+        };
+        let mut changed = false;
+        let mut refresh = false;
+        for (index, header) in (0u8..).zip(cache.selectable.headers) {
+            let Some(header) = header else {
+                continue;
+            };
+            let Some(&authored) = cache.authored.get(header) else {
+                return Err(io::Error::other(
+                    "selectable landscape group is unavailable",
+                ));
+            };
+            let desired = SelectableGroups::desired(index, authored, view.landscape);
+            if cache.selectable.applied[usize::from(index)] == Some(desired) {
+                continue;
+            }
+            // An attached group's bit follows its object at every query: the
+            // binding's refresh decides it.
+            if matches!(&cache.field_binding, Some(Ok(binding)) if binding.attaches(header)) {
+                refresh = true;
+                continue;
+            }
+            let Some(state) = cache.states.get_mut(header) else {
+                return Err(io::Error::other(
+                    "selectable landscape group is unavailable",
+                ));
+            };
+            let flags = if desired {
+                state.flags | 0x8000
+            } else {
+                state.flags & 0x7fff
+            };
+            changed |= flags != state.flags;
+            state.flags = flags;
+            cache.selectable.applied[usize::from(index)] = Some(desired);
+        }
+        if refresh && let Some(Ok(binding)) = &mut cache.field_binding {
+            let previous = cache.states.clone();
+            binding.update_query_targets(
                 &mut cache.states,
                 frame,
                 day,
                 objects,
-                visibility,
-                landscape_visibility,
-            ),
-            Some(Err(error)) => Err(io::Error::new(io::ErrorKind::Unsupported, error.clone())),
-            None => Ok(()),
+                resource.map,
+                view,
+            )?;
+            for (after, before) in cache.states.iter().zip(&previous) {
+                changed |= after.flags != before.flags
+                    || after.origin.map(f32::to_bits) != before.origin.map(f32::to_bits);
+            }
+            cache.selectable.sync(&cache.authored, view.landscape);
         }
+        Ok(Some(changed))
     }
 
     fn ground_effect_height(

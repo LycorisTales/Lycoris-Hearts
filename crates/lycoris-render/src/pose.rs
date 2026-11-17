@@ -637,69 +637,30 @@ impl ScenePose {
         Ok(())
     }
 
-    /// The background handler's named visibility requests on this tree, in
-    /// request order. Each object a request reaches stores the value, unless
-    /// this frame's sampled animation already writes its visibility. Its bit
-    /// 0x40 then follows its inherited visibility from this frame's pose and
-    /// the earlier requests, gated or not. A particle emitter passes the
-    /// request to its engine; modifiers and type 0x17 objects take none.
-    /// Returns whether any object was reached.
-    pub fn apply_named_visibility<'r>(
+    /// Slot 0's object visibility rows on this tree: a row's value replaces
+    /// the object's visibility, and bit 0x40 holds for an object whose gate
+    /// does not make its inherited visibility decide. Returns false, leaving
+    /// the pose untouched, when no row changes it.
+    pub fn apply_object_visibility(
         &mut self,
-        tree: &ssf::Tree<'_>,
         tree_offset: usize,
-        requests: impl IntoIterator<Item = &'r lycoris_engine::background::VisibilityRequest>,
+        count: usize,
+        rows: &[lycoris_engine::background::ObjectVisibilityRow],
     ) -> io::Result<bool> {
         if !self.applies_to(tree_offset) {
-            return Err(invalid("named visibility belongs to another FSS tree"));
+            return Err(invalid("object visibility belongs to another FSS tree"));
         }
-        let count = tree.nodes.len();
-        let mut parents = tree.hierarchy()?.parents;
-        for (node, value) in self.nodes.iter().enumerate() {
-            if let Some(parent) = value.link_parent {
-                if node >= count || parent >= count {
-                    return Err(invalid("linked visibility parent outside FSS tree"));
-                }
-                parents[node] = Some(parent);
-            }
+        if rows.len() > count {
+            return Err(invalid("object visibility rows outside the FSS tree"));
         }
-        let animated: Vec<bool> = (0..count)
-            .map(|index| self.node(index).visibility.is_some())
-            .collect();
-        // Every object's visibility as the inherited reads see it, updated as
-        // each request writes.
-        let mut current = Vec::new();
-        current.try_reserve_exact(count).map_err(io::Error::other)?;
-        for (index, node) in tree.nodes.iter().enumerate() {
-            current.push(match self.node(index).visibility {
-                Some(value) => value,
-                None => stored_visibility(node)?,
-            });
-        }
-        let mut writes: Vec<(usize, f32, bool)> = Vec::new();
-        let mut targets = Vec::new();
-        for request in requests {
-            for (index, node) in tree.nodes.iter().enumerate() {
-                let name = node.name.unwrap_or_default();
-                if !named_visibility_root(node) || !request.matches(name) {
-                    continue;
-                }
-                targets.clear();
-                if request.with_children && !tree.child_array(index).is_empty() {
-                    named_visibility_subtree(tree, index, &mut targets)?;
-                } else if takes_tree_visibility(node) {
-                    targets.push(index);
-                }
-                for &target in &targets {
-                    current[target] = request.value;
-                    let hidden = inherited_visibility(tree, &parents, &current, target)?
-                        < VISIBILITY_THRESHOLD;
-                    writes.try_reserve(1).map_err(io::Error::other)?;
-                    writes.push((target, request.value, hidden));
-                }
-            }
-        }
-        if writes.is_empty() {
+        let changes = rows.iter().enumerate().any(|(index, row)| {
+            let node = self.nodes.get(index);
+            let visibility = node.and_then(|node| node.visibility);
+            let hidden = node.is_some_and(|node| node.hidden_6c_40);
+            row.value.is_some_and(|value| visibility != Some(value))
+                || hidden != (row.hidden_40 && !row.gated_renderer)
+        });
+        if !changes {
             return Ok(false);
         }
         if self.tree_offset.is_none() {
@@ -711,12 +672,11 @@ impl ScenePose {
         if self.nodes.len() < count {
             self.nodes.resize(count, NodePose::default());
         }
-        for (index, value, hidden) in writes {
-            let node = &mut self.nodes[index];
-            if !animated[index] {
+        for (node, row) in self.nodes.iter_mut().zip(rows) {
+            if let Some(value) = row.value {
                 node.visibility = Some(value);
             }
-            node.hidden_6c_40 = hidden;
+            node.hidden_6c_40 = row.hidden_40 && !row.gated_renderer;
         }
         Ok(true)
     }
@@ -2949,100 +2909,6 @@ fn stored_visibility(node: &ssf::Node<'_>) -> io::Result<f32> {
     } else {
         Ok(1.0)
     }
-}
-
-/// Modifier objects mark their handler entry and take no visibility call.
-fn is_visibility_modifier(node: &ssf::Node<'_>) -> bool {
-    matches!(node.category(), 0 | 2) && (0x40..=0x47).contains(&node.node_type())
-}
-
-/// An object the named request's own loop considers: not a modifier, not
-/// type 0x17 and not category 1.
-fn named_visibility_root(node: &ssf::Node<'_>) -> bool {
-    !is_visibility_modifier(node) && node.node_type() != 0x17 && node.category() != 1
-}
-
-/// Whether the tree object itself stores the value: a particle emitter passes
-/// it to its engine.
-fn takes_tree_visibility(node: &ssf::Node<'_>) -> bool {
-    !is_visibility_modifier(node) && !matches!(node.node_type(), 0x0a | 0x17)
-}
-
-/// The object, then its authored children depth first in child-array order,
-/// once for every listing that reaches them. Objects that take no value are
-/// still walked through.
-fn named_visibility_subtree(
-    tree: &ssf::Tree<'_>,
-    root: usize,
-    targets: &mut Vec<usize>,
-) -> io::Result<()> {
-    let count = tree.nodes.len();
-    let mut on_path = Vec::new();
-    on_path.try_reserve_exact(count).map_err(io::Error::other)?;
-    on_path.resize(count, false);
-    let mut path: Vec<usize> = Vec::new();
-    let mut stack = vec![(root, 0usize)];
-    let mut visits = 0usize;
-    while let Some((index, depth)) = stack.pop() {
-        if path.len() > depth {
-            for left in path.drain(depth..) {
-                on_path[left] = false;
-            }
-        }
-        let node = tree
-            .nodes
-            .get(index)
-            .ok_or_else(|| invalid("FSS child outside node array"))?;
-        if on_path[index] {
-            return Err(invalid("FSS child arrays form a cycle"));
-        }
-        visits += 1;
-        if visits > count.saturating_mul(count) {
-            return Err(invalid("FSS child arrays list too many paths"));
-        }
-        on_path[index] = true;
-        path.try_reserve(1).map_err(io::Error::other)?;
-        path.push(index);
-        if takes_tree_visibility(node) {
-            targets.try_reserve(1).map_err(io::Error::other)?;
-            targets.push(index);
-        }
-        let listed = tree.child_array(index);
-        stack.try_reserve(listed.len()).map_err(io::Error::other)?;
-        stack.extend(listed.into_iter().rev().map(|child| (child, depth + 1)));
-    }
-    Ok(())
-}
-
-/// The object's visibility times its parent's inherited one while its inherit
-/// bit 0x200 is set, multiplied from the top of the chain down.
-fn inherited_visibility(
-    tree: &ssf::Tree<'_>,
-    parents: &[Option<usize>],
-    current: &[f32],
-    index: usize,
-) -> io::Result<f32> {
-    let mut chain = vec![index];
-    let mut at = index;
-    while tree.nodes[at].authored_render_flags()? & 0x200 != 0 {
-        let Some(parent) = parents.get(at).copied().flatten() else {
-            break;
-        };
-        if chain.len() > tree.nodes.len() {
-            return Err(invalid("cycle in visibility parent chain"));
-        }
-        chain.push(parent);
-        at = parent;
-    }
-    let mut nodes = chain.iter().rev();
-    let top = *nodes
-        .next()
-        .ok_or_else(|| invalid("empty visibility chain"))?;
-    let mut value = current[top];
-    for &node in nodes {
-        value = current[node] * value;
-    }
-    Ok(value)
 }
 
 fn morph_target_id(record: Option<&Channel<'_>>) -> Option<u32> {

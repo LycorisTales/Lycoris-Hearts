@@ -1796,6 +1796,8 @@ pub struct MapPresentation {
     pub visibility: crate::background::BackgroundVisibility,
 
     pub landscape_visibility: crate::background::LandscapeVisibility,
+    /// The last explicit visibility write per object of slot 0's tree.
+    pub object_visibility: crate::background::ObjectVisibility,
     pub field_landscape_digest: Option<[u8; 32]>,
 
     pub colour_rate: [f32; 4],
@@ -2730,6 +2732,7 @@ impl TickSnapshot {
                 word(bits);
             }
         }
+        self.map.object_visibility.fold_digest(&mut word);
         word(0x4247_5031);
         word(self.map.background_owner.is_some() as u32);
         if let Some(resource) = self.map.background_owner {
@@ -6810,6 +6813,7 @@ impl PlaybackSession {
                 light_filters: self.world.map.environment.lights,
                 visibility: self.world.map.visibility.clone(),
                 landscape_visibility: self.world.map.landscape_visibility.clone(),
+                object_visibility: self.world.map.object_visibility.clone(),
                 field_landscape_digest: crate::world::field_landscape::digest(
                     &self.world.map.landscape_runtimes,
                 ),

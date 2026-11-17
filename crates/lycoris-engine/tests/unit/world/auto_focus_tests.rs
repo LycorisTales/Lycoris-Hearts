@@ -565,44 +565,56 @@ fn a_faded_object_writes_no_depth() {
 }
 
 #[test]
-fn an_invisible_node_is_skipped() {
-    use crate::background::{BackgroundVisibility, VisibilityRequest, VisibilityTarget};
-    let request = |name: &[u8], value: f32, with_children: bool| {
+fn map_mesh_hidden_follows_the_tree() -> std::io::Result<()> {
+    use crate::background::{
+        ObjectVisibility, VisibilityInputs, VisibilityObject, VisibilityRequest, VisibilityTarget,
+        VisibilityTree,
+    };
+    const MAP: u32 = 12;
+    let request = |name: &[u8], value: f32| {
         let mut bytes = [0u8; crate::background::VISIBILITY_NAME_BYTES];
         bytes[..name.len()].copy_from_slice(name);
         VisibilityRequest {
             slot: 0,
             target: VisibilityTarget::Named,
             value,
-            with_children,
+            with_children: false,
             light_shadow_mode: None,
             name: bytes,
             name_len: name.len(),
         }
     };
-    let mut mesh = depth::DepthMesh::default();
-    mesh.name[..4].copy_from_slice(b"Leaf");
-    let mut parent = [0u8; 16];
-    parent[..4].copy_from_slice(b"Tree");
-    mesh.lineage = vec![parent];
-    let mut visibility = BackgroundVisibility::default();
-    assert!(!map_node_hidden(&visibility, 0, &mesh));
-    // The parent alone, without its subtree.
-    visibility
-        .push(request(b"Tree".as_slice(), 0.0, false), 16)
-        .unwrap();
-    assert!(!map_node_hidden(&visibility, 0, &mesh));
-    // The with-child visibility reaches the leaf; another slot does not count.
-    visibility
-        .push(request(b"Tree".as_slice(), 0.0, true), 16)
-        .unwrap();
-    assert!(map_node_hidden(&visibility, 0, &mesh));
-    assert!(!map_node_hidden(&visibility, 1, &mesh));
-    // The last request that reached it wins.
-    visibility
-        .push(request(b"Leaf".as_slice(), 1.0, false), 16)
-        .unwrap();
-    assert!(!map_node_hidden(&visibility, 0, &mesh));
+    let mut leaf = VisibilityObject::new(b"Leaf", 0, 1);
+    leaf.gated = true;
+    leaf.renderer = true;
+    leaf.stored = 0.0;
+    let tree =
+        VisibilityTree::from_objects(vec![VisibilityObject::new(b"Tree", 0, 2), leaf], Vec::new())?;
+    let mut mesh = depth::DepthMesh {
+        local: 1,
+        ..depth::DepthMesh::default()
+    };
+    let mut state = ObjectVisibility::default();
+    let inputs = VisibilityInputs::default();
+    // Gated and stored at 0: hidden at spawn.
+    assert!(map_mesh_hidden(&tree, &inputs, &state, MAP, &mesh));
+    // A named write shows it.
+    tree.resolve_named(&request(b"Leaf", 1.0), &inputs, MAP, &mut state)?;
+    assert!(!map_mesh_hidden(&tree, &inputs, &state, MAP, &mesh));
+    // Once the stage has run, a rate below one half hides it.
+    state.advance_stage();
+    let rated = VisibilityInputs {
+        rates: vec![None, Some(0.25)],
+        ..Default::default()
+    };
+    assert!(map_mesh_hidden(&tree, &rated, &state, MAP, &mesh));
+    // The tree answers only for its own meshes.
+    mesh.tree = 1;
+    assert!(!map_mesh_hidden(&tree, &rated, &state, MAP, &mesh));
+    mesh.tree = 0;
+    mesh.local = 9;
+    assert!(!map_mesh_hidden(&tree, &rated, &state, MAP, &mesh));
+    Ok(())
 }
 
 #[test]

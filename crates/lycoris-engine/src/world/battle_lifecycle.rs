@@ -1121,7 +1121,7 @@ impl BattleHost<'_> {
             // The background display byte sets the map's no-render flag.
             // The battle map wait passes zero to expose the arena.
             E::SetBackgroundDisplay { selector, value } => self.world.map.visibility.set_display(*selector as usize, *value == 0),
-            E::HideLandscapeGroup { kind, count, .. } => for id in 0..*count { self.world.map.landscape_visibility.push(crate::background::LandscapeVisibilityRequest { slot: 0, kind: *kind as u8, id: id as u8, hidden: true }, 1024)?; },
+            E::HideLandscapeGroup { kind, count, .. } => self.world.hide_landscape_groups(self.assets, *kind as u8, *count)?,
             E::CreateBattleManagers => self.world.battle.managers_present = true,
             E::DeleteBattleManagers => self.world.battle_delete_managers(self.assets, self.interpreter)?,
             E::SetFinishHeld(held) => self.world.battle.finish_held = *held,

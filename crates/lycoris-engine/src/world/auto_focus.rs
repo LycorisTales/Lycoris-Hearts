@@ -533,26 +533,20 @@ impl MapCulling {
     }
 }
 
-/// The object's hidden bit (0x40) from the slot's background visibility
-/// requests in order (a name prefix, `with_child` reaching the subtree),
-/// hidden when the last value that reached the object is below 0.5.
-fn map_node_hidden(
-    visibility: &crate::background::BackgroundVisibility,
-    slot: usize,
+/// A map mesh's hidden bit (0x40) from its map's first tree; only that
+/// tree's meshes are its objects. A tree that cannot answer keeps the mesh.
+fn map_mesh_hidden(
+    tree: &crate::background::VisibilityTree,
+    inputs: &crate::background::VisibilityInputs,
+    state: &crate::background::ObjectVisibility,
+    map: u32,
     mesh: &DepthMesh,
 ) -> bool {
-    let mut value = None;
-    for request in visibility.ops() {
-        if usize::from(request.slot) != slot {
-            continue;
-        }
-        if request.matches(&mesh.name)
-            || (request.with_children && mesh.lineage.iter().any(|name| request.matches(name)))
-        {
-            value = Some(request.value);
-        }
-    }
-    value.is_some_and(|value| value < 0.5)
+    mesh.tree == 0
+        && matches!(
+            tree.hidden_40(mesh.local, false, inputs, state, map),
+            Ok(true)
+        )
 }
 
 /// The published wave modifier grids of the mesh's SPF source.
@@ -718,9 +712,32 @@ impl super::World {
             .enumerate()
             .filter_map(|(slot, entry)| entry.resource.map(|resource| (slot, resource.map)))
             .collect();
+        let slot0 = self.slot0_tree_for_reading(assets).ok().flatten();
         for (slot, map) in maps {
             let Some(model) = self.auto_focus_model(assets, DepthSource::Map(map)) else {
                 continue;
+            };
+            // Bit 0x40 of each object of the map's first tree; slot 0's tree
+            // reads this Run's animation and rates.
+            let visibility = match &slot0 {
+                Some((tree_map, tree)) if slot == 0 && *tree_map == map => {
+                    let reads_animation = tree.objects().iter().any(|object| object.gated)
+                        || self
+                            .object_visibility_rates(map)
+                            .iter()
+                            .any(Option::is_some);
+                    let inputs = if reads_animation {
+                        self.visibility_inputs(assets, map).unwrap_or_default()
+                    } else {
+                        crate::background::VisibilityInputs::default()
+                    };
+                    Some((std::sync::Arc::clone(tree), inputs))
+                }
+                _ => assets
+                    .background_visibility_tree(map)
+                    .ok()
+                    .flatten()
+                    .map(|tree| (tree, crate::background::VisibilityInputs::default())),
             };
             let displayed = self.map.displayed == Some(map);
             let animated = if displayed {
@@ -749,14 +766,10 @@ impl super::World {
             // the displayed map's first tree.
             let display = &self.map.object_display;
             let managed = displayed && display.pack.as_ref().is_some_and(|pack| pack.map == map);
-            let (alphas, rates, waves) = if managed {
-                (
-                    display.alphas(),
-                    display.object_rates(),
-                    display.wave_rows(),
-                )
+            let (alphas, waves) = if managed {
+                (display.alphas(), display.wave_rows())
             } else {
-                (Vec::new(), Vec::new(), Vec::new())
+                (Vec::new(), Vec::new())
             };
             let shift = shift.filter(|_| slot == 0);
             let animated_world = |node: u32, tree: u32| {
@@ -775,18 +788,13 @@ impl super::World {
                 ) {
                     continue;
                 }
-                // Background visibility requests and the background
-                // manager's visibility rows (a visibility animation arms the
-                // 0x20 gate; the renderer keeps 0x40 below 0.5).
-                let managed_tree = managed && mesh.tree == 0;
-                let rate_hidden = managed_tree
-                    && rates.iter().any(|rate| {
-                        rate.node == mesh.local as usize
-                            && rate.visibility.is_some_and(|value| value < 0.5)
-                    });
-                if rate_hidden || map_node_hidden(&self.map.visibility, slot, mesh) {
+                // Bit 0x40 from the tree's writes, seeds, animation and rates.
+                if visibility.as_ref().is_some_and(|(tree, inputs)| {
+                    map_mesh_hidden(tree, inputs, &self.map.object_visibility, map, mesh)
+                }) {
                     continue;
                 }
+                let managed_tree = managed && mesh.tree == 0;
                 // Transparency bucket 8 or 11: painted after the store.
                 if mesh.after_store {
                     continue;
@@ -1068,7 +1076,7 @@ impl super::World {
         if auto_focus.enabled {
             self.note_once(
                 "session.camera.autofocus_depth_partial",
-                "auto focus sets the focus distance from a Z readback; this session casts the focus pixels against the attached maps' and the drawn characters' meshes and the sprite and strip particle engines painted before the store (depth mask, face culling, alpha test, waves, fades, culling and visibility as the game draws them); morph targets, palette and texture animation, map SAF visibility tracks, LOD selection, tail effects and one-pixel point and line particles are not in the query, and the store's place in the list-7 depth sort is not known".to_owned(),
+                "auto focus sets the focus distance from a Z readback; this session casts the focus pixels against the attached maps' and the drawn characters' meshes and the sprite and strip particle engines painted before the store (depth mask, face culling, alpha test, waves, fades, culling and visibility as the game draws them); morph targets, palette and texture animation, LOD selection, tail effects and one-pixel point and line particles are not in the query, and the store's place in the list-7 depth sort is not known".to_owned(),
                 None,
             );
         }

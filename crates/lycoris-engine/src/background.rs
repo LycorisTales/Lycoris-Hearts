@@ -538,15 +538,6 @@ impl BackgroundVisibility {
             .rfind(|op| op.slot == slot && op.matches(node_name))
             .map(|op| op.value)
     }
-    /// Names the current state hides, in request order.
-    #[must_use]
-    pub fn hidden(&self, slot: u8) -> Vec<&[u8]> {
-        self.ops
-            .iter()
-            .filter(|op| op.slot == slot && op.value < 0.5)
-            .map(VisibilityRequest::prefix)
-            .collect()
-    }
 
     pub fn clear(&mut self) {
         *self = Self::default();
@@ -582,6 +573,18 @@ pub fn command_48(
         id: word as u8,
         hidden: command.argument & 0x80 != 0,
     })
+}
+
+/// The selectable landscape group write for group 0x5A + `index`: a set
+/// mask bit opens it, a clear bit closes it.
+#[must_use]
+pub fn landscape_enable_request(index: u8, mask: u32) -> LandscapeVisibilityRequest {
+    LandscapeVisibilityRequest {
+        slot: 0,
+        kind: 0,
+        id: 0x5a_u8.wrapping_add(index),
+        hidden: mask.checked_shr(u32::from(index)).unwrap_or(0) & 1 == 0,
+    }
 }
 
 /// Command 0x49 sets the displayed landscape group's position, the origin
@@ -691,9 +694,858 @@ impl LandscapeVisibility {
         &self.ops
     }
 
+    /// The hidden bit of the last write to a group, if any.
+    #[must_use]
+    pub fn group_hidden(&self, slot: u8, kind: u8, id: u8) -> Option<bool> {
+        self.ops
+            .iter()
+            .rev()
+            .find(|op| op.slot == slot && op.kind == kind && op.id == id)
+            .map(|op| op.hidden)
+    }
+
     pub fn clear(&mut self) {
         self.ops.clear();
         self.positions.clear();
+    }
+}
+
+/// Whether tree creation makes an object for an entry: categories 0 and 2 for
+/// the listed types, category 1 for types 4 and 7, and every category 3 entry.
+#[must_use]
+pub fn visibility_object_present(category: u8, node_type: u8) -> bool {
+    match category {
+        0 | 2 => matches!(node_type, 1 | 2 | 3 | 5 | 6 | 8 | 9 | 0x0a..=0x21 | 0x40..=0x47),
+        1 => matches!(node_type, 4 | 7),
+        3 => true,
+        _ => false,
+    }
+}
+
+/// A particle emitter's engine as the visibility writers reach it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VisibilityEngine {
+    /// The object whose inherited visibility the engine multiplies.
+    pub parent: Option<u32>,
+    pub inherits: bool,
+    /// The engine's 0x20 gate.
+    pub gated: bool,
+}
+
+/// What a particle emitter entry hands the visibility writers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VisibilityEmitter {
+    /// Shares its partner's engine and takes no write of its own.
+    pub together: bool,
+    /// The non-together emitter whose engine a together emitter shares.
+    pub partner: Option<u32>,
+    /// The engine it made, if any.
+    pub engine: Option<VisibilityEngine>,
+}
+
+/// One entry of slot 0's first FSS tree.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisibilityObject {
+    pub name: [u8; VISIBILITY_NAME_BYTES],
+    pub category: u8,
+    pub node_type: u8,
+    /// Tree creation made an object for the entry.
+    pub present: bool,
+    /// Modifier entries take no visibility call.
+    pub modifier: bool,
+    /// The tree parent, when it has an object.
+    pub parent: Option<u32>,
+    /// Flag bit 0x200: the object multiplies its parent's inherited visibility.
+    pub inherits: bool,
+    /// The 0x20 gate.
+    pub gated: bool,
+    /// The object's class recomputes bit 0x40 from its inherited visibility
+    /// every Run while gated.
+    pub renderer: bool,
+    /// The visibility tree creation stores.
+    pub stored: f32,
+    /// The signed child count the child walk tests.
+    pub child_count: i16,
+    pub children: Vec<u32>,
+    pub emitter: Option<VisibilityEmitter>,
+}
+
+impl VisibilityObject {
+    /// An entry with no parent, no flags and a stored visibility of one.
+    #[must_use]
+    pub fn new(name: &[u8], category: u8, node_type: u8) -> Self {
+        let mut bytes = [0; VISIBILITY_NAME_BYTES];
+        for (slot, byte) in bytes.iter_mut().zip(name) {
+            *slot = *byte;
+        }
+        Self {
+            name: bytes,
+            category,
+            node_type,
+            present: visibility_object_present(category, node_type),
+            modifier: matches!(category, 0 | 2) && (0x40..=0x47).contains(&node_type),
+            parent: None,
+            inherits: false,
+            gated: false,
+            renderer: false,
+            stored: 1.0,
+            child_count: 0,
+            children: Vec::new(),
+            emitter: None,
+        }
+    }
+
+    /// The name up to its first NUL.
+    #[must_use]
+    pub fn name(&self) -> &[u8] {
+        let end = self
+            .name
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(self.name.len());
+        &self.name[..end]
+    }
+
+    /// The entry takes a named write: an emitter writes its own engine.
+    fn takes_named_write(&self) -> bool {
+        self.present
+            && !self.modifier
+            && self.node_type != 0x17
+            && self
+                .emitter
+                .is_none_or(|emitter| !emitter.together && emitter.engine.is_some())
+    }
+}
+
+/// One slot-0 landscape group and the object it attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisibilityAttachment {
+    pub kind: u8,
+    pub id: u8,
+    /// The group's authored bit 15.
+    pub authored_hidden: bool,
+    pub node: Option<u32>,
+}
+
+/// The background animation's per-object inputs for one Run.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct VisibilityInputs {
+    /// The sampled visibility where a track drives it.
+    pub sampled: Vec<Option<f32>>,
+    /// Runtime parent links that replace the tree parent.
+    pub links: Vec<Option<u32>>,
+    /// The auto rate's visibility; a rate also gates the object and stops its
+    /// inheritance.
+    pub rates: Vec<Option<f32>>,
+}
+
+impl VisibilityInputs {
+    fn sampled(&self, node: usize) -> Option<f32> {
+        self.sampled.get(node).copied().flatten()
+    }
+
+    fn rate(&self, node: usize) -> Option<f32> {
+        self.rates.get(node).copied().flatten()
+    }
+
+    fn link(&self, node: usize) -> Option<u32> {
+        self.links.get(node).copied().flatten()
+    }
+
+    fn armed(&self, node: usize) -> bool {
+        self.rate(node).is_some()
+    }
+
+    /// The animation or a rate writes the object's visibility every Run.
+    fn per_run(&self, node: usize) -> bool {
+        self.sampled(node).is_some() || self.armed(node)
+    }
+}
+
+/// One explicit visibility write: the value it stored and the bit 0x40 it
+/// left.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ObjectVisibilityWrite {
+    pub node: u32,
+    /// The write reached an emitter's particle engine.
+    pub engine: bool,
+    pub value: f32,
+    pub latch: bool,
+    /// The background stage the write was made in.
+    pub stage: u64,
+}
+
+/// The last explicit visibility write per object of slot 0's first tree:
+/// named requests and landscape group writes, newest wins. The writes belong
+/// to one map's tree.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ObjectVisibility {
+    map: Option<u32>,
+    /// Background stages run so far. The animation and the auto rates rewrite
+    /// values once per stage, after the writes made in it.
+    stage: u64,
+    writes: Vec<ObjectVisibilityWrite>,
+}
+
+impl ObjectVisibility {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.writes.capacity() * std::mem::size_of::<ObjectVisibilityWrite>()
+    }
+
+    #[must_use]
+    pub fn map(&self) -> Option<u32> {
+        self.map
+    }
+
+    #[must_use]
+    pub fn stage(&self) -> u64 {
+        self.stage
+    }
+
+    /// The writes on `map`'s tree; another map's writes are stale.
+    #[must_use]
+    pub fn writes_for(&self, map: u32) -> &[ObjectVisibilityWrite] {
+        if self.map == Some(map) {
+            &self.writes
+        } else {
+            &[]
+        }
+    }
+
+    #[must_use]
+    pub fn explicit(&self, map: u32, node: u32, engine: bool) -> Option<&ObjectVisibilityWrite> {
+        self.writes_for(map)
+            .iter()
+            .find(|write| write.node == node && write.engine == engine)
+    }
+
+    /// Stores a write in the current stage, replacing the object's last one.
+    /// A write on another map's tree drops the old map's writes.
+    pub fn record(
+        &mut self,
+        map: u32,
+        node: u32,
+        engine: bool,
+        value: f32,
+        latch: bool,
+    ) -> io::Result<()> {
+        if self.map != Some(map) {
+            self.writes.clear();
+            self.map = Some(map);
+        }
+        let write = ObjectVisibilityWrite {
+            node,
+            engine,
+            value,
+            latch,
+            stage: self.stage,
+        };
+        if let Some(existing) = self
+            .writes
+            .iter_mut()
+            .find(|existing| existing.node == node && existing.engine == engine)
+        {
+            *existing = write;
+            return Ok(());
+        }
+        self.writes.try_reserve(1).map_err(io::Error::other)?;
+        self.writes.push(write);
+        Ok(())
+    }
+
+    /// The background stage ran: its animation and rates are now newer than
+    /// every write.
+    pub fn advance_stage(&mut self) {
+        self.stage = self.stage.wrapping_add(1);
+    }
+
+    /// A new tree starts from its creation and attach values.
+    pub fn clear_writes(&mut self) {
+        self.map = None;
+        self.writes.clear();
+    }
+
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        let Some(map) = self.map.filter(|_| !self.writes.is_empty()) else {
+            return;
+        };
+        fold(0x4f56_0047);
+        fold(map);
+        for write in &self.writes {
+            fold(write.node | (u32::from(write.engine) << 31));
+            fold(write.value.to_bits());
+            fold(u32::from(write.latch) | (u32::from(write.stage == self.stage) << 1));
+        }
+    }
+}
+
+fn visibility_error(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Slot 0's first FSS tree as the object visibility writers and the bit 0x40
+/// rule read it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VisibilityTree {
+    objects: Vec<VisibilityObject>,
+    groups: Vec<VisibilityAttachment>,
+    /// Each object's value and bit 0x40 before any explicit write.
+    bases: Vec<(f32, bool)>,
+    /// The objects a landscape group attached.
+    seeded: Vec<bool>,
+    /// No object is seeded or starts with bit 0x40.
+    settled: bool,
+}
+
+/// One object's visibility as a picture draws it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObjectVisibilityRow {
+    /// The value an explicit write or an attach seed left, where it differs
+    /// from the animation's or the file's.
+    pub value: Option<f32>,
+    pub hidden_40: bool,
+    /// A renderer whose gate lets its inherited visibility, not bit 0x40,
+    /// decide whether it draws.
+    pub gated_renderer: bool,
+}
+
+/// The visibility state a landscape query reads.
+#[derive(Debug, Clone, Copy)]
+pub struct ObjectVisibilityView<'a> {
+    pub requests: &'a BackgroundVisibility,
+    pub landscape: &'a LandscapeVisibility,
+    pub objects: &'a ObjectVisibility,
+    /// The auto rate's visibility per object of slot 0's tree.
+    pub rates: &'a [Option<f32>],
+}
+
+impl VisibilityTree {
+    /// Seeds every object from its creation value, then from the landscape
+    /// groups that attached it, in group order (a later group wins).
+    pub fn from_objects(
+        objects: Vec<VisibilityObject>,
+        groups: Vec<VisibilityAttachment>,
+    ) -> io::Result<Self> {
+        let count = objects.len();
+        let inside = |node: u32| (node as usize) < count;
+        for object in &objects {
+            let engine_parent = object
+                .emitter
+                .and_then(|emitter| emitter.engine)
+                .and_then(|engine| engine.parent);
+            let mut links = object
+                .parent
+                .into_iter()
+                .chain(engine_parent)
+                .chain(object.children.iter().copied());
+            if !links.all(inside) {
+                return Err(visibility_error("visibility link outside the tree"));
+            }
+            if let Some(partner) = object.emitter.and_then(|emitter| emitter.partner) {
+                let shares = objects
+                    .get(partner as usize)
+                    .and_then(|partner| partner.emitter)
+                    .is_some_and(|emitter| !emitter.together && emitter.engine.is_some());
+                if !shares {
+                    return Err(visibility_error("visibility link outside the tree"));
+                }
+            }
+        }
+        if !groups.iter().filter_map(|group| group.node).all(inside) {
+            return Err(visibility_error("landscape attachment outside the tree"));
+        }
+        let mut seeded = Vec::new();
+        seeded.try_reserve_exact(count).map_err(io::Error::other)?;
+        seeded.resize(count, false);
+        for node in groups.iter().filter_map(|group| group.node) {
+            seeded[node as usize] = true;
+        }
+        let mut tree = Self {
+            objects,
+            groups,
+            bases: Vec::new(),
+            seeded,
+            settled: false,
+        };
+        let none = VisibilityInputs::default();
+        let mut chain = Vec::new();
+        let mut values: Vec<f32> = tree.objects.iter().map(|object| object.stored).collect();
+        let mut bases = Vec::new();
+        bases.try_reserve_exact(count).map_err(io::Error::other)?;
+        for (index, object) in tree.objects.iter().enumerate() {
+            let current = |node: usize| values[node];
+            // Type 1 sets its visibility before its parent link exists.
+            let latch = object.gated
+                && match object.node_type {
+                    1 => object.stored < 0.5,
+                    6 | 8 | 9 => {
+                        tree.written_hidden(index, object.stored, &none, &current, &mut chain)?
+                    }
+                    _ => false,
+                };
+            bases.push((object.stored, latch));
+        }
+        for group in &tree.groups {
+            let Some(node) = group.node else {
+                continue;
+            };
+            let index = node as usize;
+            let value = if group.authored_hidden { 0.0 } else { 1.0 };
+            values[index] = value;
+            let current = |node: usize| values[node];
+            let latch = if tree.objects[index].gated {
+                tree.written_hidden(index, value, &none, &current, &mut chain)?
+            } else {
+                group.authored_hidden
+            };
+            bases[index] = (value, latch);
+        }
+        tree.settled = !tree.seeded.contains(&true) && bases.iter().all(|base| !base.1);
+        tree.bases = bases;
+        Ok(tree)
+    }
+
+    #[must_use]
+    pub fn objects(&self) -> &[VisibilityObject] {
+        &self.objects
+    }
+
+    #[must_use]
+    pub fn groups(&self) -> &[VisibilityAttachment] {
+        &self.groups
+    }
+
+    /// Heap bytes the tree retains.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.objects.capacity() * std::mem::size_of::<VisibilityObject>()
+            + self
+                .objects
+                .iter()
+                .map(|object| object.children.capacity() * std::mem::size_of::<u32>())
+                .sum::<usize>()
+            + self.groups.capacity() * std::mem::size_of::<VisibilityAttachment>()
+            + self.bases.capacity() * std::mem::size_of::<(f32, bool)>()
+            + self.seeded.capacity()
+    }
+
+    /// An object's value and bit 0x40 before any explicit write.
+    #[must_use]
+    pub fn base(&self, node: u32) -> Option<(f32, bool)> {
+        self.bases.get(node as usize).copied()
+    }
+
+    /// A landscape group attached the object.
+    #[must_use]
+    pub fn seeded(&self, node: u32) -> bool {
+        self.seeded.get(node as usize).copied().unwrap_or(false)
+    }
+
+    /// The object attached to the first group whose kind bits & 3 equal
+    /// `kind` and whose id matches.
+    #[must_use]
+    pub fn attached_node(&self, kind: u8, id: u8) -> Option<u32> {
+        self.groups
+            .iter()
+            .find(|group| group.kind & 3 == kind && group.id == id)
+            .and_then(|group| group.node)
+    }
+
+    /// The first object whose name equals `name` through its NUL (16 bytes
+    /// at most).
+    #[must_use]
+    pub fn find(&self, name: &[u8]) -> Option<u32> {
+        let name = &name[..name.len().min(VISIBILITY_NAME_BYTES)];
+        let end = name
+            .iter()
+            .position(|byte| *byte == 0)
+            .unwrap_or(name.len());
+        self.objects
+            .iter()
+            .position(|object| object.name() == &name[..end])
+            .map(|index| index as u32)
+    }
+
+    /// Whether the object's bit 0x40 reads the animation: an ungated object
+    /// reads only its rate and its last write.
+    #[must_use]
+    pub fn needs_inputs(&self, node: u32) -> bool {
+        self.objects
+            .get(node as usize)
+            .is_some_and(|object| object.gated)
+    }
+
+    /// No write on `map`'s tree, no seeded object and no object that starts
+    /// with bit 0x40: every object draws as the file and animation say.
+    #[must_use]
+    pub fn quiet(&self, state: &ObjectVisibility, map: u32) -> bool {
+        self.settled && state.writes_for(map).is_empty()
+    }
+
+    /// A renderer whose gate, authored or armed by a rate, makes it follow
+    /// its inherited visibility every Run.
+    #[must_use]
+    pub fn gated_renderer(&self, node: u32, inputs: &VisibilityInputs) -> bool {
+        let Some(object) = self.objects.get(node as usize) else {
+            return false;
+        };
+        object.renderer && (object.gated || inputs.armed(node as usize))
+    }
+
+    /// The object whose engine an emitter runs: its own, or its partner's for
+    /// an emitter that shares it.
+    #[must_use]
+    pub fn engine_node(&self, node: u32) -> Option<u32> {
+        let emitter = self.objects.get(node as usize)?.emitter?;
+        if emitter.together {
+            emitter.partner
+        } else {
+            emitter.engine.map(|_| node)
+        }
+    }
+
+    /// The object's visibility as the writers read it: a write made in this
+    /// stage, else this Run's rate, else its animation, else an older write,
+    /// else its creation or attach value.
+    fn current(
+        &self,
+        node: usize,
+        inputs: &VisibilityInputs,
+        state: &ObjectVisibility,
+        map: u32,
+    ) -> f32 {
+        let explicit = state.explicit(map, node as u32, false);
+        if let Some(write) = explicit.filter(|write| write.stage == state.stage) {
+            return write.value;
+        }
+        if let Some(value) = inputs.rate(node).or_else(|| inputs.sampled(node)) {
+            return value;
+        }
+        match explicit {
+            Some(write) => write.value,
+            None => self.bases.get(node).map_or(1.0, |base| base.0),
+        }
+    }
+
+    /// The parent an object multiplies: its runtime link, else its tree
+    /// parent, while it inherits and the parent has an object. A rate stops
+    /// the inheritance.
+    fn inherit_parent(&self, node: usize, inputs: &VisibilityInputs) -> Option<usize> {
+        let object = self.objects.get(node)?;
+        if !object.inherits || inputs.armed(node) {
+            return None;
+        }
+        let parent = inputs.link(node).or(object.parent)? as usize;
+        self.objects
+            .get(parent)
+            .filter(|object| object.present)
+            .map(|_| parent)
+    }
+
+    /// The object's value times its parent's inherited value, from the top of
+    /// the chain down. `chain` is scratch.
+    fn inherited(
+        &self,
+        node: usize,
+        inputs: &VisibilityInputs,
+        current: &dyn Fn(usize) -> f32,
+        chain: &mut Vec<usize>,
+    ) -> io::Result<f32> {
+        chain.clear();
+        chain.try_reserve(1).map_err(io::Error::other)?;
+        chain.push(node);
+        let mut at = node;
+        while let Some(parent) = self.inherit_parent(at, inputs) {
+            if chain.len() > self.objects.len() {
+                return Err(visibility_error("cycle in visibility parent chain"));
+            }
+            chain.try_reserve(1).map_err(io::Error::other)?;
+            chain.push(parent);
+            at = parent;
+        }
+        let mut nodes = chain.iter().rev();
+        let mut value = nodes.next().map_or(1.0, |&top| current(top));
+        for &node in nodes {
+            value = current(node) * value;
+        }
+        Ok(value)
+    }
+
+    /// The bit a gated object's own visibility write leaves: the value times
+    /// its inherited visibility while it inherits from a parent, else the
+    /// value alone. `current` already holds the value for `node`.
+    fn written_hidden(
+        &self,
+        node: usize,
+        value: f32,
+        inputs: &VisibilityInputs,
+        current: &dyn Fn(usize) -> f32,
+        chain: &mut Vec<usize>,
+    ) -> io::Result<bool> {
+        let product = if self.inherit_parent(node, inputs).is_some() {
+            value * self.inherited(node, inputs, current, chain)?
+        } else {
+            value
+        };
+        Ok(product < 0.5)
+    }
+
+    /// An engine's value times its parent's inherited value while it inherits.
+    fn engine_inherited(
+        &self,
+        engine: VisibilityEngine,
+        value: f32,
+        inputs: &VisibilityInputs,
+        current: &dyn Fn(usize) -> f32,
+        chain: &mut Vec<usize>,
+    ) -> io::Result<f32> {
+        let parent = engine
+            .parent
+            .map(|parent| parent as usize)
+            .filter(|&parent| {
+                engine.inherits
+                    && self
+                        .objects
+                        .get(parent)
+                        .is_some_and(|object| object.present)
+            });
+        Ok(match parent {
+            Some(parent) => value * self.inherited(parent, inputs, current, chain)?,
+            None => value,
+        })
+    }
+
+    /// Bit 0x40 of an object, or of an emitter's own engine, after the Run
+    /// whose animation and rates `inputs` holds. A gated renderer follows its
+    /// inherited visibility, a gated object the animation or a rate writes
+    /// takes that write's bit, and anything else keeps its last write's bit.
+    pub fn hidden_40(
+        &self,
+        node: u32,
+        engine: bool,
+        inputs: &VisibilityInputs,
+        state: &ObjectVisibility,
+        map: u32,
+    ) -> io::Result<bool> {
+        self.hidden_40_with(node, engine, inputs, state, map, &mut Vec::new())
+    }
+
+    fn hidden_40_with(
+        &self,
+        node: u32,
+        engine: bool,
+        inputs: &VisibilityInputs,
+        state: &ObjectVisibility,
+        map: u32,
+        chain: &mut Vec<usize>,
+    ) -> io::Result<bool> {
+        let index = node as usize;
+        let object = self
+            .objects
+            .get(index)
+            .ok_or_else(|| visibility_error("visibility object outside the tree"))?;
+        let current = |node: usize| self.current(node, inputs, state, map);
+        if engine {
+            let Some(own) = object.emitter.and_then(|emitter| emitter.engine) else {
+                return Ok(false);
+            };
+            let explicit = state.explicit(map, node, true);
+            if own.gated {
+                let value = explicit.map_or(1.0, |write| write.value);
+                return Ok(self.engine_inherited(own, value, inputs, &current, chain)? < 0.5);
+            }
+            return Ok(explicit.is_some_and(|write| write.latch));
+        }
+        let gated = object.gated || inputs.armed(index);
+        if gated && object.renderer {
+            return Ok(self.inherited(index, inputs, &current, chain)? < 0.5);
+        }
+        if gated && inputs.per_run(index) {
+            return self.written_hidden(index, current(index), inputs, &current, chain);
+        }
+        Ok(match state.explicit(map, node, false) {
+            Some(write) => write.latch,
+            None => self.bases[index].1,
+        })
+    }
+
+    /// Every object's row for one picture, in tree order. `out` is cleared
+    /// first and reused.
+    pub fn resolve(
+        &self,
+        inputs: &VisibilityInputs,
+        state: &ObjectVisibility,
+        map: u32,
+        out: &mut Vec<ObjectVisibilityRow>,
+    ) -> io::Result<()> {
+        out.clear();
+        out.try_reserve(self.objects.len())
+            .map_err(io::Error::other)?;
+        let mut chain = Vec::new();
+        for (index, object) in self.objects.iter().enumerate() {
+            let node = index as u32;
+            let hidden_40 = self.hidden_40_with(node, false, inputs, state, map, &mut chain)?;
+            // A rate's value reaches the picture through the rate rows.
+            let written = self.seeded[index] || state.explicit(map, node, false).is_some();
+            let current = self.current(index, inputs, state, map);
+            let lane = inputs.sampled(index).unwrap_or(object.stored);
+            let value = (written && !inputs.armed(index) && current != lane).then_some(current);
+            out.push(ObjectVisibilityRow {
+                value,
+                hidden_40,
+                gated_renderer: self.gated_renderer(node, inputs),
+            });
+        }
+        Ok(())
+    }
+
+    /// Command 0x47's named request on this tree. Every entry is a candidate
+    /// root: a root with children under a child request walks them, any other
+    /// takes the value itself. Returns how many writes it made.
+    pub fn resolve_named(
+        &self,
+        request: &VisibilityRequest,
+        inputs: &VisibilityInputs,
+        map: u32,
+        state: &mut ObjectVisibility,
+    ) -> io::Result<usize> {
+        let mut chain = Vec::new();
+        let mut writes = 0;
+        for (index, object) in self.objects.iter().enumerate() {
+            if object.category == 1
+                || !object.takes_named_write()
+                || !request.matches(object.name())
+            {
+                continue;
+            }
+            if request.with_children && object.child_count != 0 {
+                writes += self.walk_named(index, request.value, inputs, map, state, &mut chain)?;
+            } else {
+                self.write_named(index, request.value, inputs, map, state, &mut chain)?;
+                writes += 1;
+            }
+        }
+        Ok(writes)
+    }
+
+    /// The child walk: the object, then its children depth first in
+    /// child-array order. Entries that take no write are still walked
+    /// through.
+    fn walk_named(
+        &self,
+        root: usize,
+        value: f32,
+        inputs: &VisibilityInputs,
+        map: u32,
+        state: &mut ObjectVisibility,
+        chain: &mut Vec<usize>,
+    ) -> io::Result<usize> {
+        let count = self.objects.len();
+        let mut on_path = Vec::new();
+        on_path.try_reserve_exact(count).map_err(io::Error::other)?;
+        on_path.resize(count, false);
+        let mut path: Vec<usize> = Vec::new();
+        let mut stack = vec![(root, 0usize)];
+        let mut visits = 0usize;
+        let mut writes = 0;
+        while let Some((index, depth)) = stack.pop() {
+            if path.len() > depth {
+                for left in path.drain(depth..) {
+                    on_path[left] = false;
+                }
+            }
+            if on_path[index] {
+                return Err(visibility_error("FSS child arrays form a cycle"));
+            }
+            visits += 1;
+            if visits > count.saturating_mul(count).max(1) {
+                return Err(visibility_error("FSS child arrays list too many paths"));
+            }
+            on_path[index] = true;
+            path.try_reserve(1).map_err(io::Error::other)?;
+            path.push(index);
+            let object = &self.objects[index];
+            if object.takes_named_write() {
+                self.write_named(index, value, inputs, map, state, chain)?;
+                writes += 1;
+            }
+            stack
+                .try_reserve(object.children.len())
+                .map_err(io::Error::other)?;
+            stack.extend(
+                object
+                    .children
+                    .iter()
+                    .rev()
+                    .map(|&child| (child as usize, depth + 1)),
+            );
+        }
+        Ok(writes)
+    }
+
+    /// Stores the value, then bit 0x40 from the inherited visibility at that
+    /// moment, gated or not. An emitter writes its engine.
+    fn write_named(
+        &self,
+        index: usize,
+        value: f32,
+        inputs: &VisibilityInputs,
+        map: u32,
+        state: &mut ObjectVisibility,
+        chain: &mut Vec<usize>,
+    ) -> io::Result<()> {
+        let read: &ObjectVisibility = state;
+        if let Some(emitter) = self.objects[index].emitter {
+            let Some(engine) = emitter.engine else {
+                return Ok(());
+            };
+            let current = |node: usize| self.current(node, inputs, read, map);
+            let hidden = self.engine_inherited(engine, value, inputs, &current, chain)? < 0.5;
+            return state.record(map, index as u32, true, value, hidden);
+        }
+        let current = |node: usize| {
+            if node == index {
+                value
+            } else {
+                self.current(node, inputs, read, map)
+            }
+        };
+        let hidden = self.inherited(index, inputs, &current, chain)? < 0.5;
+        state.record(map, index as u32, false, value, hidden)
+    }
+
+    /// A landscape group write on its attached object: bit 0x40 follows the
+    /// group, then the object stores 0 or 1, which recomputes the bit of a
+    /// gated object.
+    pub fn write_attached(
+        &self,
+        node: u32,
+        hidden: bool,
+        inputs: &VisibilityInputs,
+        map: u32,
+        state: &mut ObjectVisibility,
+    ) -> io::Result<()> {
+        let index = node as usize;
+        let object = self
+            .objects
+            .get(index)
+            .ok_or_else(|| visibility_error("landscape attachment outside the tree"))?;
+        let value = if hidden { 0.0 } else { 1.0 };
+        let read: &ObjectVisibility = state;
+        let latch = if object.gated || inputs.armed(index) {
+            let current = |node: usize| {
+                if node == index {
+                    value
+                } else {
+                    self.current(node, inputs, read, map)
+                }
+            };
+            self.written_hidden(index, value, inputs, &current, &mut Vec::new())?
+        } else {
+            hidden
+        };
+        state.record(map, node, false, value, latch)
     }
 }
 
