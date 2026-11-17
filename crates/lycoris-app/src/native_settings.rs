@@ -3856,8 +3856,14 @@ mod tests {
             "Back returns to the row the window came from"
         );
         // Aspect Ratio, Movie Aspect Ratio, Display Mode, Resolution,
-        // Anti-Aliasing, then Texture Quality.
-        assert_eq!(harness.menu.current().focus, Focus::Row(5));
+        // Anti-Aliasing, then Texture Quality. Apple platforms have no Display
+        // Mode row.
+        let texture_quality = if crate::game_settings::WINDOW_MODE_SETTING {
+            5
+        } else {
+            4
+        };
+        assert_eq!(harness.menu.current().focus, Focus::Row(texture_quality));
     }
     #[test]
     fn held_input_guard_is_silent_and_capture_still_has_cancel_recovery() {
