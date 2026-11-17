@@ -1663,8 +1663,9 @@ pub struct Tick {
     pub command_serial: u32,
     /// The frame count that timer is loaded with.
     pub strong_frames: f32,
-    /// The owning object's `flags & 0x59`: while set, `Run` snaps and returns.
-    pub halted: bool,
+    /// Bit i: manager i's owning object has `flags & 0x59`, so its Run snaps
+    /// the joints and returns.
+    pub hidden_managers: u64,
 }
 
 impl Default for Tick {
@@ -1675,7 +1676,7 @@ impl Default for Tick {
             root: IDENTITY,
             command_serial: 0,
             strong_frames: 0.0,
-            halted: false,
+            hidden_managers: 0,
         }
     }
 }
@@ -2032,6 +2033,14 @@ impl Rig {
         self.managers.iter().any(|state| state.world)
     }
 
+    /// Each running manager's owning object, in run order: the node its
+    /// header names, when the header has one.
+    pub fn manager_owners(&self) -> impl Iterator<Item = Option<u32>> + '_ {
+        self.managers
+            .iter()
+            .map(|state| self.specs.get(state.spec).and_then(|spec| spec.root))
+    }
+
     /// The parsed tables, in tree order, including unsimulated managers.
     pub fn specs(&self) -> &[ManagerSpec] {
         &self.specs
@@ -2347,7 +2356,8 @@ impl Rig {
                 state.blend
             };
             if state.halt_flags_54 == 0 {
-                self.run(index, dt, blend, tick.halted, force, landscape, world);
+                let hidden = index < 64 && (tick.hidden_managers >> index) & 1 != 0;
+                self.run(index, dt, blend, hidden, force, landscape, world);
                 if state.timer != 0.0 {
                     self.managers[index].timer = (state.timer - tick.sync).max(0.0);
                 }
@@ -3288,6 +3298,10 @@ pub fn rig_from_tree<'a>(
 #[cfg(test)]
 #[path = "../tests/unit/dynamics/fresh_clone_tests.rs"]
 mod fresh_clone_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/dynamics/owner_halt_tests.rs"]
+mod owner_halt_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/dynamics/root_quaternion_memo_tests.rs"]

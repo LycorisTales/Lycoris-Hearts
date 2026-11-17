@@ -105,21 +105,36 @@ impl World {
         Ok(())
     }
 
-    /// The clip-out phase: the kicker's culling of character meshes and
-    /// particle engines, then the character display manager.
+    /// The kicker's view culling, then the character display manager.
+    #[cfg(test)]
     pub(crate) fn run_clip_out(
         &mut self,
         assets: &mut dyn EventAssets,
         interpreter: &mut crate::interpreter::Interpreter,
     ) -> io::Result<()> {
+        self.run_view_culling(assets)?;
+        self.run_chara_disp(interpreter);
+        Ok(())
+    }
+
+    /// The kicker's culling of character meshes, particle engines and map
+    /// wave meshes. The character engines first take this Run's handler
+    /// writes.
+    pub(crate) fn run_view_culling(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         let planes = self.clip_out_planes();
         let kept = self.cull_character_meshes(assets, planes.as_ref())?;
+        self.sync_character_engine_flags(assets);
         self.cull_particle_engines(planes.as_ref());
         // View culling runs occlusion culling after the frustum pass, over the
         // objects it kept.
         self.occlusion_culling(assets, planes.as_ref(), &kept)?;
-        self.chara_disp_manager_run(interpreter);
+        self.cull_map_wave_owners(assets, planes.as_ref());
         Ok(())
+    }
+
+    /// The character display manager's Run.
+    pub(crate) fn run_chara_disp(&mut self, interpreter: &mut crate::interpreter::Interpreter) {
+        self.chara_disp_manager_run(interpreter);
     }
 
     /// View frustum culling for the meshes on clip-out lists.

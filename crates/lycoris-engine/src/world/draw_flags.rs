@@ -1,9 +1,15 @@
 //! The draw bits of a character's objects, read from the state the renderer
 //! already keeps: bit 0x01 (no-render), 0x20 (the visibility gate) and 0x40
-//! (hidden below 0.5). Command 0x36 selector 0 tests `& 0x41`.
-use super::{EventAssets, World};
-use crate::{actors::ActorId, animation_colour::ColourDestination};
-use std::io;
+//! (hidden below 0.5). Command 0x36 selector 0 tests `& 0x41`. A particle
+//! emitter's engine is its own object: the handler's visibility calls reach
+//! it, not the emitter.
+use super::{EventAssets, MapParticlePack, World};
+use crate::{
+    actors::{ActorId, EngineVisibilityWrite},
+    animation_colour::{ColourDestination, ColourModelNode},
+    particles::parameters::ClipOut,
+};
+use std::{io, sync::Arc};
 
 fn unsupported(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, reason)
@@ -46,10 +52,11 @@ impl World {
             .get(node)
             .ok_or_else(|| io::Error::other("draw-flag node outside the model"))?;
         // The no-render flag is written as bit 0 for categories 0/2/3 except
-        // type 0x17, and type 0x0A sends it to its particle engine. Every
-        // writer of the character's no-render bit (command 0x22, model
-        // attach, the with-child setter, cloning, ...) calls it on the
-        // handler, so the bit is the character's no-render.
+        // type 0x17, and type 0x0A sends it to its particle engine, whose
+        // bits `sync_character_engine_flags` keeps. Every writer of the
+        // character's no-render bit (command 0x22, model attach, the
+        // with-child setter, cloning, ...) calls it on the handler, so the
+        // bit is the character's no-render.
         let (category, node_type) = match source.destination {
             ColourDestination::Mesh(_) => (0, source.source_node_type),
             ColourDestination::ParticleEngine(_) => (0, 0x0a),
@@ -78,6 +85,32 @@ impl World {
         } else if forced {
             // Ungated, only the handler's visibility setter moves it.
             flags |= 0x40;
+        }
+        Ok(flags)
+    }
+
+    /// One handler object's bits as the modifier and connect-dynamics gates
+    /// read them: 0x01 and 0x40 as [`Self::object_draw_flags`] gives them,
+    /// and 0x10 when the last culling walk culled the object. Bit 0x08
+    /// belongs to LOD group members, which no character model has.
+    pub(super) fn character_object_flags(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        node: usize,
+    ) -> io::Result<u16> {
+        let mut flags = u16::from(self.object_draw_flags(assets, id, Some(node))? & 0x41);
+        let culled = self
+            .actors
+            .get(id)
+            .and_then(|actor| actor.clip_out_list.as_ref())
+            .is_some_and(|list| {
+                list.meshes
+                    .iter()
+                    .any(|mesh| mesh.node as usize == node && mesh.culled)
+            });
+        if culled {
+            flags |= 0x10;
         }
         Ok(flags)
     }
@@ -220,15 +253,17 @@ impl World {
             // Type 0x0A sends the call to its particle engine. An emitter
             // flagged from emitter payload +0x31 (a together emitter on its
             // partner's engine) or one with no engine is skipped.
-            let node = if class(&model.layout.nodes[node]).1 == 0x0a {
+            if class(&model.layout.nodes[node]).1 == 0x0a {
                 match model.renderer_node_binding(node) {
-                    Ok(Some(engine)) if engine == node => node,
+                    Ok(Some(engine)) if engine == node => {}
                     Ok(_) => continue,
                     Err(reason) => return Err(unsupported(reason)),
                 }
-            } else {
-                node
-            };
+                // The setter sends an emitter's call to its engine; the
+                // emitter object keeps its own visibility.
+                self.write_engine_visibility(assets, id, node, value)?;
+                continue;
+            }
             // Store the visibility first, so the inherited read sees it.
             if let Some(actor) = self.actors.get_mut(id) {
                 actor
@@ -328,5 +363,149 @@ impl World {
             value = visibility(index) * value;
         }
         Ok(value)
+    }
+
+    /// The handler's visibility call on an emitter's engine: the engine
+    /// stores the value and forces bit 0x40 from its inherited visibility
+    /// below 0.5. A gated engine's run recomputes the bit from the value,
+    /// which the renderer's gated visibility rows carry. An emitter that is
+    /// not in the model's effect tree takes no write.
+    fn write_engine_visibility(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        node: usize,
+        value: f32,
+    ) -> io::Result<()> {
+        let Some((pack, slot)) = self.actor_engine_slot(assets, id, node)? else {
+            return Ok(());
+        };
+        let engine = pack.tree[slot].parameters.clip_out;
+        let inherited = match self.engine_parent(id, &engine) {
+            Some(parent) => value * self.inherited_visibility(assets, id, parent)?,
+            None => value,
+        };
+        let node = u32::try_from(node).map_err(io::Error::other)?;
+        let Some(actor) = self.actors.get_mut(id) else {
+            return Ok(());
+        };
+        let write = EngineVisibilityWrite {
+            node,
+            value,
+            latch: inherited < 0.5,
+        };
+        let records = &mut actor.engine_visibility;
+        match records.iter_mut().find(|record| record.node == node) {
+            Some(record) => *record = write,
+            None => {
+                records.try_reserve(1).map_err(io::Error::other)?;
+                records.push(write);
+            }
+        }
+        if engine.engine_gated {
+            actor.auto_rate.sync_node_visibility(node, value);
+        }
+        Ok(())
+    }
+
+    /// The model's effect tree and the slot of the emitter at `node`: the
+    /// installed tree, or the provider's before it is installed.
+    fn actor_engine_slot(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        node: usize,
+    ) -> io::Result<Option<(Arc<MapParticlePack>, usize)>> {
+        let installed = self
+            .actor_particle_owners
+            .iter()
+            .find(|owner| owner.actor == id)
+            .and_then(|owner| owner.pack.clone());
+        let pack = match installed {
+            Some(pack) => pack,
+            None => {
+                let Some(actor) = self.actors.get(id) else {
+                    return Ok(None);
+                };
+                let Some(file) = actor.file else {
+                    return Ok(None);
+                };
+                let selector = actor.modelling_selector;
+                let Some(pack) = assets.actor_particle_pack(file.disk, selector)? else {
+                    return Ok(None);
+                };
+                pack
+            }
+        };
+        let slot = pack.tree.iter().position(|entry| entry.node_index == node);
+        Ok(slot.map(|slot| (pack, slot)))
+    }
+
+    /// The object whose inherited visibility an engine multiplies: its tree
+    /// parent, linked only for a following engine, while the engine's
+    /// inherit bit 0x200 is set and the parent has an object.
+    fn engine_parent(&self, id: ActorId, engine: &ClipOut) -> Option<usize> {
+        if !engine.engine_inherits {
+            return None;
+        }
+        let parent = engine.engine_parent?;
+        let present = match self.actors.get(id)?.animation.colours.as_ref() {
+            Some(model) => model.layout.nodes.get(parent).is_some_and(object_present),
+            None => true,
+        };
+        present.then_some(parent)
+    }
+
+    /// Bit 0x40 of the engine of the effect tree's `slot`, as its run leaves
+    /// it. A gated engine follows its value (the auto rate's, else the
+    /// handler's last write, else 1) times its parent's inherited visibility;
+    /// an ungated one keeps the bit the handler's last write forced.
+    pub(super) fn actor_engine_hidden_40(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        pack: &MapParticlePack,
+        slot: usize,
+    ) -> io::Result<bool> {
+        let Some(entry) = pack.tree.get(slot) else {
+            return Ok(false);
+        };
+        let engine = entry.parameters.clip_out;
+        let node = u32::try_from(entry.node_index).map_err(io::Error::other)?;
+        let Some(actor) = self.actors.get(id) else {
+            return Ok(false);
+        };
+        let write = actor
+            .engine_visibility
+            .iter()
+            .find(|write| write.node == node)
+            .copied();
+        if !engine.engine_gated {
+            return Ok(write.is_some_and(|write| write.latch));
+        }
+        let value = actor
+            .auto_rate
+            .node_visibilities()
+            .iter()
+            .find(|channel| channel.node == node)
+            .map(|channel| channel.value)
+            .or(write.map(|write| write.value))
+            .unwrap_or(1.0);
+        let inherited = match self.engine_parent(id, &engine) {
+            Some(parent) => value * self.inherited_visibility(assets, id, parent)?,
+            None => value,
+        };
+        Ok(inherited < 0.5)
+    }
+}
+
+/// Tree creation made an object for the entry.
+fn object_present(node: &ColourModelNode) -> bool {
+    match node.destination {
+        ColourDestination::Mesh(_) | ColourDestination::ParticleEngine(_) => true,
+        ColourDestination::Unqualified {
+            category,
+            node_type,
+        } => crate::background::visibility_object_present(category, node_type),
     }
 }

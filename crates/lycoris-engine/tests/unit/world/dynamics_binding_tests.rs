@@ -147,3 +147,23 @@ fn movebox_controllers_are_not_applied_again_to_the_dynamics_hierarchy() -> io::
     ));
     Ok(())
 }
+
+/// Each owned manager reads its owner's bits: `& 0x59` hides it, an owner
+/// whose bits cannot be read leaves it running, and an unowned manager reads
+/// nothing.
+#[test]
+fn hidden_manager_mask_reads_each_owners_flags_and_treats_errors_as_shown() {
+    let owners = [Some(3), None, Some(5), Some(7), Some(9)];
+    let mut read = Vec::new();
+    let mask = super::stages::hidden_manager_mask(&owners, |node| {
+        read.push(node);
+        match node {
+            3 => Ok(0x10),
+            5 => Err(io::Error::other("unprepared layout")),
+            7 => Ok(0x20),
+            _ => Ok(0x41),
+        }
+    });
+    assert_eq!(mask, 0b1_0001);
+    assert_eq!(read, [3, 5, 7, 9]);
+}

@@ -275,12 +275,17 @@ pub enum RunPhase {
     BattleVisuals,
     /// The character tail effects own the default level 9 task.
     CharacterTails,
+    /// The map tree's projector manager, a level-9 task.
+    Projectors,
+    /// The object kicker's view and occlusion culling (level 10, after the
+    /// camera). It keeps running while the scene is paused, as the picture
+    /// does.
+    ViewCulling,
     /// The modifier manager's level-11 tasks: wave modifiers' preparation.
     Modifiers,
-    /// Clip-out: the object manager's view culling (level 10, after the
-    /// camera) and the character display manager (level 12). Both keep running
-    /// while the scene is paused, as the picture does.
-    ClipOut,
+    /// The character display manager (level 12), which keeps running while
+    /// the scene is paused.
+    CharaDisp,
     /// Myopia cure emitter's level12 task continues while the scene is paused.
     BattleVisualTail,
     /// Copy the dynamic presentation inputs into a `TickSnapshot`.
@@ -317,17 +322,39 @@ impl RunPhase {
             | Self::FormationPause
             | Self::BattleVisuals
             | Self::CharacterTails
+            | Self::Projectors
+            | Self::ViewCulling
             | Self::Modifiers
-            | Self::ClipOut
+            | Self::CharaDisp
             | Self::BattleVisualTail => RunStage::ScriptWorld,
             Self::Actors => RunStage::AnimationDynamics,
             Self::Publication => RunStage::Publication,
         }
     }
+
+    /// The phase keeps running while the scene is paused; every other
+    /// gameplay phase skips its Run.
+    #[must_use]
+    pub fn runs_while_held(self) -> bool {
+        matches!(
+            self,
+            Self::Sync
+                | Self::EquipmentEffects
+                | Self::ModelResources
+                | Self::Vibration
+                | Self::FormationPause
+                | Self::BattleVisuals
+                | Self::CharacterTails
+                | Self::ViewCulling
+                | Self::CharaDisp
+                | Self::BattleVisualTail
+                | Self::Publication
+        )
+    }
 }
 
 /// The Run order, walked by index.
-pub const RUN_ORDER: [RunPhase; 22] = [
+pub const RUN_ORDER: [RunPhase; 24] = [
     RunPhase::Sync,
     RunPhase::BattleScene,
     RunPhase::EquipmentEffects,
@@ -346,8 +373,10 @@ pub const RUN_ORDER: [RunPhase; 22] = [
     RunPhase::FormationPause,
     RunPhase::BattleVisuals,
     RunPhase::CharacterTails,
+    RunPhase::Projectors,
+    RunPhase::ViewCulling,
     RunPhase::Modifiers,
-    RunPhase::ClipOut,
+    RunPhase::CharaDisp,
     RunPhase::BattleVisualTail,
     RunPhase::Publication,
 ];
@@ -5383,20 +5412,16 @@ impl PlaybackSession {
                     .battle_myopia_mosaic_run(self.world.in_game_pause.last_mask != 0);
             }
             RunPhase::CharacterTails => self.world.run_character_tails(self.assets.as_mut())?,
+            RunPhase::Projectors => self
+                .world
+                .run_map_projectors_task(self.assets.as_mut(), sync)?,
+            RunPhase::ViewCulling => self.world.run_view_culling(self.assets.as_mut())?,
             RunPhase::Modifiers => self.world.run_wave_modifiers(
                 self.assets.as_mut(),
                 sync,
                 &mut self.interpreter.random,
             )?,
-            RunPhase::ClipOut => {
-                let Self {
-                    world,
-                    assets,
-                    interpreter,
-                    ..
-                } = self;
-                world.run_clip_out(assets.as_mut(), interpreter)?;
-            }
+            RunPhase::CharaDisp => self.world.run_chara_disp(&mut self.interpreter),
             RunPhase::BattleVisualTail => self.world.battle_myopia_cure_run()?,
             RunPhase::Sync | RunPhase::Script | RunPhase::Sound | RunPhase::Publication => {}
         }
@@ -5782,19 +5807,7 @@ impl PlaybackSession {
             // alive. No gameplay task receives a zero delta: its Run is skipped.
             if simulation_held
                 && !(phase == RunPhase::BattleScene && self.world.in_game_pause.last_mask & 3 == 0)
-                && !matches!(
-                    phase,
-                    RunPhase::Sync
-                        | RunPhase::EquipmentEffects
-                        | RunPhase::ModelResources
-                        | RunPhase::Vibration
-                        | RunPhase::FormationPause
-                        | RunPhase::BattleVisuals
-                        | RunPhase::CharacterTails
-                        | RunPhase::ClipOut
-                        | RunPhase::BattleVisualTail
-                        | RunPhase::Publication
-                )
+                && !phase.runs_while_held()
             {
                 timer.charge(phase.stage());
                 continue;
@@ -7378,10 +7391,7 @@ fn presentation(
             dynamics_overrides: actor.dynamics_overrides,
             dynamics_applied: actor.dynamics_applied,
             face: actor.face,
-            waves: actor
-                .waves
-                .as_ref()
-                .map_or_else(Vec::new, |waves| waves.rows()),
+            waves: actors.wave_rows(actor.id),
             lens_flares: actor
                 .waves
                 .as_ref()

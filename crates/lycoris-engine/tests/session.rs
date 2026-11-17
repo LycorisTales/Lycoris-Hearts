@@ -87,14 +87,27 @@ fn the_run_order_is_explicit_and_publication_is_last() -> io::Result<()> {
             RunPhase::FormationPause,
             RunPhase::BattleVisuals,
             RunPhase::CharacterTails,
+            RunPhase::Projectors,
+            RunPhase::ViewCulling,
             RunPhase::Modifiers,
-            RunPhase::ClipOut,
+            RunPhase::CharaDisp,
             RunPhase::BattleVisualTail,
             RunPhase::Publication,
         ]
     );
-    assert_eq!(RUN_ORDER.len(), 22);
+    assert_eq!(RUN_ORDER.len(), 24);
     Ok(())
+}
+
+/// The kicker's culling (level 10) and the character display manager (level
+/// 12) keep running while the scene is paused, as the picture does; the
+/// projector (level 9) and modifier (level 11) tasks hold.
+#[test]
+fn view_culling_and_chara_disp_run_while_paused_and_projectors_and_modifiers_hold() {
+    assert!(RunPhase::ViewCulling.runs_while_held());
+    assert!(RunPhase::CharaDisp.runs_while_held());
+    assert!(!RunPhase::Projectors.runs_while_held());
+    assert!(!RunPhase::Modifiers.runs_while_held());
 }
 
 /// The established rate: tick N is due at `ceil(N * 1e9 / 60)` active

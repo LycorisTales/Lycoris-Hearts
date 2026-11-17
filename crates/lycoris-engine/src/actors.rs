@@ -344,6 +344,25 @@ pub struct Actor {
     /// The display manager's clip-out record, built at every mask-1 data
     /// attach and freed at detach.
     pub clip_out_list: Option<ClipOutList>,
+    /// The handler's last modifier status write to every mesh: 2 while a
+    /// clone of it lives, 0 once the last clone detaches. None keeps tree
+    /// creation's per-mesh modes.
+    #[serde(default)]
+    pub modifier_status: Option<u8>,
+    /// The handler's visibility writes that reached its particle engines, one
+    /// per engine node. A clone's engines start with the source's.
+    #[serde(default)]
+    pub engine_visibility: Vec<EngineVisibilityWrite>,
+}
+
+/// A visibility write the handler sent to an emitter's engine: the value
+/// stored and the bit 0x40 the write forced.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct EngineVisibilityWrite {
+    /// The emitter node, in the concatenated FSS order.
+    pub node: u32,
+    pub value: f32,
+    pub latch: bool,
 }
 
 /// One display-manager clip-out record.
@@ -896,6 +915,7 @@ impl Actor {
             + self.fix_objects.as_ref().map_or(0, |_| {
                 std::mem::size_of::<[crate::world::fix_object::FixObject; 4]>()
             })
+            + self.engine_visibility.capacity() * std::mem::size_of::<EngineVisibilityWrite>()
     }
 }
 
@@ -1494,6 +1514,8 @@ impl ActorStore {
                     root_draw_flags_6c: 0,
                     root_visibility_200: 1.0,
                     clip_out_list: None,
+                    modifier_status: None,
+                    engine_visibility: Vec::new(),
                 });
                 self.live = self.live.saturating_add(1);
                 self.creation_order
@@ -1732,6 +1754,9 @@ impl ActorStore {
         }
         if let Some(origin) = self.get_mut(source) {
             origin.clone_next = Some(clone_id);
+            // Cloning sets the source handler's modifier status 2: its meshes
+            // run their modifiers while hidden.
+            origin.modifier_status = Some(2);
         }
 
         let previous = self
@@ -1783,6 +1808,23 @@ impl ActorStore {
             }
         }
         Ok(CloneOutcome::Created(clone_id))
+    }
+
+    /// The wave grids a character's model draws: a clone's meshes hook onto
+    /// its source's modifier managers and draw the source's grids.
+    #[must_use]
+    pub fn wave_rows(&self, id: ActorId) -> Vec<crate::wave_modifier::WavePresentation> {
+        let Some(actor) = self.get(id) else {
+            return Vec::new();
+        };
+        let owner = actor
+            .clone_of
+            .and_then(|source| self.get(source))
+            .unwrap_or(actor);
+        owner
+            .waves
+            .as_ref()
+            .map_or_else(Vec::new, |waves| waves.rows())
     }
 
     /// Every live clone of one source, in slot order.
@@ -1859,6 +1901,11 @@ impl ActorStore {
         // Keep the literal source-head store; do not repair a predecessor.
         if let Some(origin) = source.and_then(|source| self.get_mut(source)) {
             origin.clone_next = next;
+            // A detach that leaves the source with no clone head sets its
+            // modifier status 0.
+            if next.is_none() {
+                origin.modifier_status = Some(0);
+            }
         }
         self.detach_clone_animation(id);
         let Some(slot) = self.slots.get_mut(usize::from(id.index)) else {

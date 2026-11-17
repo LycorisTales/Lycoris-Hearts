@@ -19,6 +19,14 @@ fn dropping_wave() -> Arc<WaveLayout> {
             unmasked: true,
             mask: Arc::from(vec![0u32; 16]),
             seed: None,
+            tree: 0,
+            name: [0; 16],
+            category: 0,
+            node_type: 1,
+            instanced: false,
+            sphere: ([0.0; 3], 1.0),
+            static_world: None,
+            root: None,
         }],
         ..WaveLayout::default()
     })
@@ -60,8 +68,8 @@ fn wave_modifiers_draw_in_tree_creation_order() {
     let mut expected_random = random.clone();
     let mut first = world.actors.get(ids[1]).unwrap().waves.clone().unwrap();
     let mut second = world.actors.get(ids[0]).unwrap().waves.clone().unwrap();
-    first.run(1.0, &mut expected_random);
-    second.run(1.0, &mut expected_random);
+    first.run(1.0, &mut expected_random, &[]);
+    second.run(1.0, &mut expected_random, &[]);
 
     world
         .run_wave_modifiers(&mut super::super::NoAssets, 60.0, &mut random)

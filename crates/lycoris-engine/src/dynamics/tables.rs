@@ -149,7 +149,9 @@ pub struct ManagerSpec {
     pub constraints: Vec<ColliderSpec>,
     /// Run the IK after collision instead of before.
     pub ik_after_collision: bool,
-    /// Optional authored root node.
+    /// The manager's owning object, which the header names when its owner
+    /// byte is set: while that object's flags `& 0x59` are set, the manager's
+    /// Run snaps its joints and returns.
     pub root: Option<u32>,
 }
 

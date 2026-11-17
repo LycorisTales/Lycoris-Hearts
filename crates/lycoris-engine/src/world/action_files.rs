@@ -299,6 +299,11 @@ impl World {
             let next = self.actors.get(id).unwrap().clone_next;
             if let Some(origin) = self.actors.get_mut(source) {
                 origin.clone_next = next;
+                // A detach that leaves the source with no clone head sets its
+                // modifier status 0.
+                if next.is_none() {
+                    origin.modifier_status = Some(0);
+                }
             }
             let actor = self.actors.get_mut(id).unwrap();
             actor.clone_of = None;
@@ -308,6 +313,9 @@ impl World {
         actor.detach_move_collision_option_classes()?;
         // The character's root object survives the handler with its draw flags.
         actor.retain_root_draw_flags();
+        // The handler's meshes and engines go with it.
+        actor.modifier_status = None;
+        actor.engine_visibility.clear();
         actor.data_attached = false;
         // Detaching the character's data frees the clip-out record.
         actor.clip_out_list = None;

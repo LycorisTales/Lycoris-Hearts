@@ -503,36 +503,6 @@ pub fn request_depth(
     Some(largest)
 }
 
-/// The kicker's culling inputs for map objects this Run.
-struct MapCulling {
-    planes: lycoris_core::frustum::FrustumPlanes,
-    camera: super::occlusion::OcclusionCamera,
-    listed: Vec<super::occlusion::ListedOccluder>,
-    nearest: f32,
-}
-
-impl MapCulling {
-    /// View-frustum culling (the authored FPS sphere through the object's
-    /// world, as `cull_character_meshes` tests a character mesh), then
-    /// occlusion culling for a sphere the frustum kept. A sphere whose
-    /// arithmetic fails is kept, as the clip-out walk keeps it.
-    fn culled(&self, world: &crate::dynamics::Matrix, mesh: &DepthMesh) -> bool {
-        use lycoris_core::frustum::SphereFrustumClass;
-        let Ok((centre, radius)) =
-            lycoris_core::frustum::world_sphere(world, mesh.authored_centre, mesh.authored_radius)
-        else {
-            return false;
-        };
-        match self.planes.classify_sphere(centre, radius) {
-            Ok(SphereFrustumClass::Outside) => true,
-            Ok(_) => {
-                super::occlusion::hidden(&self.listed, self.nearest, &self.camera, centre, radius)
-            }
-            Err(_) => false,
-        }
-    }
-}
-
 /// A map mesh's hidden bit (0x40) from its map's first tree; only that
 /// tree's meshes are its objects. A tree that cannot answer keeps the mesh.
 fn map_mesh_hidden(
@@ -632,7 +602,9 @@ impl super::World {
             return surfaces;
         }
         let mut carry = CarryState::default();
-        let culling = self.auto_focus_map_culling(assets);
+        // The kicker's culling, which the port does not run for every map
+        // object otherwise.
+        let culling = self.object_culling(assets);
         self.auto_focus_map_surfaces(assets, blocks, culling.as_ref(), &mut carry, &mut surfaces);
         self.auto_focus_actor_surfaces(assets, blocks, &mut carry, &mut surfaces);
         self.auto_focus_particle_surfaces(
@@ -664,46 +636,6 @@ impl super::World {
         }
     }
 
-    /// The kicker's culling for map objects, which the port does not run
-    /// for them otherwise: the view frustum's planes (the frame's camera
-    /// matrix planes as `clip_out_planes`) and the occluder list (built over
-    /// every attached tree's occluders in slot order).
-    fn auto_focus_map_culling(
-        &mut self,
-        assets: &mut dyn super::EventAssets,
-    ) -> Option<MapCulling> {
-        let planes = self.clip_out_planes()?;
-        let frame = self.camera_system.frame?;
-        let shift = self.map.root_position_before_animation();
-        let maps: Vec<(usize, u32)> = self
-            .map
-            .slots
-            .slots()
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, entry)| entry.resource.map(|resource| (slot, resource.map)))
-            .collect();
-        let mut occluders = Vec::new();
-        for (slot, map) in maps {
-            if let Ok(Some(package)) = assets.map_scene_package(map) {
-                super::occlusion::tree_occluders(
-                    &package,
-                    shift.filter(|_| slot == 0),
-                    &mut occluders,
-                );
-            }
-        }
-        let (low, high) = self.shown_window(frame.viewport_290, frame.viewport_2a0);
-        let camera = super::occlusion::OcclusionCamera::new(&frame.world, low, high, frame.scale_x);
-        let (listed, nearest) = super::occlusion::make_occluder_list(&occluders, &camera);
-        Some(MapCulling {
-            planes,
-            camera,
-            listed,
-            nearest,
-        })
-    }
-
     /// Every attached map tree's mesh nodes (attaching hands every slot to the
     /// object manager). The displayed map's first tree takes the
     /// provider's animated node worlds, its background manager's alphas,
@@ -713,7 +645,7 @@ impl super::World {
         &mut self,
         assets: &mut dyn super::EventAssets,
         blocks: &[BlockBounds],
-        culling: Option<&MapCulling>,
+        culling: Option<&super::occlusion::ObjectCulling>,
         carry: &mut CarryState,
         out: &mut Vec<Surface>,
     ) {
@@ -755,23 +687,7 @@ impl super::World {
             };
             let displayed = self.map.displayed == Some(map);
             let animated = if displayed {
-                // A copy of the pose state: the query must not move the map's
-                // own retained channels.
-                let mut scratch = self.map.background_pose.clone();
-                let frame = self.map.animation.evaluated_frame();
-                match self.map.background_phase() {
-                    Ok(day) => assets
-                        .background_node_worlds(
-                            map,
-                            frame,
-                            day,
-                            &self.map.object_animation.frames,
-                            &mut scratch,
-                        )
-                        .ok()
-                        .flatten(),
-                    Err(_) => None,
-                }
+                self.map_tree0_node_worlds(assets, map)
             } else {
                 None
             };
@@ -837,7 +753,9 @@ impl super::World {
                     }
                 };
                 // Frustum and occlusion culling set the culled bit (0x10).
-                if culling.is_some_and(|culling| culling.culled(&world, mesh)) {
+                if culling.is_some_and(|culling| {
+                    culling.culled(&world, mesh.authored_centre, mesh.authored_radius)
+                }) {
                     continue;
                 }
                 // A colour-rate alpha below 1 extends the transparency, and
@@ -963,10 +881,7 @@ impl super::World {
                 continue;
             };
             let specified_camera = actor.specified_camera.is_some();
-            let waves = actor
-                .waves
-                .as_ref()
-                .map_or_else(Vec::new, |waves| waves.rows());
+            let waves = self.actors.wave_rows(id);
             // Per mesh: culled by the last frustum/occlusion culling (the
             // clip-out list's bits), and VU 0x0F.y from the object's
             // combined colour-rate alpha.

@@ -84,6 +84,7 @@ pub mod camp_status_lists;
 pub mod camp_window_status;
 pub mod card_cursor_layout;
 pub mod chara_put_groups;
+mod character_engine_flags;
 mod character_halt;
 mod clip_out;
 pub mod clock;
@@ -140,7 +141,7 @@ mod native_bgm;
 mod native_save;
 mod normal_save;
 pub mod object_registration;
-mod occlusion;
+pub(crate) mod occlusion;
 mod p10_digest;
 #[cfg(test)]
 #[path = "../tests/unit/world/p10_eye_rng_tests.rs"]
@@ -5786,13 +5787,37 @@ impl World {
         Ok(())
     }
 
+    /// The projector manager, a level-9 task ahead of the kicker's culling and
+    /// the level-11 modifier managers, for the data map's tree; a tree with
+    /// no projector has none.
+    pub(crate) fn run_map_projectors_task(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+    ) -> io::Result<()> {
+        let Some(map) = self.map.data_map() else {
+            return Ok(());
+        };
+        if let Some(pack) = assets.map_display_pack(map)?
+            && !pack.projectors.is_empty()
+        {
+            self.map.object_display.attach(Arc::clone(&pack));
+            self.run_map_projectors(assets, map, &pack, sync);
+        }
+        Ok(())
+    }
+
     /// The level-11 modifier-manager tasks of the displayed map tree and every
     /// character model, in task-list order: each tree's managers are appended
     /// when it is created and the task list walks them oldest first, so the
     /// order is the trees' creation order (`task_serial`). The run gates: the
-    /// hooked polygon object's modifier flag is set for every built mesh, the
-    /// global disable switch is never set, the mode is only ever 0 or 2, and
-    /// mode 2 runs a hidden (flags `& 0x59`) object.
+    /// hooked polygon object's modifier flag is set for every built mesh and
+    /// the global disable switch is never set. A mesh whose flags `& 0x59`
+    /// are set skips its Run unless its mode is 2: tree creation sets 2 on a
+    /// mesh with modifiers that another mesh instances, and a character's
+    /// handler sets 2 on every mesh while a clone of it lives and 0 when the
+    /// last clone detaches. A clone hooks its meshes onto the source's
+    /// managers and runs none.
     pub(crate) fn run_wave_modifiers(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -5804,14 +5829,6 @@ impl World {
             Some(map) => assets.map_display_pack(map)?,
             None => None,
         };
-        // The projector manager is a level-9 task, ahead of the
-        // level-11 modifier managers; a tree with no projector has none.
-        if let (Some(map), Some(pack)) = (self.map.data_map(), &pack)
-            && !pack.projectors.is_empty()
-        {
-            self.map.object_display.attach(Arc::clone(pack));
-            self.run_map_projectors(assets, map, pack, sync);
-        }
         if let Some(pack) = &pack {
             if !pack.waves.lens_flares.is_empty() {
                 self.map.object_display.attach(Arc::clone(pack));
@@ -5834,6 +5851,10 @@ impl World {
             tasks.push((self.map.object_display.modifier_task, None));
         }
         for actor in self.actors.iter() {
+            // A clone's meshes draw the source's grids.
+            if actor.clone_of.is_some() {
+                continue;
+            }
             if let Some(waves) = &actor.waves {
                 tasks.push((waves.task_serial, Some(actor.id)));
             }
@@ -5845,32 +5866,174 @@ impl World {
                     let Some(pack) = &pack else {
                         continue;
                     };
-                    if !pack.waves.owners.is_empty()
-                        && self.map.visibility.display(0) != Some(false)
-                    {
-                        self.map.object_display.run_waves(sync / 60.0, random);
+                    if pack.waves.owners.is_empty() {
+                        continue;
                     }
+                    let skip = self.map_wave_skip(assets, pack);
+                    let display = &mut self.map.object_display;
+                    display.run_waves(sync / 60.0, random, &skip);
                 }
                 Some(id) => {
-                    // Cloning sets the source's modifier status 2 while
-                    // a clone of it lives; a hidden model then still runs.
-                    let cloned = self.actors.iter().any(|other| other.clone_of == Some(id));
-                    let Some(actor) = self.actors.get_mut(id) else {
+                    let Some(actor) = self.actors.get(id) else {
                         continue;
                     };
-                    if !actor.anim.data_attached() {
+                    let Some(waves) = actor.waves.as_ref() else {
+                        continue;
+                    };
+                    if !actor.anim.data_attached() || waves.layout.owners.is_empty() {
                         continue;
                     }
-                    if !actor.render.drawn(actor.data_attached) && !cloned {
-                        continue;
-                    }
-                    if let Some(waves) = actor.waves.as_mut() {
-                        waves.run(sync / 60.0, random);
+                    let skip = self.actor_wave_skip(assets, id);
+                    if let Some(actor) = self.actors.get_mut(id)
+                        && let Some(waves) = actor.waves.as_mut()
+                    {
+                        waves.run(sync / 60.0, random, &skip);
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Each map wave owner's mesh bits as the modifier gate reads them: 0x01
+    /// from the slot's no-render and zone writes, 0x08 from its LOD group,
+    /// 0x10 as the last culling walk left it and 0x40 from slot 0's first
+    /// tree. Only first-tree meshes are that tree's objects; a tree that
+    /// cannot answer leaves 0x08 and 0x40 clear.
+    pub(super) fn map_wave_flags(
+        &self,
+        assets: &mut dyn EventAssets,
+        pack: &map_display::Pack,
+    ) -> Vec<u8> {
+        let map = pack.map;
+        let owners = &pack.waves.owners;
+        let first_tree = owners.iter().any(|owner| owner.tree == 0);
+        let slot0 = if first_tree {
+            self.slot0_tree_for_reading(assets)
+                .ok()
+                .flatten()
+                .filter(|(tree_map, _)| *tree_map == map)
+                .map(|(_, tree)| tree)
+        } else {
+            None
+        };
+        let lod_tree = match &slot0 {
+            Some(tree) => Some(Arc::clone(tree)),
+            None if first_tree => assets.background_visibility_tree(map).ok().flatten(),
+            None => None,
+        };
+        let reads_animation = slot0.as_ref().is_some_and(|tree| {
+            owners
+                .iter()
+                .any(|owner| owner.tree == 0 && tree.needs_inputs(owner.mesh.node as u32))
+        });
+        let inputs = if reads_animation {
+            self.visibility_inputs(assets, map).unwrap_or_default()
+        } else if slot0.is_some() {
+            background::VisibilityInputs {
+                rates: self.object_visibility_rates(map),
+                ..background::VisibilityInputs::default()
+            }
+        } else {
+            background::VisibilityInputs::default()
+        };
+        let state = &self.map.object_visibility;
+        owners
+            .iter()
+            .enumerate()
+            .map(|(index, owner)| {
+                let mut flags = 0;
+                if self.map.visibility.object_no_render(
+                    0,
+                    &owner.name,
+                    owner.category,
+                    owner.node_type,
+                ) {
+                    flags |= 0x01;
+                }
+                if owner.tree == 0 {
+                    let node = owner.mesh.node as u32;
+                    if lod_tree
+                        .as_deref()
+                        .is_some_and(|tree| self.lod_member_hidden(map, tree, node))
+                    {
+                        flags |= 0x08;
+                    }
+                    if slot0.as_deref().is_some_and(|tree| {
+                        matches!(tree.hidden_40(node, false, &inputs, state, map), Ok(true))
+                    }) {
+                        flags |= 0x40;
+                    }
+                }
+                if self.map.object_display.wave_culled.get(index) == Some(&true) {
+                    flags |= 0x10;
+                }
+                flags
+            })
+            .collect()
+    }
+
+    /// Each map wave owner that skips its Run: a mesh with `flags & 0x59`,
+    /// unless another mesh instances it.
+    fn map_wave_skip(&self, assets: &mut dyn EventAssets, pack: &map_display::Pack) -> Vec<bool> {
+        self.map_wave_flags(assets, pack)
+            .into_iter()
+            .zip(&pack.waves.owners)
+            .map(|(flags, owner)| !owner.instanced && flags & 0x59 != 0)
+            .collect()
+    }
+
+    /// Each wave owner of a character model that skips its Run. Mode 2 runs a
+    /// hidden mesh: the handler's last modifier status, or before any, tree
+    /// creation's mode for an instanced mesh. Otherwise the mesh's
+    /// `flags & 0x59` skips it; a mesh whose bits cannot be read runs.
+    fn actor_wave_skip(&mut self, assets: &mut dyn EventAssets, id: ActorId) -> Vec<bool> {
+        let Some(actor) = self.actors.get(id) else {
+            return Vec::new();
+        };
+        let status = actor.modifier_status;
+        let Some(layout) = actor.waves.as_ref().map(|waves| Arc::clone(&waves.layout)) else {
+            return Vec::new();
+        };
+        let mut skip = Vec::with_capacity(layout.owners.len());
+        for owner in &layout.owners {
+            let mode_2 = match status {
+                Some(status) => status == 2,
+                None => owner.instanced,
+            };
+            if mode_2 {
+                skip.push(false);
+                continue;
+            }
+            let flags = match self.actor_wave_mesh(assets, id, owner) {
+                Some(node) => self.character_object_flags(assets, id, node).unwrap_or(0),
+                None => 0,
+            };
+            skip.push(flags & 0x59 != 0);
+        }
+        skip
+    }
+
+    /// The handler object of a wave owner's mesh: a first-tree mesh's node is
+    /// its own, another tree's is found through the model's layout.
+    fn actor_wave_mesh(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        owner: &crate::wave_modifier::WaveOwner,
+    ) -> Option<usize> {
+        use crate::animation_driver::AnimationDriver;
+        if owner.tree == 0 {
+            return Some(owner.mesh.node);
+        }
+        let prepared = AnimationDriver::prepare_colour_model(&mut self.actors, assets, id);
+        prepared.ok()?;
+        let model = self.actors.get(id)?.animation.colours.as_ref()?;
+        model
+            .layout
+            .nodes
+            .iter()
+            .position(|node| node.object == owner.mesh)
     }
 
     /// A model whose tree the attach could not build with the shared Random
@@ -5898,7 +6061,7 @@ impl World {
                 .as_ref()
                 .is_some_and(|waves| waves.disk == file.disk && waves.selector == selector);
             if !current {
-                self.actor_tree_created(assets, id, random)?;
+                self.build_actor_tree(assets, id, random)?;
             }
         }
         Ok(())
@@ -6568,6 +6731,7 @@ impl World {
                     self.actor_particle_trees_stage(assets)?;
                     self.run_actor_particle_camera_frames()?;
                     self.map_particle_frames(assets)?;
+                    self.sync_character_engine_flags(assets);
                     self.particles_stage(
                         sync,
                         interpreter

@@ -74,6 +74,24 @@ fn an_armed_character_halts_off_screen_and_resumes_in_view() -> io::Result<()> {
     Ok(())
 }
 
+/// The kicker's culling (level 10) and the character display manager (level
+/// 12) are separate phases, with the modifiers between them: culling alone
+/// enters no clip-out, the display manager's own Run does.
+#[test]
+fn view_culling_leaves_clip_out_to_the_display_manager() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let id = listed(&mut world, 1062, false)?;
+    let mut interpreter = Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(9),
+    );
+    world.run_view_culling(&mut NoAssets)?;
+    assert!(!world.actors.get(id).unwrap().render.clip_out);
+    world.run_chara_disp(&mut interpreter);
+    assert!(world.actors.get(id).unwrap().render.clip_out);
+    Ok(())
+}
+
 struct OneMeshModel;
 
 impl EventAssets for OneMeshModel {

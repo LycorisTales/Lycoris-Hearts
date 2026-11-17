@@ -1293,6 +1293,24 @@ impl World {
 // Dynamics and particles
 // ---------------------------------------------------------------------------
 
+/// Bit i set: manager i's owning object has `flags & 0x59`. A manager with no
+/// owner, or whose owner's bits cannot be read, runs.
+pub(super) fn hidden_manager_mask(
+    owners: &[Option<u32>],
+    mut flags: impl FnMut(u32) -> io::Result<u16>,
+) -> u64 {
+    let mut mask = 0u64;
+    for (index, owner) in owners.iter().enumerate().take(64) {
+        let Some(node) = *owner else {
+            continue;
+        };
+        if flags(node).is_ok_and(|bits| bits & 0x59 != 0) {
+            mask |= 1u64 << index;
+        }
+    }
+    mask
+}
+
 impl World {
     pub(super) fn dynamics_stage(
         &mut self,
@@ -1353,6 +1371,26 @@ impl World {
                     }
                 }
             }
+            // A manager whose header names an owning object reads that
+            // object's draw bits.
+            let owned = self
+                .actors
+                .get(id)
+                .and_then(|actor| actor.dynamics.as_ref())
+                .is_some_and(|rig| rig.rig.manager_owners().any(|owner| owner.is_some()));
+            let hidden_managers = if owned {
+                let owners: Vec<Option<u32>> = self
+                    .actors
+                    .get(id)
+                    .and_then(|actor| actor.dynamics.as_ref())
+                    .map(|rig| rig.rig.manager_owners().collect())
+                    .unwrap_or_default();
+                hidden_manager_mask(&owners, |node| {
+                    self.character_object_flags(assets, id, node as usize)
+                })
+            } else {
+                0
+            };
             let Some(actor) = self.actors.get_mut(id) else {
                 continue;
             };
@@ -1430,10 +1468,7 @@ impl World {
                         root,
                         command_serial: *dynamics_blend_serial,
                         strong_frames: *dynamics_blend_frames,
-                        // The owning object's draw bits `& 0x59` are its halt word. This
-                        // session owns no such object, so nothing halts and the
-                        // solver's halt arm is unreachable rather than guessed at.
-                        halted: false,
+                        hidden_managers,
                     },
                     &emitters,
                     self.particles.random_mut(),

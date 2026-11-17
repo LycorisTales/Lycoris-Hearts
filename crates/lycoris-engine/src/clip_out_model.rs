@@ -66,7 +66,7 @@ impl ClipOutModel {
 
 /// The sphere a polygon object carries for a mesh node: its SPF source's FPS
 /// body, or the (0, 0, 0, 1e6) default when there is none.
-fn mesh_sphere(
+pub(crate) fn mesh_sphere(
     tree: &lycoris_formats::ssf::Tree<'_>,
     index: usize,
     segments: &[lycoris_formats::chain::Segment<'_>],
