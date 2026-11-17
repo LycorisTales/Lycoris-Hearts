@@ -167,11 +167,6 @@ fn volume_point(
 ) -> Option<Vector> {
     let extent = parameters.extent;
     let k = parameters.falloff;
-    if k != 0.0 && !matches!(parameters.volume, Volume::Point) {
-        diagnostics.push(Diagnostic::HostApproximation {
-            function: Approximation::FastExp,
-        });
-    }
     Some(match parameters.volume {
         Volume::Point => [0.0; 4],
 
