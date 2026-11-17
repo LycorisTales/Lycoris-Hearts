@@ -169,7 +169,7 @@ fn a_receiving_record_gets_a_projector_submission_over_its_triangles() {
         zmsk: Some(false),
         lit: true,
         second_pass: false,
-        sphere_map: false,
+        uv_source: UvSource::Stored,
         shadow: false,
         screen_locked: false,
         colour_sum: 0.0,

@@ -7,7 +7,7 @@ use lycoris_render::{
     blend::{self, BlendMode},
     bucket,
     near_clip::{self, ClipPolicy, ClipRecord, ClipScratch, RecordDiagnostic},
-    paint::{DepthPolicy, DrawItem, PaintList},
+    paint::{DepthPolicy, DrawItem, PaintList, UvSource},
     particle_draw::{self, EngineDraw},
     scene,
     view::{GameCamera, ScreenPlacement},
@@ -237,10 +237,12 @@ pub const COLOUR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Depth/stencil format, shared with the shadow passes.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// Bytes one scene vertex occupies: position, UV, GS colour bytes, flags, the
-/// posed world normal used by selector 8's sphere-map second pass, and the UV
-/// box of the vertex's island (`uv_islands`).
+/// posed world normal used by the sphere-map second passes, and the UV box of
+/// the vertex's island (`uv_islands`).
 const VERTEX_STRIDE_BYTES: usize = 56;
-/// Where a vertex's UV-island box sits: after the normal.
+/// Where a vertex's UV-island box sits: after the normal. A sphere-map vertex
+/// has no island; for the object-eye shader these lanes carry the object's
+/// world origin with w = 1 instead.
 const ISLAND_LANE_OFFSET: usize = 40;
 const VERTEX_STRIDE: u64 = VERTEX_STRIDE_BYTES as u64;
 /// Where the four GS colour bytes sit inside one scene vertex: after the
@@ -256,8 +258,9 @@ const FLAG_PREMULTIPLY: u32 = 2;
 const FLAG_ALPHA_TEST: u32 = 4;
 
 const FLAG_FOGGED: u32 = 8;
-/// Second-pass selector 8: generate UVs from the posed world position/normal
-/// and the camera eye in the vertex shader.
+/// The sphere-map second passes: generate UVs from the posed world normal and
+/// the camera eye in the vertex shader, reflecting the direction from each
+/// vertex, or from the object's origin, to the eye.
 const FLAG_SPHERE_MAP: u32 = 16;
 /// Apply the GS's integer source-term truncation before additive blending.
 const FLAG_GS_ADD_TRUNCATE: u32 = 32;
@@ -770,7 +773,7 @@ struct SceneItem {
     /// Material packet's qualified TEX1_1 carry, checked when the persistence filter
     /// consumes the preceding GS state. Inspection can retain unknown packets.
     tex1_1: Result<Option<u64>, String>,
-    /// The selector-8 second pass whose UVs are generated from the camera.
+    /// A sphere-map second pass, whose UVs are generated from the camera.
     /// Retained separately from the shader flag for the sphere-only boundary
     /// control that distinguished the first Queen camera case.
     sphere_map: bool,
@@ -1196,7 +1199,7 @@ fn build_particle_content(
             zmsk: Some(draw.zmsk.unwrap_or(state.zmsk)),
             lit: false,
             second_pass: false,
-            sphere_map: false,
+            uv_source: UvSource::Stored,
             shadow: false,
             screen_locked: draw.screen_locked,
             colour_sum: 0.0,
@@ -4725,7 +4728,7 @@ impl ScenePass {
     ///
     /// `camera` is the game camera the frame is drawn with, or `None` for the
     /// inspection orbit. It selects the near-plane policy ([`clip_policy`]) and
-    /// the eye shared by the depth key and selector-8 sphere-map submissions.
+    /// the eye shared by the depth key and the sphere-map submissions.
     pub fn prepare(
         &self,
         queue: &wgpu::Queue,
@@ -9515,7 +9518,7 @@ fn projector_pass_submission(
     paint.blend = pass.state.blend;
     paint.textured = true;
     paint.second_pass = true;
-    paint.sphere_map = false;
+    paint.uv_source = UvSource::Stored;
     paint.name = paint.name.map(|name| format!("{name}p"));
     Some((
         submission,
@@ -10309,7 +10312,7 @@ fn build_plan(
         // included. Shadow records take their mode from their own shadow
         // object instead (projected: node `+0x90`).
         key.destination_alpha = !item.shadow && node_destination_alpha_test(node);
-        let flags = submission_shader_flags(key, options.alpha_test, item.sphere_map)
+        let flags = submission_shader_flags(key, options.alpha_test, item.uv_source.sphere_map())
             | if screen_capture {
                 FLAG_SCREEN_CAPTURE
             } else {
@@ -11800,10 +11803,15 @@ fn write_item_rows<const PROBE: bool>(
         }
 
         let normals = mesh.geometry.normals.as_deref().unwrap_or(&[]);
-        if item.sphere_map && normals.len() != count {
+        if item.uv_source.sphere_map() && normals.len() != count {
             return Err(other(
                 "sphere-map second pass has no complete posed world-normal stream",
             ));
+        }
+        if let UvSource::Block(block) = &item.uv_source
+            && block.len() != count
+        {
+            return Err(other("second UV block length differs from the record"));
         }
         let shade_started = detail_started.map(|_| std::time::Instant::now());
         let shade = match object_states.get(instance_index).and_then(Option::as_ref) {
@@ -12056,7 +12064,7 @@ fn write_item_rows<const PROBE: bool>(
             .map_err(other)?;
         // One vertex assembled in a fixed-size array and appended once. The
         // posed world normal follows the pre-existing position, UV, colour and
-        // flag lanes; only a selector-8 second pass reads it.
+        // flag lanes; only a sphere-map second pass reads it.
         // The package's world-space box, folded into the same pass: the same
         // `min`/`max` over the same points in the same order, without a second
         // walk of the positions just written.
@@ -12064,11 +12072,29 @@ fn write_item_rows<const PROBE: bool>(
             .bounds
             .unwrap_or(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]));
         let mut vertex_flags = resolved_vertex_flags(submission.flags, object_fogged);
+        // The second-UV shader's block replaces the coordinates pass A drew.
+        let block = match &item.uv_source {
+            UvSource::Block(block) => Some(block),
+            _ => None,
+        };
+        // The object-eye sphere map reflects the direction to the eye from the
+        // origin of the matrix the record is drawn with.
+        let object_origin = if matches!(item.uv_source, UvSource::SphereObjectEye) {
+            let world = instance
+                .attachment
+                .and_then(|source| node_matrix.get(&(source.tree_segment, source.node)))
+                .unwrap_or(&root);
+            Some([world[0][3], world[1][3], world[2][3], 1.0])
+        } else {
+            None
+        };
         // Stored UVs only: sphere-map, projector and screen-capture taps take
-        // their coordinates elsewhere, and a texture shift may move part of a
-        // record's UVs off the ones its island boxes measure.
+        // their coordinates elsewhere, and a texture shift or a second UV
+        // block may move part of a record's UVs off the ones its island boxes
+        // measure.
         let island = if filtered
             && uv_scratch.is_empty()
+            && block.is_none()
             && vertex_flags & FLAG_TEXTURED != 0
             && vertex_flags & (FLAG_SPHERE_MAP | FLAG_PROJECTOR | FLAG_SCREEN_CAPTURE) == 0
         {
@@ -12099,6 +12125,9 @@ fn write_item_rows<const PROBE: bool>(
                     .copied()
                     .unwrap_or([0.0; 2]),
             };
+            let uv = block
+                .and_then(|block| block.get(vertex).copied())
+                .unwrap_or(uv);
             let colour = colours
                 .get(vertex)
                 .ok_or_else(|| other("record colour index out of range"))?;
@@ -12117,7 +12146,10 @@ fn write_item_rows<const PROBE: bool>(
             for (slot, value) in word[28..40].as_chunks_mut::<4>().0.iter_mut().zip(normal) {
                 *slot = value.to_le_bytes();
             }
-            if let Some(bounds) = island.and_then(|island| island.bounds(record_index, vertex)) {
+            let lanes = island
+                .and_then(|island| island.bounds(record_index, vertex))
+                .or(object_origin);
+            if let Some(bounds) = lanes {
                 for (slot, value) in word[ISLAND_LANE_OFFSET..ISLAND_LANE_OFFSET + 16]
                     .as_chunks_mut::<4>()
                     .0
@@ -12164,7 +12196,7 @@ fn write_item_rows<const PROBE: bool>(
                 key: submission.key,
                 material: submission.material,
                 tex1_1: submission.tex1_1.clone(),
-                sphere_map: item.sphere_map,
+                sphere_map: item.uv_source.sphere_map(),
                 multipass_target: submission.multipass_target,
                 shadow: item.shadow,
                 vertex_base,
@@ -13086,7 +13118,7 @@ pub fn camera_eye(camera: &GameCamera) -> [f32; 3] {
 ///
 /// The orbit has a direction and fitted extent but no perspective origin. This
 /// places an eye far behind the fitted centre along its current view direction,
-/// so both the established depth key and selector-8 reflection respond to each
+/// so both the established depth key and the sphere-map reflection respond to each
 /// orbit rotation without inventing a package-space camera.
 fn inspection_eye(center: [f32; 3], view_rows: &[[f32; 4]; 4]) -> io::Result<[f32; 3]> {
     let row = view_rows.get(2).ok_or_else(|| other("view has no row 2"))?;
@@ -13618,7 +13650,7 @@ fn standalone_items(
                 zmsk: state.map(|state| state.zmsk),
                 lit: false,
                 second_pass: false,
-                sphere_map: false,
+                uv_source: UvSource::Stored,
                 shadow: false,
                 screen_locked: false,
                 colour_sum: 0.0,

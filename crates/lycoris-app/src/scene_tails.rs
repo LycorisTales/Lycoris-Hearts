@@ -77,7 +77,7 @@ pub(super) fn append_content(
             zmsk: Some(draw.transparent_mode != 0),
             lit: false,
             second_pass: false,
-            sphere_map: false,
+            uv_source: UvSource::Stored,
             shadow: false,
             screen_locked: false,
             colour_sum: 0.0,

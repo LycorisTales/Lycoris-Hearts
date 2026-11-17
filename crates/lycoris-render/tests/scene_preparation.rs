@@ -7,7 +7,7 @@ use lycoris_formats::chain;
 use lycoris_render::{
     blend::BlendMode,
     bucket,
-    paint::DepthPolicy,
+    paint::{DepthPolicy, UvSource},
     scene::{self, BuildOptions},
 };
 use std::io;
@@ -30,9 +30,13 @@ struct RecordSpec {
     zmsk: bool,
     texture_id: u32,
     slot_b: Option<SlotBSpec>,
-    /// VU quad 5 lane x of the batch header, when the fixture needs one.
-    shader_selector: Option<i32>,
+    /// The batch header's add-shader chain (VU quad 5) and each lane's
+    /// parameter address (quad 4), when the fixture needs a header.
+    chain: Option<([i16; 4], [i16; 4])>,
+    /// A `V2-16` block uploaded to this VU address after the positions.
+    uv_block: Option<(u16, Vec<[i16; 2]>)>,
     positions: Vec<[i16; 3]>,
+    normals: Option<Vec<[i16; 3]>>,
     colours: Option<Vec<[u8; 4]>>,
 }
 
@@ -74,6 +78,7 @@ struct NodeSpec {
 
 const RECORD_STRIDE: usize = 0x400;
 const POSITION_PACKET: usize = 0x140;
+const NORMAL_PACKET: usize = 0x1a0;
 const COLOUR_PACKET: usize = 0x200;
 
 fn put_u16(data: &mut [u8], at: usize, value: u16) -> io::Result<()> {
@@ -147,11 +152,17 @@ fn build_mesh(spec: &MeshSpec) -> io::Result<Vec<u8>> {
         put_u32(&mut data, at + 0x6c, u32::from(record.zmsk))?;
         put_u16(&mut data, at + 0xc0, record.two_sided)?;
         put_u32(&mut data, at + 0xc8, record.texture_id)?;
-        if let Some(selector) = record.shader_selector {
-            // V4-32, six quads, destination 0. The record's fixed header fields
-            // occupy lanes in the same payload; quad 5 x is otherwise unused.
-            put_u32(&mut data, at, 0x6c06_0000)?;
-            put_u32(&mut data, at + 4 + 5 * 16, selector as u32)?;
+        if let Some((chain, parameters)) = record.chain {
+            // The retail batch header: V4-16, seven quads, destination 0. The
+            // record's fixed fields occupy lanes of the same payload, with quad
+            // 4 at +0x24 and quad 5 at +0x2C. The draw record follows as its
+            // own UNPACK to VU quad 7.
+            put_u32(&mut data, at, 0x6d07_0000)?;
+            for (lane, (parameter, selector)) in parameters.iter().zip(chain).enumerate() {
+                put_u16(&mut data, at + 0x24 + lane * 2, *parameter as u16)?;
+                put_u16(&mut data, at + 0x2c + lane * 2, selector as u16)?;
+            }
+            put_u32(&mut data, at + 0x3c, 0x6c0f_0007)?;
         }
         if let Some(slot_b) = record.slot_b {
             put_u32(&mut data, at + 0xc4, 1)?;
@@ -173,6 +184,40 @@ fn build_mesh(spec: &MeshSpec) -> io::Result<Vec<u8>> {
                     at + POSITION_PACKET + 4 + vertex * 6 + axis * 2,
                     *value as u16,
                 )?;
+            }
+        }
+        if let Some((address, pairs)) = &record.uv_block {
+            // V2-16 signed, unmasked, on the next word after the positions.
+            let block = at + POSITION_PACKET + ((4 + record.positions.len() * 6 + 3) & !3);
+            let pair_count = u32::try_from(pairs.len()).map_err(io::Error::other)?;
+            put_u32(
+                &mut data,
+                block,
+                0x6500_0000 | (pair_count << 16) | u32::from(*address),
+            )?;
+            for (vertex, pair) in pairs.iter().enumerate() {
+                for (lane, value) in pair.iter().enumerate() {
+                    put_u16(&mut data, block + 4 + vertex * 4 + lane * 2, *value as u16)?;
+                }
+            }
+        }
+        if let Some(normals) = &record.normals {
+            put_u16(
+                &mut data,
+                at + 0x1a,
+                u16::try_from(NORMAL_PACKET + 4).map_err(io::Error::other)?,
+            )?;
+            // V3-16 signed, unmasked.
+            let count = u32::try_from(normals.len()).map_err(io::Error::other)?;
+            put_u32(&mut data, at + NORMAL_PACKET, 0x6900_0000 | (count << 16))?;
+            for (vertex, normal) in normals.iter().enumerate() {
+                for (axis, value) in normal.iter().enumerate() {
+                    put_u16(
+                        &mut data,
+                        at + NORMAL_PACKET + 4 + vertex * 6 + axis * 2,
+                        *value as u16,
+                    )?;
+                }
             }
         }
         if let Some(colours) = &record.colours {
@@ -332,8 +377,10 @@ fn record(prim: u16, alpha: u32) -> RecordSpec {
         zmsk: false,
         texture_id: 7,
         slot_b: None,
-        shader_selector: None,
+        chain: None,
+        uv_block: None,
         positions: vec![[0, 0, 0], [16, 0, 0], [0, 16, 0]],
+        normals: None,
         colours: Some(vec![[128, 128, 128, 128]; 3]),
     }
 }
@@ -521,17 +568,9 @@ fn ties_in_the_total_order_resolve_on_node_then_record() -> io::Result<()> {
 fn build_package_is_the_concatenation_of_build_tree_over_its_trees() -> io::Result<()> {
     // Three trees, so a per-tree build has to get the *middle* one right and
     // not merely the first and last. Between them they exercise every list the
-    // build produces: drawn records, a second pass whose selector is unknown
-    // (a diagnostic), a node hidden at spawn and a shadow node.
-    let mut second_pass = record(0x055, 0x44);
-    second_pass.flags = blend_second_pass_flags();
-    second_pass.slot_b = Some(SlotBSpec {
-        texture_id: 9,
-        alpha: 0x44,
-        shading_model: 0,
-        prim: Some(0x055),
-        zmsk: false,
-    });
+    // build produces: drawn records, a second pass whose shader this build
+    // does not draw (a diagnostic), a node hidden at spawn and a shadow node.
+    let second_pass = chained([50, 0, 0, 0]);
     let first = [
         NodeSpec {
             name: "alpha",
@@ -693,6 +732,124 @@ fn shading_model_follows_the_active_draw_across_inherited_records() -> io::Resul
 fn blend_second_pass_flags() -> u16 {
     lycoris_render::blend::offsets::GEOMETRY_STATE_BLOCK
         | lycoris_render::blend::offsets::GEOMETRY_SECOND_PASS
+}
+
+/// A record drawn again through slot B (src-over, texture 9), running this
+/// add-shader chain, with a normal per vertex.
+fn chained(chain: [i16; 4]) -> RecordSpec {
+    let mut spec = record(0x055, 0x44);
+    spec.flags = blend_second_pass_flags();
+    spec.slot_b = Some(SlotBSpec {
+        texture_id: 9,
+        alpha: 0x44,
+        shading_model: 0,
+        prim: Some(0x055),
+        zmsk: false,
+    });
+    spec.chain = Some((chain, [101, 102, 103, 104]));
+    spec.normals = Some(vec![[0, 0, 4096]; 3]);
+    spec
+}
+
+fn prepare_one(spec: RecordSpec) -> io::Result<scene::ScenePreparation> {
+    prepare(
+        &[NodeSpec {
+            name: "body",
+            visibility: 1.0,
+            mesh: mesh(0, 0, vec![spec]),
+            ..NodeSpec::default()
+        }],
+        &BuildOptions::default(),
+    )
+}
+
+/// The second pass runs the first chain selector with a second-pass entry.
+/// The decompress and skinning shaders ahead of it shape only pass A, and a
+/// chain with no second-pass shader draws no second pass and reports nothing.
+#[test]
+fn second_pass_follows_the_first_second_pass_shader_in_the_chain() -> io::Result<()> {
+    // Decompress, skinning, then the stored-UV redraw (Cepheid's body).
+    let body = prepare_one(chained([8, 4, 16, 0]))?;
+    assert!(body.diagnostics.is_empty(), "{:?}", body.diagnostics);
+    let [first, second] = &body.list.items[..] else {
+        return Err(other("expected pass A and pass B"));
+    };
+    assert!(!first.second_pass);
+    assert!(second.second_pass);
+    assert_eq!(second.name.as_deref(), Some("body#0b"));
+    assert_eq!(second.uv_source, UvSource::Stored);
+    assert_eq!(second.blend, BlendMode::Alpha);
+    assert_eq!(second.texture.map(|texture| texture.reference[0]), Some(9));
+    assert_eq!(second.zmsk, Some(false));
+
+    // Skinning, then the redraw, with slot B's depth write masked.
+    let mut arch = chained([4, 16, 0, 0]);
+    if let Some(slot_b) = arch.slot_b.as_mut() {
+        slot_b.zmsk = true;
+    }
+    let arch = prepare_one(arch)?;
+    assert!(arch.diagnostics.is_empty(), "{:?}", arch.diagnostics);
+    assert_eq!(arch.list.len(), 2);
+    assert_eq!(arch.list.items[1].uv_source, UvSource::Stored);
+    assert_eq!(arch.list.items[1].zmsk, Some(true));
+
+    for chain in [[8, 4, 0, 0], [8, 4, 48, 0], [8, 0, 16, 0]] {
+        let once = prepare_one(chained(chain))?;
+        assert_eq!(once.list.len(), 1, "chain {chain:?}");
+        assert!(once.diagnostics.is_empty(), "chain {chain:?}");
+    }
+
+    // A second-pass shader this build does not draw is reported.
+    let unknown = prepare_one(chained([50, 0, 0, 0]))?;
+    assert_eq!(unknown.list.len(), 1);
+    assert_eq!(unknown.diagnostics.len(), 1);
+    assert_eq!(unknown.diagnostics[0].node_index, Some(0));
+    Ok(())
+}
+
+/// The two sphere-map shaders differ only in the direction they reflect, and
+/// both need a normal per vertex.
+#[test]
+fn sphere_map_second_passes_name_their_eye() -> io::Result<()> {
+    for (chain, expected) in [
+        ([8, 4, 28, 0], UvSource::SphereVertexEye),
+        ([8, 4, 22, 0], UvSource::SphereObjectEye),
+        ([22, 48, 44, 0], UvSource::SphereObjectEye),
+    ] {
+        let prepared = prepare_one(chained(chain))?;
+        assert!(prepared.diagnostics.is_empty(), "chain {chain:?}");
+        assert_eq!(prepared.list.len(), 2, "chain {chain:?}");
+        assert_eq!(
+            prepared.list.items[1].uv_source, expected,
+            "chain {chain:?}"
+        );
+    }
+    let mut bare = chained([8, 4, 22, 0]);
+    bare.normals = None;
+    let bare = prepare_one(bare)?;
+    assert_eq!(bare.list.len(), 1);
+    assert_eq!(bare.diagnostics.len(), 1);
+    Ok(())
+}
+
+/// The second-UV shader draws pass B with the block its own parameter lane
+/// addresses, converted as the stored UVs are.
+#[test]
+fn second_uv_pass_carries_the_block_its_parameter_names() -> io::Result<()> {
+    let mut face = chained([8, 4, 18, 0]);
+    face.uv_block = Some((103, vec![[4096, 2048], [-1024, 8192], [0, 1]]));
+    let face = prepare_one(face)?;
+    assert!(face.diagnostics.is_empty(), "{:?}", face.diagnostics);
+    assert_eq!(face.list.len(), 2);
+    assert_eq!(
+        face.list.items[1].uv_source,
+        UvSource::Block(vec![[1.0, 0.5], [-0.25, 2.0], [0.0, 1.0 / 4096.0]].into())
+    );
+    // Without the block there is nothing to draw pass B with.
+    let bare = prepare_one(chained([18, 0, 0, 0]))?;
+    assert_eq!(bare.list.len(), 1);
+    assert_eq!(bare.diagnostics.len(), 1);
+    Ok(())
 }
 
 #[test]

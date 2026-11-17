@@ -22,7 +22,7 @@ fn sphere_uv(point: [f32; 3], normal: [f32; 3], eye: [f32; 3]) -> [f32; 2] {
 /// path-1 ring. Positions/normals are Queen idle 1.25 with the independently
 /// solved +42.561-degree root heading; batch offsets name the native source.
 #[test]
-fn selector_8_matches_retained_ethereal_queen_gif_vertices() {
+fn selector_28_matches_retained_ethereal_queen_gif_vertices() {
     let eye = [0.0, -147.629_04, -400.0];
     let samples = [
         // GIF batch 0x14826, record 0, vertex 0.
@@ -81,6 +81,74 @@ fn selector_8_matches_retained_ethereal_queen_gif_vertices() {
             assert!(
                 error <= 5.12,
                 "native sample {index} lane {lane}: {error}/4096 exceeds the retained-ring maximum"
+            );
+        }
+    }
+}
+
+/// `rows` transposed, applied to `v`: the VU's column combination of quads.
+fn transposed(rows: [[f32; 3]; 3], v: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|lane| (0..3).map(|row| rows[row][lane] * v[row]).sum())
+}
+
+/// Second-pass selector 22 as VU1 runs it, from `references/quasar.p2s`'s VU1
+/// data memory: quad 72 is the eye's direction from the object's origin, in
+/// the object's frame, and quads 73-75 carry the reflection to the world. The
+/// vertex stage's object-eye form, one direction for every vertex from the
+/// object's origin to the eye, gives the same coordinates.
+#[test]
+fn selector_22_matches_quasar_vu1_object_eye_quads() {
+    let unit = |value: [f32; 3]| {
+        let length = value.iter().map(|lane| lane * lane).sum::<f32>().sqrt();
+        value.map(|lane| lane / length)
+    };
+    let dot = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+    // Quads 9-11: the object's rows, translation in w.
+    let object = [
+        [-9.974_466e-7, 0.173_648_12, 0.984_807_4, -48.447_273],
+        [5.215_406_8e-8, 0.984_807_9, -0.173_648_03, -46.285_336],
+        [-1.0, -1.192_093_2e-7, -1.013_278_5e-6, 0.000_128_165_28],
+    ];
+    // Quads 48-50: the view's rows, translation in w.
+    let view = [
+        [0.999_999_94, 0.0, 0.0, 0.0],
+        [0.0, 0.999_999_9, 0.0, 139.999_97],
+        [0.0, 0.0, 0.999_999_94, 759.999_94],
+    ];
+    let quad_72 = [0.990_502_7, -0.109_317_66, 0.083_391_66];
+    let quads_73_75 = [
+        [-9.974_47e-7, 5.215_406_8e-8, -1.0],
+        [0.173_648_2, 0.984_807_9, -1.192_093_2e-7],
+        [0.984_807_8, -0.173_648_03, -1.013_278_5e-6],
+    ];
+    let rotation = object.map(|row| [row[0], row[1], row[2]]);
+    let origin = object.map(|row| row[3]);
+    let view_rotation = view.map(|row| [row[0], row[1], row[2]]);
+    let eye = transposed(view_rotation, view.map(|row| -row[3]));
+    let offset: [f32; 3] = std::array::from_fn(|lane| eye[lane] - origin[lane]);
+    let local = transposed(rotation, offset);
+    for (lane, (got, native)) in unit(local).into_iter().zip(quad_72).enumerate() {
+        assert!((got - native).abs() < 1.0e-6, "quad 72 lane {lane}");
+    }
+    for normal in [
+        [0.0, 0.0, 1.0],
+        [0.6, 0.8, 0.0],
+        [-0.3, 0.4, 0.866],
+        [0.1, -0.95, 0.2],
+    ] {
+        let normal = unit(normal);
+        let along = dot(normal, quad_72);
+        let r: [f32; 3] = std::array::from_fn(|lane| 2.0 * along * normal[lane] - quad_72[lane]);
+        let v = transposed(quads_73_75, r);
+        let q = (8.0 - 8.0 * v[1]).sqrt();
+        let native = [(v[0] + 0.5 * q) / q, (v[2] + 0.5 * q) / q];
+        let world: [f32; 3] = std::array::from_fn(|lane| dot(rotation[lane], normal));
+        let got = sphere_uv(origin, world, eye);
+        for (lane, (got, native)) in got.into_iter().zip(native).enumerate() {
+            let error = (got - native).abs() * 4096.0;
+            assert!(
+                error <= 0.05,
+                "normal {normal:?} lane {lane}: {error}/4096 from the VU's"
             );
         }
     }

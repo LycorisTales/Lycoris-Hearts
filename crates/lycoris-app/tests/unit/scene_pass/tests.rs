@@ -527,7 +527,7 @@ fn item() -> DrawItem {
         zmsk: Some(false),
         lit: false,
         second_pass: false,
-        sphere_map: false,
+        uv_source: UvSource::Stored,
         shadow: false,
         screen_locked: false,
         colour_sum: 0.0,

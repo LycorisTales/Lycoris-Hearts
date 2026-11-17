@@ -186,6 +186,79 @@ pub fn record_uses_screen_uv(data: &[u8], record_offset: usize) -> io::Result<bo
     Ok(false)
 }
 
+/// Selectors with an entry in the polygonizer's second-pass add-shader table.
+/// Every other selector does nothing in the second pass.
+pub const SECOND_PASS_SHADERS: [i64; 16] = [
+    12, 14, 16, 18, 22, 24, 28, 30, 32, 34, 38, 42, 46, 50, 52, 54,
+];
+
+/// The record's second-pass shader and its quad-4 parameter address: the
+/// first quad-5 selector, in dispatch order, with a second-pass entry. A zero
+/// selector ends the chain, and a chain without such a selector draws no
+/// second pass.
+pub fn record_second_pass_shader(
+    data: &[u8],
+    record_offset: usize,
+) -> io::Result<Option<(i64, i64)>> {
+    let Some((offset, _, _)) = header_packet(data, record_offset)? else {
+        return Ok(None);
+    };
+    let Some(header) = lycoris_formats::vif::unpack(data, offset)? else {
+        return Ok(None);
+    };
+    for lane in 0..header.components.min(4) {
+        match header.integer(5, lane)? {
+            0 => break,
+            selector if SECOND_PASS_SHADERS.contains(&selector) => {
+                return Ok(Some((selector, header.integer(4, lane)?)));
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
+}
+
+/// The UV block the second-UV shader copies over the vertices' texture
+/// coordinates: `vertices` consecutive quads from VU address `parameter`,
+/// converted as the record's stored UVs are. `None` when the record uploads no
+/// complete, unmasked two-lane block there.
+pub fn record_second_uv_block(
+    data: &[u8],
+    record_offset: usize,
+    parameter: i64,
+    vertices: usize,
+) -> io::Result<Option<Vec<[f32; 2]>>> {
+    let Ok(address) = u16::try_from(parameter) else {
+        return Ok(None);
+    };
+    let Some((offset, base, count)) = packet_at_with_base(data, record_offset, address)? else {
+        return Ok(None);
+    };
+    let Some(packet) = lycoris_formats::vif::unpack(data, offset)? else {
+        return Ok(None);
+    };
+    let first = usize::from(address - base);
+    if packet.masked
+        || packet.components < 2
+        || first.checked_add(vertices).is_none_or(|end| end > count)
+    {
+        return Ok(None);
+    }
+    let values = packet.geometry_values(lycoris_formats::fps::UV_DIVISOR)?;
+    let mut uvs = Vec::new();
+    uvs.try_reserve_exact(vertices).map_err(io::Error::other)?;
+    for vector in first..first + vertices {
+        let lane = |component: usize| {
+            values
+                .get(vector * packet.components + component)
+                .copied()
+                .ok_or_else(|| invalid("second UV block shorter than its packet"))
+        };
+        uvs.push([lane(0)?, lane(1)?]);
+    }
+    Ok(Some(uvs))
+}
+
 /// VU1 dispatches quad 5 xyzw in order, paired with quad 4 xyzw parameter
 /// addresses; a zero selector ends the chain. UV shift is selector 48.
 pub fn record_shift_pairs(data: &[u8], record_offset: usize) -> io::Result<[Option<ShiftPair>; 4]> {

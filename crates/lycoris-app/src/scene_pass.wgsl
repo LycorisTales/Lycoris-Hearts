@@ -37,7 +37,9 @@ const FLAG_PREMULTIPLY: u32 = 2u;
 const FLAG_ALPHA_TEST: u32 = 4u;
 
 const FLAG_FOGGED: u32 = 8u;
-// The sphere-map reflection shader, second-pass selector 8.
+// The sphere-map reflection shaders, second-pass selectors 22 and 28. The
+// object-eye one (22) carries its object's world origin in `island.xyz` with
+// `island.w` = 1; the vertex-eye one (28) leaves those lanes zero.
 const FLAG_SPHERE_MAP: u32 = 16u;
 // Add truncates its source contribution before ONE+ONE blending.
 const FLAG_GS_ADD_TRUNCATE: u32 = 32u;
@@ -108,7 +110,7 @@ struct VertexOutput {
     // primitive in screen space, exactly as it walks RGBA, and never divides it
     // by Q. The value emitted per vertex is already the whole byte FTOI4 left.
     @location(3) @interpolate(linear) fog: f32,
-    // Selector 8 emits raw (S,T,Q) and the GS walks all three in screen space
+    // The sphere map emits raw (S,T,Q) and the GS walks all three in screen space
     // before dividing ST by Q. Keeping this separate prevents clip.w's ordinary
     // perspective interpolation from replacing the sphere shader's own Q.
     // Centroid for the same reason as `uv`.
@@ -188,7 +190,11 @@ fn vs_main(
         // guards only define malformed zero-length inputs and the exact
         // projection pole.
         let n = normal_world / max(length(normal_world), 1e-12);
-        let to_eye = camera.eye_world.xyz - point;
+        // The object-eye shader reflects one direction for the whole record,
+        // from the object's origin to the eye; the vertex-eye shader the
+        // direction from this vertex.
+        let eye_from = select(point, island.xyz, island.w != 0.0);
+        let to_eye = camera.eye_world.xyz - eye_from;
         let w = to_eye / max(length(to_eye), 1e-12);
         let r = 2.0 * dot(n, w) * n - w;
         let q = sqrt(max(8.0 * (1.0 - r.y), 1e-12));
