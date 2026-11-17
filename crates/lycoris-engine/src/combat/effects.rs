@@ -280,6 +280,42 @@ mod tests {
         );
     }
     #[test]
+    fn myopia_adds_back_only_a_penalty_its_init_subtracted() {
+        let penalties = |output: &EffectOutput, amount: i32| {
+            output
+                .commands
+                .iter()
+                .map(operation)
+                .filter(|command| {
+                    matches!(command, EffectCommand::BonusDelta {
+                        stat: BonusStat::Avoidance | BonusStat::Luck,
+                        amount: delta,
+                        ..
+                    } if *delta == amount)
+                })
+                .count()
+        };
+        // Without life data, init subtracts nothing, so finish adds nothing.
+        let mut s = subject();
+        s.life_data_available = false;
+        let mut manager = EffectManager::default();
+        let installed = manager
+            .execute_forced_ailment(&s, 8, -2.0, frame(0.0))
+            .unwrap();
+        assert_eq!(penalties(&installed, -9990), 0);
+        let finished = manager.abort(s.identity, 8, 0xffff, None, true);
+        assert_eq!(penalties(&finished, 9990), 0);
+        // With life data, both halves run.
+        let s = subject();
+        let mut manager = EffectManager::default();
+        let installed = manager
+            .execute_forced_ailment(&s, 8, -2.0, frame(0.0))
+            .unwrap();
+        assert_eq!(penalties(&installed, -9990), 2);
+        let finished = manager.abort(s.identity, 8, 0xffff, None, true);
+        assert_eq!(penalties(&finished, 9990), 2);
+    }
+    #[test]
     fn simultaneous_alias_expirations_write_one_shared_revision_block_in_order() {
         let mut first = subject();
         let mut second = first;
@@ -1065,6 +1101,8 @@ pub enum EffectRuntime {
         struggle: f32,
         threshold: f32,
         active: bool,
+        /// Ailment 8's applied byte: init found life data and subtracted 9990
+        /// from avoidance and luck, so finish adds it back.
         myopia_penalty: bool,
     },
     AutoCure {
@@ -1499,7 +1537,8 @@ fn runtime_for(
                 struggle: 0.0,
                 threshold: ailment_threshold(effect as u8),
                 active: frame.in_battle,
-                myopia_penalty: effect == 8,
+                // Created with the applied byte zeroed; init decides it.
+                myopia_penalty: false,
             }
         }
         0x23..=0x24 => EffectRuntime::TimeWindow {
@@ -1867,9 +1906,12 @@ impl EffectManager {
                 myopia_penalty,
                 ..
             } => {
-                if *myopia_penalty {
+                // Ailment 8 subtracts 9990 from avoidance and luck only with
+                // life data, and marks it applied for the finish.
+                if *ailment == 8 && subject.life_data_available {
                     add_bonus(output, actor, BonusStat::Avoidance, -9990);
                     add_bonus(output, actor, BonusStat::Luck, -9990);
+                    *myopia_penalty = true;
                 }
                 output.push(EffectCommand::SetAilmentParameter {
                     actor,
