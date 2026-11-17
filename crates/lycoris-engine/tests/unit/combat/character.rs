@@ -182,3 +182,28 @@ fn volty_addition_wraps_the_word_before_clamp_and_keeps_overflow_carry() {
     assert!(gauge.add(f32::NAN).is_err());
     assert_eq!(gauge, before);
 }
+
+#[test]
+fn each_attack_of_a_chain_is_checked_for_a_miss() {
+    let mut c = character(0, 1);
+    c.investigator_mut().current_chain = 1;
+    c.attack_hit_times = 2;
+    c.apply_action_effects(&[ActionEffect::AttackFinished {
+        special: false,
+        chain_ended: false,
+    }])
+    .unwrap();
+    let investigator = c.investigator.unwrap();
+    assert_eq!(investigator.finish.flags & 6, 0);
+    assert_eq!(investigator.current_chain, 1);
+    assert_eq!(c.attack_hit_times, 0);
+
+    c.apply_action_effects(&[ActionEffect::AttackFinished {
+        special: false,
+        chain_ended: true,
+    }])
+    .unwrap();
+    let investigator = c.investigator.unwrap();
+    assert_eq!(investigator.finish.flags & 6, 2);
+    assert_eq!(investigator.current_chain, 0);
+}

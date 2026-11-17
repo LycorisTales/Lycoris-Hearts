@@ -432,12 +432,15 @@ impl BattleCharacter {
                         }
                     }
                 }
-                ActionEffect::AttackFinished { special } => {
+                ActionEffect::AttackFinished {
+                    special,
+                    chain_ended,
+                } => {
                     if let Some(i) = self.investigator.as_mut() {
-                        if i.finish.best_chain < i.current_chain {
-                            i.finish.best_chain = i.current_chain;
+                        // The best chain is kept by the hit that extends it.
+                        if chain_ended {
+                            i.current_chain = 0;
                         }
-                        i.current_chain = 0;
                         if self.attack_hit_times == 0 && self.attack_guard_times == 0 {
                             i.finish.flags |= if special { 4 } else { 2 };
                         }

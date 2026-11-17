@@ -1356,3 +1356,31 @@ fn deleting_the_approached_character_stops_the_approach() {
     assert!(other.character_deleted(id(1)).is_empty());
     assert_eq!(other.attack_target, Some(id(2)));
 }
+
+#[test]
+fn a_chained_attack_clears_its_special_and_revenge_and_keeps_the_chain() {
+    let mut action = idle(true);
+    action.kind = 4;
+    action.chain_step = 1;
+    action.special_attack = 1;
+    action.revenge_window = 30.0;
+    let mut effects = Vec::new();
+    action.change_kind(4, params(), &mut effects);
+    assert!(effects.contains(&ActionEffect::AttackFinished {
+        special: true,
+        chain_ended: false,
+    }));
+    assert!(!effects.contains(&ActionEffect::CheckSuddenDeath));
+    assert_eq!(action.special_attack, 0);
+    assert_eq!(action.revenge_window, 0.0);
+    assert_eq!(action.chain_step, 2);
+
+    let mut effects = Vec::new();
+    action.change_kind(0, params(), &mut effects);
+    assert!(effects.contains(&ActionEffect::AttackFinished {
+        special: false,
+        chain_ended: true,
+    }));
+    assert!(effects.contains(&ActionEffect::CheckSuddenDeath));
+    assert_eq!(action.chain_step, 0);
+}

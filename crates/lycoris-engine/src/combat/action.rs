@@ -212,8 +212,11 @@ pub enum ActionEffect {
         index: u8,
         special: bool,
     },
+    /// Every exit from the attack status, a chained attack included.
+    /// `chain_ended` is false when the next attack of the chain starts.
     AttackFinished {
         special: bool,
+        chain_ended: bool,
     },
     SetAttackParameter {
         motion: u8,
@@ -818,20 +821,25 @@ impl ActionState {
         effects: &mut Vec<ActionEffect>,
     ) {
         let old = self.kind;
-        if old == 4 && new != 4 {
-            effects.push(ActionEffect::CheckSuddenDeath);
+        if old == 4 {
+            let special = !matches!(self.special_attack, 0 | 0xff);
+            if new != 4 {
+                effects.push(ActionEffect::CheckSuddenDeath);
+                self.attack_phase = 0;
+                self.rotation_time = -1.0;
+                self.attack_volty = false;
+                self.attack_target = None;
+                self.chain_step = 0;
+                self.chain_requested = false;
+                self.chain_volty = false;
+                self.combo_accept = false;
+                self.chain_prohibited = false;
+            }
+            // Each attack of a chain is judged and cleared on its own.
             effects.push(ActionEffect::AttackFinished {
-                special: !matches!(self.special_attack, 0 | 0xff),
+                special,
+                chain_ended: new != 4,
             });
-            self.attack_phase = 0;
-            self.rotation_time = -1.0;
-            self.attack_volty = false;
-            self.attack_target = None;
-            self.chain_step = 0;
-            self.chain_requested = false;
-            self.chain_volty = false;
-            self.combo_accept = false;
-            self.chain_prohibited = false;
             self.revenge_window = 0.0;
             if self.special_attack != 0xff {
                 self.special_attack = 0;
