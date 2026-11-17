@@ -5520,8 +5520,8 @@ impl World {
         self.battle_flush_effects(assets, random)
     }
     /// Mod feature `global-friend-exp` for this launch: the percent of a won
-    /// battle's EXP that every recruited friend outside the party also gets,
-    /// or `None` for the game's own award alone.
+    /// battle's EXP that every recruited friend who earned no award of their
+    /// own also gets, or `None` for the game's own award alone.
     pub fn set_global_friend_exp(&mut self, percent: Option<u32>) {
         self.global_friend_exp = percent;
     }
@@ -5530,7 +5530,8 @@ impl World {
     /// - The share is `base * percent / 100` as one unsigned multiply/divide
     ///   on the product's low word; a zero share awards nobody.
     /// - Each character number 1..=0x130 must be a recruited person (person
-    ///   attribute bit 0x10) who is not in the party.
+    ///   attribute bit 0x10) the participant award did not queue, so party
+    ///   members who sat the battle out get it too.
     /// - The award is queued on the same EXP reflection manager after the
     ///   participants, so level-ups and growth are theirs. It is queued with
     ///   no window, so it is reflected and deleted in the same pass; with a
@@ -5547,11 +5548,6 @@ impl World {
         let Some(seed) = self.session_seed.as_ref() else {
             return Ok(());
         };
-        let config = &seed.state.config;
-        let common = crate::abstraction::CommonCharacters {
-            current: config.current_character(),
-            party: config.party(),
-        };
         let count = crate::personal::PERSONAL_COUNT as u32;
         let mut friends = Vec::new();
         for character in 1..count {
@@ -5561,7 +5557,7 @@ impl World {
             }
             let person = seed.state.people.get(number);
             if person.is_some_and(crate::personal::PersonalData::recruited)
-                && !common.contains_resolved(number)
+                && !self.experience.is_waiting(character)
             {
                 friends.push(character);
             }

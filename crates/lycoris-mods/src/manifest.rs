@@ -42,7 +42,7 @@ pub const FEATURES: [(&str, &str); 2] = [
     ),
     (
         "global-friend-exp",
-        "after a battle, recruited friends outside the party get a share of the EXP",
+        "after a battle, recruited friends who did not fight get a share of the EXP",
     ),
 ];
 
@@ -64,7 +64,7 @@ pub struct FeatureSetting {
 pub const FEATURE_SETTINGS: [FeatureSetting; 1] = [FeatureSetting {
     feature: "global-friend-exp",
     key: "percent",
-    meaning: "the share of the battle's EXP each recruited friend outside the party gets",
+    meaning: "the share of the battle's EXP each recruited friend who did not fight gets",
     min: 0,
     max: 1000,
 }];

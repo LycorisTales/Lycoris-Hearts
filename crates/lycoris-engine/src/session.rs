@@ -4834,8 +4834,8 @@ impl PlaybackSession {
     }
 
     /// Mod feature `global-friend-exp` for this launch: after a won battle's
-    /// EXP award, every recruited friend outside the party also gets
-    /// `percent`% of the battle's EXP (`None` is off). A host launch choice,
+    /// EXP award, every recruited friend who earned no award of their own
+    /// gets `percent`% of the battle's EXP (`None` is off). A host launch choice,
     /// like camp save, set before the first Run; a restored snapshot keeps the
     /// live session's choice.
     pub fn configure_global_friend_exp(&mut self, percent: Option<u32>) -> io::Result<()> {

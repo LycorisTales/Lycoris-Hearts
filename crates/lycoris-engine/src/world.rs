@@ -3335,8 +3335,8 @@ pub struct World {
     /// before the first Run; checkpoints leave it with the live host session.
     pub(crate) camp_save: bool,
     /// Host launch choice, not game state: mod feature `global-friend-exp`,
-    /// the percent of a won battle's EXP that every recruited friend outside
-    /// the party also gets, `None` when off ([`World::set_global_friend_exp`]).
+    /// the percent of a won battle's EXP that every recruited friend who earned
+    /// no award of their own gets, `None` when off ([`World::set_global_friend_exp`]).
     /// Set before the first Run; checkpoints leave it with the live host session.
     pub(crate) global_friend_exp: Option<u32>,
     /// Host window, not game state: how far the shown picture extends past
