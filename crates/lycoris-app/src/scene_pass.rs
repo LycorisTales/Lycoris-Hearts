@@ -2187,16 +2187,19 @@ fn quotient_interval(numerator: (f64, f64), denominator: (f64, f64)) -> Option<(
     (minimum.is_finite() && maximum.is_finite()).then_some((minimum, maximum))
 }
 
-/// Project one retained triangle and expand it to every 2x2 fragment quad any
-/// covered sample could execute in. A one-pixel guard precedes quad alignment
-/// for raster edge and viewport rounding. Any uncertainty returns `None`,
-/// which the caller keeps as a singleton pass.
-fn triangle_pixel_bounds(
+/// Each corner's clip-space x, y, z and w intervals.
+type TriangleClips = [[(f64, f64); 4]; 3];
+
+/// Each corner's NDC x and y intervals.
+type CornerNdc = [[(f64, f64); 2]; 3];
+
+/// The clip-space intervals of one retained triangle's corners, or `None`
+/// for a short index slice, an index out of range or a non-finite value.
+fn triangle_clips(
     triangle: &[u32],
     positions: &[[f32; 3]],
     clip_rows: &[[f32; 4]; 4],
-    frame: PassViewport,
-) -> Option<PixelBounds> {
+) -> Option<TriangleClips> {
     if triangle.len() != 3 {
         return None;
     }
@@ -2207,16 +2210,35 @@ fn triangle_pixel_bounds(
             *value = clip_interval(row, point)?;
         }
     }
-    clip_triangle_pixel_bounds(&clips, frame)
+    Some(clips)
+}
+
+/// Project one retained triangle and expand it to every 2x2 fragment quad any
+/// covered sample could execute in. A one-pixel guard precedes quad alignment
+/// for raster edge and viewport rounding. Any uncertainty returns `None`,
+/// which the caller keeps as a singleton pass.
+fn triangle_pixel_bounds(
+    triangle: &[u32],
+    positions: &[[f32; 3]],
+    clip_rows: &[[f32; 4]; 4],
+    frame: PassViewport,
+) -> Option<PixelBounds> {
+    clip_triangle_pixel_bounds(&triangle_clips(triangle, positions, clip_rows)?, frame)
 }
 
 /// Bounds after the shader's complete homogeneous transform. Projected SPF
 /// shadows have an additional transform, including a nonconstant W for point
 /// lights, so they supply intervals for both dot-product stages here.
-fn clip_triangle_pixel_bounds(
-    clips: &[[(f64, f64); 4]; 3],
+fn clip_triangle_pixel_bounds(clips: &TriangleClips, frame: PassViewport) -> Option<PixelBounds> {
+    clip_triangle_pixel_bounds_ndc(clips, frame).map(|(bounds, _)| bounds)
+}
+
+/// [`clip_triangle_pixel_bounds`] with the corners' NDC intervals it divided.
+/// The NDC intervals are present when the triangle reached the divide.
+fn clip_triangle_pixel_bounds_ndc(
+    clips: &TriangleClips,
     frame: PassViewport,
-) -> Option<PixelBounds> {
+) -> Option<(PixelBounds, Option<CornerNdc>)> {
     if frame.viewport[2] == 0 || frame.viewport[3] == 0 {
         return None;
     }
@@ -2237,16 +2259,19 @@ fn clip_triangle_pixel_bounds(
         }
     }
     if outside.into_iter().any(|outside| outside) {
-        return Some(PixelBounds {
+        let empty = PixelBounds {
             minimum: [0.0; 2],
             maximum: [0.0; 2],
-        });
+        };
+        return Some((empty, None));
     }
+    let mut ndc = [[(0.0, 0.0); 2]; 3];
     let mut ndc_minimum = [f64::INFINITY; 2];
     let mut ndc_maximum = [f64::NEG_INFINITY; 2];
-    for clip in clips {
+    for (corner, clip) in ndc.iter_mut().zip(clips) {
         for axis in 0..2 {
             let coordinate = quotient_interval(clip[axis], clip[3])?;
+            corner[axis] = coordinate;
             ndc_minimum[axis] = ndc_minimum[axis].min(coordinate.0);
             ndc_maximum[axis] = ndc_maximum[axis].max(coordinate.1);
         }
@@ -2274,7 +2299,7 @@ fn clip_triangle_pixel_bounds(
         .iter()
         .chain(&maximum)
         .all(|value| value.is_finite())
-        .then_some(PixelBounds { minimum, maximum })
+        .then_some((PixelBounds { minimum, maximum }, Some(ndc)))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2427,6 +2452,17 @@ fn particle_triangle_coverage(
     clip_rows: &[[f32; 4]; 4],
     frame: PassViewport,
 ) -> Option<TriangleCoverage> {
+    let positions = particle_triangle_positions(triangle, uploaded, vertex_base)?;
+    triangle_coverage(&[0, 1, 2], &positions, clip_rows, frame)
+}
+
+/// One expanded particle triangle's world positions, read from the bytes
+/// uploaded for this camera, or `None` when they cannot bound its fragments.
+fn particle_triangle_positions(
+    triangle: &[u32],
+    uploaded: &[u8],
+    vertex_base: usize,
+) -> Option<[[f32; 3]; 3]> {
     if triangle.len() != 3 {
         return None;
     }
@@ -2447,7 +2483,7 @@ fn particle_triangle_coverage(
             *value = f32::from_le_bytes(vertex[axis * 4..axis * 4 + 4].try_into().ok()?);
         }
     }
-    triangle_coverage(&[0, 1, 2], &positions, clip_rows, frame)
+    Some(positions)
 }
 
 /// How far past the viewport's sides, in pixels, a corner may lie and still
@@ -2461,17 +2497,19 @@ fn triangle_coverage(
     clip_rows: &[[f32; 4]; 4],
     frame: PassViewport,
 ) -> Option<TriangleCoverage> {
-    let bounds = triangle_pixel_bounds(triangle, positions, clip_rows, frame)?;
+    let clips = triangle_clips(triangle, positions, clip_rows)?;
+    let (bounds, divided) = clip_triangle_pixel_bounds_ndc(&clips, frame)?;
     let corners = (|| {
         let empty = RasterCorner {
             world_bits: [0; 3],
             screen: [(0.0, 0.0); 2],
         };
         let mut corners = [empty; 3];
-        for (corner, &index) in corners.iter_mut().zip(triangle) {
+        for (slot, (corner, &index)) in corners.iter_mut().zip(triangle).enumerate() {
             let point = positions.get(index as usize)?;
-            let w = clip_interval(&clip_rows[3], point)?;
-            let z = quotient_interval(clip_interval(&clip_rows[2], point)?, w)?;
+            let clip = &clips[slot];
+            let w = clip[3];
+            let z = quotient_interval(clip[2], w)?;
             // Keep every primitive touching a clip plane on the bounds-only
             // path. Neither GPU clipping nor a guessed near-plane intersection
             // can create a shared endpoint for this proof.
@@ -2480,7 +2518,12 @@ fn triangle_coverage(
             }
             corner.world_bits = point.map(f32::to_bits);
             for axis in 0..2 {
-                let ndc = quotient_interval(clip_interval(&clip_rows[axis], point)?, w)?;
+                // The bounds divided these already, unless the triangle lay
+                // wholly outside a clip plane.
+                let ndc = match divided {
+                    Some(divided) => divided[slot][axis],
+                    None => quotient_interval(clip[axis], w)?,
+                };
                 let (low, high) = if axis == 0 { ndc } else { (-ndc.1, -ndc.0) };
                 let origin = f64::from(frame.viewport[axis]);
                 let extent = f64::from(frame.viewport[axis + 2]);
@@ -2508,6 +2551,24 @@ fn triangle_coverage(
         projection_viewport: frame.viewport,
         source_rows: [[0; 4]; 4],
     })
+}
+
+/// A triangle's pixel bounds after the item's face culling. Only back-face
+/// rejection reads the raster corners.
+fn culled_triangle_bounds(
+    triangle: &[u32],
+    positions: &[[f32; 3]],
+    clip_rows: &[[f32; 4]; 4],
+    frame: PassViewport,
+    cull: Cull,
+    front: wgpu::FrontFace,
+) -> Option<PixelBounds> {
+    if cull == Cull::Back {
+        triangle_coverage(triangle, positions, clip_rows, frame)
+            .map(|coverage| coverage.with_cull(cull, front).bounds)
+    } else {
+        triangle_pixel_bounds(triangle, positions, clip_rows, frame)
+    }
 }
 
 /// Caster geometry one shadow-branch node contributes, with everything the
@@ -3271,12 +3332,16 @@ impl ScenePass {
 
         let vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene vertices"),
-            size: assembled.vertex_bytes.len().max(4) as u64,
+            size: assembled.vertex_len.max(4) as u64,
 
             usage: scene_vertex_usage(),
             mapped_at_creation: false,
         });
-        queue.write_buffer(&vertices, 0, &assembled.vertex_bytes);
+        write_scene_vertices(
+            queue,
+            &vertices,
+            scene_vertex_sources(&builds, &ProjectorBuild::default(), &particles),
+        )?;
         let indices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene indices in paint order"),
             size: (assembled.index_capacity.max(1) as u64) * 4,
@@ -3450,7 +3515,7 @@ impl ScenePass {
             multipass,
             vertices,
             indices,
-            vertex_capacity: assembled.vertex_bytes.len(),
+            vertex_capacity: assembled.vertex_len,
             index_capacity: assembled.index_capacity,
             positions: assembled.positions,
             reflect_scratch: RefCell::new(Vec::new()),
@@ -3747,14 +3812,14 @@ impl ScenePass {
 
         #[cfg(test)]
         self.bundles.get_mut().clear();
-        if assembled.vertex_bytes.len() > self.vertex_capacity {
+        if assembled.vertex_len > self.vertex_capacity {
             self.vertices = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("scene vertices"),
-                size: assembled.vertex_bytes.len() as u64,
+                size: assembled.vertex_len as u64,
                 usage: scene_vertex_usage(),
                 mapped_at_creation: false,
             });
-            self.vertex_capacity = assembled.vertex_bytes.len();
+            self.vertex_capacity = assembled.vertex_len;
         }
         if assembled.index_capacity > self.index_capacity {
             self.indices = device.create_buffer(&wgpu::BufferDescriptor {
@@ -3765,7 +3830,11 @@ impl ScenePass {
             });
             self.index_capacity = assembled.index_capacity;
         }
-        queue.write_buffer(&self.vertices, 0, &assembled.vertex_bytes);
+        write_scene_vertices(
+            queue,
+            &self.vertices,
+            scene_vertex_sources(&builds, &projector_build, &particles),
+        )?;
         self.pipelines.extend(added_pipelines);
         self.build_missing_alpha_stage_pipelines(device);
         self.builds = builds;
@@ -4125,14 +4194,14 @@ impl ScenePass {
             };
             let assembled = assemble(&self.builds, packages, &self.particles, &projector_build)?;
             self.projector_block = !projector_build.items.is_empty();
-            if assembled.vertex_bytes.len() > self.vertex_capacity {
+            if assembled.vertex_len > self.vertex_capacity {
                 self.vertices = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("scene vertices"),
-                    size: assembled.vertex_bytes.len() as u64,
+                    size: assembled.vertex_len as u64,
                     usage: scene_vertex_usage(),
                     mapped_at_creation: false,
                 });
-                self.vertex_capacity = assembled.vertex_bytes.len();
+                self.vertex_capacity = assembled.vertex_len;
                 rewrite.grown += 1;
             }
             if assembled.index_capacity > self.index_capacity {
@@ -4145,8 +4214,12 @@ impl ScenePass {
                 self.index_capacity = assembled.index_capacity;
                 rewrite.grown += 1;
             }
-            queue.write_buffer(&self.vertices, 0, &assembled.vertex_bytes);
-            rewrite.vertex_bytes = assembled.vertex_bytes.len();
+            write_scene_vertices(
+                queue,
+                &self.vertices,
+                scene_vertex_sources(&self.builds, &projector_build, &self.particles),
+            )?;
+            rewrite.vertex_bytes = assembled.vertex_len;
             rewrite.relaid_out = true;
             self.positions = assembled.positions;
             self.items = assembled.items;
@@ -5440,6 +5513,8 @@ impl ScenePass {
         }
     }
 
+    /// The bounds of [`Self::feedback_triangle_coverage`] after culling,
+    /// without building raster corners that culling would not read.
     fn feedback_triangle_bounds(
         &self,
         state: &ClipState,
@@ -5447,17 +5522,31 @@ impl ScenePass {
         item: usize,
         triangle: u32,
     ) -> Option<PixelBounds> {
-        self.feedback_triangle_coverage(state, target, item, triangle)
-            .map(|coverage| coverage.bounds)
+        let cull = self.items.get(item)?.key.cull;
+        let (indices, clip_rows, frame) =
+            self.feedback_triangle_input(state, target, item, triangle)?;
+        let front = self.front_face;
+        if item >= self.particle_offset.item_base {
+            let positions = particle_triangle_positions(
+                indices,
+                &self.particle_scratch.borrow(),
+                self.particle_offset.vertex_base,
+            )?;
+            culled_triangle_bounds(&[0, 1, 2], &positions, &clip_rows, frame, cull, front)
+        } else {
+            culled_triangle_bounds(indices, &self.positions, &clip_rows, frame, cull, front)
+        }
     }
 
-    fn feedback_triangle_coverage(
+    /// One alpha triangle's indices, its item's clip rows and the pass
+    /// viewport it rasterizes in.
+    fn feedback_triangle_input<'s>(
         &self,
-        state: &ClipState,
+        state: &'s ClipState,
         target: &SceneColourTarget<'_>,
         item: usize,
         triangle: u32,
-    ) -> Option<TriangleCoverage> {
+    ) -> Option<(&'s [u32], [[f32; 4]; 4], PassViewport)> {
         #[cfg(test)]
         if self.feedback_reference_per_triangle {
             // Independent pixel oracle: no geometric bounds, culling, or
@@ -5474,6 +5563,18 @@ impl ScenePass {
             target: [size.width, size.height],
             viewport: target.viewport.unwrap_or([0, 0, size.width, size.height]),
         };
+        Some((indices, clip_rows, frame))
+    }
+
+    fn feedback_triangle_coverage(
+        &self,
+        state: &ClipState,
+        target: &SceneColourTarget<'_>,
+        item: usize,
+        triangle: u32,
+    ) -> Option<TriangleCoverage> {
+        let (indices, clip_rows, frame) =
+            self.feedback_triangle_input(state, target, item, triangle)?;
         // The retained particle positions are centres used for sorting. Read
         // the expanded bytes uploaded for this camera to bound the fragments
         // instead. Disjoint sprites can then share an exact GS snapshot, and
@@ -8644,7 +8745,8 @@ impl<'a> ContentContext<'a> {
 /// The flat buffers a scene draws from, concatenated from its packages.
 struct Assembled {
     positions: Vec<[f32; 3]>,
-    vertex_bytes: Vec<u8>,
+    /// How many bytes [`scene_vertex_sources`] yields for the same inputs.
+    vertex_len: usize,
     items: Vec<SceneItem>,
     list: PaintList,
     shadows: Vec<RetainedShadow>,
@@ -8764,7 +8866,6 @@ fn assemble(
     projectors: &ProjectorBuild,
 ) -> io::Result<Assembled> {
     let mut positions: Vec<[f32; 3]> = Vec::new();
-    let mut vertex_bytes: Vec<u8> = Vec::new();
     let mut items: Vec<SceneItem> = Vec::new();
     let mut list = PaintList::default();
     let mut shadows: Vec<RetainedShadow> = Vec::new();
@@ -8791,10 +8892,6 @@ fn assemble(
             .try_reserve(build.positions.len())
             .map_err(other)?;
         positions.extend_from_slice(&build.positions);
-        vertex_bytes
-            .try_reserve(build.vertex_bytes.len())
-            .map_err(other)?;
-        vertex_bytes.extend_from_slice(&build.vertex_bytes);
         items.try_reserve(build.items.len()).map_err(other)?;
         for item in &build.items {
             items.push(rebase_item(item, offset.vertex_base)?);
@@ -8826,7 +8923,6 @@ fn assemble(
     append_projector_passes(
         projectors,
         &mut positions,
-        &mut vertex_bytes,
         &mut items,
         &mut list,
         &mut stats,
@@ -8855,11 +8951,11 @@ fn assemble(
         particles,
         particle_offset,
         &mut positions,
-        &mut vertex_bytes,
         &mut items,
         &mut list,
         &mut stats,
     )?;
+    let vertex_len = scene_vertex_len(scene_vertex_sources(builds, projectors, particles))?;
     let index_capacity: usize = mesh_index_capacity + particles.index_capacity();
     let (scene, focus, receiver_box) = package_boxes(builds, packages);
     let scene_box = scene
@@ -8877,7 +8973,7 @@ fn assemble(
     };
     Ok(Assembled {
         positions,
-        vertex_bytes,
+        vertex_len,
         items,
         list,
         shadows,
@@ -8894,11 +8990,64 @@ fn assemble(
     })
 }
 
+/// The scene's vertex bytes in assembly order: every package, then the
+/// projector passes, then the particles, each block only when it appends
+/// submissions.
+fn scene_vertex_sources<'a>(
+    builds: &'a [PackageBuild],
+    projectors: &'a ProjectorBuild,
+    particles: &'a ParticleBuild,
+) -> impl Iterator<Item = &'a [u8]> + Clone + 'a {
+    builds
+        .iter()
+        .map(|build| build.vertex_bytes.as_slice())
+        .chain((!projectors.items.is_empty()).then_some(projectors.vertex_bytes.as_slice()))
+        .chain((!particles.items.is_empty()).then_some(particles.vertex_bytes.as_slice()))
+}
+
+fn scene_vertex_len<'a>(sources: impl Iterator<Item = &'a [u8]>) -> io::Result<usize> {
+    let mut total: usize = 0;
+    for bytes in sources {
+        total = total
+            .checked_add(bytes.len())
+            .ok_or_else(|| other("scene vertex length overflow"))?;
+    }
+    Ok(total)
+}
+
+/// Upload the scene's vertex bytes to the start of `buffer` straight from
+/// their sources, returning their length.
+fn write_scene_vertices<'a>(
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    sources: impl Iterator<Item = &'a [u8]> + Clone,
+) -> io::Result<usize> {
+    let total = scene_vertex_len(sources.clone())?;
+    let Some(size) = wgpu::BufferSize::new(u64::try_from(total).map_err(other)?) else {
+        // An empty write is still validated against the buffer.
+        queue.write_buffer(buffer, 0, &[]);
+        return Ok(0);
+    };
+    // A dropped view uploads its whole staging range, so every check comes
+    // before it exists and it is filled completely before it drops. A
+    // refused view has already reported its error, as a refused write does.
+    let Some(mut view) = queue.write_buffer_with(buffer, 0, size) else {
+        return Ok(total);
+    };
+    let mut at = 0;
+    for bytes in sources {
+        let end = at + bytes.len();
+        view.slice(at..end).copy_from_slice(bytes);
+        at = end;
+    }
+    drop(view);
+    Ok(total)
+}
+
 fn append_particles(
     particles: &ParticleBuild,
     offset: PackageOffsets,
     positions: &mut Vec<[f32; 3]>,
-    vertex_bytes: &mut Vec<u8>,
     items: &mut Vec<SceneItem>,
     list: &mut PaintList,
     stats: &mut SceneStats,
@@ -8918,10 +9067,6 @@ fn append_particles(
         .try_reserve(particles.positions.len())
         .map_err(other)?;
     positions.extend_from_slice(&particles.positions);
-    vertex_bytes
-        .try_reserve(particles.vertex_bytes.len())
-        .map_err(other)?;
-    vertex_bytes.extend_from_slice(&particles.vertex_bytes);
     items.try_reserve(particles.items.len()).map_err(other)?;
     for item in &particles.items {
         items.push(rebase_item(item, offset.vertex_base)?);
@@ -8949,7 +9094,6 @@ struct ProjectorBuild {
 fn append_projector_passes(
     projectors: &ProjectorBuild,
     positions: &mut Vec<[f32; 3]>,
-    vertex_bytes: &mut Vec<u8>,
     items: &mut Vec<SceneItem>,
     list: &mut PaintList,
     stats: &mut SceneStats,
@@ -8967,10 +9111,6 @@ fn append_projector_passes(
         .try_reserve(projectors.positions.len())
         .map_err(other)?;
     positions.extend_from_slice(&projectors.positions);
-    vertex_bytes
-        .try_reserve(projectors.vertex_bytes.len())
-        .map_err(other)?;
-    vertex_bytes.extend_from_slice(&projectors.vertex_bytes);
     items.try_reserve(projectors.items.len()).map_err(other)?;
     for item in &projectors.items {
         items.push(rebase_item(item, base)?);

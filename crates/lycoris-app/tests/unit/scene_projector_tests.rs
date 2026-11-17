@@ -49,24 +49,22 @@ fn the_projector_flag_is_free_and_an_empty_block_appends_nothing() {
     assert_eq!(FLAG_PROJECTOR & others, 0);
     assert_eq!(FLAG_PROJECTOR.count_ones(), 1);
     let mut positions = vec![[1.0; 3]];
-    let mut bytes = vec![7u8; VERTEX_STRIDE_BYTES];
     let mut items = Vec::new();
     let mut list = PaintList::default();
     let mut stats = SceneStats::default();
     append_projector_passes(
         &ProjectorBuild::default(),
         &mut positions,
-        &mut bytes,
         &mut items,
         &mut list,
         &mut stats,
     )
     .unwrap();
-    assert_eq!(
-        (positions.len(), bytes.len(), items.len(), list.items.len()),
-        (1, VERTEX_STRIDE_BYTES, 0, 0)
-    );
+    assert_eq!((positions.len(), items.len(), list.items.len()), (1, 0, 0));
     assert_eq!(stats, SceneStats::default());
+    let empty = ProjectorBuild::default();
+    let particles = ParticleBuild::default();
+    assert_eq!(scene_vertex_sources(&[], &empty, &particles).count(), 0);
 }
 
 /// One receiving record with a projector 10 units behind it gets a second

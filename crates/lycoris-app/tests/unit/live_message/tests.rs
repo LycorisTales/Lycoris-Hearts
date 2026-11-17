@@ -638,3 +638,22 @@ fn a_standalone_message_box_does_not_draw_the_closed_dialogues_name_plate() -> i
     );
     Ok(())
 }
+
+/// Message text reads the process-wide table, the same parse a fresh read
+/// of the embedded document gives.
+#[test]
+fn the_shared_glyph_table_reads_like_a_fresh_parse() {
+    let shared = crate::profile_model::glyph_table();
+    let fresh = lycoris_formats::rmf::english_glyph_table();
+    assert_eq!(shared.is_some(), fresh.is_ok());
+    let (Some(shared), Ok(fresh)) = (shared, fresh) else {
+        return;
+    };
+    assert_eq!(shared.len(), fresh.len());
+    assert_eq!(shared.provenance(), fresh.provenance());
+    assert_eq!(shared.build_coverage(), fresh.build_coverage());
+    assert_eq!(shared.source_sha256(), fresh.source_sha256());
+    for word in 0..=u16::MAX {
+        assert_eq!(shared.get(word), fresh.get(word), "glyph {word:#06X}");
+    }
+}

@@ -1209,7 +1209,7 @@ fn a_rewritten_package_is_spliced_over_the_range_it_already_occupies() -> io::Re
         "each package is concatenated after the one before it"
     );
     assert_eq!(assembled.positions.len(), 18);
-    assert_eq!(assembled.vertex_bytes.len(), 18 * VERTEX_STRIDE as usize);
+    assert_eq!(assembled.vertex_len, 18 * VERTEX_STRIDE as usize);
     assert_eq!(assembled.items.len(), 5);
     assert_eq!(assembled.list.items.len(), 5);
     assert_eq!(assembled.shadows.len(), 3);
@@ -1257,6 +1257,166 @@ fn a_rewritten_package_is_spliced_over_the_range_it_already_occupies() -> io::Re
         vec![[6, 7, 8]],
         "a reused plan keeps its submissions and their triangles"
     );
+    Ok(())
+}
+
+fn uploaded_bytes(
+    builds: &[PackageBuild],
+    projectors: &ProjectorBuild,
+    particles: &ParticleBuild,
+) -> Vec<u8> {
+    scene_vertex_sources(builds, projectors, particles)
+        .flatten()
+        .copied()
+        .collect()
+}
+
+/// The uploaded vertex bytes run packages, projector passes, then particles,
+/// each block at the vertex base assembly gave it. No disc carries projector
+/// data, so this is the only check of where the projector bytes land.
+#[test]
+fn scene_vertex_sources_follow_the_assembly_order() -> io::Result<()> {
+    let bytes = [0u8; 8];
+    let packages = [package(0, &bytes), package(1, &bytes), package(2, &bytes)];
+    let mut builds = vec![build(0, 6, 2, 1), build(1, 4, 1, 0), build(2, 8, 2, 2)];
+    for (fill, build) in (1u8..).zip(&mut builds) {
+        build.vertex_bytes.fill(fill);
+    }
+    let stride = VERTEX_STRIDE_BYTES;
+    let submission = builds[0].items[0].clone();
+    let projectors = ProjectorBuild {
+        positions: vec![[0.0; 3]; 3],
+        vertex_bytes: vec![0xa0; 3 * stride],
+        items: vec![submission.clone()],
+        paint: vec![item()],
+    };
+    let particles = ParticleBuild {
+        positions: vec![[0.0; 3]; 4],
+        vertex_bytes: vec![0xb0; 4 * stride],
+        items: vec![submission],
+        paint: vec![item()],
+        ..ParticleBuild::default()
+    };
+    let assembled = assemble(&builds, &packages, &particles, &projectors)?;
+    let uploaded = uploaded_bytes(&builds, &projectors, &particles);
+    let mut expected = Vec::new();
+    for build in &builds {
+        expected.extend_from_slice(&build.vertex_bytes);
+    }
+    expected.extend_from_slice(&projectors.vertex_bytes);
+    expected.extend_from_slice(&particles.vertex_bytes);
+    assert_eq!(uploaded, expected);
+    assert_eq!(assembled.vertex_len, expected.len());
+    assert_eq!(assembled.positions.len() * stride, expected.len());
+    for (offset, build) in assembled.offsets.iter().zip(&builds) {
+        let start = offset.vertex_base * stride;
+        let end = start + build.vertex_bytes.len();
+        assert_eq!(uploaded[start..end], build.vertex_bytes[..]);
+    }
+    let projector_start = 18 * stride;
+    let particle_start = assembled.particle_offset.vertex_base * stride;
+    assert_eq!(
+        particle_start,
+        projector_start + projectors.vertex_bytes.len()
+    );
+    assert_eq!(
+        uploaded[projector_start..particle_start],
+        projectors.vertex_bytes[..]
+    );
+    assert_eq!(uploaded[particle_start..], particles.vertex_bytes[..]);
+
+    // A block with bytes but no submissions appends nothing.
+    let idle_projectors = ProjectorBuild {
+        vertex_bytes: vec![0xa0; stride],
+        ..ProjectorBuild::default()
+    };
+    let idle_particles = ParticleBuild {
+        vertex_bytes: vec![0xb0; stride],
+        ..ParticleBuild::default()
+    };
+    let assembled = assemble(&builds, &packages, &idle_particles, &idle_projectors)?;
+    let uploaded = uploaded_bytes(&builds, &idle_projectors, &idle_particles);
+    assert_eq!(uploaded, expected[..projector_start]);
+    assert_eq!(assembled.vertex_len, projector_start);
+    assert_eq!(assembled.particle_offset.vertex_base, 18);
+    Ok(())
+}
+
+/// The default adapter's device, or `None` on a machine without one.
+fn upload_device() -> io::Result<Option<(wgpu::Device, wgpu::Queue)>> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()));
+    let Ok(adapter) = adapter else {
+        return Ok(None);
+    };
+    pollster::block_on(adapter.request_device(&Default::default()))
+        .map(Some)
+        .map_err(io::Error::other)
+}
+
+fn read_vertices(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    length: u64,
+) -> io::Result<Vec<u8>> {
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("scene vertex readback"),
+        size: length,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_buffer_to_buffer(buffer, 0, &readback, 0, length);
+    queue.submit([encoder.finish()]);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(other)?;
+    receiver.recv().map_err(other)?.map_err(other)?;
+    let mapped = readback.slice(..).get_mapped_range().map_err(other)?;
+    let bytes = mapped.to_vec();
+    drop(mapped);
+    readback.unmap();
+    Ok(bytes)
+}
+
+/// The scene's vertex buffer receives every source's bytes in order, an
+/// empty one included, and an empty scene leaves the buffer as it was.
+#[test]
+fn a_scene_vertex_upload_writes_the_assembled_bytes() -> io::Result<()> {
+    let Some((device, queue)) = upload_device()? else {
+        return Ok(());
+    };
+    let stride = VERTEX_STRIDE_BYTES;
+    let sources: [Vec<u8>; 4] = [
+        (0..2 * stride).map(|byte| byte as u8).collect(),
+        Vec::new(),
+        vec![0xa5; stride],
+        (0..3 * stride).map(|byte| (byte * 7) as u8).collect(),
+    ];
+    let expected = sources.concat();
+    let length = expected.len() as u64;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("scene vertices"),
+        size: length,
+        usage: wgpu::BufferUsages::VERTEX
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let written = write_scene_vertices(&queue, &buffer, sources.iter().map(Vec::as_slice))?;
+    assert_eq!(written, expected.len());
+    assert_eq!(read_vertices(&device, &queue, &buffer, length)?, expected);
+    let nothing: [&[u8]; 2] = [&[], &[]];
+    let written = write_scene_vertices(&queue, &buffer, nothing.into_iter())?;
+    assert_eq!(written, 0);
+    assert_eq!(read_vertices(&device, &queue, &buffer, length)?, expected);
     Ok(())
 }
 

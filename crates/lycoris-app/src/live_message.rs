@@ -961,8 +961,8 @@ pub fn compose(
     for note in &state.notes {
         out.state.push(format!("Live message: {note}"));
     }
-    let glyphs = lycoris_formats::rmf::english_glyph_table().ok();
-    let text_of = |page: &LaidPage| match &glyphs {
+    let glyphs = crate::profile_model::glyph_table();
+    let text_of = |page: &LaidPage| match glyphs {
         Some(table) => page.text(table),
         None => String::new(),
     };
@@ -2937,8 +2937,8 @@ pub fn compose_published(
 ) -> io::Result<LiveMessageOverlay> {
     let (name, mirrored) = (plate.name, plate.mirrored);
     let mut out = LiveMessageOverlay::default();
-    let glyphs = lycoris_formats::rmf::english_glyph_table().ok();
-    let text_of = |page: &LaidPage| match &glyphs {
+    let glyphs = crate::profile_model::glyph_table();
+    let text_of = |page: &LaidPage| match glyphs {
         Some(table) => page.text(table),
         None => String::new(),
     };

@@ -513,14 +513,12 @@ fn particle_and_mesh_objects_interleave_in_one_paint_order() -> io::Result<()> {
         items: vec![mesh(0, 1, 5.0), mesh(5, 2, 20.0), mesh(5, 3, 40.0)],
     };
     let mut positions = Vec::new();
-    let mut vertex_bytes = Vec::new();
     let mut items = Vec::new();
     let mut stats = SceneStats::default();
     append_particles(
         &build,
         PackageOffsets::default(),
         &mut positions,
-        &mut vertex_bytes,
         &mut items,
         &mut list,
         &mut stats,
