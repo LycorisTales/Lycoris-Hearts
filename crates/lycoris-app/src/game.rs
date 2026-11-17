@@ -758,6 +758,8 @@ struct Game {
     logo_from_mod: bool,
     logo_visible: bool,
     fade: Option<(bool, u16, u16)>,
+    /// R1/R2 at the title: the field it enters once the black fade ends.
+    development_entry: Option<lycoris_engine::game_state::SeedSource>,
     black: f32,
     title_picture_epoch: Option<u64>,
     /// The first title warm-up for this source has run; the Lycoris splash
@@ -1093,6 +1095,7 @@ impl Game {
             logo_from_mod: false,
             logo_visible: false,
             fade: None,
+            development_entry: None,
             black: 1.0,
             title_picture_epoch: None,
             title_warmed_up: false,
@@ -1259,6 +1262,7 @@ impl Game {
         self.logo_from_mod = false;
         self.logo_visible = false;
         self.fade = None;
+        self.development_entry = None;
         self.black = 1.0;
         self.title_picture_epoch = None;
         self.title_warmed_up = false;
@@ -1942,6 +1946,7 @@ impl Game {
         self.deferred_boot_picture.clear();
         self.logo_visible = false;
         self.fade = None;
+        self.development_entry = None;
         self.black = 0.0;
         self.title_picture_epoch = None;
         self.endpoint = None;
@@ -2037,6 +2042,12 @@ impl Game {
             return;
         }
         if self.field_mode {
+            return;
+        }
+        if self.fade.is_none()
+            && let Some(source) = self.development_entry.take()
+        {
+            self.enter_field(source);
             return;
         }
         let warming = !self.deferred_boot_picture.is_empty();
@@ -5067,6 +5078,7 @@ impl Game {
         self.pad_delivery.pending.accumulate_sample(self.pad);
         if !self.state_io.paused()
             && !self.state_io.automatic_snapshot_pending()
+            && self.development_entry.is_none()
             && let Some(runtime) = &self.runtime
             && let Some(pad) = self.pad_delivery.next(runtime.epoch())
             && runtime.send(TransportCommand::Pad(pad)).is_ok()
@@ -5079,8 +5091,10 @@ impl Game {
             && !self.state_io.automatic_snapshot_pending()
         {
             // R1/R2 at the title enter a development field only with
-            // `--debug-menu`.
+            // `--debug-menu`, after a 20-frame fade to black. The title takes
+            // no more input meanwhile.
             if !self.field_mode
+                && self.development_entry.is_none()
                 && crate::playback::debug_menu_enabled()
                 && self.boot.state() == BootState::TitleScript
                 && !self.movies.has_script_owner()
@@ -5091,7 +5105,8 @@ impl Game {
                         .development_entry(self.pad.held)
                 })
             {
-                self.enter_field(source);
+                self.development_entry = Some(source);
+                self.fade = Some((true, 20, 0));
             }
             if self.title_load_menu.is_none()
                 && self.endpoint.is_some()

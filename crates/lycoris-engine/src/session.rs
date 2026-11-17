@@ -3688,19 +3688,30 @@ impl PlaybackSession {
             }
             // Before the field task and the map's first script.
             world.install_loaded_save_bgm();
+            let source = world
+                .session_seed
+                .as_ref()
+                .map(|seed| seed.provenance.source);
             if startup_script {
                 world.enter_native_script_field(assets.as_mut())?;
                 // Step 0 route 1 (New Game and Strong seeds) only: the default
                 // live flags are initialized after registration.
-                let source = world
-                    .session_seed
-                    .as_ref()
-                    .map(|seed| seed.provenance.source);
                 if source == Some(crate::game_state::SeedSource::NewGame) {
                     world.initialize_default_chara_put_live_flags(assets.as_mut(), interpreter)?;
                 }
             } else {
                 world.enter_native_field(assets.as_mut())?;
+                // The R1/R2 development entry sets them too, after the hero
+                // and party; saved games keep their own.
+                if matches!(
+                    source,
+                    Some(
+                        crate::game_state::SeedSource::FreshR1
+                            | crate::game_state::SeedSource::DebugR2
+                    )
+                ) {
+                    world.initialize_default_chara_put_live_flags(assets.as_mut(), interpreter)?;
+                }
             }
 
             for (flag, value) in std::mem::take(&mut world.field_transition_flags) {
