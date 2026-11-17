@@ -17732,12 +17732,12 @@ impl ScriptHost for WorldHost<'_> {
     fn scripts_halted(&self) -> bool {
         self.world.clock_environment.scripts_halted
     }
-    fn character_halt(&self, character: u16, variant: u16) -> u8 {
+    fn character_halt(&self, character: u16, variant: u16) -> Option<u8> {
         self.world
             .actors
             .find(character as u32, variant as u32)
             .and_then(|id| self.world.actors.get(id))
-            .map_or(0, |a| a.halt_mask)
+            .map(|a| a.halt_mask)
     }
     fn prepare_script_request(
         &mut self,
