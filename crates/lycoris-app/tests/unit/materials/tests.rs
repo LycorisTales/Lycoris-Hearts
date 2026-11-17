@@ -430,3 +430,16 @@ fn a_forgotten_filter_texture_is_registered_again_in_its_slot() -> io::Result<()
     assert_eq!(library.filter_texture_index(), Some(slot));
     Ok(())
 }
+
+/// A lit receiver's byte replaces the planned CLAMP_1 on both axes: 2 repeats,
+/// any other non-zero value clamps, and 0 keeps the plan.
+#[test]
+fn the_projector_byte_overrides_the_planned_address() {
+    for planned in [AddressMode::Repeat, AddressMode::Clamp] {
+        assert_eq!(planned.with_projector(0), planned);
+        assert_eq!(planned.with_projector(2), AddressMode::Repeat);
+        for byte in [1, 3, 255] {
+            assert_eq!(planned.with_projector(byte), AddressMode::Clamp);
+        }
+    }
+}

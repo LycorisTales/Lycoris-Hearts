@@ -2668,8 +2668,9 @@ pub struct ScenePass {
     /// Each receiving mesh's last projector.
     projector_memory: crate::projector_pass::ReceiverMemory,
     /// The flat buffers hold a projector block (between the packages and the
-    /// particles). Only then, or while the map publishes projectors, does a
-    /// rewrite relay the scene out; with no projector this stays `false`.
+    /// particles) or a lit receiver's override bind. Only then, or while the
+    /// map publishes projectors, does a rewrite relay the scene out; with no
+    /// projector this stays `false`.
     projector_block: bool,
     /// Every owner's package the uploaded particle images were decoded out of,
     /// in the same order [`ParticleBuild::item_sources`] indexes.
@@ -3848,7 +3849,7 @@ impl ScenePass {
         self.offsets = assembled.offsets;
         self.particles = particles;
         self.particle_offset = assembled.particle_offset;
-        self.projector_block = !projector_build.items.is_empty();
+        self.projector_block = !projector_build.is_empty();
         self.particle_sources = particle_sources;
         self.particle_axes.set(None);
         if incoming_multipass == retained_multipass {
@@ -4150,9 +4151,10 @@ impl ScenePass {
         rewrite.particle_quads = self.particles.quads;
         // The map's projectors (the projector manager, published per picture).
         // A projector moves every tick and the projector is chosen per receiver,
-        // so while any exists, or the buffers still hold a projector block,
-        // the scene is laid out again. With none, both are false and this
-        // rewrite takes exactly the paths it took before projectors existed.
+        // so while any exists, or the buffers still hold a projector block or
+        // a receiver's override bind, the scene is laid out again. With none,
+        // both are false and this rewrite takes exactly the paths it took
+        // before projectors existed.
         let projectors = prepared
             .and_then(|content| content.projectors.as_ref())
             .filter(|presentation| !presentation.is_empty())
@@ -4193,7 +4195,7 @@ impl ScenePass {
                 None => ProjectorBuild::default(),
             };
             let assembled = assemble(&self.builds, packages, &self.particles, &projector_build)?;
-            self.projector_block = !projector_build.items.is_empty();
+            self.projector_block = !projector_build.is_empty();
             if assembled.vertex_len > self.vertex_capacity {
                 self.vertices = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("scene vertices"),
@@ -4872,13 +4874,10 @@ impl ScenePass {
         multipass: Option<u8>,
     ) -> io::Result<()> {
         let bustup = bustup_slot.is_some();
-        for build in &self.builds {
-            if build.bustup.map(|draw| draw.slot) != bustup_slot {
+        for (package, build) in self.builds.iter().enumerate() {
+            if build.bustup.map(|draw| draw.slot) != bustup_slot || build.plan.is_none() {
                 continue;
             }
-            let Some(plan) = build.plan.as_ref() else {
-                continue;
-            };
             for record in &build.camera_scroll_records {
                 if record.bustup != bustup {
                     continue;
@@ -4896,11 +4895,8 @@ impl ScenePass {
                 if !selected {
                     continue;
                 }
-                let material = plan
-                    .submissions
-                    .get(record.item)
-                    .ok_or_else(|| other("camera scroll has no planned submission"))?
-                    .material;
+                // A lit receiver may draw an override bind, whose scroll is its own.
+                let material = drawn_material(&self.items, &self.offsets, package, record.item)?;
                 let eye = if record.screen_locked && !bustup && multipass.is_none() {
                     camera_eye(self.sub_camera.as_ref().ok_or_else(|| other(
                         "ordinary specified-camera object has no InitializeDB SubCamera receipt"
@@ -8535,6 +8531,58 @@ fn animated_material_owner_key(
     }
 }
 
+/// The bind one planned record draws with under `address`: 0 for an
+/// untextured record or one with no texture binding. `entries` caches each FPS
+/// segment's texture list across the package's records.
+#[allow(clippy::too_many_arguments)]
+fn resolve_submission_material<'data>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    library: &mut MaterialLibrary,
+    package: &ScenePackage<'data>,
+    owner: materials::PackageId,
+    segments: &[chain::Segment<'data>],
+    entries: &mut BTreeMap<usize, Vec<texture::Entry<'data>>>,
+    item: &DrawItem,
+    index: usize,
+    submission: &PlannedSubmission,
+    address: materials::AddressMode,
+) -> io::Result<usize> {
+    let (true, Some(binding)) = (item.textured, item.texture) else {
+        return Ok(0);
+    };
+    let segment = segments
+        .get(submission.segment_index)
+        .ok_or_else(|| other("prepared material names no FPS segment"))?;
+    let entries = match entries.entry(submission.segment_index) {
+        std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+        std::collections::btree_map::Entry::Vacant(slot) => {
+            slot.insert(texture::entries(package.bytes, segment, 65536)?)
+        }
+    };
+    let palette_records =
+        mesh_palette_records(package.node_palette_morphs, submission.mesh, segment.offset);
+    library.resolve_animated(
+        device,
+        queue,
+        package.bytes,
+        materials::SlotRequest {
+            package: owner,
+            segment_index: submission.segment_index,
+            segment,
+            entries,
+            slot: usize::from(item.second_pass),
+            reference: binding.reference,
+            address,
+            palette_morph: package.palette_morph,
+            palette_records: &palette_records,
+        },
+        package.prepared_materials,
+        animated_material_owner_key(item, index, submission.animation.as_ref())?,
+        submission.animation.as_ref(),
+    )
+}
+
 fn apply_prepared_package(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -8572,48 +8620,19 @@ fn apply_prepared_package(
             for (index, (item, submission)) in
                 plan.items.iter().zip(&mut plan.submissions).enumerate()
             {
-                submission.material = match (item.textured, item.texture) {
-                    (true, Some(binding)) => {
-                        let segment = segments
-                            .get(submission.segment_index)
-                            .ok_or_else(|| other("prepared material names no FPS segment"))?;
-                        let entries = match entries.entry(submission.segment_index) {
-                            std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
-                            std::collections::btree_map::Entry::Vacant(slot) => {
-                                slot.insert(texture::entries(package.bytes, segment, 65536)?)
-                            }
-                        };
-                        let palette_records = mesh_palette_records(
-                            package.node_palette_morphs,
-                            submission.mesh,
-                            segment.offset,
-                        );
-                        library.resolve_animated(
-                            device,
-                            queue,
-                            package.bytes,
-                            materials::SlotRequest {
-                                package: owner,
-                                segment_index: submission.segment_index,
-                                segment,
-                                entries,
-                                slot: usize::from(item.second_pass),
-                                reference: binding.reference,
-                                address: submission.address,
-                                palette_morph: package.palette_morph,
-                                palette_records: &palette_records,
-                            },
-                            package.prepared_materials,
-                            animated_material_owner_key(
-                                item,
-                                index,
-                                submission.animation.as_ref(),
-                            )?,
-                            submission.animation.as_ref(),
-                        )?
-                    }
-                    _ => 0,
-                };
+                submission.material = resolve_submission_material(
+                    device,
+                    queue,
+                    library,
+                    package,
+                    owner,
+                    &segments,
+                    &mut entries,
+                    item,
+                    index,
+                    submission,
+                    submission.address,
+                )?;
             }
             Ok(())
         };
@@ -8918,6 +8937,7 @@ fn assemble(
         sphere_centers.extend_from_slice(&build.sphere_centers);
         stats.accumulate(&build.stats);
     }
+    apply_receiver_overrides(&mut items, &offsets, &projectors.overrides)?;
     // The projector passes, after every package and before the particles. An
     // empty block appends nothing, so every offset is what it was without it.
     append_projector_passes(
@@ -9082,13 +9102,81 @@ fn append_particles(
 
 /// The projector passes of one picture: their own vertices, submissions and
 /// paint items, kept apart from every package's retained content so no
-/// package range, plan or item index moves.
+/// package range, plan or item index moves; and the binds lit receivers draw
+/// their own records with this picture.
 #[derive(Default)]
 struct ProjectorBuild {
     positions: Vec<[f32; 3]>,
     vertex_bytes: Vec<u8>,
     items: Vec<SceneItem>,
     paint: Vec<DrawItem>,
+    overrides: Vec<ReceiverOverride>,
+}
+
+impl ProjectorBuild {
+    /// No pass and no override: the assembled packages draw as planned.
+    fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.overrides.is_empty()
+    }
+}
+
+/// One record of a lit receiver whose projector byte changed its addressing,
+/// and the bind it draws with this picture instead of its plan's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReceiverOverride {
+    package: usize,
+    /// The record's index in its package's plan.
+    local: usize,
+    material: usize,
+}
+
+/// Where a package's item sits in the assembled items, `None` past its
+/// package's range. `items_len` ends the last package's range.
+fn assembled_index(
+    items_len: usize,
+    offsets: &[PackageOffsets],
+    package: usize,
+    local: usize,
+) -> Option<usize> {
+    let offset = offsets.get(package)?;
+    let end = offsets
+        .get(package.saturating_add(1))
+        .map_or(items_len, |next| next.item_base);
+    offset
+        .item_base
+        .checked_add(local)
+        .filter(|&index| index < end)
+}
+
+/// Point each overridden record at its bind for this picture. `items` holds
+/// the packages' items alone; an override naming no item of its package is an
+/// error. A record without an override keeps its plan's bind.
+fn apply_receiver_overrides(
+    items: &mut [SceneItem],
+    offsets: &[PackageOffsets],
+    overrides: &[ReceiverOverride],
+) -> io::Result<()> {
+    for entry in overrides {
+        let item = assembled_index(items.len(), offsets, entry.package, entry.local)
+            .and_then(|index| items.get_mut(index))
+            .ok_or_else(|| other("a receiver override names no assembled item"))?;
+        item.material = entry.material;
+    }
+    Ok(())
+}
+
+/// The bind a package's item draws this picture: its assembled item's, which
+/// a lit receiver's override may have replaced.
+fn drawn_material(
+    items: &[SceneItem],
+    offsets: &[PackageOffsets],
+    package: usize,
+    local: usize,
+) -> io::Result<usize> {
+    assembled_index(items.len(), offsets, package, local)
+        .and_then(|index| items.get(index))
+        .map(|item| item.material)
+        .ok_or_else(|| other("camera scroll has no assembled item"))
 }
 
 fn append_projector_passes(
@@ -9131,13 +9219,76 @@ fn report_projector_fault(message: &str) {
     );
 }
 
+fn report_receiver_address_fault(message: &str) {
+    crate::fault_log::report(
+        "picture.projector-address",
+        &format!("picture.projector-address: {message}; the record keeps its plan's addressing"),
+    );
+}
+
 /// One receiving record's inputs to the projector pass, read from its
 /// retained package content.
 struct ProjectorReceiverRecord<'a> {
     words: &'a [[u8; VERTEX_STRIDE_BYTES]],
+    header_tag_upper: u32,
+}
+
+/// One receiving object of a package: its node, what its projector choice is
+/// given (the node `+0x10` mask and the object's placed bounding sphere), and
+/// its records' plan indices.
+struct ReceivingObject {
+    node: (usize, u32),
     mask: u32,
     sphere: [f32; 4],
-    header_tag_upper: u32,
+    records: Vec<usize>,
+}
+
+/// One package's receiving objects, and the records whose packets run the
+/// projection shader.
+#[derive(Default)]
+struct PackageReceivers<'a> {
+    objects: Vec<ReceivingObject>,
+    passes: Vec<(usize, ProjectorReceiverRecord<'a>)>,
+}
+
+/// The receiving objects of one package's plan, in the order of each object's
+/// first record, each with its records in plan order. A record is `(local,
+/// node, shadow, receives)`: every non-shadow record of a receiving segment
+/// belongs to its node's object, second passes included. A shadow record takes
+/// none here: a volume never takes a projector, and a projected shadow is drawn
+/// per light outside the scene list.
+fn group_receivers(
+    records: impl Iterator<Item = (usize, Option<(usize, u32)>, bool, bool)>,
+) -> Vec<((usize, u32), Vec<usize>)> {
+    let mut objects: Vec<((usize, u32), Vec<usize>)> = Vec::new();
+    let mut slots: BTreeMap<(usize, u32), usize> = BTreeMap::new();
+    for (local, node, shadow, receives) in records {
+        let Some(node) = node.filter(|_| receives && !shadow) else {
+            continue;
+        };
+        let slot = *slots.entry(node).or_insert_with(|| {
+            objects.push((node, Vec::new()));
+            objects.len() - 1
+        });
+        if let Some((_, locals)) = objects.get_mut(slot) {
+            locals.push(local);
+        }
+    }
+    objects
+}
+
+/// The records of a lit receiver whose addressing the object's projector byte
+/// changes, each with the addressing it draws with.
+fn receiver_address_changes(
+    byte: u8,
+    planned: impl Iterator<Item = (usize, materials::AddressMode)>,
+) -> Vec<(usize, materials::AddressMode)> {
+    planned
+        .filter_map(|(local, address)| {
+            let drawn = address.with_projector(byte);
+            (drawn != address).then_some((local, drawn))
+        })
+        .collect()
 }
 
 /// The vertex words of a projector pass: the receiving record's words with
@@ -9174,36 +9325,87 @@ fn projector_pass_flags(key: PipelineKey, record_flags: u32) -> u32 {
         | FLAG_PROJECTOR
 }
 
-/// The projector-receiving records of one package, and what the projector
-/// choice is given. A receiving record is a first-pass record of an FPS whose
-/// header `+0x54` has bit 1 and whose packet header quad `0x14 .x` (FPS
-/// record `+0x120`, by the `blend.rs` quad mapping) is set; the projector
-/// choice takes the node `+0x10` mask and the record's placed bounding
-/// sphere. The first record's GIFtag upper word is the projector texture's
-/// source.
+/// The projector receivers of one package. A receiving object is the
+/// non-shadow records of one node whose FPS header `+0x54` has bit 1; it
+/// chooses a projector once per picture, with the node `+0x10` mask and its
+/// placed bounding sphere. A pass record is a first-pass record of a receiving
+/// object whose packet header quad `0x14 .x` (FPS record `+0x120`, by the
+/// `blend.rs` quad mapping) is set. The first record's GIFtag upper word is
+/// the projector texture's source.
 fn projector_receivers<'a>(
     package: &ScenePackage<'_>,
     build: &'a PackageBuild,
-) -> Vec<(usize, ProjectorReceiverRecord<'a>)> {
-    let mut out = Vec::new();
+) -> PackageReceivers<'a> {
+    let mut out = PackageReceivers::default();
     let Some(plan) = &build.plan else {
         return out;
     };
     let Ok(segments) = chain::segments(package.bytes, 65536) else {
         return out;
     };
-    if !segments.iter().any(|segment| {
-        segment.magic == *b"FPS\0" && crate::projector_pass::receives_projection(segment)
-    }) {
+    let receives: Vec<bool> = segments
+        .iter()
+        .map(|segment| {
+            segment.magic == *b"FPS\0" && crate::projector_pass::receives_projection(segment)
+        })
+        .collect();
+    if !receives.contains(&true) {
         return out;
     }
+    let receiving = |local: usize| {
+        plan.submissions
+            .get(local)
+            .and_then(|submission| receives.get(submission.segment_index))
+            .is_some_and(|&flag| flag)
+    };
     let trees: Vec<_> = segments
         .iter()
         .filter(|segment| segment.magic == *b"FSS\0")
         .map(|segment| lycoris_formats::ssf::parse(segment, 65536, 65536).ok())
         .collect();
+    // Shadow records draw outside the scene list and take no projector here.
+    let objects = group_receivers(
+        plan.items
+            .iter()
+            .zip(&build.items)
+            .enumerate()
+            .map(|(local, (_, item))| (local, item.node, item.shadow, receiving(local))),
+    );
+    for (node, records) in objects {
+        let Some(mask) = trees
+            .get(node.0)
+            .and_then(Option::as_ref)
+            .and_then(|tree| tree.nodes.get(node.1 as usize))
+            .and_then(|node| node.light_mask().ok())
+        else {
+            continue;
+        };
+        let Some(sphere) = records
+            .iter()
+            .find_map(|&local| build.sort_spheres.get(local).copied().flatten())
+        else {
+            continue;
+        };
+        out.objects.push(ReceivingObject {
+            node,
+            mask,
+            sphere: [
+                sphere.center[0],
+                sphere.center[1],
+                sphere.center[2],
+                sphere.radius,
+            ],
+            records,
+        });
+    }
     for (local, (draw, item)) in plan.items.iter().zip(&build.items).enumerate() {
-        if draw.second_pass || item.shadow {
+        if draw.second_pass || item.shadow || !receiving(local) {
+            continue;
+        }
+        if !item
+            .node
+            .is_some_and(|node| out.objects.iter().any(|object| object.node == node))
+        {
             continue;
         }
         let (Some(submission), Some(&(_, record_index))) =
@@ -9214,9 +9416,6 @@ fn projector_receivers<'a>(
         let Some(segment) = segments.get(submission.segment_index) else {
             continue;
         };
-        if !crate::projector_pass::receives_projection(segment) {
-            continue;
-        }
         let Ok(records) = fps::records(segment, 65536) else {
             report_projector_fault("a receiving mesh's FPS records do not read");
             continue;
@@ -9236,20 +9435,6 @@ fn projector_receivers<'a>(
             report_projector_fault("a receiving mesh has no first record GIFtag");
             continue;
         };
-        let Some((tree, node)) = item.node else {
-            continue;
-        };
-        let Some(mask) = trees
-            .get(tree)
-            .and_then(Option::as_ref)
-            .and_then(|tree| tree.nodes.get(node as usize))
-            .and_then(|node| node.light_mask().ok())
-        else {
-            continue;
-        };
-        let Some(sphere) = build.sort_spheres.get(local).copied().flatten() else {
-            continue;
-        };
         let begin = item.vertex_base * VERTEX_STRIDE_BYTES;
         let Some(words) = begin
             .checked_add(item.vertex_count * VERTEX_STRIDE_BYTES)
@@ -9258,17 +9443,10 @@ fn projector_receivers<'a>(
             report_projector_fault("a receiving record's vertices are outside its package");
             continue;
         };
-        out.push((
+        out.passes.push((
             local,
             ProjectorReceiverRecord {
                 words: words.as_chunks::<VERTEX_STRIDE_BYTES>().0,
-                mask,
-                sphere: [
-                    sphere.center[0],
-                    sphere.center[1],
-                    sphere.center[2],
-                    sphere.radius,
-                ],
                 header_tag_upper,
             },
         ));
@@ -9345,9 +9523,11 @@ fn projector_pass_submission(
     ))
 }
 
-/// The projector texture processing and pass for every receiving record
-/// of the picture. Every fault is reported through `fault_log` and leaves
-/// that pass out; this never fails the picture.
+/// The projector choice of every receiving object of the picture, the
+/// projector texture processing and pass of each of its pass records, and the
+/// binds its own records draw with under its CLAMP_1 byte. Every fault is
+/// reported through `fault_log` and leaves that pass or bind out; this never
+/// fails the picture.
 #[allow(clippy::too_many_arguments)]
 fn build_projector_passes(
     device: &wgpu::Device,
@@ -9387,11 +9567,27 @@ fn build_projector_passes(
         let Some(plan) = &build.plan else {
             continue;
         };
-        for (local, receiver) in projector_receivers(package, build) {
+        let receivers = projector_receivers(package, build);
+        // The byte is the choice's, whether or not a pass is built from it.
+        let mut choices = BTreeMap::new();
+        for object in &receivers.objects {
+            let (tree, node) = object.node;
+            if let Some(choice) = crate::projector_pass::choose(
+                &mut presentation,
+                memory,
+                (package_index * 65536 + tree, node),
+                object.mask,
+                object.sphere,
+            ) {
+                choices.insert(object.node, choice);
+            }
+        }
+        for (local, receiver) in &receivers.passes {
+            let local = *local;
             let (Some(draw), Some(item)) = (plan.items.get(local), build.items.get(local)) else {
                 continue;
             };
-            let Some((tree, node)) = item.node else {
+            let Some(choice) = item.node.and_then(|node| choices.get(&node)) else {
                 continue;
             };
             let points: Vec<[f32; 3]> = receiver
@@ -9410,18 +9606,13 @@ fn build_projector_passes(
                 .map(|word| std::array::from_fn(|lane| word[COLOUR_LANE_OFFSET + lane]))
                 .collect();
             let pass = match crate::projector_pass::build_pass(
-                &mut presentation,
-                memory,
-                (package_index * 65536 + tree, node),
-                receiver.mask,
-                receiver.sphere,
+                choice,
                 receiver.header_tag_upper,
                 &points,
                 &normals,
                 &colours,
             ) {
-                Ok(Some(pass)) => pass,
-                Ok(None) => continue,
+                Ok(pass) => pass,
                 Err(message) => {
                     report_projector_fault(&message);
                     continue;
@@ -9478,7 +9669,7 @@ fn build_projector_passes(
                 draw,
                 item,
                 build.sort_spheres.get(local).copied().flatten(),
-                &receiver,
+                receiver,
                 &pass,
                 material,
                 multipass_target,
@@ -9492,8 +9683,108 @@ fn build_projector_passes(
             out.items.push(submission);
             out.paint.push(paint);
         }
+        receiver_overrides(
+            device,
+            queue,
+            library,
+            package_index,
+            package,
+            build,
+            &receivers.objects,
+            &choices,
+            &mut out.overrides,
+        );
     }
     out
+}
+
+/// The binds one package's lit receivers draw their own records with: every
+/// record whose addressing the object's byte changes, first and second passes
+/// alike, is resolved again under the addressing it draws with. A fault keeps
+/// the plan's bind for that record.
+#[allow(clippy::too_many_arguments)]
+fn receiver_overrides(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    library: &mut MaterialLibrary,
+    package_index: usize,
+    package: &ScenePackage<'_>,
+    build: &PackageBuild,
+    objects: &[ReceivingObject],
+    choices: &BTreeMap<(usize, u32), crate::projector_pass::ObjectProjection>,
+    out: &mut Vec<ReceiverOverride>,
+) {
+    let Some(plan) = &build.plan else {
+        return;
+    };
+    let mut changes = Vec::new();
+    for object in objects {
+        let Some(choice) = choices.get(&object.node) else {
+            continue;
+        };
+        let planned = object
+            .records
+            .iter()
+            .filter_map(|&local| Some((local, plan.submissions.get(local)?.address)));
+        changes.extend(receiver_address_changes(choice.block.address_796, planned));
+    }
+    if changes.is_empty() {
+        return;
+    }
+    let Some(owner) = build.package_id else {
+        report_receiver_address_fault("a receiving package has no material identity");
+        return;
+    };
+    let segments = match chain::segments(package.bytes, 65536) {
+        Ok(segments) => segments,
+        Err(error) => {
+            report_receiver_address_fault(&format!("a receiving package does not read: {error}"));
+            return;
+        }
+    };
+    let mut entries = BTreeMap::new();
+    for (local, address) in changes {
+        let (Some(draw), Some(submission), Some(item)) = (
+            plan.items.get(local),
+            plan.submissions.get(local),
+            build.items.get(local),
+        ) else {
+            continue;
+        };
+        match resolve_submission_material(
+            device,
+            queue,
+            library,
+            package,
+            owner,
+            &segments,
+            &mut entries,
+            draw,
+            local,
+            submission,
+            address,
+        ) {
+            // Bind 0 is an image that did not resolve; the plan's texture stands.
+            Ok(0) if item.material != 0 => {
+                report_receiver_address_fault(
+                    "a receiving record's texture has no bind under the projector's addressing",
+                );
+            }
+            Ok(material) if material != item.material => {
+                out.push(ReceiverOverride {
+                    package: package_index,
+                    local,
+                    material,
+                });
+            }
+            Ok(_) => {}
+            Err(error) => {
+                report_receiver_address_fault(&format!(
+                    "a receiving record's texture does not resolve: {error}"
+                ));
+            }
+        }
+    }
 }
 
 fn lane_f32(word: &[u8; VERTEX_STRIDE_BYTES], at: usize) -> f32 {

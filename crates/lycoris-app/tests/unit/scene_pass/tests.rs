@@ -1289,6 +1289,7 @@ fn scene_vertex_sources_follow_the_assembly_order() -> io::Result<()> {
         vertex_bytes: vec![0xa0; 3 * stride],
         items: vec![submission.clone()],
         paint: vec![item()],
+        ..ProjectorBuild::default()
     };
     let particles = ParticleBuild {
         positions: vec![[0.0; 3]; 4],
