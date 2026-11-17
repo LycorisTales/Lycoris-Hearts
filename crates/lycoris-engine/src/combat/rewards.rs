@@ -121,6 +121,76 @@ mod tests {
         assert_eq!((acquisition.money, acquisition.experience), (20, 30));
     }
     #[test]
+    fn must_drop_rows_roll_the_growth_rate_and_enemies_draw_a_count() {
+        let bytes = table_bytes();
+        let table = ItemParameters::parse(&bytes, 40).unwrap();
+        let deleted = |character: u32, rate: u8| DeletedRewardCharacter {
+            identity: identity(character),
+            team: 1,
+            live: false,
+            attached: true,
+            money: 0,
+            experience: 0,
+            normal_item: 0,
+            normal_drop_rate: rate,
+            status2_luck: 0,
+            stolen_item: false,
+            drops: vec![DropSlot {
+                item: 1,
+                count: 3,
+                flags: 6,
+            }],
+        };
+        // An enemy's growth row at rate 0 is never kept, but the roll is drawn.
+        let mut random = EngineRandom::from_seed(5);
+        let mut expected = random.clone();
+        expected.draw_modulo(100);
+        let mut acquisition = Acquisition::default();
+        acquisition
+            .character_deleted(&deleted(1000, 0), &table, &mut random)
+            .unwrap();
+        assert!(acquisition.drops.is_empty());
+        assert_eq!(random, expected);
+        // At rate 100 an enemy keeps it, with Random(count) + 1 of the item.
+        let mut random = EngineRandom::from_seed(5);
+        let mut expected = random.clone();
+        expected.draw_modulo(100);
+        let count = expected.draw_modulo(3) + 1;
+        let mut acquisition = Acquisition::default();
+        acquisition
+            .character_deleted(&deleted(1000, 100), &table, &mut random)
+            .unwrap();
+        assert_eq!(
+            acquisition.drops,
+            [DroppedItem {
+                item: 1,
+                count: count as u8,
+                flags: 0,
+                source: 1000
+            }]
+        );
+        assert_eq!(random, expected);
+        // A person rolls the same way but keeps the authored count.
+        let mut random = EngineRandom::from_seed(5);
+        let mut expected = random.clone();
+        expected.draw_modulo(100);
+        let mut acquisition = Acquisition::default();
+        acquisition
+            .character_deleted(&deleted(45, 100), &table, &mut random)
+            .unwrap();
+        assert_eq!(acquisition.drops[0].count, 3);
+        assert_eq!(acquisition.drops[0].source, 45);
+        assert_eq!(random, expected);
+        // A positive item revision doubles the rate: 50 always passes.
+        let mut random = EngineRandom::from_seed(5);
+        let mut acquisition = Acquisition::default();
+        acquisition.revisions.item = 1;
+        acquisition
+            .character_deleted(&deleted(1000, 50), &table, &mut random)
+            .unwrap();
+        assert_eq!(acquisition.drops.len(), 1);
+    }
+    #[test]
     fn losing_results_do_not_settle_inventory_money_or_progress() {
         let bytes = table_bytes();
         let table = ItemParameters::parse(&bytes, 40).unwrap();
@@ -887,12 +957,25 @@ impl Acquisition {
                 continue;
             }
             if must_drop(slot.item, table)? {
-                self.add_dropped_item(
-                    slot.item,
-                    i32::from(slot.count),
-                    deleted.identity.character as u16,
-                    table,
-                )?;
+                // Growth items roll against the same doubled rate as normal
+                // drops, with no person or stolen gate. A kept row from an
+                // enemy (id >= 0x131) holds Random(count) + 1 of the item; a
+                // person's keeps the authored count.
+                let rate = u32::from(deleted.normal_drop_rate)
+                    * if self.revisions.item > 0 { 2 } else { 1 };
+                if random.draw_modulo(100) < rate {
+                    let count = if deleted.identity.character >= 305 {
+                        random.draw_modulo(u32::from(slot.count)) + 1
+                    } else {
+                        u32::from(slot.count)
+                    };
+                    self.add_dropped_item(
+                        slot.item,
+                        count as i32,
+                        deleted.identity.character as u16,
+                        table,
+                    )?;
+                }
             } else if deleted.identity.character >= 305 && !deleted.stolen_item {
                 // A person (id < 0x131) or a stolen-from dropper returns
                 // before any draw. Otherwise the u8 drop rate doubles while
