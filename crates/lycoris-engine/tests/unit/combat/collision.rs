@@ -459,43 +459,52 @@ impl HitEffects for AcceptEffects {
     }
 }
 
+/// The draws one cure-by-damage hit takes from the shared RNG, for a victim
+/// whose ailment is `elapsed` frames old.
+fn cure_draws(elapsed: f32) -> usize {
+    let mut rows = roster();
+    rows[1].ailment = 2;
+    rows[1].ailment_elapsed = elapsed;
+    let mut hit = request();
+    hit.attack.damage.flags = 1;
+    let initial = words(&[0, 0, 0, 99, 99]);
+    let mut random = initial.clone();
+    let outcome = resolve_hit(
+        &mut rows,
+        &hit,
+        HitFacts::default(),
+        &mut random,
+        &mut AcceptEffects,
+    )
+    .unwrap();
+    assert!(
+        outcome
+            .events
+            .iter()
+            .any(|event| matches!(event, HitEvent::ClearAilment { .. }))
+    );
+    let mut probe = initial;
+    for count in 0..64 {
+        if probe == random {
+            return count;
+        }
+        probe.draw();
+    }
+    panic!("draw count exceeds the probe bound");
+}
+
 #[test]
 fn cure_by_damage_rolls_even_when_the_reaction_is_damage() {
     // Damage: the cure flag starts as reaction==2, then a
     // separate Random(100) < 25 is drawn for any non-Volty hit whose
     // ailment is at least 180 old.
-    let draws = |elapsed: f32| {
-        let mut rows = roster();
-        rows[1].ailment = 2;
-        rows[1].ailment_elapsed = elapsed;
-        let mut hit = request();
-        hit.attack.damage.flags = 1;
-        let initial = words(&[0, 0, 0, 99, 99]);
-        let mut random = initial.clone();
-        let outcome = resolve_hit(
-            &mut rows,
-            &hit,
-            HitFacts::default(),
-            &mut random,
-            &mut AcceptEffects,
-        )
-        .unwrap();
-        assert!(
-            outcome
-                .events
-                .iter()
-                .any(|event| matches!(event, HitEvent::ClearAilment { .. }))
-        );
-        let mut probe = initial;
-        for count in 0..64 {
-            if probe == random {
-                return count;
-            }
-            probe.draw();
-        }
-        panic!("draw count exceeds the probe bound");
-    };
-    assert_eq!(draws(180.0), draws(0.0) + 1);
+    assert_eq!(cure_draws(180.0), cure_draws(0.0) + 1);
+}
+
+#[test]
+fn cure_by_damage_rolls_when_no_control_is_left() {
+    // With its control deleted, an ailment that stayed counts as long past.
+    assert_eq!(cure_draws(f32::MAX), cure_draws(180.0));
 }
 
 #[test]
@@ -640,7 +649,15 @@ fn cure_by_damage_lifts_a_freeze_before_the_damage_reaction() {
     )
     .unwrap();
     assert!(!outcome.died);
-    assert_eq!((rows[1].ailment, rows[1].action.freeze_flags), (0, 0));
+    // These effects run no finish, so the ailment itself stays; the freeze
+    // lifts with the cure.
+    assert_eq!((rows[1].ailment, rows[1].action.freeze_flags), (3, 0));
+    assert!(
+        outcome
+            .events
+            .iter()
+            .any(|event| matches!(event, HitEvent::ClearAilment { .. }))
+    );
     let damaged = outcome.events.iter().any(|event| {
         matches!(
             event,

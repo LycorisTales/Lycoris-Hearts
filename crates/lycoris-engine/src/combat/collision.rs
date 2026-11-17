@@ -759,10 +759,11 @@ fn resolve_hit_inner(
                     outcome.events.push(HitEvent::ClearAilment {
                         victim: request.victim,
                     });
-                    // Ailment state 0 (rate -1.0) on the victim runs SE 0x13 and
-                    // deletes the ailment controller, answer dropped as above;
-                    // an Err is a port-owned invariant. This host's manager is
-                    // never absent, so the clear below always follows.
+                    // Ailment state 0 (rate -1.0) on the victim runs SE 0x13,
+                    // answer dropped as above; an Err is a port-owned
+                    // invariant. Each ailment effect's finish clears the
+                    // ailment; an ailment with no effect behind it stays. The
+                    // world deletes the ailment control.
                     let _flags = effects.execute(
                         HitEffectRequest {
                             effect: ApcAddEffect { id: 0x13, value: 0 },
@@ -779,8 +780,6 @@ fn resolve_hit_inner(
                     // Deleting the ailment's control lifts its motion freeze
                     // before the reaction below.
                     characters[victim].action.off_freeze_flag(2);
-                    characters[victim].ailment = 0;
-                    characters[victim].ailment_elapsed = 0.0;
                 }
             }
             if !volty && !guarded {

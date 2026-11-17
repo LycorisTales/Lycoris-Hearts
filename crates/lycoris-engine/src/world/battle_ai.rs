@@ -1465,18 +1465,14 @@ impl ComThinkHost for BattleAiHost<'_> {
                 duration,
             } => {
                 let character = self.actor(character)?;
-                if ailment == 0 {
-                    self.world
-                        .battle_clear_ailment(self.assets, character, false)?;
-                } else {
-                    self.world.battle_set_ailment(
-                        self.assets,
-                        character,
-                        ailment,
-                        duration,
-                        &mut self.runtime.formation(),
-                    )?;
-                }
+                // Ailment 0 is the full cure.
+                self.world.battle_set_ailment(
+                    self.assets,
+                    character,
+                    ailment,
+                    duration,
+                    &mut self.runtime.formation(),
+                )?;
                 Ok(0)
             }
             AiAction::NavigatorSefaid => {

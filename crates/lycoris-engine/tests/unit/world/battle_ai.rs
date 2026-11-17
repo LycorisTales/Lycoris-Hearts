@@ -406,3 +406,21 @@ fn escape_direction_is_folded_degrees_truncated_by_cvt_w_s() {
     assert_eq!(escape_direction_degrees([0.0, 0.0, 1.0]), 0);
     assert_eq!(escape_direction_degrees([-0.001, 0.0, 1.0]), 359);
 }
+
+#[test]
+fn cure_queer_keeps_an_ailment_with_no_effect_and_deletes_its_control() -> io::Result<()> {
+    use crate::combat::ailments::AilmentControl;
+    // CureQueer on itself (-2): the full cure finds no effect behind the
+    // ailment, so the value stays and only the control goes.
+    let cure_self = (0x202d, 1, vec![(-2i32) as u32]);
+    let (mut world, actor, mut interpreter) = tactics_world(tactics_source(&[cure_self], &[]))?;
+    world.battle.character_mut(actor).unwrap().ailment = 6;
+    world
+        .battle
+        .ailments
+        .insert(actor, AilmentControl::new(6, false)?);
+    world.battle_ai_run(&mut NoAssets, actor, 1.0, &mut interpreter)?;
+    assert_eq!(world.battle.character(actor).unwrap().ailment, 6);
+    assert!(!world.battle.ailments.contains_key(&actor));
+    Ok(())
+}

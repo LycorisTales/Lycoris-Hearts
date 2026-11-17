@@ -1,4 +1,5 @@
 //! Results window (window 3, task 5) adapter for the immutable results inputs.
+use super::battle_formation::BattleFormationRuntime;
 use super::*;
 use crate::{combat::results_presentation::*, interpreter::Interpreter, inventory::ItemInfo};
 use lycoris_formats::item_parameters::ItemParameters;
@@ -10,6 +11,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 struct ResultsBridge<'a> {
     world: &'a mut World,
     assets: &'a mut dyn EventAssets,
+    interpreter: &'a mut Interpreter,
 }
 impl ResultsPresentationHost for ResultsBridge<'_> {
     fn paf(&mut self, member: u16) -> io::Result<Arc<lycoris_formats::paf::Paf>> {
@@ -41,9 +43,15 @@ impl ResultsPresentationHost for ResultsBridge<'_> {
     fn execute(&mut self, command: ResultsCommand) -> io::Result<()> {
         match command {
             ResultsCommand::PauseByte(value) => *self.world.stick_as_dpad_mut() = value,
-            ResultsCommand::Recover { character, hp_max } => self
-                .world
-                .battle_results_recover_character(self.assets, character, hp_max)?,
+            ResultsCommand::Recover { character, hp_max } => {
+                let runtime = &mut BattleFormationRuntime::Full(&mut *self.interpreter);
+                self.world.battle_results_recover_character(
+                    self.assets,
+                    character,
+                    hp_max,
+                    runtime,
+                )?;
+            }
             ResultsCommand::Sound(sound) => {
                 let id = match sound {
                     ResultsSound::Ok => 1,
@@ -462,7 +470,7 @@ impl World {
                 return Ok(());
             }
             if manager.result == -2 {
-                self.battle_delete_showing_conversation(assets, Some(interpreter), false)?;
+                self.battle_delete_showing_conversation(assets, Some(&mut *interpreter), false)?;
                 // The authored ending polls result -2 before sending FrameIn.
                 // Loading waits for its files and then stores zero, without
                 // creating windows or changing the app's result word.
@@ -513,6 +521,7 @@ impl World {
                     &mut ResultsBridge {
                         world: self,
                         assets,
+                        interpreter: &mut *interpreter,
                     },
                 )?;
             }
@@ -524,6 +533,7 @@ impl World {
                 &mut ResultsBridge {
                     world: self,
                     assets,
+                    interpreter: &mut *interpreter,
                 },
             )
         })();

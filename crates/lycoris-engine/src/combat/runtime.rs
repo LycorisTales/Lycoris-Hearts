@@ -2106,23 +2106,30 @@ impl BattleRuntime {
                 subject,
             },
         )?;
-        for character in characters.iter().filter(|c| !c.effect) {
+        // Four separate passes over the same roster: each finishes for every
+        // character before the next starts.
+        let members = || characters.iter().filter(|c| !c.effect);
+        for character in members() {
             emit(host, out, E::DeleteTactics(character.id))?;
             if character.role != 0 {
                 emit(host, out, E::StopStartingTactics(character.id))?;
                 emit(host, out, E::EndFormation(character.id))?;
             }
-            if character.ailment_cured_by_event {
-                emit(
-                    host,
-                    out,
-                    E::ClearAilment {
-                        character: character.id,
-                        neglect: false,
-                    },
-                )?;
-            }
+        }
+        for character in members().filter(|c| c.ailment_cured_by_event) {
+            emit(
+                host,
+                out,
+                E::ClearAilment {
+                    character: character.id,
+                    neglect: false,
+                },
+            )?;
+        }
+        for character in members() {
             emit(host, out, E::EndSuck(character.id))?;
+        }
+        for character in members() {
             emit(host, out, E::AbortFinishSpecialEffects(character.id))?;
         }
         let escaped = self.finish.as_ref().is_some_and(FinishCheck::escaped);
@@ -2189,6 +2196,8 @@ impl BattleRuntime {
                 emit(host, out, E::DeleteCharacter(character.id))?;
                 self.character_deleted(character.id);
             }
+            // Every member's cure completes before any member is deleted or
+            // stopped.
             for character in characters.iter().filter(|c| !c.effect) {
                 if character.cure_on_finish_effect && !matches!(character.ailment, 0 | 0xA) {
                     emit(
@@ -2201,6 +2210,8 @@ impl BattleRuntime {
                     )?;
                     emit(host, out, E::CureEffect(character.id))?;
                 }
+            }
+            for character in characters.iter().filter(|c| !c.effect) {
                 let delete = if self.result_list() == 4 {
                     !character.controlled
                 } else {

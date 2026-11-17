@@ -446,13 +446,6 @@ impl BattleCharacter {
                     self.attack_guard_times = 0;
                 }
                 ActionEffect::DeleteRequest => self.delete_requested = true,
-                ActionEffect::GrabStarted {
-                    clear_own_ailment: true,
-                    ..
-                } => {
-                    self.ailment = 0;
-                    self.ailment_elapsed = 0.0;
-                }
                 _ => {}
             }
         }

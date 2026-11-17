@@ -82,7 +82,8 @@ fn reconnect_during_grab_keeps_the_new_move_owner_and_release_restores_its_delta
     let (mut world, owner, target, mut random) = setup()?;
     let replacement = shell(&mut world, 3, [100.0, 0.0, 20.0])?;
     world.actors.get_mut(replacement).unwrap().run_priority = 5;
-    world.battle_grab_start(&mut NoAssets, owner, target, &mut random)?;
+    let mut runtime = BattleFormationRuntime::Random(&mut random);
+    world.battle_grab_start(&mut NoAssets, owner, target, &mut runtime)?;
     let actor = world.actors.get(owner).unwrap();
     let mut params = crate::movement::ConnectParams::init();
     params.rate_b = 0.25;
@@ -145,5 +146,128 @@ fn reconnect_during_grab_keeps_the_new_move_owner_and_release_restores_its_delta
     assert!(world.battle.character(owner).unwrap().action.grab.is_none());
     world.battle_grab_process(owner, 1.0)?;
     assert!(world.actors.get(owner).unwrap().floor.landscape_follow);
+    Ok(())
+}
+
+#[test]
+fn grab_start_cures_the_owner_without_touching_its_ailment_directly() -> io::Result<()> {
+    use crate::combat::ailments::AilmentControl;
+    // With no effect behind it the ailment keeps its value and only the
+    // control goes. Base and shot parameters ignore the cure.
+    for (ailment, writable) in [(0u8, true), (6, true), (6, false)] {
+        let (mut world, owner, target, mut random) = setup()?;
+        let character = world.battle.character_mut(owner).unwrap();
+        character.ailment = ailment;
+        character.hp_writable = writable;
+        world
+            .battle
+            .ailments
+            .insert(owner, AilmentControl::new(6, false)?);
+        let mut runtime = BattleFormationRuntime::Random(&mut random);
+        world.battle_grab_start(&mut NoAssets, owner, target, &mut runtime)?;
+        let case = format!("{ailment} {writable}");
+        assert_eq!(
+            world.battle.character(owner).unwrap().ailment,
+            ailment,
+            "{case}"
+        );
+        assert_eq!(
+            world.battle.ailments.contains_key(&owner),
+            !writable,
+            "{case}"
+        );
+        assert_eq!(
+            world.battle.plugins[&owner].grab_connection.unwrap().target,
+            target
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn grab_start_finishes_the_owners_ailment_effects() -> io::Result<()> {
+    use crate::{
+        combat::{
+            ailments::AilmentControl,
+            assets::BattleSourceTables,
+            effects::EffectRequest,
+            runtime::{BattlePhase, BattleRuntime},
+            setup::BattleSetup,
+        },
+        game_state::{ITEM_PARAMETER_BYTES, SessionSeed},
+        world::application::ProcessTask,
+    };
+    let (mut world, owner, target, mut random) = setup()?;
+    // A Standard owner with its person record, inside a running battle.
+    let items: std::sync::Arc<[u8]> = std::sync::Arc::from(vec![0; ITEM_PARAMETER_BYTES]);
+    let mut seed = SessionSeed::blank(GameBuild::Usa, "grab-cure".into(), items.clone())?;
+    let ready = seed.ready_mut().unwrap();
+    let person = ready.state.people.get_mut(1).unwrap();
+    for at in [0usize, 4, 12] {
+        person.prefix_mut()[at..at + 4].copy_from_slice(&100i32.to_le_bytes());
+    }
+    let tables = BattleSourceTables {
+        item_parameters: items,
+        ..Default::default()
+    };
+    let order = world.battle.character(owner).unwrap().order;
+    let parameters = BattleParameters::initialize(order, Some(person), &tables)?;
+    world.install_session_seed(ready.clone());
+    world.battle.tables = Some(std::sync::Arc::new(tables));
+    world.battle.runtime = Some(BattleRuntime::test_at_phase(
+        BattleSetup::default(),
+        BattlePhase::BattleLoop,
+    ));
+    // The battle task is ready, so effect callbacks reach the battle character
+    // rather than the personal record.
+    world.application.records[0] = ProcessTask {
+        status: 7,
+        number: 4,
+        task_present: true,
+        task_ready_byte: 1,
+        flags: 0,
+    };
+    world.battle.plugins.get_mut(&owner).unwrap().ids[3] = 0x401;
+    world.battle.character_mut(owner).unwrap().hp_writable = true;
+    world.battle.parameters.insert(owner, parameters);
+    // The poison element and its control, as the effect queue leaves them.
+    world.battle_stage_effect_revisions()?;
+    let subject = super::super::battle_effects::effect_subject(
+        &world.battle.characters,
+        &world.battle.parameters,
+        &world.battle.progression,
+        owner,
+    )?;
+    let frame = world.battle_effect_frame(false);
+    let output = world.battle.effects.execute(
+        EffectRequest {
+            id: 6,
+            value: (-1.0f32).to_bits(),
+            executor: None,
+            target: subject.identity,
+            damage: 0,
+            aux: -1,
+            result_flags: [0; 2],
+        },
+        &subject,
+        None,
+        frame,
+        &mut random,
+    )?;
+    world.battle_apply_effect_output_with_random(output, Some(&mut random))?;
+    world.battle.progression.pending_effects.clear();
+    world
+        .battle
+        .ailments
+        .insert(owner, AilmentControl::new(6, false)?);
+    let identity = world.battle_effect_identity(owner)?;
+    assert_eq!(world.battle.character(owner).unwrap().ailment, 6);
+    assert!(world.battle.effects.contains(identity, 6, 0xfff));
+    let mut runtime = BattleFormationRuntime::Random(&mut random);
+    world.battle_grab_start(&mut NoAssets, owner, target, &mut runtime)?;
+    assert_eq!(world.battle.character(owner).unwrap().ailment, 0);
+    assert!(!world.battle.ailments.contains_key(&owner));
+    assert!(!world.battle.effects.contains(identity, 6, 0xfff));
+    assert!(world.battle.progression.pending_effects.is_empty());
     Ok(())
 }

@@ -242,7 +242,6 @@ pub enum ActionEffect {
     },
     GrabStarted {
         victim: ActorId,
-        clear_own_ailment: bool,
     },
     GrabReleased {
         victim: ActorId,
@@ -1765,10 +1764,7 @@ impl ActionState {
             victim,
             remaining: if victim_pad_controlled { 30.0 } else { 120.0 },
         });
-        Ok(vec![ActionEffect::GrabStarted {
-            victim,
-            clear_own_ailment: true,
-        }])
+        Ok(vec![ActionEffect::GrabStarted { victim }])
     }
 
     pub fn stop_attack_move(&mut self, force: bool, effects: &mut Vec<ActionEffect>) {

@@ -730,3 +730,81 @@ fn queer_state_setup_flag_covers_state_start_through_battle_start() {
         assert!(!phase.is_battle_setup_state(), "{phase:?}");
     }
 }
+
+fn pre_end_pass(effect: &BattleEffect) -> Option<u8> {
+    match effect {
+        BattleEffect::DeleteTactics(_)
+        | BattleEffect::StopStartingTactics(_)
+        | BattleEffect::EndFormation(_) => Some(0),
+        BattleEffect::ClearAilment { .. } => Some(1),
+        BattleEffect::EndSuck(_) => Some(2),
+        BattleEffect::AbortFinishSpecialEffects(_) => Some(3),
+        _ => None,
+    }
+}
+
+#[test]
+fn pre_end_runs_tactics_cures_suck_ends_and_aborts_as_separate_passes() {
+    // Each pass finishes for every character before the next starts, so a
+    // cure never runs between another character's suck end and abort.
+    let mut runtime = runtime(FinishCondition::new(4, 600));
+    let mut host = Host::ready();
+    host.evidence.characters = Some(
+        [1, 2]
+            .map(|number| LifecycleCharacter {
+                ailment: 6,
+                ailment_cured_by_event: true,
+                ..character(number, 0)
+            })
+            .to_vec(),
+    );
+    let evidence = host.evidence.clone();
+    let mut out = Vec::new();
+    runtime.pre_end(&evidence, &mut host, &mut out).unwrap();
+    let passes = out.iter().filter_map(pre_end_pass).collect::<Vec<_>>();
+    assert_eq!(passes, [0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3]);
+    let cures = out
+        .iter()
+        .filter(|effect| matches!(effect, BattleEffect::ClearAilment { .. }))
+        .cloned()
+        .collect::<Vec<_>>();
+    assert_eq!(
+        cures,
+        [1, 2].map(|number| BattleEffect::ClearAilment {
+            character: id(number),
+            neglect: false,
+        })
+    );
+}
+
+fn battle_end_pass(effect: &BattleEffect) -> Option<u8> {
+    match effect {
+        BattleEffect::ClearAilment { neglect: true, .. } | BattleEffect::CureEffect(_) => Some(0),
+        BattleEffect::DeleteCharacter(_) | BattleEffect::StopRotate(_) => Some(1),
+        _ => None,
+    }
+}
+
+#[test]
+fn battle_end_cures_every_member_before_deleting_any() {
+    let mut runtime = runtime(FinishCondition::new(4, 600));
+    let mut host = Host::ready();
+    host.evidence.script_flags.as_mut().unwrap().cleanup = true;
+    host.evidence.characters = Some(
+        [(1, 0), (0x201, 1)]
+            .map(|(number, team)| LifecycleCharacter {
+                ailment: 6,
+                cure_on_finish_effect: true,
+                ..character(number, team)
+            })
+            .to_vec(),
+    );
+    let evidence = host.evidence.clone();
+    let mut out = Vec::new();
+    runtime.battle_end(&evidence, &mut host, &mut out).unwrap();
+    let passes = out.iter().filter_map(battle_end_pass).collect::<Vec<_>>();
+    assert_eq!(passes, [0, 0, 0, 0, 1, 1]);
+    // The enemy is deleted; the controlled hero only stops.
+    assert!(out.contains(&BattleEffect::DeleteCharacter(id(0x201))));
+    assert!(out.contains(&BattleEffect::StopRotate(id(1))));
+}

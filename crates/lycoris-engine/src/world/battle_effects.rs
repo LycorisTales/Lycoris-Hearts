@@ -784,7 +784,13 @@ mod status_reference_tests {
                 )
                 .unwrap();
             world
-                .battle_clear_ailment(&mut NoAssets, id(1), true)
+                .battle_set_ailment(
+                    &mut NoAssets,
+                    id(1),
+                    0,
+                    -1.0,
+                    &mut BattleFormationRuntime::Random(&mut random),
+                )
                 .unwrap();
             world
                 .battle_initialize_ailment_control(&mut NoAssets, id(1), 10, false, &mut random)
@@ -1208,14 +1214,20 @@ mod status_reference_tests {
         actor.hp = 15;
         actor.ailment = 1;
         world
-            .battle_results_recover_character(&mut NoAssets, 2, 90)
+            .battle_results_recover_character(
+                &mut NoAssets,
+                2,
+                90,
+                &mut BattleFormationRuntime::Random(&mut EngineRandom::from_seed(1)),
+            )
             .unwrap();
+        // An ailment with no effect behind it survives the cure.
         assert_eq!(
             (
                 world.battle.character(id(2)).unwrap().hp,
                 world.battle.character(id(2)).unwrap().ailment
             ),
-            (90, 0)
+            (90, 1)
         );
         let person = world
             .session_seed
@@ -1241,7 +1253,12 @@ mod status_reference_tests {
             .prefix_mut()[..4]
             .copy_from_slice(&0i32.to_le_bytes());
         world
-            .battle_results_recover_character(&mut NoAssets, 2, 100)
+            .battle_results_recover_character(
+                &mut NoAssets,
+                2,
+                100,
+                &mut BattleFormationRuntime::Random(&mut EngineRandom::from_seed(1)),
+            )
             .unwrap();
         assert_eq!(world.battle.character(id(2)).unwrap().hp, 0);
         assert_eq!(
@@ -1291,7 +1308,12 @@ mod status_reference_tests {
             actor.hp = 1;
             actor.hp_max = 1;
             world
-                .battle_results_recover_character(&mut NoAssets, 1, 100)
+                .battle_results_recover_character(
+                    &mut NoAssets,
+                    1,
+                    100,
+                    &mut BattleFormationRuntime::Random(&mut EngineRandom::from_seed(1)),
+                )
                 .unwrap();
             let actor = world.battle.character(id(1)).unwrap();
             assert_eq!((actor.hp, actor.hp_max), (1, 1));
@@ -1340,7 +1362,12 @@ mod status_reference_tests {
         person.prefix_mut()[8..12].copy_from_slice(&20i32.to_le_bytes());
         person.prefix_mut()[12..16].copy_from_slice(&110i32.to_le_bytes());
         world
-            .battle_results_recover_character(&mut NoAssets, 1, 999)
+            .battle_results_recover_character(
+                &mut NoAssets,
+                1,
+                999,
+                &mut BattleFormationRuntime::Random(&mut EngineRandom::from_seed(1)),
+            )
             .unwrap();
         let actor = world.battle.character(id(1)).unwrap();
         assert_eq!(
@@ -5060,6 +5087,61 @@ impl World {
         }
         Ok(())
     }
+    /// Special effect 0x13: every ailment effect on the target finishes.
+    fn battle_cure_all_ailment_effects_runtime(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        target: EffectActor,
+        runtime: &mut BattleFormationRuntime<'_>,
+    ) -> io::Result<()> {
+        self.battle_execute_special_effect_runtime(
+            assets,
+            EffectRequest {
+                id: 0x13,
+                value: 0,
+                executor: None,
+                target,
+                damage: 0,
+                aux: -1,
+                result_flags: [0; 2],
+            },
+            runtime,
+        )?;
+        Ok(())
+    }
+    /// The standard parameter's ailment cure: every ailment effect finishes
+    /// (each finish clears the ailment and deletes its control), then any
+    /// control left is deleted. A KO state or an ailment with no effect behind
+    /// it keeps its value. Base and shot parameters ignore the request.
+    pub(super) fn battle_cure_ailment_runtime(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        runtime: &mut BattleFormationRuntime<'_>,
+    ) -> io::Result<()> {
+        if !self
+            .battle
+            .character(actor)
+            .is_some_and(|character| character.hp_writable)
+        {
+            return Ok(());
+        }
+        // Effects queued before the cure complete first.
+        self.battle_flush_effects_runtime(assets, runtime)?;
+        let Some(target) = self
+            .battle
+            .character(actor)
+            .filter(|character| character.hp_writable)
+            .map(effect_identity)
+        else {
+            return Ok(());
+        };
+        // An actor with no status parameters owns no special effects.
+        if self.battle.parameters.contains_key(&actor) {
+            self.battle_cure_all_ailment_effects_runtime(assets, target, runtime)?;
+        }
+        self.battle_delete_ailment_control(assets, actor)
+    }
     /// The standard parameter's KO state: the full ailment cure ends every
     /// ailment effect first (each finish clears the ailment and deletes its
     /// control), then ailment 10 is stored and the Death control is made.
@@ -5079,19 +5161,7 @@ impl World {
         else {
             return Ok(());
         };
-        self.battle_execute_special_effect_runtime(
-            assets,
-            EffectRequest {
-                id: 0x13,
-                value: 0,
-                executor: None,
-                target,
-                damage: 0,
-                aux: -1,
-                result_flags: [0; 2],
-            },
-            runtime,
-        )?;
+        self.battle_cure_all_ailment_effects_runtime(assets, target, runtime)?;
         let character = find_character_mut(&mut self.battle.characters, actor)?;
         character.ailment = 10;
         character.ailment_elapsed = 0.0;
@@ -6198,9 +6268,23 @@ impl World {
             }
             E::ClearAilment { character, neglect } => {
                 if let Some(actor) = self.battle.identity(character) {
-                    let q = find_character(&self.battle.characters, actor)?.ailment;
-                    if neglect || ailment_permissions(q)?.cure_by_event {
-                        self.battle_clear_ailment(assets, actor, neglect)?;
+                    let character = find_character(&self.battle.characters, actor)?;
+                    let (q, writable) = (character.ailment, character.hp_writable);
+                    // Base and shot parameters ignore both the neglect and the cure.
+                    if writable && (neglect || ailment_permissions(q)?.cure_by_event) {
+                        let interpreter = interpreter
+                            .as_deref_mut()
+                            .ok_or_else(|| error("ailment cleanup has no interpreter owner"))?;
+                        if neglect {
+                            self.battle_set_ailment_neglect(assets, actor, true)?;
+                        }
+                        self.battle_set_ailment(
+                            assets,
+                            actor,
+                            0,
+                            -1.0,
+                            &mut BattleFormationRuntime::Full(interpreter),
+                        )?;
                     }
                 }
                 BattleReply::Done
@@ -6370,7 +6454,7 @@ impl World {
             return Ok(());
         }
         if ailment == 0 {
-            return self.battle_clear_ailment(assets, actor, true);
+            return self.battle_cure_ailment_runtime(assets, actor, runtime);
         }
         if ailment == 10 {
             // The KO state keeps HP and makes its Death control at once.
@@ -6700,58 +6784,6 @@ impl World {
         let flags = self.battle_apply_effect_output_with_random(output, Some(runtime.random()))?;
         self.battle_flush_effects_runtime(assets, runtime)?;
         Ok(flags)
-    }
-    pub(super) fn battle_clear_ailment(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        actor: ActorId,
-        neglect: bool,
-    ) -> io::Result<()> {
-        let Some(character) = self.battle.character(actor) else {
-            return Ok(());
-        };
-        if !character.hp_writable {
-            return Ok(());
-        }
-        let ailment = character.ailment;
-        if ailment == 0 {
-            return Ok(());
-        }
-        let attached = self.battle.plugins.get(&actor).is_some_and(|p| p.attached);
-        if neglect {
-            self.battle_set_ailment_neglect(assets, actor, true)?;
-        }
-        if ailment == 10 {
-            self.battle_delete_ailment_control(assets, actor)?;
-            find_character_mut(&mut self.battle.characters, actor)?.ailment = 0;
-            self.battle_publish_effect_parameters();
-            return Ok(());
-        }
-        for group in [0, 0x9000, 0xb000, 0xe000] {
-            let output = self.battle_abort_special_effect(
-                actor,
-                group | u32::from(ailment),
-                0xffff,
-                None,
-                attached,
-            )?;
-            self.battle_apply_effect_output(assets, &output)?;
-        }
-        // A source starting q can precede its SE installation.
-        if self
-            .battle
-            .character(actor)
-            .is_some_and(|c| c.ailment == ailment)
-        {
-            find_character_mut(&mut self.battle.characters, actor)?.ailment = 0;
-            recalculate(
-                &mut self.battle.characters,
-                &mut self.battle.parameters,
-                actor,
-            )?;
-        }
-        self.battle_delete_ailment_control(assets, actor)?;
-        Ok(())
     }
     pub(super) fn battle_character_battle_start_effects(
         &mut self,

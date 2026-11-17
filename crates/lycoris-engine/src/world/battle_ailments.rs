@@ -47,6 +47,9 @@ impl World {
         control.incarnation = incarnation;
         let ops = control.initialize();
         self.battle.ailments.insert(actor, control);
+        if let Some(character) = self.battle.character_mut(actor) {
+            character.ailment_elapsed = 0.0;
+        }
         if self.battle_apply_live_ailment_ops(
             assets,
             actor,
@@ -91,6 +94,14 @@ impl World {
         let Some(mut control) = self.battle.ailments.remove(&actor) else {
             return Ok(());
         };
+        // With no control the ailment counts as long past.
+        if let Some(character) = self
+            .battle
+            .character_mut(actor)
+            .filter(|character| character.hp_writable)
+        {
+            character.ailment_elapsed = f32::MAX;
+        }
         let ops = control.delete(true);
         if control.ailment == 8 {
             self.battle_myopia_clear(actor);

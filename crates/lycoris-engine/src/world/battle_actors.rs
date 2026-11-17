@@ -1,4 +1,5 @@
 //! Battle plugins attached to the existing field actor and animation owners.
+use super::battle_formation::BattleFormationRuntime;
 use super::*;
 use crate::combat::{
     action::{
@@ -2297,8 +2298,9 @@ impl World {
                 ActionEffect::CheckSuddenDeath => {
                     self.battle_check_sudden_death(assets, id, random)?
                 }
-                ActionEffect::GrabStarted { victim, .. } => {
-                    self.battle_grab_start(assets, id, victim, random)?
+                ActionEffect::GrabStarted { victim } => {
+                    let mut runtime = BattleFormationRuntime::Random(&mut *random);
+                    self.battle_grab_start(assets, id, victim, &mut runtime)?
                 }
                 ActionEffect::GrabReleased { .. } => {
                     self.battle_suck_end(assets, id, true, random)?
@@ -2340,6 +2342,13 @@ impl World {
         for effect in effects {
             if *effect == ActionEffect::ResetMotion {
                 self.battle_force_idle_motion_reset(assets, id, Some(&mut *interpreter))?;
+                continue;
+            }
+            if let ActionEffect::GrabStarted { victim } = *effect {
+                // The grab start's ailment cure runs with the live script owner.
+                let mut runtime = BattleFormationRuntime::Full(&mut *interpreter);
+                self.battle_grab_start(assets, id, victim, &mut runtime)?;
+                self.battle_publish_effect_parameters();
                 continue;
             }
             if !self.battle_progression_action_effect_with_scripts(
@@ -3965,7 +3974,7 @@ impl World {
         assets: &mut dyn EventAssets,
         id: ActorId,
         target: ActorId,
-        random: &mut EngineRandom,
+        runtime: &mut BattleFormationRuntime<'_>,
     ) -> io::Result<()> {
         let actor = self
             .actors
@@ -4069,11 +4078,12 @@ impl World {
                 character.target = None;
             }
         }
-        self.battle_clear_ailment(assets, id, true)?;
+        // The grabber cures its own ailment.
+        self.battle_cure_ailment_runtime(assets, id, runtime)?;
         self.battle_sync_actor_facts(id)?;
         // Source setup keeps the connection even if its grab-loop attack
         // refuses. The ordinary -1 is therefore a quiet refusal.
-        match self.dispatch_battle_action(assets, id, random, |character, catalog, _| {
+        match self.dispatch_battle_action(assets, id, runtime.random(), |character, catalog, _| {
             character.action.do_attack(
                 crate::combat::action::AttackRequest::GrabLoop,
                 Some(target),
