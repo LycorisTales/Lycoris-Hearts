@@ -1786,9 +1786,18 @@ impl ActionState {
             effects.push(ActionEffect::StopMovement);
         }
         if force {
-            self.item_state = 0;
+            // A forced stop also ends an item or back-step turn and drops its target.
+            if self.item_state != 0 {
+                self.item_state = 0;
+                self.rotation_time = -1.0;
+                self.attack_target = None;
+            }
             self.item = None;
-            self.backstep_state = 0;
+            if self.backstep_state != 0 {
+                self.backstep_state = 0;
+                self.rotation_time = -1.0;
+                self.attack_target = None;
+            }
         }
     }
 
@@ -2009,18 +2018,20 @@ impl ActionState {
             if self.rotation_time < 0.0 {
                 effects.push(ActionEffect::FreezeRotation);
                 self.rotation_time = 0.0;
-            } else if self.rotation_time > 0.0
-                && let Some(target) = self.attack_target
-            {
-                effects.push(ActionEffect::RotateTo {
-                    target,
-                    frames: self.rotation_time,
-                });
+            } else if self.rotation_time > 0.0 {
+                // The timer runs down even with no target to face.
+                if let Some(target) = self.attack_target {
+                    effects.push(ActionEffect::RotateTo {
+                        target,
+                        frames: self.rotation_time,
+                    });
+                }
                 if self.rotation_time != f32::MAX {
-                    self.rotation_time -= facts.delta;
-                    if self.rotation_time <= 0.0 {
-                        self.rotation_time = -1.0;
-                    }
+                    self.rotation_time =
+                        crate::camera_runtime::r5900::sub(self.rotation_time, facts.delta);
+                }
+                if self.rotation_time <= 0.0 {
+                    self.rotation_time = -1.0;
                 }
             }
         } else {

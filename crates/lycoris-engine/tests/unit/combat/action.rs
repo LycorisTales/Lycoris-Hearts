@@ -824,6 +824,129 @@ fn physical_arrival_waits_one_process_before_motion_and_replays_that_boundary() 
     Ok(())
 }
 
+#[test]
+fn a_targetless_turn_timer_still_runs_down_then_stops_the_turn() -> io::Result<()> {
+    let source = catalog();
+    let mut random = EngineRandom::from_seed(7);
+    let frame = ActionFrameFacts {
+        delta: 1.0,
+        ..ActionFrameFacts::default()
+    };
+    // A combo branch after an in-place first attack arms the timer without a target.
+    let mut a = idle(true);
+    a.do_attack(AttackRequest::NextCombo, None, params(), &source)?;
+    a.apply_animation_event(ActionAnimationEvent::ChangeKind(4), params(), &source)?;
+    a.apply_animation_event(ActionAnimationEvent::ComboAccept, params(), &source)?;
+    a.do_attack(AttackRequest::NextCombo, None, params(), &source)?;
+    a.apply_animation_event(ActionAnimationEvent::ComboBranch, params(), &source)?;
+    assert_eq!((a.attack_target, a.rotation_time), (None, 7.0));
+    let mut t = a.clone();
+    t.attack_target = Some(id(1));
+    let turns = |effects: &[ActionEffect]| {
+        effects.iter().any(|effect| {
+            matches!(
+                effect,
+                ActionEffect::RotateTo { .. } | ActionEffect::FreezeRotation
+            )
+        })
+    };
+    for expected in [6.0, 5.0, 4.0, 3.0, 2.0, 1.0, -1.0] {
+        let effects = a.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+        assert_eq!(a.rotation_time, expected);
+        assert!(!turns(&effects));
+        let before = t.rotation_time;
+        let effects = t.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+        assert_eq!(t.rotation_time, expected);
+        assert!(effects.contains(&ActionEffect::RotateTo {
+            target: id(1),
+            frames: before,
+        }));
+    }
+    let effects = a.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+    assert!(effects.contains(&ActionEffect::FreezeRotation));
+    assert_eq!(a.rotation_time, 0.0);
+    // An unbounded turn never runs down.
+    a.rotation_time = f32::MAX;
+    let effects = a.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+    assert_eq!(a.rotation_time, f32::MAX);
+    assert!(!turns(&effects));
+    Ok(())
+}
+
+#[test]
+fn a_charge_whose_target_was_deleted_still_expires_its_turn() -> io::Result<()> {
+    let source = catalog();
+    let mut random = EngineRandom::from_seed(7);
+    let frame = ActionFrameFacts {
+        delta: 1.0,
+        ..ActionFrameFacts::default()
+    };
+    let mut b = idle(false);
+    b.charge_state = 4;
+    b.charge_needed = 100.0;
+    b.attack_target = Some(id(1));
+    b.character_deleted(id(1));
+    let effects = b.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+    assert_eq!(b.rotation_time, -1.0);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, ActionEffect::RotateTo { .. }))
+    );
+    b.charge_state = 0;
+    let effects = b.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+    assert!(effects.contains(&ActionEffect::FreezeRotation));
+    assert_eq!(b.rotation_time, 0.0);
+    Ok(())
+}
+
+#[test]
+fn a_forced_stop_ends_an_item_or_back_step_turn_and_drops_its_target() -> io::Result<()> {
+    let source = catalog();
+    let mut random = EngineRandom::from_seed(7);
+    let turning = ActionFrameFacts {
+        target: Some(id(1)),
+        direction_difference: 1.0,
+        delta: 1.0,
+        ..ActionFrameFacts::default()
+    };
+    let mut item = idle(true);
+    item.do_use_item(
+        ItemUse {
+            number: 1,
+            target_type: 3,
+            motion_variant: 1,
+            target: Some(id(1)),
+            revive_identity: None,
+        },
+        true,
+    )?;
+    item.advance_requests_before_colour(turning, params(), &source, &mut random)?;
+    assert_eq!(item.item_state, 1);
+    let mut back_step = idle(true);
+    back_step.do_backstep(Some(id(1)), params(), &source)?;
+    assert_eq!(back_step.backstep_state, 1);
+    for mut a in [item, back_step] {
+        assert_eq!((a.attack_target, a.rotation_time), (Some(id(1)), f32::MAX));
+        // An unforced stop leaves the turn running.
+        let mut stops = Vec::new();
+        a.stop_attack_move(false, &mut stops);
+        assert_eq!((a.attack_target, a.rotation_time), (Some(id(1)), f32::MAX));
+        a.stop_attack_move(true, &mut stops);
+        assert_eq!((a.item_state, a.backstep_state), (0, 0));
+        assert_eq!((a.attack_target, a.rotation_time), (None, -1.0));
+        let effects = a.advance_requests_before_colour(turning, params(), &source, &mut random)?;
+        assert!(effects.contains(&ActionEffect::FreezeRotation));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, ActionEffect::RotateTo { .. }))
+        );
+        assert_eq!(a.rotation_time, 0.0);
+    }
+    Ok(())
+}
+
 /// A status change keeps the prayer count as a word that stops at 0x7FFFFFFF;
 /// the guard latch byte stops at 0.
 #[test]

@@ -405,3 +405,59 @@ fn damage_turn_smooths_to_the_yaw_and_skips_keep_facing() -> io::Result<()> {
     assert!(world.actors.get(id).unwrap().rotate.capture.is_none());
     Ok(())
 }
+
+/// One action process: the action step, its facing effects, then keep-facing.
+fn facing_process(world: &mut World, id: ActorId, random: &mut EngineRandom) -> io::Result<()> {
+    use crate::combat::action::{ActionCatalog, ActionFrameFacts};
+    let character = world.battle.character_mut(id).unwrap();
+    let parameters = character.action_parameters();
+    let effects = character.action.advance_requests_before_colour(
+        ActionFrameFacts {
+            delta: 1.0,
+            ..ActionFrameFacts::default()
+        },
+        parameters,
+        &ActionCatalog::default(),
+        random,
+    )?;
+    for effect in &effects {
+        world.battle_control_action_effect(&mut Assets, id, effect)?;
+    }
+    world.battle_rotation_run(id, false)
+}
+
+#[test]
+fn keep_facing_resumes_once_a_targetless_turn_timer_runs_out() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let id = facing_actor(&mut world, 1, [0.0; 3])?;
+    let target = facing_actor(&mut world, 2, [0.0, 0.0, 10.0])?;
+    let plugin = world.battle.plugins.get_mut(&id).unwrap();
+    plugin.rotation.target = Some(target);
+    plugin.rotation.state = 2;
+    let action = &mut world.battle.character_mut(id).unwrap().action;
+    action.rotation_time = 1.0;
+    action.attack_target = None;
+    let mut random = EngineRandom::from_seed(1);
+
+    // The timer runs out with nothing to face; keep-facing waits meanwhile.
+    facing_process(&mut world, id, &mut random)?;
+    assert_eq!(
+        world.battle.character(id).unwrap().action.rotation_time,
+        -1.0
+    );
+    assert_eq!(world.battle.plugins[&id].rotation.state, 2);
+    assert!(world.actors.get(id).unwrap().rotate.capture.is_none());
+
+    // The next process stops the expired turn and keep-facing captures again.
+    facing_process(&mut world, id, &mut random)?;
+    assert_eq!(
+        world.battle.character(id).unwrap().action.rotation_time,
+        0.0
+    );
+    assert_eq!(world.battle.plugins[&id].rotation.state, 1);
+    assert!(matches!(
+        world.actors.get(id).unwrap().rotate.capture,
+        Some(crate::movement::RotateCapture::Character { character: 2, .. })
+    ));
+    Ok(())
+}
