@@ -255,6 +255,39 @@ mod tests {
         assert_eq!(acquisition.obtained_drop_count, 1);
     }
     #[test]
+    fn without_an_overflow_the_drops_keep_the_first_sort_order() {
+        let bytes = table_bytes();
+        let table = ItemParameters::parse(&bytes, 40).unwrap();
+        let flags = EventFlags::from_words([0; 256]);
+        let inventory = empty_inventory();
+        let mut acquisition = Acquisition::default();
+        // Item 2 is individual, so the two drops stay separate rows with
+        // equal keys.
+        acquisition.add_dropped_item(2, 1, 45, &table).unwrap();
+        acquisition.add_dropped_item(2, 1, 50, &table).unwrap();
+        let input = SettlementInput {
+            result_word: 0x100,
+            hero: 1,
+            party_money: 0,
+            weapon_skill_points: [0; 4],
+            party_inventory: &inventory,
+            participants: &[],
+            declared_personal_luck: &[],
+            flags: &flags,
+            item_table: &table,
+            hero_thresholds: None,
+            force_volty: false,
+        };
+        acquisition
+            .liquidate(&input, &mut EngineRandom::from_seed(1))
+            .unwrap();
+        // Only an overflow sorts the list again, so the single sort's
+        // exchange of the equal rows stands.
+        let sources: Vec<_> = acquisition.drops.iter().map(|row| row.source).collect();
+        assert_eq!(sources, [50, 45]);
+        assert_eq!(acquisition.obtained_drop_count, 2);
+    }
+    #[test]
     fn equal_drop_keys_exchange_the_complete_row() {
         let first = DroppedItem {
             item: 2,
@@ -1123,6 +1156,9 @@ impl Acquisition {
         staged.sort_drops();
         let mut inventory = input.party_inventory.clone();
         let initial_count = staged.drops.len();
+        // Set by a row that did not fit: a whole row, or a part whose
+        // remainder row was appended.
+        let mut overflowed = false;
         for index in 0..initial_count {
             let row = staged.drops[index];
             let remaining = inventory.set_possession_item(
@@ -1135,6 +1171,7 @@ impl Acquisition {
             }
             let leftover = remaining.unsigned_abs();
             if leftover == u32::from(row.count) {
+                overflowed = true;
                 staged.drops[index].flags |= 1;
                 let individual =
                     input.item_table.record(u32::from(row.item))?.bytes()[0x16] & 0x10 != 0;
@@ -1146,6 +1183,7 @@ impl Acquisition {
             } else {
                 staged.drops[index].count = u32::from(row.count).saturating_sub(leftover) as u8;
                 if staged.drops.len() < MAX_DROPS {
+                    overflowed = true;
                     staged.drops.push(DroppedItem {
                         item: row.item,
                         count: leftover.min(255) as u8,
@@ -1155,12 +1193,18 @@ impl Acquisition {
                 }
             }
         }
-        staged.sort_drops();
-        staged.obtained_drop_count = staged
-            .drops
-            .iter()
-            .take_while(|entry| entry.flags & 1 == 0)
-            .count();
+        // Only an overflow sorts again and recounts; otherwise every row is
+        // obtained and the first sort's order stands (the sort exchanges
+        // equal keys, so a second pass would reorder equal rows).
+        staged.obtained_drop_count = initial_count;
+        if overflowed {
+            staged.sort_drops();
+            staged.obtained_drop_count = staged
+                .drops
+                .iter()
+                .take_while(|entry| entry.flags & 1 == 0)
+                .count();
+        }
         output.updates.push(RewardUpdate::Inventory {
             character: input.hero,
             inventory: Box::new(inventory),
