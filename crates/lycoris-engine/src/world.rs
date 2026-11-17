@@ -2864,10 +2864,6 @@ pub struct MapState {
     /// The last explicit visibility write per object of slot 0's tree.
     #[serde(default)]
     pub object_visibility: background::ObjectVisibility,
-    /// Temporary: a restored snapshot saved before `object_visibility` existed
-    /// replays its named requests once at the next background stage.
-    #[serde(skip)]
-    pub replay_named_history: bool,
     /// Draw bit 0x08 of each held tree's LOD group members, by map.
     #[serde(default)]
     pub lod_members: std::collections::BTreeMap<u32, crate::lod::LodMembers>,
@@ -2972,7 +2968,6 @@ impl Default for MapState {
             visibility: background::BackgroundVisibility::default(),
             landscape_visibility: background::LandscapeVisibility::default(),
             object_visibility: background::ObjectVisibility::default(),
-            replay_named_history: false,
             lod_members: std::collections::BTreeMap::new(),
             landscape_runtimes: std::collections::BTreeMap::new(),
             background_globals: std::collections::BTreeMap::new(),
@@ -5760,12 +5755,6 @@ impl World {
 
         self.run_map_object_display(assets, sync)?;
         self.run_background_vibration(assets, sync)?;
-        if std::mem::take(&mut self.map.replay_named_history) {
-            let requests = self.map.visibility.requests().to_vec();
-            for request in &requests {
-                self.named_object_visibility(assets, request)?;
-            }
-        }
         self.map.animation.run(sync);
         let actors = &self.actors;
         self.map.object_animation.run_with_character_rate(

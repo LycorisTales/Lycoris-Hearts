@@ -108,12 +108,6 @@ pub struct WorldInputs<'a> {
 /// simulated, and only the named branch is skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Diagnostic {
-    /// Not emitted by current rigs; saved rigs may still carry it.
-    LandscapeConstraint {
-        manager: u32,
-        joint: u32,
-    },
-
     UnportedLinkCollision {
         manager: u32,
         link: u32,
@@ -138,16 +132,6 @@ pub enum Diagnostic {
         node_type: u8,
     },
 
-    /// Not emitted by current rigs; saved rigs may still carry it.
-    GlobalCollisionListAbsent {
-        manager: u32,
-    },
-
-    /// Not emitted by current rigs; saved rigs may still carry it.
-    GlobalConstraintListAbsent {
-        manager: u32,
-    },
-
     WindEmittersAbsent {
         manager: u32,
     },
@@ -170,13 +154,10 @@ impl Diagnostic {
     /// The manager this diagnostic belongs to, when it names one.
     pub fn manager(self) -> Option<u32> {
         match self {
-            Self::LandscapeConstraint { manager, .. }
-            | Self::UnportedLinkCollision { manager, .. }
+            Self::UnportedLinkCollision { manager, .. }
             | Self::UnknownLinkKind { manager, .. }
             | Self::UnsupportedCollider { manager, .. }
             | Self::UnsupportedPointConstraint { manager, .. }
-            | Self::GlobalCollisionListAbsent { manager }
-            | Self::GlobalConstraintListAbsent { manager }
             | Self::WindEmittersAbsent { manager }
             | Self::DegenerateLink { manager, .. }
             | Self::DegenerateContact { manager, .. } => Some(manager),
@@ -193,8 +174,7 @@ impl Diagnostic {
     pub fn is_authored(self) -> bool {
         matches!(
             self,
-            Self::LandscapeConstraint { .. }
-                | Self::UnportedLinkCollision { .. }
+            Self::UnportedLinkCollision { .. }
                 | Self::UnknownLinkKind { .. }
                 | Self::UnsupportedCollider { .. }
                 | Self::UnsupportedPointConstraint { .. }
