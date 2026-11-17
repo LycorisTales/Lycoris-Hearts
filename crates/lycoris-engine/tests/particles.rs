@@ -841,11 +841,11 @@ fn a_filter_sprite_birth_draws_its_size_between_scale_and_angle_speed() -> io::R
     Ok(())
 }
 
-/// A size mode that installs no setter leaves the emit's lane w store out, so
-/// a slot keeps the lane its previous element had; mode 0 overwrites it with
-/// the filter size.
+/// Every texture element's birth zeroes lane w before the filter-size block,
+/// so a size mode that installs no setter leaves it at zero, not at the lane
+/// the slot's previous element had; mode 0 overwrites it with the filter size.
 #[test]
-fn a_filter_sprite_without_a_size_setter_keeps_its_slots_lane_w() -> io::Result<()> {
+fn a_filter_sprite_without_a_size_setter_clears_its_slots_lane_w() -> io::Result<()> {
     let lane_after_birth = |mode: u8| -> io::Result<f32> {
         let parameters = point_emitter()
             .byte(off::RENDERER, 5)
@@ -866,7 +866,7 @@ fn a_filter_sprite_without_a_size_setter_keeps_its_slots_lane_w() -> io::Result<
         assert_eq!(world.engines[0].pool.live(), 1);
         Ok(world.engines[0].pool.rotation[0][3])
     };
-    assert_eq!(lane_after_birth(2)?, 7.5);
+    assert_eq!(lane_after_birth(2)?, 0.0);
     assert_eq!(lane_after_birth(0)?, 6.0);
     Ok(())
 }
