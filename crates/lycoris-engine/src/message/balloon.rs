@@ -51,7 +51,7 @@ pub const DECORATION_ALPHA_MAX: f32 = 128.0;
 
 pub const JITTER_RANGE: i32 = 300;
 
-pub const JITTER_DIVISOR: f32 = 100.0;
+pub const JITTER_DIVISOR: i32 = 100;
 
 pub const JITTER_MODULUS: f32 = 5.0;
 
@@ -697,7 +697,8 @@ impl BalloonRuntime {
             if frame.jitter_counter >= frame.jitter_period {
                 for axis in 0..2 {
                     let draw = self.random_range(-JITTER_RANGE, JITTER_RANGE);
-                    let step = draw as f32 / JITTER_DIVISOR;
+                    // An integer divide, truncated toward zero, then converted.
+                    let step = (draw / JITTER_DIVISOR) as f32;
                     frame.jitter[axis] = (frame.jitter[axis] + step) % JITTER_MODULUS;
                 }
                 frame.jitter_counter = 0;

@@ -1011,6 +1011,37 @@ fn balloon_jitter_advances_the_shared_knuth_stream_and_restores() {
     );
 }
 
+/// Each jitter step is the draw in -300..300 divided by 100 as an integer,
+/// truncated toward zero, so the offset stays a whole number below 5.
+#[test]
+fn balloon_jitter_moves_in_whole_steps() {
+    use lycoris_engine::message::balloon::{BalloonKind, BalloonRuntime};
+    use lycoris_engine::rng::EngineRandom;
+
+    let option = stream(&[&glyph(0x0060), &END]);
+    let bytes = stream(&[&option, &option]);
+    let mut balloon = BalloonRuntime::new();
+    balloon.open(BalloonKind::Balloon, 1, 0, 0, 2, vec![], &bytes, 0, 0);
+    let mut shared = EngineRandom::from_seed(17);
+    let mut moved = false;
+    for _ in 0..40 {
+        balloon.set_random_state(&shared);
+        balloon.run_to(1.0, None, None, None);
+        balloon.copy_random_state_to(&mut shared);
+        let Some(live) = balloon.publish().live else {
+            panic!("the balloon closed");
+        };
+        for frame in &live.frames {
+            for offset in frame.jitter {
+                assert_eq!(offset, offset.trunc(), "{:?}", frame.jitter);
+                assert!(offset.abs() < 5.0);
+                moved |= offset != 0.0;
+            }
+        }
+    }
+    assert!(moved);
+}
+
 /// The talk latches Cross once per frame; only the text skip and the
 /// command-exit wait clear it. A key-wait that begins after other tokens of
 /// that frame still sees it and ends at once.
