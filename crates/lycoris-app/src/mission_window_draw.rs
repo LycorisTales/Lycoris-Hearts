@@ -274,8 +274,7 @@ pub fn draw_mission_pooled(
                         pool(key, object),
                     )?;
                 }
-                if !modal_exit && state.phase == MissionPhase::Active && state.focus_clock() >= 11.0
-                {
+                if !modal_exit && state.phase == MissionPhase::Active {
                     if let Some(target) = prims.get(if state.yes { 6 } else { 7 }) {
                         draw_select_cursor(
                             items, images, page, target, shift, &mut seq, cursor, true,
