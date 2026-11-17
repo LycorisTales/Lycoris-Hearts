@@ -424,3 +424,41 @@ fn cure_queer_keeps_an_ailment_with_no_effect_and_deletes_its_control() -> io::R
     assert!(!world.battle.ailments.contains_key(&actor));
     Ok(())
 }
+
+#[test]
+fn mid_battle_comthink_waits_until_its_character_algorithms_are_read() -> io::Result<()> {
+    let source = TacticsSource::new().finish();
+    let (mut world, actor, mut interpreter) = tactics_world(source.clone())?;
+    world.battle.runtime = Some(crate::combat::runtime::BattleRuntime::new(
+        crate::combat::setup::BattleSetup::default(),
+        false,
+    ));
+    let activate = |world: &mut World, interpreter: &mut Interpreter| {
+        let plugin = world.battle.plugins.get_mut(&actor).unwrap();
+        plugin.ids[0] = 0x100;
+        plugin.cached_ids[0].clear();
+        plugin.ai = None;
+        plugin.ai_aux = BattleAiAux::default();
+        plugin.attachment = 0;
+        world.battle_activate_plugin(&mut NoAssets, Some(interpreter), actor, 0x102, 0)
+    };
+    // Unread: the loader keeps waiting with no engine.
+    activate(&mut world, &mut interpreter)?;
+    world.battle_ai_run(&mut NoAssets, actor, 1.0, &mut interpreter)?;
+    assert_eq!(world.battle.plugins[&actor].ai_aux.stage, 1);
+    assert!(world.battle.plugins[&actor].ai.is_none());
+    // Read with no lists: the plugin settles engine-less.
+    world.battle.sources.algorithm_characters.insert(1008);
+    world.battle_ai_run(&mut NoAssets, actor, 1.0, &mut interpreter)?;
+    assert_eq!(world.battle.plugins[&actor].ai_aux.stage, 4);
+    assert!(world.battle.plugins[&actor].ai.is_none());
+    // Read with file 1: the absent file 0 falls through to it.
+    world.battle.sources.algorithm_characters.clear();
+    world.battle.algorithms.insert((1008, 1), source);
+    activate(&mut world, &mut interpreter)?;
+    world.battle_ai_run(&mut NoAssets, actor, 1.0, &mut interpreter)?;
+    assert_eq!(world.battle.plugins[&actor].ai_aux.algorithm, Some(1));
+    assert_eq!(world.battle.plugins[&actor].ai_aux.stage, 2);
+    assert!(world.battle.plugins[&actor].ai.is_some());
+    Ok(())
+}

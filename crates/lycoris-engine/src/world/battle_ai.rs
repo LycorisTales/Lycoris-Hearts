@@ -388,6 +388,10 @@ impl World {
                     .character,
             )
             .map_err(|_| invalid("ComThink character exceeds native number"))?;
+            // The loader is still reading this character's algorithm.
+            if !self.battle_algorithms_prepared(number) {
+                return Ok(());
+            }
             let requested = plugin.ai_aux.algorithm.unwrap_or(0);
             // _LoadStart3A18F0 retries file1 only when file0 has no loader.
             // Explicit scripts (e.g. tutorial file2) never run that selector.

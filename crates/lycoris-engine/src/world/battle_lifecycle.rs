@@ -249,6 +249,7 @@ impl World {
         }
         self.battle.algorithms.clear();
         self.battle.algorithm_digests.clear();
+        self.battle.sources.algorithm_characters.clear();
     }
 
     fn battle_background_camera_byte(&mut self, offset: u16, value: u8) -> io::Result<()> {
