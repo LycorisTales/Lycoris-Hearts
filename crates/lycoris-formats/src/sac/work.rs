@@ -430,7 +430,7 @@ impl PreparedSource {
             synthesis: next.synthesis.clone(),
         };
         let mut arithmetic = Portable::from_snapshot(next.arithmetic)?;
-        let decoded = state.reconstruct_expanded(
+        let decoded = state.reconstruct_portable(
             cell.frame.sequence,
             &cell.frame.expanded,
             &self.tables,

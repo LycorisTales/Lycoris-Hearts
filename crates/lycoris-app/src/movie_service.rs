@@ -2090,7 +2090,7 @@ impl StreamingMovieSac {
             let (frame, consumed) = Frame::parse(&available[..length]).map_err(sac_error)?;
             let decoded = self
                 .state
-                .decode_frame(
+                .decode_frame_portable(
                     &header.model,
                     &frame,
                     &self.tables,
