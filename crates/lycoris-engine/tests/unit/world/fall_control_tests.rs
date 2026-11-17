@@ -1,5 +1,14 @@
 use super::*;
-use crate::{actors::AttributeFacts, checkpoint::WorldState, world::PlaybackPolicy};
+use crate::{
+    accuracy::AccuracyPolicy,
+    actors::AttributeFacts,
+    background::{BackgroundSlot, BackgroundSlots},
+    checkpoint::WorldState,
+    world::{
+        MapResource, PlaybackPolicy, background_global, fall_ground, field_landscape,
+        movement_connect,
+    },
+};
 
 struct Empty;
 impl EventAssets for Empty {}
@@ -230,5 +239,476 @@ fn pending_set_reads_the_attribute_its_slot_last_attached() -> io::Result<()> {
             clip7: Some(true),
         }
     );
+    Ok(())
+}
+
+impl World {
+    /// The Move transaction on two whole-Actor copies with an unconditional
+    /// driver copy, kept to check the single-copy transaction against.
+    fn reference_fall_move(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        sync: f32,
+    ) -> io::Result<()> {
+        let Some(original) = self.actors.get(id).cloned() else {
+            return Ok(());
+        };
+        if original.fall.is_none()
+            || original.movement.flags() & crate::movement::move_flags::PAUSED != 0
+        {
+            return Ok(());
+        }
+        let connect_sample = if original.movement.connection().kind != 0 {
+            self.movement_connect_capture(assets, original.movement.connection())?
+        } else {
+            None
+        };
+        let input = self.move_tick_input(id);
+        let root_local = original.local_position().as_array();
+        let mut candidate = original.clone();
+        let mut movement = candidate.movement.clone();
+        let mut connection = movement.connection().clone();
+        let mut seed = self.faces.fast_random_state().seed();
+        let (result, shadow) = {
+            let lease = RefCell::new(QueryLease::new(self, assets, id));
+            let query_error = RefCell::new(None);
+            let mut height = |point: [f32; 3]| match lease
+                .borrow_mut()
+                .height(NativeQuad::from_f32([point[0], point[1], point[2], 1.0]))
+            {
+                Ok(height) => Some(height),
+                Err(error) => {
+                    *query_error.borrow_mut() = Some(error);
+                    None
+                }
+            };
+            let mut tail = |outcome: &mut crate::movement::TickOutcome| -> io::Result<()> {
+                if let Some(error) = query_error.borrow_mut().take() {
+                    return Err(error);
+                }
+                apply_move_outcome(&mut candidate, outcome);
+                let connected = connection.process(crate::movement::connect::ConnectFrame {
+                    sample: connect_sample,
+                    self_position: if candidate.data_attached {
+                        candidate.local_position().as_array()
+                    } else {
+                        [0.0; 3]
+                    },
+                    incoming_differ: movement_connect::connect_incoming_differ(&candidate),
+                    sync,
+                })?;
+                movement_connect::apply_connect_outcome(&mut candidate, connected);
+                let mut context = actor_context(&candidate);
+                let mut fall = candidate
+                    .fall
+                    .take()
+                    .ok_or_else(|| gap("native Move lost its Fall controller"))?;
+                fall.process(sync, &mut context, &mut *lease.borrow_mut())?;
+                apply_context(&mut candidate, &context);
+                publish_fall_differ(&mut candidate, &fall, &context)?;
+                candidate.fall = Some(fall);
+                outcome.direct_differ = Some(candidate.animation.root_delta);
+                outcome.world_position = None;
+                Ok(())
+            };
+            let result = movement.run_with_special_root_native(
+                &input,
+                root_local,
+                Some(&mut height),
+                Some(&mut seed),
+                self.camera_system.frame.as_ref(),
+                Some(&mut tail),
+            );
+            let result = match query_error.into_inner() {
+                Some(error) => Err(error),
+                None => result,
+            };
+            (result, lease.into_inner().shadow)
+        };
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(error) => return self.fall_refusal(error),
+        };
+        *movement.connection_mut() = connection;
+        candidate.movement = movement;
+        apply_move_outcome(&mut candidate, &outcome);
+        let animation_before = self.animation.clone();
+        *self
+            .actors
+            .get_mut(id)
+            .ok_or_else(|| gap("Fall Move actor changed before commit"))? = candidate;
+        let owner_result = (|| -> io::Result<()> {
+            if outcome.motion_data_arrival {
+                self.animation.move_end_differ_bits(&mut self.actors, id);
+            }
+            if let Some(motion) = outcome.motion {
+                self.request_ez_motion(assets, id, motion)?;
+            }
+            if outcome.motion_data_arrival && outcome.motion.is_none() {
+                self.animation
+                    .field_move_arrival(&mut self.actors, assets, id)?;
+            }
+            Ok(())
+        })();
+        let candidate = std::mem::replace(
+            self.actors
+                .get_mut(id)
+                .ok_or_else(|| gap("Fall movement owner replaced its actor"))?,
+            original,
+        );
+        if let Err(error) = owner_result {
+            self.animation = animation_before;
+            return self.fall_refusal(error);
+        }
+        if let Some(shadow) = shadow {
+            if let Err(error) = shadow.commit(self, id) {
+                self.animation = animation_before;
+                return self.fall_refusal(error);
+            }
+        }
+        *self
+            .actors
+            .get_mut(id)
+            .ok_or_else(|| gap("Fall Move actor changed after query commit"))? = candidate;
+        self.camera_system.system.set_noise_seed(seed);
+        let fast = crate::particles::random::FastRandom::from_seed(seed);
+        self.faces.set_fast_random_state(fast);
+        self.particles.random_mut().set_fast_state(fast);
+        for diagnostic in outcome.diagnostics.iter() {
+            self.note_movement(diagnostic, 0x2a);
+        }
+        Ok(())
+    }
+
+    /// The Option stage on a whole-Actor working copy, kept to check the
+    /// in-place prediction against.
+    fn reference_fall_option(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        self.collect_stage_actors(None);
+        let ids = std::mem::take(&mut self.stage_ids);
+        for &id in &ids {
+            let Some(actor) = self.actors.get(id) else {
+                continue;
+            };
+            if actor.clone_of.is_some() || actor.fall.is_none() {
+                continue;
+            }
+            if !actor.option_qualified {
+                self.fall_refusal::<()>(gap(
+                    "native Option presence requires the reached RCAD SettingCharacter facts",
+                ))?;
+                continue;
+            }
+            if !actor.option_present {
+                continue;
+            }
+            let mut candidate = actor.clone();
+            let result = (|| -> io::Result<Option<PreparedFallGround>> {
+                let mut fall = candidate
+                    .fall
+                    .take()
+                    .ok_or_else(|| gap("admitted Move/Fall disappeared"))?;
+                let mut context = actor_context(&candidate);
+                let mut queries = QueryLease::new(self, assets, id);
+                let request = fall.check_start_with_motion(
+                    &mut context,
+                    &mut || automatic_motion(&candidate),
+                    &mut queries,
+                )?;
+                apply_context(&mut candidate, &context);
+                candidate.fall = Some(fall);
+                if let Some(request) = request {
+                    AnimationDriver::queue_motion_group_actor(&mut candidate, request)?;
+                }
+                Ok(queries.shadow)
+            })();
+            let shadow = match result {
+                Ok(shadow) => shadow,
+                Err(error) => {
+                    self.fall_refusal::<()>(error)?;
+                    continue;
+                }
+            };
+            if let Some(shadow) = shadow {
+                if let Err(error) = shadow.commit(self, id) {
+                    self.fall_refusal::<()>(error)?;
+                    continue;
+                }
+            }
+            *self
+                .actors
+                .get_mut(id)
+                .ok_or_else(|| gap("Fall Option actor changed before commit"))? = candidate;
+        }
+        self.stage_ids = ids;
+        Ok(())
+    }
+}
+
+type Prepare = fn(&mut World, ActorId) -> io::Result<()>;
+
+/// Everything a Fall transaction can reach, in comparable form.
+#[derive(Debug, PartialEq)]
+struct Reach {
+    digest: String,
+    actor: String,
+    words: Vec<u32>,
+    root_delta: [u32; 3],
+    driver: String,
+    query: String,
+}
+
+fn reach(world: &World, id: ActorId) -> Reach {
+    let actor = world.actors.get(id).unwrap();
+    Reach {
+        digest: world.seeded_digest("fall-transaction".into()),
+        actor: format!("{actor:?}"),
+        words: actor_words(actor),
+        root_delta: actor.animation.root_delta.map(f32::to_bits),
+        driver: format!("{:?}", world.animation),
+        query: format!("{:?}", world.background_query),
+    }
+}
+
+fn outcome(result: io::Result<()>) -> Result<(), String> {
+    result.map_err(|error| error.to_string())
+}
+
+fn twins(prepare: Prepare) -> io::Result<(World, World, ActorId)> {
+    let (mut new, id) = setup()?;
+    let (mut old, _) = setup()?;
+    prepare(&mut new, id)?;
+    prepare(&mut old, id)?;
+    Ok((new, old, id))
+}
+
+/// Runs the Move and Option transactions on `new` and the whole-Actor
+/// references on `old`, comparing everything they reach after each.
+fn compare_rounds(
+    new: &mut World,
+    old: &mut World,
+    assets: &mut dyn EventAssets,
+    id: ActorId,
+    rounds: usize,
+) {
+    for _ in 0..rounds {
+        assert_eq!(
+            outcome(new.fall_move_actor(assets, id, 1.0)),
+            outcome(old.reference_fall_move(assets, id, 1.0))
+        );
+        assert_eq!(reach(new, id), reach(old, id));
+        assert_eq!(
+            outcome(new.fall_option_stage(assets)),
+            outcome(old.reference_fall_option(assets))
+        );
+        assert_eq!(reach(new, id), reach(old, id));
+    }
+}
+
+fn idle(_: &mut World, _: ActorId) -> io::Result<()> {
+    Ok(())
+}
+
+fn straight(world: &mut World, id: ActorId) -> io::Result<()> {
+    let params = crate::movement::straight_set_param([1.0, 0.0, 0.0, 1.0], None, None, None, 3.0);
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.movement.straight_move(params);
+    Ok(())
+}
+
+/// A connection with no capture: the Run keeps its own rollback image.
+fn connected(world: &mut World, id: ActorId) -> io::Result<()> {
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.movement.connection_mut().kind = 1;
+    Ok(())
+}
+
+/// A point walk whose motion byte asks the owner step for an Ez motion.
+fn point_walk(world: &mut World, id: ActorId) -> io::Result<()> {
+    let input = world.move_tick_input(id);
+    let movement = &mut world.actors.get_mut(id).unwrap().movement;
+    movement.alloc_buffer(2, 0)?;
+    movement.set_point_data(0, Some([30.0, -150.0, 0.0]), 4, 1, 1.0, 0)?;
+    movement.set_point_data(1, Some([60.0, -150.0, 0.0]), 4, 1, 1.0, 0)?;
+    assert_eq!(movement.move_start(0, 0.0, &input).result, 0);
+    Ok(())
+}
+
+/// The active kind 1 set with its attribute present: the Option check asks
+/// for the automatic fall row.
+fn automatic_fall_motion(world: &mut World, id: ActorId) -> io::Result<()> {
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.set_animation_slot(0, 0x0400 | 7);
+    actor.animation.motion_active_slot = 0;
+    actor.animation.motion_attributes[0] = Some(true);
+    Ok(())
+}
+
+/// The same request from a set word whose bits above the kind byte leave it
+/// with no active processor.
+fn unqualified_fall_motion(world: &mut World, id: ActorId) -> io::Result<()> {
+    automatic_fall_motion(world, id)?;
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.set_animation_slot(0, 0x0004_0407);
+    Ok(())
+}
+
+#[test]
+fn fall_move_matches_a_whole_actor_transaction() -> io::Result<()> {
+    let scenarios: [Prepare; 4] = [idle, straight, connected, point_walk];
+    for prepare in scenarios {
+        let (mut new, mut old, id) = twins(prepare)?;
+        compare_rounds(&mut new, &mut old, &mut Empty, id, 6);
+    }
+    Ok(())
+}
+
+#[test]
+fn fall_option_writes_only_the_controller_context_and_immediate_row() -> io::Result<()> {
+    let scenarios: [Prepare; 3] = [idle, automatic_fall_motion, unqualified_fall_motion];
+    for prepare in scenarios {
+        let (mut new, mut old, id) = twins(prepare)?;
+        assert_eq!(
+            outcome(new.fall_option_stage(&mut Empty)),
+            outcome(old.reference_fall_option(&mut Empty))
+        );
+        assert_eq!(reach(&new, id), reach(&old, id));
+        compare_rounds(&mut new, &mut old, &mut Empty, id, 4);
+    }
+    let (mut world, id) = setup()?;
+    automatic_fall_motion(&mut world, id)?;
+    world.fall_option_stage(&mut Empty)?;
+    assert!(
+        world
+            .actors
+            .get(id)
+            .unwrap()
+            .animation
+            .field_immediate
+            .is_some(),
+        "the automatic fall row is admitted"
+    );
+    Ok(())
+}
+
+#[test]
+fn refused_fall_option_leaves_the_stored_actor() -> io::Result<()> {
+    for accuracy in [AccuracyPolicy::Strict, AccuracyPolicy::Preview] {
+        let (mut world, id) = setup()?;
+        world.policy.accuracy = accuracy;
+        unqualified_fall_motion(&mut world, id)?;
+        let before = reach(&world, id);
+        let result = world.fall_option_stage(&mut Empty);
+        match accuracy {
+            AccuracyPolicy::Strict => assert!(result.unwrap_err().to_string().contains("AM02")),
+            AccuracyPolicy::Preview => result?,
+        }
+        let after = reach(&world, id);
+        assert_eq!(after.actor, before.actor);
+        assert_eq!(after.driver, before.driver);
+        assert_eq!(after.query, before.query);
+    }
+    Ok(())
+}
+
+/// Absent terrain whose runtime snapshot is refused, so a staged Fall query
+/// fails at its commit.
+struct RefusedRuntime(MapResource);
+impl fall_ground::PreparedGroundSource for RefusedRuntime {
+    fn admission(&self) -> fall_ground::GroundAdmission {
+        fall_ground::GroundAdmission::Absent
+    }
+    fn identity(&self) -> Option<fall_ground::GroundSourceIdentity> {
+        Some(fall_ground::GroundSourceIdentity {
+            resource: self.0,
+            archive_digest: [3; 32],
+            geometry_digest: None,
+        })
+    }
+    fn height(&mut self, point: NativeQuad) -> io::Result<fall_ground::NativeHeight> {
+        Ok(fall_ground::NativeHeight {
+            height: point.lane(1),
+            cache_write: fall_ground::BackgroundWrite::Preserve,
+            source: self.identity(),
+        })
+    }
+    fn cross_line(
+        &mut self,
+        _: u8,
+        _: NativeQuad,
+        _: NativeQuad,
+    ) -> io::Result<Option<crate::movement::CrossSegment>> {
+        Ok(None)
+    }
+    fn runtime(&self) -> io::Result<Option<field_landscape::Runtime>> {
+        Err(gap("fixture refuses its terrain runtime"))
+    }
+}
+struct RefusingGround;
+impl EventAssets for RefusingGround {
+    fn prepare_native_fall_ground(
+        &mut self,
+        binding: fall_ground::GroundBinding,
+        _: Option<&field_landscape::Runtime>,
+        _: &fall_ground::GroundFrame,
+    ) -> io::Result<Box<dyn fall_ground::PreparedGroundSource>> {
+        let resource = binding
+            .resource
+            .ok_or_else(|| gap("fixture binding has no resource"))?;
+        Ok(Box::new(RefusedRuntime(resource)))
+    }
+}
+
+/// An attached background whose Fall queries refuse to commit, and a rising
+/// fall that turns to falling, which reads the height.
+fn refusing_ground(world: &mut World, id: ActorId) -> io::Result<()> {
+    let resource = MapResource {
+        map: 163,
+        serial: 9,
+        disk: None,
+    };
+    world.map.displayed = Some(resource.map);
+    world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|slot| BackgroundSlot {
+        map: if slot == 0 { resource.map as u16 } else { 0 },
+        status: if slot == 0 { 0x40 } else { 0 },
+        flags: 0,
+        resource: (slot == 0).then_some(resource),
+    }));
+    background_global::attach_owner(
+        &mut world.map.background_globals,
+        resource,
+        &background_global::PreparedRbad::Absent,
+    )?;
+    let fall = world.actors.get_mut(id).unwrap().fall.as_mut().unwrap();
+    fall.section = 2;
+    fall.velocity = NativeQuad::from_f32([0.0, 1.0, 0.0, 1.0]);
+    fall.duration_bits = [10.0f32.to_bits(); 4];
+    Ok(())
+}
+
+/// The refused commit after an owner step that wrote the driver.
+fn refusing_ground_walk(world: &mut World, id: ActorId) -> io::Result<()> {
+    refusing_ground(world, id)?;
+    point_walk(world, id)
+}
+
+#[test]
+fn refused_fall_move_commit_leaves_the_stored_actor_and_driver() -> io::Result<()> {
+    let scenarios: [Prepare; 2] = [refusing_ground, refusing_ground_walk];
+    for prepare in scenarios {
+        let (mut new, mut old, id) = twins(prepare)?;
+        let before = reach(&new, id);
+        let result = outcome(new.fall_move_actor(&mut RefusingGround, id, 1.0));
+        assert!(result.as_ref().unwrap_err().contains("AM02"), "{result:?}");
+        assert_eq!(
+            result,
+            outcome(old.reference_fall_move(&mut RefusingGround, id, 1.0))
+        );
+        let after = reach(&new, id);
+        assert_eq!(after.actor, before.actor);
+        assert_eq!(after.driver, before.driver);
+        assert_eq!(after.query, before.query);
+        assert_eq!(after, reach(&old, id));
+    }
     Ok(())
 }

@@ -1,6 +1,7 @@
 pub mod tables;
 pub mod world_lists;
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::io;
 use tables::{ColliderKind, ColliderSpec, ManagerSpec, joint_flags, link_flags};
@@ -227,8 +228,38 @@ pub fn quaternion_rows(q: [f32; 4], position: [f32; 3]) -> Matrix {
     crate::vu0::micro_quaternion_matrix(q, position)
 }
 
+const ROOT_QUATERNION_SLOTS: usize = 256;
+
+/// The angle words and the quaternion words they convert to.
+type RootQuaternionEntry = Option<([u32; 3], [u32; 4])>;
+
+thread_local! {
+    static ROOT_QUATERNIONS: [Cell<RootQuaternionEntry>; ROOT_QUATERNION_SLOTS] =
+        const { [const { Cell::new(None) }; ROOT_QUATERNION_SLOTS] };
+}
+
+fn root_quaternion_slot(key: [u32; 3]) -> usize {
+    let mixed = key[0] ^ key[1].rotate_left(11) ^ key[2].rotate_left(22);
+    (mixed.wrapping_mul(0x9E37_79B1) >> 24) as usize
+}
+
+/// A pure function of the three angle words; repeats come from a small
+/// per-thread table keyed by the exact words.
 #[must_use]
 pub fn root_quaternion(euler: [f32; 3]) -> [f32; 4] {
+    let key = euler.map(f32::to_bits);
+    ROOT_QUATERNIONS.with(|table| {
+        let cell = &table[root_quaternion_slot(key)];
+        if let Some((_, words)) = cell.get().filter(|(stored, _)| *stored == key) {
+            return words.map(f32::from_bits);
+        }
+        let quaternion = root_quaternion_uncached(euler);
+        cell.set(Some((key, quaternion.map(f32::to_bits))));
+        quaternion
+    })
+}
+
+fn root_quaternion_uncached(euler: [f32; 3]) -> [f32; 4] {
     // Euler to quaternion: each unit rotation is the precise sincos of
     // mul.s 0.5 * angle, mul.s of the axis by the sine. The normalisation
     // after each unit rotation and after the products is VU0 micro 0xCE
@@ -3257,3 +3288,7 @@ pub fn rig_from_tree<'a>(
 #[cfg(test)]
 #[path = "../tests/unit/dynamics/fresh_clone_tests.rs"]
 mod fresh_clone_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/dynamics/root_quaternion_memo_tests.rs"]
+mod root_quaternion_memo_tests;

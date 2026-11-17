@@ -2344,17 +2344,34 @@ impl AnimationDriver {
         actor: &mut crate::actors::Actor,
         request: crate::fall_control::MotionGroupRequest,
     ) -> io::Result<bool> {
-        if actor
-            .animation
-            .field_immediate
+        let mut immediate = actor.animation.field_immediate;
+        let admitted = Self::admit_motion_group_row(
+            &mut immediate,
+            actor.animation.motion_active_slot,
+            &actor.animation_sets,
+            request,
+        )?;
+        actor.animation.field_immediate = immediate;
+        Ok(admitted)
+    }
+
+    /// The immediate row a motion-group switch admits, from the actor's
+    /// active slot and animation sets. A refusal leaves the row untouched.
+    pub(crate) fn admit_motion_group_row(
+        immediate: &mut Option<(u8, FieldLasting)>,
+        active_slot: u8,
+        sets: &[Option<u32>],
+        request: crate::fall_control::MotionGroupRequest,
+    ) -> io::Result<bool> {
+        if immediate
             .as_ref()
             .is_some_and(|(old, _)| request.priority < *old)
         {
             return Ok(false);
         }
         let resolution = crate::animation_request_scheduler::active_resolution(
-            actor.animation.motion_active_slot,
-            &actor.animation_sets,
+            active_slot,
+            sets,
             request.motion,
             request.group,
         )
@@ -2375,7 +2392,7 @@ impl AnimationDriver {
             pending_blend: None,
         };
         Ok(crate::animation_request_scheduler::admit_immediate(
-            &mut actor.animation.field_immediate,
+            immediate,
             request.priority,
             row,
         ))
