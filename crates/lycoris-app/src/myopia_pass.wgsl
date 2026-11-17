@@ -35,8 +35,8 @@ fn mosaic(uv:vec2<f32>,mode:u32,mask:i32,origin:vec2<i32>)->vec3<i32> {
 }
 @fragment fn fragment(input:Vertex GS_SAMPLE_PARAM)->@location(0) vec4<f32> {
     let alpha=i32(input.alpha);
-    // Prepare TEST3000B: alpha GREATER0, depth ALWAYS, ZMSK1.
-    if alpha==0 {discard;}
+    // The frame filter's TEST3000B: alpha GEQUAL0 (never fails, so a zero
+    // alpha is written), depth ALWAYS, ZMSK1.
     let source=mosaic(input.uv,(input.flags>>8u)&0xffu,i32(input.flags>>16u),input.origin);
     var colour=source;
     if (input.flags&1u)!=0u {
