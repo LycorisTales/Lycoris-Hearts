@@ -294,6 +294,29 @@ fn completed_map_initializer() -> MapTransition {
 }
 
 #[test]
+fn state_four_holds_the_persons_with_flag_562_once_the_slot_has_loaded() -> io::Result<()> {
+    use crate::{interpreter::Interpreter, rng::EngineRandom};
+    let mut world = map_initializer_world()?;
+    world.map.transition = Some(MapTransition {
+        state: 4,
+        ..completed_map_initializer()
+    });
+    let mut interpreter = Interpreter::new(
+        world.session_seed.as_ref().unwrap().state.flags.clone(),
+        EngineRandom::from_seed(19),
+    );
+    assert!(!interpreter.flags.get(562));
+    process_with_scripts(&mut world, &mut NoAssets, Some(&mut interpreter))?;
+    assert_eq!(
+        world.map.transition.map(|transition| transition.state),
+        Some(5)
+    );
+    assert!(interpreter.flags.get(562));
+    assert!(world.session_seed.as_ref().unwrap().state.flags.get(562));
+    Ok(())
+}
+
+#[test]
 fn state_one_stops_a_running_mode_three_script_298() -> io::Result<()> {
     use crate::{interpreter::Interpreter, rng::EngineRandom};
     let mut world = map_initializer_world()?;

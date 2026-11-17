@@ -518,6 +518,9 @@ pub(crate) fn process_with_scripts(
                 if loading {
                     return Ok(());
                 }
+                // Config flag 562 holds the persons from here until state 9
+                // clears it.
+                publish_flag(world, interpreter.as_deref_mut(), 562, true);
                 // Save the previous bit before enabling fast.
                 let previous = world.model_resources.fast();
                 if let Some(transition) = world.map.transition.as_mut() {
