@@ -925,6 +925,7 @@ fn a_forced_stop_ends_an_item_or_back_step_turn_and_drops_its_target() -> io::Re
     assert_eq!(item.item_state, 1);
     let mut back_step = idle(true);
     back_step.do_backstep(Some(id(1)), params(), &source)?;
+    back_step.advance_requests_before_colour(turning, params(), &source, &mut random)?;
     assert_eq!(back_step.backstep_state, 1);
     for mut a in [item, back_step] {
         assert_eq!((a.attack_target, a.rotation_time), (Some(id(1)), f32::MAX));
@@ -933,6 +934,8 @@ fn a_forced_stop_ends_an_item_or_back_step_turn_and_drops_its_target() -> io::Re
         a.stop_attack_move(false, &mut stops);
         assert_eq!((a.attack_target, a.rotation_time), (Some(id(1)), f32::MAX));
         a.stop_attack_move(true, &mut stops);
+        // Neither branch stops the movement.
+        assert!(stops.is_empty());
         assert_eq!((a.item_state, a.backstep_state), (0, 0));
         assert_eq!((a.attack_target, a.rotation_time), (None, -1.0));
         let effects = a.advance_requests_before_colour(turning, params(), &source, &mut random)?;
@@ -945,6 +948,68 @@ fn a_forced_stop_ends_an_item_or_back_step_turn_and_drops_its_target() -> io::Re
         assert_eq!(a.rotation_time, 0.0);
     }
     Ok(())
+}
+
+/// Approaches stop by their own rules; only an attack approach drops the Volty flag.
+#[test]
+fn stop_attack_move_cancels_each_pending_state_by_its_own_rule() {
+    let armed = || {
+        let mut a = idle(true);
+        a.attack_target = Some(id(1));
+        a.rotation_time = f32::MAX;
+        a.attack_volty = true;
+        a
+    };
+    let (reset, kept) = ((None, -1.0), (Some(id(1)), f32::MAX));
+    for (phase, force, stops) in [
+        (1, false, true),
+        (2, false, true),
+        (3, false, false),
+        (1, true, true),
+        (3, true, true),
+    ] {
+        let mut a = armed();
+        a.attack_phase = phase;
+        let mut effects = Vec::new();
+        a.stop_attack_move(force, &mut effects);
+        assert_eq!(a.attack_phase, if stops { 0 } else { phase });
+        let expected = if stops {
+            vec![ActionEffect::StopMovement]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(effects, expected);
+        assert_eq!(
+            (a.attack_target, a.rotation_time),
+            if stops { reset } else { kept }
+        );
+        assert_eq!(a.attack_volty, !stops);
+    }
+    for (charge, force, stops) in [
+        (1, false, true),
+        (2, false, false),
+        (4, false, false),
+        (2, true, true),
+        (4, true, true),
+        (5, true, false),
+    ] {
+        let mut a = armed();
+        a.charge_state = charge;
+        let mut effects = Vec::new();
+        a.stop_attack_move(force, &mut effects);
+        assert_eq!(a.charge_state, if stops { 0 } else { charge });
+        let expected = if stops {
+            vec![ActionEffect::StopMovement]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(effects, expected);
+        assert_eq!(
+            (a.attack_target, a.rotation_time),
+            if stops { reset } else { kept }
+        );
+        assert!(a.attack_volty);
+    }
 }
 
 /// A status change keeps the prayer count as a word that stops at 0x7FFFFFFF;
@@ -1249,4 +1314,45 @@ fn damage_motion_only_ends_fake_death_even_when_refused() {
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
     assert!(!a.fake_death);
+}
+
+/// A back step waits out an attack approach and an item, starts its turn in
+/// the next process, and may restart a step already running.
+#[test]
+fn a_back_step_refuses_only_during_an_attack_or_an_item() -> io::Result<()> {
+    let source = catalog();
+    let mut attacking = idle(true);
+    attacking.attack_phase = 1;
+    assert!(
+        attacking
+            .do_backstep(Some(id(1)), params(), &source)
+            .is_err()
+    );
+    let mut stepping = idle(true);
+    stepping.do_backstep(Some(id(1)), params(), &source)?;
+    assert_eq!(
+        (stepping.backstep_state, stepping.attack_target),
+        (1, Some(id(1)))
+    );
+    assert_eq!(stepping.rotation_time, 0.0);
+    stepping.do_backstep(Some(id(2)), params(), &source)?;
+    assert_eq!(stepping.attack_target, Some(id(2)));
+    Ok(())
+}
+
+/// Deleting the character an approach is heading for stops the approach.
+#[test]
+fn deleting_the_approached_character_stops_the_approach() {
+    let mut a = idle(true);
+    a.attack_phase = 1;
+    a.attack_target = Some(id(1));
+    a.rotation_time = f32::MAX;
+    let effects = a.character_deleted(id(1));
+    assert_eq!(effects, vec![ActionEffect::StopMovement]);
+    assert_eq!((a.attack_phase, a.attack_target), (0, None));
+    let mut other = idle(true);
+    other.attack_phase = 1;
+    other.attack_target = Some(id(2));
+    assert!(other.character_deleted(id(1)).is_empty());
+    assert_eq!(other.attack_target, Some(id(2)));
 }

@@ -783,8 +783,11 @@ impl ActionState {
     pub fn using_item_target(&self) -> Option<ActorId> {
         self.item.as_ref().and_then(|item| item.target)
     }
-    pub fn character_deleted(&mut self, deleted: ActorId) {
+    /// Returns the effects of stopping an approach on the deleted character.
+    pub fn character_deleted(&mut self, deleted: ActorId) -> Vec<ActionEffect> {
+        let mut effects = Vec::new();
         if self.attack_target == Some(deleted) {
+            self.stop_attack_move(false, &mut effects);
             self.attack_target = None;
         }
         self.rehit_locks.retain(|entry| entry.attacker != deleted);
@@ -805,6 +808,7 @@ impl ActionState {
                 tactic.target = None;
             }
         }
+        effects
     }
 
     fn change_kind(
@@ -1558,20 +1562,17 @@ impl ActionState {
         &mut self,
         target: Option<ActorId>,
         parameters: ActionParameters,
-        source: &impl ActionSource,
+        _source: &impl ActionSource,
     ) -> io::Result<Vec<ActionEffect>> {
-        if self.item_state != 0
-            || self.backstep_state != 0
-            || !self.can_interrupt(6)
-            || !source.motion_exists(10)
-        {
+        // The turn toward the target starts in the next process; a missing
+        // back-step motion ends the step there.
+        if self.attack_phase != 0 || self.item_state != 0 || !self.can_interrupt(6) {
             return Err(refused("back step unavailable"));
         }
         let mut effects = Vec::new();
         self.stop_attack_move(false, &mut effects);
-        self.backstep_state = 1;
         self.attack_target = target;
-        self.rotation_time = f32::MAX;
+        self.backstep_state = 1;
         let _ = parameters;
         Ok(effects)
     }

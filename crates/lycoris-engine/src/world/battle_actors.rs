@@ -5074,8 +5074,14 @@ impl World {
                     .ok_or_else(missing_deletion_stream)?;
                 self.battle_formation_character_deleted_for(assets, other, id, stream)?;
             }
-            if let Some(character_other) = self.battle.character_mut(other) {
-                character_other.character_deleted(id, character.owner);
+            let effects = self
+                .battle
+                .character_mut(other)
+                .map(|character_other| character_other.character_deleted(id, character.owner))
+                .unwrap_or_default();
+            // An approach on the deleted character stops moving.
+            if effects.contains(&ActionEffect::StopMovement) {
+                self.battle_stop_movement(other)?;
             }
             // Group 4, the shot parameter, only clears its target. Its
             // captured status and Volty reference remain alive by reference

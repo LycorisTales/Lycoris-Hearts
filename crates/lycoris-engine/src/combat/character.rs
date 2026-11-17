@@ -475,7 +475,11 @@ impl BattleCharacter {
         Ok(effects)
     }
 
-    pub fn character_deleted(&mut self, deleted: ActorId, inherited_owner: Option<ActorId>) {
+    pub fn character_deleted(
+        &mut self,
+        deleted: ActorId,
+        inherited_owner: Option<ActorId>,
+    ) -> Vec<ActionEffect> {
         if self.owner == Some(deleted) {
             self.owner = inherited_owner.filter(|owner| *owner != self.actor);
         }
@@ -485,7 +489,7 @@ impl BattleCharacter {
         if self.held_by == Some(deleted) {
             self.held_by = None;
         }
-        self.action.character_deleted(deleted);
+        self.action.character_deleted(deleted)
     }
 
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
