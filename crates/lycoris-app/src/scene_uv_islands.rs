@@ -10,7 +10,9 @@
 //! draws with; the scene shader keeps a filtered tap between the island's
 //! first and last texel centres. A triangle lies in one island, so its corners
 //! carry the same box and the shader reads it flat: an island edge on a texel
-//! boundary stays exactly on it at every pixel.
+//! boundary stays exactly on it at every pixel. On an axis where the box lies
+//! inside one texel cell, as a cap drawn at a single v does, the island has no
+//! texels of its own and the shader leaves that axis unclamped.
 //!
 //! Membership is worked out once for a set of meshes. The boxes are measured
 //! again on every write, because a UV modifier moves the UVs in place.

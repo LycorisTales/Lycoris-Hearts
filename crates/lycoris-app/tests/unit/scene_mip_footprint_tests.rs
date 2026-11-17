@@ -1,4 +1,5 @@
-//! GPU oracle for the mip level of a tap the UV-island clamp holds.
+//! GPU oracles for the UV-island clamp: the mip level of a tap it holds, and
+//! an island it leaves unclamped.
 
 use super::*;
 use materials::{Anisotropy, TextureFilter, TextureFiltering};
@@ -11,13 +12,39 @@ const LIGHT: [u8; 4] = [200, 180, 160, 128];
 /// that is light but for texels (0, 0) and (1, 1). Its UV moves
 /// `texels_per_pixel` texels per pixel, u along x and v along y, and crosses
 /// the corner those two texels share between pixels 32 and 33. Its island is
-/// that corner alone, the point (1/256, 1/256), so the clamp holds every
-/// pixel's tap at texel (1, 1)'s centre.
+/// texel (1, 1)'s cell alone, the box [1/256, 2/256] on both axes, so the
+/// clamp holds every pixel's tap at that texel's centre.
 fn draw_held_island(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     filtering: TextureFiltering,
     texels_per_pixel: f32,
+) -> io::Result<Vec<[u8; 4]>> {
+    let mut pixels = vec![LIGHT; 256 * 256];
+    pixels[0] = DARK;
+    pixels[256 + 1] = DARK;
+    let along = |centre: f32| 1.0 + (centre - 33.0) * texels_per_pixel;
+    draw_island(
+        device,
+        queue,
+        filtering,
+        pixels,
+        |[x, y]| [along(x), along(y)],
+        [1.0, 2.0, 1.0, 2.0],
+    )
+}
+
+/// One opaque textured triangle over the whole target, on the 256x256 image
+/// `pixels`. `uv` gives the UV, in texels, at a target position in pixels;
+/// every corner carries the island box `bounds`, `[lowest u, highest u,
+/// lowest v, highest v]` in texels.
+fn draw_island(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    filtering: TextureFiltering,
+    pixels: Vec<[u8; 4]>,
+    uv: impl Fn([f32; 2]) -> [f32; 2],
+    bounds: [f32; 4],
 ) -> io::Result<Vec<[u8; 4]>> {
     let mut library = MaterialLibrary::new_with_filter(
         device,
@@ -26,9 +53,6 @@ fn draw_held_island(
         TextureFilter::Bilinear,
         filtering,
     )?;
-    let mut pixels = vec![LIGHT; 256 * 256];
-    pixels[0] = DARK;
-    pixels[256 + 1] = DARK;
     let image = library.upload(
         device,
         queue,
@@ -131,21 +155,18 @@ fn draw_held_island(
         cache: None,
     });
 
-    // Pixel (column, row)'s centre is at ((ndc.x + 1) * 32, (1 - ndc.y) * 32);
-    // the UV there, in texels, is 1 + (centre - 33) * texels_per_pixel on each
-    // axis. Every corner carries the island's box, the point (1/256, 1/256).
+    // Pixel (column, row)'s centre is at ((ndc.x + 1) * 32, (1 - ndc.y) * 32).
     let mut bytes = Vec::new();
     for [x, y] in [[-1.0f32, -1.0], [3.0, -1.0], [-1.0, 3.0]] {
-        let u = 1.0 + ((x + 1.0) * 32.0 - 33.0) * texels_per_pixel;
-        let v = 1.0 + ((1.0 - y) * 32.0 - 33.0) * texels_per_pixel;
+        let [u, v] = uv([(x + 1.0) * 32.0, (1.0 - y) * 32.0]);
         for value in [x, y, 0.0, u / 256.0, v / 256.0] {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
         bytes.extend_from_slice(&[128; 4]);
         bytes.extend_from_slice(&(FLAG_TEXTURED | FLAG_UV_ISLAND).to_le_bytes());
         bytes.extend_from_slice(&[0; ISLAND_LANE_OFFSET - 28]);
-        for bound in [1.0f32 / 256.0; 4] {
-            bytes.extend_from_slice(&bound.to_le_bytes());
+        for bound in bounds {
+            bytes.extend_from_slice(&(bound / 256.0).to_le_bytes());
         }
     }
     let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -295,6 +316,36 @@ fn a_held_island_tap_takes_the_mip_level_of_its_minified_uv() -> io::Result<()> 
             for (lane, dark) in pixel.iter().zip(DARK).take(3) {
                 assert!(*lane > dark + 20, "{filtering:?} {pixel:?}");
             }
+        }
+    }
+    Ok(())
+}
+
+/// A cap drawn at the single v 254.9375, on rows that alternate dark and
+/// light, lies inside one texel cell on v and has no texels of its own there.
+/// Its taps blend rows 254 and 255 nine to seven, as an unclamped tap does,
+/// rather than being held on dark row 254 alone.
+#[test]
+fn a_zero_height_island_blends_the_rows_around_its_v() -> io::Result<()> {
+    let Some((device, queue)) = device()? else {
+        return Ok(());
+    };
+    let rows = (0..256 * 256)
+        .map(|index| if index / 256 % 2 == 0 { DARK } else { LIGHT })
+        .collect();
+    let v = 254.9375;
+    let pixels = draw_island(
+        &device,
+        &queue,
+        TextureFiltering::Console,
+        rows,
+        |[x, _]| [60.0 + x / 4.0, v],
+        [1.0, 255.0, v, v],
+    )?;
+    for pixel in pixels {
+        for ((lane, dark), light) in pixel.iter().zip(DARK).zip(LIGHT).take(3) {
+            let blend = (u16::from(dark) * 9 + u16::from(light) * 7) / 16;
+            assert!(u16::from(*lane).abs_diff(blend) <= 2, "{pixel:?}");
         }
     }
     Ok(())

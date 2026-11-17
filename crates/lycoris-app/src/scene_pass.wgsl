@@ -246,9 +246,15 @@ fn resolved_texture_coordinate(input: VertexOutput) -> vec2<f32> {
         // and so for every tap that does not reach an edge texel's outer
         // half, the coordinate is unchanged.
         let size = vec2<f32>(textureDimensions(image));
-        let low = floor(input.island.xz * size) + 0.5;
+        let first_cell = floor(input.island.xz * size);
+        let low = first_cell + 0.5;
         let high = max(ceil(input.island.yw * size) - 0.5, low);
-        return clamp(input.uv * size, low, high) / size;
+        let position = input.uv * size;
+        // An axis on which the island lies inside one texel cell, such as a
+        // cap mapped to a single texel row, has no texels of its own: its
+        // taps blend the texels around that coordinate, unclamped.
+        let one_cell = first_cell == floor(input.island.yw * size);
+        return select(clamp(position, low, high), position, one_cell) / size;
     }
     return input.uv;
 }
