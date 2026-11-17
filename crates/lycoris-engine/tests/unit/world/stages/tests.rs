@@ -439,3 +439,81 @@ fn clipped_out_character_enrols_in_collision_only_with_a_clone_chain() -> io::Re
     assert!(world.collision_candidate(id).is_some());
     Ok(())
 }
+
+#[test]
+fn strict_dynamics_stage_runs_a_local_collision_link() -> io::Result<()> {
+    use crate::dynamics::{
+        IDENTITY, NodeChannels, Rig, Skeleton,
+        tables::{ColliderKind, ColliderSpec, JointSpec, LinkSpec, ManagerSpec, link_flags},
+    };
+    let node = |position| NodeChannels {
+        position,
+        rotation: [0., 0., 0., 1.],
+        scale: [1.; 3],
+        pivot: IDENTITY,
+        runtime_root: false,
+    };
+    let nodes = [node([0.; 3]), node([10., 0., 0.]), node([5., 1., 0.])];
+    let mut skeleton = Skeleton::new(&nodes, &[None, Some(0), None], IDENTITY)?;
+    skeleton.begin_input(IDENTITY);
+    skeleton.commit_input();
+    let joint = |node, fixed, link_count| JointSpec {
+        node,
+        constraint: None,
+        mass: 1.0,
+        radius: 1.0,
+        motion_rate: 0.0,
+        drag: 0.0,
+        rest_rate: 0.0,
+        fixed,
+        flags: 0,
+        link_count,
+    };
+    let spec = ManagerSpec {
+        node: 0,
+        blend: 0.0,
+        force: [0.; 3],
+        joints: vec![joint(0, true, 1), joint(1, false, 0)],
+        links: vec![LinkSpec {
+            source: 0,
+            target: 1,
+            stiffness: 1.0,
+            radius: 0.5,
+            trim_start: 0.0,
+            trim_end: 0.0,
+            kind: 0,
+            flags: link_flags::COLLISION | link_flags::LOCAL_SPACE,
+            offset: [0.; 3],
+            scale: [1.; 3],
+        }],
+        collisions: vec![ColliderSpec {
+            node: 2,
+            kind: ColliderKind::Sphere { radius: 2.0 },
+            friction: 0.0,
+        }],
+        constraints: Vec::new(),
+        ik_after_collision: false,
+        root: None,
+    };
+    let rig = Rig::new(vec![spec], skeleton, None)?;
+    assert_eq!(rig.active_managers(), 1);
+
+    let mut policy = PlaybackPolicy::default();
+    policy.accuracy = crate::accuracy::AccuracyPolicy::Strict;
+    let mut world = World::new(GameBuild::Usa, policy);
+    let CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0)? else {
+        unreachable!()
+    };
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.data_attached = true;
+    actor.dynamics_asked = true;
+    actor.dynamics = Some(Box::new(crate::world::DynamicsRig::new(
+        rig,
+        vec![[0; 16]; 3],
+    )));
+    world.dynamics_stage(&mut NoAssets, 1.0)?;
+    let actor = world.actors.get(id).unwrap();
+    let rig = &actor.dynamics.as_ref().unwrap().rig;
+    assert_eq!(rig.last_tick(), Some(world.tick()));
+    Ok(())
+}

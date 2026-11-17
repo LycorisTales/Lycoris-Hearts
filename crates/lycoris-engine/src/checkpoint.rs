@@ -187,6 +187,8 @@ pub struct WorldState {
     pub map_particle_owner: Option<crate::world::MapParticleOwner>,
     pub staged_particle_owners: Vec<(u32, crate::world::MapParticleOwner)>,
     pub map_wind: crate::world::world_wind::MapWindOwner,
+    #[serde(default)]
+    pub dynamics_world: crate::world::dynamics_world::DynamicsWorldOwner,
 
     pub actor_particle_owners: Vec<crate::world::ActorParticleOwner>,
     pub particle_observed_map: Option<u32>,
@@ -309,6 +311,7 @@ impl WorldState {
             map_particle_owner: world.map_particle_owner.clone(),
             staged_particle_owners: world.staged_particle_owners.clone(),
             map_wind: world.map_wind.clone(),
+            dynamics_world: world.dynamics_world.clone(),
             actor_particle_owners: world.actor_particle_owners.clone(),
             particle_observed_map: world.particle_observed_map,
             subsystems: world.subsystems,
@@ -444,6 +447,7 @@ impl WorldState {
         world.map_particle_owner = self.map_particle_owner.clone();
         world.staged_particle_owners = self.staged_particle_owners.clone();
         world.map_wind = self.map_wind.clone();
+        world.dynamics_world = self.dynamics_world.clone();
         world.actor_particle_owners = self.actor_particle_owners.clone();
         world.particle_observed_map = self.particle_observed_map;
         world.subsystems = self.subsystems;
@@ -558,6 +562,7 @@ impl WorldState {
                 .saturating_sub(std::mem::size_of::<crate::script_sprites::State>())
             + self.particles.retained_bytes()
             + self.map_wind.retained_bytes()
+            + self.dynamics_world.retained_bytes()
             + self.particle_owners.capacity() * std::mem::size_of::<crate::world::ParticleOwner>()
             + self
                 .map_particle_owner

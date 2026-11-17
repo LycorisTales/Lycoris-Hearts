@@ -95,6 +95,7 @@ mod debug_editors;
 #[cfg(feature = "step2-debug")]
 mod debug_native_actions;
 mod draw_flags;
+pub mod dynamics_world;
 mod equipment_effects;
 pub(crate) mod equipment_fade;
 mod equipment_lookup;
@@ -1914,6 +1915,39 @@ pub trait EventAssets {
     fn map_wind_pack(&mut self, _map: u32) -> io::Result<Option<Arc<world_wind::MapWindPack>>> {
         Ok(None)
     }
+
+    /// The map background tree's world-list nodes: its colliders and point
+    /// constraints no manager of the tree claims. None: the tree has none, or
+    /// this provider has no tree. WouldBlock: the map is not prepared yet.
+    fn map_dynamics_world(
+        &mut self,
+        _map: u32,
+    ) -> io::Result<Option<Arc<crate::dynamics::tables::WorldNodes>>> {
+        Ok(None)
+    }
+
+    /// [`EventAssets::map_dynamics_world`] for a character's selected model.
+    fn actor_dynamics_world(
+        &mut self,
+        _disk: DiskIndex,
+        _selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::dynamics::tables::WorldNodes>>> {
+        Ok(None)
+    }
+
+    /// The world-with-pivot matrix of every [`EventAssets::map_dynamics_world`]
+    /// node at this frame, collisions then constraints, with the sampling
+    /// `background_node_worlds` does. None: no prepared answer.
+    fn map_dynamics_world_matrices(
+        &mut self,
+        _map: u32,
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[map_object_animation::Frame],
+        _state: &mut BackgroundPoseState,
+    ) -> io::Result<Option<Vec<Option<crate::dynamics::Matrix>>>> {
+        Ok(None)
+    }
     fn map_display_pack(&mut self, _map: u32) -> io::Result<Option<Arc<map_display::Pack>>> {
         Ok(None)
     }
@@ -3324,6 +3358,8 @@ pub struct World {
     /// Trees attached to slots 1..3 by map number: their engines run hidden.
     pub staged_particle_owners: Vec<(u32, MapParticleOwner)>,
     pub map_wind: world_wind::MapWindOwner,
+    /// The connect dynamics' world lists and the trees registered in them.
+    pub dynamics_world: dynamics_world::DynamicsWorldOwner,
     /// One entry per actor whose package has been asked for its own effect
     /// tree, in actor-slot order. An entry with `pack: None` records the ask,
     /// so a package that declares no particle node is never asked twice.
@@ -3770,6 +3806,7 @@ impl World {
             map_particle_owner: None,
             staged_particle_owners: Vec::new(),
             map_wind: world_wind::MapWindOwner::default(),
+            dynamics_world: dynamics_world::DynamicsWorldOwner::default(),
             actor_particle_owners: Vec::new(),
             attach_graphs: Vec::new(),
             hit_pose_memo: Vec::new(),
@@ -6438,6 +6475,7 @@ impl World {
 
                 AnimationStage::Dynamics => {
                     self.world_wind_stage(assets)?;
+                    self.dynamics_world_stage(assets);
                     self.dynamics_stage(assets, sync)?;
                 }
 

@@ -1,8 +1,17 @@
 use crate::map_particles;
-use lycoris_assets::{lights, transform};
-use lycoris_engine::world::{
-    BackgroundPoseState, background_vibration::RootPositionTarget, map_object_animation::Frame,
-    map_particles::PreparedAnimation,
+use lycoris_assets::{
+    lights,
+    transform::{self, ScaleFlagMode},
+};
+use lycoris_engine::{
+    dynamics::{
+        Matrix,
+        tables::{self, WorldNodes},
+    },
+    world::{
+        BackgroundPoseState, background_vibration::RootPositionTarget, map_object_animation::Frame,
+        map_particles::PreparedAnimation,
+    },
 };
 use lycoris_formats::{chain, ssf};
 use std::{collections::HashMap, io, sync::Arc};
@@ -25,13 +34,28 @@ pub(crate) struct Nodes {
     under_root: Vec<bool>,
     /// Each node's tree parent, as the standard parameter stores it.
     parents: Vec<Option<usize>>,
+    /// The tree's world-list colliders and point constraints; None when it
+    /// has none or they could not be read.
+    dynamics_world: Option<Arc<WorldNodes>>,
+    /// Why the world-list nodes could not be read.
+    dynamics_world_error: Option<String>,
+    /// Each world-list node's world with pivot as the tree builds it,
+    /// collisions then constraints.
+    dynamics_world_matrices: Vec<Option<Matrix>>,
 }
 
+#[cfg(test)]
+#[path = "../tests/unit/background_nodes/dynamics_world_tests.rs"]
+mod dynamics_world_tests;
 #[cfg(test)]
 #[path = "../tests/unit/background_nodes/vibration_tests.rs"]
 mod vibration_tests;
 impl Nodes {
     pub(crate) fn retained_bytes(&self) -> usize {
+        let world_nodes = match &self.dynamics_world {
+            Some(nodes) => std::mem::size_of::<WorldNodes>() + nodes.retained_bytes(),
+            None => 0,
+        };
         std::mem::size_of::<Self>()
             + self.names.capacity() * std::mem::size_of::<Vec<u8>>()
             + self.names.iter().map(Vec::capacity).sum::<usize>()
@@ -43,6 +67,21 @@ impl Nodes {
             + self.animation.as_ref().map_or(0, |a| a.retained_bytes())
             + self.under_root.capacity() * std::mem::size_of::<bool>()
             + self.parents.capacity() * std::mem::size_of::<Option<usize>>()
+            + world_nodes
+            + self
+                .dynamics_world_error
+                .as_ref()
+                .map_or(0, String::capacity)
+            + self.dynamics_world_matrices.capacity() * std::mem::size_of::<Option<Matrix>>()
+    }
+
+    /// The tree's world-list nodes; an error when its tables could not be
+    /// read.
+    pub(crate) fn dynamics_world(&self) -> io::Result<Option<Arc<WorldNodes>>> {
+        match &self.dynamics_world_error {
+            Some(error) => Err(io::Error::new(io::ErrorKind::InvalidData, error.clone())),
+            None => Ok(self.dynamics_world.clone()),
+        }
     }
     pub(crate) fn contains(&self, name: &[u8; 16]) -> bool {
         self.position(name).is_some()
@@ -198,6 +237,17 @@ impl Nodes {
                 })
             })
             .collect::<io::Result<Vec<_>>>()?;
+        // An unreadable tree registers nothing; the map keeps its other tables.
+        let (dynamics_world, dynamics_world_error) = match tree_world_nodes(&tree, &segments) {
+            Ok(nodes) => (nodes.map(Arc::new), None),
+            Err(error) => (None, Some(error.to_string())),
+        };
+        let dynamics_world_matrices = match dynamics_world.as_deref() {
+            Some(nodes) => {
+                world_node_matrices(&tree, nodes, &locals, &hierarchy.parents, &matrices)
+            }
+            None => Vec::new(),
+        };
         Ok(Some(Self {
             names,
             index,
@@ -216,6 +266,9 @@ impl Nodes {
             root_is_runtime: root.is_some_and(|root| tree.nodes[root].category() == 3),
             under_root,
             parents: hierarchy.parents.clone(),
+            dynamics_world,
+            dynamics_world_error,
+            dynamics_world_matrices,
         }))
     }
     /// Every node's world after the sampling [`Nodes::sample`] does, in tree
@@ -279,6 +332,92 @@ impl Nodes {
                         }
                     }
                     matrix.world
+                })
+            })
+            .collect())
+    }
+
+    /// Every world-list node's world with pivot after the sampling
+    /// [`Nodes::sample_worlds`] does, collisions then constraints. A SAF
+    /// composes each node on its parent's sampled base; a static map moves
+    /// the built matrices with the background Root.
+    pub(crate) fn sample_dynamics_world(
+        &self,
+        sampler: &mut Option<map_particles::Sampler>,
+        map: u32,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[Frame],
+        state: &mut BackgroundPoseState,
+    ) -> io::Result<Vec<Option<Matrix>>> {
+        let Some(nodes) = self.dynamics_world.as_deref() else {
+            return Ok(Vec::new());
+        };
+        if state.map != Some(map) {
+            *state = BackgroundPoseState {
+                map: Some(map),
+                ..Default::default()
+            };
+        }
+        let position = state.position_before_animation;
+        let entries = nodes.collisions.iter().chain(&nodes.constraints);
+        if let Some(animation) = &self.animation {
+            let sampled = map_particles::sample_pose_with_position(
+                sampler,
+                animation,
+                frame,
+                day,
+                objects,
+                &mut state.locals,
+                &mut state.euler,
+                position.map(|position| (position.node, position.position)),
+            )?;
+            let mode = if animation.authored_scale {
+                ScaleFlagMode::Authored
+            } else {
+                ScaleFlagMode::ForceInherit
+            };
+            let locals = &state.locals;
+            return Ok(entries
+                .map(|entry| {
+                    let index = entry.spec.node as usize;
+                    let node = animation.nodes.get(index)?;
+                    compose_world_node(
+                        *locals.get(index)?,
+                        node.pivot,
+                        node.parent,
+                        &sampled.matrices,
+                        node.flags,
+                        mode,
+                    )
+                })
+                .collect());
+        }
+        let shift = match position {
+            Some(position) => {
+                if self.root_position_target()? != RootPositionTarget::Node(position.node) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "background Root position belongs to another prepared hierarchy",
+                    ));
+                }
+                Some(position.position)
+            }
+            None => None,
+        };
+        Ok(entries
+            .zip(&self.dynamics_world_matrices)
+            .map(|(entry, matrix)| {
+                matrix.map(|mut matrix| {
+                    let index = entry.spec.node as usize;
+                    if let Some(shift) = shift
+                        && self.under_root.get(index).copied().unwrap_or(false)
+                    {
+                        for axis in 0..3 {
+                            matrix[axis][3] += shift[axis];
+                        }
+                    }
+                    matrix
                 })
             })
             .collect())
@@ -352,4 +491,72 @@ impl Nodes {
             .and_then(|m| m.as_ref())
             .map(|m| m.world))
     }
+}
+
+/// A model package's world-list nodes, from the tree its connect dynamics
+/// read: the chain's first FSS segment. None when it has none or cannot be
+/// read.
+pub(crate) fn package_world_nodes(package: &[u8]) -> Option<WorldNodes> {
+    let segments = chain::segments(package, super::SEGMENT_LIMIT).ok()?;
+    let segment = segments.iter().find(|segment| segment.magic == *b"FSS\0")?;
+    let tree = ssf::parse(segment, super::NODE_LIMIT, super::NODE_LIMIT).ok()?;
+    tree_world_nodes(&tree, &segments).ok()?
+}
+
+/// A tree's world-list nodes. Its managers' tables are read first: a node a
+/// manager claims never joins the lists. None when the tree has none.
+pub(crate) fn tree_world_nodes<'a>(
+    tree: &ssf::Tree<'a>,
+    segments: &[chain::Segment<'a>],
+) -> io::Result<Option<WorldNodes>> {
+    let managers = tables::parse(tree, segments, tables::Limits::default())?;
+    let nodes = tables::world_nodes(tree, segments, &managers)?;
+    Ok((!nodes.is_empty()).then_some(nodes))
+}
+
+/// Each world-list node's world with pivot as the tree builds it.
+fn world_node_matrices(
+    tree: &ssf::Tree<'_>,
+    nodes: &WorldNodes,
+    locals: &[ssf::TransformChannels],
+    parents: &[Option<usize>],
+    matrices: &[Option<transform::NodeMatrices>],
+) -> Vec<Option<Matrix>> {
+    nodes
+        .collisions
+        .iter()
+        .chain(&nodes.constraints)
+        .map(|entry| {
+            let index = entry.spec.node as usize;
+            let node = tree.nodes.get(index)?;
+            let pivot = node.pivot_transform().ok()?;
+            compose_world_node(
+                *locals.get(index)?,
+                transform::created_transform(node.node_type(), pivot),
+                *parents.get(index)?,
+                matrices,
+                node.authored_render_flags().ok()?,
+                ScaleFlagMode::Authored,
+            )
+        })
+        .collect()
+}
+
+/// A collider or constraint object's own matrix build: the plain hierarchy
+/// matrix on its parent's base, then its pivot. None when the parent has no
+/// matrix.
+fn compose_world_node(
+    local: ssf::TransformChannels,
+    pivot: ssf::TransformChannels,
+    parent: Option<usize>,
+    matrices: &[Option<transform::NodeMatrices>],
+    flags: u16,
+    mode: ScaleFlagMode,
+) -> Option<Matrix> {
+    let parent = match parent {
+        Some(parent) => Some(matrices.get(parent).copied().flatten()?.base),
+        None => None,
+    };
+    let built = transform::compose_node(local, pivot, parent.as_ref(), flags, mode).ok()?;
+    Some(built.world)
 }

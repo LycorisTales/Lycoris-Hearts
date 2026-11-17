@@ -1037,6 +1037,9 @@ pub struct SourceAssets {
         actor_particles::ActorPackKey,
         Option<Arc<lycoris_engine::particles::tree::Hierarchy>>,
     >,
+    /// Each model's world-list nodes; an unreadable tree is kept as none.
+    actor_dynamics_worlds:
+        BTreeMap<ModelKey, Option<Arc<lycoris_engine::dynamics::tables::WorldNodes>>>,
     /// The head-look and collision half of the same `RCAD` block.
     look: BTreeMap<ModelKey, Option<LookFacts>>,
 
@@ -1212,6 +1215,7 @@ impl SourceAssets {
         self.faces.clear();
         self.actor_particles.clear();
         self.actor_node_trees.clear();
+        self.actor_dynamics_worlds.clear();
         self.rmf.retain(|key, _| key.0 != 1);
         self.parsed_clip_bytes = 0;
         self.parsed_clip_count = 0;
@@ -1977,6 +1981,7 @@ impl SourceAssets {
             map_sound: BTreeMap::new(),
             actor_particles: BTreeMap::new(),
             actor_node_trees: BTreeMap::new(),
+            actor_dynamics_worlds: BTreeMap::new(),
             look: BTreeMap::new(),
             camera_walks: BTreeMap::new(),
             faces: BTreeMap::new(),
@@ -4832,6 +4837,47 @@ impl EventAssets for SourceAssets {
             .map(Some)
     }
 
+    fn map_dynamics_world(
+        &mut self,
+        map: u32,
+    ) -> io::Result<Option<Arc<lycoris_engine::dynamics::tables::WorldNodes>>> {
+        // Map preparation builds the tree's answer; a Run never reads the
+        // archive for it, and asks again until the map is prepared.
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Err(io::ErrorKind::WouldBlock.into());
+        };
+        match &table.background_nodes {
+            Some(nodes) => nodes.dynamics_world(),
+            None => Ok(None),
+        }
+    }
+
+    fn map_dynamics_world_matrices(
+        &mut self,
+        map: u32,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        state: &mut lycoris_engine::world::BackgroundPoseState,
+    ) -> io::Result<Option<Vec<Option<lycoris_engine::dynamics::Matrix>>>> {
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Ok(None);
+        };
+        let Some(nodes) = &table.background_nodes else {
+            return Ok(None);
+        };
+        nodes
+            .sample_dynamics_world(
+                &mut self.background_node_sampler,
+                map,
+                frame,
+                day,
+                objects,
+                state,
+            )
+            .map(Some)
+    }
+
     fn background_node_class(&mut self, map: u32, name: &[u8; 16]) -> io::Result<Option<(u8, u8)>> {
         Ok(self
             .scene_cameras
@@ -7137,6 +7183,23 @@ impl EventAssets for SourceAssets {
         let hierarchy = lycoris_engine::particles::tree::hierarchy(bytes)?;
         let answer = (!hierarchy.0.is_empty()).then(|| Arc::new(hierarchy));
         self.actor_node_trees.insert(key, answer.clone());
+        Ok(answer)
+    }
+
+    fn actor_dynamics_world(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<lycoris_engine::dynamics::tables::WorldNodes>>> {
+        let key: ModelKey = (disk.0, selector);
+        if let Some(answer) = self.actor_dynamics_worlds.get(&key) {
+            return Ok(answer.clone());
+        }
+        let package = self.model_chain_for(disk, selector)?;
+        let answer = package
+            .and_then(background_nodes::package_world_nodes)
+            .map(Arc::new);
+        self.actor_dynamics_worlds.insert(key, answer.clone());
         Ok(answer)
     }
 

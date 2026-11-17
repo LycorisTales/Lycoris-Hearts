@@ -1303,6 +1303,23 @@ impl World {
         // The background's landscape answers landscape-constrained joints.
         let landscape_map = self.map.data_map();
         let mut landscape_fault: Option<io::Error> = None;
+        // The world lists, built only while some manager reads them; a rig
+        // created this Run copies the default switch.
+        let mut world_collisions = Vec::new();
+        let mut world_constraints = Vec::new();
+        let reads_world_lists = self.actors.iter().any(|actor| {
+            actor
+                .dynamics
+                .as_ref()
+                .is_some_and(|rig| rig.rig.uses_world_lists())
+        });
+        if crate::dynamics::DEFAULT_ENABLE_WORLD || reads_world_lists {
+            self.dynamics_world_inputs(assets, &mut world_collisions, &mut world_constraints);
+        }
+        let world_lists = crate::dynamics::WorldInputs {
+            collisions: &world_collisions,
+            constraints: &world_constraints,
+        };
         for id in &ids {
             let id = *id;
             // One ask per actor. `EventAssets::dynamics_rig` reads the entity
@@ -1349,30 +1366,6 @@ impl World {
             let Some(rig) = dynamics.as_mut() else {
                 continue;
             };
-            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
-                let missing = rig.rig.specs().iter().find_map(|spec| {
-                    if spec.collisions.is_empty()
-                        || !(0..rig.rig.active_managers())
-                            .any(|index| rig.rig.manager_node(index) == Some(spec.node))
-                    {
-                        return None;
-                    }
-                    spec.links.iter().enumerate().find_map(|(link, entry)| {
-                        (entry.kind <= 1 && entry.flags & 0x09 == 0x09).then_some((spec.node, link))
-                    })
-                });
-                if let Some((manager, link)) = missing {
-                    let fault = crate::accuracy::UnsupportedBehavior::new(
-                        "AM14",
-                        format!(
-                            "actor slot {} dynamics manager {manager} local collision link {link}",
-                            id.index
-                        ),
-                        self.tick,
-                    );
-                    return Err(fault.into_error());
-                }
-            }
             rig.bind(&animation.pose, animation.clip);
 
             rig.apply_blend_controls(&animation.pose);
@@ -1423,7 +1416,7 @@ impl World {
             }
             let produced = rig
                 .rig
-                .advance_with_force_emitters(
+                .advance_with_world_lists(
                     crate::dynamics::Tick {
                         tick,
                         sync,
@@ -1454,6 +1447,7 @@ impl World {
                             }
                         })
                     },
+                    world_lists,
                 )
                 .len();
             *dynamics_overrides = produced;
@@ -1547,15 +1541,11 @@ impl World {
         Ok(())
     }
 
-    /// The map trees' particle engines. Tree creation registers every engine
-    /// with the system task manager whatever slot the tree attaches to; a
-    /// staged slot only adds the no-render flag. So a tree
-    /// in slots 1..3 (status 0x40) simulates hidden from its attach, and the
-    /// displayed map keeps that simulation when the slot is swapped in.
-    pub(super) fn map_particles_stage(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
-        // Deleting a slot's data deletes its tree with its particle engines.
-        // The picture may still name the deleted map until the next
-        // swap, but no slot holds its tree, so it keeps no engines.
+    /// The maps whose trees the background slots hold: the displayed map while
+    /// a slot still holds it, then each other staged slot's map, each once.
+    /// Deleting a slot's data deletes its tree; the picture may still name the
+    /// deleted map until the next swap, but no slot holds its tree.
+    pub(super) fn held_map_trees(&self) -> (Option<u32>, Vec<u32>) {
         let displayed = self.map.displayed.filter(|map| {
             self.map.slots.slots().iter().any(|slot| {
                 slot.status != 0 && slot.resource.is_some_and(|resource| resource.map == *map)
@@ -1573,6 +1563,16 @@ impl World {
                 staged.push(resource.map);
             }
         }
+        (displayed, staged)
+    }
+
+    /// The map trees' particle engines. Tree creation registers every engine
+    /// with the system task manager whatever slot the tree attaches to; a
+    /// staged slot only adds the no-render flag. So a tree
+    /// in slots 1..3 (status 0x40) simulates hidden from its attach, and the
+    /// displayed map keeps that simulation when the slot is swapped in.
+    pub(super) fn map_particles_stage(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let (displayed, staged) = self.held_map_trees();
         // A deleted staged tree takes its engines with it.
         let mut index = 0;
         while index < self.staged_particle_owners.len() {

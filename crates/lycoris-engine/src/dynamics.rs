@@ -1,4 +1,5 @@
 pub mod tables;
+pub mod world_lists;
 
 use std::cmp::Ordering;
 use std::io;
@@ -75,6 +76,26 @@ pub fn background_landscape(
     })
 }
 
+/// Every new manager copies this into its world-list switch; nothing changes
+/// it, so no manager reads the world lists.
+pub const DEFAULT_ENABLE_WORLD: bool = false;
+
+/// A world-list collider or point constraint with its node's world-with-pivot
+/// matrix this Run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldCollider {
+    pub spec: ColliderSpec,
+    pub matrix: Matrix,
+}
+
+/// The world lists as a Run hands them to the managers. A `None` is a hole,
+/// or an entry whose matrix has no answer; either is skipped.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WorldInputs<'a> {
+    pub collisions: &'a [Option<WorldCollider>],
+    pub constraints: &'a [Option<WorldCollider>],
+}
+
 // ---------------------------------------------------------------------------
 // Diagnostics
 // ---------------------------------------------------------------------------
@@ -86,6 +107,7 @@ pub fn background_landscape(
 /// simulated, and only the named branch is skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Diagnostic {
+    /// Not emitted by current rigs; saved rigs may still carry it.
     LandscapeConstraint {
         manager: u32,
         joint: u32,
@@ -115,10 +137,12 @@ pub enum Diagnostic {
         node_type: u8,
     },
 
+    /// Not emitted by current rigs; saved rigs may still carry it.
     GlobalCollisionListAbsent {
         manager: u32,
     },
 
+    /// Not emitted by current rigs; saved rigs may still carry it.
     GlobalConstraintListAbsent {
         manager: u32,
     },
@@ -1553,6 +1577,10 @@ struct ManagerState {
     blend: f32,
     timer: f32,
     ik_after_collision: bool,
+    /// Whether this manager's collision and constraint passes also walk the
+    /// world lists.
+    #[serde(default)]
+    world: bool,
 }
 
 /// Distinct diagnostics one rig retains.
@@ -1832,12 +1860,8 @@ impl Rig {
         {
             return Ok(());
         }
-        // Reported for every simulated manager: these are engine inputs with no
-        // producer here, not properties of the model's tables.
-        self.diagnostics
-            .push(Diagnostic::GlobalCollisionListAbsent { manager: node });
-        self.diagnostics
-            .push(Diagnostic::GlobalConstraintListAbsent { manager: node });
+        // Reported for every simulated manager until a force-emitter list is
+        // handed to the run.
         self.diagnostics
             .push(Diagnostic::WindEmittersAbsent { manager: node });
 
@@ -1893,6 +1917,7 @@ impl Rig {
             blend: self.specs[index].blend,
             timer: 0.,
             ik_after_collision: self.specs[index].ik_after_collision,
+            world: DEFAULT_ENABLE_WORLD,
         });
         Ok(())
     }
@@ -1968,6 +1993,12 @@ impl Rig {
     /// unported feature is absent here and keeps its animation.
     pub fn active_managers(&self) -> usize {
         self.managers.len()
+    }
+
+    /// Whether any manager's world-list switch is on.
+    #[must_use]
+    pub fn uses_world_lists(&self) -> bool {
+        self.managers.iter().any(|state| state.world)
     }
 
     /// The parsed tables, in tree order, including unsimulated managers.
@@ -2161,7 +2192,12 @@ impl Rig {
     /// does not step: presenting a picture must never advance the solver.
     /// No landscape is attached: landscape-constrained joints find no ground.
     pub fn advance(&mut self, tick: Tick) -> &[NodeOverride] {
-        self.advance_with_force(tick, &mut |position, _, _| position, &mut |_| None)
+        self.advance_with_force(
+            tick,
+            &mut |position, _, _| position,
+            &mut |_| None,
+            WorldInputs::default(),
+        )
     }
 
     pub fn advance_with_world_wind(
@@ -2188,6 +2224,7 @@ impl Rig {
                 position
             },
             &mut |_| None,
+            WorldInputs::default(),
         )
     }
 
@@ -2201,6 +2238,19 @@ impl Rig {
         emitters: &[crate::world::world_wind::ForceEmitter],
         random: &mut crate::particles::random::ParticleRandom<impl Sized>,
         landscape: &mut dyn FnMut([f32; 3]) -> Option<LandscapeHit>,
+    ) -> &[NodeOverride] {
+        self.advance_with_world_lists(tick, emitters, random, landscape, WorldInputs::default())
+    }
+
+    /// [`Rig::advance_with_force_emitters`] with the world lists, which a
+    /// manager walks only while its world-list switch is on.
+    pub fn advance_with_world_lists(
+        &mut self,
+        tick: Tick,
+        emitters: &[crate::world::world_wind::ForceEmitter],
+        random: &mut crate::particles::random::ParticleRandom<impl Sized>,
+        landscape: &mut dyn FnMut([f32; 3]) -> Option<LandscapeHit>,
+        world: WorldInputs<'_>,
     ) -> &[NodeOverride] {
         self.diagnostics
             .retain(|entry| !matches!(entry, Diagnostic::WindEmittersAbsent { .. }));
@@ -2218,6 +2268,7 @@ impl Rig {
                 position
             },
             landscape,
+            world,
         )
     }
 
@@ -2226,6 +2277,7 @@ impl Rig {
         tick: Tick,
         force: &mut dyn FnMut([f32; 3], f32, f32) -> [f32; 3],
         landscape: &mut dyn FnMut([f32; 3]) -> Option<LandscapeHit>,
+        world: WorldInputs<'_>,
     ) -> &[NodeOverride] {
         if self.last_tick == Some(tick.tick) {
             return &self.outputs;
@@ -2264,7 +2316,7 @@ impl Rig {
                 state.blend
             };
             if state.halt_flags_54 == 0 {
-                self.run(index, dt, blend, tick.halted, force, landscape);
+                self.run(index, dt, blend, tick.halted, force, landscape, world);
                 if state.timer != 0.0 {
                     self.managers[index].timer = (state.timer - tick.sync).max(0.0);
                 }
@@ -2387,6 +2439,10 @@ impl Rig {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The run keeps the frame step, the halt, the force pass, the landscape and the world lists separate."
+    )]
     fn run(
         &mut self,
         index: usize,
@@ -2395,6 +2451,7 @@ impl Rig {
         halted: bool,
         force: &mut dyn FnMut([f32; 3], f32, f32) -> [f32; 3],
         landscape: &mut dyn FnMut([f32; 3]) -> Option<LandscapeHit>,
+        world: WorldInputs<'_>,
     ) {
         let state = self.managers[index];
         if dt == 0.0 {
@@ -2419,8 +2476,8 @@ impl Rig {
         for slot in state.groups.iter() {
             self.store.group_hit[slot] = false;
         }
-        let mut hit = self.link_collision(state);
-        hit |= self.point_constraints(state, landscape);
+        let mut hit = self.link_collision(state, world);
+        hit |= self.point_constraints(state, landscape, world);
         if state.ik_after_collision {
             self.standard_ik(state, dt, blend, None);
         } else if hit {
@@ -2544,7 +2601,7 @@ impl Rig {
         }
     }
 
-    fn link_collision(&mut self, state: ManagerState) -> bool {
+    fn link_collision(&mut self, state: ManagerState, lists: WorldInputs<'_>) -> bool {
         let mut hit = false;
         // Joint by joint in table order, then that joint's own links in table
         // order.
@@ -2555,7 +2612,7 @@ impl Rig {
                     continue;
                 }
                 if link.flags & link_flags::LOCAL_SPACE != 0 {
-                    hit |= self.local_link_collision(state, offset, link);
+                    hit |= self.local_link_collision(state, offset, link, lists);
                     continue;
                 }
                 let source = state.joints.start + link.source as usize;
@@ -2564,8 +2621,7 @@ impl Rig {
                 use crate::{fall_control::ee, vu0};
                 // The source node's world rotation is refreshed from its world
                 // without the pivot; the offset quad turns by that rotation (`vmulax`,
-                // `vmadday`, `vmaddz`) and is added (`vadd.xyz`) to both joint
-                // positions; delta = `vsub.xyz`.
+                // `vmadday`, `vmaddz`).
                 let shift = if link.flags & link_flags::OFFSET != 0 {
                     let matrix = self.skeleton.world(source_node);
                     vu0::transform_rows(
@@ -2575,31 +2631,22 @@ impl Rig {
                 } else {
                     [0.; 3]
                 };
-                let source_point: [f32; 3] = std::array::from_fn(|lane| {
-                    vu0::add(self.store.position[source][lane], shift[lane])
-                });
-                let target_point: [f32; 3] = std::array::from_fn(|lane| {
-                    vu0::add(self.store.position[target][lane], shift[lane])
-                });
                 let trimmed = link.flags & link_flags::TRIMMED != 0;
-                // span = `add.s` trim start + trim end; ACC = p1 + 0, p1 + delta *
-                // trim start (`vmaddx`); ACC = delta + 0, delta - delta * span
-                // (`vmsubx`).
+                // span = `add.s` trim start + trim end.
                 let span = ee::add(link.trim_start, link.trim_end);
-                let mut p1 = source_point;
-                let mut delta = vu0::sub3(target_point, source_point);
-                if trimmed {
-                    let whole = delta;
-                    p1 = std::array::from_fn(|lane| {
-                        vu0::madd(vu0::add(p1[lane], 0.0), whole[lane], link.trim_start)
-                    });
-                    delta = std::array::from_fn(|lane| {
-                        vu0::msub(vu0::add(whole[lane], 0.0), whole[lane], span)
-                    });
-                }
-                for collider_index in 0..self.specs[state.spec].collisions.len() {
-                    let collider = self.specs[state.spec].collisions[collider_index];
-                    let matrix = self.skeleton.render_world(collider.node as usize);
+                for collider_index in 0..self.link_colliders(state, lists) {
+                    let Some((collider, matrix)) = self.link_collider(state, collider_index, lists)
+                    else {
+                        continue;
+                    };
+                    // Each collider tests the segment the previous contact left.
+                    let (p1, delta) = link_segment(
+                        self.store.position[source],
+                        self.store.position[target],
+                        shift,
+                        &link,
+                        span,
+                    );
                     let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
                     let axis = match collider.kind {
                         ColliderKind::Capsule { length, .. } => {
@@ -2656,6 +2703,7 @@ impl Rig {
         state: ManagerState,
         offset: usize,
         link: tables::LinkSpec,
+        lists: WorldInputs<'_>,
     ) -> bool {
         use crate::{fall_control::ee, vu0};
         let source = state.joints.start + link.source as usize;
@@ -2670,47 +2718,27 @@ impl Rig {
             &self.skeleton.render_world(source_node),
             &world,
         );
-        // The target through the inverse (`vmulax` .. `vmaddw` by 1), plus
-        // the link quad (`vadd.xyz`) when the offset bit is set; the start is
-        // that quad, or vf0.
         let shift = if link.flags & link_flags::OFFSET != 0 {
             link.offset
         } else {
             [0.; 3]
         };
-        let target_position = self.store.position[target];
-        let target_local = vu0::transform_rows(
-            &to_local,
-            [
-                target_position[0],
-                target_position[1],
-                target_position[2],
-                1.0,
-            ],
-        );
-        let target_local: [f32; 3] =
-            std::array::from_fn(|lane| vu0::add(target_local[lane], shift[lane]));
         let trimmed = link.flags & link_flags::TRIMMED != 0;
-        // rest = `sub.s` 1 - (`add.s` trim start + trim end); start = local *
-        // trim start, delta = local * rest (`vmulx`); no start added.
+        // rest = `sub.s` 1 - (`add.s` trim start + trim end).
         let rest = ee::sub(1.0, ee::add(link.trim_start, link.trim_end));
-        let (start, delta) = if trimmed {
-            (
-                target_local.map(|lane| vu0::mul(lane, link.trim_start)),
-                target_local.map(|lane| vu0::mul(lane, rest)),
-            )
-        } else {
-            (shift, target_local)
-        };
         let mut hit = false;
-        for collider_index in 0..self.specs[state.spec].collisions.len() {
-            let collider = self.specs[state.spec].collisions[collider_index];
+        for collider_index in 0..self.link_colliders(state, lists) {
+            let Some((collider, matrix)) = self.link_collider(state, collider_index, lists) else {
+                continue;
+            };
             let (collider_radius, length) = match collider.kind {
                 ColliderKind::Capsule { radius, length } => (radius, Some(length)),
                 ColliderKind::Sphere { radius } => (radius, None),
                 _ => continue,
             };
-            let matrix = self.skeleton.render_world(collider.node as usize);
+            // Each collider tests the segment the previous contact left.
+            let (start, delta) =
+                local_link_segment(self.store.position[target], &to_local, shift, &link, rest);
             let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
             // The local sphere/capsule test: the collider centre through the
             // inverse (`vmaddw` by 1), a capsule axis through its rotation
@@ -2820,6 +2848,7 @@ impl Rig {
         &mut self,
         state: ManagerState,
         landscape: &mut dyn FnMut([f32; 3]) -> Option<LandscapeHit>,
+        lists: WorldInputs<'_>,
     ) -> bool {
         let mut hit = false;
         for (offset, joint) in state.joints.iter().enumerate() {
@@ -2828,7 +2857,10 @@ impl Rig {
                 continue;
             }
             hit |= self.point_constraint(state, joint, spec);
-            // The landscape test sees the position the point constraint left.
+            if state.world {
+                hit |= self.world_constraints(state, joint, spec.radius, lists.constraints);
+            }
+            // The landscape test sees the position the point constraints left.
             if spec.flags & joint_flags::LANDSCAPE != 0 {
                 hit |= self.landscape_constraint(state, joint, spec.radius, landscape);
             }
@@ -2856,56 +2888,9 @@ impl Rig {
         };
         let matrix = self.skeleton.render_world(node as usize);
         let position = self.store.position[joint];
-        // The constraint node's inverse world
-        // (`battle_geometry::native_inverse`); the position's w lane is the 1.0
-        // the standard IK stores.
-        let corrected = match collider.kind {
-            ColliderKind::Box { extents } => {
-                let inverse = crate::world::battle_geometry::native_inverse(&matrix);
-                let local = crate::vu0::transform_rows(
-                    &inverse,
-                    [position[0], position[1], position[2], 1.0],
-                );
-                let Some(corrected) = box_constraint(local, spec.radius, extents) else {
-                    return false;
-                };
-                crate::vu0::transform_rows(&matrix, [corrected[0], corrected[1], corrected[2], 1.0])
-            }
-
-            ColliderKind::Plane => {
-                let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
-                let normal = transform_direction(&matrix, CAPSULE_AXIS);
-                let Some(corrected) = plane_constraint(position, spec.radius, origin, normal)
-                else {
-                    return false;
-                };
-                corrected
-            }
-            ColliderKind::LimitedPlane { limit_x, limit_z } => {
-                let inverse = crate::world::battle_geometry::native_inverse(&matrix);
-                let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
-                let normal = transform_direction(&matrix, CAPSULE_AXIS);
-                let local = crate::vu0::transform_rows(
-                    &inverse,
-                    [position[0], position[1], position[2], 1.0],
-                );
-                let Some(corrected) = limited_plane_constraint(
-                    position,
-                    spec.radius,
-                    origin,
-                    normal,
-                    local,
-                    limit_x,
-                    limit_z,
-                ) else {
-                    return false;
-                };
-                corrected
-            }
-
-            ColliderKind::Capsule { .. }
-            | ColliderKind::Sphere { .. }
-            | ColliderKind::Unsupported { .. } => return false,
+        let Some(corrected) = constraint_correction(collider.kind, &matrix, position, spec.radius)
+        else {
+            return false;
         };
         self.store.position[joint] = corrected;
         // `add.s` joint friction + the constraint's friction.
@@ -2913,6 +2898,62 @@ impl Rig {
             crate::fall_control::ee::add(self.store.friction[joint], collider.friction);
         self.mark_group(state, joint);
         true
+    }
+
+    /// The world constraint list against one joint, in list order. Each entry
+    /// that moves the joint stores the corrected position and adds the whole
+    /// of its friction.
+    fn world_constraints(
+        &mut self,
+        state: ManagerState,
+        joint: usize,
+        radius: f32,
+        constraints: &[Option<WorldCollider>],
+    ) -> bool {
+        let mut hit = false;
+        for entry in constraints.iter().flatten() {
+            let (spec, position) = (entry.spec, self.store.position[joint]);
+            let Some(corrected) = constraint_correction(spec.kind, &entry.matrix, position, radius)
+            else {
+                continue;
+            };
+            self.store.position[joint] = corrected;
+            // `add.s` joint friction + the entry's friction.
+            self.store.friction[joint] =
+                crate::fall_control::ee::add(self.store.friction[joint], spec.friction);
+            self.mark_group(state, joint);
+            hit = true;
+        }
+        hit
+    }
+
+    /// How many colliders a link tests: the manager's own collision list, then
+    /// the world collision list while the manager's world switch is on.
+    fn link_colliders(&self, state: ManagerState, lists: WorldInputs<'_>) -> usize {
+        let own = self.specs[state.spec].collisions.len();
+        if state.world {
+            own + lists.collisions.len()
+        } else {
+            own
+        }
+    }
+
+    /// The collider at `index` of [`Rig::link_colliders`] with its node's
+    /// world-with-pivot matrix. `None` is a world-list hole.
+    fn link_collider(
+        &mut self,
+        state: ManagerState,
+        index: usize,
+        lists: WorldInputs<'_>,
+    ) -> Option<(ColliderSpec, Matrix)> {
+        let own = self.specs[state.spec].collisions.len();
+        if index < own {
+            let collider = self.specs[state.spec].collisions[index];
+            let matrix = self.skeleton.render_world(collider.node as usize);
+            return Some((collider, matrix));
+        }
+        let entry = lists.collisions.get(index - own).copied().flatten()?;
+        Some((entry.spec, entry.matrix))
     }
 
     /// The landscape arm: the joint's lowest point (y + radius) is tested and,
@@ -3072,6 +3113,98 @@ impl Rig {
             let node = self.store.node[joint] as usize;
             self.store.last[joint] = self.skeleton.node_rotation(node);
         }
+    }
+}
+
+/// A link's world segment from its joints' positions, each moved by the
+/// offset `shift` (`vadd.xyz`); delta = `vsub.xyz`. A trimmed link: ACC = p1 +
+/// 0, p1 + delta * trim start (`vmaddx`); ACC = delta + 0, delta - delta *
+/// span (`vmsubx`).
+fn link_segment(
+    source: [f32; 3],
+    target: [f32; 3],
+    shift: [f32; 3],
+    link: &tables::LinkSpec,
+    span: f32,
+) -> ([f32; 3], [f32; 3]) {
+    use crate::vu0;
+    let source_point: [f32; 3] = std::array::from_fn(|lane| vu0::add(source[lane], shift[lane]));
+    let target_point: [f32; 3] = std::array::from_fn(|lane| vu0::add(target[lane], shift[lane]));
+    let mut p1 = source_point;
+    let mut delta = vu0::sub3(target_point, source_point);
+    if link.flags & link_flags::TRIMMED != 0 {
+        let whole = delta;
+        p1 = std::array::from_fn(|lane| {
+            vu0::madd(vu0::add(p1[lane], 0.0), whole[lane], link.trim_start)
+        });
+        delta =
+            std::array::from_fn(|lane| vu0::msub(vu0::add(whole[lane], 0.0), whole[lane], span));
+    }
+    (p1, delta)
+}
+
+/// A local-space link's segment: the target joint through the source node's
+/// inverse (`vmulax` .. `vmaddw` by 1), plus the link quad (`vadd.xyz`) when
+/// the offset bit is set; the start is that quad, or vf0. A trimmed link
+/// starts at local * trim start with delta = local * rest (`vmulx`).
+fn local_link_segment(
+    target: [f32; 3],
+    to_local: &Matrix,
+    shift: [f32; 3],
+    link: &tables::LinkSpec,
+    rest: f32,
+) -> ([f32; 3], [f32; 3]) {
+    use crate::vu0;
+    let local = vu0::transform_rows(to_local, [target[0], target[1], target[2], 1.0]);
+    let local: [f32; 3] = std::array::from_fn(|lane| vu0::add(local[lane], shift[lane]));
+    if link.flags & link_flags::TRIMMED != 0 {
+        (
+            local.map(|lane| vu0::mul(lane, link.trim_start)),
+            local.map(|lane| vu0::mul(lane, rest)),
+        )
+    } else {
+        (shift, local)
+    }
+}
+
+/// A box, plane or limited-plane constraint's correction of a joint of
+/// `radius` at `position`, in the constraint node's world-with-pivot
+/// `matrix`. The box and limited plane read the node's inverse world
+/// (`battle_geometry::native_inverse`), the position's w lane the 1.0 the
+/// standard IK stores. `None` leaves the joint where it is.
+fn constraint_correction(
+    kind: ColliderKind,
+    matrix: &Matrix,
+    position: [f32; 3],
+    radius: f32,
+) -> Option<[f32; 3]> {
+    match kind {
+        ColliderKind::Box { extents } => {
+            let inverse = crate::world::battle_geometry::native_inverse(matrix);
+            let local =
+                crate::vu0::transform_rows(&inverse, [position[0], position[1], position[2], 1.0]);
+            let corrected = box_constraint(local, radius, extents)?;
+            Some(crate::vu0::transform_rows(
+                matrix,
+                [corrected[0], corrected[1], corrected[2], 1.0],
+            ))
+        }
+        ColliderKind::Plane => {
+            let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
+            let normal = transform_direction(matrix, CAPSULE_AXIS);
+            plane_constraint(position, radius, origin, normal)
+        }
+        ColliderKind::LimitedPlane { limit_x, limit_z } => {
+            let inverse = crate::world::battle_geometry::native_inverse(matrix);
+            let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
+            let normal = transform_direction(matrix, CAPSULE_AXIS);
+            let local =
+                crate::vu0::transform_rows(&inverse, [position[0], position[1], position[2], 1.0]);
+            limited_plane_constraint(position, radius, origin, normal, local, limit_x, limit_z)
+        }
+        ColliderKind::Capsule { .. }
+        | ColliderKind::Sphere { .. }
+        | ColliderKind::Unsupported { .. } => None,
     }
 }
 

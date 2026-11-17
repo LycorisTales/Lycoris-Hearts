@@ -1,3 +1,4 @@
+use crate::animation_driver::TRACK_NAME_BYTES;
 use lycoris_formats::{chain::Segment, ssf};
 use std::io;
 
@@ -150,6 +151,103 @@ pub struct ManagerSpec {
     pub ik_after_collision: bool,
     /// Optional authored root node.
     pub root: Option<u32>,
+}
+
+/// A collider or point-constraint node no manager of its tree claims. Tree
+/// creation adds every such node to the engine-wide world lists.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WorldNode {
+    pub spec: ColliderSpec,
+    /// The node's name as the tree stores it, NUL padded.
+    pub name: [u8; TRACK_NAME_BYTES],
+}
+
+/// One tree's world-list nodes, each list in tree order.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct WorldNodes {
+    /// Capsules and spheres.
+    pub collisions: Vec<WorldNode>,
+    /// Planes, boxes and limited planes.
+    pub constraints: Vec<WorldNode>,
+}
+
+impl WorldNodes {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.collisions.is_empty() && self.constraints.is_empty()
+    }
+
+    /// Heap bytes, on top of `size_of::<WorldNodes>()`.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        (self.collisions.capacity() + self.constraints.capacity())
+            * std::mem::size_of::<WorldNode>()
+    }
+}
+
+/// Which world list a tree node joins.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorldList {
+    Collision,
+    Constraint,
+}
+
+/// The world list a node of this category and type joins, if any. Only
+/// categories 0 and 2 are created as these objects.
+#[must_use]
+pub fn world_list_of(category: u8, node_type: u8) -> Option<WorldList> {
+    if !matches!(category, 0 | 2) {
+        return None;
+    }
+    match node_type {
+        CAPSULE_NODE_TYPE | SPHERE_NODE_TYPE => Some(WorldList::Collision),
+        PLANE_NODE_TYPE | BOX_NODE_TYPE | LIMITED_PLANE_NODE_TYPE => Some(WorldList::Constraint),
+        _ => None,
+    }
+}
+
+/// The tree's world-list nodes: every collider and point constraint that is
+/// neither in a manager's collision list nor a joint's constraint.
+pub fn world_nodes<'a>(
+    tree: &ssf::Tree<'a>,
+    segments: &[Segment<'a>],
+    managers: &[ManagerSpec],
+) -> io::Result<WorldNodes> {
+    let mut out = WorldNodes::default();
+    for (index, node) in tree.nodes.iter().enumerate() {
+        let Some(list) = world_list_of(node.category(), node.node_type()) else {
+            continue;
+        };
+        let index = index as u32;
+        let claimed = managers.iter().any(|manager| {
+            manager.collisions.iter().any(|entry| entry.node == index)
+                || manager
+                    .joints
+                    .iter()
+                    .any(|joint| joint.constraint == Some(index))
+        });
+        if claimed {
+            continue;
+        }
+        let mut name = [0u8; TRACK_NAME_BYTES];
+        if let Some(source) = node.name {
+            for (slot, byte) in name.iter_mut().zip(source.iter().take(TRACK_NAME_BYTES)) {
+                *slot = *byte;
+            }
+        }
+        let entry = WorldNode {
+            spec: collider(tree, segments, index)?,
+            name,
+        };
+        let list = match list {
+            WorldList::Collision => &mut out.collisions,
+            WorldList::Constraint => &mut out.constraints,
+        };
+        list.try_reserve(1).map_err(io::Error::other)?;
+        list.push(entry);
+    }
+    Ok(out)
 }
 
 /// Bounds applied before any table is retained.
@@ -484,3 +582,7 @@ pub fn parse<'a>(
     }
     Ok(managers)
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/dynamics/tables_tests.rs"]
+mod tests;
