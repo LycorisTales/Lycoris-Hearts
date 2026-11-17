@@ -654,5 +654,8 @@ fn absent_file_source_retires_its_play_silently_without_a_native_handle() -> io:
 #[path = "bank_identity_tests.rs"]
 mod bank_identity_tests;
 
+#[path = "rebind_tests.rs"]
+mod rebind_tests;
+
 #[path = "snapshot_tests.rs"]
 mod snapshot_tests;

@@ -116,6 +116,17 @@ fn effective_bank_identity(bytes: &Arc<Vec<u8>>, admission: &NativeSoundBankAdmi
     hash.finish()
 }
 
+/// A file vocal or line missing from a recording lane remains silent there.
+/// It never falls back to the primary spoken language. Ordinary SE shares
+/// original banks.
+fn keeps_silent(
+    admission: &NativeSoundBankAdmission,
+    lane: Option<usize>,
+    container: bool,
+) -> bool {
+    lane.is_some() && admission.slot < 0 && matches!(admission.kind, 1..=3) && !container
+}
+
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct DeferredPlay {
     serial: u64,
@@ -158,13 +169,54 @@ impl SoundLane {
             .filter(|value| value.programs.is_empty())
             .map_or(&admission.bytes, |value| &value.bytes);
         let hash = effective_bank_identity(bytes, admission);
-        self.bindings.iter().any(|binding| {
-            binding.slot == admission.slot
-                && binding.kind == admission.kind
-                && binding.alias == admission.alias
-                && binding.hash == hash
-                && binding.selected(&self.banks)
+        self.selected_binding(admission, hash).is_some()
+    }
+
+    /// The binding whose body is already selected for this admission.
+    fn selected_binding(
+        &self,
+        admission: &NativeSoundBankAdmission,
+        hash: [u8; 32],
+    ) -> Option<usize> {
+        let key_alias = if admission.slot >= 0 {
+            0
+        } else {
+            admission.alias
+        };
+        self.bindings.iter().position(|old| {
+            old.slot == admission.slot
+                && (old.slot >= 0 || old.alias == key_alias)
+                && old.kind == admission.kind
+                && old.alias == admission.alias
+                && old.hash == hash
+                && old.selected(&self.banks)
         })
+    }
+
+    /// Whether [`Self::bind`] would leave this lane exactly as it is.
+    fn binds_unchanged(
+        &self,
+        admission: &NativeSoundBankAdmission,
+        lane: Option<usize>,
+        deferred: &[DeferredPlay],
+    ) -> bool {
+        let alternate = lane.and_then(|lane| admission.alternates.get(lane)?.as_ref());
+        let secondary_bytes = alternate.filter(|value| value.programs.is_empty());
+        if keeps_silent(admission, lane, secondary_bytes.is_some()) {
+            return true;
+        }
+        let bytes = secondary_bytes.map_or(&admission.bytes, |value| &value.bytes);
+        let hash = effective_bank_identity(bytes, admission);
+        let Some(selected) = self.selected_binding(admission, hash) else {
+            return false;
+        };
+        // A replaced incarnation is collected only by the next bind, so a lane
+        // still holding one would change.
+        let collectable = self
+            .bindings
+            .iter()
+            .any(|binding| self.collectable(binding, deferred, None));
+        self.bindings[selected].pending_play == (admission.slot < 0) && !collectable
     }
 
     fn new(profile: Arc<QualifiedReverbProfile>) -> io::Result<Self> {
@@ -213,32 +265,13 @@ impl SoundLane {
         // classified vocal programs of an event bank (non-empty `programs`).
         let secondary_bytes = alternate.filter(|value| value.programs.is_empty());
         let secondary_vocal = alternate.filter(|value| !value.programs.is_empty());
-        // A file vocal or line missing from a recording lane remains silent
-        // there. It never falls back to the primary spoken language. Ordinary
-        // SE shares original banks.
-        if lane.is_some()
-            && admission.slot < 0
-            && matches!(admission.kind, 1..=3)
-            && secondary_bytes.is_none()
-        {
+        if keeps_silent(admission, lane, secondary_bytes.is_some()) {
             return Ok(());
         }
         let bytes =
             secondary_bytes.map_or_else(|| admission.bytes.clone(), |value| value.bytes.clone());
         let hash = effective_bank_identity(&bytes, admission);
-        let key_alias = if admission.slot >= 0 {
-            0
-        } else {
-            admission.alias
-        };
-        if let Some(selected) = self.bindings.iter().position(|old| {
-            old.slot == admission.slot
-                && (old.slot >= 0 || old.alias == key_alias)
-                && old.kind == admission.kind
-                && old.alias == admission.alias
-                && old.hash == hash
-                && old.selected(&self.banks)
-        }) {
+        if let Some(selected) = self.selected_binding(admission, hash) {
             self.bindings[selected].pending_play = admission.slot < 0;
             self.collect_banks(deferred, None);
             return Ok(());
@@ -294,37 +327,46 @@ impl SoundLane {
         Ok(())
     }
 
+    /// Whether an admission's collection releases `binding`'s bank.
+    fn collectable(
+        &self,
+        binding: &Binding,
+        deferred: &[DeferredPlay],
+        replacement: Option<(i32, u32)>,
+    ) -> bool {
+        let selected = binding.selected(&self.banks);
+        let superseded = replacement == Some((binding.slot, binding.alias));
+        let reserved = selected && binding.pending_play && !superseded;
+        let requested = selected
+            && !superseded
+            && deferred.iter().any(|play| {
+                play.request.bank == binding.slot
+                    && (binding.slot >= 0 || play.request.id == binding.alias)
+            });
+        // The transient TAP pool queries its four handles and clears
+        // completed holders before admitting the next body. File aliases
+        // are not permanent residents. Collect at admission, retaining
+        // physical ADPCM/ADSR tails and pending KON packets independently
+        // of sequence EOS. A superseding immutable admission replaces the
+        // same selection; its queued requests will use the newly selected
+        // incarnation.
+        (binding.slot < 0 || !selected)
+            && !reserved
+            && !requested
+            && !self.synth.references_bank(binding.index)
+            && !self.mixer.references_bank(binding.index)
+            && !self.pending_events.iter().any(|event| {
+                matches!(event, VoiceEvent::KeyOn { key, .. } if key.body_bank == binding.index)
+            })
+    }
+
     fn collect_banks(&mut self, deferred: &[DeferredPlay], replacement: Option<(i32, u32)>) {
-        let mut obsolete = Vec::new();
-        for binding in &self.bindings {
-            let selected = binding.selected(&self.banks);
-            let superseded = replacement == Some((binding.slot, binding.alias));
-            let reserved = selected && binding.pending_play && !superseded;
-            let requested = selected
-                && !superseded
-                && deferred.iter().any(|play| {
-                    play.request.bank == binding.slot
-                        && (binding.slot >= 0 || play.request.id == binding.alias)
-                });
-            // The transient TAP pool queries its four handles and clears
-            // completed holders before admitting the next body. File aliases
-            // are not permanent residents. Collect at admission, retaining
-            // physical ADPCM/ADSR tails and pending KON packets independently
-            // of sequence EOS. A superseding immutable admission replaces the
-            // same selection; its queued requests will use the newly selected
-            // incarnation.
-            if (binding.slot < 0 || !selected)
-                && !reserved
-                && !requested
-                && !self.synth.references_bank(binding.index)
-                && !self.mixer.references_bank(binding.index)
-                && !self.pending_events.iter().any(|event| {
-                    matches!(event, VoiceEvent::KeyOn { key, .. } if key.body_bank == binding.index)
-                })
-            {
-                obsolete.push(binding.index);
-            }
-        }
+        let obsolete = self
+            .bindings
+            .iter()
+            .filter(|binding| self.collectable(binding, deferred, replacement))
+            .map(|binding| binding.index)
+            .collect::<Vec<_>>();
         for index in &obsolete {
             self.banks.release_file_index(*index);
         }
@@ -1139,6 +1181,26 @@ impl NativeSoundDriver {
             }
         })
     }
+    /// The held map ReadyData request names another source than `admission`.
+    fn map_load_conflicts(&self, admission: &NativeSoundBankAdmission) -> bool {
+        self.deferred_bank_load.is_some_and(|load| {
+            load.request.slot == 8
+                && (
+                    load.request.kind,
+                    load.request.alias,
+                    load.request.content_sha256,
+                ) != (admission.kind, admission.alias, admission.content_sha256)
+        })
+    }
+    /// Every lane already selects this map bank and no other awaits its load.
+    fn map_bank_selected(&self, admission: &NativeSoundBankAdmission) -> bool {
+        self.pending_map_bank.is_none()
+            && self.primary.selected_admission(admission, None)
+            && self.secondary.iter().enumerate().all(|(index, lane)| {
+                lane.as_ref()
+                    .is_none_or(|lane| lane.selected_admission(admission, Some(index)))
+            })
+    }
 }
 
 impl NativeSoundWork for NativeSoundDriver {
@@ -1175,14 +1237,7 @@ impl NativeSoundWork for NativeSoundDriver {
         admission.validate()?;
         let mut next = self.clone();
         if admission.slot == 8 {
-            if next.deferred_bank_load.is_some_and(|load| {
-                load.request.slot == 8
-                    && (
-                        load.request.kind,
-                        load.request.alias,
-                        load.request.content_sha256,
-                    ) != (admission.kind, admission.alias, admission.content_sha256)
-            }) {
+            if next.map_load_conflicts(admission) {
                 return Err(invalid(
                     "map ReadyData admission differs from its pending request",
                 ));
@@ -1190,13 +1245,7 @@ impl NativeSoundWork for NativeSoundDriver {
             // A held credit can complete the ready-data load after the host snapshots
             // its preparation demands. Re-admitting that completed selection
             // must not create another pending load with no RPC to retire it.
-            if next.pending_map_bank.is_none()
-                && next.primary.selected_admission(admission, None)
-                && next.secondary.iter().enumerate().all(|(index, lane)| {
-                    lane.as_ref()
-                        .is_none_or(|lane| lane.selected_admission(admission, Some(index)))
-                })
-            {
+            if next.map_bank_selected(admission) {
                 next.validate()?;
                 return Ok(Arc::new(next));
             }
@@ -1226,6 +1275,23 @@ impl NativeSoundWork for NativeSoundDriver {
         }
         next.validate()?;
         Ok(Arc::new(next))
+    }
+    fn binds_unchanged(&self, admission: &NativeSoundBankAdmission) -> bool {
+        if admission.slot == 8 {
+            !self.map_load_conflicts(admission) && self.map_bank_selected(admission)
+        } else if admission.is_absent() {
+            let source = (admission.slot, admission.alias);
+            self.primary.absent_files.contains(&source)
+        } else {
+            let plays = &self.deferred_plays;
+            self.primary.binds_unchanged(admission, None, plays)
+                && self.secondary.iter().enumerate().all(|(index, lane)| {
+                    // The array position, not the count of armed lanes, picks
+                    // the lane's alternate.
+                    lane.as_ref()
+                        .is_none_or(|lane| lane.binds_unchanged(admission, Some(index), plays))
+                })
+        }
     }
     fn recover_bank_preparation(
         &self,

@@ -761,6 +761,10 @@ impl BgmWorkState {
             let sound = step.next.sound.as_ref().ok_or_else(|| {
                 unsupported("native sound admission has no qualified source driver")
             })?;
+            // A re-admission that would bind nothing keeps the current driver.
+            if sound.binds_unchanged(admission) {
+                continue;
+            }
             step.next.sound = Some(match sound.bind_bank(admission) {
                 Ok(next) => next,
                 Err(error) => match sound.recover_bank_preparation(admission)? {
@@ -1713,3 +1717,7 @@ mod digest_batching_tests;
 #[cfg(test)]
 #[path = "../tests/unit/bgm_source/disc_read_hold.rs"]
 mod disc_read_hold;
+
+#[cfg(test)]
+#[path = "../tests/unit/bgm_source/unchanged_rebind.rs"]
+mod unchanged_rebind;

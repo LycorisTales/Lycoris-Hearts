@@ -582,6 +582,11 @@ pub trait NativeSoundWork: fmt::Debug + Send + Sync {
         &self,
         admission: &NativeSoundBankAdmission,
     ) -> io::Result<Arc<dyn NativeSoundWork>>;
+    /// Whether [`Self::bind_bank`] would return this driver unchanged. The
+    /// default never claims so.
+    fn binds_unchanged(&self, _admission: &NativeSoundBankAdmission) -> bool {
+        false
+    }
     fn recover_bank_preparation(
         &self,
         _admission: &NativeSoundBankAdmission,
