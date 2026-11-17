@@ -1578,17 +1578,22 @@ impl World {
                 if self.game_mode.menu.exit_stage == 0 {
                     self.game_mode.menu.exit_stage = 1;
                     prelude.push(ModeEffect::BeginExitFade);
-                } else if self.game_mode.menu.exit_stage == 1
-                    && !fade_running
-                    && !self.game_mode.equipment_return_pending
-                    && self.battle_camp_equipment_return_ready()
-                {
-                    // Exit 2 clears the camp attachment's working flag. The camp's
-                    // run removes its task; the ordinary watcher must finish task end 9
-                    // before the scene observes retained status 8/readiness 6.
-                    self.game_mode.menu.exit_stage = 2;
-                    self.application.publish_releasing(3);
-                    self.game_mode.menu.active = false;
+                } else if self.game_mode.menu.exit_stage == 1 && !fade_running {
+                    // The fade's end clears the camp; the stick stops acting as
+                    // the D-pad while the exit waits for the equipment return.
+                    if let Some(saved) = self.game_mode.menu.saved_pause_byte.take() {
+                        *self.stick_as_dpad_mut() = saved;
+                    }
+                    if !self.game_mode.equipment_return_pending
+                        && self.battle_camp_equipment_return_ready()
+                    {
+                        // Exit 2 clears the camp attachment's working flag. The camp's
+                        // run removes its task; the ordinary watcher must finish task
+                        // end 9 before the scene observes retained status 8/readiness 6.
+                        self.game_mode.menu.exit_stage = 2;
+                        self.application.publish_releasing(3);
+                        self.game_mode.menu.active = false;
+                    }
                 }
             }
             if !self.game_mode.menu.active
@@ -1810,6 +1815,9 @@ impl World {
             directions &= 0xff0f;
             fresh_directions &= 0xff0f;
         }
+        // Once the exit has started the cursor stays locked through its fade,
+        // and the fade's end clears the cursor and windows before they run, so
+        // no camp window reads the pad again.
         let camp_cursor_locked = self.game_mode.menu.active
             && self.game_mode.menu.kind == 3
             && (matches!(
@@ -1817,6 +1825,7 @@ impl World {
                 Some(CampRequest::Load | CampRequest::Save)
             ) || self.game_mode.menu.settings_stage.is_some()
                 || settings_releasing
+                || self.game_mode.menu.exit_stage != 0
                 || self.fade.get(0).is_some_and(|fade| fade.working() == 1));
         let exit_shortcut = !camp_cursor_locked
             && pad.connected
