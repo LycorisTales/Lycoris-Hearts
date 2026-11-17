@@ -5,13 +5,19 @@
 //! is slow for a heavy picture on the main thread. A scene is split between
 //! passes into segments: at colour group boundaries, sized from the previous
 //! scene of its scope in the same view, and at the caller's pass boundaries.
-//! Workers finish each closed segment while recording goes on, and the calling
-//! thread finishes the last. Captured pictures are identical.
+//! A segment holds between the smallest size and twice it, whatever the
+//! previous scene's size; over the last quarter of the segment cap each
+//! segment doubles, so a scene much heavier than the last leaves little to
+//! the calling thread. Workers finish each closed segment while recording
+//! goes on, and the calling thread finishes the last. Captured pictures are
+//! identical.
 //! `LYCORIS_PARALLEL_SCENE_FINISH=0` finishes every scene on the calling
 //! thread. `LYCORIS_SCENE_FINISH_SEGMENTS=<n>` sets the segments for a scene
-//! as large as the previous one, `LYCORIS_SCENE_FINISH_GROUPS=<n>` the
-//! smallest segment, and `LYCORIS_SCENE_FINISH_PASS_BOUNDARIES=0` turns off
-//! the pass-boundary splits.
+//! as large as the previous one (a scene takes at most four times that, and
+//! never more than 32),
+//! `LYCORIS_SCENE_FINISH_GROUPS=<n>` the smallest segment, and
+//! `LYCORIS_SCENE_FINISH_PASS_BOUNDARIES=0` turns off the pass-boundary
+//! splits.
 use egui_wgpu::wgpu;
 use std::{
     cell::Cell,
@@ -26,7 +32,7 @@ use std::{
 const MAX_WORKERS: usize = 4;
 const RESERVED_THREADS: usize = 3;
 /// Segments per scene at most, and the finish queue's depth.
-const MAX_CHUNKS: usize = 16;
+const MAX_CHUNKS: usize = 32;
 /// Segments for a scene as large as the previous one of its scope.
 const TARGET_CHUNKS: usize = 8;
 const MIN_GROUPS_PER_CHUNK: usize = 8;
@@ -211,19 +217,42 @@ impl Split {
 }
 
 /// Groups per segment, so a scene of `previous` groups makes `target`
-/// segments.
+/// segments, kept between `minimum` and twice it: a heavy previous scene
+/// cannot leave a light one in a few long segments.
 fn groups_per_chunk(previous: usize, target: usize, minimum: usize) -> usize {
-    previous.div_ceil(target.max(1)).max(minimum).max(1)
+    let minimum = minimum.max(1);
+    previous
+        .div_ceil(target.max(1))
+        .clamp(minimum, minimum.saturating_mul(2))
 }
 
-/// Room for a scene of up to twice the previous one's segments.
+/// Room for a scene of up to four times the previous one's segments.
 fn max_segments(target: usize) -> usize {
-    target.saturating_mul(2).clamp(2, MAX_CHUNKS)
+    target.saturating_mul(4).clamp(2, MAX_CHUNKS)
+}
+
+/// The segment from which each segment doubles: the last quarter of the cap.
+fn growth_from(max_segments: usize) -> usize {
+    max_segments - max_segments / 4
+}
+
+/// Groups in segment `submitted`: `base`, doubling for each segment from
+/// [`growth_from`] on.
+fn segment_groups(base: usize, submitted: usize, max_segments: usize) -> usize {
+    let steps = submitted
+        .saturating_add(1)
+        .saturating_sub(growth_from(max_segments));
+    let factor = u32::try_from(steps)
+        .ok()
+        .and_then(|steps| 1usize.checked_shl(steps))
+        .unwrap_or(usize::MAX);
+    base.saturating_mul(factor)
 }
 
 /// Whether the next colour group opens a new segment.
 fn rotates(groups: usize, groups_per_chunk: usize, submitted: usize, max_segments: usize) -> bool {
-    groups >= groups_per_chunk && submitted + 1 < max_segments
+    groups >= segment_groups(groups_per_chunk, submitted, max_segments)
+        && submitted + 1 < max_segments
 }
 
 /// Whether a pass boundary closes the open segment: only one that holds
@@ -276,12 +305,15 @@ fn environment_pool() -> Option<&'static FinishPool> {
         match pool() {
             Ok(pool) => {
                 let tuning = tuning();
+                let segments = max_segments(tuning.target);
                 eprintln!(
-                    "SCENEFINISH active=1 workers={} max_segments={} target_segments={} min_groups_per_segment={} pass_boundaries={}",
+                    "SCENEFINISH active=1 workers={} max_segments={} growth_from={} target_segments={} min_groups_per_segment={} max_groups_per_segment={} pass_boundaries={}",
                     pool.workers,
-                    max_segments(tuning.target),
+                    segments,
+                    growth_from(segments),
                     tuning.target,
-                    tuning.minimum,
+                    tuning.minimum.max(1),
+                    tuning.minimum.max(1).saturating_mul(2),
                     u8::from(tuning.pass_boundaries)
                 );
                 Some(pool)
