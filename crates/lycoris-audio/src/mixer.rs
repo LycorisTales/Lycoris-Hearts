@@ -18,6 +18,10 @@ use std::{io, mem::size_of};
 /// block is exactly the work of one sound-driver frame.
 pub const DEFAULT_BLOCK_FRAMES: usize = 800;
 
+/// Bus renders hold at most 48 voices, so `frame * RETIRE_STRIDE + slot`
+/// orders their retirements by frame and then by slot.
+const RETIRE_STRIDE: usize = 64;
+
 /// What one `render` call did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RenderStats {
@@ -199,6 +203,8 @@ impl Mixer {
 
     /// Produce dry and SPU2 core0/core1 wet buses from the same samples.
     /// Extent errors are explicit and occur before any physical voice moves.
+    /// Finished voices go back to `synth` in the order one-frame renders
+    /// would hand them back: by the frame they finished on, then by slot.
     pub fn render_buses<'a>(
         &'a mut self,
         banks: &SeBankSet,
@@ -242,6 +248,15 @@ impl Mixer {
             self.speech_accumulator[..samples].fill(0);
         }
         self.retired.clear();
+        // A bus render keys each retirement by its frame; a plain render
+        // retires in slot order.
+        let retire_key = |frame: usize, index: usize| {
+            if wet {
+                frame * RETIRE_STRIDE + index
+            } else {
+                index
+            }
+        };
         let mut sounding = 0;
         for (index, slot) in self.voices.iter_mut().enumerate() {
             let Some(voice) = slot.as_mut() else { continue };
@@ -251,15 +266,16 @@ impl Mixer {
                 .and_then(|bank| bank.bytes().get(key.body_start..));
             let Some(body) = body else {
                 *slot = None;
-                self.retired.push(index);
+                self.retired.push(retire_key(0, index));
                 continue;
             };
             let speech = wet && index < 64 && self.speech_mask & (1 << index) != 0;
             if speech {
                 self.speech_scratch[..samples].copy_from_slice(accumulator);
             }
-            let wet = wet.then(|| &mut self.wet_accumulator[index / 24][..samples]);
-            if voice.render_into_buses(body, accumulator, wet) > 0 {
+            let wet_bus = wet.then(|| &mut self.wet_accumulator[index / 24][..samples]);
+            let rendered = voice.render_into_buses(body, accumulator, wet_bus);
+            if rendered > 0 {
                 sounding += 1;
             }
             if speech {
@@ -273,11 +289,17 @@ impl Mixer {
             }
             if voice.finished() {
                 *slot = None;
-                self.retired.push(index);
+                // The last rendered frame is the one it finished on; a voice
+                // already silent at the block start finishes on frame 0.
+                self.retired
+                    .push(retire_key(rendered.saturating_sub(1), index));
             }
         }
-        for index in &self.retired {
-            synth.retire_voice(*index);
+        if wet {
+            self.retired.sort_unstable();
+        }
+        for key in &self.retired {
+            synth.retire_voice(if wet { key % RETIRE_STRIDE } else { *key });
         }
         sounding
     }

@@ -522,6 +522,47 @@ impl SoundLane {
         }
         Ok((output.map(clamp), speech))
     }
+    /// [`Self::render_sample`] for `frames` consecutive samples, while no
+    /// voice, bank, effect register or wet mask changes in between: one
+    /// mixer pass per mixer block instead of one per sample.
+    fn render_block(
+        &mut self,
+        wet_mask: bool,
+        frames: usize,
+        pcm: &mut Vec<[i16; 2]>,
+        mut speech: Option<&mut Vec<[i16; 2]>>,
+    ) -> io::Result<()> {
+        let clamp = |value: i32| value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let mut left = frames;
+        while left != 0 {
+            let chunk = left.min(self.mixer.block_frames());
+            let buses = self
+                .mixer
+                .render_buses(&self.banks, &mut self.synth, chunk)?;
+            let taps = [self.cores[0].taps(), self.cores[1].taps()];
+            for frame in 0..chunk {
+                let at = frame * 2;
+                if let Some(speech) = speech.as_deref_mut() {
+                    speech.push([clamp(buses.speech[at]), clamp(buses.speech[at + 1])]);
+                }
+                let mut output = [buses.dry[at], buses.dry[at + 1]];
+                for core in 0..2 {
+                    let input = if wet_mask {
+                        [buses.wet[core][at], buses.wet[core][at + 1]]
+                    } else {
+                        [0; 2]
+                    };
+                    let wet = self.cores[core].process_with(&taps[core], input);
+                    for channel in 0..2 {
+                        output[channel] = output[channel].saturating_add(wet[channel]);
+                    }
+                }
+                pcm.push(output.map(clamp));
+            }
+            left -= chunk;
+        }
+        Ok(())
+    }
     fn sounding(&self) -> [u8; 2] {
         let mut result = [0; 2];
         for voice in self.mixer.voices().iter().flatten() {
@@ -725,6 +766,13 @@ pub struct NativeSoundDriver {
     pending_map_bank: Option<NativeSoundBankAdmission>,
     reported_gap: Option<(String, String)>,
 }
+
+/// One credited span's next driver, its receipts and its PCM.
+type Credited = (
+    NativeSoundDriver,
+    Vec<(u64, NativeSoundReceipt)>,
+    NativeSoundPcm,
+);
 
 impl NativeSoundDriver {
     /// `lanes[i]` arms recording lane `i`'s own sound bus.
@@ -1201,6 +1249,134 @@ impl NativeSoundDriver {
                     .is_none_or(|lane| lane.selected_admission(admission, Some(index)))
             })
     }
+    /// One credited span. With `block`, each lane mixes the samples left
+    /// after the effect DMA in one pass; without it every sample renders on
+    /// its own, as it must while a DMA is in flight.
+    fn advance_with(
+        &self,
+        credit: &BgmClockCredit,
+        commands: &[(u64, NativeSoundCommand)],
+        block: bool,
+    ) -> io::Result<Credited> {
+        self.validate()?;
+        if self.iop_frame.checked_add(1) != Some(credit.iop_frame)
+            || credit.dma_frames != 800
+            || commands.len() > 128
+        {
+            return Err(invalid(
+                "native sound credit skipped its exact IOP predecessor",
+            ));
+        }
+        let mut next = self.clone();
+        let mut receipts = Vec::new();
+        // The ready-data source completion is independent of the driver's frame
+        // semaphore. Admission alone emits no receipt; the next real credit
+        // delivers this RPC identity before ready deferred Plays.
+        next.drain_deferred_bank_load(&mut receipts)?;
+        if !next.frame_waiting {
+            // This accepted credit is the next driver wake after preparation.
+            // Earlier ready RPCs precede new commands arriving at that cut.
+            next.drain_deferred_plays(&mut receipts)?;
+        }
+        for (serial, command) in commands {
+            if *serial <= next.last_command_serial {
+                return Err(invalid(
+                    "native sound command incarnation was replayed twice",
+                ));
+            }
+            if let Some(receipt) = next.command(*serial, command)? {
+                receipts.push((*serial, receipt));
+            }
+            next.last_command_serial = *serial;
+        }
+        next.iop_frame = credit.iop_frame;
+        next.wake_credits = next
+            .wake_credits
+            .checked_add(1)
+            .ok_or_else(|| invalid("native frame wake debt overflow"))?;
+        let mut writes = Vec::new();
+        next.run_wakes(credit, 0, &mut writes, &mut receipts)?;
+        // Every Play a mark answered has retired at this credit's wakes. A
+        // later Play of the same alias asks its preparation again.
+        next.primary.retain_absent(&next.deferred_plays);
+        let mut pcm = Vec::with_capacity(800);
+        let mut speech = Vec::with_capacity(800);
+        let mut alternate: [Option<Vec<[i16; 2]>>; RECORDING_LANES] = std::array::from_fn(|lane| {
+            next.secondary[lane]
+                .as_ref()
+                .map(|_| Vec::with_capacity(800))
+        });
+        for sample in 0..800 {
+            if block && next.dma.is_none() {
+                // Without a DMA in flight no wake, register write or wet-mask
+                // change can happen for the rest of this credit, and the lanes
+                // share no state.
+                let frames = usize::from(800 - sample);
+                next.primary
+                    .render_block(next.wet_mask, frames, &mut pcm, Some(&mut speech))?;
+                for (lane, output) in next.secondary.iter_mut().zip(&mut alternate) {
+                    if let (Some(lane), Some(output)) = (lane, output) {
+                        lane.render_block(next.wet_mask, frames, output, None)?;
+                    }
+                }
+                break;
+            }
+            let (frame, spoken) = next.primary.render_sample(next.wet_mask)?;
+            pcm.push(frame);
+            speech.push(spoken);
+            for (lane, output) in next.secondary.iter_mut().zip(&mut alternate) {
+                if let (Some(lane), Some(output)) = (lane, output) {
+                    output.push(lane.render_sample(next.wet_mask)?.0);
+                }
+            }
+            next.dma_cycles(
+                IOP_CYCLES_PER_SAMPLE,
+                credit,
+                sample + 1,
+                &mut writes,
+                &mut receipts,
+            )?;
+        }
+        if let Some((finding, detail)) = next.primary.synth.accuracy_gap() {
+            let gap = (
+                finding.to_owned(),
+                detail.chars().take(512).collect::<String>(),
+            );
+            if next.reported_gap.as_ref() != Some(&gap) {
+                if next.last_command_serial == 0 {
+                    return Err(invalid(
+                        "native sound gap has no originating source command",
+                    ));
+                }
+                receipts.push((
+                    next.last_command_serial,
+                    NativeSoundReceipt::Unsupported {
+                        finding: gap.0.clone(),
+                        detail: gap.1.clone(),
+                    },
+                ));
+                next.reported_gap = Some(gap);
+            }
+        }
+        let [sounding_se, sounding_voice] = next.primary.sounding();
+        let output = NativeSoundPcm {
+            ee_tick: credit.ee_tick,
+            iop_frame: credit.iop_frame,
+            service_serial: credit.serial,
+            pcm: pcm.into(),
+            alternate_pcm: alternate.map(|pcm| pcm.map(Into::into)),
+            speech_pcm: speech
+                .iter()
+                .any(|frame| *frame != [0, 0])
+                .then(|| speech.into()),
+            sounding_se,
+            sounding_voice,
+            writes: writes.into(),
+        };
+        output.validate()?;
+        next.validate()?;
+        Ok((next, receipts, output))
+    }
 }
 
 impl NativeSoundWork for NativeSoundDriver {
@@ -1348,109 +1524,7 @@ impl NativeSoundWork for NativeSoundDriver {
         credit: &BgmClockCredit,
         commands: &[(u64, NativeSoundCommand)],
     ) -> io::Result<NativeSoundStep> {
-        self.validate()?;
-        if self.iop_frame.checked_add(1) != Some(credit.iop_frame)
-            || credit.dma_frames != 800
-            || commands.len() > 128
-        {
-            return Err(invalid(
-                "native sound credit skipped its exact IOP predecessor",
-            ));
-        }
-        let mut next = self.clone();
-        let mut receipts = Vec::new();
-        // The ready-data source completion is independent of the driver's frame
-        // semaphore. Admission alone emits no receipt; the next real credit
-        // delivers this RPC identity before ready deferred Plays.
-        next.drain_deferred_bank_load(&mut receipts)?;
-        if !next.frame_waiting {
-            // This accepted credit is the next driver wake after preparation.
-            // Earlier ready RPCs precede new commands arriving at that cut.
-            next.drain_deferred_plays(&mut receipts)?;
-        }
-        for (serial, command) in commands {
-            if *serial <= next.last_command_serial {
-                return Err(invalid(
-                    "native sound command incarnation was replayed twice",
-                ));
-            }
-            if let Some(receipt) = next.command(*serial, command)? {
-                receipts.push((*serial, receipt));
-            }
-            next.last_command_serial = *serial;
-        }
-        next.iop_frame = credit.iop_frame;
-        next.wake_credits = next
-            .wake_credits
-            .checked_add(1)
-            .ok_or_else(|| invalid("native frame wake debt overflow"))?;
-        let mut writes = Vec::new();
-        next.run_wakes(credit, 0, &mut writes, &mut receipts)?;
-        // Every Play a mark answered has retired at this credit's wakes. A
-        // later Play of the same alias asks its preparation again.
-        next.primary.retain_absent(&next.deferred_plays);
-        let mut pcm = Vec::with_capacity(800);
-        let mut speech = Vec::with_capacity(800);
-        let mut alternate: [Option<Vec<[i16; 2]>>; RECORDING_LANES] = std::array::from_fn(|lane| {
-            next.secondary[lane]
-                .as_ref()
-                .map(|_| Vec::with_capacity(800))
-        });
-        for sample in 0..800 {
-            let (frame, spoken) = next.primary.render_sample(next.wet_mask)?;
-            pcm.push(frame);
-            speech.push(spoken);
-            for (lane, output) in next.secondary.iter_mut().zip(&mut alternate) {
-                if let (Some(lane), Some(output)) = (lane, output) {
-                    output.push(lane.render_sample(next.wet_mask)?.0);
-                }
-            }
-            next.dma_cycles(
-                IOP_CYCLES_PER_SAMPLE,
-                credit,
-                sample + 1,
-                &mut writes,
-                &mut receipts,
-            )?;
-        }
-        if let Some((finding, detail)) = next.primary.synth.accuracy_gap() {
-            let gap = (
-                finding.to_owned(),
-                detail.chars().take(512).collect::<String>(),
-            );
-            if next.reported_gap.as_ref() != Some(&gap) {
-                if next.last_command_serial == 0 {
-                    return Err(invalid(
-                        "native sound gap has no originating source command",
-                    ));
-                }
-                receipts.push((
-                    next.last_command_serial,
-                    NativeSoundReceipt::Unsupported {
-                        finding: gap.0.clone(),
-                        detail: gap.1.clone(),
-                    },
-                ));
-                next.reported_gap = Some(gap);
-            }
-        }
-        let [sounding_se, sounding_voice] = next.primary.sounding();
-        let output = NativeSoundPcm {
-            ee_tick: credit.ee_tick,
-            iop_frame: credit.iop_frame,
-            service_serial: credit.serial,
-            pcm: pcm.into(),
-            alternate_pcm: alternate.map(|pcm| pcm.map(Into::into)),
-            speech_pcm: speech
-                .iter()
-                .any(|frame| *frame != [0, 0])
-                .then(|| speech.into()),
-            sounding_se,
-            sounding_voice,
-            writes: writes.into(),
-        };
-        output.validate()?;
-        next.validate()?;
+        let (next, receipts, output) = self.advance_with(credit, commands, true)?;
         Ok(NativeSoundStep {
             next: Arc::new(next),
             receipts,
