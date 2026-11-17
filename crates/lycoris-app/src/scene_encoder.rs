@@ -2,13 +2,19 @@
 //! at submission.
 //!
 //! wgpu encodes the recorded passes into backend commands at `finish`, which
-//! is slow for a heavy picture on the main thread. A scene past
-//! [`GROUPS_PER_CHUNK`] colour groups is split at group boundaries and its
-//! segments finish on workers; captured pictures are identical.
+//! is slow for a heavy picture on the main thread. A scene is split between
+//! passes into segments: at colour group boundaries, sized from the previous
+//! scene of its scope in the same view, and at the caller's pass boundaries.
+//! Workers finish each closed segment while recording goes on, and the calling
+//! thread finishes the last. Captured pictures are identical.
 //! `LYCORIS_PARALLEL_SCENE_FINISH=0` finishes every scene on the calling
-//! thread.
+//! thread. `LYCORIS_SCENE_FINISH_SEGMENTS=<n>` sets the segments for a scene
+//! as large as the previous one, `LYCORIS_SCENE_FINISH_GROUPS=<n>` the
+//! smallest segment, and `LYCORIS_SCENE_FINISH_PASS_BOUNDARIES=0` turns off
+//! the pass-boundary splits.
 use egui_wgpu::wgpu;
 use std::{
+    cell::Cell,
     io,
     ops::{Deref, DerefMut},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -19,11 +25,15 @@ use std::{
 
 const MAX_WORKERS: usize = 4;
 const RESERVED_THREADS: usize = 3;
-const MAX_CHUNKS: usize = 8;
-const GROUPS_PER_CHUNK: usize = 128;
+/// Segments per scene at most, and the finish queue's depth.
+const MAX_CHUNKS: usize = 16;
+/// Segments for a scene as large as the previous one of its scope.
+const TARGET_CHUNKS: usize = 8;
+const MIN_GROUPS_PER_CHUNK: usize = 8;
 
-/// Ordinary callers retain a single encoder. Only a complete colour group
-/// boundary may rotate the chunked scene encoder, before its snapshot capture.
+/// Ordinary callers retain a single encoder. The chunked scene encoder
+/// rotates only between passes: here, before a colour group's snapshot
+/// capture and draw, or at [`OrderedSceneEncoder::pass_boundary`].
 pub(crate) trait ColourEncoder {
     fn raw(&mut self) -> &mut wgpu::CommandEncoder;
     fn before_colour_group(&mut self) -> io::Result<()> {
@@ -119,7 +129,7 @@ fn finish_checked(
     encoder: wgpu::CommandEncoder,
 ) -> io::Result<wgpu::CommandBuffer> {
     // wgpu30 scopes are thread-local. Capture every finish error on this
-    // worker and propagate it before any command buffer in the segment is
+    // thread and propagate it before any command buffer in the segment is
     // submitted. Native pop_error_scope returns ready(scope.error), requiring
     // neither a device poll nor a GPU wait. RAII drops in reverse on panic.
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -155,6 +165,92 @@ fn pool() -> io::Result<&'static FinishPool> {
     .map_err(|error| io::Error::other(error.clone()))
 }
 
+/// The split settings, read once.
+#[derive(Clone, Copy)]
+struct Tuning {
+    target: usize,
+    minimum: usize,
+    pass_boundaries: bool,
+}
+
+fn tuning() -> Tuning {
+    static TUNING: OnceLock<Tuning> = OnceLock::new();
+    *TUNING.get_or_init(|| {
+        let count = |name: &str, default: usize| {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|&value| value > 0)
+                .unwrap_or(default)
+        };
+        Tuning {
+            target: count("LYCORIS_SCENE_FINISH_SEGMENTS", TARGET_CHUNKS).min(MAX_CHUNKS),
+            minimum: count("LYCORIS_SCENE_FINISH_GROUPS", MIN_GROUPS_PER_CHUNK),
+            pass_boundaries: std::env::var_os("LYCORIS_SCENE_FINISH_PASS_BOUNDARIES")
+                .is_none_or(|value| value != "0"),
+        }
+    })
+}
+
+/// How one scene splits into segments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Split {
+    groups_per_chunk: usize,
+    max_segments: usize,
+    pass_boundaries: bool,
+}
+
+impl Split {
+    fn sized(previous: usize, tuning: Tuning) -> Self {
+        Self {
+            groups_per_chunk: groups_per_chunk(previous, tuning.target, tuning.minimum),
+            max_segments: max_segments(tuning.target),
+            pass_boundaries: tuning.pass_boundaries,
+        }
+    }
+}
+
+/// Groups per segment, so a scene of `previous` groups makes `target`
+/// segments.
+fn groups_per_chunk(previous: usize, target: usize, minimum: usize) -> usize {
+    previous.div_ceil(target.max(1)).max(minimum).max(1)
+}
+
+/// Room for a scene of up to twice the previous one's segments.
+fn max_segments(target: usize) -> usize {
+    target.saturating_mul(2).clamp(2, MAX_CHUNKS)
+}
+
+/// Whether the next colour group opens a new segment.
+fn rotates(groups: usize, groups_per_chunk: usize, submitted: usize, max_segments: usize) -> bool {
+    groups >= groups_per_chunk && submitted + 1 < max_segments
+}
+
+/// Whether a pass boundary closes the open segment: only one that holds
+/// colour groups.
+fn closes_at_pass(groups: usize, submitted: usize, max_segments: usize) -> bool {
+    groups > 0 && submitted + 1 < max_segments
+}
+
+/// Colour groups in a view's last finished scene of each scope.
+#[derive(Default)]
+pub(crate) struct FinishHistory {
+    main: Cell<usize>,
+    portrait: Cell<usize>,
+    after_depth_of_field: Cell<usize>,
+}
+
+impl FinishHistory {
+    fn slot(&self, scope: &str) -> Option<&Cell<usize>> {
+        match scope {
+            "scene_main" => Some(&self.main),
+            "scene_portrait" => Some(&self.portrait),
+            "scene_after_depth_of_field" => Some(&self.after_depth_of_field),
+            _ => None,
+        }
+    }
+}
+
 fn environment_pool() -> Option<&'static FinishPool> {
     static SELECTED: OnceLock<Option<&'static FinishPool>> = OnceLock::new();
     *SELECTED.get_or_init(|| {
@@ -179,9 +275,14 @@ fn environment_pool() -> Option<&'static FinishPool> {
         }
         match pool() {
             Ok(pool) => {
+                let tuning = tuning();
                 eprintln!(
-                    "SCENEFINISH active=1 workers={} max_chunks={MAX_CHUNKS} groups_per_chunk={GROUPS_PER_CHUNK}",
-                    pool.workers
+                    "SCENEFINISH active=1 workers={} max_segments={} target_segments={} min_groups_per_segment={} pass_boundaries={}",
+                    pool.workers,
+                    max_segments(tuning.target),
+                    tuning.target,
+                    tuning.minimum,
+                    u8::from(tuning.pass_boundaries)
                 );
                 Some(pool)
             }
@@ -205,7 +306,8 @@ pub(crate) struct OrderedSceneEncoder {
     pending: usize,
     submitted: usize,
     groups: usize,
-    groups_per_chunk: usize,
+    total_groups: usize,
+    split: Split,
     scope: &'static str,
 }
 
@@ -219,15 +321,21 @@ fn create_encoder(device: &wgpu::Device, scope: &'static str) -> wgpu::CommandEn
 }
 
 impl OrderedSceneEncoder {
-    pub(crate) fn new(device: &wgpu::Device, scope: &'static str) -> Self {
-        Self::with_pool(device, scope, environment_pool(), GROUPS_PER_CHUNK)
+    pub(crate) fn new(device: &wgpu::Device, scope: &'static str, history: &FinishHistory) -> Self {
+        let previous = history.slot(scope).map_or(0, Cell::get);
+        Self::with_pool(
+            device,
+            scope,
+            environment_pool(),
+            Split::sized(previous, tuning()),
+        )
     }
 
     fn with_pool(
         device: &wgpu::Device,
         scope: &'static str,
         pool: Option<&'static FinishPool>,
-        groups_per_chunk: usize,
+        split: Split,
     ) -> Self {
         let (reply, receive) = mpsc::channel();
         Self {
@@ -239,7 +347,8 @@ impl OrderedSceneEncoder {
             pending: 0,
             submitted: 0,
             groups: 0,
-            groups_per_chunk,
+            total_groups: 0,
+            split,
             scope,
         }
     }
@@ -270,25 +379,53 @@ impl OrderedSceneEncoder {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> io::Result<Vec<wgpu::CommandBuffer>> {
-        if self.pool.is_none() || self.submitted == 0 {
-            // A scene that never reached a complete chunk keeps ordinary
-            // in-thread finish, including its original error-scope behavior.
-            return self
-                .current
-                .take()
-                .map(|encoder| vec![encoder.finish()])
-                .ok_or_else(|| io::Error::other("scene encoder absent"));
-        }
-        let pool = self
-            .pool
-            .ok_or_else(|| io::Error::other("scene finish pool absent"))?;
-        let started = Instant::now();
+    fn rotate(&mut self) -> io::Result<()> {
         self.enqueue_current()?;
+        self.current = Some(create_encoder(&self.device, self.scope));
+        self.groups = 0;
+        Ok(())
+    }
+
+    /// Closes the open segment between two passes, so the workers finish it
+    /// while recording goes on.
+    pub(crate) fn pass_boundary(&mut self) -> io::Result<()> {
+        if self.pool.is_some()
+            && self.split.pass_boundaries
+            && closes_at_pass(self.groups, self.submitted, self.split.max_segments)
+        {
+            self.rotate()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        history: &FinishHistory,
+    ) -> io::Result<Vec<wgpu::CommandBuffer>> {
+        if let Some(groups) = history.slot(self.scope) {
+            groups.set(self.total_groups);
+        }
+        let started = Instant::now();
+        let encoder = self
+            .current
+            .take()
+            .ok_or_else(|| io::Error::other("scene encoder absent"))?;
+        if self.pool.is_none() || self.submitted == 0 {
+            // A scene that never split keeps ordinary in-thread finish,
+            // including its original error-scope behavior.
+            let command = encoder.finish();
+            let elapsed = started.elapsed();
+            self.report(1, Duration::ZERO, Duration::ZERO, elapsed, elapsed);
+            return Ok(vec![command]);
+        }
         // Only accepted jobs now own senders. A dead worker/disconnection can
         // terminate recv instead of waiting on our own otherwise-live sender.
         self.reply.take();
-        let mut ordered = OrderedResults::new(self.submitted);
+        // The last segment finishes here while the workers finish the rest.
+        let last = finish_checked(self.device.clone(), encoder);
+        let mut ordered = OrderedResults::new(self.submitted + 1);
+        ordered.insert(self.submitted, last);
+        let inline = started.elapsed();
         let mut total = Duration::ZERO;
         let mut longest = Duration::ZERO;
         while self.pending != 0 {
@@ -306,21 +443,38 @@ impl OrderedSceneEncoder {
             }
         }
         let commands = ordered.complete()?;
-        if crate::metrics::cadence_probe::enabled() {
-            crate::metrics::cadence_probe::record(
-                "scene_finish",
-                &format!(
-                    "{},{},{},{:.6},{:.6},{:.6}",
-                    self.scope,
-                    commands.len(),
-                    pool.workers,
-                    total.as_secs_f64() * 1000.0,
-                    longest.as_secs_f64() * 1000.0,
-                    started.elapsed().as_secs_f64() * 1000.0
-                ),
-            );
-        }
+        self.report(commands.len(), total, longest, inline, started.elapsed());
         Ok(commands)
+    }
+
+    /// One `scene_finish` cadence row per finished scene.
+    fn report(
+        &self,
+        segments: usize,
+        workers_total: Duration,
+        workers_longest: Duration,
+        inline: Duration,
+        elapsed: Duration,
+    ) {
+        if !crate::metrics::cadence_probe::enabled() {
+            return;
+        }
+        let ms = |duration: Duration| duration.as_secs_f64() * 1000.0;
+        crate::metrics::cadence_probe::record(
+            "scene_finish",
+            &format!(
+                "{},{},{},{},{},{:.6},{:.6},{:.6},{:.6}",
+                self.scope,
+                segments,
+                self.pool.map_or(0, |pool| pool.workers),
+                self.total_groups,
+                self.split.groups_per_chunk,
+                ms(workers_total),
+                ms(workers_longest),
+                ms(inline),
+                ms(elapsed)
+            ),
+        );
     }
 }
 
@@ -331,14 +485,17 @@ impl ColourEncoder for OrderedSceneEncoder {
 
     fn before_colour_group(&mut self) -> io::Result<()> {
         if self.pool.is_some()
-            && self.groups >= self.groups_per_chunk
-            && self.submitted + 1 < MAX_CHUNKS
+            && rotates(
+                self.groups,
+                self.split.groups_per_chunk,
+                self.submitted,
+                self.split.max_segments,
+            )
         {
-            self.enqueue_current()?;
-            self.current = Some(create_encoder(&self.device, self.scope));
-            self.groups = 0;
+            self.rotate()?;
         }
         self.groups = self.groups.saturating_add(1);
+        self.total_groups = self.total_groups.saturating_add(1);
         Ok(())
     }
 }
@@ -432,36 +589,5 @@ impl<T> OrderedResults<T> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::OrderedResults;
-    use std::io;
-
-    #[test]
-    fn completion_order_never_changes_submission_order() -> io::Result<()> {
-        let mut results = OrderedResults::new(8);
-        for sequence in (0..8).rev() {
-            results.insert(sequence, Ok(sequence * 17));
-        }
-        assert_eq!(
-            results.complete()?,
-            (0..8).map(|sequence| sequence * 17).collect::<Vec<_>>()
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn missing_duplicate_and_worker_errors_reject_the_whole_segment() {
-        let mut missing = OrderedResults::new(2);
-        missing.insert(1, Ok(7));
-        assert!(missing.complete().is_err());
-        let mut duplicate = OrderedResults::new(2);
-        duplicate.insert(0, Ok(3));
-        duplicate.insert(0, Ok(4));
-        duplicate.insert(1, Ok(5));
-        assert!(duplicate.complete().is_err());
-        let mut error = OrderedResults::new(2);
-        error.insert(1, Err(io::Error::other("worker validation failure")));
-        error.insert(0, Ok(3));
-        assert!(error.complete().is_err());
-    }
-}
+#[path = "../tests/unit/scene_encoder/tests.rs"]
+mod tests;

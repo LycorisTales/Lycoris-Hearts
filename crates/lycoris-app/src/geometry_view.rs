@@ -715,6 +715,9 @@ pub struct GeometryView {
     defer_portraits: std::cell::Cell<bool>,
     deferred_portraits: std::cell::RefCell<Option<DeferredPortraits>>,
     msaa_seed: std::cell::RefCell<Option<crate::msaa_seed::MsaaSeed>>,
+    /// Colour groups of this view's last scenes, which size the next scene's
+    /// finish segments.
+    scene_finish: crate::scene_pass::encoder::FinishHistory,
     pub decoded_assets: usize,
     pub unresolved_assets: usize,
 }
@@ -1295,9 +1298,10 @@ impl GeometryView {
                 crate::scene_pass::encoder::OrderedSceneEncoder::new(
                     device,
                     "scene_after_depth_of_field",
+                    &self.scene_finish,
                 ),
             )
-            .finish()?;
+            .finish(&self.scene_finish)?;
             queue.submit(scene);
             self.run_depth_of_field(device, queue, request, multisampled.then_some(target), None)?;
             *filtered = true;
@@ -1827,6 +1831,7 @@ impl GeometryView {
             shadow_volume,
             shadow_timing: _,
             gpu_timing: _,
+            scene_finish: _,
             light_flare_pass: _,
             display_alpha: _,
             msaa_seed: _,
@@ -2046,6 +2051,7 @@ impl GeometryView {
             defer_portraits: std::cell::Cell::new(false),
             deferred_portraits: std::cell::RefCell::new(None),
             msaa_seed: std::cell::RefCell::new(None),
+            scene_finish: Default::default(),
         };
         result.prime_shadow_slot(device);
         result.attach_filter_texture(device)?;
@@ -2515,8 +2521,11 @@ impl GeometryView {
                     .ok_or_else(|| io::Error::other("single-sample blend source absent"))?,
             )
         };
-        let mut encoder =
-            crate::scene_pass::encoder::OrderedSceneEncoder::new(device, "scene_main");
+        let mut encoder = crate::scene_pass::encoder::OrderedSceneEncoder::new(
+            device,
+            "scene_main",
+            &self.scene_finish,
+        );
         let mut gpu_sample = self.gpu_timing.borrow_mut().begin(
             device,
             queue,
@@ -2617,6 +2626,8 @@ impl GeometryView {
             shadows,
             4096,
         )?;
+        // The workers finish the scene so far while the rest is recorded.
+        encoder.pass_boundary()?;
         let (continued_view, continued_source) = if !multisampled {
             (
                 view,
@@ -2893,6 +2904,9 @@ impl GeometryView {
             }
         }
 
+        // The workers take the scene so far; the light, flare and portrait
+        // passes after it finish on this thread.
+        encoder.pass_boundary()?;
         let before = light_flush(&mut light_events, usize::MAX);
         {
             self.encode_boundary_events(
@@ -2923,7 +2937,7 @@ impl GeometryView {
         if filter_before_bustup {
             let continuation = multisampled.then_some(continued_view);
             self.gpu_timing.borrow_mut().end(&mut encoder, gpu_sample);
-            let world = encoder.finish()?;
+            let world = encoder.finish(&self.scene_finish)?;
             if crate::dof_pass::coalesce_submit_by_environment() {
                 // Finish and submit world + DoF before portrait preparation:
                 // later portrait writes must not replace scene resources that
@@ -2939,8 +2953,11 @@ impl GeometryView {
                 queue.submit(world);
                 self.run_depth_of_field(device, queue, request, continuation, None)?;
             }
-            encoder =
-                crate::scene_pass::encoder::OrderedSceneEncoder::new(device, "scene_portrait");
+            encoder = crate::scene_pass::encoder::OrderedSceneEncoder::new(
+                device,
+                "scene_portrait",
+                &self.scene_finish,
+            );
             gpu_sample = self.gpu_timing.borrow_mut().begin(
                 device,
                 queue,
@@ -3031,7 +3048,7 @@ impl GeometryView {
             now
         });
         self.gpu_timing.borrow_mut().end(&mut encoder, gpu_sample);
-        let command = encoder.finish()?;
+        let command = encoder.finish(&self.scene_finish)?;
         let submit_started = finish_started.map(|start| {
             let now = std::time::Instant::now();
             scene_cost.finish = now.duration_since(start).as_secs_f64() * 1000.0;
