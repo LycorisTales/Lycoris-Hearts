@@ -329,11 +329,12 @@ fn command_c4_stores_its_model_in_the_personal_byte() -> io::Result<()> {
 
 #[test]
 fn person_model_load_reads_the_personal_armour_byte() -> io::Result<()> {
-    // The copy says 1 (setup); the personal byte decides, and zero loads 1.
+    // The person copy says 77; the personal byte decides, and zero loads 1.
     for (byte, selector) in [(9, 9), (0, 1)] {
         let (mut world, mut interpreter, _) = setup();
         world.install_session_seed(armour_seed(&[(7, byte)])?);
         world.persons.get_mut(7).unwrap().animation_sets = [1, 1, 0];
+        world.persons.get_mut(7).unwrap().model = 77;
         world.run_person_map_membership(&mut EntryAssets::new(), &mut interpreter, 7, 3)?;
         let id = world.actors.find(7, 0).unwrap();
         assert_eq!(

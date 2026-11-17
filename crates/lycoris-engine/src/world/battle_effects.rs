@@ -6030,7 +6030,6 @@ impl World {
                 character.order.character == 45 && character.order.instance as u8 == 0
             })
             .map(|character| character.actor);
-        let mut form_written = None;
         if let Some(actor) = actor {
             let order = find_character(&self.battle.characters, actor)?.order;
             let next = BattleParameters::initialize(
@@ -6137,13 +6136,7 @@ impl World {
                     )?,
                 }
             }
-            form_written = host.written_form();
         }
-        if let Some(person) = self.persons.get_mut(45) {
-            person.model = model;
-        }
-        // A form re-entered from the item effects wrote the form byte last.
-        self.publish_person_form(form_written);
         Ok(())
     }
     pub(super) fn battle_progression_lifecycle_effect(

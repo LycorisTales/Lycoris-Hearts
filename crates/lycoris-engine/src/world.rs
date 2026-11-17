@@ -9440,15 +9440,8 @@ impl World {
                         }
                     }
                 }
-                let written = host.written_form();
                 seed.state = state;
                 self.special_effects = effects;
-                // The person record holds the same model byte.
-                if let Some(model) = written
-                    && let Some(person) = self.persons.get_mut(45)
-                {
-                    person.model = model;
-                }
             } else if request.update_inventory_equipment && character < 305 {
                 // Command 0x1A with item 0: the item search ends each bank at
                 // its first zero id before the compare, so the index is -1 and
@@ -9483,15 +9476,6 @@ impl World {
                         Ok(())
                     },
                 )?;
-            }
-            if let Some(person) = self
-                .persons
-                .get_mut(character as u16)
-                .filter(|_| character < 305)
-            {
-                if let Some(record) = seed.state.people.get(character) {
-                    person.model = record.prefix()[0x77];
-                }
             }
             persistent_equipped = Some(
                 seed.state
@@ -18151,14 +18135,6 @@ impl ScriptHost for WorldHost<'_> {
                 let record = seed.state.people.get_mut(character)?;
                 let stored =
                     crate::profile::write_personal_field(record, spec, value as i32 as i64);
-                if let Some(person) = self
-                    .world
-                    .persons
-                    .get_mut(character as u16)
-                    .filter(|_| character < 305)
-                {
-                    person.model = record.prefix()[0x77];
-                }
                 self.world.stats.character_parameter_writes = self
                     .world
                     .stats

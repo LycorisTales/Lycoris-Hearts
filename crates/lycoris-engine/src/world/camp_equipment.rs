@@ -572,8 +572,6 @@ impl World {
                     &mut host,
                 )?;
             }
-            let written = host.written_form();
-            self.publish_person_form(written);
         }
         Ok(())
     }
