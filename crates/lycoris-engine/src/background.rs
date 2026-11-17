@@ -531,6 +531,11 @@ impl BackgroundVisibility {
         self.dropped
     }
 
+    /// The named requests in the order they were made.
+    pub(crate) fn requests(&self) -> &[VisibilityRequest] {
+        &self.ops
+    }
+
     #[must_use]
     pub fn resolved(&self, slot: u8, node_name: &[u8]) -> Option<f32> {
         self.ops

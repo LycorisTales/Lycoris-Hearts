@@ -2847,6 +2847,10 @@ pub struct MapState {
     /// The last explicit visibility write per object of slot 0's tree.
     #[serde(default)]
     pub object_visibility: background::ObjectVisibility,
+    /// Temporary: a restored snapshot saved before `object_visibility` existed
+    /// replays its named requests once at the next background stage.
+    #[serde(skip)]
+    pub replay_named_history: bool,
     /// At most the four resource owners; never part of a passive bundle.
     pub landscape_runtimes: std::collections::BTreeMap<u64, field_landscape::Runtime>,
     /// Each RBAD runtime and phase offset, keyed by actual resource serial.
@@ -2948,6 +2952,7 @@ impl Default for MapState {
             visibility: background::BackgroundVisibility::default(),
             landscape_visibility: background::LandscapeVisibility::default(),
             object_visibility: background::ObjectVisibility::default(),
+            replay_named_history: false,
             landscape_runtimes: std::collections::BTreeMap::new(),
             background_globals: std::collections::BTreeMap::new(),
             auto_rate: crate::auto_rate::CharaAutoRate::default(),
@@ -5734,6 +5739,12 @@ impl World {
 
         self.run_map_object_display(assets, sync)?;
         self.run_background_vibration(assets, sync)?;
+        if std::mem::take(&mut self.map.replay_named_history) {
+            let requests = self.map.visibility.requests().to_vec();
+            for request in &requests {
+                self.named_object_visibility(assets, request)?;
+            }
+        }
         self.map.animation.run(sync);
         let actors = &self.actors;
         self.map.object_animation.run_with_character_rate(

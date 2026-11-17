@@ -359,6 +359,8 @@ impl WorldState {
         world.map.visibility = self.background_visibility.clone();
         world.map.landscape_visibility = self.landscape_visibility.clone();
         world.map.object_visibility = self.object_visibility.clone();
+        world.map.replay_named_history = world.map.object_visibility.map().is_none()
+            && !world.map.visibility.requests().is_empty();
         world.map.landscape_runtimes = self.landscape_runtimes.clone();
         world.map.background_globals = self.background_globals.clone();
         world.map.auto_rate = self.background_auto_rate.clone();
