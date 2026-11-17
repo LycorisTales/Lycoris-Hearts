@@ -7,7 +7,8 @@ pub enum Approximation {
     /// Retained for stored snapshots; `fast_expf` is [`fast_exp`] and nothing
     /// pushes this.
     FastExp,
-
+    /// Retained for stored snapshots; `fast_tanf` is [`fast_tan`] and nothing
+    /// pushes this.
     FastTan,
 }
 
@@ -44,6 +45,13 @@ fn sine_reduced(input: f32) -> f32 {
 
 pub fn fast_sincos(angle: f32) -> [f32; 2] {
     [sine_reduced(HALF_PI - angle), sine_reduced(angle)]
+}
+
+/// `fast_tanf`: the same two polynomial lanes as [`fast_sincos`], then sine
+/// divided by cosine.
+pub fn fast_tan(angle: f32) -> f32 {
+    let [cosine, sine] = fast_sincos(angle);
+    sine / cosine
 }
 
 /// `fast_expf`: the six-term series 1 + x + x^2/2 + x^3/6 + x^4/24 + x^5/120

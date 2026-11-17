@@ -25,3 +25,12 @@ fn fast_exp_is_the_six_term_series_not_exp() {
     assert!(shaped(1.0, 4.0) < 0.0);
     assert_eq!(shaped(0.25, 0.0), 0.25);
 }
+
+#[test]
+fn fast_tan_divides_the_fast_sincos_lanes() {
+    for angle in [0.0f32, 0.1, 0.5, 0.75, 1.0, 1.2] {
+        let [cosine, sine] = fast_sincos(angle);
+        assert_eq!(fast_tan(angle).to_bits(), (sine / cosine).to_bits());
+        assert!((f64::from(fast_tan(angle)) - f64::from(angle).tan()).abs() < 1.0e-4);
+    }
+}

@@ -1,4 +1,4 @@
-use super::math::{self, Approximation};
+use super::math;
 use super::parameters::{
     Acceleration, ColourAcceleration, ColourMode, EmitterParameters, Launch, RangeMode, Volume,
 };
@@ -218,13 +218,10 @@ fn volume_point(
         }
 
         Volume::Spot => {
-            diagnostics.push(Diagnostic::HostApproximation {
-                function: Approximation::FastTan,
-            });
             let height = extent[2] * random.unit();
             let theta = 2.0 * math::PI * random.unit();
             let shape = math::shaped(random.unit(), k);
-            let radius = height * (0.5 * extent[0] * shape).tan();
+            let radius = height * math::fast_tan(0.5 * extent[0] * shape);
             let [cos_theta, sin_theta] = math::fast_sincos(theta);
             [radius * cos_theta, height, radius * sin_theta, 0.0]
         }
