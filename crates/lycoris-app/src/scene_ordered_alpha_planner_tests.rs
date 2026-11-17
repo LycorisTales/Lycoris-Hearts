@@ -5,6 +5,7 @@ fn footprint(rect: [u32; 4], fba: bool) -> Footprint {
         rect,
         fba,
         additive: false,
+        date: false,
     }
 }
 

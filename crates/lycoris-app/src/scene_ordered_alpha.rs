@@ -951,6 +951,7 @@ fn plan(
                         rect,
                         fba,
                         additive,
+                        date: false,
                     },
                 };
                 if additive {

@@ -145,8 +145,9 @@ struct ProjectedRecord {
     /// Per-triangle coverage of an alpha record outside the reference oracle.
     footprints: Vec<Option<TriangleCoverage>>,
     /// Per alpha triangle: only today's known non-point flags, so its
-    /// coverage bounds every fragment the ordered collector stores.
-    known_flags: Vec<bool>,
+    /// coverage bounds every fragment the ordered collector stores, and
+    /// whether it tests destination alpha.
+    known_flags: Vec<Option<bool>>,
 }
 
 /// Every record's vertices and local indices for one call, uploaded once.
@@ -209,12 +210,14 @@ pub(super) fn projected_record_blend(
     }
 }
 
-/// Every vertex of the triangle carries only flags with no geometry meaning.
+/// Every vertex of the triangle carries only flags with no geometry meaning:
+/// `Some` with whether they test destination alpha, `None` otherwise or when
+/// the vertices disagree on that test.
 pub(super) fn projected_known_flags(
     triangle: &[u32; 3],
     vertex_base: usize,
     vertices: &[u8],
-) -> bool {
+) -> Option<bool> {
     let known = FLAG_TEXTURED
         | FLAG_PREMULTIPLY
         | FLAG_ALPHA_TEST
@@ -222,14 +225,25 @@ pub(super) fn projected_known_flags(
         | FLAG_SPHERE_MAP
         | FLAG_GS_ADD_TRUNCATE
         | FLAG_GS_SUBTRACT_CEIL
-        | FLAG_FRAMEBUFFER_ALPHA;
-    triangle.iter().all(|&index| {
-        (index as usize)
+        | FLAG_FRAMEBUFFER_ALPHA
+        | FLAG_DESTINATION_ALPHA_TEST;
+    let mut date = None;
+    for &index in triangle {
+        let flags = (index as usize)
             .checked_sub(vertex_base)
             .and_then(|local| local.checked_mul(VERTEX_STRIDE_BYTES))
             .and_then(|start| vertices.get(start + 24..start + 28))
-            .is_some_and(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()) & !known == 0)
-    })
+            .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))?;
+        if flags & !known != 0 {
+            return None;
+        }
+        let tests = flags & FLAG_DESTINATION_ALPHA_TEST != 0;
+        if date.is_some_and(|previous| previous != tests) {
+            return None;
+        }
+        date = Some(tests);
+    }
+    date
 }
 
 /// A consecutive stretch of one alpha run, as (record, first index) per
@@ -666,17 +680,23 @@ impl ScenePass {
                     .enumerate()
                 {
                     let index = triangle as u32 * 3;
-                    let rect = footprint.filter(|_| known && engine).and_then(|coverage| {
-                        let bounds = coverage.bounds;
-                        let x0 = (bounds.minimum[0] as u32).max(scissor[0]);
-                        let y0 = (bounds.minimum[1] as u32).max(scissor[1]);
-                        let x1 = (bounds.maximum[0] as u32).min(scissor[0] + scissor[2]);
-                        let y1 = (bounds.maximum[1] as u32).min(scissor[1] + scissor[3]);
-                        let rect = [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)];
-                        ordered_alpha::gpu::footprint_source_bytes(rect)
-                            .is_some_and(|bytes| bytes <= ordered_alpha::gpu::SOURCE_BYTES)
-                            .then_some(rect)
-                    });
+                    // The replay decides the destination-alpha test after the
+                    // collector, so only a record without depth writes takes it.
+                    let date = known == Some(true);
+                    let admitted = known.is_some() && !(date && record.key.depth_write);
+                    let rect = footprint
+                        .filter(|_| admitted && engine)
+                        .and_then(|coverage| {
+                            let bounds = coverage.bounds;
+                            let x0 = (bounds.minimum[0] as u32).max(scissor[0]);
+                            let y0 = (bounds.minimum[1] as u32).max(scissor[1]);
+                            let x1 = (bounds.maximum[0] as u32).min(scissor[0] + scissor[2]);
+                            let y1 = (bounds.maximum[1] as u32).min(scissor[1] + scissor[3]);
+                            let rect = [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)];
+                            ordered_alpha::gpu::footprint_source_bytes(rect)
+                                .is_some_and(|bytes| bytes <= ordered_alpha::gpu::SOURCE_BYTES)
+                                .then_some(rect)
+                        });
                     match (rect, units.last_mut()) {
                         // No fragment inside the scissor: it draws nothing.
                         (Some(rect), _) if rect[2] == 0 || rect[3] == 0 => {}
@@ -692,6 +712,7 @@ impl ScenePass {
                                 rect,
                                 fba: false,
                                 additive: false,
+                                date,
                             });
                         }
                         (Some(rect), _) => units.push(ProjectedUnit::Ordered {
@@ -700,6 +721,7 @@ impl ScenePass {
                                 rect,
                                 fba: false,
                                 additive: false,
+                                date,
                             }],
                         }),
                         (None, Some(ProjectedUnit::Layered(triangles))) => {

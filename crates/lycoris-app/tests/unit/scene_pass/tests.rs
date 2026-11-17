@@ -1909,7 +1909,7 @@ fn projected_test_vertices(corners: [[f32; 2]; 3], colour: [u8; 4], flags: u32) 
 }
 
 #[test]
-fn forced_alpha_projected_records_test_destination_alpha_and_stay_layered() -> io::Result<()> {
+fn forced_alpha_projected_records_test_destination_alpha() -> io::Result<()> {
     let corners = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0]];
     let source = FLAG_TEXTURED | FLAG_FRAMEBUFFER_ALPHA;
     let flags = |bytes: &[u8]| -> Vec<u32> {
@@ -1918,8 +1918,8 @@ fn forced_alpha_projected_records_test_destination_alpha_and_stay_layered() -> i
             .map(|vertex| u32::from_le_bytes(vertex[24..28].try_into().unwrap()))
             .collect()
     };
-    // Node +0x90: Alpha at any rate and DATE on every vertex, so the ordered
-    // collectors never take the triangle.
+    // Node +0x90: Alpha at any rate and DATE on every vertex, which the
+    // ordered engine's replay tests.
     for rate in [1.0, 0.5] {
         let mut bytes = projected_test_vertices(corners, [19, 51, 43, 35], source);
         assert_eq!(
@@ -1927,7 +1927,10 @@ fn forced_alpha_projected_records_test_destination_alpha_and_stay_layered() -> i
             BlendMode::Alpha
         );
         assert_eq!(flags(&bytes), [source | FLAG_DESTINATION_ALPHA_TEST; 3]);
-        assert!(!projected::projected_known_flags(&[0, 1, 2], 0, &bytes));
+        assert_eq!(
+            projected::projected_known_flags(&[0, 1, 2], 0, &bytes),
+            Some(true)
+        );
     }
     // Without it the rate alone picks the blend, and the bytes are unchanged.
     for (rate, blend) in [(0.5, BlendMode::Alpha), (1.0, BlendMode::Opaque)] {
@@ -1938,7 +1941,10 @@ fn forced_alpha_projected_records_test_destination_alpha_and_stay_layered() -> i
             blend
         );
         assert_eq!(bytes, original);
-        assert!(projected::projected_known_flags(&[0, 1, 2], 0, &bytes));
+        assert_eq!(
+            projected::projected_known_flags(&[0, 1, 2], 0, &bytes),
+            Some(false)
+        );
     }
     // The projected shader clears FBA and keeps the DATE bit.
     let shader = projected::projected_shader_source(1)?;

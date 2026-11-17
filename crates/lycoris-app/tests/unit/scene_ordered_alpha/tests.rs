@@ -10,6 +10,7 @@ fn triangle(rect: [u32; 4], additive: bool) -> Triangle {
             rect,
             fba: false,
             additive,
+            date: false,
         },
     }
 }
