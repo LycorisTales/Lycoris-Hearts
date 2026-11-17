@@ -497,6 +497,7 @@ fn particle_and_mesh_objects_interleave_in_one_paint_order() -> io::Result<()> {
         two_sided: false,
         zmsk: Some(false),
         lit: false,
+        scissoring: false,
         second_pass: false,
         uv_source: UvSource::Stored,
         shadow: false,

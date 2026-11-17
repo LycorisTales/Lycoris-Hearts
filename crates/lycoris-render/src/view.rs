@@ -519,13 +519,18 @@ impl GameCamera {
         Ok([0, edge(width)?, 0, edge(height)?])
     }
 
-    /// The `EngineFrustum` policy for this camera: the resolved near plane and
-    /// both side bands, with no legacy guard band.
+    /// The `EngineFrustum` policy for this camera: the resolved near plane,
+    /// both side bands with no legacy guard band, and the scissor depth
+    /// `scale_x * field_274`. Near Z lies above far Z on every camera, so a
+    /// screen Z above that depth's is a depth between the eye and it.
     #[must_use]
     pub fn clip_policy(&self) -> crate::near_clip::ClipPolicy {
+        use lycoris_engine::camera_runtime::r5900;
+        let scissor_depth = r5900::mul(self.scale_x, self.projection.field_274);
         crate::near_clip::ClipPolicy::EngineFrustum {
             near_z: self.near(),
             screen_scales: Some(self.screen_scales()),
+            scissor_depth: scissor_depth.is_finite().then_some(scissor_depth),
         }
     }
 

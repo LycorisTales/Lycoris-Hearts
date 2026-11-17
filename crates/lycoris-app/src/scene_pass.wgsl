@@ -212,8 +212,11 @@ fn vs_main(
     //   MINIi.w vf18, vf18, 255.0
     //   MAXx.w  vf18, vf18, 0.0
     //   FTOI4   -> the GS reads bits 4..11, so the 16 divides straight out.
-    // A non-positive w never reaches the raster (near_clip rejected it); the
-    // clamp below keeps the lane defined rather than propagating an infinity.
+    // A non-positive w reaches the raster only in a scissoring mesh's
+    // near-crossing triangle. That corner keeps fog 255, as the polygonizer
+    // gives a vertex behind the eye, and its ndc above is a placeholder (0, 0);
+    // the clamp below keeps the lane defined rather than propagating an
+    // infinity.
     output.fog = 255.0;
     if (flags & FLAG_FOGGED) != 0u && camera.fog.z != 0.0 && output.clip.w > 0.0 {
         output.fog = floor(clamp(camera.fog.x + camera.fog.y / output.clip.w, 0.0, GS_MAX));

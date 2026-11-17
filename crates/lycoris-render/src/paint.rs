@@ -107,6 +107,9 @@ pub struct DrawItem {
     /// FPS `+0x4E` enables light preparation and the active draw's q8.y
     /// selects a shaded VU kernel rather than colour-rate-only processing.
     pub lit: bool,
+    /// FPS `+0x4F`: a triangle leaving the clip volume near the camera is
+    /// clipped rather than dropped.
+    pub scissoring: bool,
     pub second_pass: bool,
     /// Where the submission's texture coordinates come from. Only a second
     /// pass takes them from anywhere but the stored UVs.

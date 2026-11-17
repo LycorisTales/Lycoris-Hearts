@@ -1198,6 +1198,7 @@ fn build_particle_content(
             // is the point: an unknown `ZMSK` writes depth.
             zmsk: Some(draw.zmsk.unwrap_or(state.zmsk)),
             lit: false,
+            scissoring: false,
             second_pass: false,
             uv_source: UvSource::Stored,
             shadow: false,
@@ -6792,8 +6793,9 @@ impl ScenePass {
             for triangle in &item.triangles {
                 state.ordered.extend_from_slice(triangle);
             }
-            let selected_camera =
-                sub_camera.filter(|_| self.list.items.get(index).is_some_and(|p| p.screen_locked));
+            let paint = self.list.items.get(index);
+            let scissoring = paint.is_some_and(|p| p.scissoring);
+            let selected_camera = sub_camera.filter(|_| paint.is_some_and(|p| p.screen_locked));
             if let Some(selected) = selected_camera {
                 state.sub_camera_indices.try_reserve(1).map_err(other)?;
                 state.sub_camera_indices.push(state.records.len());
@@ -6804,6 +6806,7 @@ impl ScenePass {
                     index_base: base,
                     index_count: state.ordered.len() - base,
                     skip: false,
+                    scissoring,
                     rows: selected.clip_rows(&[
                         [1.0, 0.0, 0.0, 0.0],
                         [0.0, 1.0, 0.0, 0.0],
@@ -6818,6 +6821,7 @@ impl ScenePass {
                 index_base: base,
                 index_count: state.ordered.len() - base,
                 skip: selected_camera.is_some(),
+                scissoring,
                 rows,
             });
             state.bases.push(base);
@@ -13104,6 +13108,7 @@ pub fn clip_policy(camera: Option<&GameCamera>) -> ClipPolicy {
         None => ClipPolicy::EngineFrustum {
             near_z: NEAR_Z,
             screen_scales: None,
+            scissor_depth: None,
         },
     }
 }
@@ -13619,6 +13624,10 @@ fn standalone_items(
             header: fps::transparency_header(segment).ok(),
             ..Default::default()
         })?;
+        let scissoring = segment
+            .data
+            .get(scene::SCISSORING)
+            .is_some_and(|value| *value != 0);
         for (record_index, mesh) in instance.prepared.meshes.iter().enumerate() {
             let state = states.get(record_index).copied().flatten();
             let textured = state.is_none_or(|state| state.textured);
@@ -13649,6 +13658,7 @@ fn standalone_items(
                 two_sided: state.is_none_or(|state| state.two_sided),
                 zmsk: state.map(|state| state.zmsk),
                 lit: false,
+                scissoring,
                 second_pass: false,
                 uv_source: UvSource::Stored,
                 shadow: false,

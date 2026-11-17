@@ -19,6 +19,10 @@ pub const SHADOW_BRANCH: u32 = 0x4080;
 
 pub const LIGHT_ENABLE: usize = 0x4e;
 
+/// FPS byte that makes a mesh clip, rather than drop, triangles leaving the
+/// clip volume near the camera.
+pub const SCISSORING: usize = 0x4f;
+
 pub const BOUNDING_RADIUS: usize = 0x28;
 
 /// The second-pass shaders this build draws. A record's second-pass shader is
@@ -400,6 +404,10 @@ fn append_node(
         .data
         .get(LIGHT_ENABLE)
         .is_some_and(|value| *value != 0);
+    let scissoring = segment
+        .data
+        .get(SCISSORING)
+        .is_some_and(|value| *value != 0);
     let sphere = node_sphere(segment, options.sphere);
 
     for (record_index, record) in records.iter().enumerate() {
@@ -461,6 +469,7 @@ fn append_node(
                 && shading_models
                     .get(record_index)
                     .is_some_and(|model| *model != 0),
+            scissoring,
             second_pass: false,
             uv_source: UvSource::Stored,
             shadow,
@@ -604,6 +613,7 @@ fn append_second_pass(
     item.zmsk = Some(slot_b.zmsk);
     // `lit` stays pass A's: the second kick re-sends pass A's RGBAQ bit for
     // bit, so slot B's ALPHA FIX lane (always 0) selects no kernel.
+    // `scissoring` too: the second pass reruns the same clipping loop.
     item.second_pass = true;
     item.uv_source = uv_source;
     // Slot B's state is programmed for this draw and superseded by the next

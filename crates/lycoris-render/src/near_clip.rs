@@ -14,13 +14,16 @@ pub fn band_coefficient(screen_scale: f32) -> f32 {
     (2.0 * screen_scale) / (2.0 * CLIP_HALF_WIDTH)
 }
 
-/// The near-plane rule a run is scored under. It rejects whole triangles and
-/// never reorders survivors.
+/// The near-plane rule a run is scored under. It keeps or rejects whole
+/// triangles and never reorders survivors.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ClipPolicy {
     EngineFrustum {
         near_z: f32,
         screen_scales: Option<[f32; 2]>,
+        /// View depth inside which a scissoring record's failing triangle is
+        /// clipped rather than dropped.
+        scissor_depth: Option<f32>,
     },
 }
 
@@ -45,12 +48,18 @@ impl ClipPolicy {
         screen_scales.map(|s| s.map(band_coefficient))
     }
 
+    fn scissor_depth(&self) -> Option<f32> {
+        let Self::EngineFrustum { scissor_depth, .. } = *self;
+        scissor_depth
+    }
+
     fn validate(&self) -> io::Result<()> {
         let bands_ok = match self.bands() {
             Some(k) => k.into_iter().all(f32::is_finite),
             None => true,
         };
-        if !self.near_z().is_finite() || !bands_ok {
+        let scissor_ok = self.scissor_depth().is_none_or(f32::is_finite);
+        if !self.near_z().is_finite() || !bands_ok || !scissor_ok {
             return Err(invalid("nonfinite near-clip policy parameter"));
         }
         Ok(())
@@ -68,6 +77,9 @@ pub struct ClipRecord {
     /// `skip[i]`: leave this record alone. Its vertices are marked visible and
     /// its indices are copied through unchanged.
     pub skip: bool,
+    /// Failing triangles with a corner inside the policy's scissor depth are
+    /// kept for the rasterizer to clip.
+    pub scissoring: bool,
     /// Rows 0, 1 and 2 of `view * model`. Row 2 is the depth row and is negated
     /// to give the engine's `z_view`. Rows 0 and 1 are read only by
     /// [`ClipPolicy::EngineFrustum`] with screen scales, and are ignored (and
@@ -83,6 +95,7 @@ impl Default for ClipRecord {
             index_base: 0,
             index_count: 0,
             skip: false,
+            scissoring: false,
             rows: [[0.; 4]; 3],
         }
     }
@@ -156,6 +169,26 @@ pub fn vertex_survives(policy: &ClipPolicy, rows: &[[f32; 4]; 3], p: &[f32; 3]) 
         }
     }
     ok
+}
+
+/// A failing triangle the rasterizer clips: a corner in front of the eye
+/// inside the scissor depth `limit`, and one at or beyond the near plane.
+fn scissored(
+    limit: Option<f32>,
+    near_z: f32,
+    row2: &[f32; 4],
+    positions: &[[f32; 3]],
+    triangle: &[u32; 3],
+) -> bool {
+    let Some(limit) = limit else {
+        return false;
+    };
+    let depths = triangle.map(|i| {
+        positions
+            .get(i as usize)
+            .map_or(f32::NAN, |p| view_depth(row2, p))
+    });
+    depths.iter().any(|&z| z > 0. && z < limit) && depths.iter().any(|&z| z >= near_z)
 }
 
 fn validate_layout(
@@ -261,6 +294,7 @@ pub fn clip_records(
 
     let near_z = policy.near_z();
     let bands = policy.bands();
+    let scissor_depth = policy.scissor_depth();
 
     // Pass 1 — per-vertex visibility, for every record, before any triangle is
     // tested. Records may share vertices; the
@@ -300,13 +334,17 @@ pub fn clip_records(
             diagnostic.kept_indices = count;
             continue;
         }
+        // Scissoring meshes clip a failing triangle only when a corner is
+        // nearer than the scissor depth; every other failing triangle is
+        // dropped whole.
+        let limit = scissor_depth.filter(|_| record.scissoring);
         let mut kept = 0usize;
         let (triangles, _) = indices[start..start + count].as_chunks::<3>();
         for triangle in triangles {
-            if triangle
+            let visible = triangle
                 .iter()
-                .all(|&i| scratch.visible.get(i as usize).copied().unwrap_or(false))
-            {
+                .all(|&i| scratch.visible.get(i as usize).copied().unwrap_or(false));
+            if visible || scissored(limit, near_z, &record.rows[2], positions, triangle) {
                 output[start + kept..start + kept + 3].copy_from_slice(triangle);
                 kept += 3;
             }

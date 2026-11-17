@@ -168,6 +168,7 @@ fn a_receiving_record_gets_a_projector_submission_over_its_triangles() {
         two_sided: false,
         zmsk: Some(false),
         lit: true,
+        scissoring: false,
         second_pass: false,
         uv_source: UvSource::Stored,
         shadow: false,

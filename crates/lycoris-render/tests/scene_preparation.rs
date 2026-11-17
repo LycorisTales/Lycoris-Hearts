@@ -60,6 +60,8 @@ struct MeshSpec {
     flags_54: u16,
     /// FPS `+0x4E`: this mesh opts into lighting.
     light_enable: bool,
+    /// FPS `+0x4F`: this mesh clips rather than drops near triangles.
+    scissoring: bool,
     records: Vec<RecordSpec>,
 }
 
@@ -126,6 +128,9 @@ fn build_mesh(spec: &MeshSpec) -> io::Result<Vec<u8>> {
     *data
         .get_mut(0x4e)
         .ok_or_else(|| other("fixture header too small"))? = u8::from(spec.light_enable);
+    *data
+        .get_mut(0x4f)
+        .ok_or_else(|| other("fixture header too small"))? = u8::from(spec.scissoring);
     put_u32(
         &mut data,
         0x44,
@@ -397,6 +402,7 @@ fn mesh(field_04: u32, kind_3c: u8, records: Vec<RecordSpec>) -> MeshSpec {
         kind_3c,
         flags_54: 0,
         light_enable: false,
+        scissoring: false,
         records,
     }
 }
@@ -724,6 +730,40 @@ fn shading_model_follows_the_active_draw_across_inherited_records() -> io::Resul
             .map(|item| item.lit)
             .collect::<Vec<_>>(),
         vec![false, false, true, true]
+    );
+    Ok(())
+}
+
+#[test]
+fn scissoring_header_marks_every_record_of_its_mesh() -> io::Result<()> {
+    let mut flagged = mesh(1, 0, vec![record(0x055, 0x48), record(0x055, 0x48)]);
+    flagged.scissoring = true;
+    let prepared = prepare(
+        &[
+            NodeSpec {
+                name: "Lumen",
+                visibility: 1.0,
+                mesh: flagged,
+                ..NodeSpec::default()
+            },
+            NodeSpec {
+                name: "plain",
+                visibility: 1.0,
+                mesh: mesh(1, 0, vec![record(0x055, 0x48)]),
+                ..NodeSpec::default()
+            },
+        ],
+        &BuildOptions::default(),
+    )?;
+
+    assert_eq!(
+        prepared
+            .list
+            .items
+            .iter()
+            .map(|item| item.scissoring)
+            .collect::<Vec<_>>(),
+        vec![true, true, false]
     );
     Ok(())
 }
