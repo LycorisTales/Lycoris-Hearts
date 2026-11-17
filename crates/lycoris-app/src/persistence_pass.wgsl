@@ -108,8 +108,9 @@ fn history(@builtin(global_invocation_id) position: vec3<u32>) {
         let layer = parameters.layers[index];
         let start = vec2<i32>(bitcast<i32>(layer.y), bitcast<i32>(layer.z));
         let local = xy - start;
-        // TEST3C00D: GEQUAL0 source alpha, DATE/DATM1 destination alpha MSB.
-        // A successful sprite writes alpha; the next layer tests that new byte.
+        // TEST3C00D: GREATER0 source alpha with AFAIL KEEP, DATE/DATM1
+        // destination alpha MSB. A passing texel writes alpha; the next layer
+        // tests that new byte. A zero-alpha texel writes nothing.
         if destination.a < 128u || any(local < vec2(0)) || any(local >= vec2(9216, 6656)) { continue; }
         let strip = local.x / 512;
         let u0 = 2048 * strip / 18;
@@ -117,6 +118,7 @@ fn history(@builtin(global_invocation_id) position: vec3<u32>) {
         let u = u0 + (local.x - strip * 512) * (u1 - u0) / 512 - 8;
         let v = local.y * 256 / 416 - 8;
         let source = modulate(filtered(1u, u, v, linear_filter()), layer.x);
+        if source.a == 0u { continue; }
         destination = alpha_blend(source, destination);
     }
     return vec4<f32>(destination) / 255.0;
