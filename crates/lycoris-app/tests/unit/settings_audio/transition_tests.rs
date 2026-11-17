@@ -77,6 +77,7 @@ fn assert_title_handoff_preserves_pcm(
     assets.banks.insert(bank.clone());
     let (lane, pcm) = captured_lane(assets)?;
     let sender = lane.sender().unwrap();
+    let mut pacer = TickPacer::new(Duration::from_nanos(16_666_667));
     for tick in 0..PREFIX_TICKS {
         let publication = if tick == 0 && !music.is_empty() {
             music_publication(tick, 0x17)
@@ -86,7 +87,7 @@ fn assert_title_handoff_preserves_pcm(
             menu_audio_publication(tick, false, false, Vec::new())
         };
         sender.publish_with_map(&publication, None)?;
-        std::thread::sleep(Duration::from_nanos(16_666_667));
+        pacer.wait();
     }
     let mut settings = SettingsAudio::from_title_audio(lane, Path::new("unused-legacy-source"))?;
     assert!(
@@ -95,7 +96,7 @@ fn assert_title_handoff_preserves_pcm(
     );
     for _ in 0..dwell {
         settings.tick()?;
-        std::thread::sleep(Duration::from_nanos(16_666_667));
+        pacer.wait();
     }
     settings.close();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -105,7 +106,7 @@ fn assert_title_handoff_preserves_pcm(
             "retained title audio did not drain"
         );
         settings.tick()?;
-        std::thread::sleep(Duration::from_nanos(16_666_667));
+        pacer.wait();
     }
     let menu_ticks = settings.tick;
     settings.finish();
