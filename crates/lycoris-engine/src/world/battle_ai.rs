@@ -651,6 +651,13 @@ impl BattleAiRuntime<'_> {
             Self::Deletion(_) => Err(invalid("AI deletion callback cannot query script globals")),
         }
     }
+    fn formation(&mut self) -> super::battle_formation::BattleFormationRuntime<'_> {
+        use super::battle_formation::BattleFormationRuntime as Runtime;
+        match self {
+            Self::Full(interpreter) => Runtime::Full(interpreter),
+            Self::Deletion(random) => Runtime::Random(random),
+        }
+    }
 }
 struct BattleAiHost<'a> {
     world: &'a mut World,
@@ -1462,8 +1469,13 @@ impl ComThinkHost for BattleAiHost<'_> {
                     self.world
                         .battle_clear_ailment(self.assets, character, false)?;
                 } else {
-                    self.world
-                        .battle_set_ailment(self.assets, character, ailment, duration)?;
+                    self.world.battle_set_ailment(
+                        self.assets,
+                        character,
+                        ailment,
+                        duration,
+                        &mut self.runtime.formation(),
+                    )?;
                 }
                 Ok(0)
             }

@@ -775,7 +775,13 @@ mod status_reference_tests {
             let mut random = EngineRandom::from_seed(39);
             let before = random.clone();
             world
-                .battle_set_ailment(&mut NoAssets, id(1), 10, -1.0)
+                .battle_set_ailment(
+                    &mut NoAssets,
+                    id(1),
+                    10,
+                    -1.0,
+                    &mut BattleFormationRuntime::Random(&mut random),
+                )
                 .unwrap();
             world
                 .battle_clear_ailment(&mut NoAssets, id(1), true)
@@ -6358,6 +6364,7 @@ impl World {
         actor: ActorId,
         ailment: u8,
         rate: f32,
+        runtime: &mut BattleFormationRuntime<'_>,
     ) -> io::Result<()> {
         if !find_character(&self.battle.characters, actor)?.hp_writable {
             return Ok(());
@@ -6366,21 +6373,8 @@ impl World {
             return self.battle_clear_ailment(assets, actor, true);
         }
         if ailment == 10 {
-            self.battle_clear_ailment(assets, actor, true)?;
-            let c = find_character_mut(&mut self.battle.characters, actor)?;
-            c.ailment = 10;
-            c.ailment_elapsed = 0.0;
-            c.hp = 0;
-            self.battle
-                .progression
-                .pending_effects
-                .push(EffectCommand::SetAilment {
-                    actor,
-                    ailment: 10,
-                    during_setup: false,
-                });
-            self.battle_publish_effect_parameters();
-            return Ok(());
+            // The KO state keeps HP and makes its Death control at once.
+            return self.battle_set_ko_ailment_runtime(assets, actor, runtime);
         }
         let subject = effect_subject(
             &self.battle.characters,

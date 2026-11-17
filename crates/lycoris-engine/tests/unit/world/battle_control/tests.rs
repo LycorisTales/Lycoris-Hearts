@@ -379,3 +379,29 @@ fn look_at_posture_follows_cvector_look_at() {
     assert_eq!(straight.pitch.to_bits(), 0xbfc9_0fdb);
     assert_eq!(straight.yaw, 0.0);
 }
+
+#[test]
+fn damage_turn_smooths_to_the_yaw_and_skips_keep_facing() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let id = facing_actor(&mut world, 1, [0.0; 3])?;
+    let target = facing_actor(&mut world, 2, [0.0, 0.0, 10.0])?;
+    let turn = ActionEffect::TurnToYaw(1.0);
+    assert!(world.battle_control_action_effect(&mut Assets, id, &turn)?);
+    let rotate = &world.actors.get(id).unwrap().rotate;
+    assert_eq!(rotate.target, Posture::from_yaw(1.0));
+    assert!(rotate.capture.is_none());
+    // A stale actor turns nothing and does not fail.
+    let stale = ActorId {
+        generation: target.generation.wrapping_add(1),
+        ..target
+    };
+    world.battle_turn_to_yaw(stale, 2.0);
+    // A damaged process leaves the keep-facing request waiting.
+    let plugin = world.battle.plugins.get_mut(&id).unwrap();
+    plugin.rotation.target = Some(target);
+    plugin.rotation.state = 2;
+    world.battle_rotation_run(id, true)?;
+    assert_eq!(world.battle.plugins[&id].rotation.state, 2);
+    assert!(world.actors.get(id).unwrap().rotate.capture.is_none());
+    Ok(())
+}

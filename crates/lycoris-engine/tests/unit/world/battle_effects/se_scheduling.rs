@@ -357,6 +357,35 @@ fn ko_ends_the_ailment_effects_before_the_death_control_is_made() -> io::Result<
 }
 
 #[test]
+fn a_ko_ailment_request_keeps_hp_and_makes_the_death_control_at_once() -> io::Result<()> {
+    let (mut world, mut interpreter) = timer_world();
+    let actor = id(1);
+    install(&mut world, &mut interpreter, actor, 6, (-1.0f32).to_bits())?;
+    set_hp(&mut world, actor, 40);
+    world.battle_set_ailment(
+        &mut NoAssets,
+        actor,
+        10,
+        -1.0,
+        &mut BattleFormationRuntime::Full(&mut interpreter),
+    )?;
+    let character = world.battle.character(actor).unwrap();
+    assert_eq!((character.hp, character.ailment), (40, 10));
+    let control = &world.battle.ailments[&actor];
+    assert_eq!(control.ailment, 10);
+    assert!(!control.neglect);
+    assert!(world.battle.progression.pending_effects.is_empty());
+    assert!(
+        !world
+            .battle
+            .effects
+            .contains(world.battle_effect_identity(actor)?, 6, 0xfff)
+    );
+    assert_eq!(world.battle.parameters[&actor].life[0x54], 10);
+    Ok(())
+}
+
+#[test]
 fn attach_time_order_ailment_builds_a_silent_control() -> io::Result<()> {
     use crate::combat::{
         ailments::{AilmentObservation, AilmentOp},
@@ -384,7 +413,13 @@ fn attach_time_order_ailment_builds_a_silent_control() -> io::Result<()> {
         BattlePhase::AttachEtcStart,
     ));
     let actor = id(1);
-    world.battle_set_ailment(&mut NoAssets, actor, 6, -1.0)?;
+    world.battle_set_ailment(
+        &mut NoAssets,
+        actor,
+        6,
+        -1.0,
+        &mut BattleFormationRuntime::Full(&mut interpreter),
+    )?;
     world.battle_flush_effects_with_scripts(&mut NoAssets, &mut interpreter)?;
     let control = world.battle.ailments[&actor].clone();
     assert_eq!(control.ailment, 6);

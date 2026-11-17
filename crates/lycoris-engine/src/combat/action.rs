@@ -202,6 +202,8 @@ pub enum ActionEffect {
     StopRotation,
     /// Expire the finite facing timer while retaining an AI turn request.
     FreezeRotation,
+    /// Turn smoothly to a yaw at the damage turn speed.
+    TurnToYaw(f32),
     /// Set both rotate postures to the model's current facing, ending any
     /// turn in progress.
     SnapPosture,
@@ -1825,7 +1827,7 @@ impl ActionState {
         random: &mut EngineRandom,
     ) -> io::Result<Vec<ActionEffect>> {
         let mut effects = self.advance_before_colour(facts, parameters, source, random)?;
-        effects.extend(self.advance_after_colour(facts, parameters, source)?);
+        effects.extend(self.advance_after_colour(facts, parameters)?);
         Ok(effects)
     }
     pub fn advance_before_colour(
@@ -2021,6 +2023,9 @@ impl ActionState {
                     }
                 }
             }
+        } else {
+            // A damaged body turns toward its damage yaw instead of its target.
+            effects.push(ActionEffect::TurnToYaw(self.damage_yaw));
         }
         if self.public_status() == 10 {
             self.down_time += facts.delta;
@@ -2100,13 +2105,12 @@ impl ActionState {
         &mut self,
         facts: ActionFrameFacts,
         parameters: ActionParameters,
-        source: &impl ActionSource,
     ) -> io::Result<Vec<ActionEffect>> {
         let mut effects = self.advance_tactics_after_colour(facts, parameters)?;
         if facts.attach_status >= 4 {
             self.advance_full_volty_cooldown(facts.delta)?;
         }
-        effects.extend(self.advance_revival_tail(facts, parameters, source)?);
+        effects.extend(self.advance_revival_tail(facts)?);
         Ok(effects)
     }
     /// The World executes actual tactics/formation effects before the aura
@@ -2143,8 +2147,6 @@ impl ActionState {
     pub(crate) fn advance_revival_tail(
         &mut self,
         facts: ActionFrameFacts,
-        parameters: ActionParameters,
-        source: &impl ActionSource,
     ) -> io::Result<Vec<ActionEffect>> {
         let mut effects = Vec::new();
         if facts.attach_status < 4 {
@@ -2166,14 +2168,11 @@ impl ActionState {
         if self.special_pose.is_some() && !self.motion_blending {
             self.special_pose = None;
         }
-        if !parameters.live && self.dying_stage < 2 && self.public_status() == 1 {
-            match self.do_damage_motion_only(0.0, 1, false, parameters, source) {
-                Ok(motion) => effects.extend(motion),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) => return Err(error),
-            }
-        }
         Ok(effects)
+    }
+    /// Dead, short of the dying wait, and standing idle.
+    pub fn dead_stander(&self, parameters: ActionParameters) -> bool {
+        !parameters.live && self.dying_stage < 2 && self.public_status() == 1
     }
     fn approach_failed(&mut self, facts: ActionFrameFacts) -> bool {
         if !self.hero {

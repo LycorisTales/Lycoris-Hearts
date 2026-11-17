@@ -3104,7 +3104,19 @@ impl World {
                     ailment = 2;
                 }
             }
-            self.battle_set_ailment(assets, id, ailment, -1.0)?;
+            let live = interpreter.as_deref_mut().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "battle-start ailment needs shared random owner",
+                )
+            })?;
+            self.battle_set_ailment(
+                assets,
+                id,
+                ailment,
+                -1.0,
+                &mut super::battle_formation::BattleFormationRuntime::Full(live),
+            )?;
             if ailment != 0 && ailment == snapshot.ailment && snapshot.team == 0 && !rebirth {
                 // Carried field ailments use the standard parameter's
                 // constructor path and suppress the battle-onset line. Avoid a duplicate
@@ -3734,6 +3746,9 @@ impl World {
                 .ok_or_else(|| absent("battle character absent"))?
                 .action
                 .advance_requests_before_colour(facts, parameters, &catalog, &mut live.random)?;
+            let damage_turn = effects
+                .iter()
+                .any(|effect| matches!(effect, ActionEffect::TurnToYaw(_)));
             self.battle
                 .character_mut(id)
                 .ok_or_else(|| absent("battle character absent"))?
@@ -3760,7 +3775,7 @@ impl World {
                 .ok_or_else(|| absent("battle character absent"))?
                 .apply_action_effects(&effects)?;
             self.apply_battle_action_effects_with_scripts(assets, id, &effects, live)?;
-            self.battle_rotation_run(id)?;
+            self.battle_rotation_run(id, damage_turn)?;
             self.battle_action_tactics_run_with_scripts(assets, id, live)?;
             self.battle_formation_run_with_scripts(assets, id, sync, live)?;
             self.battle_full_volty_aura_run_with_scripts(assets, Some(&mut *live), id, sync)?;
@@ -3773,22 +3788,19 @@ impl World {
                     .is_some_and(|actor| actor.anim.blending()),
                 ..facts
             };
-            let parameters = self
-                .battle
-                .character(id)
-                .ok_or_else(|| absent("battle character absent"))?
-                .action_parameters();
             let effects = self
                 .battle
                 .character_mut(id)
                 .ok_or_else(|| absent("battle character absent"))?
                 .action
-                .advance_revival_tail(tail_facts, parameters, &catalog)?;
+                .advance_revival_tail(tail_facts)?;
             self.battle
                 .character_mut(id)
                 .ok_or_else(|| absent("battle character absent"))?
                 .apply_action_effects(&effects)?;
             self.apply_battle_action_effects_with_scripts(assets, id, &effects, live)?;
+            // A body that died standing starts its fall in place.
+            self.battle_dead_stander_fall(assets, id, &mut live.random)?;
         }
         self.battle_publish_effect_parameters();
         if self.battle.plugins[&id].ids[3] == 0x401
@@ -4219,6 +4231,41 @@ impl World {
         }
         Ok(())
     }
+    /// The model's facing yaw; zero without a loaded model.
+    pub(super) fn battle_handler_yaw(&self, id: ActorId) -> f32 {
+        self.actors
+            .get(id)
+            .filter(|actor| actor.data_attached)
+            .map_or(0.0, |actor| super::fall_control::chara_rotate2(actor)[1])
+    }
+    /// A dead body still standing idle takes a zero damage launch facing its
+    /// own way; a refused launch leaves it standing.
+    pub(super) fn battle_dead_stander_fall(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        random: &mut EngineRandom,
+    ) -> io::Result<()> {
+        let Some(character) = self.battle.character(id) else {
+            return Ok(());
+        };
+        let parameters = character.action_parameters();
+        if !character.action.dead_stander(parameters) {
+            return Ok(());
+        }
+        let yaw = self.battle_handler_yaw(id);
+        self.battle_damage_motion_only(
+            assets,
+            id,
+            0.0,
+            f32::from_bits(0xbf49_0fdb),
+            yaw,
+            255,
+            false,
+            random,
+        )?;
+        Ok(())
+    }
     #[expect(
         clippy::too_many_arguments,
         reason = "native damage motion call keeps polar components, side and forced-fall flag separate"
@@ -4237,18 +4284,14 @@ impl World {
         if ![magnitude, pitch, yaw].into_iter().all(f32::is_finite) {
             return Err(absent("non-finite damage motion argument"));
         }
-        let current = self
-            .actors
-            .get(id)
-            .ok_or_else(|| absent("damage motion actor absent"))?
-            .local_posture()
-            .yaw;
         let side = if side < 2 {
             side
         } else {
-            let pi = f32::from_bits(0x4049_0fdb);
-            let difference = (current - yaw + pi).rem_euclid(pi * 2.0) - pi;
-            u8::from(difference.abs() <= pi * 0.5)
+            // Within a quarter turn of the model's facing is the front.
+            use crate::fall_control::ee;
+            let current = self.battle_handler_yaw(id);
+            let difference = crate::combat::control::folded_difference(yaw, current);
+            u8::from(!ee::lt(f32::from_bits(0x3fc9_0fdb), difference))
         };
         let result = self.dispatch_battle_action(assets, id, random, |character, catalog, _| {
             character.action.do_damage_motion_only(
@@ -4790,7 +4833,13 @@ impl World {
                     },
                 )?,
                 HitEvent::ClearAilment { victim } => {
-                    self.battle_clear_ailment(assets, victim, false)?
+                    // The cure ends the ailment's control even with no effect
+                    // behind it.
+                    if let Some(character) = self.battle.character(victim)
+                        && character.hp_writable
+                    {
+                        self.battle_delete_ailment_control(assets, victim)?;
+                    }
                 }
                 HitEvent::CopyAilment { .. } => {}
                 HitEvent::HpDamage {

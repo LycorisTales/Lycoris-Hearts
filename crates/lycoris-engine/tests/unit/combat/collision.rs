@@ -409,6 +409,42 @@ fn successful_damage_sets_inertia_then_requests_motion_without_knockback_restart
     assert!(!rows[1].action.fake_death);
 }
 
+#[test]
+fn damage_yaw_follows_the_hit_side_even_when_the_clip_falls_back() {
+    // The victim faces along the hit (side 1), but only the side-0 clip exists.
+    let mut rows = roster();
+    rows[1].action.kind = 1;
+    rows[1].action.base_status = 1;
+    let direction = hit_direction(&rows[1], &rows[0], false);
+    rows[1].yaw = direction;
+    let mut hit = request();
+    hit.attack.damage.flags = 1;
+    let facts = HitFacts {
+        reaction_motions: ReactionMotions {
+            damage: [true, false],
+            ..ReactionMotions::default()
+        },
+        ..HitFacts::default()
+    };
+    let outcome = resolve_hit(
+        &mut rows,
+        &hit,
+        facts,
+        &mut words(&[99, 0, 99, 99, 99]),
+        &mut NoHitEffects,
+    )
+    .unwrap();
+    assert!(outcome.events.iter().any(|event| matches!(
+        event,
+        HitEvent::Motion {
+            effect: ActionEffect::MotionRequest { motion: 16, .. },
+            ..
+        }
+    )));
+    assert_eq!(rows[1].action.damage_side, 0);
+    assert_eq!(rows[1].action.damage_yaw, direction);
+}
+
 /// Accepts every special effect without changing anything (the cure arm runs
 /// a cleared ailment through the effect owner).
 struct AcceptEffects;

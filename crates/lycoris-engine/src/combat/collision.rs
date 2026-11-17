@@ -1278,8 +1278,9 @@ fn apply_reaction(
         }
         if reaction == Reaction::Damage {
             characters[victim].action.damage_side = damage_side as u8;
+            // The damage yaw follows the requested side, not the clip fallback.
             characters[victim].action.damage_yaw =
-                direction + if damage_side == 0 { native_pi() } else { 0.0 };
+                direction + if side == 0 { native_pi() } else { 0.0 };
         }
         let mut stops = Vec::new();
         characters[victim].action.stop_attack_move(true, &mut stops);

@@ -358,6 +358,7 @@ impl World {
             }
             ActionEffect::StopRotation => self.battle_stop_rotation(id)?,
             ActionEffect::FreezeRotation => self.battle_freeze_rotation(id)?,
+            ActionEffect::TurnToYaw(yaw) => self.battle_turn_to_yaw(id, yaw),
             ActionEffect::SnapPosture => self.battle_snap_posture(id)?,
             _ => return Ok(false),
         }
@@ -405,6 +406,20 @@ impl World {
             .rotate
             .set_speed_limit(speed, 0.0, actor.default_rotation_speed);
         Ok(())
+    }
+
+    /// Smooths the facing toward a yaw at the damage turn speed. A missing
+    /// actor turns nothing.
+    pub(crate) fn battle_turn_to_yaw(&mut self, id: ActorId, yaw: f32) {
+        let Some(actor) = self.actors.get_mut(id) else {
+            return;
+        };
+        let target = Posture::from_yaw(yaw);
+        let speed = f32::from_bits(0x3e20_d97c);
+        actor.rotate.set_chara_posture_smooth(target);
+        actor
+            .rotate
+            .set_speed_limit(speed, 0.0, actor.default_rotation_speed);
     }
 
     pub(crate) fn battle_freeze_rotation(&mut self, id: ActorId) -> io::Result<()> {
@@ -510,13 +525,14 @@ impl World {
     }
 
     /// The action plugin keeps this request dormant while a finite facing
-    /// timer takes precedence. Called after action effects have been applied.
-    pub(crate) fn battle_rotation_run(&mut self, id: ActorId) -> io::Result<()> {
+    /// timer takes precedence, and while the action's damage turn ran this
+    /// process. Called after action effects have been applied.
+    pub(crate) fn battle_rotation_run(&mut self, id: ActorId, damaged: bool) -> io::Result<()> {
         let character = self
             .battle
             .character(id)
             .ok_or_else(|| invalid("rotation character absent"))?;
-        if character.action.rotation_time != 0.0 {
+        if damaged || character.action.rotation_time != 0.0 {
             return Ok(());
         }
         let can_rotate = character.action.can_rotate();

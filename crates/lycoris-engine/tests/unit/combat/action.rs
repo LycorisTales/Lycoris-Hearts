@@ -676,18 +676,57 @@ fn bend_pose_lasts_only_while_idle_blends_in_then_a_dead_stander_falls() -> io::
         motion_blending: true,
         ..ActionFrameFacts::default()
     };
-    assert!(a.advance_revival_tail(blending, dead, &source)?.is_empty());
+    assert!(a.advance_revival_tail(blending)?.is_empty());
     assert_eq!((a.special_pose, a.public_status()), (Some(8), 8));
+    assert!(
+        !a.dead_stander(dead),
+        "a blending pose is not standing idle"
+    );
 
-    let effects = a.advance_revival_tail(ActionFrameFacts::default(), dead, &source)?;
+    // The tail only clears the pose; the World starts the fall.
+    let effects = a.advance_revival_tail(ActionFrameFacts::default())?;
     assert_eq!(a.special_pose, None);
-    assert!(effects.iter().any(|effect| matches!(
+    assert!(effects.is_empty());
+    assert!(a.dead_stander(dead));
+    assert!(!a.dead_stander(params()));
+    a.dying_stage = 2;
+    assert!(!a.dead_stander(dead));
+    Ok(())
+}
+
+#[test]
+fn damage_status_turns_to_its_damage_yaw_and_keeps_its_turn_timer() -> io::Result<()> {
+    let mut a = idle(false);
+    a.kind = 16;
+    a.base_status = 9;
+    a.damage_yaw = 1.25;
+    a.rotation_time = 5.0;
+    a.attack_target = Some(id(2));
+    let effects = a.advance_requests_before_colour(
+        ActionFrameFacts::default(),
+        params(),
+        &catalog(),
+        &mut EngineRandom::from_seed(7),
+    )?;
+    assert!(effects.contains(&ActionEffect::TurnToYaw(1.25)));
+    assert!(!effects.iter().any(|effect| matches!(
         effect,
-        ActionEffect::MotionRequest {
-            action_kind: 16,
-            ..
-        }
+        ActionEffect::RotateTo { .. } | ActionEffect::FreezeRotation
     )));
+    assert_eq!(a.rotation_time, 5.0);
+    a.kind = 1;
+    a.base_status = 1;
+    let effects = a.advance_requests_before_colour(
+        ActionFrameFacts::default(),
+        params(),
+        &catalog(),
+        &mut EngineRandom::from_seed(7),
+    )?;
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, ActionEffect::TurnToYaw(_)))
+    );
     Ok(())
 }
 
@@ -890,7 +929,6 @@ fn prohibited_magic_charge_sets_link_refusal_only_from_zero() {
 
 #[test]
 fn rebirth_end_check_follows_its_body_and_a_missing_model() -> io::Result<()> {
-    let source = catalog();
     let working = ActionFrameFacts {
         model_ready: true,
         revive_colour_working: true,
@@ -900,23 +938,23 @@ fn rebirth_end_check_follows_its_body_and_a_missing_model() -> io::Result<()> {
     let mut a = idle(false);
     a.revive_state = 1;
     a.status_invincibility = 4;
-    let effects = a.advance_revival_tail(working, params(), &source)?;
+    let effects = a.advance_revival_tail(working)?;
     assert_eq!(effects, [ActionEffect::Revive { fraction: 0.2 }]);
     assert_eq!((a.revive_state, a.status_invincibility), (2, 4));
-    let effects = a.advance_revival_tail(working, params(), &source)?;
+    let effects = a.advance_revival_tail(working)?;
     assert!(effects.is_empty());
     let finished = ActionFrameFacts {
         revive_colour_working: false,
         ..working
     };
-    let effects = a.advance_revival_tail(finished, params(), &source)?;
+    let effects = a.advance_revival_tail(finished)?;
     assert_eq!(effects, [ActionEffect::ReviveFinished]);
     assert_eq!((a.revive_state, a.status_invincibility), (0, 0));
     // A finished fade ends the rebirth in the frame that runs its body.
     let mut a = idle(false);
     a.revive_state = 1;
     a.status_invincibility = 4;
-    let effects = a.advance_revival_tail(finished, params(), &source)?;
+    let effects = a.advance_revival_tail(finished)?;
     assert_eq!(
         effects,
         [
@@ -929,24 +967,16 @@ fn rebirth_end_check_follows_its_body_and_a_missing_model() -> io::Result<()> {
     let mut a = idle(false);
     a.revive_state = 1;
     a.status_invincibility = 4;
-    let effects = a.advance_revival_tail(
-        ActionFrameFacts {
-            model_ready: false,
-            ..working
-        },
-        params(),
-        &source,
-    )?;
+    let effects = a.advance_revival_tail(ActionFrameFacts {
+        model_ready: false,
+        ..working
+    })?;
     assert!(effects.is_empty());
     assert_eq!(a.revive_state, 1);
-    let effects = a.advance_revival_tail(
-        ActionFrameFacts {
-            model_ready: false,
-            ..finished
-        },
-        params(),
-        &source,
-    )?;
+    let effects = a.advance_revival_tail(ActionFrameFacts {
+        model_ready: false,
+        ..finished
+    })?;
     assert_eq!(effects, [ActionEffect::ReviveFinished]);
     assert_eq!((a.revive_state, a.status_invincibility), (0, 0));
     Ok(())
