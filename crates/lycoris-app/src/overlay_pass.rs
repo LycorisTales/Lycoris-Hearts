@@ -167,7 +167,22 @@ impl OverlayTextures {
             }
             if let Some(entry) = fresh.get(&image.key.id) {
                 if entry.key != image.key || entry.size != image.dimensions {
-                    return Err(other("conflicting overlay image publications"));
+                    // The first image keeps the id; items naming this one find
+                    // no texture and are left out alone, not the whole overlay.
+                    crate::fault_log::report(
+                        "overlay.image-conflict",
+                        &format!(
+                            "overlay.image-conflict: key {:#x} revision {} {}x{} against                              revision {} {}x{}; the later image's items are left out",
+                            image.key.id,
+                            entry.key.revision,
+                            entry.size[0],
+                            entry.size[1],
+                            image.key.revision,
+                            image.dimensions[0],
+                            image.dimensions[1],
+                        ),
+                    );
+                    continue;
                 }
                 // Shared PAF texture pages may be published by several windows.
                 // They own one texture and must be billed only once.

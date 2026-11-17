@@ -681,6 +681,11 @@ fn shared_outline_atlas_key(
 
 // Retained as the exact GameGlyphs path and the optional-font pixel reference
 // used by source tests; only optional live publication chooses shared chunks.
+/// Texture keys of a label's second and later spanning atlases: this prefix
+/// over the atlas's content hash.
+const SPANNING_EXTRA_KEY: u64 = 0xF9A7_0000_0000_0000;
+const SPANNING_EXTRA_KEY_MASK: u64 = 0xFFFF_0000_0000_0000;
+
 fn build_spanning_atlases(
     font: &Font,
     local_tiles: Option<&lycoris_formats::font::TilePage>,
@@ -730,6 +735,16 @@ fn build_spanning_atlases(
         }
 
         let raster_tag = raster.map_or(0, GlyphRaster::revision_tag);
+        let revision =
+            || atlas_revision(tiles, page, half, low, count) ^ raster_tag ^ bank_tag(bank);
+        // A label's first atlas takes its own key. Further atlases are named
+        // by their texels: `first_key + n` would be a neighbouring label's key
+        // (the next item's name), and two images under one key drop the overlay.
+        let id = if index == 0 {
+            first_key
+        } else {
+            SPANNING_EXTRA_KEY | (revision() & !SPANNING_EXTRA_KEY_MASK)
+        };
         let cache_key = atlas_cache_key(
             tiles,
             clut,
@@ -737,16 +752,14 @@ fn build_spanning_atlases(
             low,
             count,
             AtlasSource::Spanning {
-                id: first_key + index as u64,
+                id,
                 raster: raster_tag,
             },
         )?;
         let image = cached_atlas(cache_key, || {
             let key = TextureKey {
-                id: first_key + index as u64,
-                revision: atlas_revision(tiles, page, half, low, count)
-                    ^ raster_tag
-                    ^ bank_tag(bank),
+                id,
+                revision: revision(),
             };
             build_spanning_atlas(tiles, clut, bank, low, count, key, raster)
         })?;

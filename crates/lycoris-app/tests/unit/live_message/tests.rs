@@ -226,6 +226,11 @@ fn the_two_clut_banks_are_two_atlases_and_bank_one_is_unchanged() -> io::Result<
     )?;
     assert_eq!(both.pages().len(), 2);
     assert_eq!(images.len(), 2);
+    // The second atlas is named by its texels, never by the next label's
+    // key (`ATLAS_FIRST_KEY + 1` belongs to whichever label comes next).
+    assert_eq!(images[0].key.id, ATLAS_FIRST_KEY);
+    assert_ne!(images[1].key.id, ATLAS_FIRST_KEY + 1);
+    assert_eq!(images[1].key.id >> 48, 0xF9A7);
     let found = |bank: usize| both.find_in_bank(slot, bank).map(|atlas| atlas.key);
     assert_eq!(found(font::DIALOGUE_BANK), Some(dialogue_page.key));
     assert_ne!(found(font::MESSAGE_BOX_BANK), found(font::DIALOGUE_BANK));
