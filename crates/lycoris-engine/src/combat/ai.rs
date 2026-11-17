@@ -299,6 +299,9 @@ impl ComThinkEngine {
     pub fn guard_mode(&self) -> bool {
         self.flags & GUARD != 0
     }
+    pub fn combo_taken(&self) -> bool {
+        self.secondary & COMBO_TAKEN != 0
+    }
     pub fn elapsed_frames(&self) -> f32 {
         self.elapsed
     }
@@ -341,6 +344,11 @@ impl ComThinkEngine {
     }
     pub fn tactics_received(&mut self) {
         self.flags |= TACTICS_RECEIVED;
+    }
+    /// The control's attack-hit notification, sent for every hit that was not
+    /// cleanly guarded: the next combo branch may report its attack again.
+    pub fn attack_hit(&mut self) {
+        self.secondary &= !COMBO_TAKEN;
     }
     pub fn set_halted(&mut self, halted: bool) {
         if halted {
