@@ -1573,6 +1573,40 @@ impl World {
         (displayed, staged)
     }
 
+    /// The slot resources whose trees [`Self::held_map_trees`] names, in its
+    /// order.
+    pub(super) fn held_map_resources(&self) -> Vec<super::MapResource> {
+        let (displayed, staged) = self.held_map_trees();
+        displayed
+            .into_iter()
+            .chain(staged)
+            .filter_map(|map| self.held_map_resource(map))
+            .collect()
+    }
+
+    /// The resource holding `map`'s tree by [`Self::held_map_trees`]' rule:
+    /// the displayed map's first slot holding it, else the first staged slot
+    /// 1..3 holding it.
+    pub(super) fn held_map_resource(&self, map: u32) -> Option<super::MapResource> {
+        let slots = self.map.slots.slots();
+        let holding = |slot: &crate::background::BackgroundSlot<super::MapResource>| {
+            slot.resource.filter(|resource| resource.map == map)
+        };
+        if self.map.displayed == Some(map)
+            && let Some(resource) = slots
+                .iter()
+                .filter(|slot| slot.status != 0)
+                .find_map(holding)
+        {
+            return Some(resource);
+        }
+        slots
+            .iter()
+            .skip(1)
+            .filter(|slot| slot.status & 0x40 != 0)
+            .find_map(holding)
+    }
+
     /// The map trees' particle engines. Tree creation registers every engine
     /// with the system task manager whatever slot the tree attaches to; a
     /// staged slot only adds the no-render flag. So a tree

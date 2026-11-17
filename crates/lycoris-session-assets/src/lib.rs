@@ -5035,6 +5035,32 @@ impl EventAssets for SourceAssets {
         )
     }
 
+    fn background_node_positions(
+        &mut self,
+        map: u32,
+        nodes: &[u32],
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        state: &mut lycoris_engine::world::BackgroundPoseState,
+    ) -> io::Result<Option<Vec<[f32; 3]>>> {
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Ok(None);
+        };
+        let Some(background) = &table.background_nodes else {
+            return Ok(None);
+        };
+        background.object_positions(
+            &mut self.background_node_sampler,
+            map,
+            nodes,
+            frame,
+            day,
+            objects,
+            state,
+        )
+    }
+
     fn map_animation_section(
         &mut self,
         map: u32,

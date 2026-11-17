@@ -353,8 +353,6 @@ pub struct PlacementFacts {
     pub hidden_by_script_named: Vec<(u32, Option<String>)>,
 
     pub visibility_nodes: Vec<lycoris_render::map_scene::RuntimeVisibilityNode>,
-    /// LOD group levels; the camera selects which level's members draw.
-    pub lod_groups: Vec<lycoris_render::map_scene::LodGroup>,
     /// `(node, name)` for each node the FSS hides at spawn.
     pub hidden_at_spawn_named: Vec<(u32, Option<String>)>,
 
@@ -1084,7 +1082,6 @@ pub fn prepare(
                 .collect(),
             hidden_by_script_named: named_nodes(&placement.hidden_by_script),
             visibility_nodes: placement.visibility_nodes.clone(),
-            lod_groups: placement.lod_groups.clone(),
             hidden_at_spawn_named: named_nodes(&placement.hidden_at_spawn),
             zone_named: named_nodes(&placement.zone_nodes),
             hidden_by_zone_named: named_nodes(&placement.hidden_by_zone),

@@ -268,6 +268,31 @@ fn object_visibility_writes_survive_a_checkpoint() -> io::Result<()> {
 }
 
 #[test]
+fn lod_members_survive_a_checkpoint() -> io::Result<()> {
+    use lycoris_engine::lod::{LodGroup, LodMembers};
+    let groups = [LodGroup {
+        node_index: 1,
+        point: [0.0, 0.0, 1000.0],
+        ranges: vec![(0.5, 1.0), (0.0, 0.5)],
+        levels: vec![vec![2], vec![3]],
+        never_shown: vec![4],
+    }];
+    let mut members = LodMembers::new(9, &groups)?;
+    members.run(&groups, Some(&lycoris_engine::dynamics::IDENTITY), None)?;
+    assert_eq!(members.hidden_nodes(), [3, 4]);
+    let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
+    world.map.lod_members.insert(MAP_A, members.clone());
+    let saved = WorldState::capture(&world);
+    let empty = WorldState::capture(&World::new(GameBuild::Debug, PlaybackPolicy::default()));
+    assert!(saved.retained_bytes() > empty.retained_bytes());
+    world.map.lod_members.clear();
+    saved.restore(&mut world)?;
+    assert_eq!(world.map.lod_members.get(&MAP_A), Some(&members));
+    assert_eq!(world.map.lod_members.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn replays_to_either_side_of_a_map_change_keep_map_assets_state_digest_and_generation_together()
 -> io::Result<()> {
     let mut session = changing_session()?;

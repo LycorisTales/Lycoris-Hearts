@@ -243,48 +243,6 @@ pub fn culled_nodes(
     (culled, refused)
 }
 
-/// LOD group level selection. The group's local point
-/// ([`crate::map_scene::LodGroup::point`]) is taken through the view matrix
-/// as a world point; its depth `z` gives the ratio `640 / z` (8.0 when
-/// `z <= 1`). The first level whose `min <= ratio < max` shows; level 0
-/// shows when none matches.
-#[must_use]
-pub fn lod_level(view: &MatrixRows, point: [f32; 3], levels: &[(f32, f32)]) -> usize {
-    let row = view[2];
-    let depth = ((row[0] * point[0] + row[1] * point[1]) + row[2] * point[2]) + row[3];
-    let ratio = if depth <= 1.0 { 8.0 } else { 640.0 / depth };
-    levels
-        .iter()
-        .position(|&(min, max)| min <= ratio && !(max <= ratio))
-        .unwrap_or(0)
-}
-
-/// Members of every unselected LOD level, and members past the 64 slots.
-/// Without a camera nothing is selected, so every member keeps the hidden bit
-/// it was registered with. Selection reads the group's own local point, never
-/// its world matrix, so neither a parent's nor the live pose's transform moves
-/// the switch.
-#[must_use]
-pub fn lod_hidden_nodes(
-    view: Option<&MatrixRows>,
-    groups: &[crate::map_scene::LodGroup],
-) -> Vec<u32> {
-    let mut hidden = Vec::new();
-    for group in groups {
-        let selected = view.map(|view| {
-            let ranges: Vec<_> = group.levels.iter().map(|l| (l.min, l.max)).collect();
-            lod_level(view, group.point, &ranges)
-        });
-        for (index, level) in group.levels.iter().enumerate() {
-            if Some(index) != selected {
-                hidden.extend_from_slice(&level.nodes);
-            }
-        }
-        hidden.extend_from_slice(&group.never_shown);
-    }
-    hidden
-}
-
 #[cfg(test)]
 #[path = "../tests/unit/object_cull/tests.rs"]
 mod tests;

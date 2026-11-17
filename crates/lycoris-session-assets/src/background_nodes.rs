@@ -1,5 +1,6 @@
 use crate::map_particles;
 use lycoris_assets::{
+    animation::{PoseKind, pose_kind},
     landscape, lights,
     transform::{self, ScaleFlagMode},
 };
@@ -33,6 +34,8 @@ pub(crate) struct Nodes {
     locals: Vec<ssf::TransformChannels>,
     matrices: Vec<Option<transform::NodeMatrices>>,
     animation: Option<Arc<PreparedAnimation>>,
+    /// Each node a bound track writes a position channel of.
+    position_tracked: Vec<bool>,
     root: Option<usize>,
     root_is_runtime: bool,
     under_root: Vec<bool>,
@@ -79,6 +82,7 @@ impl Nodes {
             + self.locals.capacity() * std::mem::size_of::<ssf::TransformChannels>()
             + self.matrices.capacity() * std::mem::size_of::<Option<transform::NodeMatrices>>()
             + self.animation.as_ref().map_or(0, |a| a.retained_bytes())
+            + self.position_tracked.capacity() * std::mem::size_of::<bool>()
             + self.under_root.capacity() * std::mem::size_of::<bool>()
             + self.parents.capacity() * std::mem::size_of::<Option<usize>>()
             + world_nodes
@@ -186,6 +190,67 @@ impl Nodes {
         Ok(Some(local))
     }
 
+    /// The listed objects' local positions after the sampling
+    /// [`Nodes::sample`] does, in list order; None when no bound track writes
+    /// a position of any of them, so each keeps its created position.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn object_positions(
+        &self,
+        sampler: &mut Option<map_particles::Sampler>,
+        map: u32,
+        nodes: &[u32],
+        frame: Option<f32>,
+        day: f32,
+        objects: &[Frame],
+        state: &mut BackgroundPoseState,
+    ) -> io::Result<Option<Vec<[f32; 3]>>> {
+        let Some(animation) = &self.animation else {
+            return Ok(None);
+        };
+        let tracked = |node: &u32| {
+            self.position_tracked
+                .get(*node as usize)
+                .copied()
+                .unwrap_or(false)
+        };
+        if !nodes.iter().any(tracked) {
+            return Ok(None);
+        }
+        if state.map != Some(map) {
+            *state = BackgroundPoseState {
+                map: Some(map),
+                ..Default::default()
+            };
+        }
+        let position = state.position_before_animation;
+        map_particles::sample_pose_with_position(
+            sampler,
+            animation,
+            frame,
+            day,
+            objects,
+            &mut state.locals,
+            &mut state.euler,
+            position.map(|position| (position.node, position.position)),
+        )?;
+        nodes
+            .iter()
+            .map(|&node| {
+                state
+                    .locals
+                    .get(node as usize)
+                    .map(|local| local.position)
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "background object outside the sampled local channels",
+                        )
+                    })
+            })
+            .collect::<io::Result<Vec<_>>>()
+            .map(Some)
+    }
+
     pub(crate) fn root_position_target(&self) -> io::Result<RootPositionTarget> {
         match self.root {
             None => Ok(RootPositionTarget::Missing),
@@ -262,6 +327,14 @@ impl Nodes {
             }
             None => Vec::new(),
         };
+        let animation = saf
+            .map(|b| map_particles::prepare_animation_bytes(scene, b.to_vec()))
+            .transpose()?
+            .flatten();
+        let position_tracked = match animation.as_deref() {
+            Some(animation) => position_tracked(animation, tree.nodes.len()),
+            None => Vec::new(),
+        };
         Ok(Some(Self {
             names,
             index,
@@ -272,10 +345,8 @@ impl Nodes {
                 .collect(),
             locals,
             matrices,
-            animation: saf
-                .map(|b| map_particles::prepare_animation_bytes(scene, b.to_vec()))
-                .transpose()?
-                .flatten(),
+            animation,
+            position_tracked,
             root,
             root_is_runtime: root.is_some_and(|root| tree.nodes[root].category() == 3),
             under_root,
@@ -637,6 +708,27 @@ fn sized<T: Clone>(rows: &mut Vec<Option<T>>, count: usize) -> io::Result<()> {
     Ok(())
 }
 
+/// Each node a bound track writes a position or position axis channel of.
+fn position_tracked(animation: &PreparedAnimation, count: usize) -> Vec<bool> {
+    let mut tracked = vec![false; count];
+    let parsed = animation.parsed.animation();
+    for (track, node) in animation.bindings.iter().enumerate() {
+        let (Some(node), Some(track)) = (*node, parsed.tracks.get(track)) else {
+            continue;
+        };
+        let writes = track.channels.iter().any(|channel| {
+            matches!(
+                pose_kind(channel),
+                PoseKind::Position | PoseKind::PositionAxis(_)
+            )
+        });
+        if writes && let Some(slot) = tracked.get_mut(node) {
+            *slot = true;
+        }
+    }
+    tracked
+}
+
 /// The sampled visibility (the last type 22..24 value written) and the
 /// runtime parent link of each object a bound track drives.
 pub(crate) fn visibility_inputs(
@@ -751,8 +843,8 @@ fn emitter_link(
 
 /// A map's first FSS tree as the object visibility writers read it: each
 /// entry's presence, present parent, inheritance, gate, stored visibility,
-/// child array and emitter engine, then the RLF groups' attachments. None
-/// when the scene has no tree.
+/// child array and emitter engine, then the RLF groups' attachments and the
+/// tree's LOD groups. None when the scene has no tree.
 pub fn visibility_tree(
     scene: &[u8],
     terrain: Option<&[u8]>,
@@ -891,8 +983,12 @@ pub fn visibility_tree(
         }
         None => Vec::new(),
     };
+    let lod = lycoris_engine::lod::groups(&tree, &segments, scene, |index| {
+        Ok(transform::created_local_transform(&tree, index)?.position)
+    })?;
+    let visibility = VisibilityTree::from_objects(objects, groups)?.with_lod_groups(lod)?;
     Ok(Some(PreparedVisibilityTree {
-        tree: Arc::new(VisibilityTree::from_objects(objects, groups)?),
+        tree: Arc::new(visibility),
         tree_offset: segment.offset,
         nodes: count,
     }))

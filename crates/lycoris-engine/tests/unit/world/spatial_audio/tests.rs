@@ -230,6 +230,77 @@ fn a_hidden_background_object_mutes_its_bound_sound() -> io::Result<()> {
     Ok(())
 }
 
+/// A LOD group at node 1 whose levels are the near and far members.
+fn lod_tree() -> io::Result<std::sync::Arc<crate::background::VisibilityTree>> {
+    use crate::{
+        background::{VisibilityObject, VisibilityTree},
+        lod::LodGroup,
+    };
+    let group = LodGroup {
+        node_index: 1,
+        point: [0.0, 0.0, 1000.0],
+        ranges: vec![(0.5, 1.0), (0.0, 0.5)],
+        levels: vec![vec![2], vec![3]],
+        never_shown: Vec::new(),
+    };
+    let objects = vec![
+        VisibilityObject::new(b"Fire", 0, 2),
+        VisibilityObject::new(b"Group", 1, 7),
+        VisibilityObject::new(b"Near", 0, 8),
+        VisibilityObject::new(b"Far", 0, 8),
+    ];
+    let tree = VisibilityTree::from_objects(objects, Vec::new())?.with_lod_groups(vec![group])?;
+    Ok(std::sync::Arc::new(tree))
+}
+
+#[test]
+fn a_sound_on_an_unselected_lod_member_is_muted() -> io::Result<()> {
+    let mut assets = TreeAssets {
+        tree: lod_tree()?,
+        inputs: 0,
+    };
+    let mut world = attached_world();
+    world.map.displayed = Some(TREE_MAP);
+    let near = object(b"Near");
+    let far = object(b"Far");
+    // The tree hides every member from its creation, before any LOD Run.
+    assert!(world.background_sound_object_hidden(&mut assets, TREE_MAP, &near)?);
+    assert!(world.background_sound_object_hidden(&mut assets, TREE_MAP, &far)?);
+    assert!(!world.background_sound_object_hidden(&mut assets, TREE_MAP, &object(b"Fire"))?);
+    // Without a camera the members keep their bits.
+    world.run_lod_groups(&mut assets);
+    assert!(world.background_sound_object_hidden(&mut assets, TREE_MAP, &near)?);
+    // Depth 1000 shows the near level.
+    world.camera_system.frame = Some(crate::camera_runtime::CameraFrame {
+        world: crate::dynamics::IDENTITY,
+        eye: [0.0; 3],
+        target: [0.0; 3],
+        roll: 0.0,
+        ratio_27c: 1.0,
+        viewport_290: [0.0; 4],
+        viewport_2a0: [0.0; 4],
+        scale_254: 1.0,
+        scale_258: 1.0,
+        angle_260: 1.0,
+        field_274: 1.0,
+        flag_3dd: 0,
+        shake_3f0: 0.0,
+        shake_3f4: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        near_z: 10.0,
+        centre_284: None,
+        centre_288: None,
+        depth_3cc: None,
+        depth_3d0: None,
+        context_3dc: None,
+    });
+    world.run_lod_groups(&mut assets);
+    assert!(!world.background_sound_object_hidden(&mut assets, TREE_MAP, &near)?);
+    assert!(world.background_sound_object_hidden(&mut assets, TREE_MAP, &far)?);
+    Ok(())
+}
+
 #[test]
 fn an_ungated_object_reads_no_animation_inputs() -> io::Result<()> {
     let mut assets = TreeAssets {

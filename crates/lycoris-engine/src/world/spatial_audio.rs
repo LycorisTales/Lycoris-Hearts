@@ -671,8 +671,8 @@ impl World {
         }
         Ok(Some(volume))
     }
-    /// A bound sound's object hidden by its no-render bit or its bit 0x40
-    /// (the 0x49 test the sound start and the per-frame update make).
+    /// A bound sound's object hidden by its no-render bit, its LOD bit or its
+    /// bit 0x40 (the 0x49 test the sound start and the per-frame update make).
     fn background_sound_object_hidden(
         &self,
         assets: &mut dyn EventAssets,
@@ -689,6 +689,9 @@ impl World {
         let Some(node) = tree.find(name) else {
             return Ok(false);
         };
+        if self.lod_member_hidden(map, &tree, node) {
+            return Ok(true);
+        }
         let object = &tree.objects()[node as usize];
         if self
             .map

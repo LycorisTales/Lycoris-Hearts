@@ -306,6 +306,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             visibility: Default::default(),
             landscape_visibility: Default::default(),
             object_visibility: Default::default(),
+            lod_members: Default::default(),
             animation: lycoris_engine::world::map_animation::MapAnimationClock::default(),
             object_animation: Default::default(),
             displayed: None,
@@ -1076,6 +1077,33 @@ fn discovery_reports_its_own_truncation() -> io::Result<()> {
     )?;
     assert!(prepared.discovery.truncated);
     assert_eq!(prepared.discovery.scripts_walked, 0);
+    Ok(())
+}
+
+#[test]
+fn lod_members_fold_into_the_digest_only_when_present() -> io::Result<()> {
+    use lycoris_engine::lod::{LodGroup, LodMembers};
+    let groups = [LodGroup {
+        node_index: 1,
+        point: [0.0, 0.0, 1000.0],
+        ranges: vec![(0.5, 1.0), (0.0, 0.5)],
+        levels: vec![vec![2], vec![3]],
+        never_shown: Vec::new(),
+    }];
+    let mut snapshot = snapshot(1, 0);
+    let absent = snapshot.digest();
+    snapshot.map.lod_members.clear();
+    assert_eq!(snapshot.digest(), absent);
+    let mut members = LodMembers::new(4, &groups)?;
+    snapshot.map.lod_members.insert(20, members.clone());
+    let created = snapshot.digest();
+    assert_ne!(created, absent);
+    members.run(&groups, Some(&lycoris_engine::dynamics::IDENTITY), None)?;
+    snapshot.map.lod_members.insert(20, members);
+    let selected = snapshot.digest();
+    assert_ne!(selected, created);
+    snapshot.map.lod_members.clear();
+    assert_eq!(snapshot.digest(), absent);
     Ok(())
 }
 

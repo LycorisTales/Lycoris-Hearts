@@ -367,3 +367,121 @@ fn visibility_inputs_take_the_last_scalar_and_named_links() -> io::Result<()> {
     assert_eq!(inputs, VisibilityInputs::default());
     Ok(())
 }
+
+/// `scene` with one more segment after its last, `magic` over `payload`,
+/// which `node`'s record references.
+fn with_segment(mut scene: Vec<u8>, node: usize, magic: &[u8; 4], payload: Vec<u8>) -> Vec<u8> {
+    let mut last = 0;
+    loop {
+        let link = &scene[last + 12..last + 16];
+        let next = u32::from_le_bytes([link[0], link[1], link[2], link[3]]) as usize;
+        if next == 0 {
+            break;
+        }
+        last += next;
+    }
+    let offset = scene.len();
+    put(&mut scene, last + 12, (offset - last) as u32);
+    put(&mut scene, 32 + node * RECORD + 8, offset as u32);
+    scene.extend(segment(magic, payload, true));
+    scene
+}
+
+/// Writes `node`'s authored position.
+fn place(scene: &mut [u8], node: usize, position: [f32; 3]) {
+    for (axis, value) in position.into_iter().enumerate() {
+        put(scene, 32 + node * RECORD + 0x34 + 4 * axis, value.to_bits());
+    }
+}
+
+fn with_children(mut entry: Entry, children: &[u32]) -> Entry {
+    entry.children = children.to_vec();
+    entry
+}
+
+/// An `LGRP` record: count 2, levels `[0.5, 1.0)` and `[0.0, 0.5)`.
+fn lgrp() -> Vec<u8> {
+    let mut record = vec![0; 0x44];
+    put(&mut record, 0, 2);
+    put(&mut record, 4, 0.5_f32.to_bits());
+    put(&mut record, 0x24, 1.0_f32.to_bits());
+    put(&mut record, 0x28, 0.5_f32.to_bits());
+    record
+}
+
+#[test]
+fn a_lod_group_reaches_the_tree_with_ranges_levels_point_and_cap() -> io::Result<()> {
+    let mut entries = vec![
+        with_children(Entry::new("Root", 3, 0, -1), &[1]),
+        with_children(Entry::new("GROUP", 1, 7, 0), &[2, 5]),
+        with_children(Entry::new("NEAR", 0, 8, 1), &[3, 4]),
+        with_children(Entry::new("LEAF", 0, 1, 2), &[6]),
+        Entry::new("MOD", 0, 0x40, 2),
+        Entry::new("FAR", 0, 8, 1),
+    ];
+    // A chain under the near level's leaf, one node past the 64 slots.
+    for node in 6..=68_u32 {
+        let entry = Entry::new("M", 0, 6, if node == 6 { 3 } else { node as i32 - 1 });
+        let children: Vec<u32> = (node < 68).then(|| vec![node + 1]).unwrap_or_default();
+        entries.push(with_children(entry, &children));
+    }
+    let mut source = with_segment(scene(&entries), 1, b"PRGL", lgrp());
+    place(&mut source, 1, [10.0, 20.0, 30.0]);
+    place(&mut source, 2, [1.0, 2.0, 3.0]);
+    let prepared =
+        visibility_tree(&source, None)?.ok_or_else(|| io::Error::other("the scene has no tree"))?;
+    let groups = prepared.tree().lod_groups();
+    assert_eq!(groups.len(), 1);
+    let group = &groups[0];
+    assert_eq!(group.node_index, 1);
+    // The group's authored position plus its first member's.
+    assert_eq!(group.point, [11.0, 22.0, 33.0]);
+    assert_eq!(group.ranges, [(0.5, 1.0), (0.0, 0.5)]);
+    // The walk recurses into the leaf's chain and stops at the modifier.
+    let mut near = vec![2, 3];
+    near.extend(6..=67);
+    assert_eq!(group.levels, [near, Vec::new()]);
+    assert_eq!(group.never_shown, [68, 5]);
+    Ok(())
+}
+
+#[test]
+fn a_scene_without_lod_groups_builds_none() -> io::Result<()> {
+    // A group node whose segment is no `PRGL` record makes no group.
+    let entries = [
+        with_children(Entry::new("Root", 3, 0, -1), &[1]),
+        with_children(Entry::new("GROUP", 1, 7, 0), &[2]),
+        Entry::new("NEAR", 0, 8, 1),
+    ];
+    let prepared = build(&entries, &[])?;
+    assert!(prepared.tree().lod_groups().is_empty());
+    Ok(())
+}
+
+#[test]
+fn positions_come_only_for_position_tracked_nodes() -> io::Result<()> {
+    let source = scene(&[
+        Entry::new("Root", 3, 0, -1),
+        with_children(Entry::new("GROUP", 1, 7, 0), &[2]),
+        Entry::new("NEAR", 0, 8, 1),
+        Entry::new("OTHER", 0, 6, 0),
+    ]);
+    let saf = animation("GROUP", &[(10, 5.0)], None);
+    let nodes = Nodes::prepare(&source, Some(&saf))?
+        .ok_or_else(|| io::Error::other("the scene has no tree"))?;
+    let mut state = BackgroundPoseState::default();
+    let mut positions = |nodes: &Nodes, list: &[u32]| {
+        nodes.object_positions(&mut None, 20, list, Some(0.0), 0.0, &[], &mut state)
+    };
+    // No listed node has a position track: no sampling, no answer.
+    assert_eq!(positions(&nodes, &[3])?, None);
+    assert_eq!(
+        positions(&nodes, &[1, 3])?,
+        Some(vec![[5.0, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    );
+    // A static map has no animation to move a group.
+    let still =
+        Nodes::prepare(&source, None)?.ok_or_else(|| io::Error::other("the scene has no tree"))?;
+    assert_eq!(positions(&still, &[1])?, None);
+    Ok(())
+}

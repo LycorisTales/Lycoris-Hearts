@@ -969,3 +969,41 @@ fn group_hidden_reads_the_last_write() -> io::Result<()> {
     assert_eq!(state.group_hidden(1, 0, 0x5a), None);
     Ok(())
 }
+
+fn lod_group(levels: Vec<Vec<u32>>, never_shown: Vec<u32>) -> crate::lod::LodGroup {
+    crate::lod::LodGroup {
+        node_index: 0,
+        point: [0.0; 3],
+        ranges: vec![(0.5, 1.0), (0.0, 0.5)],
+        levels,
+        never_shown,
+    }
+}
+
+#[test]
+fn lod_groups_outside_the_tree_are_refused() -> io::Result<()> {
+    let accepts = |group: crate::lod::LodGroup| -> io::Result<bool> {
+        let objects = vec![node(b"GROUP", 7), node(b"NEAR", 8), node(b"FAR", 8)];
+        Ok(tree(objects)?.with_lod_groups(vec![group]).is_ok())
+    };
+    let inside = lod_group(vec![vec![1], vec![2]], Vec::new());
+    assert!(accepts(inside.clone())?);
+    assert!(!accepts(lod_group(vec![vec![1], vec![3]], Vec::new()))?);
+    assert!(!accepts(lod_group(vec![vec![1]], vec![3]))?);
+    let mut group = inside;
+    group.node_index = 3;
+    assert!(!accepts(group)?);
+    Ok(())
+}
+
+#[test]
+fn lod_groups_ride_the_tree_and_count_in_retained_bytes() -> io::Result<()> {
+    let objects = vec![node(b"GROUP", 7), node(b"NEAR", 8), node(b"FAR", 8)];
+    let plain = tree(objects)?;
+    assert!(plain.lod_groups().is_empty());
+    let group = lod_group(vec![vec![1], vec![2]], Vec::new());
+    let with = plain.clone().with_lod_groups(vec![group.clone()])?;
+    assert_eq!(with.lod_groups(), [group]);
+    assert!(with.retained_bytes() > plain.retained_bytes());
+    Ok(())
+}

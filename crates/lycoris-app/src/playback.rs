@@ -1566,6 +1566,8 @@ pub struct MapPlacement {
     pub hidden_by_script: usize,
 
     pub hidden_nodes: Vec<(usize, u32)>,
+    /// The displayed map's first-tree LOD members carrying bit 0x08.
+    pub lod_hidden: Vec<u32>,
 
     pub display_visible: bool,
 
@@ -1991,6 +1993,10 @@ impl FramePacket {
             fold(map.hidden_nodes.len() as u32);
             for (tree, node) in &map.hidden_nodes {
                 fold(*tree as u32);
+                fold(*node);
+            }
+            fold(map.lod_hidden.len() as u32);
+            for node in &map.lod_hidden {
                 fold(*node);
             }
             let lights = map

@@ -3291,6 +3291,18 @@ impl Picture {
                 let hidden_nodes = scene
                     .prepared
                     .live_hidden_nodes(&snapshot.map.visibility, object_frame.as_ref());
+                // The engine's LOD bits of the first tree's group members.
+                let lod_hidden =
+                    scene
+                        .prepared
+                        .object_visibility
+                        .as_ref()
+                        .map_or_else(Vec::new, |prepared| {
+                            lycoris_engine::lod::hidden_nodes(
+                                snapshot.map.lod_members.get(&map),
+                                prepared.tree().lod_groups(),
+                            )
+                        });
                 // Per object when a background zone change after the hide
                 // shows objects.
                 let display_visible = scene.prepared.display_visible(&snapshot.map.visibility);
@@ -3399,6 +3411,7 @@ impl Picture {
                     items,
                     hidden_by_script: scene.hidden_nodes.len(),
                     hidden_nodes,
+                    lod_hidden,
                     display_visible,
                     colour_rate,
                     environment_colour,

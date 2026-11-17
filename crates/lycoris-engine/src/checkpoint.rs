@@ -55,6 +55,8 @@ pub struct WorldState {
     pub landscape_visibility: crate::background::LandscapeVisibility,
     #[serde(default)]
     pub object_visibility: crate::background::ObjectVisibility,
+    #[serde(default)]
+    pub lod_members: std::collections::BTreeMap<u32, crate::lod::LodMembers>,
     pub landscape_runtimes: std::collections::BTreeMap<u64, crate::world::field_landscape::Runtime>,
     pub background_globals:
         std::collections::BTreeMap<u64, crate::world::background_global::BackgroundGlobalOwner>,
@@ -226,6 +228,7 @@ impl WorldState {
             background_visibility: world.map.visibility.clone(),
             landscape_visibility: world.map.landscape_visibility.clone(),
             object_visibility: world.map.object_visibility.clone(),
+            lod_members: world.map.lod_members.clone(),
             landscape_runtimes: world.map.landscape_runtimes.clone(),
             background_globals: world.map.background_globals.clone(),
             background_auto_rate: world.map.auto_rate.clone(),
@@ -361,6 +364,7 @@ impl WorldState {
         world.map.object_visibility = self.object_visibility.clone();
         world.map.replay_named_history = world.map.object_visibility.map().is_none()
             && !world.map.visibility.requests().is_empty();
+        world.map.lod_members = self.lod_members.clone();
         world.map.landscape_runtimes = self.landscape_runtimes.clone();
         world.map.background_globals = self.background_globals.clone();
         world.map.auto_rate = self.background_auto_rate.clone();
@@ -516,6 +520,13 @@ impl WorldState {
             + self.background_visibility.retained_bytes()
             + self.landscape_visibility.retained_bytes()
             + self.object_visibility.retained_bytes()
+            + self
+                .lod_members
+                .values()
+                .map(|members| {
+                    members.retained_bytes() + std::mem::size_of::<(u32, crate::lod::LodMembers)>()
+                })
+                .sum::<usize>()
             + self
                 .landscape_runtimes
                 .values()

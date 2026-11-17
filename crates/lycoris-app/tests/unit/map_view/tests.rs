@@ -15,7 +15,6 @@ fn placement(nodes: Vec<lycoris_render::map_scene::RuntimeVisibilityNode>) -> Pl
         hidden_by_script_nodes: Vec::new(),
         hidden_by_script_named: Vec::new(),
         visibility_nodes: nodes,
-        lod_groups: Vec::new(),
         hidden_at_spawn_named: Vec::new(),
         zone_named: Vec::new(),
         hidden_by_zone_named: Vec::new(),

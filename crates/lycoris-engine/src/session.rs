@@ -1798,6 +1798,10 @@ pub struct MapPresentation {
     pub landscape_visibility: crate::background::LandscapeVisibility,
     /// The last explicit visibility write per object of slot 0's tree.
     pub object_visibility: crate::background::ObjectVisibility,
+    /// Draw bit 0x08 of each held tree's LOD group members, by map; a tree
+    /// with groups and no entry keeps its creation bits.
+    #[serde(default)]
+    pub lod_members: std::collections::BTreeMap<u32, crate::lod::LodMembers>,
     pub field_landscape_digest: Option<[u8; 32]>,
 
     pub colour_rate: [f32; 4],
@@ -2733,6 +2737,11 @@ impl TickSnapshot {
             }
         }
         self.map.object_visibility.fold_digest(&mut word);
+        for (map, members) in &self.map.lod_members {
+            word(0x4c4f_4408);
+            word(*map);
+            members.fold_digest(&mut word);
+        }
         word(0x4247_5031);
         word(self.map.background_owner.is_some() as u32);
         if let Some(resource) = self.map.background_owner {
@@ -6814,6 +6823,7 @@ impl PlaybackSession {
                 visibility: self.world.map.visibility.clone(),
                 landscape_visibility: self.world.map.landscape_visibility.clone(),
                 object_visibility: self.world.map.object_visibility.clone(),
+                lod_members: self.world.lod_presentation(),
                 field_landscape_digest: crate::world::field_landscape::digest(
                     &self.world.map.landscape_runtimes,
                 ),

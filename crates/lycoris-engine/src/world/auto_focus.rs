@@ -549,6 +549,20 @@ fn map_mesh_hidden(
         )
 }
 
+/// A first-tree mesh carrying bit 0x08: the tree's LOD state, or its
+/// creation bits before the tree has run.
+fn map_mesh_lod_hidden(
+    state: Option<&crate::lod::LodMembers>,
+    tree: &crate::background::VisibilityTree,
+    mesh: &DepthMesh,
+) -> bool {
+    mesh.tree == 0
+        && state.map_or_else(
+            || crate::lod::initially_hidden(tree.lod_groups(), mesh.local),
+            |state| state.hidden(mesh.local),
+        )
+}
+
 /// The published wave modifier grids of the mesh's SPF source.
 fn wave_heights<'a>(
     rows: &'a [crate::wave_modifier::WavePresentation],
@@ -792,6 +806,13 @@ impl super::World {
                 if visibility.as_ref().is_some_and(|(tree, inputs)| {
                     map_mesh_hidden(tree, inputs, &self.map.object_visibility, map, mesh)
                 }) {
+                    continue;
+                }
+                // Bit 0x08 of an unselected LOD level.
+                if visibility
+                    .as_ref()
+                    .is_some_and(|(tree, _)| map_mesh_lod_hidden(self.lod_state(map), tree, mesh))
+                {
                     continue;
                 }
                 let managed_tree = managed && mesh.tree == 0;
@@ -1076,7 +1097,7 @@ impl super::World {
         if auto_focus.enabled {
             self.note_once(
                 "session.camera.autofocus_depth_partial",
-                "auto focus sets the focus distance from a Z readback; this session casts the focus pixels against the attached maps' and the drawn characters' meshes and the sprite and strip particle engines painted before the store (depth mask, face culling, alpha test, waves, fades, culling and visibility as the game draws them); morph targets, palette and texture animation, LOD selection, tail effects and one-pixel point and line particles are not in the query, and the store's place in the list-7 depth sort is not known".to_owned(),
+                "auto focus sets the focus distance from a Z readback; this session casts the focus pixels against the attached maps' and the drawn characters' meshes and the sprite and strip particle engines painted before the store (depth mask, face culling, alpha test, waves, fades, culling and visibility as the game draws them); morph targets, palette and texture animation, tail effects and one-pixel point and line particles are not in the query, and the store's place in the list-7 depth sort is not known".to_owned(),
                 None,
             );
         }

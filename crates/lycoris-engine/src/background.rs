@@ -1001,6 +1001,7 @@ pub struct VisibilityTree {
     seeded: Vec<bool>,
     /// No object is seeded or starts with bit 0x40.
     settled: bool,
+    lod: Vec<crate::lod::LodGroup>,
 }
 
 /// One object's visibility as a picture draws it.
@@ -1072,6 +1073,7 @@ impl VisibilityTree {
             bases: Vec::new(),
             seeded,
             settled: false,
+            lod: Vec::new(),
         };
         let none = VisibilityInputs::default();
         let mut chain = Vec::new();
@@ -1121,6 +1123,26 @@ impl VisibilityTree {
         &self.groups
     }
 
+    /// The tree with its LOD groups; a group or member outside the tree is
+    /// refused.
+    pub fn with_lod_groups(mut self, groups: Vec<crate::lod::LodGroup>) -> io::Result<Self> {
+        let count = self.objects.len();
+        let inside = |node: &u32| (*node as usize) < count;
+        for group in &groups {
+            let mut members = group.levels.iter().flatten().chain(&group.never_shown);
+            if !inside(&group.node_index) || !members.all(inside) {
+                return Err(visibility_error("LOD member outside the tree"));
+            }
+        }
+        self.lod = groups;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn lod_groups(&self) -> &[crate::lod::LodGroup] {
+        &self.lod
+    }
+
     /// Heap bytes the tree retains.
     #[must_use]
     pub fn retained_bytes(&self) -> usize {
@@ -1133,6 +1155,12 @@ impl VisibilityTree {
             + self.groups.capacity() * std::mem::size_of::<VisibilityAttachment>()
             + self.bases.capacity() * std::mem::size_of::<(f32, bool)>()
             + self.seeded.capacity()
+            + self.lod.capacity() * std::mem::size_of::<crate::lod::LodGroup>()
+            + self
+                .lod
+                .iter()
+                .map(crate::lod::LodGroup::retained_bytes)
+                .sum::<usize>()
     }
 
     /// An object's value and bit 0x40 before any explicit write.

@@ -127,6 +127,7 @@ pub mod line_of_sight;
 #[path = "../tests/unit/world/loadcheck_script_tests.rs"]
 mod loadcheck_script_tests;
 pub mod loading;
+mod lod_groups;
 pub mod map_animation;
 pub mod map_change;
 pub mod map_display;
@@ -2146,6 +2147,21 @@ pub trait EventAssets {
         Ok(None)
     }
 
+    /// The listed objects' local positions of the map's first tree after this
+    /// Run's background sampling, in list order. None: no animation writes
+    /// any of them, so each keeps its created position.
+    fn background_node_positions(
+        &mut self,
+        _map: u32,
+        _nodes: &[u32],
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[map_object_animation::Frame],
+        _state: &mut BackgroundPoseState,
+    ) -> io::Result<Option<Vec<[f32; 3]>>> {
+        Ok(None)
+    }
+
     /// Colour destination identities from the selected model allocation.
     /// None means this provider does not qualify model-object colour targets.
     fn actor_colour_layout(
@@ -2851,6 +2867,9 @@ pub struct MapState {
     /// replays its named requests once at the next background stage.
     #[serde(skip)]
     pub replay_named_history: bool,
+    /// Draw bit 0x08 of each held tree's LOD group members, by map.
+    #[serde(default)]
+    pub lod_members: std::collections::BTreeMap<u32, crate::lod::LodMembers>,
     /// At most the four resource owners; never part of a passive bundle.
     pub landscape_runtimes: std::collections::BTreeMap<u64, field_landscape::Runtime>,
     /// Each RBAD runtime and phase offset, keyed by actual resource serial.
@@ -2953,6 +2972,7 @@ impl Default for MapState {
             landscape_visibility: background::LandscapeVisibility::default(),
             object_visibility: background::ObjectVisibility::default(),
             replay_named_history: false,
+            lod_members: std::collections::BTreeMap::new(),
             landscape_runtimes: std::collections::BTreeMap::new(),
             background_globals: std::collections::BTreeMap::new(),
             auto_rate: crate::auto_rate::CharaAutoRate::default(),
@@ -11071,6 +11091,8 @@ impl World {
         // object and parent this Run.
         self.camera_system.settle_character_position();
         self.refresh_camera_look(assets);
+        // The camera manager's LOD group tasks, before the picture is drawn.
+        self.run_lod_groups(assets);
         // The camera manager creates and switches auto focus on its two flags;
         // auto focus refocuses from a Z readback, here an engine depth query.
         self.run_auto_focus(assets, sync);

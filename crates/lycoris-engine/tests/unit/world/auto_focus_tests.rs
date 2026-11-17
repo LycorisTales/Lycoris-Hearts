@@ -618,6 +618,45 @@ fn map_mesh_hidden_follows_the_tree() -> std::io::Result<()> {
 }
 
 #[test]
+fn an_unselected_lod_level_leaves_the_depth_query() -> std::io::Result<()> {
+    use crate::{
+        background::{VisibilityObject, VisibilityTree},
+        lod::{LodGroup, LodMembers},
+    };
+    let groups = vec![LodGroup {
+        node_index: 0,
+        point: [0.0, 0.0, 1000.0],
+        ranges: vec![(0.5, 1.0), (0.0, 0.5)],
+        levels: vec![vec![1], vec![2]],
+        never_shown: Vec::new(),
+    }];
+    let objects = vec![
+        VisibilityObject::new(b"Group", 1, 7),
+        VisibilityObject::new(b"Near", 0, 8),
+        VisibilityObject::new(b"Far", 0, 8),
+    ];
+    let tree = VisibilityTree::from_objects(objects, Vec::new())?.with_lod_groups(groups)?;
+    let mesh = |tree: u32, local: u32| depth::DepthMesh {
+        tree,
+        local,
+        ..depth::DepthMesh::default()
+    };
+    // Before the tree's first Run every level is hidden.
+    assert!(map_mesh_lod_hidden(None, &tree, &mesh(0, 1)));
+    assert!(map_mesh_lod_hidden(None, &tree, &mesh(0, 2)));
+    assert!(!map_mesh_lod_hidden(None, &tree, &mesh(0, 0)));
+    // Depth 1000 selects the near level.
+    let mut state = LodMembers::new(4, tree.lod_groups())?;
+    state.run(tree.lod_groups(), Some(&crate::dynamics::IDENTITY), None)?;
+    assert!(!map_mesh_lod_hidden(Some(&state), &tree, &mesh(0, 1)));
+    assert!(map_mesh_lod_hidden(Some(&state), &tree, &mesh(0, 2)));
+    // Another tree's meshes are not the first tree's members.
+    assert!(!map_mesh_lod_hidden(Some(&state), &tree, &mesh(1, 2)));
+    assert!(!map_mesh_lod_hidden(None, &tree, &mesh(1, 1)));
+    Ok(())
+}
+
+#[test]
 fn a_waved_vertex_is_hit_at_its_displaced_position() {
     let projection = projection();
     // Stored far below the focus blocks; the wave modifier writes each

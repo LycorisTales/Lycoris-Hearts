@@ -4692,8 +4692,9 @@ pub(crate) fn map_hidden_nodes(packet: &FramePacket) -> &[(usize, u32)] {
     last.map_or(&[], Vec::as_slice)
 }
 
-/// Map culling for one canvas: the facing gate and frustum culling over the
-/// canvas (Fit to window widens it at the native projector distance), and LOD.
+/// Map culling for one canvas: the engine's LOD bits, and the facing gate and
+/// frustum culling over the canvas (Fit to window widens it at the native
+/// projector distance).
 fn compute_map_hidden_nodes(
     packet: &FramePacket,
     canvas: lycoris_render::view::CanvasExtent,
@@ -4702,6 +4703,7 @@ fn compute_map_hidden_nodes(
         return Vec::new();
     };
     let mut hidden = map.hidden_nodes.clone();
+    hidden.extend(map.lod_hidden.iter().map(|&node| (0, node)));
     if let Some(camera) = packet.camera.frame.as_ref().and_then(|frame| {
         let basis = lycoris_assets::camera::CameraProjectionState::background_defaults(
             CDB_WIDTH, CDB_HEIGHT,
@@ -4733,18 +4735,6 @@ fn compute_map_hidden_nodes(
                 ),
             };
             for node in culled {
-                hidden.push((placement.tree_index, node));
-            }
-            for node in lycoris_render::object_cull::lod_hidden_nodes(
-                Some(camera.view()),
-                &placement.lod_groups,
-            ) {
-                hidden.push((placement.tree_index, node));
-            }
-        }
-    } else {
-        for placement in &map.scene.prepared.placements {
-            for node in lycoris_render::object_cull::lod_hidden_nodes(None, &placement.lod_groups) {
                 hidden.push((placement.tree_index, node));
             }
         }
