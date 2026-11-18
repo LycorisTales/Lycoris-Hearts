@@ -216,8 +216,8 @@ impl OrderedAlpha {
             eprintln!("ORDEREDALPHA legacy: optional resource preparation failed: {error}");
             return Ok(false);
         }
-        if target.clear_colour.is_some() || target.clear_depth {
-            let _pass = encoder
+        if target.clear_colour.is_some() || target.clear_depth || target.prelude.is_some() {
+            let mut pass = encoder
                 .raw()
                 .timed_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("scene colour clear"),
@@ -246,6 +246,10 @@ impl OrderedAlpha {
                     }),
                     ..Default::default()
                 });
+            if let Some(prelude) = target.prelude {
+                restrict_to_target(&mut pass, target);
+                prelude(&mut pass);
+            }
         }
         let unit_count = units.len();
         for (index, unit) in units.into_iter().enumerate() {
@@ -261,6 +265,7 @@ impl OrderedAlpha {
                 clear_depth: false,
                 viewport: target.viewport,
                 scissor: target.scissor,
+                prelude: None,
             };
             match unit {
                 Unit::Legacy(ranges) => scene.encode_colour_draws_legacy(

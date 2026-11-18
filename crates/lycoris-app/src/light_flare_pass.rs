@@ -244,6 +244,8 @@ pub(crate) struct LightFlarePass {
     glare_levels_bind: wgpu::BindGroup,
     glare_composite: wgpu::RenderPipeline,
     prepare: wgpu::RenderPipeline,
+    /// [`Self::prepare`] for a pass with the scene's depth attachment.
+    prepare_in_scene: wgpu::RenderPipeline,
     samples: u32,
 }
 
@@ -517,6 +519,7 @@ impl LightFlarePass {
             wgpu::ColorWrites::ALL,
         );
         let prepare = screen_pipeline("prepare", &[], wgpu::ColorWrites::ALPHA);
+        let prepare_in_scene = prepare_in_scene(device, &glare_shader, samples);
         // ALPHA48 into level 0 with FBMSK 0xFF000000: add RGB, keep alpha.
         let add_rgb = wgpu::BlendState {
             color: wgpu::BlendComponent {
@@ -583,6 +586,7 @@ impl LightFlarePass {
             glare_levels_bind,
             glare_composite,
             prepare,
+            prepare_in_scene,
             samples,
         }
     }
@@ -617,6 +621,13 @@ impl LightFlarePass {
         pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
         pass.set_scissor_rect(x, y, width, height);
         pass.set_pipeline(&self.prepare);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// The glare prepare as the first draw of a scene pass, which has already
+    /// set the picture's viewport and scissor.
+    pub(crate) fn draw_prepare_in_scene(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.prepare_in_scene);
         pass.draw(0..3, 0..1);
     }
 
@@ -935,6 +946,54 @@ impl LightFlarePass {
         pass.draw(0..3, 0..1);
         Ok(())
     }
+}
+
+/// The glare prepare for a scene pass: the same alpha clear, with the scene's
+/// depth attachment, whose depth and stencil it neither tests nor writes.
+fn prepare_in_scene(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("prepare in scene"),
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("prepare in scene"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("prepare"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALPHA,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::scene_pass::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// A pass drawing only the `texels` corner of a level target, the part this

@@ -366,6 +366,16 @@ fn clear_in_first_group(first_reads_destination: bool, separate_clear_pass: bool
     !first_reads_destination && !separate_clear_pass
 }
 
+/// Keep a span pass's draws inside the target's viewport and scissor.
+fn restrict_to_target(pass: &mut wgpu::RenderPass<'_>, target: &SceneColourTarget<'_>) {
+    if let Some([x, y, width, height]) = target.viewport {
+        pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+    }
+    if let Some([x, y, width, height]) = target.scissor {
+        pass.set_scissor_rect(x, y, width, height);
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Dx12PassPolicy {
     one_public_pass: bool,
@@ -2763,6 +2773,10 @@ pub(crate) struct SceneColourTarget<'a> {
     pub(crate) clear_depth: bool,
     pub(crate) viewport: Option<[u32; 4]>,
     pub(crate) scissor: Option<[u32; 4]>,
+    /// A full-screen draw that precedes the span, such as an alpha clear.
+    /// It goes where the span's clear would: at the start of the first
+    /// colour group's pass, or in the clear-only pass before it.
+    pub(crate) prelude: Option<&'a dyn Fn(&mut wgpu::RenderPass<'_>)>,
 }
 
 /// One package drawn into a scene, with the identity the paint order needs.
@@ -4851,6 +4865,7 @@ impl ScenePass {
                         clear_depth: true,
                         viewport: None,
                         scissor: None,
+                        prelude: None,
                     },
                     &state,
                     &target.camera_bind,
@@ -5711,17 +5726,20 @@ impl ScenePass {
             .first()
             .map(|group| self.colour_group(draws, group))
             .transpose()?;
-        let clears = target.clear_colour.is_some() || target.clear_depth;
+        let clears =
+            target.clear_colour.is_some() || target.clear_depth || target.prelude.is_some();
         let clear_in_first = clears
+            && first.is_some()
             && clear_in_first_group(
                 first.as_ref().is_some_and(|(_, feedback)| *feedback),
                 self.separate_clear_pass,
             );
         // A clear that cannot load into the first group's pass gets its own,
         // so a first snapshot capture sees the cleared target. Later
-        // boundaries preserve both depth and colour samples.
+        // boundaries preserve both depth and colour samples. A span with no
+        // groups has no first pass, so its clear gets one too.
         if clears && !clear_in_first {
-            let _pass = encoder
+            let mut pass = encoder
                 .raw()
                 .timed_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("scene colour clear"),
@@ -5750,6 +5768,10 @@ impl ScenePass {
                     }),
                     ..Default::default()
                 });
+            if let Some(prelude) = target.prelude {
+                restrict_to_target(&mut pass, target);
+                prelude(&mut pass);
+            }
         }
         let mut stencil_layer = 0u32;
         for (index, group) in ranges.iter().enumerate() {
@@ -5845,11 +5867,9 @@ impl ScenePass {
                     }),
                     ..Default::default()
                 });
-            if let Some([x, y, width, height]) = target.viewport {
-                pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
-            }
-            if let Some([x, y, width, height]) = target.scissor {
-                pass.set_scissor_rect(x, y, width, height);
+            restrict_to_target(&mut pass, target);
+            if clear_here && let Some(prelude) = target.prelude {
+                prelude(&mut pass);
             }
             pass.set_bind_group(2, snapshot.feedback_bind(), &[]);
             let coverage = Some((state, target));
