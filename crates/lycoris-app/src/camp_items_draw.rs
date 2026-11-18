@@ -13,9 +13,7 @@ use lycoris_render::{
     sprites,
     view::DisplayMode,
 };
-use lycoris_session_assets::item_window::{
-    CharaNameWords, ItemDescriptions, ItemIcons, ItemNameWords,
-};
+use lycoris_session_assets::item_window::{ItemDescriptions, ItemIcons, ItemNameWords};
 
 use crate::{
     camp_dynamic_draw,
@@ -53,7 +51,6 @@ pub struct CampItemsPage {
     members: BTreeMap<u16, paf::Paf>,
     aliases: Vec<i16>,
     names: ItemNameWords,
-    chara_names: CharaNameWords,
     descriptions: ItemDescriptions,
 
     details: ItemDescriptions,
@@ -167,7 +164,6 @@ impl CampItemsPage {
             members,
             aliases,
             names: ItemNameWords::load(source, build)?,
-            chara_names: CharaNameWords::load(source, build)?,
             descriptions: ItemDescriptions::load(source, build)?,
             details: ItemDescriptions::load_member(source, build, 1, 10)?,
             tactics_names: ItemDescriptions::load_member(source, build, 1, 3)?,
@@ -1577,7 +1573,14 @@ fn draw_item_use(
             };
             let style = item_window_draw::camp_text_style(name_object.scale);
             let metrics = SpacingTable::new(font);
-            let words = source.chara_names.words(target.character as u16);
+            let enemy_window = text
+                .window(CampWindowKey::UseEnemy(slot as u8))
+                .filter(|state| state.subject == target.character);
+            // The name the window's update looked up for this enemy.
+            let words = enemy_window
+                .and_then(|state| state.words(4))
+                .map(<[u16]>::to_vec)
+                .unwrap_or_default();
             let laid = if child.all {
                 source
                     .label(19)
@@ -1597,10 +1600,7 @@ fn draw_item_use(
                 )
             });
             // The window's object-4 message as the engine's text pool left it.
-            let enemy_text = text
-                .window(CampWindowKey::UseEnemy(slot as u8))
-                .filter(|state| state.subject == target.character)
-                .map(|state| state.window.message(4));
+            let enemy_text = enemy_window.map(|state| state.window.message(4));
             let start = items.len();
             if child.all {
                 draw_packet_pooled(

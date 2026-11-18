@@ -1839,6 +1839,25 @@ pub struct CampWindowState {
     pub window: crate::message::text_pool::CampWindowText,
 }
 
+impl CampWindowState {
+    /// The words the last text update wrote to `object` (a name), up to
+    /// their terminator.
+    #[must_use]
+    pub fn words(&self, object: u8) -> Option<&[u16]> {
+        self.ops.iter().rev().find_map(|op| match op {
+            crate::message::text_pool::CampMsgOp::Words {
+                object: written,
+                words: Some(words),
+                ..
+            } if *written == object => {
+                let end = words.iter().position(|&word| word == 0);
+                Some(&words[..end.unwrap_or(words.len())])
+            }
+            _ => None,
+        })
+    }
+}
+
 /// The Camp windows' message bookkeeping: the window manager's id bitmap and,
 /// per window the port keeps that makes message-object text, its ids and slots.
 /// Published to the drawing side, which leaves out what the pool refused.
