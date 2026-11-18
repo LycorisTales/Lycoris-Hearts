@@ -240,6 +240,25 @@ impl TacticsPresentationHost for AnalysisBridge<'_> {
     }
 }
 
+/// FrameIn only lays out its windows; it sends no window commands.
+struct FrameInBridge<'a> {
+    world: &'a World,
+}
+impl TacticsPresentationHost for FrameInBridge<'_> {
+    fn wide(&self) -> bool {
+        self.world.display_option().widescreen()
+    }
+    fn paf(&mut self, member: u16) -> io::Result<Arc<lycoris_formats::paf::Paf>> {
+        self.world.battle_revised_paf_member(0x18, member)
+    }
+    fn paf_offset(&mut self, member: u16) -> io::Result<i16> {
+        self.world.battle_tactics_paf_offset(member)
+    }
+    fn execute(&mut self, _command: TacticsWindowCommand) -> io::Result<()> {
+        Err(invalid("tactics FrameIn sent a window command"))
+    }
+}
+
 impl World {
     /// The chosen layout's raw Kods alias, whose low signed halfword is the X
     /// offset. No second table, or nothing loaded, gives zero.
@@ -267,27 +286,19 @@ impl World {
         Ok(kods.raw(selected, true)? as i16)
     }
     pub(super) fn battle_analysis_window_message(&mut self, message: u32) -> io::Result<i32> {
-        self.battle_analysis_window_message_with_scripts(&mut NoAssets, None, message)
+        self.battle_analysis_window_message_with_assets(&mut NoAssets, message)
     }
-    /// Message 1 constructs the manager and pauses the battle menu, which
-    /// finishes a showing banter line. Finishing it stops that line's mode-13
-    /// script through the global script owner, so the caller supplies the
-    /// live interpreter. Setting the parameter only stores the subject.
-    pub(super) fn battle_analysis_window_message_with_scripts(
+    /// Message 1 only creates the window; its own Init Run pauses the battle
+    /// menu. Setting the parameter only stores the subject.
+    pub(super) fn battle_analysis_window_message_with_assets(
         &mut self,
         assets: &mut dyn EventAssets,
-        interpreter: Option<&mut Interpreter>,
         message: u32,
     ) -> io::Result<i32> {
         if message == 1 {
             if self.battle.presentation.analysis.is_none() {
-                self.battle_delete_showing_conversation(assets, interpreter, true)?;
-                self.set_battle_menu_pause(true, 1, 4)?;
-                let mut manager = AnalysisWindowManager::default();
-                manager.paused = true;
-                manager.result = 0;
-                self.battle.presentation.analysis = Some(manager);
-                self.battle.presentation.analysis_result = 0;
+                self.battle.presentation.analysis = Some(AnalysisWindowManager::default());
+                self.battle.presentation.analysis_result = -1;
             }
             return Ok(self.messages.obi_window_result);
         }
@@ -300,10 +311,14 @@ impl World {
             self.battle.presentation.analysis_result = -1;
             return Ok(self.messages.obi_window_result);
         }
-        if message == 12 {
-            if let Some(manager) = self.battle.presentation.analysis.as_mut() {
-                manager.frame_out();
-            }
+        if message == 12
+            && self
+                .battle
+                .presentation
+                .analysis
+                .as_mut()
+                .is_some_and(AnalysisWindowManager::frame_out)
+        {
             self.set_battle_menu_pause(false, 0, 4)?;
         }
         let Some(manager) = self.battle.presentation.analysis.as_mut() else {
@@ -317,21 +332,90 @@ impl World {
             5 => self.messages.obi_window_result = manager.result,
             8 => manager.stopped = true,
             9 => manager.stopped = false,
-            10 | 11 => {
-                manager.pending_frame = true;
-                manager.framing = true;
-            }
+            // Analyze's Restart does nothing; only FrameIn frames it in.
+            11 => manager.request_frame_in(),
             12 => {}
             13 => {
-                self.messages.obi_window_result = i32::from(manager.shown)
-                    | (i32::from(manager.stopped) << 1)
-                    | (i32::from(manager.pending_frame) << 2)
+                self.messages.obi_window_result =
+                    i32::from(manager.shown) | (i32::from(manager.stopped) << 1)
             }
             _ => {}
         }
-        self.battle.presentation.analysis_result = manager.result;
+        if message == 11 {
+            // FrameIn runs inside the message, even for a stopped window.
+            let sync = self.battle.presentation.sync();
+            self.take_battle_analysis_frame_in(assets, sync)?;
+        }
+        if let Some(manager) = self.battle.presentation.analysis.as_ref() {
+            self.battle.presentation.analysis_result = manager.result;
+        }
         self.messages.windows.result = self.messages.obi_window_result;
         Ok(self.messages.obi_window_result)
+    }
+
+    /// The data battle menu windows build from: the battle tables and the
+    /// window layouts in PAF slot 0x18.
+    fn battle_window_data_ready(&self) -> bool {
+        self.battle.tables.is_some() && self.script_sprites.prepared_paf(0x18).is_some()
+    }
+
+    /// Takes a waiting Analyze FrameIn once the window has loaded and its
+    /// data is in, whether or not the window is stopped.
+    fn take_battle_analysis_frame_in(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+    ) -> io::Result<()> {
+        if !self.battle_window_data_ready()
+            || !self
+                .battle
+                .presentation
+                .analysis
+                .as_ref()
+                .is_some_and(|manager| {
+                    manager.pending_frame() && manager.stage == WindowStage::Loaded
+                })
+        {
+            return Ok(());
+        }
+        let Some(mut manager) = self.battle.presentation.analysis.take() else {
+            return Ok(());
+        };
+        let result = (|| {
+            let facts = self.battle_analysis_facts(manager.character, manager.instance)?;
+            let tables = self.battle_effect_tables()?;
+            manager.admit(
+                tables.battle_window_native.clone(),
+                tables.battle_window_text.clone(),
+            )?;
+            let own_status = u8::from(manager.shown) | (u8::from(manager.stopped) << 1);
+            manager.frame_in(
+                facts,
+                sync,
+                &mut AnalysisBridge {
+                    world: self,
+                    assets,
+                    own_status,
+                },
+            )
+        })();
+        self.battle.presentation.analysis_result = manager.result;
+        self.battle.presentation.analysis = Some(manager);
+        result
+    }
+
+    /// Takes a FrameOut that waited for the window to load.
+    fn retry_battle_analysis_frame_out(&mut self) -> io::Result<()> {
+        if self
+            .battle
+            .presentation
+            .analysis
+            .as_mut()
+            .is_some_and(|manager| manager.frame == WindowFrame::PendingOut && manager.frame_out())
+        {
+            self.set_battle_menu_pause(false, 0, 4)?;
+        }
+        Ok(())
     }
     pub(super) fn battle_analysis_window_parameter(
         &mut self,
@@ -417,7 +501,12 @@ impl World {
         assets: &mut dyn EventAssets,
         pad: crate::pad::Ps2PadState,
         sync: f32,
+        interpreter: Option<&mut Interpreter>,
     ) -> io::Result<()> {
+        // A waiting FrameIn or FrameOut is retried before a stopped window
+        // returns.
+        self.take_battle_analysis_frame_in(assets, sync)?;
+        self.retry_battle_analysis_frame_out()?;
         let Some(mut manager) = self.battle.presentation.analysis.take() else {
             return Ok(());
         };
@@ -425,21 +514,47 @@ impl World {
             if manager.stopped {
                 return Ok(());
             }
-            let facts = self.battle_analysis_facts(manager.character, manager.instance)?;
             let own_status = u8::from(manager.shown) | (u8::from(manager.stopped) << 1);
+            match manager.stage {
+                WindowStage::Init => {
+                    // Init pauses the battle menu, which finishes a showing
+                    // banter line through the script owner.
+                    self.battle_delete_showing_conversation(assets, interpreter, true)?;
+                    self.set_battle_menu_pause(true, own_status, 4)?;
+                    manager.paused = true;
+                    manager.result = 0;
+                    manager.stage = WindowStage::Loading;
+                    return Ok(());
+                }
+                WindowStage::Loading => {
+                    if self.battle_window_data_ready() {
+                        let facts =
+                            self.battle_analysis_facts(manager.character, manager.instance)?;
+                        let tables = self.battle_effect_tables()?;
+                        manager.admit(
+                            tables.battle_window_native.clone(),
+                            tables.battle_window_text.clone(),
+                        )?;
+                        manager.load(
+                            facts,
+                            sync,
+                            &mut AnalysisBridge {
+                                world: self,
+                                assets,
+                                own_status,
+                            },
+                        )?;
+                    }
+                    return Ok(());
+                }
+                WindowStage::Loaded => {}
+            }
+            let facts = self.battle_analysis_facts(manager.character, manager.instance)?;
             let mut host = AnalysisBridge {
                 world: self,
                 assets,
                 own_status,
             };
-            if manager.pending_frame {
-                let tables = host.world.battle_effect_tables()?;
-                manager.admit(
-                    tables.battle_window_native.clone(),
-                    tables.battle_window_text.clone(),
-                )?;
-                manager.frame_in(facts, sync, &mut host)?;
-            }
             manager.run(facts, pad.pressed, sync, &mut host)
         })();
         self.battle.presentation.analysis_result = manager.result;
@@ -492,10 +607,14 @@ impl World {
             self.battle.presentation.tactics_result = -1;
             return Ok(self.messages.obi_window_result);
         }
-        if message == 12 {
-            if let Some(manager) = self.battle.presentation.tactics.as_mut() {
-                manager.frame_out();
-            }
+        if message == 12
+            && self
+                .battle
+                .presentation
+                .tactics
+                .as_mut()
+                .is_some_and(TacticsWindowManager::frame_out)
+        {
             self.set_battle_tactics_pause(false, 0)?;
         }
         let Some(manager) = self.battle.presentation.tactics.as_mut() else {
@@ -510,21 +629,68 @@ impl World {
             8 => manager.stopped = true,
             9 => manager.stopped = false,
             10 => manager.restart(),
-            11 => {
-                manager.pending_frame = true;
-                manager.framing = true;
-            }
+            11 => manager.request_frame_in(),
             12 => {}
             13 => {
-                self.messages.obi_window_result = i32::from(manager.shown)
-                    | (i32::from(manager.stopped) << 1)
-                    | (i32::from(manager.pending_frame) << 2)
+                self.messages.obi_window_result =
+                    i32::from(manager.shown) | (i32::from(manager.stopped) << 1)
             }
             _ => manager.request(message),
         }
-        self.battle.presentation.tactics_result = manager.result;
+        if message == 11 {
+            // FrameIn runs inside the message, even for a stopped window.
+            let sync = self.battle.presentation.sync();
+            self.take_battle_tactics_frame_in(sync)?;
+        }
+        if let Some(manager) = self.battle.presentation.tactics.as_ref() {
+            self.battle.presentation.tactics_result = manager.result;
+        }
         self.messages.windows.result = self.messages.obi_window_result;
         Ok(self.messages.obi_window_result)
+    }
+
+    /// Takes a waiting FrameIn once the window has loaded and its data is
+    /// in, whether or not the window is stopped.
+    fn take_battle_tactics_frame_in(&mut self, sync: f32) -> io::Result<()> {
+        if !self.battle_window_data_ready()
+            || !self
+                .battle
+                .presentation
+                .tactics
+                .as_ref()
+                .is_some_and(|manager| {
+                    manager.pending_frame() && manager.stage == WindowStage::Loaded
+                })
+        {
+            return Ok(());
+        }
+        let Some(mut manager) = self.battle.presentation.tactics.take() else {
+            return Ok(());
+        };
+        let result = (|| {
+            let facts = self.battle_tactics_frame_in_facts(&manager.party_rows())?;
+            let tables = self.battle_effect_tables()?;
+            manager.admit_descriptors(tables.battle_window_descriptors.clone())?;
+            manager.admit_text(tables.battle_window_text.clone());
+            manager.admit_native(tables.battle_window_native.clone())?;
+            manager.frame_in(&facts, sync, &mut FrameInBridge { world: &*self })
+        })();
+        self.battle.presentation.tactics = Some(manager);
+        result
+    }
+
+    /// Takes a FrameOut that waited for the window to load.
+    fn retry_battle_tactics_frame_out(&mut self) -> io::Result<()> {
+        if self
+            .battle
+            .presentation
+            .tactics
+            .as_mut()
+            .is_some_and(|manager| manager.frame == WindowFrame::PendingOut && manager.frame_out())
+        {
+            self.set_battle_tactics_pause(false, 0)?;
+        }
+        Ok(())
     }
 
     fn set_battle_tactics_pause(&mut self, pause: bool, own_status: u8) -> io::Result<()> {
@@ -724,6 +890,71 @@ impl World {
         })
     }
 
+    /// The facts FrameIn reads: the hero's number, the hit counter and the
+    /// party rows. None of them need the script owner.
+    fn battle_tactics_frame_in_facts(
+        &self,
+        previous: &[TacticsCharacterRow],
+    ) -> io::Result<TacticsWindowFacts> {
+        let seed = self
+            .session_seed
+            .as_ref()
+            .ok_or_else(|| invalid("battle window requires persistent config and people"))?;
+        let mut facts = TacticsWindowFacts::default();
+        let runtime = self.battle.runtime.as_ref();
+        facts.hero_character = seed.state.config.current_character();
+        if let Some(counter_hero) = self.battle.characters.iter().find(|c| c.controlled_hero) {
+            facts.hit_count = counter_hero
+                .target
+                .and_then(|id| self.battle.character(id))
+                .map_or(0, |target| target.action.damage_chain as i32);
+            facts.hit_counter_eligible = runtime.is_some_and(|runtime| {
+                counter_hero.action.damage_to_target_time == runtime.elapsed()
+            });
+        }
+        let mut party = Vec::new();
+        if !previous.is_empty() {
+            for old in previous {
+                party.push(self.battle_tactics_row(
+                    BattleId {
+                        number: u32::from(old.character),
+                        instance: u32::from(old.instance),
+                    },
+                    Some(*old),
+                )?);
+            }
+        } else if let Some(runtime) = runtime {
+            for number in seed
+                .state
+                .config
+                .party()
+                .into_iter()
+                .take(4)
+                .filter(|number| *number != 0)
+            {
+                for order in
+                    runtime.setup().orders().iter().filter(|order| {
+                        order.flags.team() == 0 && order.character == u32::from(number)
+                    })
+                {
+                    let identity = BattleId::from(*order);
+                    let old = previous.iter().copied().find(|row| {
+                        u32::from(row.character) == identity.number
+                            && u32::from(row.instance) == identity.instance
+                    });
+                    party.push(self.battle_tactics_row(identity, old)?);
+                }
+            }
+        }
+        if party.len() > 4 {
+            return Err(invalid("battle window native party exceeds four rows"));
+        }
+        for (slot, row) in party.into_iter().enumerate() {
+            facts.party[slot] = Some(row);
+        }
+        Ok(facts)
+    }
+
     fn battle_tactics_facts(
         &self,
         interpreter: &Interpreter,
@@ -734,7 +965,7 @@ impl World {
             .session_seed
             .as_ref()
             .ok_or_else(|| invalid("battle window requires persistent config and people"))?;
-        let mut facts = TacticsWindowFacts::default();
+        let mut facts = self.battle_tactics_frame_in_facts(previous)?;
         let runtime = self.battle.runtime.as_ref();
         facts.quit = runtime.is_none_or(|runtime| runtime.phase() != BattlePhase::BattleLoop);
         let heroes: Vec<_> = self
@@ -746,17 +977,7 @@ impl World {
         let hero = heroes.first().copied();
         facts.hero = hero.map(|c| c.actor);
         facts.hero_live = hero.is_some();
-        facts.hero_character = seed.state.config.current_character();
         facts.hero_leader = hero.is_some_and(|c| c.leader);
-        if let Some(counter_hero) = self.battle.characters.iter().find(|c| c.controlled_hero) {
-            facts.hit_count = counter_hero
-                .target
-                .and_then(|id| self.battle.character(id))
-                .map_or(0, |target| target.action.damage_chain as i32);
-            facts.hit_counter_eligible = runtime.is_some_and(|runtime| {
-                counter_hero.action.damage_to_target_time == runtime.elapsed()
-            });
-        }
         facts.analysis_result = self.battle.presentation.analysis_result;
         facts.active_formation = hero
             .and_then(|c| self.battle.formations.manager(c.actor))
@@ -820,46 +1041,6 @@ impl World {
                 heroes.len() == 1 && facts.can_tactics && heroes[0].volty.value >= metadata.cost
             });
         }
-        let mut party = Vec::new();
-        if !previous.is_empty() {
-            for old in previous {
-                party.push(self.battle_tactics_row(
-                    BattleId {
-                        number: u32::from(old.character),
-                        instance: u32::from(old.instance),
-                    },
-                    Some(*old),
-                )?);
-            }
-        } else if let Some(runtime) = runtime {
-            for number in seed
-                .state
-                .config
-                .party()
-                .into_iter()
-                .take(4)
-                .filter(|number| *number != 0)
-            {
-                for order in
-                    runtime.setup().orders().iter().filter(|order| {
-                        order.flags.team() == 0 && order.character == u32::from(number)
-                    })
-                {
-                    let identity = BattleId::from(*order);
-                    let old = previous.iter().copied().find(|row| {
-                        u32::from(row.character) == identity.number
-                            && u32::from(row.instance) == identity.instance
-                    });
-                    party.push(self.battle_tactics_row(identity, old)?);
-                }
-            }
-        }
-        if party.len() > 4 {
-            return Err(invalid("battle window native party exceeds four rows"));
-        }
-        for (slot, row) in party.into_iter().enumerate() {
-            facts.party[slot] = Some(row);
-        }
         facts.hero_target = hero
             .and_then(|hero| hero.target)
             .and_then(|id| self.battle.character(id))
@@ -895,13 +1076,33 @@ impl World {
         sync: f32,
         interpreter: &mut Interpreter,
     ) -> io::Result<()> {
-        self.run_battle_analysis_window(assets, pad, sync)?;
+        self.run_battle_analysis_window(assets, pad, sync, Some(&mut *interpreter))?;
+        // A waiting FrameIn or FrameOut is retried before a stopped window
+        // returns.
+        self.take_battle_tactics_frame_in(sync)?;
+        self.retry_battle_tactics_frame_out()?;
         let Some(mut manager) = self.battle.presentation.tactics.take() else {
             return Ok(());
         };
         let result = (|| {
             if manager.stopped {
                 return Ok(());
+            }
+            match manager.stage {
+                // Init closes the result; the rest of its state is the
+                // manager's starting state.
+                WindowStage::Init => {
+                    manager.result = -1;
+                    manager.stage = WindowStage::Loading;
+                    return Ok(());
+                }
+                WindowStage::Loading => {
+                    if self.battle_window_data_ready() {
+                        manager.stage = WindowStage::Loaded;
+                    }
+                    return Ok(());
+                }
+                WindowStage::Loaded => {}
             }
             if self.battle.tables.is_none() {
                 return Ok(());
@@ -915,13 +1116,6 @@ impl World {
                 interpreter,
                 own_status,
             };
-            if manager.pending_frame {
-                let tables = host.world.battle_effect_tables()?;
-                manager.admit_descriptors(tables.battle_window_descriptors.clone())?;
-                manager.admit_text(tables.battle_window_text.clone());
-                manager.admit_native(tables.battle_window_native.clone())?;
-                manager.frame_in(&facts, sync, &mut host)?;
-            }
             let (_, repeated) = host.world.messages.windows.current_save_load_pad();
             manager.run(&facts, pad.pressed, repeated, sync, &mut host)
         })();

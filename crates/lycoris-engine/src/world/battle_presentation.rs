@@ -1447,9 +1447,9 @@ impl World {
     }
 
     /// Analysis Ball, special effect SE 0x7B: message 0x3ED to window 0x15,
-    /// then window 4 Start, SetParam and FrameIn. Start's window init
-    /// finishes a showing banter line, which needs the script
-    /// owner; the effect flush hands in its interpreter when it has one.
+    /// then window 4 Start, SetParam and FrameIn. The window's own Init Run
+    /// later pauses the battle menu and finishes a showing banter line; the
+    /// FrameIn completes once the window has loaded.
     pub(super) fn battle_analyze_effect(
         &mut self,
         assets: &mut dyn EventAssets,

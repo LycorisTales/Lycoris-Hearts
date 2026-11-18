@@ -113,7 +113,10 @@ fn facts() -> TacticsWindowFacts {
     }
 }
 fn start(facts: &TacticsWindowFacts) -> (TacticsWindowManager, Host) {
-    let mut manager = TacticsWindowManager::default();
+    let mut manager = TacticsWindowManager {
+        stage: WindowStage::Loaded,
+        ..Default::default()
+    };
     manager.admit_descriptors(descriptors()).unwrap();
     let mut host = Host::default();
     manager.frame_in(facts, 1.0, &mut host).unwrap();
@@ -678,4 +681,56 @@ fn quit_closes_child_and_releases_the_owned_pause_once() {
     assert!(!manager.paused);
     assert!(manager.menu.is_none());
     assert!(manager.info.is_none());
+}
+#[test]
+fn frame_in_request_opens_the_result_and_skips_a_window_already_framed_in() {
+    let mut fresh = TacticsWindowManager {
+        stopped: true,
+        ..Default::default()
+    };
+    fresh.request_frame_in();
+    assert_eq!(fresh.result, 0);
+    assert!(fresh.framing && fresh.pending_frame());
+
+    let (mut manager, _) = start(&facts());
+    assert_eq!(manager.frame, WindowFrame::In);
+    manager.result = -1;
+    manager.request_frame_in();
+    assert_eq!(manager.result, 0);
+    assert_eq!(manager.frame, WindowFrame::In);
+}
+#[test]
+fn frame_out_of_a_window_framed_out_or_restarted_does_nothing() {
+    let mut loading = TacticsWindowManager::default();
+    assert!(!loading.frame_out());
+    assert_eq!(loading.frame, WindowFrame::PendingOut);
+    loading.stage = WindowStage::Loaded;
+    assert!(loading.frame_out());
+    assert_eq!(loading.frame, WindowFrame::Out);
+
+    let (mut manager, _) = start(&facts());
+    assert!(manager.frame_out());
+    assert_eq!(manager.result, -1);
+    manager.result = 0;
+    assert!(!manager.frame_out());
+    assert_eq!(manager.result, 0);
+
+    let (mut restarted, _) = start(&facts());
+    restarted.restart();
+    assert!(!restarted.frame_out());
+    assert!(restarted.framing);
+    assert_eq!(restarted.result, 0);
+}
+#[test]
+fn frame_in_leaves_a_hidden_window_hidden() {
+    let mut manager = TacticsWindowManager {
+        shown: false,
+        ..Default::default()
+    };
+    manager.admit_descriptors(descriptors()).unwrap();
+    manager
+        .frame_in(&facts(), 1.0, &mut Host::default())
+        .unwrap();
+    assert!(!manager.shown);
+    assert!(manager.party.is_some());
 }

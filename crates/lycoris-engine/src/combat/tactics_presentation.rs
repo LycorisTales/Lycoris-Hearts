@@ -874,6 +874,31 @@ impl MenuWindow {
     }
 }
 
+/// A battle menu window's FrameIn/FrameOut state.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WindowFrame {
+    /// No FrameIn or FrameOut yet.
+    #[default]
+    Initial,
+    /// A FrameIn waits for the window to load and for its sources.
+    Waiting,
+    In,
+    /// Framed out, or restarted.
+    Out,
+    /// A FrameOut waits for the window to load.
+    PendingOut,
+}
+
+/// A battle menu window's own start: one Init Run, then Loading Runs until
+/// its data is in. The window logic runs only once it has loaded.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WindowStage {
+    Init,
+    Loading,
+    #[default]
+    Loaded,
+}
+
 /// The manager's state and mutable PAF cursors are checkpoint-owned. Source
 /// descriptor bytes include the camp window data and direction masks.
 #[serde_with::serde_as]
@@ -886,7 +911,10 @@ pub struct TacticsWindowManager {
     pub shown: bool,
     pub stopped: bool,
     pub framing: bool,
-    pub pending_frame: bool,
+    #[serde(default)]
+    pub frame: WindowFrame,
+    #[serde(default)]
+    pub stage: WindowStage,
     pub selected: i32,
     pub recipient: Option<TacticsCharacterRow>,
     pub marker: Option<TacticsCharacterRow>,
@@ -948,7 +976,8 @@ impl Default for TacticsWindowManager {
             shown: true,
             stopped: false,
             framing: false,
-            pending_frame: false,
+            frame: WindowFrame::Initial,
+            stage: WindowStage::Init,
             selected: -1,
             recipient: None,
             marker: None,
@@ -1088,6 +1117,23 @@ impl TacticsWindowManager {
             _ => {}
         }
     }
+    /// A FrameIn waiting for the window's sources.
+    pub fn pending_frame(&self) -> bool {
+        self.frame == WindowFrame::Waiting
+    }
+    /// FrameIn (message 11) opens a closed result at 0. A window already
+    /// framed in takes nothing more; otherwise the frame-in waits only for
+    /// the battle sources, not for a stopped window.
+    pub fn request_frame_in(&mut self) {
+        if self.result == -1 {
+            self.result = 0;
+        }
+        self.framing = true;
+        if self.frame != WindowFrame::In {
+            self.frame = WindowFrame::Waiting;
+        }
+    }
+    /// Frame-in leaves the show mode alone; only Show/Hide change it.
     pub fn frame_in(
         &mut self,
         facts: &TacticsWindowFacts,
@@ -1099,9 +1145,8 @@ impl TacticsWindowManager {
         }
         self.result = 0;
         self.last_sync = sync;
-        self.shown = true;
         self.framing = true;
-        self.pending_frame = false;
+        self.frame = WindowFrame::In;
         self.source_party = facts.party.iter().flatten().copied().collect();
         let created_party = self.party.is_none();
         if created_party {
@@ -1166,14 +1211,28 @@ impl TacticsWindowManager {
     /// and announce leave. The party's delete removes its three icons and
     /// plays exit 0x48; announce frame-out plays 0x22 and clears its time.
     /// FrameIn (message 11, when the camp ends) recreates the party window.
+    /// Restart also drops a FrameIn still waiting for its sources, so no
+    /// party window opens during the camp.
     pub fn restart(&mut self) {
         self.party_icons = std::array::from_fn(|_| None);
         self.party_entry_pending = false;
         self.retire(MenuSlot::Party);
         self.retire(MenuSlot::Announce);
         self.announce_time = f32::MAX;
+        self.frame = WindowFrame::Out;
     }
-    pub fn frame_out(&mut self) {
+    /// FrameOut (message 12). A window already framed out or restarted
+    /// takes nothing, and one still loading keeps the FrameOut for its Run;
+    /// the return says whether the frame-out ran.
+    pub fn frame_out(&mut self) -> bool {
+        if self.frame == WindowFrame::Out {
+            return false;
+        }
+        if self.stage != WindowStage::Loaded {
+            self.frame = WindowFrame::PendingOut;
+            return false;
+        }
+        self.frame = WindowFrame::Out;
         self.retire_menu();
         self.retire(MenuSlot::Comment);
         self.retire(MenuSlot::Party);
@@ -1195,9 +1254,9 @@ impl TacticsWindowManager {
         self.cursor_cost = 0;
         self.result = -1;
         self.framing = false;
-        self.pending_frame = false;
         self.item_request = false;
         self.formation_request = false;
+        true
     }
     pub fn item_count(&self) -> usize {
         self.menu.as_ref().map_or(0, |menu| menu.rows.len())
@@ -2486,7 +2545,8 @@ impl TacticsWindowManager {
             u32::from(self.shown),
             u32::from(self.stopped),
             u32::from(self.framing),
-            u32::from(self.pending_frame),
+            self.frame as u32,
+            self.stage as u32,
             self.selected as u32,
             u32::from(self.item_request),
             u32::from(self.formation_request),
@@ -2744,7 +2804,10 @@ pub struct AnalysisWindowManager {
     pub shown: bool,
     pub stopped: bool,
     pub framing: bool,
-    pub pending_frame: bool,
+    #[serde(default)]
+    pub frame: WindowFrame,
+    #[serde(default)]
+    pub stage: WindowStage,
     pub paused: bool,
     pub dismiss_guard: f32,
     data: Option<MenuWindow>,
@@ -2767,7 +2830,8 @@ impl Default for AnalysisWindowManager {
             shown: true,
             stopped: false,
             framing: false,
-            pending_frame: false,
+            frame: WindowFrame::Initial,
+            stage: WindowStage::Init,
             paused: false,
             dismiss_guard: 0.0,
             data: None,
@@ -2800,14 +2864,67 @@ impl AnalysisWindowManager {
         self.character = character;
         self.instance = instance;
     }
-    pub fn frame_out(&mut self) {
+    /// A FrameIn waiting for the window's sources.
+    pub fn pending_frame(&self) -> bool {
+        self.frame == WindowFrame::Waiting
+    }
+    /// FrameIn (message 11) opens a closed result at 0. A window already
+    /// framed in takes nothing more; otherwise the frame-in waits only for
+    /// the battle sources, not for a stopped window.
+    pub fn request_frame_in(&mut self) {
+        if self.result == -1 {
+            self.result = 0;
+        }
+        self.framing = true;
+        if self.frame != WindowFrame::In {
+            self.frame = WindowFrame::Waiting;
+        }
+    }
+    /// FrameOut (message 12). A window already framed out takes nothing,
+    /// and one still loading keeps the FrameOut for its Run; the return says
+    /// whether the frame-out ran.
+    pub fn frame_out(&mut self) -> bool {
+        if self.frame == WindowFrame::Out {
+            return false;
+        }
+        if self.stage != WindowStage::Loaded {
+            self.frame = WindowFrame::PendingOut;
+            return false;
+        }
+        self.frame = WindowFrame::Out;
         self.retire_data();
         self.hint = None;
         self.facts = None;
         self.framing = false;
-        self.pending_frame = false;
         self.paused = false;
         self.result = -1;
+        true
+    }
+    /// The Loading Run: a live subject gets its pause window before any
+    /// FrameIn, and the window has loaded.
+    pub fn load(
+        &mut self,
+        facts: Option<AnalysisDataFrame>,
+        sync: f32,
+        host: &mut impl TacticsPresentationHost,
+    ) -> io::Result<()> {
+        self.last_sync = sync;
+        if self.hint.is_none()
+            && facts.is_some_and(|facts| facts.row.actor.is_some() && facts.row.hp != 0)
+        {
+            if self.native.len() != 0x10a8 {
+                return Err(invalid("Analyze native source was not admitted"));
+            }
+            self.hint = Some(MenuWindow::new(
+                TacticsPanel::Comment,
+                Vec::new(),
+                0,
+                sync,
+                host,
+            )?);
+        }
+        self.stage = WindowStage::Loaded;
+        Ok(())
     }
     pub fn admit(&mut self, native: Arc<[u8]>, text: BTreeMap<u16, Arc<[u8]>>) -> io::Result<()> {
         if native.len() != 0x10a8 {
@@ -2824,7 +2941,8 @@ impl AnalysisWindowManager {
         host: &mut impl TacticsPresentationHost,
     ) -> io::Result<()> {
         self.last_sync = sync;
-        self.pending_frame = false;
+        // Framed in even when the subject is gone and the windows clear.
+        self.frame = WindowFrame::In;
         let Some(facts) = facts.filter(|facts| facts.row.actor.is_some() && facts.row.hp != 0)
         else {
             return self.clear(host);
@@ -2856,7 +2974,6 @@ impl AnalysisWindowManager {
             self.facts = Some(facts);
             self.dismiss_guard = 60.0;
         }
-        self.shown = true;
         self.framing = true;
         self.result = 0;
         Ok(())
@@ -2866,7 +2983,6 @@ impl AnalysisWindowManager {
         self.hint = None;
         self.facts = None;
         self.framing = false;
-        self.pending_frame = false;
         if self.paused {
             host.execute(TacticsWindowCommand::Pause(false))?;
             self.paused = false;
@@ -3005,7 +3121,8 @@ impl AnalysisWindowManager {
             u32::from(self.shown),
             u32::from(self.stopped),
             u32::from(self.framing),
-            u32::from(self.pending_frame),
+            self.frame as u32,
+            self.stage as u32,
             u32::from(self.paused),
             self.dismiss_guard.to_bits(),
             self.last_sync.to_bits(),

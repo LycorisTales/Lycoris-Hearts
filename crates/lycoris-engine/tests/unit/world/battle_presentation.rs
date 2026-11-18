@@ -506,7 +506,7 @@ fn the_battle_tutorial_window_words_reach_each_battle_manager() -> io::Result<()
         .tactics
         .as_ref()
         .expect("tactics open");
-    assert!(tactics.framing && tactics.pending_frame);
+    assert!(tactics.framing && tactics.pending_frame());
     // The later 1B 5 query on 0x15 answers the manager's own result word.
     let result = world.battle_window_message(0x15, 5)?;
     assert_eq!(result, world.battle.presentation.tactics_result);
