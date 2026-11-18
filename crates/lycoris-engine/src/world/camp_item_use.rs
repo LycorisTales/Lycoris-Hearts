@@ -812,6 +812,7 @@ pub struct BattleCampTarget {
     pub actor: Option<ActorId>,
     pub character: u32,
     pub instance: u16,
+    /// For an enemy, the record variant its name row is matched with.
     pub model_variant: u8,
     pub enemy: bool,
 }
@@ -2183,7 +2184,8 @@ impl World {
                     actor: Some(target.actor),
                     character: target.order.character,
                     instance: target.order.instance as u16,
-                    model_variant: target.order.flags.model_variant(),
+                    // The enemy's name row is chosen by its record variant.
+                    model_variant: target.order.flags.enemy_variant(),
                     enemy: true,
                 },
                 CampUseLife {
