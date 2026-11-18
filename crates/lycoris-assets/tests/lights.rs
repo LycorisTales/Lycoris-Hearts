@@ -290,5 +290,27 @@ fn static_dependencies_handle_forward_targets_children_and_cycles() -> std::io::
         .ok_or_else(|| std::io::Error::other("missing evaluated scaled light"))?
         .world;
     assert_eq!(unscaled, aimed);
+    // A lens flare and a hemisphere node sit under their parent.
+    for kind in [0x1E, 0x21] {
+        let placed = node(kind, 2, [0., 2., 0.]);
+        let tree = Tree {
+            flags: 0,
+            commands: vec![],
+            nodes: [&root, &light, &target, &placed]
+                .into_iter()
+                .map(|data| Node {
+                    offset: 0,
+                    data,
+                    name: None,
+                })
+                .collect(),
+        };
+        let evaluated = evaluate_tree(&tree, &segments, runtime, ScaleFlagMode::ForceInherit, 4)?;
+        let world = evaluated[3]
+            .ok_or_else(|| std::io::Error::other(format!("node type {kind:#x} unresolved")))?
+            .world;
+        assert!((world[0][3] - 5.).abs() < 1e-5, "type {kind:#x}");
+        assert!((world[1][3] - 2.).abs() < 1e-5, "type {kind:#x}");
+    }
     Ok(())
 }
