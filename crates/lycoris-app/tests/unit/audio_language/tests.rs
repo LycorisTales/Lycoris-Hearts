@@ -261,9 +261,18 @@ fn the_plan_sends_the_other_language_to_the_other_source() {
         !plan.uses_other(3, 30201025),
         "an unlabelled line stays English"
     );
+    // Ridley's chants are Japanese in Mixed, English in Mixed-Inverse.
+    const CHANT: u32 = 90401005;
+    assert!(plan.uses_other(3, CHANT));
+    let inverse = AudioSettings {
+        voice_mix: VoiceMix::MixedInverse,
+        ..AudioSettings::default()
+    };
+    assert!(!voice_plan(&inverse, AudioLanguage::English).uses_other(3, CHANT));
     // An UNDUB game speaks Japanese itself: Jack's English is the other disc's.
     let plan = voice_plan(&mixed, AudioLanguage::Japanese);
     assert!(plan.uses_other(1, jack.into()) && !plan.uses_other(1, zane.into()));
+    assert!(!plan.uses_other(3, CHANT));
     // Nothing to fetch when everyone speaks the game's own language.
     let whole = AudioSettings::default();
     assert!(!voice_plan(&whole, AudioLanguage::English).any_other());

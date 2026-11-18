@@ -365,13 +365,19 @@ pub fn cast_languages(
 }
 
 /// [`cast_languages`] as the plan a session routes by: a speaker takes the
-/// other source when their language is not the game's own.
+/// other source when their language is not the game's own. In the mixes, the
+/// lines the cast flips take the other source from their speaker.
 pub fn voice_plan(
     settings: &crate::config::AudioSettings,
     active: AudioLanguage,
 ) -> lycoris_formats::voice_cast::VoicePlan {
     let (rows, rest) = cast_languages(settings, active);
-    lycoris_formats::voice_cast::VoicePlan::new(|row| rows[row] != active, rest != active)
+    let plan =
+        lycoris_formats::voice_cast::VoicePlan::new(|row| rows[row] != active, rest != active);
+    match settings.voice_mix {
+        VoiceMix::Mixed | VoiceMix::MixedInverse => plan.with_mix_flips(),
+        VoiceMix::Whole | VoiceMix::Custom => plan,
+    }
 }
 
 /// The voices a recording track after the main one carries.

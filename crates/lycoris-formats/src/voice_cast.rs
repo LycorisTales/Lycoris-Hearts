@@ -12,7 +12,7 @@
 //! speaker.
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt,
     sync::{OnceLock, PoisonError, RwLock},
 };
@@ -37,6 +37,7 @@ pub struct VoiceCast {
     rows: Vec<CastRow>,
     by_character: HashMap<u16, u16>,
     by_line: HashMap<u32, u16>,
+    mix_flipped: HashSet<u32>,
 }
 
 /// Mixed counts Genius with the non-humans (the character's own
@@ -49,6 +50,7 @@ impl VoiceCast {
             rows: Vec::new(),
             by_character: HashMap::new(),
             by_line: HashMap::new(),
+            mix_flipped: HashSet::new(),
         };
         for line in source.lines() {
             let mut fields = line.split('\t');
@@ -85,6 +87,15 @@ impl VoiceCast {
                     {
                         cast.by_line.insert(alias, row);
                     }
+                }
+                Some("M") => {
+                    cast.mix_flipped.extend(
+                        fields
+                            .next()
+                            .unwrap_or("")
+                            .split(',')
+                            .filter_map(|alias| alias.parse::<u32>().ok()),
+                    );
                 }
                 _ => {}
             }
@@ -189,6 +200,13 @@ impl VoiceCast {
             });
         }
         (resolved, refused)
+    }
+
+    /// Whether Mixed and Mixed-Inverse voice sound `alias` of `kind` in the
+    /// other language from its speaker.
+    #[must_use]
+    pub fn mix_flipped(&self, kind: u32, alias: u32) -> bool {
+        kind == STORY_KIND && self.mix_flipped.contains(&alias)
     }
 
     /// Whether Mixed gives this row the humans' language.
@@ -307,6 +325,10 @@ pub struct VoicePlan {
     /// Voices with no cast row stay on the game's own source.
     #[serde(default)]
     rest_own: bool,
+    /// The lines the cast flips in the mixes take the other source from
+    /// their speaker ([`VoiceCast::mix_flipped`]).
+    #[serde(default)]
+    mix_flips: bool,
 }
 
 impl VoicePlan {
@@ -320,6 +342,17 @@ impl VoicePlan {
                 .map(|row| row as u16)
                 .collect(),
             rest_own: !rest_other,
+            mix_flips: false,
+        }
+    }
+
+    /// This plan for Mixed or Mixed-Inverse: the lines the cast flips in the
+    /// mixes take the other source from their speaker.
+    #[must_use]
+    pub fn with_mix_flips(self) -> Self {
+        Self {
+            mix_flips: true,
+            ..self
         }
     }
 
@@ -338,21 +371,22 @@ impl VoicePlan {
     /// ([`set_mod_story_speakers`]), else with the rest.
     #[must_use]
     pub fn uses_other(&self, kind: u32, alias: u32) -> bool {
-        self.routes(cast().speaker_row(kind, alias))
+        self.routes(kind, alias, cast().speaker_row(kind, alias))
     }
 
     /// [`Self::uses_other`] with the mods' story-line speakers given as
     /// `mods` instead of the loaded ones.
     #[must_use]
     pub fn uses_other_with(&self, kind: u32, alias: u32, mods: &ModStorySpeakers) -> bool {
-        self.routes(cast().row_with_mods(kind, alias, mods))
+        self.routes(kind, alias, cast().row_with_mods(kind, alias, mods))
     }
 
-    fn routes(&self, row: Option<usize>) -> bool {
-        match row {
+    fn routes(&self, kind: u32, alias: u32, row: Option<usize>) -> bool {
+        let other = match row {
             Some(row) => self.row_uses_other(row),
             None => self.rest_uses_other(),
-        }
+        };
+        other != (self.mix_flips && cast().mix_flipped(kind, alias))
     }
 
     /// Whether anything at all comes from the other source.
