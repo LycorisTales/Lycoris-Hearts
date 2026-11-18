@@ -7482,6 +7482,9 @@ struct PlannedSubmission {
     /// One-based runtime target this material samples, when named by `MlPs`.
     multipass_target: Option<u8>,
     animation: Option<lycoris_render::map_material::AnimatedBinding>,
+    /// The palette-morph values its material decodes with: the package's
+    /// morph rows and the node's own animation writes.
+    palette: Vec<palette_morph::RecordLiveValue>,
     key: PipelineKey,
     /// The shader flag word, fog included.
     flags: u32,
@@ -7964,6 +7967,7 @@ fn plans_match(left: Option<&PackagePlan>, right: Option<&PackagePlan>) -> bool 
                     && left.tex1_1 == right.tex1_1
                     && left.multipass_target == right.multipass_target
                     && left.animation == right.animation
+                    && left.palette == right.palette
                     && left.key == right.key
                     && left.flags == right.flags
                     && left.tint == right.tint
@@ -8568,8 +8572,6 @@ fn resolve_submission_material<'data>(
             slot.insert(texture::entries(package.bytes, segment, 65536)?)
         }
     };
-    let palette_records =
-        mesh_palette_records(package.node_palette_morphs, submission.mesh, segment.offset);
     library.resolve_animated(
         device,
         queue,
@@ -8583,7 +8585,7 @@ fn resolve_submission_material<'data>(
             reference: binding.reference,
             address,
             palette_morph: package.palette_morph,
-            palette_records: &palette_records,
+            palette_records: &submission.palette,
         },
         package.prepared_materials,
         animated_material_owner_key(item, index, submission.animation.as_ref())?,
@@ -10343,6 +10345,7 @@ fn build_plan(
             tex1_1,
             multipass_target,
             animation,
+            palette: palette_records,
             key,
             flags,
             tint: plan

@@ -659,6 +659,7 @@ fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBu
                 tex1_1: Ok(None),
                 multipass_target: None,
                 animation: None,
+                palette: Vec::new(),
                 key: PipelineKey::from_item(&item(), BackfacePolicy::default()),
                 flags: 0,
                 tint: None,
