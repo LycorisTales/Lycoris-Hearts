@@ -273,6 +273,10 @@ pub struct Actor {
     pub floor: FloorFollow,
 
     pub ground_airborne_mask: u8,
+    /// The four foot nodes' world positions as view culling last made them.
+    /// The ground effect reads these, not the pose of the Run it runs in.
+    #[serde(default)]
+    pub ground_feet_made: [Option<[f32; 3]>; 4],
     /// The character effect's three initial runs.
     pub ground_effect_warmup: u8,
     /// Ground effect flag bit 0. Command 0x37 / 0xFF toggles an existing
@@ -856,6 +860,7 @@ impl Actor {
         self.camera_walk = None;
 
         self.ground_airborne_mask = 0;
+        self.ground_feet_made = [None; 4];
         self.ground_effect_warmup = 0;
         self.ground_effect_enabled = false;
         self.ground_navigator_pulse = false;
@@ -1483,6 +1488,7 @@ impl ActorStore {
                     movement_motion_unresolved: false,
                     floor: FloorFollow::default(),
                     ground_airborne_mask: 0,
+                    ground_feet_made: [None; 4],
                     ground_navigator_pulse: false,
                     ground_effect_warmup: 0,
                     ground_effect_enabled: false,
@@ -1690,6 +1696,7 @@ impl ActorStore {
         actor.ground_effect_enabled = false;
         actor.ground_effect_warmup = 0;
         actor.ground_airborne_mask = 0;
+        actor.ground_feet_made = [None; 4];
         actor.ground_navigator_pulse = false;
         actor.run_priority = actor.run_priority.wrapping_add(1);
         actor.clone_next = None;

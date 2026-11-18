@@ -129,7 +129,7 @@ impl World {
         // objects it kept.
         self.occlusion_culling(assets, planes.as_ref(), &kept)?;
         self.cull_map_wave_owners(assets, planes.as_ref());
-        Ok(())
+        self.make_ground_feet(assets)
     }
 
     /// The character display manager's Run.
