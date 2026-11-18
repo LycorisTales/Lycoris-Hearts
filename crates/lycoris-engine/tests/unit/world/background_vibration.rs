@@ -127,6 +127,37 @@ fn strict_background_run_uses_settled_and_halt_gates_without_moving_camera() -> 
     Ok(())
 }
 
+/// The background's colour rates hold while the map is unsettled or halted,
+/// as its animation clock does, and move once it runs.
+#[test]
+fn background_rates_wait_for_a_settled_unhalted_map() -> io::Result<()> {
+    let mut world = world();
+    let mut assets = Assets {
+        target: None,
+        queries: 0,
+    };
+    assert!(
+        world
+            .map
+            .auto_rate
+            .play_colour_rate(0x0e, 1, 12.0, None, [0.25, 0.5, 0.75])
+    );
+    let mut reference = world.map.auto_rate.clone();
+    world.run_background(&mut assets, 1.0)?;
+    assert_eq!(world.map.auto_rate, reference, "unsettled");
+    world.map.animation.setting_map();
+    world.map.animation.set_halt(0x10, 0x10);
+    world.run_background(&mut assets, 1.0)?;
+    assert_eq!(world.map.auto_rate, reference, "halted");
+    world.map.animation.set_halt(0, 0xff);
+    world.run_background(&mut assets, 1.0)?;
+    reference.run(1.0);
+    assert_eq!(world.map.auto_rate, reference, "running");
+    world.run_background(&mut assets, 1.0)?;
+    assert_ne!(world.map.auto_rate.colour_rate_product(), [1.0; 4]);
+    Ok(())
+}
+
 #[test]
 fn background_and_camera_use_one_fast_random_stream_and_checkpoint_future() -> io::Result<()> {
     let mut world = world();

@@ -5763,7 +5763,11 @@ impl World {
             },
         );
 
-        self.map.auto_rate.run(sync);
+        // The background's rates advance only inside the same settled,
+        // un-halted gate as its animation clock.
+        if self.map.animation.settled && self.map.animation.halt == 0 {
+            self.map.auto_rate.run(sync);
+        }
         // The animation and rates above rewrote values after this stage's
         // explicit writes.
         self.map.object_visibility.advance_stage();
