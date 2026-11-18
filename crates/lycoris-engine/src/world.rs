@@ -8533,8 +8533,13 @@ impl World {
 
         actor.floor.unlimited_once = true;
         actor.floor.climb_limit = crate::movement::CLIMB_LIMIT_DEFAULT;
-        actor.placement.position =
-            crate::placement::Vector3::new(stand.position[0], stand.position[1], stand.position[2]);
+        // The hair and cloth joints move with the character, so a model kept
+        // across the map change does not swing in from the old position.
+        actor.set_chara_position(crate::placement::Vector3::new(
+            stand.position[0],
+            stand.position[1],
+            stand.position[2],
+        ));
         let posture = crate::placement::Posture {
             pitch: stand.rotation[0],
             yaw: stand.rotation[1],

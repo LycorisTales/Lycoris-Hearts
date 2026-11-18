@@ -3135,7 +3135,7 @@ impl World {
                 if let Some(teleport) = outcome.teleport
                     && let Some(entry) = self.actors.get_mut(id)
                 {
-                    entry.set_local_position(Vector3::new(
+                    entry.set_chara_position(Vector3::new(
                         teleport.position[0],
                         teleport.position[1],
                         teleport.position[2],

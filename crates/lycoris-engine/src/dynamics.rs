@@ -2370,15 +2370,15 @@ impl Rig {
         for state_index in 0..self.managers.len() {
             let state = self.managers[state_index];
             for joint in state.joints.iter() {
+                // The joints start where the placed model is. Their rest, last
+                // and motion postures stay the model's own, captured when the
+                // rig was made, so a pose playing at that moment is not kept
+                // as the rest.
                 let node = self.store.node[joint] as usize;
                 let position = self.skeleton.world_translation(node);
-                let rotation = self.skeleton.node_rotation(node);
                 self.store.position[joint] = position;
                 self.store.previous[joint] = position;
                 self.store.velocity[joint] = [0.; 3];
-                self.store.last[joint] = rotation;
-                self.store.rest[joint] = rotation;
-                self.store.motion[joint] = rotation;
                 self.store.friction[joint] = 0.;
             }
             let spec = &self.specs[state.spec];

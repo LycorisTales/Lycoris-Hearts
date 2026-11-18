@@ -441,7 +441,7 @@ impl World {
                 .actors
                 .get_mut(id)
                 .ok_or_else(|| io::Error::other("required battle visual actor disappeared"))?;
-            actor.set_local_position(Vector3::new(position[0], position[1], position[2]));
+            actor.set_chara_position(Vector3::new(position[0], position[1], position[2]));
             actor.set_local_posture(posture);
             actor.rotate.set_chara_posture(posture);
             actor.run_display_matrix();
