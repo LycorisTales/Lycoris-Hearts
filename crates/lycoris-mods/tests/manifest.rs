@@ -219,6 +219,37 @@ fn a_whole_mod_can_name_a_release() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn save_safe_is_off_unless_the_mod_says_so() -> Result<(), Box<dyn std::error::Error>> {
+    let safe = parse(
+        "id = \"s\"
+name = \"S\"
+version = \"1\"
+save_safe = true
+",
+    )?;
+    assert!(safe.save_safe);
+    assert!(safe.warnings.is_empty(), "{:?}", safe.warnings);
+    let unmarked = parse(
+        "id = \"s\"
+name = \"S\"
+version = \"1\"
+",
+    )?;
+    assert!(!unmarked.save_safe);
+    let Err(error) = parse(
+        "id = \"s\"
+name = \"S\"
+version = \"1\"
+save_safe = \"yes\"
+",
+    ) else {
+        panic!("accepted save_safe = \"yes\"");
+    };
+    assert!(error.to_string().contains("save_safe"), "{error}");
+    Ok(())
+}
+
+#[test]
 fn feature_settings_are_tables_of_whole_numbers() -> Result<(), Box<dyn std::error::Error>> {
     use lycoris_mods::manifest::{FEATURE_SETTINGS, FEATURES};
     assert!(

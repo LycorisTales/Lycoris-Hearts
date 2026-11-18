@@ -309,6 +309,7 @@ mod tests {
             author: None,
             description: None,
             enabled,
+            save_safe: false,
             state,
         }
     }

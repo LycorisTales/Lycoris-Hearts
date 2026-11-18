@@ -53,7 +53,8 @@ fn sidecar_round_trips_and_names_missing_mods() {
     let parsed = parse_sidecar(&sidecar_text(&mods));
     assert_eq!(parsed, mods);
     let active = set(&[("b", "2")], None).mods;
-    let missing = missing_mods(&parsed, &active);
+    let none_safe = BTreeSet::new();
+    let missing = missing_mods(&parsed, &active, &none_safe);
     assert_eq!(missing, ["a mod 1.0", "b (now 2)"]);
     assert_eq!(
         missing_warning(3, &missing).as_deref(),
@@ -61,7 +62,13 @@ fn sidecar_round_trips_and_names_missing_mods() {
             "Slot 3 was saved with mods that are not active now: a mod 1.0, b (now 2). Loading it anyway."
         )
     );
-    assert_eq!(missing_warning(3, &missing_mods(&parsed, &mods)), None);
+    assert_eq!(
+        missing_warning(3, &missing_mods(&parsed, &mods, &none_safe)),
+        None
+    );
+    // A recorded mod now marked save-safe is not missing.
+    let safe = BTreeSet::from(["a mod".to_owned()]);
+    assert_eq!(missing_mods(&parsed, &active, &safe), ["b (now 2)"]);
 }
 
 #[test]

@@ -18,6 +18,7 @@ use lycoris_formats::{
 use lycoris_mods::{manifest::Language, session};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -280,10 +281,27 @@ fn parse_sidecar(text: &str) -> Vec<ModRecord> {
         .collect()
 }
 
-/// After a successful save to `save_path`: list the active mods beside it,
-/// or remove the list when no mod is active. The save file is not touched.
+/// The active mods a save slot records: those not marked save-safe.
+fn save_slot_mods() -> Vec<ModRecord> {
+    if installed_layer().is_none() {
+        return Vec::new();
+    }
+    mods_state::report()
+        .map(|report| {
+            report
+                .save_slot_mods()
+                .into_iter()
+                .map(|(key, version)| ModRecord { key, version })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// After a successful save to `save_path`: list the active mods that are not
+/// save-safe beside it, or remove the list when there are none. The save file
+/// is not touched.
 pub fn record_sidecar(save_path: &Path) {
-    let mods = active_mod_set().mods;
+    let mods = save_slot_mods();
     let path = sidecar_path(save_path);
     let result = if mods.is_empty() {
         match std::fs::remove_file(&path) {
@@ -302,10 +320,16 @@ pub fn record_sidecar(save_path: &Path) {
 }
 
 /// The recorded mods of a slot that are not active now (or are active in
-/// another version), described for the warning.
-fn missing_mods(recorded: &[ModRecord], active: &[ModRecord]) -> Vec<String> {
+/// another version), described for the warning. A mod now marked save-safe
+/// is left out.
+fn missing_mods(
+    recorded: &[ModRecord],
+    active: &[ModRecord],
+    save_safe: &BTreeSet<String>,
+) -> Vec<String> {
     recorded
         .iter()
+        .filter(|record| !save_safe.contains(&record.key))
         .filter_map(
             |record| match active.iter().find(|now| now.key == record.key) {
                 None => Some(describe_mod(record)),
@@ -339,7 +363,10 @@ pub fn check_sidecar(slot: u8, save_path: &Path) {
     let Ok(text) = std::fs::read_to_string(sidecar_path(save_path)) else {
         return;
     };
-    let missing = missing_mods(&parse_sidecar(&text), &active_mod_set().mods);
+    let save_safe = mods_state::report()
+        .map(|report| report.save_safe_keys())
+        .unwrap_or_default();
+    let missing = missing_mods(&parse_sidecar(&text), &active_mod_set().mods, &save_safe);
     if let Some(warning) = missing_warning(slot, &missing) {
         eprintln!("mods: {warning}");
         post_notice(warning);

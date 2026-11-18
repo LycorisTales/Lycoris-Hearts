@@ -100,6 +100,8 @@ pub struct ModEntry {
     pub description: Option<String>,
     /// The player's switch.
     pub enabled: bool,
+    /// Save slots do not record the mod (`save_safe` in `mod.toml`).
+    pub save_safe: bool,
     pub state: ModState,
 }
 
@@ -147,12 +149,31 @@ impl ModsReport {
     }
 
     /// `(key, version)` of every applied mod, in order: what a saved state
-    /// or a save-slot sidecar records.
+    /// records.
     pub fn active_mods(&self) -> Vec<(String, String)> {
         self.mods
             .iter()
             .filter(|entry| matches!(entry.state, ModState::Applied { .. }))
             .map(|entry| (entry.key.clone(), entry.version.clone()))
+            .collect()
+    }
+
+    /// `(key, version)` of every applied mod that is not save-safe, in order:
+    /// what a save-slot sidecar records.
+    pub fn save_slot_mods(&self) -> Vec<(String, String)> {
+        self.mods
+            .iter()
+            .filter(|entry| matches!(entry.state, ModState::Applied { .. }) && !entry.save_safe)
+            .map(|entry| (entry.key.clone(), entry.version.clone()))
+            .collect()
+    }
+
+    /// Keys of the mods found, on or off, that are save-safe.
+    pub fn save_safe_keys(&self) -> BTreeSet<String> {
+        self.mods
+            .iter()
+            .filter(|entry| entry.save_safe)
+            .map(|entry| entry.key.clone())
             .collect()
     }
 
@@ -664,6 +685,7 @@ pub fn load(
             author: status.author.clone(),
             description: status.description.clone(),
             enabled: status.enabled,
+            save_safe: status.save_safe,
             state,
         });
     }

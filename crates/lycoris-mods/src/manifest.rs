@@ -212,6 +212,9 @@ pub struct ModManifest {
     /// `items = "items.toml"`: changed and new items, one whole record each,
     /// compiled into the item tables (disc files 23 and 24) at load.
     pub items: Option<String>,
+    /// `save_safe = true`: a save made with the mod loads fine without it, so
+    /// save slots do not record it. Saved states still do.
+    pub save_safe: bool,
     /// Keys this version does not know, and other things worth telling the author.
     pub warnings: Vec<String>,
 }
@@ -877,11 +880,22 @@ pub fn parse(text: &str) -> Result<ModManifest, ManifestError> {
         }
     };
 
+    let save_safe = match table.get("save_safe") {
+        None => false,
+        Some(item) => item.as_bool().ok_or_else(|| {
+            error(
+                Some("save_safe"),
+                None,
+                format!("must be true or false, not {}", item.type_name()),
+            )
+        })?,
+    };
+
     let mut settings = BTreeMap::new();
     for (key, item) in table.iter() {
         match key {
             "format" | "id" | "name" | "version" | "author" | "description" | "requires"
-            | "features" | "replace" | "patch" | "add" | "release" | "items" => {}
+            | "features" | "replace" | "patch" | "add" | "release" | "items" | "save_safe" => {}
             _ if FEATURES.iter().any(|(name, _)| *name == key) => {
                 let values = parse_settings(key, item, &mut warnings);
                 if !values.is_empty() {
@@ -907,6 +921,7 @@ pub fn parse(text: &str) -> Result<ModManifest, ManifestError> {
         release,
         settings,
         items,
+        save_safe,
         warnings,
     })
 }
