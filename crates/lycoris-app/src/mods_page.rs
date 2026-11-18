@@ -25,7 +25,7 @@ pub struct ModRow {
     /// The key the on-list uses: the manifest `id`, or the file name when
     /// the manifest cannot be read.
     pub key: String,
-    /// The folder or `.zip` name, which sets the order.
+    /// The folder or `.zip` name, which sets the order the mods apply in.
     pub file_name: String,
     /// The manifest's name, or the file name when it cannot be read.
     pub name: String,
@@ -44,7 +44,7 @@ pub struct ModRow {
 pub struct ModsView {
     /// The mods folder; `None` when the platform gives no documents folder.
     pub dir: Option<PathBuf>,
-    /// The mods in the folder now, in the order they apply.
+    /// The mods in the folder now, by name.
     pub mods: Vec<ModRow>,
 }
 
@@ -56,7 +56,7 @@ pub fn build(
     enabled: &BTreeSet<String>,
     report: Option<&ModsReport>,
 ) -> ModsView {
-    let mods = found
+    let mut mods: Vec<ModRow> = found
         .into_iter()
         .map(|found| {
             let key = session::mod_key(&found);
@@ -100,6 +100,11 @@ pub fn build(
             }
         })
         .collect();
+    // Listed by name; the mods still apply in file-name order.
+    mods.sort_by(|a, b| {
+        discover::compare_names(&a.name, &b.name)
+            .then_with(|| discover::compare_names(&a.file_name, &b.file_name))
+    });
     ModsView { dir, mods }
 }
 
@@ -314,7 +319,7 @@ mod tests {
         }
     }
 
-    /// The folder's mods keep their order; a mod is on only when the on-list
+    /// The mods are listed by name; a mod is on only when the on-list
     /// names it (a new mod is off); the description is the manifest's own
     /// (blank is none); a bad manifest is keyed and named by its file name;
     /// only a switched-on mod the last load skipped says so.
@@ -341,15 +346,14 @@ mod tests {
             &enabled,
             Some(&report),
         );
-        let keys: Vec<_> = view.mods.iter().map(|row| row.key.as_str()).collect();
-        assert_eq!(keys, ["a", "b", "broken.zip", "c", "new"]);
+        let names: Vec<_> = view.mods.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(names, ["broken.zip", "Mod a", "Mod b", "Mod c", "Mod new"]);
         let on: Vec<_> = view.mods.iter().map(|row| row.enabled).collect();
-        assert_eq!(on, [true, false, true, true, false]);
-        assert_eq!(view.mods[0].name, "Mod a");
-        assert_eq!(view.mods[0].description.as_deref(), Some("Brighter towns."));
-        assert_eq!(view.mods[1].description, None);
-        assert_eq!(view.mods[2].name, "broken.zip");
-        assert!(view.mods[2].error.is_some());
+        assert_eq!(on, [true, true, false, true, false]);
+        assert_eq!(view.mods[0].key, "broken.zip");
+        assert!(view.mods[0].error.is_some());
+        assert_eq!(view.mods[1].description.as_deref(), Some("Brighter towns."));
+        assert_eq!(view.mods[2].description, None);
         let skipped: Vec<_> = view
             .mods
             .iter()
