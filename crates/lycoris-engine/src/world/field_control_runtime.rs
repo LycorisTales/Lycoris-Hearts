@@ -60,21 +60,23 @@ impl World {
             })
     }
 
+    /// Stores the hero's area code as the warp location and answers it; it is
+    /// script global 35, so the caller publishes it to the live interpreter.
     pub(crate) fn where_is_hero(
         &mut self,
         assets: &mut dyn EventAssets,
         hero: crate::actors::ActorId,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<u32>> {
         let (Some(map), Some(position)) = (
             self.map.displayed,
             self.actors
                 .get(hero)
                 .map(|actor| actor.placement.position.as_array()),
         ) else {
-            return Ok(());
+            return Ok(None);
         };
         let Some(pack) = assets.map_display_pack(map)? else {
-            return Ok(());
+            return Ok(None);
         };
         let mut worlds = Vec::with_capacity(pack.nodes.len());
         for node in &pack.nodes {
@@ -87,12 +89,13 @@ impl World {
                 &mut self.map.background_pose,
             )?);
         }
-        if let Some(code) = super::map_display::where_is(&pack, position, &worlds)
+        let code = super::map_display::where_is(&pack, position, &worlds);
+        if let Some(code) = code
             && let Some(seed) = self.session_seed.as_mut()
         {
-            seed.state.config.set_warp_location_code(code);
+            seed.state.set_warp_location_code(code);
         }
-        Ok(())
+        Ok(code)
     }
 
     pub(crate) fn run_field_control(
@@ -219,7 +222,9 @@ impl World {
                 actor.rotate.freeze_current();
             }
             self.application.flags_176 &= !0x18;
-            self.where_is_hero(assets, id)?;
+            if let Some(code) = self.where_is_hero(assets, id)? {
+                interpreter.values.global[crate::game_state::WARP_LOCATION_GLOBAL] = code;
+            }
             let mode = if pad.pressed & crate::pad::TRIANGLE != 0 {
                 3
             } else {

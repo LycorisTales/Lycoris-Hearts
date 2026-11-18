@@ -11761,7 +11761,11 @@ impl World {
     /// runs it just before that window Run. Warp data a dispatch already built
     /// from the old location is rebuilt from the new one, as the window's
     /// frame-in reads the fresh code.
-    fn run_warp_win_init(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+    fn run_warp_win_init(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
         let due = self
             .messages
             .windows
@@ -11781,11 +11785,15 @@ impl World {
             .session_seed
             .as_ref()
             .map(|seed| seed.state.config.warp_location_code());
+        // The location code is also script global 35, so the found code
+        // survives the Run's script-value sync.
         if let Some(hero) = self
             .actors
             .find(u32::from(self.policy.current_character), 0)
+            && let Some(code) = self.where_is_hero(assets, hero)?
+            && let Some(interpreter) = interpreter
         {
-            self.where_is_hero(assets, hero)?;
+            interpreter.values.global[crate::game_state::WARP_LOCATION_GLOBAL] = code;
         }
         self.application.flags_176 &= !0x20;
         let after = self
@@ -13408,7 +13416,7 @@ impl World {
         self.messages
             .windows
             .set_display_mode(self.camera_system.display_option.widescreen());
-        self.run_warp_win_init(assets)?;
+        self.run_warp_win_init(assets, interpreter.as_deref_mut())?;
         let warp_location = self
             .session_seed
             .as_ref()
