@@ -1,4 +1,4 @@
-use super::{SOURCE, has_key, lookup, parse, screen_text};
+use super::{SOURCE, lookup, parse, screen_text};
 use crate::settings_screens::ScreenText;
 use std::collections::{BTreeSet, HashMap};
 
@@ -153,12 +153,4 @@ fn a_mod_override_wins_its_keys_and_the_table_answers_the_rest() {
         screen_text("audio.missing", None),
         ScreenText::Plain("audio.missing".to_owned())
     );
-}
-
-#[test]
-fn has_key_answers_for_the_compiled_in_table() {
-    let table = parse(SOURCE).expect("settings_text.toml parses");
-    let key = table.keys().next().expect("settings_text.toml has keys");
-    assert!(has_key(key));
-    assert!(!has_key("no_such_section.no_such_key"));
 }

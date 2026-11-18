@@ -44,7 +44,7 @@ fn report(directory: &Path) -> serde_json::Value {
 
 fn preview(code: &str, reason: &str, count: u64, tick: u64, map: u32, opcode: u8) -> String {
     format!(
-        "accuracy limitation mode=preview code={code} tick={tick} map=Some({map}) opcode=Some({opcode}) offset=Some(28) slot=Some(2) script=Some(17) count={count} reason={reason} continuation=omit unsupported output qualification=preview-fallback-not-engine-accurate"
+        "runtime fallback code={code} tick={tick} map=Some({map}) opcode=Some({opcode}) offset=Some(28) slot=Some(2) script=Some(17) count={count} reason={reason} continuation=omit unsupported output"
     )
 }
 
@@ -136,7 +136,7 @@ fn sparse_counts_are_lower_bounds_and_semantic_operands_distinguish_issues() -> 
     assert_eq!(matching["last"]["context"]["script"], 17);
     assert_eq!(
         matching["last"]["context"]["qualification"],
-        "preview-fallback-not-engine-accurate"
+        "runtime-fallback"
     );
     assert_eq!(report["captures"][0]["status"], "failed");
     Ok(())

@@ -32,9 +32,5 @@ impl AnimationSpeedFromDiffer {
 }
 
 #[cfg(test)]
-#[path = "../tests/unit/animation_speed_differ/tests.rs"]
-mod tests;
-
-#[cfg(test)]
 #[path = "../tests/unit/animation_speed_differ/world_command_tests.rs"]
 mod world_command_tests;

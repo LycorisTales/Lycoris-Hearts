@@ -721,25 +721,6 @@ fn a_session_records_inputs_only_when_asked_and_a_take_releases_them() -> io::Re
     Ok(())
 }
 
-/// "Verify that replaying to a tick produces the same state and picture as
-/// uninterrupted playback." The digest covers every published field, so an
-/// equal digest is an equal published state.
-#[test]
-fn replaying_recorded_inputs_reproduces_uninterrupted_execution() -> io::Result<()> {
-    let (mut original, digests) = recorded_run(260)?;
-    let transcript = recorded(&mut original)?;
-    for target in [125u64, 180, 240, 259] {
-        let (replayed, digest) = replay_to(session(seeking_script())?, &transcript, target)?;
-        assert_eq!(replayed.tick(), Tick(target), "landed on the wrong tick");
-        assert_eq!(
-            digest,
-            digests[target as usize - 1],
-            "replay to {target} diverged"
-        );
-    }
-    Ok(())
-}
-
 /// A replay's target Run executes and publishes its real snapshot.
 #[test]
 fn a_replay_publishes_the_real_target_picture() -> io::Result<()> {

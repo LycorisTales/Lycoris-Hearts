@@ -331,7 +331,7 @@ fn mode0_deleting_the_cached_sub_row_it_just_freed_jumps_to_zero() -> io::Result
     let fault = error
         .get_ref()
         .and_then(|value| value.downcast_ref::<crate::accuracy::UnsupportedBehavior>())
-        .expect("accuracy stop");
+        .expect("runtime stop");
     assert_eq!(fault.finding, "AM05");
     assert_eq!(fault.opcode, Some(0x2b));
     assert!(fault.form.contains("address 0"), "{fault}");

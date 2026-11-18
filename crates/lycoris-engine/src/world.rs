@@ -5620,12 +5620,7 @@ impl World {
             self.map.displayed,
             action,
         )? {
-            self.note(
-                Severity::Warning,
-                "accuracy.preview.fallback",
-                message,
-                opcode,
-            );
+            self.note(Severity::Warning, "runtime.fallback", message, opcode);
         }
         Ok(())
     }

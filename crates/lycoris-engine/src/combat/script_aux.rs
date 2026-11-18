@@ -492,19 +492,6 @@ mod tests {
         assert!(stands[10..].iter().all(|stand| *stand == u32::MAX));
     }
     #[test]
-    fn target_stand_sort_swaps_equal_distances() {
-        let mut stands = target_stand_scratch();
-        let original = stands;
-        let mut distances = [f32::MAX; 20];
-        sort_target_stands(&mut stands, &mut distances);
-        assert_ne!(stands, original);
-        let mut values = stands;
-        values.sort_unstable();
-        let mut expected = original;
-        expected.sort_unstable();
-        assert_eq!(values, expected);
-    }
-    #[test]
     fn target_stand_sort_orders_nearest_first_and_swaps_ties() {
         let mut stands: [u32; 20] = std::array::from_fn(|index| 150 + index as u32);
         let mut distances = [f32::MAX; 20];

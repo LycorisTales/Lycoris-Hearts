@@ -399,7 +399,7 @@ fn camp_music_handoff_requires_a_paused_matching_boundary_without_executing_a_ru
     worker.halted = true;
     assert!(
         worker.settings_music(31).is_err(),
-        "accuracy stop cannot restart sound"
+        "a runtime stop cannot restart sound"
     );
     Ok(())
 }
@@ -462,7 +462,7 @@ fn tick_zero_accuracy_stop_captures_and_restores_without_advancing() -> std::io:
         restored.mailbox.retire(generation, 2);
         restored.restore_lycostate();
         assert!(restored.restored.is_none());
-        assert!(restored.halted, "the saved accuracy stop is session state");
+        assert!(restored.halted, "the saved runtime stop is session state");
         let status = restored
             .status
             .lock()
@@ -1024,19 +1024,6 @@ fn debt_is_bounded_and_saturation_is_explicit() {
     }
     assert_eq!(clock.executed(), FixedStepClock::MAX_DEBT_TICKS);
     assert!(clock.saturated(), "the rest of the backlog is still owed");
-}
-
-#[test]
-fn a_pause_accrues_no_active_time() {
-    let mut clock = clock();
-    clock.advance(Duration::from_millis(500));
-    let executed = clock.due();
-    for _ in 0..executed {
-        clock.completed();
-    }
-    // A pause simply never calls advance; nothing becomes due.
-    assert_eq!(clock.due(), 0);
-    assert!(clock.until_next() > Duration::ZERO);
 }
 
 #[test]

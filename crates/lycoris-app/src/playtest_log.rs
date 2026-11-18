@@ -1837,7 +1837,7 @@ impl Journal {
         self.next_automatic = now + AUTOMATIC_INTERVAL;
         if let Some(id) = self.queue_capture(
             CaptureKind::Issue,
-            "automatically detected accuracy limitations".into(),
+            "automatically detected runtime fallbacks".into(),
             issue_ids.clone(),
         ) {
             for issue_id in issue_ids {
@@ -2428,8 +2428,8 @@ impl Journal {
 }
 
 fn parse_diagnostic(message: &str) -> Option<Diagnostic> {
-    if let Some(start) = message.find("accuracy stop [") {
-        let rest = &message[start + "accuracy stop [".len()..];
+    if let Some(start) = message.find("runtime stop [") {
+        let rest = &message[start + "runtime stop [".len()..];
         let (finding, rest) = rest.split_once(']')?;
         let (fields, reason) = rest.split_once(": ")?;
         let tokens: Vec<_> = fields.split_whitespace().collect();
@@ -2448,7 +2448,7 @@ fn parse_diagnostic(message: &str) -> Option<Diagnostic> {
             },
             context: Context {
                 mode: "strict".into(),
-                qualification: "strict-accuracy-stop".into(),
+                qualification: "runtime-stop".into(),
                 tick: field("tick"),
                 map: None,
                 offset: field("offset"),
@@ -2461,10 +2461,9 @@ fn parse_diagnostic(message: &str) -> Option<Diagnostic> {
             raw_reason: reason.into(),
         });
     }
-    let preview = message.strip_prefix("accuracy limitation ")?;
-    let (fields, tail) = preview.split_once(" reason=")?;
-    let (reason, tail) = tail.split_once(" continuation=")?;
-    let (continuation, qualification) = tail.rsplit_once(" qualification=")?;
+    let fallback = message.strip_prefix("runtime fallback ")?;
+    let (fields, tail) = fallback.split_once(" reason=")?;
+    let (reason, continuation) = tail.split_once(" continuation=")?;
     let get = |name: &str| {
         fields
             .split_whitespace()
@@ -2478,8 +2477,8 @@ fn parse_diagnostic(message: &str) -> Option<Diagnostic> {
             reason: semantic_identity(get("code=")?, reason),
         },
         context: Context {
-            mode: get("mode=")?.into(),
-            qualification: qualification.into(),
+            mode: "continue".into(),
+            qualification: "runtime-fallback".into(),
             tick: get("tick=").and_then(number),
             map: get("map=").and_then(number),
             offset: get("offset=").and_then(number),

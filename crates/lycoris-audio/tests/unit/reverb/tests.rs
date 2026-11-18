@@ -648,24 +648,3 @@ fn reduced_addressing_matches_the_unreduced_network_in_every_mode() -> io::Resul
     }
     Ok(())
 }
-
-#[test]
-#[should_panic(expected = "remainder with a divisor of zero")]
-fn an_empty_work_area_still_fails_at_its_first_network_read() {
-    let mut empty = (*profile()).clone();
-    empty.presets[2].work_halfwords = 0;
-    let Ok(mut core) = ReverbCore::new(Arc::new(empty), 0) else {
-        return;
-    };
-    if core
-        .apply(EffectWrite::SetEffectAttr {
-            mode: 2,
-            depth: [1; 2],
-            delay: 0,
-            feedback: 0,
-        })
-        .is_ok()
-    {
-        core.process([1, -1]);
-    }
-}

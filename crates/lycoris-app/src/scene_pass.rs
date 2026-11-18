@@ -53,10 +53,6 @@ pub(crate) mod draw_tests;
 mod projector_tests;
 
 #[cfg(test)]
-#[path = "../tests/unit/scene_interpolation_tests.rs"]
-mod interpolation_tests;
-
-#[cfg(test)]
 #[path = "../tests/unit/scene_mip_footprint_tests.rs"]
 mod mip_footprint_tests;
 

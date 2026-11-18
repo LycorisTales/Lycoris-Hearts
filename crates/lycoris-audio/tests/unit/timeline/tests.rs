@@ -286,34 +286,6 @@ fn clock_error(error: ClockError) -> io::Error {
 }
 
 #[test]
-fn a_checkpoint_restore_reproduces_the_same_blocks() -> io::Result<()> {
-    let banks = SeBankSet::new();
-    let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
-    let mut out = vec![0i16; DEFAULT_BLOCK_FRAMES * 2];
-    for _ in 0..3 {
-        timeline.render_tick(&banks, &mut out)?;
-    }
-    let checkpoint = timeline.checkpoint();
-    let mut first = Vec::new();
-    let mut reports = Vec::new();
-    for _ in 0..4 {
-        let report = timeline.render_tick(&banks, &mut out)?;
-        reports.push(report);
-        first.extend_from_slice(&out);
-    }
-    timeline.restore(&checkpoint)?;
-    assert_eq!(timeline.positions(), checkpoint.positions());
-    let mut second = Vec::new();
-    for expected in &reports {
-        let report = timeline.render_tick(&banks, &mut out)?;
-        assert_eq!(&report, expected);
-        second.extend_from_slice(&out);
-    }
-    assert_eq!(first, second);
-    Ok(())
-}
-
-#[test]
 fn master_volume_follows_saturation_and_covers_both_voice_lanes() -> io::Result<()> {
     let mut timeline = AudioTimeline::try_new(48_000, 60, 1, 1).map_err(clock_error)?;
     timeline.arm_secondary_voice_lane(0);

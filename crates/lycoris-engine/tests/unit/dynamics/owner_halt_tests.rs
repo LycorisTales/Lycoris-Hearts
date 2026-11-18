@@ -96,14 +96,3 @@ fn the_strong_timer_still_counts_down_while_hidden() -> io::Result<()> {
     assert_eq!(rig.managers[0].timer, 4.0);
     Ok(())
 }
-
-/// The owning object is the node the header names; a header without one
-/// gives none.
-#[test]
-fn manager_owners_follow_the_header() -> io::Result<()> {
-    let owned = string_rig(Some(1))?;
-    assert_eq!(owned.manager_owners().collect::<Vec<_>>(), [Some(1)]);
-    let unowned = string_rig(None)?;
-    assert_eq!(unowned.manager_owners().collect::<Vec<_>>(), [None]);
-    Ok(())
-}

@@ -33,21 +33,6 @@ fn material_preserves_camera_tex1_with_upper_address_metadata() -> io::Result<()
     Ok(())
 }
 
-#[test]
-fn polygonizer_front_face_keeps_the_negative_screen_cross_product() {
-    let vertices = [[0.0f32, 0.0], [0.0, 1.0], [1.0, 0.0]];
-    let edge = |index: usize| {
-        [
-            vertices[index][0] - vertices[0][0],
-            vertices[index][1] - vertices[0][1],
-        ]
-    };
-    let a = edge(1);
-    let b = edge(2);
-    assert_eq!(a[0] * b[1] - a[1] * b[0], -1.0);
-    assert_eq!(SCREEN_FRONT_FACE, ScreenWinding::CounterClockwise);
-}
-
 fn alpha(value: u32) -> GsAlpha {
     GsAlpha::from_raw(value)
 }

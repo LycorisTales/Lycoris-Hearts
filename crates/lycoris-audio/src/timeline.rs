@@ -227,7 +227,7 @@ impl std::fmt::Display for UnsupportedAudioEffect {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "audio accuracy stop [{}] tick {}: {}",
+            "audio stop [{}] tick {}: {}",
             self.finding, self.tick, self.detail
         )
     }

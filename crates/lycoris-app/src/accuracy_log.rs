@@ -37,7 +37,7 @@ impl Notices {
         // Parsing is presentation-only. Recovery decisions belong to the
         // subsystem that already logged its explicit continuation.
         let Some((fields, tail)) = message
-            .strip_prefix("accuracy limitation ")
+            .strip_prefix("runtime fallback ")
             .and_then(|message| message.split_once(" reason="))
         else {
             return;

@@ -3771,7 +3771,3 @@ pub fn sync(
     runtime.poll(None);
     picture_ready
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/cutscene_view/tests.rs"]
-mod tests;

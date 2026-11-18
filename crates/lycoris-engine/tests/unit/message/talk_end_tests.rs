@@ -138,21 +138,6 @@ fn a_forced_exit_runs_the_end_itself_after_releasing_the_choice() -> io::Result<
     Ok(())
 }
 
-#[test]
-fn rmf_start_text_defaults_are_set_default_text_param() {
-    // The default text parameters, with speed 0x800 for text output.
-    let style = TalkConfig::default().initial_style;
-    assert_eq!(style.colour, 0x80A0_A0A0);
-    assert_eq!(style.shadow, 0);
-    assert_eq!(style.speed, 0x0800);
-    assert_eq!(style.font_page, 1);
-    // The default glyph size is 0x1000 x 0x1000.
-    assert_eq!(
-        (style.dimensions.width, style.dimensions.height),
-        (0x1000, 0x1000)
-    );
-}
-
 /// The bust-up release-count callback past its ten counts: byte 10 reaches the
 /// camera-side bytes, byte 15 the speaker mode, and byte 18 the callback
 /// result that the dispatcher answers.

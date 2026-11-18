@@ -5009,7 +5009,7 @@ impl PlaybackSession {
         if let Some(message) = &message {
             self.world.note(
                 Severity::Warning,
-                "accuracy.preview.fallback",
+                "runtime.fallback",
                 message.clone(),
                 opcode,
             );

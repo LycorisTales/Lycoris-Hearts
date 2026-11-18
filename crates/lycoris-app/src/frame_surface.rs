@@ -1525,7 +1525,7 @@ impl PendingCapture {
                 "stage":"post-egui-surface",
                 "tick":self.request.tick,
                 "simulation_tick":self.request.tick,
-                "kind":if self.request.accuracy_pause { "accuracy-pause" } else { "exact-picture" },
+                "kind":if self.request.accuracy_pause { "runtime-stop" } else { "exact-picture" },
                 "width":self.width,"height":self.height,
                 "format":format!("{:?}",self.metadata.format),
                 "pixels_per_point":self.metadata.pixels_per_point,

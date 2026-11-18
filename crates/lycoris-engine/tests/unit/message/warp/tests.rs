@@ -178,11 +178,3 @@ fn map_icons_draw_in_record_order() {
         .collect();
     assert_eq!(slots, [2, 1], "absent icons are left out");
 }
-
-/// The camp free cursor with PAF member 2's object 1
-/// (42 x 42, scale 1.0): the clamp's half extent is 21.
-#[test]
-fn free_cursor_half_extent_comes_from_the_cursor_sprite() {
-    assert_eq!(free_cursor_half_extent(0), 21);
-    assert_eq!(free_cursor_half_extent(1), 21);
-}

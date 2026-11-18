@@ -2,7 +2,7 @@ use super::*;
 
 fn recovery(code: &str, reason: &str, tick: u64) -> String {
     format!(
-        "accuracy limitation mode=preview code={code} tick={tick} map=Some(248) count=1 reason={reason} continuation=keep playing after owner recovery qualification=preview-fallback-not-engine-accurate"
+        "runtime fallback code={code} tick={tick} map=Some(248) count=1 reason={reason} continuation=keep playing after owner recovery"
     )
 }
 
@@ -41,7 +41,7 @@ fn session_notes_print_only_on_playtest_first_then_at_powers_of_two() {
     }
     // Other codes are never session notes, whatever the launch.
     let mut counts = FaultLog::default();
-    for other in ["accuracy.preview.fallback", "picture.test", "sessions.x"] {
+    for other in ["runtime.fallback", "picture.test", "sessions.x"] {
         assert_eq!(session_note_line(true, &mut counts, other, &note(1)), None);
     }
     let mut printed = Vec::new();

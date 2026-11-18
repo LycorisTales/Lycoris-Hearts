@@ -1906,7 +1906,7 @@ impl Worker {
             return Err("The settings game changed before the camera option was accepted.".into());
         }
         if self.halted {
-            return Err("The accuracy-paused session cannot accept a camera option.".into());
+            return Err("A session paused by a runtime stop cannot accept a camera option.".into());
         }
         self.session
             .as_mut()
@@ -1928,7 +1928,7 @@ impl Worker {
             return Err("settings completion belongs to an expired runtime".into());
         }
         if self.halted {
-            return Err("cannot complete settings while accuracy-paused".into());
+            return Err("cannot complete settings while paused by a runtime stop".into());
         }
         self.session
             .as_mut()
@@ -2100,7 +2100,10 @@ impl Worker {
                     }
                     WorkerCommand::SaveLoadEvent { event, reply } => {
                         let result = if self.halted {
-                            Err("cannot complete menu operation while accuracy-paused".to_owned())
+                            Err(
+                                "cannot complete menu operation while paused by a runtime stop"
+                                    .to_owned(),
+                            )
                         } else {
                             self.session
                                 .as_mut()
@@ -2586,7 +2589,7 @@ impl Worker {
         // A `--playtest` launch also logs the engine's `session.*` stand-in
         // notes (counted, never on screen); other launches skip them.
         for diagnostic in session.diagnostics_since(diagnostic_start) {
-            if diagnostic.code == "accuracy.preview.fallback" {
+            if diagnostic.code == "runtime.fallback" {
                 crate::accuracy_log::record(&diagnostic.message);
             } else {
                 crate::accuracy_log::record_session_note(&diagnostic.code, &diagnostic.message);

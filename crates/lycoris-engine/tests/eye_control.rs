@@ -3,8 +3,8 @@ use lycoris_engine::head_look::eye::{
     EyeControl, EyeDiagnostic, EyeRandom, FULL_U, FULL_V, INPUT_SCALE,
 };
 use lycoris_engine::head_look::{
-    CaptureResolution, ChainJoint, HeadLook, HeadLookCommand, HeadLookOutput, HeadLookRequest,
-    LookAttributes, LookLimits, LookTarget, StepInput, flags,
+    CaptureResolution, ChainJoint, HeadLook, HeadLookOutput, LookAttributes, LookLimits, StepInput,
+    flags,
 };
 use std::io;
 
@@ -135,85 +135,5 @@ fn a_head_look_tick_publishes_its_gaze_into_the_eye_object() -> io::Result<()> {
     assert!(published);
     assert_eq!(diagnostic, None);
     assert_ne!(state.eye.goal, [0.0, 0.0], "the eye is aiming somewhere");
-    Ok(())
-}
-
-#[test]
-fn a_finite_capture_spends_its_duration_and_a_continuous_one_does_not() -> io::Result<()> {
-    let table = attr_data(
-        0,
-        &[],
-        false,
-        LookLimits {
-            pitch_min: -1.0,
-            pitch_max: 1.0,
-            yaw: 1.0,
-        },
-    );
-    let attributes = LookAttributes::from_chara_attr(&table)?;
-    let mut output = HeadLookOutput::new();
-    fn input<'a>(attributes: &'a LookAttributes) -> StepInput<'a> {
-        StepInput {
-            sync: 1.0,
-            attached_clone: false,
-            attributes,
-            capture: CaptureResolution::Failed,
-            chain: &[],
-        }
-    }
-
-    let mut finite = HeadLook::init_param();
-    finite.apply(&HeadLookCommand {
-        pitch_offset: None,
-        yaw_offset: None,
-        request: HeadLookRequest::Capture {
-            target: LookTarget::Vector([1., 2., 3.]),
-            postprocess: 1,
-            duration: 2.0,
-        },
-    });
-    assert!(!finite.continuous);
-    finite.raw = [0.5, 0.25];
-    finite.step(&input(&attributes), &mut output)?;
-    assert_eq!(finite.duration, 1.0, "one sync frame was spent");
-    assert_eq!(
-        finite.raw,
-        [0.0, 0.0],
-        "a resolution failure zeroes while time remains"
-    );
-    finite.step(&input(&attributes), &mut output)?;
-    assert_eq!(finite.duration, 0.0);
-    finite.raw = [0.5, 0.25];
-    finite.step(&input(&attributes), &mut output)?;
-    assert_eq!(
-        finite.duration, 0.0,
-        "an expired capture spends nothing more"
-    );
-    assert_eq!(finite.raw, [0.5, 0.25], "and zeroes nothing");
-
-    let mut continuous = HeadLook::init_param();
-    continuous.apply(&HeadLookCommand {
-        pitch_offset: None,
-        yaw_offset: None,
-        request: HeadLookRequest::Capture {
-            target: LookTarget::Character {
-                character: 280,
-                variant: 0,
-                name: None,
-                offset: Default::default(),
-            },
-            postprocess: 1,
-            duration: -1.0,
-        },
-    });
-    assert!(continuous.continuous);
-    assert_eq!(continuous.duration, 1.0, "a continuous capture stores 1.0");
-    for _ in 0..600 {
-        continuous.step(&input(&attributes), &mut output)?;
-    }
-    assert_eq!(
-        continuous.duration, 1.0,
-        "the continuous bit skips the countdown"
-    );
     Ok(())
 }

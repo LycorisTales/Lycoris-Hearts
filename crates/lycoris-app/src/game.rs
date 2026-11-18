@@ -5049,7 +5049,7 @@ impl Game {
                 if let Some(runtime) = &self.runtime {
                     let status = runtime.game_status();
                     eprintln!(
-                        "verification.title tick={} phase={:?} flags={:?} held=0x{:04x} pressed=0x{:04x} boot={:?} movie_owner={} movie_picture={} paused={} preparation={} first_picture={:?} error={:?} accuracy_pause={:?}",
+                        "verification.title tick={} phase={:?} flags={:?} held=0x{:04x} pressed=0x{:04x} boot={:?} movie_owner={} movie_picture={} paused={} preparation={} first_picture={:?} error={:?} runtime_stop={:?}",
                         status.tick.0,
                         status.phase,
                         status.title_flags,
