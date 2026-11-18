@@ -417,6 +417,11 @@ impl World {
                         damage.visible = true;
                     }
                 }
+                if number == 0x10 {
+                    for icon in self.battle.presentation.status_icons.iter_mut().flatten() {
+                        icon.visible = true;
+                    }
+                }
             }
             4 => {
                 window.shown = false;
@@ -442,6 +447,11 @@ impl World {
                         .chain(self.battle.presentation.volty_damage.iter_mut())
                     {
                         damage.visible = false;
+                    }
+                }
+                if number == 0x10 {
+                    for icon in self.battle.presentation.status_icons.iter_mut().flatten() {
+                        icon.visible = false;
                     }
                 }
             }
