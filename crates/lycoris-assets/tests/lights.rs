@@ -291,7 +291,7 @@ fn static_dependencies_handle_forward_targets_children_and_cycles() -> std::io::
         .world;
     assert_eq!(unscaled, aimed);
     // A lens flare and a hemisphere node sit under their parent.
-    for kind in [0x1E, 0x21] {
+    for kind in [0x16, 0x21] {
         let placed = node(kind, 2, [0., 2., 0.]);
         let tree = Tree {
             flags: 0,

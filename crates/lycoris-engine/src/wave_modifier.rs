@@ -81,7 +81,7 @@ impl WaveOwner {
 #[serde(default)]
 pub struct WaveLayout {
     pub owners: Vec<WaveOwner>,
-    /// The package's lens flare nodes (FSS 0x1E), built with the tree.
+    /// The package's lens flare nodes (FSS 0x16), built with the tree.
     pub lens_flares: Vec<crate::lens_flare::LensFlareOwner>,
     /// The package's circle and omni wind nodes (FSS 0x1B/0x1C).
     pub force_emitters: Vec<crate::world::world_wind::ForceEmitterNode>,

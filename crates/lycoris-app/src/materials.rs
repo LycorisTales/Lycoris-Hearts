@@ -2425,7 +2425,7 @@ pub struct SceneLight {
     pub base: lycoris_assets::lights::BaseParameters,
 }
 
-/// One lens-flare node (FSS 0x1E) of a tree this manager list was built from.
+/// One lens-flare node (FSS 0x16) of a tree this manager list was built from.
 #[derive(Debug, Clone)]
 pub struct SceneLensFlare {
     /// The tree's owner, as the light notes name it; with the tree offset

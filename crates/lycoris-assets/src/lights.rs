@@ -822,10 +822,10 @@ where
             let index = *index;
             let node = &tree.nodes[index];
 
-            // A lens flare (0x1E) and a hemisphere node (0x21) take the
+            // A lens flare (0x16) and a hemisphere node (0x21) take the
             // standard parameters and the plain hierarchy matrix too.
             let supported = (matches!(node.category(), 0 | 2)
-                && matches!(node.node_type(), 1 | 2 | 3 | 6 | 9 | 18 | 19 | 0x1E | 0x21))
+                && matches!(node.node_type(), 1 | 2 | 3 | 6 | 9 | 18 | 19 | 0x16 | 0x21))
                 || crate::transform::composes_hierarchy_matrix(node.category(), node.node_type());
             if supported && *next < 2 {
                 let dependency = if *next == 0 {
