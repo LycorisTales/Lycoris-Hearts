@@ -1219,7 +1219,20 @@ impl GeometryView {
             pass.as_ref()
                 .ok_or_else(|| io::Error::other("light filter GPU owner is absent"))
         };
-        for effect in effects {
+        let mut effects = effects.iter().peekable();
+        while let Some(effect) = effects.next() {
+            // A masked flare straight after the prepare reads only the
+            // prepare's alpha; the pair draws as the one result.
+            if matches!(effect, LightEffect::Prepare)
+                && let Some(&&LightEffect::Flare(settings)) = effects.peek()
+                && settings.masked()
+            {
+                effects.next();
+                filters()?.encode_prepare_and_masked_flare(
+                    encoder, target, resolve, viewport, settings,
+                )?;
+                continue;
+            }
             if matches!(effect, LightEffect::LensFlares) {
                 if let Some(lens) = self.lens_flare_pass.borrow().as_ref() {
                     lens.encode_draw(encoder, target, resolve, viewport);
