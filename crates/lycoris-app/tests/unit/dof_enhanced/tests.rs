@@ -304,3 +304,163 @@ fn a_frame_encodes_without_validation_errors() -> Result<(), Box<dyn std::error:
     }
     Ok(())
 }
+
+/// The distances every later pass reads are made once, from all of a
+/// pixel's depth samples: a pixel a near surface's edge only partly covers
+/// takes that nearest surface's distance, as a single-sample z buffer would.
+#[test]
+fn a_partly_covered_pixel_takes_its_nearest_sample_s_distance()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (device, queue) = gpu()?;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let size = (64u32, 32u32);
+    let samples = 4;
+    let colour = view(&device, format, size, 1);
+    let depth = view(&device, wgpu::TextureFormat::Depth32Float, size, samples);
+    let composite = view(&device, format, size, 1);
+    let pass = EnhancedPass::new(&device, format, size.0, size.1, samples, &colour, &depth);
+    // A triangle at depth 0.3 over a cleared 0.9, its long edge a diagonal.
+    let corners = [[-1.0f32, -1.0], [0.3, -1.0], [-1.0, 1.0]];
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(
+            format!(
+                "@vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
+    let p = array<vec2<f32>, 3>(vec2({}, {}), vec2({}, {}), vec2({}, {}));
+    return vec4(p[i], 0.3, 1.);
+}}",
+                corners[0][0],
+                corners[0][1],
+                corners[1][0],
+                corners[1][1],
+                corners[2][0],
+                corners[2][1]
+            )
+            .into(),
+        ),
+    });
+    let surface = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("v"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        fragment: None,
+        multiview_mask: None,
+        cache: None,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut fill = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: None,
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.9),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        fill.set_pipeline(&surface);
+        fill.draw(0..3, 0..1);
+    }
+    pass.encode(
+        &queue,
+        &mut encoder,
+        [0, 0, size.0, size.1],
+        &fade_in(64.0),
+        &composite,
+        None,
+    );
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 256 * u64::from(size.1),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        pass.distance_texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: size.0,
+            height: size.1,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |value| {
+            let _ = tx.send(value);
+        });
+    device.poll(wgpu::PollType::wait_indefinitely())?;
+    rx.recv()??;
+    let bytes = readback.slice(..).get_mapped_range()?;
+    let at = |x: u32, y: u32| {
+        let offset = (y * 256 + x * 4) as usize;
+        f32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ])
+    };
+    // A pixel centre's side of the diagonal, in clip space (y up).
+    let inside = |x: u32, y: u32| {
+        let px = (x as f32 + 0.5) / size.0 as f32 * 2.0 - 1.0;
+        let py = 1.0 - (y as f32 + 0.5) / size.1 as f32 * 2.0;
+        let [a, b] = [corners[1], corners[2]];
+        let side = |q: [f32; 2]| (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0]);
+        side([px, py]).signum() == side(corners[0]).signum()
+    };
+    let covered = at(0, size.1 - 1);
+    let open = at(size.0 - 1, 0);
+    assert_ne!(covered.to_bits(), open.to_bits());
+    let nearest = covered.min(open);
+    let mut nearest_pixels = 0;
+    let mut nearest_centres = 0;
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            let value = at(x, y);
+            assert!(
+                value.to_bits() == covered.to_bits() || value.to_bits() == open.to_bits(),
+                "pixel {x},{y} holds {value}, neither surface's distance"
+            );
+            nearest_pixels += usize::from(value.to_bits() == nearest.to_bits());
+            nearest_centres += usize::from(inside(x, y) == (nearest == covered));
+        }
+    }
+    // Every pixel the edge crosses takes the nearer surface, whichever of its
+    // samples the centre falls on.
+    assert!(
+        nearest_pixels > nearest_centres,
+        "{nearest_pixels} pixels hold the nearest distance, {nearest_centres} centres lie on it"
+    );
+    Ok(())
+}
