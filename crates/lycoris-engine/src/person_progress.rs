@@ -209,18 +209,11 @@ pub(crate) fn run_person(
             let mut catchup = true;
             if now >= p.end_time {
                 if p.flags[1] & 8 != 0 {
-                    let slots: Vec<_> = interpreter
-                        .slots()
-                        .iter()
-                        .take(crate::interpreter::SLOT_COUNT)
-                        .filter(|s| {
-                            s.live() && s.defaults.character == number && s.defaults.variant == 0
-                        })
-                        .map(|s| s.index)
-                        .collect();
-                    for slot in slots {
-                        interpreter.stop_script_slot(&mut WorldHost { world, assets }, slot)?;
-                    }
+                    interpreter.stop_character_scripts(
+                        &mut WorldHost { world, assets },
+                        number,
+                        0,
+                    )?;
                     let p = world.persons.get_mut(number).unwrap();
                     p.current_time = p.end_time;
                     advance = true;

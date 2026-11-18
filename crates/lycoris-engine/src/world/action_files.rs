@@ -32,29 +32,14 @@ impl World {
                 "character script detach requires the global-script interpreter",
             )
         })?;
-        let query = crate::interpreter::SlotQuery {
+        interpreter.stop_character_scripts(
+            &mut WorldHost {
+                world: self,
+                assets,
+            },
             character,
             variant,
-            mode: None,
-            script: None,
-        };
-        let mut previous = -1;
-        while let Some(index) =
-            crate::interpreter::search_script_slot(interpreter.slots(), query, previous)
-        {
-            if matches!(interpreter.slots()[index].mode(), 2 | 4 | 12 | 13) {
-                interpreter.stop_script_slot(
-                    &mut WorldHost {
-                        world: self,
-                        assets,
-                    },
-                    index,
-                )?;
-            }
-            // The search continues in the mutated array AFTER this slot, never
-            // a snapshot; newly authored later slots can be visited this call.
-            previous = index as i32;
-        }
+        )?;
         if self.actors.get(id).is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,

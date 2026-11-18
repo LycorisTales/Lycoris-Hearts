@@ -60,6 +60,41 @@ fn membership_preserves_identity_and_private_schedule_across_travel() -> io::Res
     Ok(())
 }
 
+/// A departing person stops only its own character scripts; an event script
+/// that inherited the person as its default character keeps running.
+#[test]
+fn departure_keeps_event_script_with_the_person_as_default_character() -> io::Result<()> {
+    let (mut world, mut interpreter, mut assets) = setup();
+    world.run_person_map_membership(&mut assets, &mut interpreter, 7, 3)?;
+    assert!(world.actors.find(7, 0).is_some());
+    world.persons.get_mut(7).unwrap().flags[2] |= 2;
+    let payload: std::sync::Arc<[u8]> = [0x0144_5645u32, 0, 0, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>()
+        .into();
+    let mut slots = interpreter.slots_snapshot();
+    for (index, mode) in [(0, 1), (1, 2)] {
+        let slot = &mut slots[index];
+        slot.defaults.status = mode;
+        slot.defaults.character = 7;
+        slot.script_number = 2;
+        slot.payload = Some(payload.clone());
+        slot.cursor = crate::script::Cursor(Some(12));
+    }
+    interpreter.restore_slots(slots)?;
+    world.map.displayed = Some(102);
+    world.run_person_map_membership(&mut assets, &mut interpreter, 7, 3)?;
+    assert!(world.actors.find(7, 0).is_none());
+    assert!(
+        interpreter
+            .slot(0)
+            .is_some_and(|slot| slot.live() && slot.mode() == 1)
+    );
+    assert!(interpreter.slot(1).is_some_and(|slot| !slot.live()));
+    Ok(())
+}
+
 fn archive(count: usize, members: &[(usize, &[u8])]) -> std::sync::Arc<[u8]> {
     let mut bytes = b"Kods".to_vec();
     bytes.extend_from_slice(&(count as u32).to_le_bytes());

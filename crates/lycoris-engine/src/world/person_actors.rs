@@ -328,24 +328,14 @@ impl World {
                         .unwrap()
                         .movement
                         .move_pause(1, &input);
-                    let slots: Vec<_> = interpreter
-                        .slots()
-                        .iter()
-                        .take(crate::interpreter::SLOT_COUNT)
-                        .filter(|s| {
-                            s.live() && s.defaults.character == number && s.defaults.variant == 0
-                        })
-                        .map(|s| s.index)
-                        .collect();
-                    for slot in slots {
-                        interpreter.stop_script_slot(
-                            &mut WorldHost {
-                                world: self,
-                                assets,
-                            },
-                            slot,
-                        )?;
-                    }
+                    interpreter.stop_character_scripts(
+                        &mut WorldHost {
+                            world: self,
+                            assets,
+                        },
+                        number,
+                        0,
+                    )?;
                 }
 
                 self.person_actor_calls_with_scripts(
