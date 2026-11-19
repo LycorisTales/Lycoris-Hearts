@@ -379,6 +379,212 @@ impl AudioPresentPacer {
     }
 }
 
+/// What [`PictureSkip`] just decided, for the log.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PictureSkipChange {
+    /// The game was held to this many ticks a second; every second picture
+    /// is now drawn unseen.
+    On { ticks_per_second: f64 },
+    /// Skipping did not let the game pass its ticks faster, so it stopped.
+    NoGain { ticks_per_second: f64 },
+    /// The screen takes pictures quickly again; every picture is shown.
+    Probe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum PictureSkipState {
+    Watching,
+    Skipping { before: f64, settled: bool },
+    Off,
+}
+
+/// Keeps the game at its own speed when the screen takes pictures slower
+/// than the game makes them: every second picture is drawn offscreen and
+/// retired unseen, as a hidden window's pictures are, so the simulation is
+/// never held for the screen. A game whose pictures are taken on time is
+/// never touched.
+#[derive(Debug)]
+pub struct PictureSkip {
+    state: PictureSkipState,
+    last: Option<(Instant, u64, u64)>,
+    run_started: Option<(Instant, u64)>,
+    run_pictures: u32,
+    skip_this: bool,
+    quick_shows: u32,
+    quick_needed: u32,
+    probing: bool,
+    probe_runs: u32,
+}
+
+impl Default for PictureSkip {
+    fn default() -> Self {
+        Self {
+            state: PictureSkipState::Watching,
+            last: None,
+            run_started: None,
+            run_pictures: 0,
+            skip_this: false,
+            quick_shows: 0,
+            quick_needed: Self::QUICK_SHOWS,
+            probing: false,
+            probe_runs: 0,
+        }
+    }
+}
+
+impl PictureSkip {
+    /// Pictures in one measured run.
+    pub const RUN: u32 = 20;
+    /// A longer wait than this between pictures is a load or a pause, not a
+    /// slow screen, and starts the run again.
+    pub const GAP: Duration = Duration::from_millis(250);
+    /// Skipping starts when a run's ticks passed no faster than this.
+    pub const SLOW_TICKS_PER_SECOND: f64 = 40.0;
+    /// Skipping stays only while the ticks pass this much faster than
+    /// before it started.
+    pub const GAIN: f64 = 1.2;
+    /// A shown picture whose screen image arrived within this is one the
+    /// screen had room for.
+    pub const QUICK_SHOW: Duration = Duration::from_millis(6);
+    /// Quick shows in a row before every picture is tried again; doubled each
+    /// time the try fails, up to [`Self::QUICK_SHOWS_MAX`].
+    pub const QUICK_SHOWS: u32 = 60;
+    pub const QUICK_SHOWS_MAX: u32 = 1_800;
+
+    pub fn skipping(&self) -> bool {
+        matches!(self.state, PictureSkipState::Skipping { .. })
+    }
+
+    /// The window or its screen changed: measure afresh.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether the game picture about to be shown should be retired unseen
+    /// instead. Ask once per picture, and only for a picture nothing waits to
+    /// see.
+    pub fn skip_next(&mut self) -> bool {
+        if !self.skipping() {
+            return false;
+        }
+        self.skip_this = !self.skip_this;
+        self.skip_this
+    }
+
+    /// A shown picture waited this long for its screen image.
+    pub fn shown_after(&mut self, wait: Duration) -> Option<PictureSkipChange> {
+        if !self.skipping() {
+            return None;
+        }
+        if wait >= Self::QUICK_SHOW {
+            self.quick_shows = 0;
+            return None;
+        }
+        self.quick_shows += 1;
+        if self.quick_shows < self.quick_needed {
+            return None;
+        }
+        self.state = PictureSkipState::Watching;
+        self.probing = true;
+        self.probe_runs = 0;
+        self.quick_shows = 0;
+        self.skip_this = false;
+        self.restart_run(None);
+        Some(PictureSkipChange::Probe)
+    }
+
+    /// The game took the picture of `tick`, shown or unseen, at `now`. What
+    /// is measured is how fast the ticks pass, since a game that is not held
+    /// passes sixty a second however few pictures are shown.
+    pub fn consumed(&mut self, now: Instant, epoch: u64, tick: u64) -> Option<PictureSkipChange> {
+        // Another session, or its clock set back: nothing learnt carries over.
+        if self
+            .last
+            .is_some_and(|(_, last_epoch, last_tick)| epoch != last_epoch || tick < last_tick)
+        {
+            self.reset();
+        }
+        let gap = self
+            .last
+            .map(|(last, ..)| now.saturating_duration_since(last));
+        self.last = Some((now, epoch, tick));
+        if self.state == PictureSkipState::Off {
+            return None;
+        }
+        if gap.is_none_or(|gap| gap > Self::GAP) {
+            self.restart_run(Some((now, tick)));
+            return None;
+        }
+        let Some((started, first_tick)) = self.run_started else {
+            self.restart_run(Some((now, tick)));
+            return None;
+        };
+        self.run_pictures += 1;
+        if self.run_pictures < Self::RUN {
+            return None;
+        }
+        let seconds = now.saturating_duration_since(started).as_secs_f64();
+        self.restart_run(Some((now, tick)));
+        if seconds <= 0.0 {
+            return None;
+        }
+        let rate = tick.saturating_sub(first_tick) as f64 / seconds;
+        match self.state {
+            PictureSkipState::Watching if rate <= Self::SLOW_TICKS_PER_SECOND => {
+                if self.probing {
+                    // Showing every picture was still too much: wait longer
+                    // before trying again.
+                    self.quick_needed = (self.quick_needed * 2).min(Self::QUICK_SHOWS_MAX);
+                    self.probing = false;
+                }
+                self.state = PictureSkipState::Skipping {
+                    before: rate,
+                    settled: false,
+                };
+                self.skip_this = false;
+                self.quick_shows = 0;
+                Some(PictureSkipChange::On {
+                    ticks_per_second: rate,
+                })
+            }
+            PictureSkipState::Watching => {
+                if self.probing {
+                    self.probe_runs += 1;
+                    if self.probe_runs >= 3 {
+                        self.probing = false;
+                        self.quick_needed = Self::QUICK_SHOWS;
+                    }
+                }
+                None
+            }
+            // The first run after the change still holds pictures queued
+            // before it.
+            PictureSkipState::Skipping {
+                before,
+                settled: false,
+            } => {
+                self.state = PictureSkipState::Skipping {
+                    before,
+                    settled: true,
+                };
+                None
+            }
+            PictureSkipState::Skipping { before, .. } if rate < before * Self::GAIN => {
+                self.state = PictureSkipState::Off;
+                Some(PictureSkipChange::NoGain {
+                    ticks_per_second: rate,
+                })
+            }
+            PictureSkipState::Skipping { .. } | PictureSkipState::Off => None,
+        }
+    }
+
+    fn restart_run(&mut self, now: Option<(Instant, u64)>) {
+        self.run_started = now;
+        self.run_pictures = 0;
+    }
+}
+
 #[cfg(test)]
 include!("../tests/unit/frame_pacing/helpers.rs");
 
