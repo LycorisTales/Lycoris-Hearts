@@ -200,6 +200,19 @@ impl EventFiles {
         Ok(true)
     }
 
+    /// The decoded inner archive [`Self::script_payload`] kept for a script:
+    /// member 0 is the script, member 1 its message container.
+    pub fn retained_archive(&self, high: bool, file: u32, script: u32) -> Option<&[u8]> {
+        self.retained_archives
+            .get(&(high, file, script))
+            .map(|inner| &inner[..])
+    }
+
+    /// Drop every retained inner archive, for walks over the whole table.
+    pub fn clear_retained(&mut self) {
+        self.retained_archives.clear();
+    }
+
     /// The scripts an event file holds, as `Kods` member numbers. Member 0 is
     /// absent in every shipped record, so script numbering starts at 1.
     pub fn scripts(
