@@ -250,6 +250,36 @@ fn state_three_purges_four_per_run_and_preserves_exact_exemptions() {
     assert_ne!(world.map.transition.map(|value| value.state), Some(3));
 }
 
+/// A run that deletes exactly its budget of four cannot tell that none are
+/// left, so the state holds for one more run.
+#[test]
+fn state_three_holds_one_run_after_spending_its_whole_budget() {
+    let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
+    let mut interpreter = crate::interpreter::Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let victims: Vec<_> = (2000..2004)
+        .map(|number| actor(&mut world, number, 0))
+        .collect();
+    world.map.transition = Some(MapTransition {
+        from_slot: 0,
+        to_slot: 0,
+        map: 1,
+        started_tick: 0,
+        fade_frames: 0,
+        state: 3,
+        flags: 2,
+        script_file_wait_remaining: 0,
+        saved_model_fast: false,
+    });
+    assert!(process_with_scripts(&mut world, &mut NoAssets, Some(&mut interpreter)).is_ok());
+    assert!(victims.iter().all(|id| world.actors.get(*id).is_none()));
+    assert_eq!(world.map.transition.map(|value| value.state), Some(3));
+    assert!(process_with_scripts(&mut world, &mut NoAssets, Some(&mut interpreter)).is_ok());
+    assert_eq!(world.map.transition.map(|value| value.state), Some(4));
+}
+
 fn map_initializer_world() -> io::Result<World> {
     let mut seed = crate::game_state::SessionSeed::blank(
         GameBuild::Usa,

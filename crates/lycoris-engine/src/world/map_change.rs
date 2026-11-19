@@ -483,6 +483,10 @@ pub(crate) fn process_with_scripts(
                         .take(4)
                         .map(|actor| actor.id)
                         .collect();
+                    // A run that spends its whole budget of four ends there,
+                    // even when it deleted the last one: the next run finds
+                    // nothing left and moves on.
+                    let spent = victims.len() == 4;
                     for id in victims {
                         if world.remove_actor_with_scripts(
                             assets,
@@ -500,7 +504,7 @@ pub(crate) fn process_with_scripts(
                                 Some(crate::placement::Attachment::CharacterBone { .. })
                             )
                     });
-                    if more {
+                    if spent || more {
                         return Ok(());
                     }
                 }
