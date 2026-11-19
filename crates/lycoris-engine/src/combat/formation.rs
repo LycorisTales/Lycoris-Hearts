@@ -568,11 +568,9 @@ impl FormationManager {
                 previous: None,
             });
         }
+        // Removing a follower alone leaves the link standing; it is the
+        // character-deleted handler that breaks it.
         self.members[slot] = None;
-        if matches!(self.id, 7 | 9) {
-            self.state = FormationState::Broken;
-            self.broken = true;
-        }
         Ok(output)
     }
 
@@ -1817,6 +1815,22 @@ mod tests {
         );
         assert_eq!(controller.managers[0].state, FormationState::Summoning);
         assert!(!controller.managers[0].started);
+    }
+    /// A follower that leaves on its own takes its slot with it and nothing
+    /// more: Arrow and Square stand like the other links.
+    #[test]
+    fn a_follower_leaving_does_not_break_the_link() {
+        for id in [1, 7, 9] {
+            let (mut manager, actors) = setup(id);
+            manager.state = FormationState::Active;
+            manager.started = true;
+            manager
+                .delete_member(actors[1].identity.actor, &actors)
+                .unwrap();
+            assert_eq!(manager.members[1], None);
+            assert_eq!(manager.state, FormationState::Active, "link {id}");
+            assert!(!manager.broken, "link {id}");
+        }
     }
     #[test]
     fn removal_clears_start_flags_even_before_cutin_and_after_member_effects() {
