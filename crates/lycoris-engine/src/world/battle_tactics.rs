@@ -510,6 +510,7 @@ impl World {
         let Some(mut manager) = self.battle.presentation.analysis.take() else {
             return Ok(());
         };
+        let window_run = !manager.stopped && manager.stage == WindowStage::Loaded;
         let result = (|| {
             if manager.stopped {
                 return Ok(());
@@ -557,6 +558,14 @@ impl World {
             };
             manager.run(facts, pad.pressed, sync, &mut host)
         })();
+        if result.is_ok() && window_run && !manager.has_windows() {
+            // A Run with no child windows left ends the window process, so
+            // the next Start opens a fresh window.
+            self.set_battle_menu_pause(false, 0, 4)?;
+            self.battle.presentation.analysis = None;
+            self.battle.presentation.analysis_result = -1;
+            return Ok(());
+        }
         self.battle.presentation.analysis_result = manager.result;
         self.battle.presentation.analysis = Some(manager);
         result

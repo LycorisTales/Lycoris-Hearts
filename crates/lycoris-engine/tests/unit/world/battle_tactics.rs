@@ -448,3 +448,26 @@ fn analysis_init_finishes_the_showing_banter_line_through_the_script_owner() -> 
     assert!(!interpreter.slot(slot).is_some_and(|state| state.live()));
     Ok(())
 }
+
+/// A second Analysis Ball after the first window was dismissed: Start finds
+/// the window, FrameIn finds it framed in and only reopens the result. The
+/// next Run finds no child windows, reports closed and ends the window, so
+/// the tactics menu is not held.
+#[test]
+fn analysis_without_child_windows_closes_on_its_run() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let mut manager = crate::combat::tactics_presentation::AnalysisWindowManager::default();
+    manager.stage = WindowStage::Loaded;
+    manager.frame = WindowFrame::In;
+    world.battle.presentation.analysis = Some(manager);
+
+    world.battle_window_message(4, 1)?;
+    world.battle_window_message(4, 0xB)?;
+    assert_eq!(world.battle.presentation.analysis_result, 0);
+
+    world.run_battle_analysis_window(&mut NoAssets, Ps2PadState::default(), 1.0, None)?;
+    assert!(world.battle.presentation.analysis.is_none());
+    assert_eq!(world.battle.presentation.analysis_result, -1);
+    assert!(!world.battle_tactics_window_doing());
+    Ok(())
+}

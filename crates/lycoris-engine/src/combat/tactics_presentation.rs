@@ -3002,7 +3002,7 @@ impl AnalysisWindowManager {
         }
         self.last_sync = sync;
         self.closing.retain(|closing| !closing.window.window.idle());
-        if self.stopped || !self.framing {
+        if self.stopped {
             return Ok(());
         }
         if self.data.is_some() {
@@ -3023,8 +3023,17 @@ impl AnalysisWindowManager {
                 self.facts = Some(facts);
             }
         }
-        self.result = if self.framing { 0 } else { -1 };
+        // A manager with no child windows left reports closed; its Run then
+        // ends the window process.
+        if !self.has_windows() {
+            self.result = -1;
+        }
         Ok(())
+    }
+    /// Whether any child window, including one still playing its exit, is
+    /// linked.
+    pub fn has_windows(&self) -> bool {
+        self.data.is_some() || self.hint.is_some() || !self.closing.is_empty()
     }
     pub fn run_primitives(&mut self, sync: f32) {
         for window in [&mut self.data, &mut self.hint]
