@@ -12236,7 +12236,7 @@ impl World {
             (dispatch.window == 1 && send.message == 6)
                 || matches!(
                     send.message,
-                    window_message::PUBLISH_RESULT | window_message::WINDOW_STATUS
+                    window_message::PUBLISH_RESULT | window_message::WINDOW_STATUS | 1000 | 1001
                 )
         }) {
             let value = u32::from_ne_bytes(self.messages.obi_window_result.to_ne_bytes());
