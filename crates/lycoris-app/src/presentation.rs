@@ -1146,6 +1146,15 @@ impl Presenter {
         self.pending_picture.is_some() && !self.runtime_reset_pending
     }
 
+    /// The tick of the picture [`Self::picture_pending_paint`] answers for.
+    #[must_use]
+    pub fn pending_paint_tick(&self) -> Option<u64> {
+        self.pending_picture
+            .as_ref()
+            .filter(|_| !self.runtime_reset_pending)
+            .map(|picture| picture.tick)
+    }
+
     #[must_use]
     pub fn has_staged_picture(&self) -> bool {
         self.staged.is_some()

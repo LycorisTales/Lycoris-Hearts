@@ -1,8 +1,8 @@
 use super::{
-    AudioPresentPacer, PacingPhase, PictureSkip, PictureSkipChange, RedrawAdmission,
-    even_present_interval, exclusive_mode_rank, holds_pictures_evenly, minimum_present_duration,
-    paced_redraw_admission, presentation_work_state, request_redraw_from_event,
-    retry_picture_before_acquire,
+    AudioPresentPacer, PacingPhase, PictureCatchUp, PictureSkip, PictureSkipChange,
+    RedrawAdmission, even_present_interval, exclusive_mode_rank, holds_pictures_evenly,
+    minimum_present_duration, paced_redraw_admission, presentation_work_state,
+    request_redraw_from_event, retry_picture_before_acquire,
 };
 
 #[test]
@@ -566,4 +566,59 @@ fn quick_shows_try_every_picture_again_and_a_failed_try_waits_longer() {
         assert_eq!(skip.shown_after(quick), None);
     }
     assert_eq!(skip.shown_after(quick), Some(PictureSkipChange::Probe));
+}
+
+#[test]
+fn pictures_shown_as_they_fall_due_are_never_retired() {
+    let mut catch_up = PictureCatchUp::default();
+    for behind in [0, 1].into_iter().cycle().take(600) {
+        assert_eq!(catch_up.retire(Some(behind)), None);
+    }
+    // One late stretch shorter than the run retires nothing either.
+    for _ in 0..PictureCatchUp::RUN - 1 {
+        assert_eq!(catch_up.retire(Some(4)), None);
+    }
+    assert_eq!(catch_up.retire(Some(1)), None);
+    for _ in 0..PictureCatchUp::RUN - 1 {
+        assert_eq!(catch_up.retire(Some(4)), None);
+    }
+}
+
+#[test]
+fn a_standing_line_is_shortened_one_picture_at_a_time() {
+    let mut catch_up = PictureCatchUp::default();
+    // Each retired picture leaves the next run one tick less late.
+    for behind in [4, 3, 2] {
+        for _ in 0..PictureCatchUp::RUN - 1 {
+            assert_eq!(catch_up.retire(Some(behind)), None);
+        }
+        assert_eq!(catch_up.retire(Some(behind)), Some(behind));
+    }
+    for _ in 0..600 {
+        assert_eq!(catch_up.retire(Some(1)), None);
+    }
+}
+
+#[test]
+fn a_line_that_does_not_shorten_is_tried_ever_less_often() {
+    let mut catch_up = PictureCatchUp::default();
+    let mut retired_after = Vec::new();
+    let mut since = 0;
+    for _ in 0..PictureCatchUp::RUN * 15 {
+        since += 1;
+        // A clock that could not be read counts for nothing.
+        assert_eq!(catch_up.retire(None), None);
+        if catch_up.retire(Some(5)).is_some() {
+            retired_after.push(since);
+            since = 0;
+        }
+    }
+    let run = PictureCatchUp::RUN;
+    assert_eq!(retired_after, [run, run, 2 * run, 4 * run]);
+    // Back in step, then late again: the wait is at its start.
+    assert_eq!(catch_up.retire(Some(0)), None);
+    for _ in 0..run - 1 {
+        assert_eq!(catch_up.retire(Some(3)), None);
+    }
+    assert_eq!(catch_up.retire(Some(3)), Some(3));
 }

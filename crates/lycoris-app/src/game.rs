@@ -849,6 +849,9 @@ struct Game {
     /// Retires every second game picture unseen while the screen takes them
     /// slower than the game makes them.
     picture_skip: crate::frame_pacing::PictureSkip,
+    /// Retires one game picture unseen when the shown picture stays behind
+    /// the clock that admits pictures.
+    picture_catch_up: crate::frame_pacing::PictureCatchUp,
     ui_redraw_pending: bool,
     /// Windows runs its own message loop while the window is dragged or
     /// resized, so `about_to_wait` stops. Set by Moved/Resized and cleared by
@@ -1170,6 +1173,7 @@ impl Game {
             mods_notice: None,
             present_pacer: crate::frame_pacing::AudioPresentPacer::default(),
             picture_skip: crate::frame_pacing::PictureSkip::default(),
+            picture_catch_up: crate::frame_pacing::PictureCatchUp::default(),
             ui_redraw_pending: true,
             window_interacting: false,
             next_ui_paint: Instant::now(),
@@ -2625,6 +2629,7 @@ impl Game {
         let hidden = signals.any();
         if hidden != self.hidden.is_some() {
             self.picture_skip.reset();
+            self.picture_catch_up.reset();
             let world_tick = self
                 .runtime
                 .as_ref()
@@ -2994,7 +2999,7 @@ impl Game {
         let render_ms = render_started.elapsed().as_secs_f64() * 1000.0;
         // The screen takes pictures slower than the game makes them: a plain
         // game picture nothing waits to see is retired unseen in its turn.
-        let skip_picture = !unprepared
+        let plain_picture = !unprepared
             && !movie_owns_picture
             && !self.smoke_field
             && !self.capture_field
@@ -3008,8 +3013,23 @@ impl Game {
                     status.phase == crate::simulation_worker::PresentationPhase::Playing
                         && status.step_runs_pending == 0
                         && !status.picture_paint_pending()
-                })
-            && self.picture_skip.skip_next();
+                });
+        let mut skip_picture = plain_picture && self.picture_skip.skip_next();
+        // The shown picture stayed behind the clock that admits pictures: one
+        // is retired unseen and the line of waiting pictures is one shorter.
+        if plain_picture
+            && !skip_picture
+            && let Some(runtime) = &self.runtime
+            && let Some(tick) = self.presenter.pending_paint_tick()
+            && let Some(behind) = self
+                .picture_catch_up
+                .retire(runtime.slot().ticks_past(runtime.epoch(), tick))
+        {
+            eprintln!(
+                "picture catch-up: tick {tick} was {behind} ticks behind its sound; retired unseen"
+            );
+            skip_picture = true;
+        }
         let acquire_started = Instant::now();
         let acquired = if unprepared || skip_picture {
             None

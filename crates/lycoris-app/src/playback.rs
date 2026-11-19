@@ -2755,6 +2755,20 @@ impl PacketSlot {
         Some(CollectionEligibility::AtMost { epoch, tick })
     }
 
+    /// How many ticks the clock that admits pictures is past `tick`: zero for
+    /// a picture shown as it falls due. `None` under a hold that names its own
+    /// picture, in another epoch, or when a lock is busy; this never waits.
+    #[must_use]
+    pub fn ticks_past(&self, epoch: u64, tick: u64) -> Option<u64> {
+        match self.collection_eligibility()? {
+            CollectionEligibility::AtMost {
+                epoch: current,
+                tick: eligible,
+            } if current == epoch => Some(eligible.0.saturating_sub(tick)),
+            _ => None,
+        }
+    }
+
     fn take_matching(&self, eligibility: CollectionEligibility) -> Option<FramePacket> {
         let mut slot = self.inner.lock().ok()?;
         if slot

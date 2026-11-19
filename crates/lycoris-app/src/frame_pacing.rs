@@ -626,6 +626,79 @@ impl PictureSkip {
     }
 }
 
+/// Shortens the line of pictures waiting for the screen.
+///
+/// A picture is due when the clock that admits pictures reaches its tick.
+/// Ordered playback shows every picture, so one late screen refresh leaves
+/// each later picture a tick behind that clock for the rest of the session,
+/// and a few of them add up to a tenth of a second between a button and its
+/// picture. When the shown picture stays two or more ticks behind, one
+/// picture is retired unseen, as a hidden window's pictures are, and the
+/// line is one shorter. A picture shown as it falls due is never touched.
+#[derive(Debug)]
+pub struct PictureCatchUp {
+    /// Pictures in a row seen at least [`Self::BEHIND`] ticks late, and the
+    /// least late of them.
+    run: u32,
+    least: u64,
+    needed: u32,
+    /// How late the run before the last retired picture was.
+    retired_at: Option<u64>,
+}
+
+impl Default for PictureCatchUp {
+    fn default() -> Self {
+        Self {
+            run: 0,
+            least: u64::MAX,
+            needed: Self::RUN,
+            retired_at: None,
+        }
+    }
+}
+
+impl PictureCatchUp {
+    /// One tick behind is the picture after the one that just fell due.
+    const BEHIND: u64 = 2;
+    /// Half a second of late pictures, so one late picture retires nothing.
+    const RUN: u32 = 30;
+    const RUN_MAX: u32 = 1_800;
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Whether the picture about to be shown, `behind` ticks past due, is
+    /// retired unseen instead. `None` is a clock that could not be read.
+    ///
+    /// A retired picture that left the next run no less late did not shorten
+    /// the line: the game makes pictures slower than the clock asks, and
+    /// retiring more would only thin the pictures shown. Each such try waits
+    /// twice as long as the last.
+    pub fn retire(&mut self, behind: Option<u64>) -> Option<u64> {
+        let behind = behind?;
+        if behind < Self::BEHIND {
+            self.reset();
+            return None;
+        }
+        self.run = self.run.saturating_add(1);
+        self.least = self.least.min(behind);
+        if self.run < self.needed {
+            return None;
+        }
+        let least = self.least;
+        self.needed = if self.retired_at.is_some_and(|before| least >= before) {
+            self.needed.saturating_mul(2).min(Self::RUN_MAX)
+        } else {
+            Self::RUN
+        };
+        self.retired_at = Some(least);
+        self.run = 0;
+        self.least = u64::MAX;
+        Some(least)
+    }
+}
+
 #[cfg(test)]
 include!("../tests/unit/frame_pacing/helpers.rs");
 
