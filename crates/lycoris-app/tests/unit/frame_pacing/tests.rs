@@ -393,6 +393,52 @@ fn a_game_that_already_passes_over_pictures_is_not_held_and_never_skips() {
     assert!(!skip.skipping());
 }
 
+/// Shows `count` pictures at `pace`, each after `wait` for its screen image.
+fn show_pictures(
+    skip: &mut PictureSkip,
+    clock: &mut Clock,
+    count: u32,
+    pace: Pace,
+    wait: std::time::Duration,
+) -> Vec<PictureSkipChange> {
+    (0..count)
+        .filter_map(|_| {
+            assert_eq!(skip.shown_after(wait), None);
+            take_pictures(skip, clock, 1, pace).pop()
+        })
+        .collect()
+}
+
+#[test]
+fn pictures_held_back_by_the_screen_start_skipping_within_a_few() {
+    let held = std::time::Duration::from_millis(29);
+    let mut skip = PictureSkip::default();
+    let mut now = Clock::default();
+    // The first picture only starts the clock.
+    let first = PictureSkip::SLOW_SHOWS;
+    assert!(show_pictures(&mut skip, &mut now, first, HALF_RATE, held).is_empty());
+    let changes = show_pictures(&mut skip, &mut now, 1, HALF_RATE, held);
+    assert!(matches!(changes[..], [PictureSkipChange::On { .. }]));
+
+    // A game that passes over pictures waits on the screen too, but its
+    // ticks are not held.
+    let mut skip = PictureSkip::default();
+    let two_ticks_a_picture = Pace {
+        micros: 33_333,
+        ticks: 2,
+    };
+    assert!(show_pictures(&mut skip, &mut now, 600, two_ticks_a_picture, held).is_empty());
+
+    // One late picture among prompt ones is a hitch.
+    let prompt = std::time::Duration::from_millis(2);
+    let mut skip = PictureSkip::default();
+    for _ in 0..50 {
+        assert!(show_pictures(&mut skip, &mut now, 7, ON_TIME, prompt).is_empty());
+        assert!(show_pictures(&mut skip, &mut now, 1, HALF_RATE, held).is_empty());
+    }
+    assert!(!skip.skipping());
+}
+
 #[test]
 fn a_new_session_measures_afresh() {
     let mut skip = PictureSkip::default();

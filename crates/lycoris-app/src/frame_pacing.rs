@@ -414,6 +414,8 @@ pub struct PictureSkip {
     quick_needed: u32,
     probing: bool,
     probe_runs: u32,
+    slow_shows: u32,
+    recent: std::collections::VecDeque<(Instant, u64)>,
 }
 
 impl Default for PictureSkip {
@@ -428,6 +430,8 @@ impl Default for PictureSkip {
             quick_needed: Self::QUICK_SHOWS,
             probing: false,
             probe_runs: 0,
+            slow_shows: 0,
+            recent: std::collections::VecDeque::new(),
         }
     }
 }
@@ -450,6 +454,12 @@ impl PictureSkip {
     /// time the try fails, up to [`Self::QUICK_SHOWS_MAX`].
     pub const QUICK_SHOWS: u32 = 60;
     pub const QUICK_SHOWS_MAX: u32 = 1_800;
+    /// A shown picture that waited this long for its screen image was held
+    /// back by the screen.
+    pub const SLOW_SHOW: Duration = Duration::from_millis(20);
+    /// This many slow shows in a row, with the ticks passing slowly across
+    /// them, start skipping without waiting for a whole run.
+    pub const SLOW_SHOWS: u32 = 4;
 
     pub fn skipping(&self) -> bool {
         matches!(self.state, PictureSkipState::Skipping { .. })
@@ -474,6 +484,11 @@ impl PictureSkip {
     /// A shown picture waited this long for its screen image.
     pub fn shown_after(&mut self, wait: Duration) -> Option<PictureSkipChange> {
         if !self.skipping() {
+            self.slow_shows = if wait >= Self::SLOW_SHOW {
+                self.slow_shows.saturating_add(1)
+            } else {
+                0
+            };
             return None;
         }
         if wait >= Self::QUICK_SHOW {
@@ -513,7 +528,28 @@ impl PictureSkip {
         }
         if gap.is_none_or(|gap| gap > Self::GAP) {
             self.restart_run(Some((now, tick)));
+            self.recent.clear();
+            self.recent.push_back((now, tick));
+            self.slow_shows = 0;
             return None;
+        }
+        // The quick start: the last few pictures each waited on the screen
+        // and the ticks passed slowly across them.
+        self.recent.push_back((now, tick));
+        while self.recent.len() > Self::SLOW_SHOWS as usize + 1 {
+            self.recent.pop_front();
+        }
+        if self.state == PictureSkipState::Watching
+            && self.slow_shows >= Self::SLOW_SHOWS
+            && self.recent.len() == Self::SLOW_SHOWS as usize + 1
+            && let Some(&(first, first_tick)) = self.recent.front()
+        {
+            let seconds = now.saturating_duration_since(first).as_secs_f64();
+            let rate = tick.saturating_sub(first_tick) as f64 / seconds.max(f64::EPSILON);
+            if rate <= Self::SLOW_TICKS_PER_SECOND {
+                self.restart_run(Some((now, tick)));
+                return Some(self.start_skipping(rate));
+            }
         }
         let Some((started, first_tick)) = self.run_started else {
             self.restart_run(Some((now, tick)));
@@ -531,21 +567,7 @@ impl PictureSkip {
         let rate = tick.saturating_sub(first_tick) as f64 / seconds;
         match self.state {
             PictureSkipState::Watching if rate <= Self::SLOW_TICKS_PER_SECOND => {
-                if self.probing {
-                    // Showing every picture was still too much: wait longer
-                    // before trying again.
-                    self.quick_needed = (self.quick_needed * 2).min(Self::QUICK_SHOWS_MAX);
-                    self.probing = false;
-                }
-                self.state = PictureSkipState::Skipping {
-                    before: rate,
-                    settled: false,
-                };
-                self.skip_this = false;
-                self.quick_shows = 0;
-                Some(PictureSkipChange::On {
-                    ticks_per_second: rate,
-                })
+                Some(self.start_skipping(rate))
             }
             PictureSkipState::Watching => {
                 if self.probing {
@@ -576,6 +598,25 @@ impl PictureSkip {
                 })
             }
             PictureSkipState::Skipping { .. } | PictureSkipState::Off => None,
+        }
+    }
+
+    fn start_skipping(&mut self, rate: f64) -> PictureSkipChange {
+        if self.probing {
+            // Showing every picture was still too much: wait longer before
+            // trying again.
+            self.quick_needed = (self.quick_needed * 2).min(Self::QUICK_SHOWS_MAX);
+            self.probing = false;
+        }
+        self.state = PictureSkipState::Skipping {
+            before: rate,
+            settled: false,
+        };
+        self.skip_this = false;
+        self.quick_shows = 0;
+        self.slow_shows = 0;
+        PictureSkipChange::On {
+            ticks_per_second: rate,
         }
     }
 
