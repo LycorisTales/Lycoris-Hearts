@@ -438,6 +438,26 @@ fn deleting_a_started_wave_releases_a_member_halted_mid_attack() {
     }
 }
 
+/// Deleting a follower breaks the link whatever its kind; deleting the leader
+/// or a character outside the link is not this handler's break.
+#[test]
+fn a_deleted_follower_breaks_every_link() {
+    let host = Host::new();
+    for formation in 1..=10 {
+        for (deleted, breaks) in [(id(1), true), (id(0), false), (id(9), false)] {
+            let mut manager = host.manager(formation);
+            let mut state = FormationActionState::default();
+            state.character_deleted(&mut manager, deleted, 1001, None);
+            assert_eq!(manager.broken, breaks, "link {formation}");
+            assert_eq!(
+                manager.state == FormationState::Broken,
+                breaks,
+                "link {formation}"
+            );
+        }
+    }
+}
+
 /// The other links that halt members mid-move release them the same way
 /// when the link ends: Wide's and Square's member effects for every member,
 /// Arrow's for the leader together with its rush flag and movement. Line,

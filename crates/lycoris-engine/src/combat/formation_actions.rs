@@ -1398,11 +1398,11 @@ impl FormationActionState {
         if self.square.spin == Some(actor) {
             self.square.spin = None;
         }
-        if matches!(manager.id, 6 | 7 | 9)
-            && manager.members[1..]
-                .iter()
-                .flatten()
-                .any(|member| member.actor == actor)
+        // Every link breaks when one of its followers is deleted.
+        if manager.members[1..]
+            .iter()
+            .flatten()
+            .any(|member| member.actor == actor)
         {
             manager.state = FormationState::Broken;
             manager.broken = true;
