@@ -222,8 +222,10 @@ impl TacticsHistory {
                                         target.hp_percent <= 0.4 || target.ailment != 0
                                     }
                                 } else {
+                                    // A vanished target ends the order as
+                                    // a breach.
                                     self.finished = true;
-                                    false
+                                    true
                                 }
                             }
                             TacticsBreachCheck::HelpSupport {
@@ -244,7 +246,7 @@ impl TacticsHistory {
                                     *accumulated >= 5
                                 } else {
                                     self.finished = true;
-                                    false
+                                    true
                                 }
                             }
                             TacticsBreachCheck::GoToFar { cursor } => {
@@ -662,6 +664,18 @@ mod tests {
             .iter()
             .filter(|command| matches!(command, TacticsCommand::BreachLine { .. }))
             .count()
+    }
+    /// The cure and support orders end as a breach when their target is gone.
+    #[test]
+    fn a_help_order_whose_target_is_gone_ends_as_a_breach() {
+        for id in [2, 3] {
+            let mut user = TacticsUser::default();
+            let mut host = alone(0);
+            user.add(actor(), help_order(id), &mut host).unwrap();
+            user.process(actor(), 1.0, &mut host).unwrap();
+            assert_eq!(breach_lines(&host), 1, "order {id}");
+            assert!(user.permanent.is_empty(), "order {id}");
+        }
     }
     /// A hero whose order carries a role does no breach work at all, so the
     /// same order stays and says nothing.
