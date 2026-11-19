@@ -48,6 +48,8 @@ pub struct TacticsHistory {
 pub struct TacticsActorFacts {
     pub live: bool,
     pub team: u8,
+    /// The order's role nibble; zero is a plain member.
+    pub role: u8,
     pub controlled_hero: bool,
     pub hp_percent: f32,
     pub ailment: u8,
@@ -187,7 +189,9 @@ impl TacticsHistory {
                 let owner = host
                     .actor(actor)
                     .ok_or_else(|| invalid("tactics history owner is absent"))?;
-                if self.active && owner.controlled_hero && owner.team == 0 {
+                // Breach work is the controlled hero's, and only while its
+                // order carries no role.
+                if self.active && owner.controlled_hero && owner.role == 0 {
                     if *breach_timer > 0.0 {
                         *breach_timer -= sync;
                     } else {
@@ -608,5 +612,68 @@ mod tests {
         user.character_deleted(actor());
         user.process(actor(), 1.0, &mut host).unwrap();
         assert!(user.permanent.is_empty());
+    }
+    /// A host whose only known character is the owner, so an order's target
+    /// is always gone.
+    struct Alone {
+        owner: TacticsActorFacts,
+        commands: Vec<TacticsCommand>,
+    }
+    impl TacticsHost for Alone {
+        fn actor(&self, id: ActorId) -> Option<TacticsActorFacts> {
+            (id == actor()).then_some(self.owner)
+        }
+        fn other_team_characters(&self, _: ActorId) -> Vec<ActorId> {
+            Vec::new()
+        }
+        fn closest_point(&mut self, _: ActorId, point: [f32; 3]) -> io::Result<[f32; 3]> {
+            Ok(point)
+        }
+        fn breach_investigator(&mut self, _: ActorId) -> io::Result<Option<bool>> {
+            Ok(None)
+        }
+        fn execute(&mut self, command: TacticsCommand) -> io::Result<()> {
+            self.commands.push(command);
+            Ok(())
+        }
+    }
+    fn alone(role: u8) -> Alone {
+        Alone {
+            owner: TacticsActorFacts {
+                live: true,
+                role,
+                controlled_hero: true,
+                ..Default::default()
+            },
+            commands: Vec::new(),
+        }
+    }
+    fn help_order(id: u8) -> TacticsOrder {
+        TacticsOrder {
+            target: Some(ActorId {
+                index: 1,
+                generation: 1,
+            }),
+            ..order(id, f32::MAX)
+        }
+    }
+    fn breach_lines(host: &Alone) -> usize {
+        host.commands
+            .iter()
+            .filter(|command| matches!(command, TacticsCommand::BreachLine { .. }))
+            .count()
+    }
+    /// A hero whose order carries a role does no breach work at all, so the
+    /// same order stays and says nothing.
+    #[test]
+    fn a_hero_with_a_role_does_no_breach_work() {
+        for id in [2, 3] {
+            let mut user = TacticsUser::default();
+            let mut host = alone(1);
+            user.add(actor(), help_order(id), &mut host).unwrap();
+            user.process(actor(), 1.0, &mut host).unwrap();
+            assert_eq!(breach_lines(&host), 0, "order {id}");
+            assert_eq!(user.permanent.len(), 1, "order {id}");
+        }
     }
 }

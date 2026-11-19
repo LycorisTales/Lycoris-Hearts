@@ -237,6 +237,7 @@ impl TacticsHost for BattleTacticsHost<'_> {
         Some(TacticsActorFacts {
             live: c.live(),
             team: c.team,
+            role: if c.leader { 1 } else { c.order.flags.role() },
             controlled_hero: c.controlled_hero,
             hp_percent: c.hp_percent(),
             ailment: c.ailment,
