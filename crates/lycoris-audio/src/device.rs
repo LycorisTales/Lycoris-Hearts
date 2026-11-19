@@ -624,8 +624,28 @@ pub struct OutputDevice {
     pub stats: Arc<DeviceStats>,
 }
 
-/// Pick a stereo configuration at `requested`, preferring F32, then I16, then
-/// U16. Every refusal names the device and the rate.
+/// How a channel count is described to the player.
+pub fn layout_name(channels: u16) -> &'static str {
+    match channels {
+        1 => "mono",
+        2 => "stereo",
+        _ => "stereo on the first two channels",
+    }
+}
+
+/// A stereo layout is best, a wider one keeps both sides, and one channel
+/// takes the mean of the two.
+fn layout_rank(channels: u16) -> u8 {
+    match channels {
+        0 => 0,
+        1 => 1,
+        2 => 3,
+        _ => 2,
+    }
+}
+
+/// Pick a configuration at `requested`, preferring a stereo layout, then F32,
+/// then I16, then U16. Every refusal names the device and the rate.
 fn choose_config(
     device: &cpal::Device,
     name: &str,
@@ -641,26 +661,26 @@ fn choose_config(
     let ranges = device.supported_output_configs().map_err(device_error)?;
     let mut best: Option<cpal::SupportedStreamConfig> = None;
     for range in ranges {
-        if range.channels() != 2 {
-            continue;
-        }
         let Some(config) = range.try_with_sample_rate(rate) else {
             continue;
         };
-        let rank = format_rank(config.sample_format());
-        if rank == 0 {
+        let format = format_rank(config.sample_format());
+        let layout = layout_rank(config.channels());
+        if format == 0 || layout == 0 {
             continue;
         }
-        if best
-            .as_ref()
-            .is_none_or(|current| format_rank(current.sample_format()) < rank)
-        {
+        if best.as_ref().is_none_or(|current| {
+            (
+                layout_rank(current.channels()),
+                format_rank(current.sample_format()),
+            ) < (layout, format)
+        }) {
             best = Some(config);
         }
     }
     best.ok_or_else(|| {
         io::Error::other(format!(
-            "device {name} refuses stereo {rate} Hz output in a format this port writes"
+            "device {name} refuses {rate} Hz output in a format this port writes"
         ))
     })
 }
@@ -825,10 +845,10 @@ fn validate_config(
     format: cpal::SampleFormat,
     prepared_rate: u32,
 ) -> io::Result<()> {
-    if channels != 2 {
-        return Err(io::Error::other(format!(
-            "stereo output required; device has {channels} channels"
-        )));
+    // The mix is stereo; the callback folds it to one channel or leaves the
+    // channels past the second silent.
+    if channels == 0 {
+        return Err(io::Error::other("device has no output channels"));
     }
     if prepared_rate == 0 || device_rate != prepared_rate {
         return Err(io::Error::other(format!(
@@ -874,6 +894,7 @@ fn build<T: DeviceSample>(
     let callback_stats = Arc::clone(stats);
     let error_stats = Arc::clone(stats);
     let sample_rate = config.sample_rate;
+    let channels = usize::from(config.channels);
     let mut completion = CompletionRecorder::default();
     device
         .build_output_stream(
@@ -909,6 +930,7 @@ fn build<T: DeviceSample>(
                 fill_with_completion(
                     &mut consumer,
                     output,
+                    channels,
                     &callback_stats,
                     |generation, offset| {
                         let deadline = timestamp
@@ -941,19 +963,20 @@ fn build<T: DeviceSample>(
 fn fill_with_completion<T: DeviceSample>(
     consumer: &mut Consumer,
     output: &mut [T],
+    channels: usize,
     stats: &DeviceStats,
     mut completed: impl FnMut(Generation, usize),
 ) {
     let listener = stats.listener.callback_settings();
-    // A malformed device buffer cannot consume half a stereo frame.
-    if !output.len().is_multiple_of(2) {
+    // A malformed device buffer cannot consume part of a frame.
+    if channels == 0 || !output.len().is_multiple_of(channels) {
         output.fill_with(|| T::from_pcm(0));
         stats.errors.fetch_add(1, Ordering::Relaxed);
         return;
     }
     let mut scratch: [StereoFrame; 256] = [[0; 2]; 256];
-    for (index, chunk) in output.chunks_mut(512).enumerate() {
-        let frames = chunk.len() / 2;
+    for (index, chunk) in output.chunks_mut(256 * channels).enumerate() {
+        let frames = chunk.len() / channels;
         let report = consumer.render(&mut scratch[..frames]);
         if report.completed {
             completed(report.generation, index * 256 + report.rendered_frames);
@@ -972,10 +995,19 @@ fn fill_with_completion<T: DeviceSample>(
         stats
             .completion_silence_frames
             .fetch_add(report.completion_silence_frames as u64, Ordering::Relaxed);
-        for (source, target) in scratch[..frames].iter().zip(chunk.as_chunks_mut::<2>().0) {
+        for (source, target) in scratch[..frames]
+            .iter()
+            .zip(chunk.chunks_exact_mut(channels))
+        {
             let frame = listener.process(*source);
-            target[0] = T::from_pcm(frame[0]);
-            target[1] = T::from_pcm(frame[1]);
+            if let [only] = target {
+                // One channel takes the mean of the two sides.
+                *only = T::from_pcm(((i32::from(frame[0]) + i32::from(frame[1])) / 2) as i16);
+            } else {
+                target[0] = T::from_pcm(frame[0]);
+                target[1] = T::from_pcm(frame[1]);
+                target[2..].fill_with(|| T::from_pcm(0));
+            }
         }
         let tag = report.generation.value() & 0xFFFF;
         let packed = stats.generation_frames.load(Ordering::Relaxed);

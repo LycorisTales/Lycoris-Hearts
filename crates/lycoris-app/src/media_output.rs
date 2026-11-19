@@ -1690,9 +1690,10 @@ impl Core {
                 let endpoint = MediaEndpoint {
                     audible: true,
                     description: format!(
-                        "{} at {} Hz stereo{}",
+                        "{} at {} Hz {}{}",
                         session.device_name().unwrap_or("unknown device"),
                         session.device_rate(),
+                        session.device_layout(),
                         if config.mute {
                             ", muted after conversion"
                         } else {
