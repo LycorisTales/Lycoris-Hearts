@@ -10,9 +10,8 @@
 use super::*;
 use objc2::{AnyThread, msg_send, rc::Retained, runtime::ProtocolObject};
 use objc2_core_haptics::{
-    CHHapticAdvancedPatternPlayer, CHHapticDynamicParameter,
-    CHHapticDynamicParameterIDHapticIntensityControl, CHHapticEngine, CHHapticEvent,
-    CHHapticEventParameter, CHHapticEventParameterIDHapticIntensity,
+    CHHapticDynamicParameter, CHHapticDynamicParameterIDHapticIntensityControl, CHHapticEngine,
+    CHHapticEvent, CHHapticEventParameter, CHHapticEventParameterIDHapticIntensity,
     CHHapticEventParameterIDHapticSharpness, CHHapticEventTypeHapticContinuous, CHHapticPattern,
     CHHapticPatternPlayer, CHHapticTimeImmediate,
 };
@@ -36,7 +35,9 @@ struct Actuator {
     side: Side,
     // Kept alive while its player runs.
     _engine: Retained<CHHapticEngine>,
-    player: Retained<ProtocolObject<dyn CHHapticAdvancedPatternPlayer>>,
+    // The plain player: macOS refuses an advanced one on a controller's
+    // engine, and nothing here loops, seeks or pauses.
+    player: Retained<ProtocolObject<dyn CHHapticPatternPlayer>>,
 }
 
 /// The running engines of one controller.
@@ -148,9 +149,7 @@ unsafe fn actuator(
             &NSArray::new(),
         )
         .ok()?;
-        let player = engine
-            .createAdvancedPlayerWithPattern_error(&pattern)
-            .ok()?;
+        let player = engine.createPlayerWithPattern_error(&pattern).ok()?;
         if !intensity(&player, 0.0) {
             return None;
         }
@@ -164,7 +163,7 @@ unsafe fn actuator(
 }
 
 /// Set a running player's intensity control, 0 (silent) to 1.
-fn intensity(player: &ProtocolObject<dyn CHHapticAdvancedPatternPlayer>, value: f32) -> bool {
+fn intensity(player: &ProtocolObject<dyn CHHapticPatternPlayer>, value: f32) -> bool {
     // SAFETY: a parameter send to a player this module created.
     unsafe {
         let parameter = CHHapticDynamicParameter::initWithParameterID_value_relativeTime(
