@@ -48,7 +48,8 @@ pub struct TacticsHistory {
 pub struct TacticsActorFacts {
     pub live: bool,
     pub team: u8,
-    /// The order's role nibble; zero is a plain member.
+    /// The character's live role, which a leader change rewrites; zero is a
+    /// plain member.
     pub role: u8,
     pub controlled_hero: bool,
     pub hp_percent: f32,
