@@ -530,6 +530,25 @@ fn movie_cycle_failure(smoke: bool, completion: &Result<bool, String>) -> Option
         Ok(_) => None,
     }
 }
+/// Picture pacing lines are written only on a `--playtest` launch.
+fn log_picture_skip(change: Option<crate::frame_pacing::PictureSkipChange>) {
+    use crate::frame_pacing::PictureSkipChange;
+    if !crate::accuracy_log::session_notes_enabled() {
+        return;
+    }
+    match change {
+        Some(PictureSkipChange::On { ticks_per_second }) => eprintln!(
+            "picture skip: on; the screen held the game to {ticks_per_second:.1} ticks a second, so every second picture is drawn unseen"
+        ),
+        Some(PictureSkipChange::NoGain { ticks_per_second }) => eprintln!(
+            "picture skip: off; {ticks_per_second:.1} ticks a second with skipping is no faster, so the screen is not what holds the game"
+        ),
+        Some(PictureSkipChange::Probe) => {
+            eprintln!("picture skip: the screen has room again; showing every picture")
+        }
+        None => {}
+    }
+}
 // Input wakes can arrive far faster than 60 Hz. They mark the UI dirty but do
 // not admit additional GPU submissions, including OS-generated RedrawRequested.
 fn redraw_due(
@@ -831,6 +850,12 @@ struct Game {
     /// A mods warning (a save slot's mods not active now) and when it hides.
     mods_notice: Option<(String, Instant)>,
     present_pacer: crate::frame_pacing::AudioPresentPacer,
+    /// Retires every second game picture unseen while the screen takes them
+    /// slower than the game makes them.
+    picture_skip: crate::frame_pacing::PictureSkip,
+    /// Retires one game picture unseen when the shown picture stays behind
+    /// the clock that admits pictures.
+    picture_catch_up: crate::frame_pacing::PictureCatchUp,
     ui_redraw_pending: bool,
     /// Windows runs its own message loop while the window is dragged or
     /// resized, so `about_to_wait` stops. Set by Moved/Resized and cleared by
@@ -1151,6 +1176,8 @@ impl Game {
             mods_enabled,
             mods_notice: None,
             present_pacer: crate::frame_pacing::AudioPresentPacer::default(),
+            picture_skip: crate::frame_pacing::PictureSkip::default(),
+            picture_catch_up: crate::frame_pacing::PictureCatchUp::default(),
             ui_redraw_pending: true,
             window_interacting: false,
             next_ui_paint: Instant::now(),
@@ -2605,6 +2632,8 @@ impl Game {
         let signals = self.hidden_signals();
         let hidden = signals.any();
         if hidden != self.hidden.is_some() {
+            self.picture_skip.reset();
+            self.picture_catch_up.reset();
             let world_tick = self
                 .runtime
                 .as_ref()
@@ -2702,6 +2731,12 @@ impl Game {
             crate::pass_timing::frame_presented();
             if let Some(span) = &mut self.hidden {
                 span.retired_game_picture(tick);
+            } else {
+                // Skipped in its turn, not hidden.
+                log_picture_skip(
+                    self.picture_skip
+                        .consumed(Instant::now(), runtime.epoch(), tick),
+                );
             }
         }
     }
@@ -2966,8 +3001,46 @@ impl Game {
                 })
                 && (!self.capture_title_return || self.title_return_capture_armed);
         let render_ms = render_started.elapsed().as_secs_f64() * 1000.0;
+        // The screen takes pictures slower than the game makes them: a plain
+        // game picture nothing waits to see is retired unseen in its turn.
+        // Only the game itself shows every picture; the title passes over
+        // them, so no screen can hold it.
+        let plain_picture = !unprepared
+            && self.field_mode
+            && !movie_owns_picture
+            && !self.smoke_field
+            && !self.capture_field
+            && admission == crate::frame_pacing::RedrawAdmission::Picture
+            && self.presenter.picture_pending_paint()
+            && self
+                .runtime
+                .as_ref()
+                .and_then(|runtime| runtime.presentation_status())
+                .is_some_and(|status| {
+                    status.phase == crate::simulation_worker::PresentationPhase::Playing
+                        && status.step_runs_pending == 0
+                        && !status.picture_paint_pending()
+                });
+        let mut skip_picture = plain_picture && self.picture_skip.skip_next();
+        // The shown picture stayed behind the clock that admits pictures: one
+        // is retired unseen and the line of waiting pictures is one shorter.
+        if plain_picture
+            && !skip_picture
+            && let Some(runtime) = &self.runtime
+            && let Some(tick) = self.presenter.pending_paint_tick()
+            && let Some(behind) = self
+                .picture_catch_up
+                .retire(runtime.slot().ticks_past(runtime.epoch(), tick))
+        {
+            if crate::accuracy_log::session_notes_enabled() {
+                eprintln!(
+                    "picture catch-up: tick {tick} was {behind} ticks behind its sound; retired unseen"
+                );
+            }
+            skip_picture = true;
+        }
         let acquire_started = Instant::now();
-        let acquired = if unprepared {
+        let acquired = if unprepared || skip_picture {
             None
         } else {
             state.surface.acquire()?
@@ -2975,7 +3048,7 @@ impl Game {
         let Some(frame) = acquired else {
             // Nothing can be painted while the window is hidden: what was
             // drawn offscreen counts as shown, so the game carries on.
-            if unprepared || self.update_window_hidden() {
+            if unprepared || skip_picture || self.update_window_hidden() {
                 self.retire_unseen_picture(movie_owns_picture);
                 if probing {
                     self.redraw_probe.forget_present();
@@ -3726,6 +3799,16 @@ impl Game {
                 .record(self.frames as u32, runtime.epoch(), tick, None);
             runtime.poll_presented(runtime.epoch(), tick);
             runtime.sample_presented_audio(tick);
+            if self.field_mode {
+                log_picture_skip(
+                    self.picture_skip
+                        .shown_after(Duration::from_secs_f64(acquire_ms / 1000.0)),
+                );
+                log_picture_skip(
+                    self.picture_skip
+                        .consumed(Instant::now(), runtime.epoch(), tick),
+                );
+            }
         }
         apply_window_mode(&state.window, &self.settings);
         state.surface.follow_window_mode();
@@ -4128,6 +4211,7 @@ impl ApplicationHandler for Game {
                     );
                 }
                 state.surface.resize(size.width, size.height);
+                self.picture_skip.reset();
                 self.window_interacting = true;
                 state.window.request_redraw();
             }
@@ -4138,6 +4222,7 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 state.surface.update_picture_hold();
+                self.picture_skip.reset();
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();

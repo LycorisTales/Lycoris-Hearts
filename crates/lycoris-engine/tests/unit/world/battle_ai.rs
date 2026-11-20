@@ -240,6 +240,42 @@ fn remove_tactics_inside_earlier_event_delivers_same_scan_with_shared_rng() -> i
 }
 
 #[test]
+fn an_attack_hit_reaches_the_active_comthink_engine() -> io::Result<()> {
+    // SetAutoChainRate 100 in a block of its own, so the combo branch is taken.
+    let mut source = TacticsSource::new();
+    source.handler(0x64, &[(0x2029, 1, vec![100])]);
+    let block = u32::from_le_bytes([
+        source.bytes[0x64],
+        source.bytes[0x65],
+        source.bytes[0x66],
+        source.bytes[0x67],
+    ]);
+    let (mut world, actor, mut interpreter) = tactics_world(source.finish())?;
+    world.with_battle_ai(
+        &mut NoAssets,
+        actor,
+        &mut interpreter,
+        |engine, host, shared| {
+            engine
+                .execute_block(block, host, shared, AiBudget::default())
+                .map_err(|error| invalid(error.to_string()))?;
+            Ok(())
+        },
+    )?;
+    assert!(world.battle_ai_combo_branch(&mut NoAssets, actor, &mut interpreter)?);
+    let taken = |world: &World| {
+        world.battle.plugins[&actor]
+            .ai
+            .as_ref()
+            .is_some_and(ComThinkEngine::combo_taken)
+    };
+    assert!(taken(&world));
+    world.battle_control_hit_feedback(actor)?;
+    assert!(!taken(&world));
+    Ok(())
+}
+
+#[test]
 fn tactics_notification_survives_fault_after_the_remove_callback() -> io::Result<()> {
     let (mut world, actor, mut interpreter) = tactics_world(tactics_source(
         &[(0x2022, 1, vec![u32::MAX]), (0xeeee, 0, vec![])],

@@ -494,6 +494,29 @@ mod tests {
     include!("../tests/unit/settings_audio/transition_tests.rs");
     include!("../tests/unit/settings_audio/camp_transition_tests.rs");
 
+    /// Paces a test loop at one host tick per period against absolute
+    /// deadlines. The simulated sink consumes on the wall clock, and a plain
+    /// sleep overshoots on some hosts (about 4 ms per 16.7 ms on macOS), so
+    /// fixed sleeps fall further behind each tick and read as missing frames.
+    struct TickPacer {
+        next: Instant,
+        period: Duration,
+    }
+
+    impl TickPacer {
+        fn new(period: Duration) -> Self {
+            Self {
+                next: Instant::now(),
+                period,
+            }
+        }
+
+        fn wait(&mut self) {
+            self.next += self.period;
+            std::thread::sleep(self.next.saturating_duration_since(Instant::now()));
+        }
+    }
+
     fn submit_to_timeline(timeline: &mut AudioTimeline<'_>, audio: &AudioPublication) {
         for request in session_batch(audio).requests {
             let ServiceRequest::Se(kind) = request.kind else {
@@ -649,9 +672,10 @@ mod tests {
         // A later menu Confirm is followed by Back before the first host audio
         // tick. Its independent fifteen-tick close must still drain the cue.
         audio.close();
+        let mut pacer = TickPacer::new(Duration::from_nanos(16_666_667));
         for _ in 0..CAMP_CLOSE_TICKS {
             audio.tick()?;
-            std::thread::sleep(Duration::from_nanos(16_666_667));
+            pacer.wait();
         }
         assert_eq!(audio.close_ticks, Some(0));
         assert!(
@@ -662,7 +686,7 @@ mod tests {
         while !audio.is_drained() {
             assert!(Instant::now() < deadline, "immediate Back did not drain");
             audio.tick()?;
-            std::thread::sleep(Duration::from_nanos(16_666_667));
+            pacer.wait();
         }
         audio.finish();
         let report = audio.lane.test_service_report().unwrap();

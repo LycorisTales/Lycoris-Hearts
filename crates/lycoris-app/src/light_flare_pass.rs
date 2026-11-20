@@ -244,6 +244,10 @@ pub(crate) struct LightFlarePass {
     glare_levels_bind: wgpu::BindGroup,
     glare_composite: wgpu::RenderPipeline,
     prepare: wgpu::RenderPipeline,
+    /// [`Self::prepare`] for a pass with the scene's depth attachment.
+    prepare_in_scene: wgpu::RenderPipeline,
+    /// Alpha only, to the blend constant's alpha.
+    alpha_fill: wgpu::RenderPipeline,
     samples: u32,
 }
 
@@ -517,6 +521,8 @@ impl LightFlarePass {
             wgpu::ColorWrites::ALL,
         );
         let prepare = screen_pipeline("prepare", &[], wgpu::ColorWrites::ALPHA);
+        let prepare_in_scene = prepare_in_scene(device, &glare_shader, samples);
+        let alpha_fill = alpha_fill(device, &glare_shader, samples);
         // ALPHA48 into level 0 with FBMSK 0xFF000000: add RGB, keep alpha.
         let add_rgb = wgpu::BlendState {
             color: wgpu::BlendComponent {
@@ -583,6 +589,8 @@ impl LightFlarePass {
             glare_levels_bind,
             glare_composite,
             prepare,
+            prepare_in_scene,
+            alpha_fill,
             samples,
         }
     }
@@ -617,6 +625,64 @@ impl LightFlarePass {
         pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
         pass.set_scissor_rect(x, y, width, height);
         pass.set_pipeline(&self.prepare);
+        pass.draw(0..3, 0..1);
+    }
+
+    /// A glare prepare and then, with nothing drawn between, a masked flare.
+    /// Every level-0 texel then reads alpha 0 and is the black prefill, so
+    /// the bright pass, levels and layers carry RGB 0 and alpha 128, and the
+    /// composite adds nothing to the colour and writes its alpha byte As over
+    /// the picture (or discards where As is 0, leaving the prepare's 0). This
+    /// draws that result alone.
+    pub(crate) fn encode_prepare_and_masked_flare(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
+        viewport: [u32; 4],
+        settings: FlareSettings,
+    ) -> io::Result<()> {
+        let [x, y, width, height] = viewport;
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
+        let extent = target.texture().size();
+        if !rect_inside(viewport, [extent.width, extent.height]) {
+            return Err(io::Error::other(
+                "the light flare viewport lies outside its target",
+            ));
+        }
+        let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("light flare over a cleared alpha"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: resolve,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            ..Default::default()
+        });
+        pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+        pass.set_scissor_rect(x, y, width, height);
+        pass.set_pipeline(&self.alpha_fill);
+        pass.set_blend_constant(wgpu::Color {
+            r: 0.0,
+            g: 0.0,
+            b: 0.0,
+            a: f64::from(settings.composite_alpha()) / 255.0,
+        });
+        pass.draw(0..3, 0..1);
+        Ok(())
+    }
+
+    /// The glare prepare as the first draw of a scene pass, which has already
+    /// set the picture's viewport and scissor.
+    pub(crate) fn draw_prepare_in_scene(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.prepare_in_scene);
         pass.draw(0..3, 0..1);
     }
 
@@ -937,6 +1003,103 @@ impl LightFlarePass {
     }
 }
 
+/// The glare prepare for a scene pass: the same alpha clear, with the scene's
+/// depth attachment, whose depth and stencil it neither tests nor writes.
+fn prepare_in_scene(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("prepare in scene"),
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("prepare in scene"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("prepare"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALPHA,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: crate::scene_pass::DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Alpha only, set to the pass's blend-constant alpha; colour kept.
+fn alpha_fill(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("alpha fill"),
+        bind_group_layouts: &[],
+        immediate_size: 0,
+    });
+    let constant = wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Constant,
+        dst_factor: wgpu::BlendFactor::Zero,
+        operation: wgpu::BlendOperation::Add,
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("alpha fill"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("alpha_fill"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                blend: Some(wgpu::BlendState {
+                    color: constant,
+                    alpha: constant,
+                }),
+                write_mask: wgpu::ColorWrites::ALPHA,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState {
+            count: samples,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
 /// A pass drawing only the `texels` corner of a level target, the part this
 /// frame's grid uses.
 fn level_pass<'e>(
@@ -1080,6 +1243,177 @@ mod tests {
         );
     }
 
+    /// A masked flare straight after the prepare leaves the same picture as
+    /// the one alpha fill that stands for the pair, inside and outside the
+    /// viewport, at 4 samples and at 1, for a composite alpha of 38 and of 0.
+    #[test]
+    fn a_masked_flare_after_the_prepare_is_its_alpha_fill() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let adapter =
+            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let (width, height) = (64u32, 48u32);
+        let viewport = [8, 4, 40, 32];
+        let size = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let picture: Vec<u8> = (0..width * height * 4)
+            .map(|index| (index.wrapping_mul(37) ^ (index >> 3)) as u8)
+            .collect();
+        for samples in [4, 1] {
+            let layout = crate::scene_feedback::layout(&device, samples);
+            let pass = LightFlarePass::new(&device, &layout, samples);
+            for strength in [0.3f32, 0.0] {
+                let settings = FlareSettings::from_state(LightState {
+                    strength_a0: strength.to_bits(),
+                    falloff_a4: 0,
+                    colour_a8: 0x0010_2030,
+                    bytes_ac_af: [4, 0, 1, 1],
+                })
+                .unwrap_or_else(|| unreachable!());
+                assert!(settings.masked());
+                let mut results = Vec::new();
+                for fused in [false, true] {
+                    let texture = |samples, usage| {
+                        device.create_texture(&wgpu::TextureDescriptor {
+                            label: None,
+                            size,
+                            mip_level_count: 1,
+                            sample_count: samples,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            usage,
+                            view_formats: &[],
+                        })
+                    };
+                    let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC
+                        | wgpu::TextureUsages::COPY_DST;
+                    let target = texture(samples, usage);
+                    let resolved = (samples > 1).then(|| texture(1, usage));
+                    let target_view = target.create_view(&Default::default());
+                    let resolved_view = resolved
+                        .as_ref()
+                        .map(|texture| texture.create_view(&Default::default()));
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    if samples > 1 {
+                        // A multisampled picture: a clear, then the alpha
+                        // varied by a half-covering prepare.
+                        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: None,
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: &target_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                                        r: 0.4,
+                                        g: 0.6,
+                                        b: 0.8,
+                                        a: 0.5,
+                                    }),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            ..Default::default()
+                        }));
+                        pass.encode_prepare(&mut encoder, &target_view, None, [0, 0, 20, 48]);
+                    } else {
+                        queue.write_texture(
+                            target.as_image_copy(),
+                            &picture,
+                            wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(width * 4),
+                                rows_per_image: None,
+                            },
+                            size,
+                        );
+                    }
+                    if fused {
+                        pass.encode_prepare_and_masked_flare(
+                            &mut encoder,
+                            &target_view,
+                            resolved_view.as_ref(),
+                            viewport,
+                            settings,
+                        )?;
+                    } else {
+                        let frame = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: None,
+                            layout: &layout,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: wgpu::BindingResource::TextureView(&target_view),
+                            }],
+                        });
+                        pass.encode_prepare(
+                            &mut encoder,
+                            &target_view,
+                            resolved_view.as_ref(),
+                            viewport,
+                        );
+                        pass.encode(
+                            &queue,
+                            &mut encoder,
+                            &frame,
+                            &target_view,
+                            resolved_view.as_ref(),
+                            viewport,
+                            settings,
+                            CanvasExtent::NONE,
+                        )?;
+                    }
+                    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                        label: None,
+                        size: u64::from(width * 4 * height),
+                        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                        mapped_at_creation: false,
+                    });
+                    encoder.copy_texture_to_buffer(
+                        resolved.as_ref().unwrap_or(&target).as_image_copy(),
+                        wgpu::TexelCopyBufferInfo {
+                            buffer: &readback,
+                            layout: wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(width * 4),
+                                rows_per_image: None,
+                            },
+                        },
+                        size,
+                    );
+                    queue.submit([encoder.finish()]);
+                    let (tx, rx) = std::sync::mpsc::channel();
+                    readback
+                        .slice(..)
+                        .map_async(wgpu::MapMode::Read, move |value| {
+                            let _ = tx.send(value);
+                        });
+                    device.poll(wgpu::PollType::wait_indefinitely())?;
+                    rx.recv()??;
+                    results.push(readback.slice(..).get_mapped_range()?.to_vec());
+                }
+                let alpha = settings.composite_alpha() as u8;
+                assert_eq!(results[0], results[1], "{samples}x, alpha {alpha}");
+                // The viewport took the composite alpha; nothing else moved.
+                let pixel = |x: u32, y: u32| {
+                    let at = ((y * width + x) * 4) as usize;
+                    results[1][at..at + 4].to_vec()
+                };
+                assert_eq!(pixel(10, 6)[3], alpha, "{samples}x");
+                if samples == 1 {
+                    let at = ((6 * width + 10) * 4) as usize;
+                    assert_eq!(pixel(10, 6)[..3], picture[at..at + 3]);
+                    assert_eq!(pixel(2, 2), picture[(2 * width + 2) as usize * 4..][..4]);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The flare reads its frame only inside a viewport within the target.
     #[test]
     fn the_flare_frame_must_lie_inside_the_target() {
@@ -1088,5 +1422,121 @@ mod tests {
         assert!(!rect_inside([320, 0, 1601, 1080], [1920, 1080]));
         assert!(!rect_inside([0, 1, 1920, 1080], [1920, 1080]));
         assert!(!rect_inside([u32::MAX, 0, 1, 1], [1920, 1080]));
+    }
+
+    /// ALPHA 0x42 is ((0 - Cs) * As >> 7) + Cd with an arithmetic shift, so
+    /// the bright pass takes off ceil(threshold * As / 128): 3 * 0x81 / 128
+    /// removes 4, and 100 becomes 96, doubled 192.
+    #[test]
+    fn the_bright_pass_subtracts_the_rounded_up_threshold() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let adapter =
+            pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let pass = LightFlarePass::new(&device, &crate::scene_feedback::layout(&device, 1), 1);
+        let size = wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let texture = |usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let source = texture(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+        let target =
+            texture(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        queue.write_texture(
+            source.as_image_copy(),
+            &[100, 100, 100, 0x80],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: None,
+            },
+            size,
+        );
+        let source_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pass.bright.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(
+                    &source.create_view(&Default::default()),
+                ),
+            }],
+        });
+        let params = Params {
+            scale: [1.0; 2],
+            bias: [0.0; 2],
+            origin: [0.0; 2],
+            limit: [0.0; 2],
+            modulate: 128.0,
+            alpha: 128.0,
+            masked: 0,
+            pad: 0,
+            threshold: FlareSettings::from_state(LightState {
+                strength_a0: 0.3f32.to_bits(),
+                falloff_a4: 0,
+                colour_a8: 0x0103_0303,
+                bytes_ac_af: [4, 0, 0, 1],
+            })
+            .unwrap_or_else(|| unreachable!())
+            .threshold(),
+        };
+        assert_eq!(params.threshold, [3.0, 3.0, 3.0, 129.0]);
+        queue.write_buffer(&pass.params, 0, &params.bytes());
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let view = target.create_view(&Default::default());
+            let mut render = level_pass(
+                &mut encoder,
+                &view,
+                [1, 1],
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            );
+            render.set_pipeline(&pass.bright);
+            render.set_bind_group(0, &source_bind, &[]);
+            render.set_bind_group(1, &pass.params_bind, &[0]);
+            render.draw(0..3, 0..1);
+        }
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        queue.submit([encoder.finish()]);
+        let (tx, rx) = std::sync::mpsc::channel();
+        readback
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, move |value| {
+                let _ = tx.send(value);
+            });
+        device.poll(wgpu::PollType::wait_indefinitely())?;
+        rx.recv()??;
+        let bytes = readback.slice(..).get_mapped_range()?;
+        assert_eq!(&bytes[..4], &[192, 192, 192, 128]);
+        Ok(())
     }
 }

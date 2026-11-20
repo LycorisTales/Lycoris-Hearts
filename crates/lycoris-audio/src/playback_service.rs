@@ -1528,9 +1528,10 @@ impl BlockSink for DeviceSession {
     }
     fn describe(&self) -> String {
         format!(
-            "{} at {} Hz stereo{}",
+            "{} at {} Hz {}{}",
             self.device_name().unwrap_or("no device"),
             DeviceSession::device_rate(self),
+            self.device_layout(),
             match self.state() {
                 SessionState::Running => "",
                 SessionState::Failed => " (failed)",

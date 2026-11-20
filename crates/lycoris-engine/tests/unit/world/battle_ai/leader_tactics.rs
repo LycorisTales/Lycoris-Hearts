@@ -147,6 +147,21 @@ fn can_tactics_follows_promotion_and_demotion_without_rewriting_spawn_orders() -
 }
 
 #[test]
+fn the_tactics_history_reads_the_live_role_not_the_spawn_order() -> io::Result<()> {
+    let (mut world, [jack, ganz, _, _], mut interpreter) = party(TacticsSource::new().finish())?;
+    assert_eq!(world.battle_tactics_actor(jack).unwrap().role, 1);
+    assert_eq!(world.battle_tactics_actor(ganz).unwrap().role, 0);
+
+    // A demoted leader keeps its spawn order's role, but its live role is
+    // gone, so its breach work runs again.
+    world.battle_change_leader_with_scripts(&mut NoAssets, Some(&mut interpreter), ganz, true)?;
+    assert_eq!(world.battle.character(jack).unwrap().order.flags.role(), 1);
+    assert_eq!(world.battle_tactics_actor(jack).unwrap().role, 0);
+    assert_eq!(world.battle_tactics_actor(ganz).unwrap().role, 1);
+    Ok(())
+}
+
+#[test]
 fn deletion_draws_the_comthink_repick_before_the_drop_roll() -> io::Result<()> {
     // Deleting a battle character runs (A) the other slots' deletion handlers
     // (the AI think re-picks its cure target with Random(count)) before (C) the

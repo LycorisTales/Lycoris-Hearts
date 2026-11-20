@@ -1011,6 +1011,74 @@ fn balloon_jitter_advances_the_shared_knuth_stream_and_restores() {
     );
 }
 
+/// A newline returns the pen to the line-start x, which an absolute `04` sets
+/// and a relative `04` moves by its x; it starts at the page origin.
+#[test]
+fn a_newline_returns_to_the_line_start_that_04_set() -> io::Result<()> {
+    let mut relative = position(8, 0);
+    relative[1] = 0x21;
+    let raw = packet_bytes(
+        4,
+        &[],
+        &stream(&[
+            &sentence(0, 4),
+            &glyph(0x0060),
+            &NEWLINE,
+            &position(40, 10),
+            &glyph(0x0060),
+            &NEWLINE,
+            &glyph(0x0060),
+            &relative,
+            &NEWLINE,
+            &glyph(0x0060),
+            &END,
+        ]),
+    );
+    let packet = MessagePacket::parse(0, &raw, PageStyle::default(), 128)?;
+    let Some(page) = packet.layout(0, [11, 22], &FixedPitch) else {
+        panic!("no page 0");
+    };
+    let starts: Vec<i32> = page
+        .lines
+        .iter()
+        .filter(|line| line.glyph_count > 0)
+        .map(|line| line.x)
+        .collect();
+    assert_eq!(starts, [11, 40, 40, 48]);
+    Ok(())
+}
+
+/// Each jitter step is the draw in -300..300 divided by 100 as an integer,
+/// truncated toward zero, so the offset stays a whole number below 5.
+#[test]
+fn balloon_jitter_moves_in_whole_steps() {
+    use lycoris_engine::message::balloon::{BalloonKind, BalloonRuntime};
+    use lycoris_engine::rng::EngineRandom;
+
+    let option = stream(&[&glyph(0x0060), &END]);
+    let bytes = stream(&[&option, &option]);
+    let mut balloon = BalloonRuntime::new();
+    balloon.open(BalloonKind::Balloon, 1, 0, 0, 2, vec![], &bytes, 0, 0);
+    let mut shared = EngineRandom::from_seed(17);
+    let mut moved = false;
+    for _ in 0..40 {
+        balloon.set_random_state(&shared);
+        balloon.run_to(1.0, None, None, None);
+        balloon.copy_random_state_to(&mut shared);
+        let Some(live) = balloon.publish().live else {
+            panic!("the balloon closed");
+        };
+        for frame in &live.frames {
+            for offset in frame.jitter {
+                assert_eq!(offset, offset.trunc(), "{:?}", frame.jitter);
+                assert!(offset.abs() < 5.0);
+                moved |= offset != 0.0;
+            }
+        }
+    }
+    assert!(moved);
+}
+
 /// The talk latches Cross once per frame; only the text skip and the
 /// command-exit wait clear it. A key-wait that begins after other tokens of
 /// that frame still sees it and ends at once.

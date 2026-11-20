@@ -37,10 +37,10 @@ struct Out {
     let modulated=min(vec3(255.),floor(texel.rgb*input.colour.rgb/128.));
     // TCC=0 preserves vertex alpha,
     // independently of captured framebuffer alpha/TEXA expansion.
-    // TEST0x5000B/0x3000B: ATE1, GREATER, AREF0. RGBAQ is a byte;
-    // discard after truncation, before the GS /128 blend scale.
+    // TEST0x5000B/0x3000B: ATE1, GEQUAL, AREF0, which never fails, so a
+    // zero alpha still draws (and adds nothing). RGBAQ is a byte, truncated
+    // before the GS /128 blend scale.
     let alpha_byte=min(255.,floor(input.colour.a));
-    if alpha_byte<1. { discard; }
     let alpha=alpha_byte/128.;
     // This pipeline writes RGB only, preserving As/128 as its RGB factor.
     return vec4(modulated/255.*alpha,alpha);
@@ -49,7 +49,7 @@ struct Out {
 @fragment fn filter_alpha_fragment(input:Out)->@location(0) vec4<f32> {
     // The immediately following alpha-only write does not blend RGB again.
     // TCC0 means alpha comes from the interpolated native vertex byte.
+    // The GEQUAL0 test passes a zero alpha, which is written.
     let alpha=min(255.,floor(input.colour.a));
-    if alpha<1. { discard; }
     return vec4(0.,0.,0.,alpha/255.);
 }

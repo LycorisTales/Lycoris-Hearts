@@ -375,6 +375,9 @@ pub fn layout_page_dropping(
 ) -> LaidPage {
     let mut state = style;
     let mut pen = origin;
+    // Where a newline returns the pen: the origin until a `04` sets or moves
+    // it. Saving and restoring the text state leaves it alone.
+    let mut line_start = origin[0];
     let mut lines: Vec<Line> = Vec::new();
     let mut saved: Option<(SavedTextState, Line)> = None;
     let mut current = new_line(pen, state.dimensions, false);
@@ -454,7 +457,7 @@ pub fn layout_page_dropping(
 
             (0x0A, _) => {
                 flush!();
-                pen[0] = origin[0];
+                pen[0] = line_start;
                 pen[1] += line_height(state.dimensions);
                 current.x = pen[0];
                 current.y = pen[1];
@@ -496,8 +499,10 @@ pub fn layout_page_dropping(
                 let (x, y) = (i32::from(x), i32::from(y));
                 if subcode & 1 == 0 {
                     pen = [x, y];
+                    line_start = x;
                 } else {
                     pen = [pen[0] + x, pen[1] + y];
+                    line_start += x;
                 }
                 current.authored_x = Some(pen[0]);
                 current.authored_y = Some(pen[1]);

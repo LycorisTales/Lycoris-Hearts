@@ -217,12 +217,26 @@ impl World {
         Ok(())
     }
 
+    /// The attacker's active control receives the attack-hit notification.
+    /// Only Pad and ComThink act on it.
     pub(crate) fn battle_control_hit_feedback(&mut self, id: ActorId) -> io::Result<()> {
-        if let Some(plugin) = self.battle.plugins.get_mut(&id)
-            && plugin.ids[0] == 0x101
-            && let Some(pad) = plugin.pad.as_mut()
-        {
-            pad.hit_feedback();
+        let Some(plugin) = self.battle.plugins.get_mut(&id) else {
+            return Ok(());
+        };
+        match plugin.ids[0] {
+            0x101 => {
+                if let Some(pad) = plugin.pad.as_mut() {
+                    pad.hit_feedback();
+                }
+            }
+            // Hits resolve outside the engine's runs, so the engine is never
+            // lent here.
+            0x102 => {
+                if let Some(engine) = plugin.ai.as_mut() {
+                    engine.attack_hit();
+                }
+            }
+            _ => {}
         }
         Ok(())
     }

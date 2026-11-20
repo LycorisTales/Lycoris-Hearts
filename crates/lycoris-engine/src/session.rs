@@ -6228,8 +6228,6 @@ impl PlaybackSession {
                                 self.interpreter.flags.set(flag, seed.state.flags.get(flag));
                             }
                         }
-                        self.world
-                            .advance_world_clock_gated(sync, &self.interpreter.flags);
                     }
                 }
                 RunPhase::Script => {
@@ -6448,6 +6446,12 @@ impl PlaybackSession {
                 gameplay => {
                     let result = self.run_gameplay_phase(gameplay, sync, session_field);
                     self.recover_phase(gameplay, result)?;
+                    // The scene's own Run ends with the world clock, after its
+                    // game-mode change and only when it is not paused.
+                    if gameplay == RunPhase::BattleScene && !simulation_held {
+                        self.world
+                            .advance_world_clock_gated(sync, &self.interpreter.flags);
+                    }
                 }
             }
             if let Some(fault) = &self.world.accuracy_fault {
@@ -8055,6 +8059,10 @@ mod stick_dpad_tests;
 #[cfg(test)]
 #[path = "../tests/unit/session/battle_digest_publication_tests.rs"]
 pub(crate) mod battle_digest_publication_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session/clock_after_mode_change_tests.rs"]
+mod clock_after_mode_change_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/session/model_camera_publication_tests.rs"]

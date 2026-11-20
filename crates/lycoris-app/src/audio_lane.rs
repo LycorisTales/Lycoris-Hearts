@@ -975,9 +975,10 @@ impl AudioLane {
                         session.device_rate()
                     ));
                     describe.push_str(&format!(
-                        " | track {track}: {} at {} Hz stereo",
+                        " | track {track}: {} at {} Hz {}",
                         session.device_name().unwrap_or("unknown"),
-                        session.device_rate()
+                        session.device_rate(),
+                        session.device_layout()
                     ));
                 }
                 let sink = TrackSink::new(sink, track_devices);

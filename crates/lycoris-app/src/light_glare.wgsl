@@ -88,3 +88,8 @@ fn sample_level(level: u32, size: vec2<f32>, pixel: vec2<f32>) -> vec4<i32> {
 @fragment fn prepare() -> @location(0) vec4<f32> {
     return vec4(0.0);
 }
+
+// One, scaled by the blend constant: alpha only, to the constant's alpha.
+@fragment fn alpha_fill() -> @location(0) vec4<f32> {
+    return vec4(1.0);
+}

@@ -1,7 +1,8 @@
 use super::{
-    AudioPresentPacer, PacingPhase, RedrawAdmission, even_present_interval, exclusive_mode_rank,
-    holds_pictures_evenly, minimum_present_duration, paced_redraw_admission,
-    presentation_work_state, request_redraw_from_event, retry_picture_before_acquire,
+    AudioPresentPacer, PacingPhase, PictureCatchUp, PictureSkip, PictureSkipChange,
+    RedrawAdmission, even_present_interval, exclusive_mode_rank, holds_pictures_evenly,
+    minimum_present_duration, paced_redraw_admission, presentation_work_state,
+    request_redraw_from_event, retry_picture_before_acquire,
 };
 
 #[test]
@@ -328,4 +329,296 @@ fn exclusive_fullscreen_prefers_an_even_refresh_over_a_higher_one() {
     );
     // No even rate: the highest, as before.
     assert_eq!(pick(&[(165_000, 8), (144_000, 8)]), Some(165_000));
+}
+
+struct Clock {
+    now: std::time::Instant,
+    epoch: u64,
+    tick: u64,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            now: std::time::Instant::now(),
+            epoch: 1,
+            tick: 0,
+        }
+    }
+}
+
+/// How far apart pictures are taken, and how many ticks pass between them.
+#[derive(Clone, Copy)]
+struct Pace {
+    micros: u64,
+    ticks: u64,
+}
+
+/// Takes `count` pictures at `pace` and returns every change.
+fn take_pictures(
+    skip: &mut PictureSkip,
+    clock: &mut Clock,
+    count: u32,
+    pace: Pace,
+) -> Vec<PictureSkipChange> {
+    (0..count)
+        .filter_map(|_| {
+            clock.now += std::time::Duration::from_micros(pace.micros);
+            clock.tick += pace.ticks;
+            skip.consumed(clock.now, clock.epoch, clock.tick)
+        })
+        .collect()
+}
+
+/// Every tick's picture taken as it is made.
+const ON_TIME: Pace = Pace {
+    micros: 16_667,
+    ticks: 1,
+};
+/// The game held to one tick for each of thirty pictures a second.
+const HALF_RATE: Pace = Pace {
+    micros: 33_333,
+    ticks: 1,
+};
+
+#[test]
+fn a_game_that_already_passes_over_pictures_is_not_held_and_never_skips() {
+    let mut skip = PictureSkip::default();
+    let mut now = Clock::default();
+    let two_ticks_a_picture = Pace {
+        micros: 33_333,
+        ticks: 2,
+    };
+    assert!(take_pictures(&mut skip, &mut now, 600, two_ticks_a_picture).is_empty());
+    assert!(!skip.skipping());
+}
+
+/// Shows `count` pictures at `pace`, each after `wait` for its screen image.
+fn show_pictures(
+    skip: &mut PictureSkip,
+    clock: &mut Clock,
+    count: u32,
+    pace: Pace,
+    wait: std::time::Duration,
+) -> Vec<PictureSkipChange> {
+    (0..count)
+        .filter_map(|_| {
+            assert_eq!(skip.shown_after(wait), None);
+            take_pictures(skip, clock, 1, pace).pop()
+        })
+        .collect()
+}
+
+#[test]
+fn pictures_held_back_by_the_screen_start_skipping_within_a_few() {
+    let held = std::time::Duration::from_millis(29);
+    let mut skip = PictureSkip::default();
+    let mut now = Clock::default();
+    // The first picture only starts the clock.
+    let first = PictureSkip::SLOW_SHOWS;
+    assert!(show_pictures(&mut skip, &mut now, first, HALF_RATE, held).is_empty());
+    let changes = show_pictures(&mut skip, &mut now, 1, HALF_RATE, held);
+    assert!(matches!(changes[..], [PictureSkipChange::On { .. }]));
+
+    // A game that passes over pictures waits on the screen too, but its
+    // ticks are not held.
+    let mut skip = PictureSkip::default();
+    let two_ticks_a_picture = Pace {
+        micros: 33_333,
+        ticks: 2,
+    };
+    assert!(show_pictures(&mut skip, &mut now, 600, two_ticks_a_picture, held).is_empty());
+
+    // One late picture among prompt ones is a hitch.
+    let prompt = std::time::Duration::from_millis(2);
+    let mut skip = PictureSkip::default();
+    for _ in 0..50 {
+        assert!(show_pictures(&mut skip, &mut now, 7, ON_TIME, prompt).is_empty());
+        assert!(show_pictures(&mut skip, &mut now, 1, HALF_RATE, held).is_empty());
+    }
+    assert!(!skip.skipping());
+}
+
+#[test]
+fn a_new_session_measures_afresh() {
+    let mut skip = PictureSkip::default();
+    let mut now = Clock::default();
+    take_pictures(&mut skip, &mut now, 3 * PictureSkip::RUN + 1, HALF_RATE);
+    assert!(!skip.skipping(), "no gain, so skipping stopped");
+    assert!(take_pictures(&mut skip, &mut now, 200, HALF_RATE).is_empty());
+    now.epoch = 2;
+    now.tick = 0;
+    assert_eq!(
+        take_pictures(&mut skip, &mut now, PictureSkip::RUN + 2, HALF_RATE).len(),
+        1
+    );
+    assert!(skip.skipping());
+}
+
+#[test]
+fn pictures_taken_on_time_are_never_skipped() {
+    let mut skip = PictureSkip::default();
+    let mut now = Clock::default();
+    assert!(take_pictures(&mut skip, &mut now, 600, ON_TIME).is_empty());
+    assert!(!skip.skipping());
+    assert!(!skip.skip_next());
+    // Fifty a second is slow, but not slow enough to give up pictures.
+    let fifty = Pace {
+        micros: 20_000,
+        ticks: 1,
+    };
+    assert!(take_pictures(&mut skip, &mut now, 600, fifty).is_empty());
+    assert!(!skip.skip_next());
+}
+
+#[test]
+fn a_slow_screen_turns_skipping_on_and_every_second_picture_is_unseen() {
+    let mut skip = PictureSkip::default();
+    let mut now = Clock::default();
+    // The first picture starts the run; the run ends twenty pictures on.
+    assert!(take_pictures(&mut skip, &mut now, PictureSkip::RUN, HALF_RATE).is_empty());
+    let changes = take_pictures(&mut skip, &mut now, 1, HALF_RATE);
+    let [PictureSkipChange::On { ticks_per_second }] = changes[..] else {
+        panic!("expected skipping to start, got {changes:?}");
+    };
+    assert!((ticks_per_second - 30.0).abs() < 0.1);
+    assert_eq!(
+        [(); 6].map(|()| skip.skip_next()),
+        [true, false, true, false, true, false]
+    );
+    // The game now takes its pictures on time, so skipping stays.
+    assert!(take_pictures(&mut skip, &mut now, 600, ON_TIME).is_empty());
+    assert!(skip.skipping());
+}
+
+#[test]
+fn skipping_that_gains_nothing_stops_until_the_window_changes() {
+    let mut skip = PictureSkip::default();
+    let mut now = Clock::default();
+    assert_eq!(
+        take_pictures(&mut skip, &mut now, PictureSkip::RUN + 1, HALF_RATE).len(),
+        1
+    );
+    // One run of grace, then a run that is no faster.
+    assert!(take_pictures(&mut skip, &mut now, PictureSkip::RUN, HALF_RATE).is_empty());
+    let changes = take_pictures(&mut skip, &mut now, PictureSkip::RUN, HALF_RATE);
+    assert!(matches!(changes[..], [PictureSkipChange::NoGain { .. }]));
+    assert!(!skip.skip_next());
+    assert!(take_pictures(&mut skip, &mut now, 600, HALF_RATE).is_empty());
+    assert!(!skip.skipping());
+    skip.reset();
+    assert_eq!(
+        take_pictures(&mut skip, &mut now, PictureSkip::RUN + 1, HALF_RATE).len(),
+        1
+    );
+    assert!(skip.skipping());
+}
+
+#[test]
+fn a_load_or_a_pause_is_not_a_slow_screen() {
+    let mut skip = PictureSkip::default();
+    let mut now = Clock::default();
+    for _ in 0..10 {
+        assert!(take_pictures(&mut skip, &mut now, PictureSkip::RUN - 1, HALF_RATE).is_empty());
+        let load = Pace {
+            micros: 300_000,
+            ticks: 1,
+        };
+        assert!(take_pictures(&mut skip, &mut now, 1, load).is_empty());
+    }
+    assert!(!skip.skipping());
+}
+
+#[test]
+fn quick_shows_try_every_picture_again_and_a_failed_try_waits_longer() {
+    let quick = std::time::Duration::from_millis(2);
+    let slow = std::time::Duration::from_millis(29);
+    let mut skip = PictureSkip::default();
+    let mut now = Clock::default();
+    assert_eq!(skip.shown_after(quick), None);
+    take_pictures(&mut skip, &mut now, PictureSkip::RUN + 1, HALF_RATE);
+    assert!(skip.skipping());
+    // A slow show starts the count again.
+    for _ in 0..PictureSkip::QUICK_SHOWS - 1 {
+        assert_eq!(skip.shown_after(quick), None);
+    }
+    assert_eq!(skip.shown_after(slow), None);
+    for _ in 0..PictureSkip::QUICK_SHOWS - 1 {
+        assert_eq!(skip.shown_after(quick), None);
+    }
+    assert_eq!(skip.shown_after(quick), Some(PictureSkipChange::Probe));
+    assert!(!skip.skipping());
+    // The screen is still slow: skipping returns and the next try needs
+    // twice as many quick shows.
+    assert_eq!(
+        take_pictures(&mut skip, &mut now, PictureSkip::RUN + 1, HALF_RATE).len(),
+        1
+    );
+    for _ in 0..2 * PictureSkip::QUICK_SHOWS - 1 {
+        assert_eq!(skip.shown_after(quick), None);
+    }
+    assert_eq!(skip.shown_after(quick), Some(PictureSkipChange::Probe));
+    // This time the screen keeps up, so the wait returns to its start.
+    assert!(take_pictures(&mut skip, &mut now, 4 * PictureSkip::RUN, ON_TIME).is_empty());
+    take_pictures(&mut skip, &mut now, PictureSkip::RUN + 1, HALF_RATE);
+    assert!(skip.skipping());
+    for _ in 0..PictureSkip::QUICK_SHOWS - 1 {
+        assert_eq!(skip.shown_after(quick), None);
+    }
+    assert_eq!(skip.shown_after(quick), Some(PictureSkipChange::Probe));
+}
+
+#[test]
+fn pictures_shown_as_they_fall_due_are_never_retired() {
+    let mut catch_up = PictureCatchUp::default();
+    for behind in [0, 1].into_iter().cycle().take(600) {
+        assert_eq!(catch_up.retire(Some(behind)), None);
+    }
+    // One late stretch shorter than the run retires nothing either.
+    for _ in 0..PictureCatchUp::RUN - 1 {
+        assert_eq!(catch_up.retire(Some(4)), None);
+    }
+    assert_eq!(catch_up.retire(Some(1)), None);
+    for _ in 0..PictureCatchUp::RUN - 1 {
+        assert_eq!(catch_up.retire(Some(4)), None);
+    }
+}
+
+#[test]
+fn a_standing_line_is_shortened_one_picture_at_a_time() {
+    let mut catch_up = PictureCatchUp::default();
+    // Each retired picture leaves the next run one tick less late.
+    for behind in [4, 3, 2] {
+        for _ in 0..PictureCatchUp::RUN - 1 {
+            assert_eq!(catch_up.retire(Some(behind)), None);
+        }
+        assert_eq!(catch_up.retire(Some(behind)), Some(behind));
+    }
+    for _ in 0..600 {
+        assert_eq!(catch_up.retire(Some(1)), None);
+    }
+}
+
+#[test]
+fn a_line_that_does_not_shorten_is_tried_ever_less_often() {
+    let mut catch_up = PictureCatchUp::default();
+    let mut retired_after = Vec::new();
+    let mut since = 0;
+    for _ in 0..PictureCatchUp::RUN * 15 {
+        since += 1;
+        // A clock that could not be read counts for nothing.
+        assert_eq!(catch_up.retire(None), None);
+        if catch_up.retire(Some(5)).is_some() {
+            retired_after.push(since);
+            since = 0;
+        }
+    }
+    let run = PictureCatchUp::RUN;
+    assert_eq!(retired_after, [run, run, 2 * run, 4 * run]);
+    // Back in step, then late again: the wait is at its start.
+    assert_eq!(catch_up.retire(Some(0)), None);
+    for _ in 0..run - 1 {
+        assert_eq!(catch_up.retire(Some(3)), None);
+    }
+    assert_eq!(catch_up.retire(Some(3)), Some(3));
 }

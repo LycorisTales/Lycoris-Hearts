@@ -5763,7 +5763,11 @@ impl World {
             },
         );
 
-        self.map.auto_rate.run(sync);
+        // The background's rates advance only inside the same settled,
+        // un-halted gate as its animation clock.
+        if self.map.animation.settled && self.map.animation.halt == 0 {
+            self.map.auto_rate.run(sync);
+        }
         // The animation and rates above rewrote values after this stage's
         // explicit writes.
         self.map.object_visibility.advance_stage();
@@ -17732,12 +17736,12 @@ impl ScriptHost for WorldHost<'_> {
     fn scripts_halted(&self) -> bool {
         self.world.clock_environment.scripts_halted
     }
-    fn character_halt(&self, character: u16, variant: u16) -> u8 {
+    fn character_halt(&self, character: u16, variant: u16) -> Option<u8> {
         self.world
             .actors
             .find(character as u32, variant as u32)
             .and_then(|id| self.world.actors.get(id))
-            .map_or(0, |a| a.halt_mask)
+            .map(|a| a.halt_mask)
     }
     fn prepare_script_request(
         &mut self,

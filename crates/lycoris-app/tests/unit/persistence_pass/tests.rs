@@ -52,6 +52,97 @@ fn a_checkpoint_undoes_one_advance_only() -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+/// TEST 0x3C00D is GREATER with reference 0 and AFAIL KEEP: a layer texel
+/// whose alpha is 0 writes nothing, so the destination keeps its alpha MSB
+/// and the next layer still passes DATE.
+#[test]
+fn a_zero_alpha_layer_texel_keeps_the_destination() -> Result<(), Box<dyn std::error::Error>> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let size = wgpu::Extent3d {
+        width: 64,
+        height: 32,
+        depth_or_array_layers: 1,
+    };
+    let texture = |usage| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let source = texture(wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
+    let target = texture(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+    let pixels: Vec<u8> = (0..64 * 32).flat_map(|_| [100, 50, 25, 0x80]).collect();
+    queue.write_texture(
+        source.as_image_copy(),
+        &pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(256),
+            rows_per_image: None,
+        },
+        size,
+    );
+    let mut pass = PersistencePass::new(&device, [64, 32])?;
+    // A history whose every texel has alpha 0.
+    pass.import_history(&queue, Some(&vec![0; HISTORY_BYTES]), 0)?;
+    let mut state = PersistenceState::ordinary_main_loop();
+    state.layer_count = 2;
+    state.layer_rgba[0] = 0x8080_8080;
+    state.layer_rgba[1] = 0x8080_8080;
+    let mut encoder = device.create_command_encoder(&Default::default());
+    pass.encode_target_with_advance(
+        &device,
+        &mut encoder,
+        &source.create_view(&Default::default()),
+        &target.create_view(&Default::default()),
+        None,
+        [0, 0, 64, 32],
+        state,
+        0,
+        false,
+    )?;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 256 * 32,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: None,
+            },
+        },
+        size,
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |value| {
+            let _ = tx.send(value);
+        });
+    device.poll(wgpu::PollType::wait_indefinitely())?;
+    rx.recv()??;
+    let bytes = readback.slice(..).get_mapped_range()?;
+    for texel in bytes.as_chunks::<4>().0 {
+        assert_eq!(texel, &[100, 50, 25, 0x80]);
+    }
+    Ok(())
+}
+
 #[test]
 fn a_new_size_replaces_only_the_scene_copy() -> Result<(), Box<dyn std::error::Error>> {
     let adapter =
