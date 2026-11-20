@@ -3984,7 +3984,8 @@ impl ApplicationHandler for Game {
         })();
         match result {
             Ok(state) => {
-                // DirectInput needs the window; Apple's GameController needs none.
+                // DirectInput needs the window; Apple's GameController and
+                // Linux's evdev need none.
                 let window =
                     state
                         .window
@@ -3994,7 +3995,8 @@ impl ApplicationHandler for Game {
                             RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as usize),
                             _ => None,
                         });
-                if let Some(window) = window.or(cfg!(target_vendor = "apple").then_some(0)) {
+                let windowless = cfg!(any(target_vendor = "apple", target_os = "linux"));
+                if let Some(window) = window.or(windowless.then_some(0)) {
                     match InputManager::new(window) {
                         Ok(manager) => self.controllers = Some(manager),
                         Err(error) => self.controller_error = Some(error.to_string()),
