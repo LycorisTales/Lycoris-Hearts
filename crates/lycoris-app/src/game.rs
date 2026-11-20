@@ -2999,7 +2999,10 @@ impl Game {
         let render_ms = render_started.elapsed().as_secs_f64() * 1000.0;
         // The screen takes pictures slower than the game makes them: a plain
         // game picture nothing waits to see is retired unseen in its turn.
+        // Only the game itself shows every picture; the title passes over
+        // them, so no screen can hold it.
         let plain_picture = !unprepared
+            && self.field_mode
             && !movie_owns_picture
             && !self.smoke_field
             && !self.capture_field
@@ -3790,14 +3793,16 @@ impl Game {
                 .record(self.frames as u32, runtime.epoch(), tick, None);
             runtime.poll_presented(runtime.epoch(), tick);
             runtime.sample_presented_audio(tick);
-            log_picture_skip(
-                self.picture_skip
-                    .shown_after(Duration::from_secs_f64(acquire_ms / 1000.0)),
-            );
-            log_picture_skip(
-                self.picture_skip
-                    .consumed(Instant::now(), runtime.epoch(), tick),
-            );
+            if self.field_mode {
+                log_picture_skip(
+                    self.picture_skip
+                        .shown_after(Duration::from_secs_f64(acquire_ms / 1000.0)),
+                );
+                log_picture_skip(
+                    self.picture_skip
+                        .consumed(Instant::now(), runtime.epoch(), tick),
+                );
+            }
         }
         apply_window_mode(&state.window, &self.settings);
         state.surface.follow_window_mode();
