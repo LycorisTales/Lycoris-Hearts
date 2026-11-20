@@ -320,6 +320,8 @@ struct LoadingState {
     /// least-recently-used order [`LoadingState::reclaim_predecode`] evicts in.
     last_used: BTreeMap<CacheKey, u64>,
     use_clock: u64,
+    /// [`Self::use_clock`] as it stood when [`Self::evict_idle`] last ran.
+    evict_clock: u64,
     closed: bool,
     /// Why the coordinator could not open the game source, when that is what
     /// closed it. It names the source and the check that refused it, and is
@@ -437,6 +439,51 @@ impl LoadingState {
         (packages, maps)
     }
 
+    /// Evict unreferenced Ready entries down to `budget`, least recently
+    /// used first, leaving alone any that was handed out or filed since the
+    /// last time this ran.
+    ///
+    /// With upscaled textures the entries a scene references can pass the
+    /// budget on their own. Evicting every unreferenced entry then took a
+    /// map or model the moment it was ready, before the picture that asked
+    /// for it had referenced it, and it was read and prepared again each
+    /// time it was asked for. An entry still being asked for is in use; one
+    /// nothing asks for any more is evicted on the next pass.
+    fn evict_idle(&mut self, budget: usize) {
+        let asked_since = self.evict_clock;
+        self.evict_clock = self.use_clock;
+        let mut candidates: Vec<(u64, CacheKey)> = self
+            .packages
+            .iter()
+            .filter_map(|(key, entry)| match entry {
+                PackageState::Ready {
+                    bytes,
+                    prepared_materials,
+                    ..
+                } if package_unreferenced(bytes, prepared_materials.as_ref()) => {
+                    Some(CacheKey::Package(*key))
+                }
+                _ => None,
+            })
+            .chain(self.maps.iter().filter_map(|(key, entry)| match entry {
+                MapState::Ready(scene) if map_unreferenced(scene) => Some(CacheKey::Map(*key)),
+                _ => None,
+            }))
+            .map(|key| (self.last_used.get(&key).copied().unwrap_or(0), key))
+            .filter(|(used, _)| *used <= asked_since)
+            .collect();
+        candidates.sort_unstable();
+        for (_, key) in candidates {
+            if self.stats.active_bytes <= budget {
+                break;
+            }
+            match key {
+                CacheKey::Package(key) => self.remove_package(key),
+                CacheKey::Map(key) => self.remove_map(key),
+            }
+        }
+    }
+
     fn prepared_materials(&self) -> impl Iterator<Item = &crate::materials::PreparedMaterials> {
         self.packages
             .values()
@@ -490,6 +537,7 @@ impl LoadingService {
                 traced_known_requests: [0; 5],
                 last_used: BTreeMap::new(),
                 use_clock: 0,
+                evict_clock: 0,
                 closed: false,
                 source_failure: None,
             }),
@@ -768,6 +816,10 @@ impl LoadingService {
             return;
         };
         if state.stats.active_bytes <= budget {
+            return;
+        }
+        if crate::upscaled::active().is_some() {
+            state.evict_idle(budget);
             return;
         }
         let evictable: Vec<PackageKey> = state
@@ -1214,6 +1266,13 @@ impl LoadingService {
     ) -> io::Result<Option<Arc<crate::materials::PreparedMaterials>>> {
         use crate::materials::{PredecodeLimits, PreparedMaterials};
         let mut limits = PredecodeLimits::default();
+        let replacements = crate::upscaled::active();
+        if replacements.is_some() {
+            // A 4x picture holds sixteen times the pixels, and the shared
+            // budget counts what earlier sources retain.
+            limits.max_bytes = limits.max_bytes.saturating_mul(16);
+            limits.max_pixels = limits.max_pixels.saturating_mul(16);
+        }
         limits.max_bytes = limits.max_bytes.saturating_sub(unpublished_bytes);
         limits.max_pixels = limits.max_pixels.saturating_sub(unpublished_pixels);
         // Chains built here are what the upload would build; a library whose
@@ -1252,7 +1311,7 @@ impl LoadingService {
             crate::materials::PreparedMaterialSource::Map(_) => "map",
             crate::materials::PreparedMaterialSource::Entity(_) => "package",
         };
-        let prepared =
+        let mut prepared =
             PreparedMaterials::prepare(source, limits, || self.stop.load(Ordering::Acquire))?;
         if std::env::var_os("LYCORIS_LAYOUT_PROBE").is_some() {
             // What the shared budget left this preparation, and what it
@@ -1263,6 +1322,10 @@ impl LoadingService {
                 limits.max_pixels,
                 limits.max_bytes
             );
+        }
+        // Draw the upscaled picture the cache holds for each image.
+        if let Some(cache) = replacements {
+            prepared.replace_from(&cache);
         }
         Ok(Some(Arc::new(prepared)))
     }

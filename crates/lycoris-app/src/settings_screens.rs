@@ -347,6 +347,9 @@ pub(crate) enum OptionId {
     Resolution,
     AntiAliasing,
     TextureQuality,
+    /// The textures upscaled for the loaded game: on, off, made again or
+    /// removed.
+    UpscaledTextures,
     DepthOfField,
     BlackBars,
     SoundMode,
@@ -394,6 +397,7 @@ impl OptionId {
             Self::Resolution => "resolution.title",
             Self::AntiAliasing => "anti_aliasing.title",
             Self::TextureQuality => "texture_quality.title",
+            Self::UpscaledTextures => "upscaled_textures.title",
             Self::DepthOfField => "depth_of_field.title",
             Self::BlackBars => "black_bars.title",
             Self::SoundMode => "sound_mode.title",
@@ -460,6 +464,7 @@ pub(crate) fn category_rows(
             OptionId::Resolution,
             OptionId::AntiAliasing,
             OptionId::TextureQuality,
+            OptionId::UpscaledTextures,
             OptionId::DepthOfField,
             OptionId::BlackBars,
         ]
@@ -924,6 +929,27 @@ pub(crate) fn option_window(
                 *filter == app.texture_filter && *filtering == app.texture_filtering
             }),
         ),
+        OptionId::UpscaledTextures => {
+            // Making the cache again or removing it needs a loaded game:
+            // the cache is the game's own.
+            let command = |key: &str, action: RowAction| {
+                let row = OptionRow::keyed_command(key, action);
+                if context.source.is_some() {
+                    row
+                } else {
+                    row.disabled(Some("upscaled_textures.unavailable_help"))
+                }
+            };
+            (
+                vec![
+                    OptionRow::keyed("upscaled_textures.on"),
+                    OptionRow::keyed("upscaled_textures.off"),
+                    command("upscaled_textures.rebuild", RowAction::RebuildUpscaled),
+                    command("upscaled_textures.remove", RowAction::RemoveUpscaled),
+                ],
+                on_off(app.upscaled_textures.enabled()),
+            )
+        }
         OptionId::DepthOfField => (
             vec![
                 OptionRow::keyed("depth_of_field.on"),
@@ -1487,6 +1513,14 @@ pub(crate) fn choose(
                 edit(SettingId::TextureFilter);
                 edit(SettingId::TextureSampling);
             }
+        }
+        OptionId::UpscaledTextures => {
+            app.upscaled_textures = if index == 0 {
+                crate::config::UpscaledTextures::On
+            } else {
+                crate::config::UpscaledTextures::Off
+            };
+            edit(SettingId::UpscaledTextures);
         }
         OptionId::DepthOfField => {
             app.depth_of_field = if index == 0 {

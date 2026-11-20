@@ -12,6 +12,7 @@ use std::{
 mod animated_tests;
 mod decode;
 pub use decode::{PredecodeLimits, PreparedMaterialSource, PreparedMaterials};
+pub(crate) use decode::{bake_image, cached_upscale_pixels};
 
 /// The GS texture filter this path uses everywhere, frozen by D004.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -579,8 +580,48 @@ impl<'a> UploadLevels<'a> {
     }
 }
 
+/// [`lycoris_render::map_material::scroll_image`] for a picture `scale`
+/// times the size its scroll was authored for: each authored texel's move is
+/// made by its whole block of upscaled texels.
+fn scroll_scaled(
+    image: &mut fis::RgbaImage,
+    scroll: &lycoris_assets::material_animation::ScrollAnimation,
+    scale: u32,
+) -> io::Result<()> {
+    if scale <= 1 {
+        return lycoris_render::map_material::scroll_image(image, scroll);
+    }
+    let [width, height] = image.dimensions.map(|side| side / scale);
+    // Scroll a picture of the authored size whose every texel names itself;
+    // what each texel then names is where its block comes from.
+    let mut names = fis::RgbaImage {
+        dimensions: [width, height],
+        pixels: (0..width * height).map(u32::to_le_bytes).collect(),
+        alpha: image.alpha,
+    };
+    lycoris_render::map_material::scroll_image(&mut names, scroll)?;
+    let (scale, wide) = (scale as usize, image.dimensions[0] as usize);
+    let original = image.pixels.clone();
+    for (target, name) in names.pixels.iter().enumerate() {
+        let source = u32::from_le_bytes(*name) as usize;
+        if source == target {
+            continue;
+        }
+        let (tx, ty) = (target % width as usize, target / width as usize);
+        let (sx, sy) = (source % width as usize, source / width as usize);
+        for row in 0..scale {
+            let from = (sy * scale + row) * wide + sx * scale;
+            let to = (ty * scale + row) * wide + tx * scale;
+            image.pixels[to..to + scale].copy_from_slice(&original[from..from + scale]);
+        }
+    }
+    Ok(())
+}
+
 #[derive(Clone)]
 struct CameraScrollSurface {
+    /// The picture's size over the size its scrolls were authored for.
+    scale: u32,
     texture: wgpu::Texture,
     /// Read-only once stored; shared so [`MaterialLibrary::transaction`]'s
     /// staged copy does not duplicate the image.
@@ -627,6 +668,9 @@ pub struct MaterialLibrary {
     palette_pixels: BTreeMap<usize, Arc<Vec<[u8; 4]>>>,
     /// Camera-mode texture tags write this binding's texels again for each active view.
     camera_scroll: std::cell::RefCell<BTreeMap<usize, CameraScrollSurface>>,
+    /// The upscaled texture cache the loaded game draws from, for an image
+    /// decoded at draw time whose upscaled picture is found by its pixels.
+    upscaled_dir: Option<std::path::PathBuf>,
     /// The upload routine returns a bind index; this is its matching GPU image.
     last_uploaded_texture: Option<wgpu::Texture>,
     /// Palette-morph records per package FPS segment, parsed once. Keyed the
@@ -758,6 +802,7 @@ impl MaterialLibrary {
             animated: BTreeMap::new(),
             palette_pixels: BTreeMap::new(),
             camera_scroll: std::cell::RefCell::new(BTreeMap::new()),
+            upscaled_dir: crate::upscaled::active().map(|cache| cache.to_path_buf()),
             last_uploaded_texture: None,
             morph: BTreeMap::new(),
             particle_cache: BTreeMap::new(),
@@ -1273,6 +1318,15 @@ impl MaterialLibrary {
         self.resolve_prepared(device, queue, package, request, None)
     }
 
+    /// The upscaled picture the cache holds for a particle or tail image, or
+    /// the image itself.
+    fn upscaled_particle(&self, image: fis::RgbaImage) -> fis::RgbaImage {
+        self.upscaled_dir
+            .as_deref()
+            .and_then(|cache| decode::cached_upscale(cache, &image))
+            .unwrap_or(image)
+    }
+
     pub fn resolve_particle(
         &mut self,
         device: &wgpu::Device,
@@ -1306,6 +1360,7 @@ impl MaterialLibrary {
                     .checked_sub(image.pixels.len())
                     .ok_or_else(|| io::Error::other("decoded texture pixel budget exceeded"))?;
                 let started = self.timing.map(|_| Instant::now());
+                let image = self.upscaled_particle(image);
                 // Particle images keep the GS-exact sampler in every mode.
                 let index = self.upload_console(device, queue, &image, address)?;
                 if let (Some(timing), Some(started)) = (&mut self.timing, started) {
@@ -1367,6 +1422,7 @@ impl MaterialLibrary {
             .remaining_pixels
             .checked_sub(image.pixels.len())
             .ok_or_else(|| io::Error::other("decoded tail texture pixel budget exceeded"))?;
+        let image = self.upscaled_particle(image);
         let index = self.upload_console(device, queue, &image, request.address)?;
         self.remaining_pixels = remaining;
         self.decoded += 1;
@@ -1408,7 +1464,7 @@ impl MaterialLibrary {
         }
         let mut image = fis::RgbaImage::clone(&surface.pristine);
         for scroll in &scrolls {
-            lycoris_render::map_material::scroll_image(&mut image, scroll)?;
+            scroll_scaled(&mut image, scroll, surface.scale)?;
         }
         let mut levels = vec![(image.dimensions[0], image.dimensions[1], image.pixels)];
         if self.filtering.generates_mips() {
@@ -1564,13 +1620,30 @@ impl MaterialLibrary {
             )
             .map_err(io::Error::other)?
         };
+        // The upscaled picture of this image: a frame of its own is looked up
+        // in the cache by its pixels, and the material's own image is the
+        // prepared picture with this decode's palette carried onto it.
+        let upscaled = if animation.texture.is_some() {
+            self.upscaled_dir
+                .as_deref()
+                .and_then(|dir| decode::cached_upscale(dir, &image))
+        } else {
+            prepared.and_then(|prepared| {
+                prepared.carry(request.segment_index, request.reference, &image)
+            })
+        };
+        let mut scale = 1;
+        if let Some(big) = upscaled {
+            scale = big.dimensions[0] / image.dimensions[0].max(1);
+            image = big;
+        }
         let has_camera_scroll = animation
             .scrolls
             .iter()
             .any(|scroll| scroll.record.mode == 2);
         let pristine = has_camera_scroll.then(|| image.clone());
         for scroll in &animation.scrolls {
-            lycoris_render::map_material::scroll_image(&mut image, scroll)?;
+            scroll_scaled(&mut image, scroll, scale)?;
         }
 
         if !has_camera_scroll
@@ -1627,6 +1700,7 @@ impl MaterialLibrary {
             self.camera_scroll.borrow_mut().insert(
                 index,
                 CameraScrollSurface {
+                    scale,
                     texture,
                     pristine: Arc::new(pristine),
                     scrolls: animation.scrolls.clone(),
@@ -1773,6 +1847,10 @@ impl MaterialLibrary {
                 (owner, segment_index),
             );
         let planes = prepared.and_then(|prepared| prepared.indices(segment_index, reference));
+        // Under a live palette the image is decoded afresh at its own size;
+        // where an upscaled picture took its place, the palette change is
+        // carried onto that picture.
+        let upscaled = prepared.filter(|_| live);
         let prepared = prepared.filter(|_| !live);
         let decoded = match prepared.and_then(|prepared| prepared.get(segment_index, reference)) {
             Some(decode::PreparedImage::Decoded(texture))
@@ -1809,7 +1887,12 @@ impl MaterialLibrary {
                     &record_morph,
                     planes,
                 )
-                .map(|image| (image.dimensions, image.alpha, Arc::new(image.pixels), None))
+                .map(|image| {
+                    let image = upscaled
+                        .and_then(|prepared| prepared.carry(segment_index, reference, &image))
+                        .unwrap_or(image);
+                    (image.dimensions, image.alpha, Arc::new(image.pixels), None)
+                })
             }
         };
         if let (Some(timing), Some(started)) = (&mut self.timing, started) {

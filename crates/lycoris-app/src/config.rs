@@ -257,6 +257,43 @@ impl AudioSettings {
     }
 }
 
+/// Whether a game draws the upscaled textures prepared for it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UpscaledTextures {
+    /// Never chosen: the first game loaded asks.
+    #[default]
+    Ask,
+    Off,
+    On,
+}
+
+impl UpscaledTextures {
+    /// The value the settings file carries.
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+
+    #[must_use]
+    pub const fn enabled(self) -> bool {
+        matches!(self, Self::On)
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "ask" => Some(Self::Ask),
+            "on" | "true" | "1" => Some(Self::On),
+            "off" | "false" | "0" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DepthOfFieldSetting {
     #[default]
@@ -466,6 +503,8 @@ pub struct AppSettings {
     /// Minification anti-aliasing for ordinary 3-D map and actor materials.
     /// `Console` is the GS's own `TEX1 MXL = 0` sampling and the default.
     pub texture_filtering: crate::materials::TextureFiltering,
+    /// Draw the textures upscaled for the loaded game, once prepared.
+    pub upscaled_textures: UpscaledTextures,
 
     pub depth_of_field: DepthOfFieldSetting,
     /// Draw the event letterbox (obi) bands over the picture.
@@ -496,6 +535,7 @@ impl PartialEq for AppSettings {
             && self.dialogue_mode == other.dialogue_mode
             && self.texture_filter == other.texture_filter
             && self.texture_filtering == other.texture_filtering
+            && self.upscaled_textures == other.upscaled_textures
             && self.depth_of_field == other.depth_of_field
             && self.black_bars == other.black_bars
             && self.anti_aliasing == other.anti_aliasing
@@ -515,6 +555,7 @@ impl Default for AppSettings {
             dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
             texture_filter: crate::materials::TextureFilter::default(),
             texture_filtering: crate::materials::TextureFiltering::default(),
+            upscaled_textures: UpscaledTextures::default(),
             depth_of_field: DepthOfFieldSetting::default(),
             black_bars: true,
             anti_aliasing: AntiAliasing::default(),
@@ -542,6 +583,7 @@ impl AppSettings {
                 dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
                 texture_filter: crate::materials::TextureFilter::default(),
                 texture_filtering: crate::materials::TextureFiltering::default(),
+                upscaled_textures: UpscaledTextures::default(),
                 depth_of_field: DepthOfFieldSetting::default(),
                 black_bars: true,
                 anti_aliasing: AntiAliasing::default(),
@@ -560,6 +602,7 @@ impl AppSettings {
             dialogue_mode: lycoris_engine::game_state::DialogueMode::VoiceAndText,
             texture_filter: crate::materials::TextureFilter::default(),
             texture_filtering: crate::materials::TextureFiltering::default(),
+            upscaled_textures: UpscaledTextures::default(),
             depth_of_field: DepthOfFieldSetting::default(),
             black_bars: true,
             anti_aliasing: AntiAliasing::default(),
@@ -581,6 +624,7 @@ impl AppSettings {
                 result.dialogue_mode = settings.dialogue_mode;
                 result.texture_filter = settings.texture_filter;
                 result.texture_filtering = settings.texture_filtering;
+                result.upscaled_textures = settings.upscaled_textures;
                 result.depth_of_field = settings.depth_of_field;
                 result.black_bars = settings.black_bars;
                 result.anti_aliasing = settings.anti_aliasing;
@@ -746,6 +790,11 @@ impl AppSettings {
             "texture_filtering = {}",
             self.texture_filtering.setting()
         )?;
+        writeln!(
+            handle,
+            "upscaled_textures = {}",
+            self.upscaled_textures.setting()
+        )?;
         writeln!(handle, "depth_of_field = {}", self.depth_of_field.setting())?;
         writeln!(
             handle,
@@ -788,6 +837,7 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
     let mut dialogue_mode = lycoris_engine::game_state::DialogueMode::VoiceAndText;
     let mut texture_filter = crate::materials::TextureFilter::default();
     let mut texture_filtering = crate::materials::TextureFiltering::default();
+    let mut upscaled_textures = UpscaledTextures::default();
     let mut depth_of_field = DepthOfFieldSetting::default();
     let mut black_bars = true;
     let mut anti_aliasing = AntiAliasing::default();
@@ -906,6 +956,11 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                     texture_filtering = parsed;
                 }
             }
+            "upscaled_textures" => {
+                if let Some(parsed) = UpscaledTextures::parse(value) {
+                    upscaled_textures = parsed;
+                }
+            }
             "depth_of_field" => {
                 if let Some(parsed) = DepthOfFieldSetting::parse(value) {
                     depth_of_field = parsed;
@@ -974,6 +1029,7 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
         dialogue_mode,
         texture_filter,
         texture_filtering,
+        upscaled_textures,
         depth_of_field,
         black_bars,
         anti_aliasing,

@@ -3227,10 +3227,16 @@ impl ScenePass {
         let multipass_sources = discovery.sources;
         let multipass_images = multipass_images(device, &multipass_sources, sample_count)?;
         let multipass_cameras = multipass_cameras(&multipass_sources, packages, live, options)?;
+        // Upscaled pictures hold up to sixteen times the pixels.
+        let pixel_budget = if crate::upscaled::active().is_some() {
+            256 * 1024 * 1024
+        } else {
+            16 * 1024 * 1024
+        };
         let mut library = MaterialLibrary::new_with_filter(
             device,
             queue,
-            16 * 1024 * 1024,
+            pixel_budget,
             options.texture_filter,
             options.texture_filtering,
         )?;

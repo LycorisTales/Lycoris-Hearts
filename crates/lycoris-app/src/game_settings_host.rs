@@ -881,6 +881,43 @@ impl Game {
             self.input_release_gate.block();
             return;
         }
+        if matches!(action, A::RebuildUpscaled) {
+            // Nothing is deleted here: Settings closes, the game unloads,
+            // and the startup screen asks before the cache is made again
+            // (`Game::follow_upscaled_textures`). The row also turned the
+            // setting on, which is saved as Settings closes.
+            if let Some(path) = &self.source {
+                self.upscale_declined.remove(path);
+            }
+            self.handle_settings_action(A::Close(CloseIntent::Back));
+            // A blocked close changes nothing, as for Change Game.
+            self.upscale_rebuild = self.settings_session.is_none()
+                || self.settings_finishing.is_some()
+                || self.settings_completion.is_some();
+            self.ui_redraw_pending = true;
+            return;
+        }
+        if matches!(action, A::RemoveUpscaled) {
+            // The loaded game's cache is deleted now. The row also turned
+            // the setting off, which is saved as Settings closes; the game
+            // then loads again with its own textures.
+            let cache = self
+                .source
+                .as_deref()
+                .and_then(|path| crate::upscaled::cache_dir(path).ok());
+            if let Some(cache) = cache
+                && let Err(error) = crate::upscaled::remove(&cache)
+            {
+                eprintln!("settings.upscaled stage=remove error={error}");
+                if let Some(session) = self.settings_session.as_mut() {
+                    session.error = format!("The upscaled textures could not be removed: {error}");
+                }
+                self.ui_redraw_pending = true;
+                return;
+            }
+            self.ui_redraw_pending = true;
+            return;
+        }
         if matches!(action, A::ChangeGame) {
             // Settings closes keeping its edits; Back, because from New Game
             // End would start a new game. Once it has finished closing the
@@ -1414,6 +1451,29 @@ impl Game {
         );
         if let Err(error) = result {
             self.controller_error = Some(format!("Could not remember the startup choice: {error}"));
+        }
+        self.settings_service = Some(service);
+    }
+
+    /// Save the answer to the launcher's upscaled-textures question, as a
+    /// Settings edit of that one row would.
+    pub(super) fn persist_upscaled_textures(&mut self, value: config::UpscaledTextures) {
+        self.playback_settings.upscaled_textures = value;
+        let Some(mut service) = self.settings_service.take() else {
+            return;
+        };
+        let mut session = service.begin_session(SettingsCaller::Startup);
+        session.draft.app.upscaled_textures = value;
+        session.mark_edited(SettingId::UpscaledTextures);
+        let known = service.effective_is_known;
+        let result = service.save(
+            &mut session,
+            &mut HostEffects::new(self).with_effective_known(known),
+        );
+        if let Err(error) = result {
+            self.controller_error = Some(format!(
+                "Could not remember the upscaled textures choice: {error}"
+            ));
         }
         self.settings_service = Some(service);
     }

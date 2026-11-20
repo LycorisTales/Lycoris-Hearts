@@ -2104,6 +2104,241 @@ fn assemble_font_page_atlas(
     ))
 }
 
+// ------------------------------------------- fields from the shipped tiles --
+
+/// Internal texels per tile texel when a shipped tile is turned into a field.
+const TILE_FIELD_GRID: usize = 8;
+
+/// One shipped tile as a [`CellFormat::SignedDistance`] cell: the signed
+/// distance to the tile's own fill edge, in cell units, at `scale` texels per
+/// cell unit.
+///
+/// A glyph tile is a ramp, not a picture: index 0 is outside, 1 to 8 fade
+/// into the solid ring and 9 to 15 are the fill from its edge to its body
+/// ([`BankPalette`]). So `(index - 8) / 7` is how much of a texel the fill
+/// covers. That coverage is interpolated smoothly onto a grid
+/// [`TILE_FIELD_GRID`] times finer, cut at one half, and measured with the
+/// same exact transform the outline font's cells use. The ring is drawn by
+/// the shader at [`OUTLINE_RING`] from that edge, as it is for an outline
+/// cell. `None` is a tile with no fill, which stays a tile.
+#[must_use]
+pub fn tile_field_cell(indices: &[u8], scale: [u32; 2]) -> Option<Vec<[u8; 4]>> {
+    if indices.len() != TILE_WIDTH * TILE_HEIGHT
+        || !indices.iter().any(|&index| index > 8)
+        || scale.contains(&0)
+    {
+        return None;
+    }
+    let coverage = |x: isize, y: isize| -> f32 {
+        let x = x.clamp(0, TILE_WIDTH as isize - 1) as usize;
+        let y = y.clamp(0, TILE_HEIGHT as isize - 1) as usize;
+        let index = indices.get(y * TILE_WIDTH + x).copied().unwrap_or(0);
+        f32::from(index.saturating_sub(8)) / 7.0
+    };
+    // Catmull-Rom weights for the four samples around a fraction.
+    let weights = |t: f32| {
+        [
+            ((-t + 2.0) * t - 1.0) * t * 0.5,
+            ((3.0 * t - 5.0) * t * t + 2.0) * 0.5,
+            ((-3.0 * t + 4.0) * t + 1.0) * t * 0.5,
+            (t - 1.0) * t * t * 0.5,
+        ]
+    };
+    let grid = TILE_FIELD_GRID;
+    let (width, height) = (TILE_WIDTH * grid, TILE_HEIGHT * grid);
+    let mut fine = Vec::with_capacity(width * height);
+    for y in 0..height {
+        let v = (y as f32 + 0.5) / grid as f32 - 0.5;
+        let (y0, wy) = (v.floor(), weights(v - v.floor()));
+        for x in 0..width {
+            let u = (x as f32 + 0.5) / grid as f32 - 0.5;
+            let (x0, wx) = (u.floor(), weights(u - u.floor()));
+            let mut value = 0.0;
+            for (j, wy) in wy.iter().enumerate() {
+                for (i, wx) in wx.iter().enumerate() {
+                    value += wy
+                        * wx
+                        * coverage(x0 as isize + i as isize - 1, y0 as isize + j as isize - 1);
+                }
+            }
+            fine.push(value);
+        }
+    }
+    let field = Field::from_coverage(&fine, width, height);
+    let (out_w, out_h) = (
+        TILE_WIDTH * scale[0] as usize,
+        TILE_HEIGHT * scale[1] as usize,
+    );
+    let (step_x, step_y) = (grid as f32 / scale[0] as f32, grid as f32 / scale[1] as f32);
+    let mut pixels = Vec::with_capacity(out_w * out_h);
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let ix = (x as f32 + 0.5) * step_x - 0.5;
+            let iy = (y as f32 + 0.5) * step_y - 0.5;
+            let distance = field.sample(ix, iy, width, height) / grid as f32;
+            pixels.push([encode_distance(distance), 0, 0, 0]);
+        }
+    }
+    Some(pixels)
+}
+
+/// Texels per cell unit of a field made from a shipped tile: the outline
+/// font's own default.
+pub const TILE_FIELD_SCALE: [u32; 2] = [DEFAULT_CELL_SCALE, DEFAULT_CELL_SCALE * CELL_ASPECT];
+
+/// Cap on the tile fields kept in memory, in cells.
+const MAX_TILE_FIELDS: usize = 16 * 1024;
+
+type TileFields = HashMap<(Vec<u8>, [u32; 2]), Option<std::sync::Arc<[[u8; 4]]>>>;
+
+/// Every tile field made or loaded so far, by the tile's own 512 bytes and
+/// the scale. A tile is measured once, here or in the bake, never per frame.
+static TILE_FIELDS: LazyLock<std::sync::Mutex<TileFields>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashMap::new()));
+
+/// The four-bit indices of a tile's bytes, low half first.
+fn tile_indices(tile: &[u8]) -> Vec<u8> {
+    tile.iter()
+        .flat_map(|&byte| [byte & 0x0F, byte >> 4])
+        .collect()
+}
+
+/// [`tile_field_cell`] of a tile's 512 bytes, kept after its first use.
+#[must_use]
+pub fn tile_field(tile: &[u8], scale: [u32; 2]) -> Option<std::sync::Arc<[[u8; 4]]>> {
+    let key = (tile.to_vec(), scale);
+    if let Ok(held) = TILE_FIELDS.lock()
+        && let Some(found) = held.get(&key)
+    {
+        return found.clone();
+    }
+    let built = tile_field_cell(&tile_indices(tile), scale).map(std::sync::Arc::from);
+    if let Ok(mut held) = TILE_FIELDS.lock() {
+        if held.len() >= MAX_TILE_FIELDS {
+            held.clear();
+        }
+        held.insert(key, built.clone());
+    }
+    built
+}
+
+/// Hand over a field measured earlier (the bake's) for a tile's 512 bytes:
+/// one distance byte per texel, as [`tile_field_cell`] writes its red lane.
+pub fn seed_tile_field(tile: &[u8], scale: [u32; 2], distances: &[u8]) {
+    let cell: std::sync::Arc<[[u8; 4]]> = distances.iter().map(|&byte| [byte, 0, 0, 0]).collect();
+    if let Ok(mut held) = TILE_FIELDS.lock()
+        && held.len() < MAX_TILE_FIELDS
+    {
+        held.insert((tile.to_vec(), scale), Some(cell));
+    }
+}
+
+/// One shipped tile painted from its distance field at `scale` texels per
+/// cell unit, in `palette`'s colours with alpha on the stored scale: the
+/// fill inside its edge and the ring out to [`OUTLINE_RING`], each edge
+/// softened over one texel. For a drawer with no field shader of its own.
+/// `None` is a tile with no fill.
+#[must_use]
+pub fn tile_colour_cell(
+    tile: &[u8],
+    scale: [u32; 2],
+    palette: BankPalette,
+) -> Option<Vec<[u8; 4]>> {
+    let field = tile_field(tile, scale)?;
+    let width = TILE_WIDTH * scale[0] as usize;
+    // One texel of the coarser axis, in cell units.
+    let footprint = 1.0 / scale[0].min(scale[1]).max(1) as f32;
+    let cut_at = CELL_LEFT * scale[0] as f32;
+    let lane =
+        |low: u8, high: u8, fill: f32| f32::from(low) + (f32::from(high) - f32::from(low)) * fill;
+    Some(
+        field
+            .iter()
+            .enumerate()
+            .map(|(at, texel)| {
+                if ((at % width) as f32) < cut_at {
+                    return [0; 4];
+                }
+                let distance = decode_distance(texel[0]);
+                let fill = (0.5 - distance / footprint).clamp(0.0, 1.0);
+                let silhouette = (0.5 - (distance - OUTLINE_RING) / footprint).clamp(0.0, 1.0);
+                let (rgb, alpha) = if fill <= 0.0 {
+                    (
+                        [palette.outline[0], palette.outline[1], palette.outline[2]],
+                        f32::from(palette.outline[3]),
+                    )
+                } else {
+                    (
+                        [0, 1, 2].map(|at| {
+                            lane(palette.fill_low[at], palette.fill_high[at], fill).round() as u8
+                        }),
+                        lane(palette.fill_low[3], palette.fill_high[3], fill),
+                    )
+                };
+                let alpha = (silhouette * alpha).round() as u8;
+                if alpha == 0 {
+                    [0; 4]
+                } else {
+                    [rgb[0], rgb[1], rgb[2], alpha]
+                }
+            })
+            .collect(),
+    )
+}
+
+/// A run of shipped tiles as a field atlas: every tile with a fill becomes a
+/// [`tile_field_cell`], and every other tile is point-sampled up to the cell
+/// scale in colour, as the outline font's atlas keeps it. The layout is
+/// [`crate::overlay::font_page_atlas`]'s, `cell_scale` times finer.
+pub fn tile_field_atlas(
+    tiles: &TilePage,
+    clut: &lycoris_formats::font::Clut,
+    request: &AtlasRequest,
+) -> io::Result<OverlayImage> {
+    let (image, sources) = assemble_font_page_atlas(tiles, clut, request, None)?;
+    let [scale_x, scale_y] = request.cell_scale;
+    let (side_w, side_h) = (
+        TILE_WIDTH * scale_x as usize,
+        TILE_HEIGHT * scale_y as usize,
+    );
+    let width = image.dimensions[0] as usize;
+    let mut pixels = image.pixels.to_vec();
+    let mut field = vec![false; sources.len()];
+    for (cell, is_field) in field.iter_mut().enumerate() {
+        let Some(built) = tiles
+            .tile(request.first + cell)
+            .and_then(|tile| tile_field(tile, request.cell_scale))
+        else {
+            continue;
+        };
+        let column = (cell % request.columns as usize) * side_w;
+        let row = (cell / request.columns as usize) * side_h;
+        for y in 0..side_h {
+            let at = (row + y) * width + column;
+            if let (Some(target), Some(source)) = (
+                pixels.get_mut(at..at + side_w),
+                built.get(y * side_w..(y + 1) * side_w),
+            ) {
+                target.copy_from_slice(source);
+            }
+        }
+        *is_field = true;
+    }
+    let rows = u32::try_from(sources.len().div_ceil(request.columns.max(1) as usize))
+        .map_err(|_| invalid("font atlas row count overflows"))?;
+    Ok(OverlayImage {
+        key: image.key,
+        dimensions: image.dimensions,
+        pixels: pixels.into(),
+        sdf: Some(crate::overlay::SdfAtlas {
+            palette: BankPalette::from_clut(clut, request.bank)?,
+            columns: request.columns,
+            rows,
+            field,
+        }),
+    })
+}
+
 #[cfg(test)]
 #[path = "../tests/unit/font_glyphs/tests.rs"]
 mod tests;

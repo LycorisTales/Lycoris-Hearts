@@ -38,6 +38,11 @@ pub(crate) enum NativeSettingsAction {
     /// Mods: create the mods folder and show it in Explorer or Finder (on
     /// iOS only create it, for the Files app).
     OpenModsFolder,
+    /// Upscaled Textures: close Settings and unload the game, so the startup
+    /// screen can ask before the loaded game's cache is made again.
+    RebuildUpscaled,
+    /// Upscaled Textures: delete the loaded game's cache.
+    RemoveUpscaled,
     /// Mods' restart prompt, Yes: write the switches, close Settings and
     /// load the current game again from the beginning.
     RestartForMods,
@@ -779,6 +784,10 @@ pub(crate) enum RowAction {
     ChangeGame,
     /// Mods' Open Mods Folder.
     OpenModsFolder,
+    /// Upscaled Textures' Rebuild: prepare the loaded game's again.
+    RebuildUpscaled,
+    /// Upscaled Textures' Remove: delete the loaded game's and turn it off.
+    RemoveUpscaled,
     /// Mods' restart prompt: Yes restarts the game with the switches.
     RestartForMods,
     /// Mods' restart prompt: No drops the switches.
@@ -2896,6 +2905,19 @@ impl NativeSettings {
             }
             RowAction::OpenModsFolder if confirm => {
                 actions.push(NativeSettingsAction::OpenModsFolder);
+                sound(actions, MenuSound::Confirm);
+            }
+            RowAction::RebuildUpscaled if confirm => {
+                // Making them again means wanting them.
+                session.draft.app.upscaled_textures = crate::config::UpscaledTextures::On;
+                changed(session, actions, SettingId::UpscaledTextures);
+                actions.push(NativeSettingsAction::RebuildUpscaled);
+                sound(actions, MenuSound::Confirm);
+            }
+            RowAction::RemoveUpscaled if confirm => {
+                session.draft.app.upscaled_textures = crate::config::UpscaledTextures::Off;
+                changed(session, actions, SettingId::UpscaledTextures);
+                actions.push(NativeSettingsAction::RemoveUpscaled);
                 sound(actions, MenuSound::Confirm);
             }
             RowAction::RestartForMods if confirm => {

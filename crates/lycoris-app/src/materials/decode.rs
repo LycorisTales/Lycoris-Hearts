@@ -63,6 +63,254 @@ pub struct PredecodeStats {
     pub mip_chains: usize,
 }
 
+/// An upscaled texture cache file: this tag, the level count, then each
+/// level's QOI stream behind its byte length. Level 0 is the picture and the
+/// rest its box mip chain, with alpha on the scale the GS stores (0x80
+/// opaque), so a load decodes and uploads and computes nothing.
+const CACHE_MAGIC: [u8; 8] = *b"LTUPTEX1";
+/// The extension of a cache file.
+const CACHE_EXTENSION: &str = "ltx";
+/// The largest level a cache file may hold: 4096 by 4096.
+const CACHE_LEVEL_PIXELS: usize = 4096 * 4096;
+
+/// Write `pixels` (alpha on the stored scale) and its mip chain to `path`.
+fn write_cache_file(
+    path: &std::path::Path,
+    dimensions: [u32; 2],
+    pixels: &[[u8; 4]],
+) -> io::Result<usize> {
+    let mips = box_mip_chain(dimensions, pixels)?;
+    let mut out = Vec::new();
+    out.extend_from_slice(&CACHE_MAGIC);
+    let levels = u32::try_from(mips.len() + 1).map_err(io::Error::other)?;
+    out.extend_from_slice(&levels.to_le_bytes());
+    let mut push = |dimensions: [u32; 2], pixels: &[[u8; 4]]| -> io::Result<()> {
+        let stream = crate::qoi::encode(dimensions, pixels)?;
+        let length = u32::try_from(stream.len()).map_err(io::Error::other)?;
+        out.extend_from_slice(&length.to_le_bytes());
+        out.extend_from_slice(&stream);
+        Ok(())
+    };
+    push(dimensions, pixels)?;
+    for level in &mips {
+        push([level.width, level.height], &level.pixels)?;
+    }
+    std::fs::write(path, &out)?;
+    Ok(out.len())
+}
+
+/// Level 0 and the mip chain of one cache file; `None` for a missing file or
+/// one that is not a whole, consistent chain.
+fn read_cache_file(path: &std::path::Path) -> Option<([u32; 2], Vec<[u8; 4]>, Vec<MipLevel>)> {
+    let bytes = std::fs::read(path).ok()?;
+    let mut rest = bytes.strip_prefix(&CACHE_MAGIC)?;
+    let word = |rest: &mut &[u8]| -> Option<usize> {
+        let (word, tail) = rest.split_first_chunk::<4>()?;
+        *rest = tail;
+        usize::try_from(u32::from_le_bytes(*word)).ok()
+    };
+    let levels = word(&mut rest)?;
+    let mut decoded = Vec::new();
+    for _ in 0..levels {
+        let length = word(&mut rest)?;
+        let (stream, tail) = rest.split_at_checked(length)?;
+        rest = tail;
+        decoded.push(crate::qoi::decode(stream, CACHE_LEVEL_PIXELS).ok()?);
+    }
+    let mut decoded = decoded.into_iter();
+    let (dimensions, pixels) = decoded.next()?;
+    let mips = decoded
+        .map(|([width, height], pixels)| MipLevel {
+            width,
+            height,
+            pixels,
+        })
+        .collect::<Vec<_>>();
+    (rest.is_empty() && mip_chain_fits(dimensions, &mips)).then_some((dimensions, pixels, mips))
+}
+
+/// Every frame picture a texture animation in `bytes` can select: the
+/// pictures of each texture's frame table, decoded as the draw path decodes
+/// one, under each palette selector a material of that segment uses. They
+/// are no material's own image, so preparation never decodes them.
+pub(super) fn animation_frames(bytes: &[u8]) -> Vec<fis::RgbaImage> {
+    let Ok(segments) = chain::segments(bytes, 65536) else {
+        return Vec::new();
+    };
+    let mut frames = Vec::new();
+    let mut seen = BTreeSet::new();
+    for segment in segments.iter().filter(|s| s.magic == *b"FPS\0") {
+        let (Ok(references), Ok(entries)) =
+            (references(segment), texture::entries(bytes, segment, 65536))
+        else {
+            continue;
+        };
+        let selectors: BTreeSet<u32> = references.iter().map(|material| material[1]).collect();
+        for entry in &entries {
+            let linked = match entry.image {
+                texture::ImageReference::ClutHeader { package_offset } if entry.kind != 0 => {
+                    Some(package_offset)
+                }
+                _ => None,
+            };
+            let Ok(Some(order)) = lycoris_formats::texture_order::find_attachment(
+                bytes,
+                entry.package_offset,
+                linked,
+                false,
+                65536,
+                65536,
+            ) else {
+                continue;
+            };
+            for payload in order.textures {
+                for &selector in &selectors {
+                    if !seen.insert((payload, selector)) {
+                        continue;
+                    }
+                    let frame = texture::Entry {
+                        package_offset: 0,
+                        id: 0,
+                        kind: 4,
+                        raw: &[],
+                        image: texture::ImageReference::ClutHeader {
+                            package_offset: payload,
+                        },
+                    };
+                    let decoded = frame.decode_with_options(
+                        bytes,
+                        selector,
+                        texture::DecodeOptions {
+                            max_image_bytes: MAX_IMAGE_BYTES,
+                            max_pixels: usize::MAX,
+                            max_vram_bytes: MAX_VRAM_BYTES,
+                            texa: Some(gs::Texa::initial_camera_profile()),
+                        },
+                    );
+                    if let Ok(image) = decoded {
+                        frames.push(image);
+                    }
+                }
+            }
+        }
+    }
+    frames
+}
+
+/// Every picture a particle emitter in `bytes` can draw: the image its
+/// texture reference leads to, decoded as the particle path decodes it, under
+/// the palette of each sprite element of its pack. An emitter whose texture
+/// belongs to another owner has no picture here.
+pub(super) fn particle_images(bytes: &[u8]) -> Vec<fis::RgbaImage> {
+    use lycoris_formats::fisp;
+    let Ok(segments) = chain::segments(bytes, 65536) else {
+        return Vec::new();
+    };
+    let limits = fisp::Limits::default();
+    let mut images = Vec::new();
+    let mut seen = BTreeSet::new();
+    for segment in &segments {
+        let Ok(Some(texture)) = fisp::emitter_texture(bytes, segment) else {
+            continue;
+        };
+        let Ok(Some(chain)) = fisp::emitter_chain(bytes, &texture, limits) else {
+            continue;
+        };
+        let (Some(image), Some(pack)) = (chain.fis, chain.fisp) else {
+            continue;
+        };
+        let Ok(pack) = fisp::parse(bytes, pack, limits) else {
+            continue;
+        };
+        for element in &pack.elements {
+            if seen.insert((image, element.csa))
+                && let Ok(decoded) = decode_particle_image(bytes, image, element.csa, usize::MAX)
+            {
+                images.push(decoded);
+            }
+        }
+    }
+    images
+}
+
+/// The cache file name of an image with these pixels.
+pub(super) fn cache_name(dimensions: [u32; 2], pixels: &[[u8; 4]]) -> String {
+    format!(
+        "{:016x}_{}x{}.{CACHE_EXTENSION}",
+        super::content_digest(pixels.as_flattened()),
+        dimensions[0],
+        dimensions[1]
+    )
+}
+
+/// Upscale one image, alpha on the stored scale, into `cache` unless its file
+/// is already there: `Some(true)` written, `Some(false)` kept, `None` for an
+/// empty image. The file is written under another name and renamed, so a
+/// bake cut short leaves no half-written cache file.
+pub(crate) fn bake_image(
+    baker: &crate::texture_bake::Baker,
+    cache: &std::path::Path,
+    dimensions: [u32; 2],
+    pixels: &[[u8; 4]],
+) -> io::Result<Option<bool>> {
+    let [width, height] = dimensions;
+    if width == 0 || height == 0 {
+        return Ok(None);
+    }
+    let name = cache_name(dimensions, pixels);
+    let target = cache.join(&name);
+    if target.exists() {
+        return Ok(Some(false));
+    }
+    let big = match baker.bake(dimensions, pixels) {
+        Ok(big) => big,
+        // Too large for this device's buffers: it stays as the disc has it.
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let scale = crate::upscale::SCALE;
+    let partial = cache.join(format!("{name}.part"));
+    write_cache_file(&partial, [width * scale, height * scale], &big)?;
+    std::fs::rename(&partial, &target)?;
+    Ok(Some(true))
+}
+
+/// The upscaled picture `cache` holds for these pixels (alpha on the stored
+/// scale), for a caller outside the materials: the overlay's pages.
+pub(crate) fn cached_upscale_pixels(
+    cache: &std::path::Path,
+    dimensions: [u32; 2],
+    pixels: &[[u8; 4]],
+) -> Option<([u32; 2], Vec<[u8; 4]>)> {
+    if pixels.is_empty() {
+        return None;
+    }
+    let (big, upscaled, _) = read_cache_file(&cache.join(cache_name(dimensions, pixels)))?;
+    let scale = big[0] / dimensions[0].max(1);
+    (scale >= 2 && big == dimensions.map(|side| side * scale)).then_some((big, upscaled))
+}
+
+/// The upscaled picture `cache` holds for `image`, found by its pixels;
+/// `None` when it holds none or `image`'s alpha is not on the stored scale.
+pub(super) fn cached_upscale(
+    cache: &std::path::Path,
+    image: &fis::RgbaImage,
+) -> Option<fis::RgbaImage> {
+    if image.alpha != fis::AlphaScale::GsStored || image.pixels.is_empty() {
+        return None;
+    }
+    let path = cache.join(cache_name(image.dimensions, &image.pixels));
+    let (dimensions, pixels, _) = read_cache_file(&path)?;
+    let scale = dimensions[0] / image.dimensions[0].max(1);
+    (scale >= 2 && dimensions == image.dimensions.map(|side| side * scale)).then_some(
+        fis::RgbaImage {
+            dimensions,
+            pixels,
+            alpha: image.alpha,
+        },
+    )
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Reference {
     segment: usize,
@@ -84,10 +332,84 @@ pub(super) struct PreparedTexture {
     pub(super) alpha: fis::AlphaScale,
     /// The levels below level 0, when preparation had the bytes for them.
     pub(super) mips: Option<Vec<MipLevel>>,
+    /// The pixels as decoded, kept when an upscaled picture took their place:
+    /// a palette change is measured against them ([`carry_palette`]).
+    pub(super) original: Option<Arc<Vec<[u8; 4]>>>,
 }
 
 /// The Arc counts and the vector header a shared pixel buffer adds.
 const SHARED_PIXELS_HEADER: usize = 2 * size_of::<usize>() + size_of::<Vec<[u8; 4]>>();
+
+/// Carry a palette change onto an upscaled image.
+///
+/// `big` is the upscaled picture of `default`, the image as decoded with its
+/// authored palette; `live` is the same image decoded with the palette an
+/// actor carries now. Each upscaled texel takes the colour change of the
+/// original texel it belongs to: of the four around it, the one whose
+/// authored colour is nearest its own, so a change follows the upscaled
+/// outline and does not bleed across it.
+pub(super) fn carry_palette(
+    big_dimensions: [u32; 2],
+    big: &[[u8; 4]],
+    dimensions: [u32; 2],
+    default: &[[u8; 4]],
+    live: &[[u8; 4]],
+) -> Vec<[u8; 4]> {
+    let (width, height) = (dimensions[0] as usize, dimensions[1] as usize);
+    let scale = (big_dimensions[0] / dimensions[0].max(1)) as usize;
+    if default == live
+        || scale == 0
+        || default.len() != width * height
+        || live.len() != default.len()
+        || big.len() != default.len() * scale * scale
+    {
+        return big.to_vec();
+    }
+    // The two original texels an upscaled one lies between on one axis, and
+    // whether the second is the nearer.
+    let between = |at: usize, length: usize| {
+        let twice = 2 * at as isize + 1 - scale as isize;
+        let first = twice.div_euclid(2 * scale as isize);
+        let second_nearer = twice.rem_euclid(2 * scale as isize) >= scale as isize;
+        let clamp = |value: isize| value.clamp(0, length as isize - 1) as usize;
+        (clamp(first), clamp(first + 1), second_nearer)
+    };
+    let mut out = Vec::with_capacity(big.len());
+    for y in 0..height * scale {
+        let (y0, y1, down) = between(y, height);
+        for x in 0..width * scale {
+            let (x0, x1, right) = between(x, width);
+            let texel = big[y * width * scale + x];
+            // The nearest of the four wins a tie.
+            let candidates = [
+                (y0 * width + x0, u32::from(right) + u32::from(down)),
+                (y0 * width + x1, u32::from(!right) + u32::from(down)),
+                (y1 * width + x0, u32::from(right) + u32::from(!down)),
+                (y1 * width + x1, u32::from(!right) + u32::from(!down)),
+            ];
+            let mut chosen = (candidates[0].0, u32::MAX);
+            for (source, far) in candidates {
+                let apart: u32 = texel
+                    .iter()
+                    .zip(default[source])
+                    .map(|(a, b)| u32::from(a.abs_diff(b)))
+                    .sum();
+                let cost = apart * 4 + far;
+                if cost < chosen.1 {
+                    chosen = (source, cost);
+                }
+            }
+            let (from, to) = (default[chosen.0], live[chosen.0]);
+            let mut carried = texel;
+            for lane in 0..4 {
+                let value = i16::from(texel[lane]) + i16::from(to[lane]) - i16::from(from[lane]);
+                carried[lane] = value.clamp(0, 255) as u8;
+            }
+            out.push(carried);
+        }
+    }
+    out
+}
 
 impl PreparedTexture {
     fn new(image: fis::RgbaImage) -> Self {
@@ -96,6 +418,7 @@ impl PreparedTexture {
             pixels: Arc::new(image.pixels),
             alpha: image.alpha,
             mips: None,
+            original: None,
         }
     }
 
@@ -108,6 +431,9 @@ impl PreparedTexture {
                         .iter()
                         .map(|level| level.pixels.capacity() * size_of::<[u8; 4]>())
                         .sum::<usize>()
+            })
+            + self.original.as_ref().map_or(0, |original| {
+                SHARED_PIXELS_HEADER + original.capacity() * size_of::<[u8; 4]>()
             })
     }
 }
@@ -218,12 +544,123 @@ impl PreparedMaterials {
             .ok()
             .map(|index| self.planes[index].1.as_slice())
     }
+    /// The upscaled picture that took an image's place, when one did.
+    pub(super) fn upscaled(&self, segment: usize, material: [u32; 2]) -> Option<&PreparedTexture> {
+        match self.get(segment, material) {
+            Some(PreparedImage::Decoded(texture)) if texture.original.is_some() => Some(texture),
+            _ => None,
+        }
+    }
+
+    /// `image`, decoded now at its own size, as its upscaled picture with the
+    /// palette `image` was decoded under; `None` when no upscaled picture
+    /// took this image's place.
+    pub(super) fn carry(
+        &self,
+        segment: usize,
+        material: [u32; 2],
+        image: &fis::RgbaImage,
+    ) -> Option<fis::RgbaImage> {
+        let texture = self.upscaled(segment, material)?;
+        let original = texture.original.as_ref()?;
+        (image.alpha == texture.alpha && image.pixels.len() == original.len()).then(|| {
+            fis::RgbaImage {
+                dimensions: texture.dimensions,
+                pixels: carry_palette(
+                    texture.dimensions,
+                    &texture.pixels,
+                    image.dimensions,
+                    original,
+                    &image.pixels,
+                ),
+                alpha: image.alpha,
+            }
+        })
+    }
+
     pub(super) fn get(&self, segment: usize, material: [u32; 2]) -> Option<&PreparedImage> {
         let key = Reference { segment, material };
         self.entries
             .binary_search_by_key(&key, |(key, _)| *key)
             .ok()
             .map(|index| &self.entries[index].1)
+    }
+
+    /// Swap each decoded image for the upscaled picture `cache` holds for
+    /// it, found by its pixels. A cache file is ready as it stands: its
+    /// alpha is on the stored scale and its mip chain is built. An image the
+    /// cache has no picture of, or whose alpha is on another scale, is left
+    /// as decoded. The index planes keep their size, and the decoded pixels
+    /// are kept beside the picture, so a live palette is still decoded from
+    /// the original image and carried onto the picture
+    /// ([`carry_palette`]). Returns how many images were replaced.
+    pub fn replace_from(&mut self, cache: &std::path::Path) -> usize {
+        let mut replaced = 0;
+        for (_, image) in &mut self.entries {
+            let PreparedImage::Decoded(texture) = image else {
+                continue;
+            };
+            let [width, height] = texture.dimensions;
+            if width == 0 || height == 0 || texture.alpha != fis::AlphaScale::GsStored {
+                continue;
+            }
+            let path = cache.join(cache_name(texture.dimensions, &texture.pixels));
+            let Some((dimensions, pixels, mips)) = read_cache_file(&path) else {
+                continue;
+            };
+            let scale = dimensions[0] / width;
+            if scale < 2 || dimensions != [width * scale, height * scale] {
+                continue;
+            }
+            self.pixels = self
+                .pixels
+                .saturating_sub(texture.pixels.len())
+                .saturating_add(pixels.len());
+            texture.dimensions = dimensions;
+            texture.original = Some(std::mem::replace(&mut texture.pixels, Arc::new(pixels)));
+            texture.mips = Some(mips);
+            replaced += 1;
+        }
+        replaced
+    }
+
+    /// Upscale every decoded image that has no cache file in `cache` yet and
+    /// write one. Returns the images written and the images already there.
+    /// A file is written under another name and renamed, so a bake cut short
+    /// leaves no half-written cache file.
+    pub fn bake(
+        &self,
+        baker: &crate::texture_bake::Baker,
+        cache: &std::path::Path,
+    ) -> io::Result<(usize, usize)> {
+        let (mut baked, mut kept) = (0, 0);
+        let mut frames = animation_frames(self.source.bytes());
+        frames.extend(particle_images(self.source.bytes()));
+        let images = self
+            .entries
+            .iter()
+            .filter_map(|(_, image)| match image {
+                PreparedImage::Decoded(texture) => {
+                    Some((texture.dimensions, texture.alpha, texture.pixels.as_slice()))
+                }
+                PreparedImage::Unresolved(_) => None,
+            })
+            .chain(
+                frames
+                    .iter()
+                    .map(|frame| (frame.dimensions, frame.alpha, frame.pixels.as_slice())),
+            );
+        for (dimensions, alpha, pixels) in images {
+            if alpha != fis::AlphaScale::GsStored {
+                continue;
+            }
+            match bake_image(baker, cache, dimensions, pixels)? {
+                Some(true) => baked += 1,
+                Some(false) => kept += 1,
+                None => {}
+            }
+        }
+        Ok((baked, kept))
     }
 
     pub fn prepare(

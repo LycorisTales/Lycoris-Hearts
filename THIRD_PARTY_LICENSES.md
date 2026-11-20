@@ -22,6 +22,11 @@ The GS address helpers are adapted from Play! at revision
 [`licensing/play/README.md`](licensing/play/README.md) and the full license
 below.
 
+The texture upscaler bundles the `realesr-animevideov3` model weights of
+Real-ESRGAN, release `v0.2.5.0`, unmodified, under BSD-3-Clause. See
+[`licensing/real-esrgan/README.md`](licensing/real-esrgan/README.md) and the
+full license below.
+
 The locally modified wgpu-hal retains its MIT OR Apache-2.0 terms. Its
 modification notice is included below and in the vendored `PATCHES.md`.
 
@@ -1695,6 +1700,7 @@ be recorded. No complete release-bundle audit is claimed here.
 ## Additional project components
 
 - `licensing/play/License.txt` -> [text 9d0c385e6839429d](#text-9d0c385e6839429d1c0739b110abf9d5c91f4d42c7cb6351350fb18be74a7461)
+- `licensing/real-esrgan/LICENSE` -> [text 4a699ec4863d96a9](#text-4a699ec4863d96a91fc265948a0c90033f7e8735d515524dcf3444736406e0c2)
 - `vendor/wgpu-hal-30.0.1/PATCHES.md` -> [text c1f997ed5faf7f78](#text-c1f997ed5faf7f78c183bf6d45b453785d6e601bcb06dd0fe98bb6afd3e08359)
 
 ## Full notice texts
@@ -4368,6 +4374,40 @@ The Font Software may be sold as part of a larger software package but no copy o
 THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL BITSTREAM OR THE GNOME FOUNDATION BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
 
 Except as contained in this notice, the names of Gnome, the Gnome Foundation, and Bitstream Inc., shall not be used in advertising or otherwise to promote the sale, use or other dealings in this Font Software without prior written authorization from the Gnome Foundation or Bitstream Inc., respectively. For further information, contact: fonts at gnome dot org.
+```
+
+### text 4a699ec4863d96a91fc265948a0c90033f7e8735d515524dcf3444736406e0c2
+
+```text
+BSD 3-Clause License
+
+Copyright (c) 2021, Xintao Wang
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ### text 4b6c5ac5c550bea22b1d6455684b21d94ca96f3bcbbc2840b793180707ed582a

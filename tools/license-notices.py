@@ -147,6 +147,9 @@ def main() -> int:
     play = ROOT / "licensing/play/License.txt"
     play_refs: list[dict] = []
     add_notice(play_refs, "licensing/play/License.txt", play.read_bytes(), "https://github.com/jpd002/Play-/blob/83700b2c31e593bc94e845b4b31b797be84dda59/License.txt")
+    upscaler = ROOT / "licensing/real-esrgan/LICENSE"
+    upscaler_refs: list[dict] = []
+    add_notice(upscaler_refs, "licensing/real-esrgan/LICENSE", upscaler.read_bytes(), "https://github.com/xinntao/Real-ESRGAN/blob/v0.2.5.0/LICENSE")
     patches: list[dict] = []
     patch_path = ROOT / "vendor/wgpu-hal-30.0.1/PATCHES.md"
     add_notice(patches, "vendor/wgpu-hal-30.0.1/PATCHES.md", patch_path.read_bytes())
@@ -195,6 +198,11 @@ The GS address helpers are adapted from Play! at revision
 [`licensing/play/README.md`](licensing/play/README.md) and the full license
 below.
 
+The texture upscaler bundles the `realesr-animevideov3` model weights of
+Real-ESRGAN, release `v0.2.5.0`, unmodified, under BSD-3-Clause. See
+[`licensing/real-esrgan/README.md`](licensing/real-esrgan/README.md) and the
+full license below.
+
 The locally modified wgpu-hal retains its MIT OR Apache-2.0 terms. Its
 modification notice is included below and in the vendored `PATCHES.md`.
 
@@ -226,13 +234,13 @@ be recorded. No complete release-bundle audit is claimed here.
         for notice in record["notices"]:
             parts.append(f"- `{notice['source']}` -> {text_link(notice['text_id'])}\n")
     parts.append("\n## Additional project components\n\n")
-    for notice in play_refs + patches:
+    for notice in play_refs + upscaler_refs + patches:
         parts.append(f"- `{notice['source']}` -> {text_link(notice['text_id'])}\n")
     parts.append("\n## Full notice texts\n")
     for text_id, text in sorted(texts.items()):
         mark = fence(text)
         parts.append(f"\n### text {text_id}\n\n{mark}text\n{text}{mark}\n")
-    inventory = {"schema": 1, "target": args.target, "scope": "locked workspace default-feature graph, including build and development dependencies", "cargo_lock_sha256": digest((ROOT / "Cargo.lock").read_bytes()), "packages": records, "additional_notices": play_refs + patches, "rust_standard_library": runtime, "missing": missing}
+    inventory = {"schema": 1, "target": args.target, "scope": "locked workspace default-feature graph, including build and development dependencies", "cargo_lock_sha256": digest((ROOT / "Cargo.lock").read_bytes()), "packages": records, "additional_notices": play_refs + upscaler_refs + patches, "rust_standard_library": runtime, "missing": missing}
     outputs = {"THIRD_PARTY_LICENSES.md": "".join(parts).encode("utf-8"), "licensing/dependencies.json": (json.dumps(inventory, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), **runtime_outputs}
     changed = []
     for relative, data in outputs.items():

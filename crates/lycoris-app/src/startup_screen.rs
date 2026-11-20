@@ -159,6 +159,170 @@ pub(crate) fn show(
     actions
 }
 
+/// What the startup screen shows while a game waits on its upscaled
+/// textures.
+pub(crate) enum UpscaleView {
+    /// Ask whether to prepare them, saying the room that takes and the
+    /// room there is.
+    Prompt(crate::upscaled::Room),
+    /// They are being prepared: how far, in thousandths, how many pictures
+    /// so far, and for how long.
+    Baking {
+        permille: u16,
+        baked: usize,
+        elapsed: std::time::Duration,
+        stopping: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpscaleAction {
+    /// Prepare them.
+    Yes,
+    /// Play with the game's own textures.
+    No,
+    /// Stop preparing and play with the game's own textures.
+    Cancel,
+}
+
+/// The startup artwork with the upscaled-textures question, or the progress
+/// of preparing them, where the game list otherwise is.
+pub(crate) fn show_upscale(
+    ui: &mut egui::Ui,
+    splash: Option<&egui::TextureHandle>,
+    view: &UpscaleView,
+) -> Option<UpscaleAction> {
+    let available = ui.max_rect();
+    ui.painter()
+        .rect_filled(available, 0.0, egui::Color32::BLACK);
+    // Without the artwork the panel still has to be answerable: a game is
+    // waiting on it. It is then drawn on a plain light ground.
+    let artwork = match splash {
+        Some(splash) => {
+            let image_size = splash.size_vec2();
+            let scale = (available.width() / image_size.x).min(available.height() / image_size.y);
+            let artwork = egui::Rect::from_center_size(available.center(), image_size * scale);
+            ui.painter().image(
+                splash.id(),
+                artwork,
+                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+            artwork
+        }
+        None => {
+            ui.painter()
+                .rect_filled(available, 0.0, egui::Color32::from_rgb(244, 238, 228));
+            available
+        }
+    };
+    // The same column the game list uses, a little wider for sentences.
+    let control_scale = (artwork.width() / 1280.0).clamp(0.65, 1.5);
+    let width = (300.0 * control_scale).min(artwork.width() * 0.3);
+    let top = artwork.top() + artwork.height() * 0.14;
+    let controls = egui::Rect::from_min_size(
+        egui::pos2(artwork.right() - artwork.width() * 0.075 - width, top),
+        egui::vec2(width, (320.0 * control_scale).min(artwork.bottom() - top)),
+    );
+    let mut action = None;
+    ui.scope_builder(egui::UiBuilder::new().max_rect(controls), |ui| {
+        let accent = egui::Color32::from_rgb(132, 35, 53);
+        let ink = egui::Color32::from_rgb(73, 55, 59);
+        let mut visuals = egui::Visuals::light();
+        visuals.override_text_color = Some(ink);
+        visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_white_alpha(210);
+        visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, accent.gamma_multiply(0.65));
+        visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(250, 234, 237);
+        visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, accent);
+        visuals.widgets.active.weak_bg_fill = egui::Color32::from_rgb(241, 214, 221);
+        visuals.selection.bg_fill = accent;
+        ui.style_mut().visuals = visuals;
+        ui.spacing_mut().item_spacing.y = 10.0 * control_scale;
+        let title = |ui: &mut egui::Ui, text: &str| {
+            ui.label(
+                egui::RichText::new(text)
+                    .size(20.0 * control_scale)
+                    .color(accent),
+            );
+        };
+        let body = |ui: &mut egui::Ui, text: &str| {
+            ui.label(egui::RichText::new(text).size(14.0 * control_scale));
+        };
+        let button = |ui: &mut egui::Ui, text: &str, wide: f32| {
+            ui.add_sized(
+                [wide, 36.0 * control_scale],
+                egui::Button::new(
+                    egui::RichText::new(text)
+                        .size(17.0 * control_scale)
+                        .color(accent),
+                )
+                .corner_radius(4),
+            )
+            .clicked()
+        };
+        ui.vertical_centered(|ui| match view {
+            UpscaleView::Prompt(room) => {
+                title(ui, "Upscaled Textures");
+                body(
+                    ui,
+                    "Prepare sharper textures and text for this game? It takes several \
+                     minutes and is done one time: they are kept on disk and reused at \
+                     every launch. You can turn them on, off or remove them later in \
+                     Settings.",
+                );
+                let gigabytes = |bytes: u64| bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                body(
+                    ui,
+                    &match room.free {
+                        Some(free) => format!(
+                            "Needs about {:.1} GB of disk space; {:.1} GB is free.",
+                            gigabytes(room.needed),
+                            gigabytes(free)
+                        ),
+                        None => format!(
+                            "Needs about {:.1} GB of disk space.",
+                            gigabytes(room.needed)
+                        ),
+                    },
+                );
+                if !room.enough() {
+                    body(ui, "There is not enough free space to prepare them.");
+                } else if button(ui, "Prepare", width) {
+                    action = Some(UpscaleAction::Yes);
+                }
+                if button(ui, "Not now", width) {
+                    action = Some(UpscaleAction::No);
+                }
+            }
+            UpscaleView::Baking {
+                permille,
+                baked,
+                elapsed,
+                stopping,
+            } => {
+                title(ui, "Preparing Textures");
+                ui.add(
+                    egui::ProgressBar::new(f32::from(*permille) / 1000.0)
+                        .desired_width(width)
+                        .fill(accent)
+                        .text(format!("{}%", permille / 10)),
+                );
+                let seconds = elapsed.as_secs();
+                body(
+                    ui,
+                    &format!("{baked} pictures · {}:{:02}", seconds / 60, seconds % 60),
+                );
+                if *stopping {
+                    body(ui, "Stopping…");
+                } else if button(ui, "Cancel", width * 0.5) {
+                    action = Some(UpscaleAction::Cancel);
+                }
+            }
+        });
+    });
+    action
+}
+
 /// A game row's label: its name and size.
 fn row_label(entry: &crate::game_library::LibraryEntry) -> String {
     format!("{}  ·  {}", entry.name, entry.size_label())

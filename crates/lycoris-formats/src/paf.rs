@@ -1349,6 +1349,77 @@ impl TexturePageImage {
         }
         Ok(palette)
     }
+    /// Every reading of this page its own CLUT upload can serve: for a
+    /// four-bit body each sixteen-colour palette, and for an eight-bit body
+    /// each whole palette and, when `nibbles`, each sixteen-colour palette
+    /// over each half of the byte. `TCC` and `TFX` are left at texture alpha
+    /// and `MODULATE`; they do not change [`Self::rgba`].
+    pub fn readings(&self, nibbles: bool, max_image_bytes: usize) -> io::Result<Vec<PageBinding>> {
+        let image = self.image(max_image_bytes)?;
+        let offset = image
+            .clut_packet_offset
+            .ok_or_else(|| invalid("indexed page has no CLUT upload"))?;
+        let transfer =
+            crate::fis::validate_upload(&self.bytes, offset, image.palette_storage.len())?;
+        let [width, height] = transfer.dimensions().map(usize::from);
+        let pages_across = ((transfer.bitbltbuf >> 48) & 0x3f) as usize;
+        let destination_x = ((transfer.trxpos >> 32) & 0x7ff) as usize;
+        let destination_y = ((transfer.trxpos >> 48) & 0x7ff) as usize;
+        let mut blocks = std::collections::BTreeSet::new();
+        for y in 0..height {
+            for x in 0..width {
+                let word = crate::gs::Layout::Psmct32.address(
+                    destination_x + x,
+                    destination_y + y,
+                    pages_across,
+                )?;
+                blocks.insert(u32::try_from(word / 64).map_err(io::Error::other)?);
+            }
+        }
+        let four_bit_body = is_four_bit_psm(image.psm as u8);
+        let mut readings = Vec::new();
+        for block in blocks {
+            let mut candidates = Vec::new();
+            let sixteen = |psm: u8, nibble: Option<Nibble>, candidates: &mut Vec<PageBinding>| {
+                // A four-bit draw names its CLUT block in steps of four.
+                if block % 4 == 0 {
+                    candidates.extend((0..16).map(|csa| PageBinding {
+                        psm,
+                        tcc: 1,
+                        tfx: 0,
+                        four_bit: true,
+                        clut_block: block,
+                        csa,
+                        nibble,
+                    }));
+                }
+            };
+            if four_bit_body {
+                sixteen(image.psm as u8, None, &mut candidates);
+            } else {
+                candidates.push(PageBinding {
+                    psm: image.psm as u8,
+                    tcc: 1,
+                    tfx: 0,
+                    four_bit: false,
+                    clut_block: block,
+                    csa: 0,
+                    nibble: None,
+                });
+                if nibbles {
+                    sixteen(PSMT4HL, Some(Nibble::Low), &mut candidates);
+                    sixteen(PSMT4HH, Some(Nibble::High), &mut candidates);
+                }
+            }
+            readings.extend(
+                candidates
+                    .into_iter()
+                    .filter(|binding| self.palette(binding, max_image_bytes).is_ok()),
+            );
+        }
+        Ok(readings)
+    }
+
     /// The page as RGBA, read the way `binding` declares.
     ///
     /// Alpha stays [`crate::fis::AlphaScale::GsStored`]: `0x80` is 1.0 and

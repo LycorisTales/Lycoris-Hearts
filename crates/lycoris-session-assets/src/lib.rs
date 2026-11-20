@@ -8616,6 +8616,100 @@ fn event_file_record(
     )?))
 }
 
+/// How many event files one of the two event directories names.
+fn event_file_count(source: &dyn AssetSource, high: bool) -> io::Result<usize> {
+    let index = source.read_range(DiskIndex(5), 0, source.size(DiskIndex(5))?)?;
+    let slot = if high { 9usize } else { 0 };
+    let Some(tail) = lycoris_formats::kods::Kods::parse(&index, 0)?
+        .internal_address(slot)?
+        .and_then(|offset| index.get(offset..))
+    else {
+        return Ok(0);
+    };
+    let directory = if matches!(tail.get(..3), Some(b"SLZ" | b"SLE")) {
+        lycoris_formats::slz::decode_chain(tail, DECODE_LIMIT, SEGMENT_LIMIT)?
+            .into_iter()
+            .next()
+            .unwrap_or_default()
+    } else {
+        tail.to_vec()
+    };
+    Ok(lycoris_formats::kods::Kods::parse(&directory, 0).map_or(0, |entries| entries.count))
+}
+
+/// Hand `take` every block of the disc that can hold message text, each as
+/// the session reads it: the menus' message files, every script's messages
+/// of every event file, every map's message attachment and every
+/// character's action messages. A block that cannot be read is passed over.
+/// For the upscaled textures' glyph bake: a message collection may carry
+/// glyph tiles of its own.
+pub fn every_message_block(
+    source: &dyn AssetSource,
+    mut take: impl FnMut(&[u8]),
+) -> io::Result<()> {
+    let index = source.read_range(DiskIndex(5), 0, source.size(DiskIndex(5))?)?;
+    let top = lycoris_formats::kods::Kods::parse(&index, 0)?;
+    if let Some(table) = top.internal_address(item_window::MESSAGE_INDEX_SLOT)? {
+        for number in 0..lycoris_formats::kods::Kods::parse(&index, table)?.count {
+            if let Some(bytes) = u16::try_from(number)
+                .ok()
+                .and_then(|number| item_window::read_message_data(source, number).ok())
+            {
+                take(&bytes);
+            }
+        }
+    }
+    for high in [false, true] {
+        for file in 0..event_file_count(source, high).unwrap_or(0) {
+            let Ok(Some(record)) = event_file_record(source, high, file as u32) else {
+                continue;
+            };
+            let scripts =
+                lycoris_formats::kods::Kods::parse(&record, 0).map_or(0, |kods| kods.count);
+            for script in 0..scripts {
+                if let Ok(Some(bytes)) = event_script_member(&record, script as u32, 1) {
+                    take(&bytes);
+                }
+            }
+        }
+    }
+    for map in 0..1000 {
+        let attachment = lycoris_assets::map_archive::PreparedMapArchive::load_in_session(
+            source,
+            map,
+            DEFAULT_READ_LIMIT as usize,
+        )
+        .ok()
+        .flatten()
+        .and_then(|archive| archive.decode_attachment(6, DECODE_LIMIT).ok().flatten());
+        if let Some(bytes) = attachment {
+            take(&bytes);
+        }
+    }
+    let mut centre = lycoris_formats::datacenter::DataCenter::load(source, DECODE_LIMIT)?;
+    let mut reader = vfs::Vfs::new(source, DECODE_LIMIT);
+    for disk in source.indices() {
+        let Ok(regions) = source
+            .size(disk)
+            .and_then(|size| centre.regions_of_disk(disk, size))
+        else {
+            continue;
+        };
+        for region in regions.into_iter().filter(|region| region.kind == 7) {
+            for entry in region.entries.iter().filter(|entry| entry.bytes != 0) {
+                if let Ok(bytes) = format!("{}#7.{}", disk.0, entry.slot)
+                    .parse::<vfs::Address>()
+                    .map_err(io::Error::other)
+                    .and_then(|address| reader.read(&address))
+                {
+                    take(&bytes);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// One inner `Kods` member of one script inside an event-file record.
 ///
 /// The outer `Kods` addresses the script; the member is an `SLZ`/`SLE` block

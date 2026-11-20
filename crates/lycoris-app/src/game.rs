@@ -516,6 +516,26 @@ fn load_startup_splash() -> Result<egui::ColorImage, String> {
     }
 }
 
+/// A game the startup screen holds back while its upscaled textures are
+/// asked about or prepared.
+enum UpscaleFlow {
+    /// The question is on the screen, with the room a bake needs and has.
+    Prompt {
+        path: PathBuf,
+        cache: PathBuf,
+        room: crate::upscaled::Room,
+        /// A finished cache is to be deleted and made again.
+        rebuild: bool,
+    },
+    /// The bake is running, since `started`.
+    Baking {
+        path: PathBuf,
+        cache: PathBuf,
+        bake: crate::upscaled::Bake,
+        started: Instant,
+    },
+}
+
 struct WindowState {
     window: Arc<Window>,
     input: egui_winit::State,
@@ -690,6 +710,20 @@ struct Game {
     /// Settings → Mods' restart was confirmed: load the current game again
     /// once Settings has finished closing ([`Game::follow_change_game`]).
     restart_game_requested: bool,
+    /// The startup screen's upscaled-textures question or bake, while a
+    /// game waits on it ([`Game::hold_for_upscaled_textures`]).
+    upscale_flow: Option<UpscaleFlow>,
+    /// Games whose bake was refused or stopped this run: they load with
+    /// their own textures and are not asked about again.
+    upscale_declined: std::collections::BTreeSet<PathBuf>,
+    /// Settings' Rebuild was chosen: load the game again once Settings has
+    /// finished closing.
+    upscale_rebuild: bool,
+    /// The game whose textures the last load decided: the only one a
+    /// changed setting loads again.
+    upscale_decided: Option<PathBuf>,
+    /// The setting as last seen with Settings closed.
+    upscale_seen: crate::config::UpscaledTextures,
     settings: GameSettings,
     controls_editor: ControlsEditor,
     settings_service: Option<SettingsService>,
@@ -1036,6 +1070,11 @@ impl Game {
             library_remove: None,
             change_game_requested: false,
             restart_game_requested: false,
+            upscale_flow: None,
+            upscale_declined: std::collections::BTreeSet::new(),
+            upscale_rebuild: false,
+            upscale_decided: None,
+            upscale_seen: playback_settings.upscaled_textures,
             controls_editor: ControlsEditor::default(),
             settings_service: Some(settings_service),
             settings_session: None,
@@ -1210,10 +1249,218 @@ impl Game {
             title_return_capture_armed: false,
         }
     }
+    /// Load the game at `path`, after its upscaled textures have been asked
+    /// about or prepared if they need to be.
     fn attach(&mut self, path: PathBuf) {
+        if !self.hold_for_upscaled_textures(&path) {
+            self.attach_now(path);
+        }
+    }
+
+    /// Decide what the game at `path` draws its textures from, and whether
+    /// the startup screen must first ask or prepare. `true` holds the load:
+    /// the game is unloaded and the question or the bake is on the screen.
+    fn hold_for_upscaled_textures(&mut self, path: &std::path::Path) -> bool {
+        use crate::config::UpscaledTextures;
+        let setting = self.playback_settings.upscaled_textures;
+        // Settings' Rebuild asks for a finished cache to be made again. The
+        // request is spent by this load whatever it decides.
+        let rebuild = std::mem::take(&mut self.upscale_rebuild);
+        self.upscale_flow = None;
+        crate::upscaled::set_active(None);
+        if setting == UpscaledTextures::Off || self.upscale_declined.contains(path) {
+            return false;
+        }
+        // A disc that cannot be identified, or a machine with no cache
+        // location, plays with its own textures.
+        let Ok(cache) = crate::upscaled::cache_dir(path) else {
+            self.upscale_declined.insert(path.to_path_buf());
+            return false;
+        };
+        if !rebuild && setting == UpscaledTextures::On && crate::upscaled::is_complete(&cache) {
+            crate::upscaled::set_active(Some(&cache));
+            return false;
+        }
+        // A run nobody is watching (a smoke run, a capture) is never held on
+        // a question: it plays with the disc's own textures.
+        if !self.persist_boot_source
+            || !self.captures.is_empty()
+            || !self.settings_captures.is_empty()
+            || !self.load_menu_captures.is_empty()
+        {
+            self.upscale_declined.insert(path.to_path_buf());
+            return false;
+        }
         self.stop_motor_output(true);
         self.reset_source_session();
         self.error = None;
+        // Every bake is confirmed on the startup screen first, with the room
+        // it needs beside the room there is, wherever it was asked for.
+        // Nothing is deleted for a rebuild until then.
+        let room = if rebuild {
+            crate::upscaled::room_to_rebuild(&cache)
+        } else {
+            crate::upscaled::room(&cache)
+        };
+        self.upscale_flow = Some(UpscaleFlow::Prompt {
+            path: path.to_path_buf(),
+            cache,
+            room,
+            rebuild,
+        });
+        self.ui_redraw_pending = true;
+        true
+    }
+
+    /// Start preparing the upscaled textures of the game at `path`, or load
+    /// it with its own when the bake cannot start.
+    fn start_upscale_bake(&mut self, path: PathBuf, cache: PathBuf) {
+        let bake = self
+            .window
+            .as_ref()
+            .ok_or_else(|| std::io::Error::other("no window to take a graphics adapter from"))
+            .and_then(|state| {
+                crate::upscaled::Bake::start(
+                    &state.surface.render_state().adapter,
+                    path.clone(),
+                    cache.clone(),
+                )
+            });
+        match bake {
+            Ok(bake) => {
+                self.upscale_flow = Some(UpscaleFlow::Baking {
+                    path,
+                    cache,
+                    bake,
+                    started: Instant::now(),
+                });
+            }
+            Err(error) => {
+                eprintln!("upscaled textures: the bake could not start: {error}");
+                self.upscale_declined.insert(path.clone());
+                self.attach_now(path);
+            }
+        }
+    }
+
+    /// Carry out what the startup screen's upscaled-textures panel chose,
+    /// and load the game once its bake has ended.
+    fn follow_upscale_flow(&mut self, action: Option<crate::startup_screen::UpscaleAction>) {
+        use crate::{config::UpscaledTextures, startup_screen::UpscaleAction, upscaled::BakeState};
+        match (self.upscale_flow.take(), action) {
+            (
+                Some(UpscaleFlow::Prompt {
+                    path,
+                    cache,
+                    rebuild,
+                    ..
+                }),
+                Some(UpscaleAction::Yes),
+            ) => {
+                self.persist_upscaled_textures(UpscaledTextures::On);
+                if rebuild && let Err(error) = crate::upscaled::remove(&cache) {
+                    eprintln!("upscaled textures: the old cache could not be removed: {error}");
+                }
+                if crate::upscaled::is_complete(&cache) {
+                    crate::upscaled::set_active(Some(&cache));
+                    self.attach_now(path);
+                } else {
+                    self.start_upscale_bake(path, cache);
+                }
+            }
+            (Some(UpscaleFlow::Prompt { path, cache, .. }), Some(_)) => {
+                // A rebuild refused leaves the finished cache in use. Never
+                // chosen before: this answer is the setting. Chosen on
+                // before: it stays on, and this game waits for another run.
+                if self.playback_settings.upscaled_textures == UpscaledTextures::On
+                    && crate::upscaled::is_complete(&cache)
+                {
+                    crate::upscaled::set_active(Some(&cache));
+                } else if self.playback_settings.upscaled_textures == UpscaledTextures::Ask {
+                    self.persist_upscaled_textures(UpscaledTextures::Off);
+                } else {
+                    self.upscale_declined.insert(path.clone());
+                }
+                self.attach_now(path);
+            }
+            (
+                Some(UpscaleFlow::Baking {
+                    path,
+                    cache,
+                    bake,
+                    started,
+                }),
+                action,
+            ) => {
+                if action == Some(UpscaleAction::Cancel) {
+                    bake.cancel();
+                }
+                match bake.progress().1 {
+                    BakeState::Running => {
+                        self.upscale_flow = Some(UpscaleFlow::Baking {
+                            path,
+                            cache,
+                            bake,
+                            started,
+                        });
+                        self.ui_redraw_pending = true;
+                    }
+                    BakeState::Finished => {
+                        drop(bake);
+                        crate::upscaled::set_active(Some(&cache));
+                        self.attach_now(path);
+                    }
+                    state => {
+                        if let BakeState::Failed(error) = state {
+                            eprintln!("upscaled textures: the bake failed: {error}");
+                        }
+                        drop(bake);
+                        self.upscale_declined.insert(path.clone());
+                        self.attach_now(path);
+                    }
+                }
+            }
+            (flow, _) => self.upscale_flow = flow,
+        }
+    }
+
+    /// Load the loaded game again when what it draws its textures from no
+    /// longer matches the setting, or when Settings asked for a rebuild,
+    /// once Settings has finished closing.
+    fn follow_upscaled_textures(&mut self) {
+        let closed = self.settings_session.is_none()
+            && self.settings_finishing.is_none()
+            && self.settings_completion.is_none();
+        // A changed setting is a new answer: a game refused or stopped
+        // earlier in this run is asked about again.
+        let setting = self.playback_settings.upscaled_textures;
+        if closed && setting != self.upscale_seen {
+            self.upscale_seen = setting;
+            self.upscale_declined.clear();
+        }
+        let Some(path) = self.source.clone() else {
+            return;
+        };
+        // Only a game this path loaded is loaded again: one put in place
+        // some other way (a restored state) keeps what it draws from.
+        if !closed
+            || self.pending_source_setup.is_some()
+            || self.upscale_decided.as_deref() != Some(path.as_path())
+        {
+            return;
+        }
+        let wanted = setting.enabled() && !self.upscale_declined.contains(&path);
+        // The load takes the rebuild request itself.
+        if self.upscale_rebuild || wanted != crate::upscaled::active().is_some() {
+            self.attach(path);
+        }
+    }
+
+    fn attach_now(&mut self, path: PathBuf) {
+        self.stop_motor_output(true);
+        self.reset_source_session();
+        self.error = None;
+        self.upscale_decided = Some(path.clone());
         self.source = Some(path.clone());
         // Source setup waits for a later successful splash paint, including
         // when the surface must be retried after a timeout or reconfiguration.
@@ -3212,6 +3459,7 @@ impl Game {
         let mut back_to_title = false;
         let mut startup_settings = false;
         let mut remember_changed = false;
+        let mut upscale_action = None;
         let mut input = state.input.take_egui_input(&state.window);
         if cfg!(target_os = "ios") {
             // egui-winit takes the safe area for the screen; the UI covers
@@ -3292,7 +3540,31 @@ impl Game {
                         (band.max.to_vec2() / scale).to_pos2(),
                     );
                 }
-                if self.source.is_none() {
+                if self.source.is_none()
+                    && let Some(flow) = &self.upscale_flow
+                {
+                    // A game waits on its upscaled textures: the question or
+                    // the bake's progress takes the game list's place.
+                    let view = match flow {
+                        UpscaleFlow::Prompt { room, .. } => {
+                            crate::startup_screen::UpscaleView::Prompt(*room)
+                        }
+                        UpscaleFlow::Baking { bake, started, .. } => {
+                            let (progress, _) = bake.progress();
+                            crate::startup_screen::UpscaleView::Baking {
+                                permille: progress.permille,
+                                baked: progress.baked,
+                                elapsed: started.elapsed(),
+                                stopping: bake.cancelling(),
+                            }
+                        }
+                    };
+                    upscale_action = crate::startup_screen::show_upscale(
+                        ui,
+                        self.startup_splash.as_ref(),
+                        &view,
+                    );
+                } else if self.source.is_none() {
                     if self.library.is_none()
                         && let Some(games) = crate::game_library::games_dir()
                     {
@@ -3861,6 +4133,8 @@ impl Game {
             self.persist_startup_preferences();
         }
         self.follow_change_game();
+        self.follow_upscale_flow(upscale_action);
+        self.follow_upscaled_textures();
         if let Some(path) = library_play {
             self.attach(path);
         }

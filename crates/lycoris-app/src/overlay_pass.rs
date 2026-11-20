@@ -81,7 +81,18 @@ pub struct OverlayTextures {
     budget: usize,
     live_bytes: usize,
     stats: TextureStats,
+    /// The upscaled texture cache the loaded game draws from, as it was at
+    /// the last sync.
+    upscaled_dir: Option<std::sync::Arc<std::path::Path>>,
+    /// What the cache held for each image published last frame, by key:
+    /// the upscaled image, or `None` when it holds none. An image is looked
+    /// up once, when its key first appears.
+    upscaled: BTreeMap<(u64, u64), Option<OverlayImage>>,
 }
+
+/// With upscaled pictures the same pages take sixteen times the bytes; the
+/// ceiling follows part of the way, as a page set is rarely all upscaled.
+const UPSCALED_BUDGET_SCALE: usize = 8;
 
 impl OverlayTextures {
     fn new(budget: usize) -> Self {
@@ -90,7 +101,63 @@ impl OverlayTextures {
             budget,
             live_bytes: 0,
             stats: TextureStats::default(),
+            upscaled_dir: None,
+            upscaled: BTreeMap::new(),
         }
+    }
+
+    /// The live-texture ceiling this sync holds to.
+    fn budget(&self) -> usize {
+        if self.upscaled_dir.is_some() {
+            self.budget.saturating_mul(UPSCALED_BUDGET_SCALE)
+        } else {
+            self.budget
+        }
+    }
+
+    /// `images` with every picture the upscaled cache holds put in its
+    /// place. The items' texture coordinates are fractions of the picture,
+    /// so a larger one needs nothing else changed. A distance-field atlas is
+    /// left alone: its texels are not colour.
+    fn with_upscaled(
+        &mut self,
+        images: &[OverlayImage],
+        used: Option<&BTreeSet<u64>>,
+    ) -> Option<Vec<OverlayImage>> {
+        // Another game, or the setting changed: what was looked up in the
+        // old cache says nothing about the new one.
+        let active = crate::upscaled::active();
+        if self.upscaled_dir != active {
+            self.upscaled.clear();
+            self.upscaled_dir = active;
+        }
+        let cache = self.upscaled_dir.clone()?;
+        let mut held = std::mem::take(&mut self.upscaled);
+        let mut out = Vec::with_capacity(images.len());
+        for image in images {
+            if image.sdf.is_some() || used.is_some_and(|used| !used.contains(&image.key.id)) {
+                out.push(image.clone());
+                continue;
+            }
+            let key = (image.key.id, image.key.revision);
+            let swapped = held.remove(&key).unwrap_or_else(|| {
+                let found = crate::materials::cached_upscale_pixels(
+                    &cache,
+                    image.dimensions,
+                    &image.pixels,
+                )
+                .map(|(dimensions, pixels)| OverlayImage {
+                    key: image.key,
+                    dimensions,
+                    pixels: pixels.into(),
+                    sdf: None,
+                });
+                found
+            });
+            out.push(swapped.clone().unwrap_or_else(|| image.clone()));
+            self.upscaled.insert(key, swapped);
+        }
+        Some(out)
     }
 
     /// Cumulative counters plus the current live totals.
@@ -116,6 +183,8 @@ impl OverlayTextures {
         images: &[OverlayImage],
         used: Option<&BTreeSet<u64>>,
     ) -> io::Result<()> {
+        let upscaled = self.with_upscaled(images, used);
+        let images = upscaled.as_deref().unwrap_or(images);
         let live = std::mem::take(&mut self.entries);
         let mut fresh = BTreeMap::new();
         let result = self.fill(
@@ -253,11 +322,11 @@ impl OverlayTextures {
                 .map(|held| held.bytes)
                 .sum::<usize>()
                 .saturating_add(bytes);
-            if live_after > self.budget {
+            if live_after > self.budget() {
                 // `entry` and everything still in `live`/`available` drop here.
                 return Err(unsupported(format!(
                     "overlay_texture_budget_exceeded: {live_after} bytes over a {} byte budget; the failed upload released the texture it had claimed",
-                    self.budget
+                    self.budget()
                 )));
             }
             let limit = device.limits().max_texture_dimension_2d;
