@@ -530,8 +530,12 @@ fn movie_cycle_failure(smoke: bool, completion: &Result<bool, String>) -> Option
         Ok(_) => None,
     }
 }
+/// Picture pacing lines are written only on a `--playtest` launch.
 fn log_picture_skip(change: Option<crate::frame_pacing::PictureSkipChange>) {
     use crate::frame_pacing::PictureSkipChange;
+    if !crate::accuracy_log::session_notes_enabled() {
+        return;
+    }
     match change {
         Some(PictureSkipChange::On { ticks_per_second }) => eprintln!(
             "picture skip: on; the screen held the game to {ticks_per_second:.1} ticks a second, so every second picture is drawn unseen"
@@ -3028,9 +3032,11 @@ impl Game {
                 .picture_catch_up
                 .retire(runtime.slot().ticks_past(runtime.epoch(), tick))
         {
-            eprintln!(
-                "picture catch-up: tick {tick} was {behind} ticks behind its sound; retired unseen"
-            );
+            if crate::accuracy_log::session_notes_enabled() {
+                eprintln!(
+                    "picture catch-up: tick {tick} was {behind} ticks behind its sound; retired unseen"
+                );
+            }
             skip_picture = true;
         }
         let acquire_started = Instant::now();
