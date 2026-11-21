@@ -112,6 +112,12 @@ fn eviocgid() -> libc::c_ulong {
 fn eviocgname(len: usize) -> libc::c_ulong {
     ioc(IOC_READ, 0x06, len)
 }
+fn eviocgphys(len: usize) -> libc::c_ulong {
+    ioc(IOC_READ, 0x07, len)
+}
+fn eviocguniq(len: usize) -> libc::c_ulong {
+    ioc(IOC_READ, 0x08, len)
+}
 fn eviocgkey(len: usize) -> libc::c_ulong {
     ioc(IOC_READ, 0x18, len)
 }
@@ -202,12 +208,18 @@ struct Binding {
     min: i32,
     max: i32,
     /// The Switch Pro's sticks rest off the middle (the game's deadzone is
-    /// smaller than the offset), so each is measured from where it rested when
-    /// the pad was opened, as `LooseSticks` does for the Switch 2 Pro.
+    /// smaller than the offset) and stop short of the rim, so each is measured
+    /// from where it rested when the pad was opened, as `LooseSticks` does for
+    /// the Switch 2 Pro, then stretched to the furthest it has travelled.
     recentre: bool,
     /// Where the stick rested at open, in `RawInputState` units.
     centre: f32,
 }
+
+/// Where a Switch Pro stick is taken to reach before it has shown more. The
+/// kernel's calibration leaves the rim short of 1.0 (a full push reads about
+/// 0.9), which the game takes for a walk where a run is meant.
+const STICK_REACH: f32 = 0.85;
 
 /// A stick within this of the middle when the pad is opened is at rest; any
 /// further out is held, and keeps the true middle.
@@ -251,6 +263,8 @@ struct LinuxPad {
     /// The node advertises `FF_RUMBLE`.
     rumble_capable: bool,
     rumble: Option<Rumble>,
+    /// How far the Switch Pro's sticks have travelled, per axis slot.
+    reach: StickReach,
 }
 
 pub struct InputManager {
@@ -284,9 +298,15 @@ impl InputManager {
     pub fn refresh_devices(&mut self) -> Result<Vec<DeviceInfo>, InputError> {
         let held = self.selected_pad().is_some();
         let Found { mut pads, denied } = discover()?;
-        // The open node, its state and its effect carry over to the new list.
+        // The open node, its state and its effect carry over to the new list,
+        // unless the pad came back on a different node: the old handle is
+        // dead, and the next poll opens the new one.
         for pad in &mut pads {
-            if let Some(old) = self.pads.iter_mut().find(|old| old.info.id == pad.info.id) {
+            if let Some(old) = self
+                .pads
+                .iter_mut()
+                .find(|old| old.info.id == pad.info.id && old.path == pad.path)
+            {
                 pad.fd = old.fd.take();
                 // Keeps each stick's rest, taken when the pad was opened.
                 pad.bindings = std::mem::take(&mut old.bindings);
@@ -294,6 +314,7 @@ impl InputManager {
                 pad.dpad = old.dpad;
                 pad.hat = old.hat;
                 pad.rumble = old.rumble.take();
+                pad.reach = old.reach.clone();
             }
         }
         self.pads = pads;
@@ -452,6 +473,7 @@ fn discover() -> Result<Found, InputError> {
             Err(_) => {}
         }
     }
+    number_duplicates(&mut pads);
     pads.sort_by(|a, b| a.info.id.cmp(&b.info.id));
     Ok(Found {
         pads,
@@ -520,6 +542,8 @@ fn probe(path: &Path) -> io::Result<Option<LinuxPad>> {
         DeviceKind::Generic => DeviceKind::Xbox,
         kind => kind,
     };
+    let unique = text_property(raw, eviocguniq, 64);
+    let phys = text_property(raw, eviocgphys, 128);
     let name = if name.is_empty() {
         kind.friendly_name().to_owned()
     } else {
@@ -570,7 +594,7 @@ fn probe(path: &Path) -> io::Result<Option<LinuxPad>> {
 
     Ok(Some(LinuxPad {
         info: DeviceInfo {
-            id: format!("evdev:{}", path.display()),
+            id: stable_id(id.vendor, id.product, &unique, &phys, path),
             name,
             kind,
             vendor_id: Some(id.vendor),
@@ -590,7 +614,52 @@ fn probe(path: &Path) -> io::Result<Option<LinuxPad>> {
         hat: [0; 2],
         rumble_capable,
         rumble: None,
+        reach: StickReach::starting_at(STICK_REACH),
     }))
+}
+
+/// A string property of the node (`EVIOCGUNIQ`, `EVIOCGPHYS`), empty when the
+/// driver has none.
+fn text_property(fd: RawFd, request: fn(usize) -> libc::c_ulong, len: usize) -> String {
+    let mut text = vec![0u8; len];
+    match query_bytes(fd, request(len), &mut text) {
+        Ok(()) => String::from_utf8_lossy(text.split(|&b| b == 0).next().unwrap_or_default())
+            .trim()
+            .to_ascii_lowercase(),
+        Err(_) => String::new(),
+    }
+}
+
+/// An ID that survives the pad reconnecting, when the kernel numbers its node
+/// afresh. The vendor and product come first, then whatever tells two pads of
+/// one model apart: the pad's own unique ID (a Bluetooth address), else the
+/// physical port it hangs off, else (nothing else is known) the node itself.
+/// A pad moved to another USB port is a new ID.
+fn stable_id(vendor: u16, product: u16, unique: &str, phys: &str, path: &Path) -> String {
+    let place = if !unique.is_empty() {
+        unique.to_owned()
+    } else if !phys.is_empty() {
+        phys.to_owned()
+    } else {
+        path.display().to_string()
+    };
+    format!("evdev:{vendor:04x}:{product:04x}:{place}")
+}
+
+/// Two pads that would share an ID (identical pads with no unique ID or port
+/// of their own) get `#2`, `#3`... in node order, so each stays selectable.
+fn number_duplicates(pads: &mut [LinuxPad]) {
+    pads.sort_by(|a, b| a.path.cmp(&b.path));
+    let mut seen: Vec<(String, usize)> = Vec::new();
+    for pad in pads.iter_mut() {
+        match seen.iter_mut().find(|(id, _)| *id == pad.info.id) {
+            Some((_, count)) => {
+                *count += 1;
+                pad.info.id = format!("{}#{count}", pad.info.id);
+            }
+            None => seen.push((pad.info.id.clone(), 1)),
+        }
+    }
 }
 
 /// The key codes in `RawInputState` button order.
@@ -650,6 +719,7 @@ fn open_pad(pad: &mut LinuxPad) -> Result<(), InputError> {
     pad.dpad = [false; 4];
     pad.hat = [0; 2];
     pad.rumble = None;
+    pad.reach = StickReach::starting_at(STICK_REACH);
     sync(pad, fd.as_raw_fd(), true);
     pad.fd = Some(fd);
     Ok(())
@@ -760,7 +830,8 @@ fn apply_abs(pad: &mut LinuxPad, code: u16, value: i32) {
         // `RawInputState` is, and triggers rest at their minimum, which is -1.
         let value = normalize_signed(value, bound.min, bound.max);
         pad.state.axes[bound.slot] = if bound.recentre {
-            recentred(value, bound.centre)
+            pad.reach
+                .stretch(bound.slot, recentred(value, bound.centre))
         } else {
             value
         };

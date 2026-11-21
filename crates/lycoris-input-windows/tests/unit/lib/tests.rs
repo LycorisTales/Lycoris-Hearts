@@ -175,3 +175,67 @@ fn loose_sticks_centre_on_the_first_rest_unless_held() {
     // Measured from the 0.125 centre; the held axis keeps the true middle.
     assert_eq!(sticks.read(&[(0, 0.375), (1, 0.0)])[..2], [0.5, 0.0]);
 }
+#[test]
+fn switch_pro_report_reads_buttons_sticks_and_dpad() {
+    // A resting full report: no buttons, sticks a little off the middle.
+    let mut report = [0u8; 64];
+    report[..12].copy_from_slice(&[
+        0x30, 0x8b, 0x90, 0, 0, 0, 0x23, 0x78, 0x85, 0xa5, 0x08, 0x7e,
+    ]);
+    let mut sticks = LooseSticks::starting_at(0.7);
+    let rest = read_switch1_pro(&report, &mut sticks).unwrap();
+    assert!(rest.connected);
+    assert!(rest.buttons.iter().all(|b| !b));
+    assert_eq!(rest.hats[0], None);
+    // The first report's rest is each stick's centre.
+    assert_eq!(rest.axes, [0.0; 8]);
+    // B, ZL, ZR and Home; D-pad up and left.
+    report[3] = 0x04 | 0x80;
+    report[4] = 0x10;
+    report[5] = 0x80 | 0x02 | 0x08;
+    // Left stick full up (raw 4095), right stick full left (raw 0).
+    report[7] = (report[7] & 0x0f) | 0xf0;
+    report[8] = 0xff;
+    report[9] = 0;
+    report[10] &= 0xf0;
+    let pressed = read_switch1_pro(&report, &mut sticks).unwrap();
+    let down: Vec<_> = (0..14).filter(|i| pressed.buttons[*i]).collect();
+    assert_eq!(down, [0, 6, 7, 12]);
+    assert_eq!(pressed.hats[0], Some(31500));
+    assert_eq!(pressed.axes[1], -1.0);
+    assert_eq!(pressed.axes[3], -1.0);
+    assert_eq!(DeviceKind::SwitchPro.button_name(13), Some("Capture"));
+    // A subcommand reply carries the same bytes; the start-up echo and short
+    // reports are not input.
+    report[0] = 0x21;
+    assert!(read_switch1_pro(&report, &mut sticks).is_some());
+    report[0] = 0x81;
+    assert!(read_switch1_pro(&report, &mut sticks).is_none());
+    report[0] = 0x30;
+    assert!(read_switch1_pro(&report[..11], &mut sticks).is_none());
+}
+#[test]
+fn switch_pro_face_shoulder_and_stick_buttons_land_on_their_slots() {
+    let mut sticks = LooseSticks::starting_at(0.7);
+    let mut slot = |bytes: [u8; 3]| {
+        let mut report = [0u8; 12];
+        report[0] = 0x30;
+        report[3..6].copy_from_slice(&bytes);
+        let state = read_switch1_pro(&report, &mut sticks).unwrap();
+        (0..14).filter(|i| state.buttons[*i]).collect::<Vec<_>>()
+    };
+    // Right byte: Y X B A (SR SL ignored) R ZR.
+    assert_eq!(slot([0x01, 0, 0]), [2]);
+    assert_eq!(slot([0x02, 0, 0]), [3]);
+    assert_eq!(slot([0x08, 0, 0]), [1]);
+    assert_eq!(slot([0x40, 0, 0]), [5]);
+    // Shared byte: Minus Plus R-stick L-stick Home Capture.
+    assert_eq!(slot([0, 0x01, 0]), [8]);
+    assert_eq!(slot([0, 0x02, 0]), [9]);
+    assert_eq!(slot([0, 0x08, 0]), [10]);
+    assert_eq!(slot([0, 0x04, 0]), [11]);
+    assert_eq!(slot([0, 0x20, 0]), [13]);
+    // Left byte: L, and the D-pad is a hat, not buttons.
+    assert_eq!(slot([0, 0, 0x40]), [4]);
+    assert_eq!(slot([0, 0, 0x0f]), Vec::<usize>::new());
+}

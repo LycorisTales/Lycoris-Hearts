@@ -51,6 +51,7 @@ fn test_pad(kind: DeviceKind) -> LinuxPad {
         hat: [0; 2],
         rumble_capable: false,
         rumble: None,
+        reach: StickReach::starting_at(STICK_REACH),
     }
 }
 
@@ -62,6 +63,8 @@ fn held(pad: &LinuxPad) -> Vec<usize> {
 fn ioctl_numbers_match_the_kernel_headers() {
     assert_eq!(eviocgid(), 0x8008_4502);
     assert_eq!(eviocgname(256), 0x8100_4506);
+    assert_eq!(eviocgphys(128), 0x8080_4507);
+    assert_eq!(eviocguniq(64), 0x8040_4508);
     assert_eq!(eviocgkey(KEY_BYTES), 0x8060_4518);
     assert_eq!(eviocgbit(EV_KEY, KEY_BYTES), 0x8060_4521);
     assert_eq!(eviocgbit(EV_ABS, ABS_BYTES), 0x8008_4523);
@@ -413,4 +416,99 @@ fn pads_other_than_the_switch_pro_are_not_recentred() {
         apply_abs(&mut pad, ABS_X, 3277);
         assert!((pad.state.axes[0] - 0.1).abs() < 0.001);
     }
+}
+
+#[test]
+fn ids_follow_the_pad_not_its_node_number() {
+    let node = |n: u32| PathBuf::from(format!("/dev/input/event{n}"));
+    // A Bluetooth pad: its own address, whatever node it gets.
+    let bluetooth = |n| {
+        stable_id(
+            0x057e,
+            0x2009,
+            "ac:fa:e4:8e:b0:ee",
+            "f4:28:9d:19:23:94",
+            &node(n),
+        )
+    };
+    assert_eq!(bluetooth(14), "evdev:057e:2009:ac:fa:e4:8e:b0:ee");
+    assert_eq!(bluetooth(14), bluetooth(21));
+    // A wired pad has no unique ID: its USB port.
+    let wired = |n| stable_id(0x045e, 0x028e, "", "usb-0000:00:14.0-2/input0", &node(n));
+    assert_eq!(wired(5), wired(9));
+    assert_eq!(wired(5), "evdev:045e:028e:usb-0000:00:14.0-2/input0");
+    // Another port, another pad: a different ID.
+    let other = stable_id(0x045e, 0x028e, "", "usb-0000:00:14.0-3/input0", &node(5));
+    assert_ne!(wired(5), other);
+    // Nothing to go on but the node.
+    assert_eq!(
+        stable_id(0x1234, 0x5678, "", "", &node(7)),
+        "evdev:1234:5678:/dev/input/event7"
+    );
+    // The model is part of the ID, so one address can't alias two models.
+    assert_ne!(
+        stable_id(0x057e, 0x2009, "aa", "", &node(1)),
+        stable_id(0x054c, 0x09cc, "aa", "", &node(1))
+    );
+}
+
+#[test]
+fn identical_pads_get_numbered_in_node_order() {
+    let pad = |path: &str, id: &str| {
+        let mut pad = test_pad(DeviceKind::Xbox);
+        pad.path = PathBuf::from(path);
+        pad.info.id = id.into();
+        pad
+    };
+    let mut pads = vec![
+        pad("/dev/input/event9", "evdev:a"),
+        pad("/dev/input/event4", "evdev:a"),
+        pad("/dev/input/event6", "evdev:b"),
+        pad("/dev/input/event12", "evdev:a"),
+    ];
+    number_duplicates(&mut pads);
+    let by_path: Vec<_> = pads
+        .iter()
+        .map(|p| (p.path.display().to_string(), p.info.id.clone()))
+        .collect();
+    // Paths sort as text: event12 before event4 before event6 before event9.
+    assert_eq!(
+        by_path,
+        [
+            ("/dev/input/event12".into(), "evdev:a".into()),
+            ("/dev/input/event4".into(), "evdev:a#2".into()),
+            ("/dev/input/event6".into(), "evdev:b".into()),
+            ("/dev/input/event9".into(), "evdev:a#3".into()),
+        ]
+    );
+}
+
+#[test]
+fn a_switch_pro_stick_that_stops_short_of_the_rim_still_reads_full() {
+    let mut pad = test_pad(DeviceKind::SwitchPro);
+    let at = |fraction: f32| (fraction * 32767.0) as i32;
+    // The measured rim: about 0.9 right, and 0.88 up (up is the minimum).
+    apply_abs(&mut pad, ABS_X, at(0.90));
+    assert_eq!(pad.state.axes[0], 1.0);
+    apply_abs(&mut pad, ABS_Y, at(-0.88));
+    assert_eq!(pad.state.axes[1], -1.0);
+    // The rim seen so far is the new reach: 0.45 of 0.9 is half way.
+    apply_abs(&mut pad, ABS_X, at(0.45));
+    assert!((pad.state.axes[0] - 0.5).abs() < 0.01);
+    // Before it has shown anything, half way to the starting reach is half.
+    let mut fresh = test_pad(DeviceKind::SwitchPro);
+    apply_abs(&mut fresh, ABS_X, at(0.425));
+    assert!((fresh.state.axes[0] - 0.5).abs() < 0.01);
+    // A stick that does go further keeps its resolution up to the new rim.
+    apply_abs(&mut pad, ABS_X, at(1.0));
+    assert_eq!(pad.state.axes[0], 1.0);
+    apply_abs(&mut pad, ABS_X, at(0.5));
+    assert!((pad.state.axes[0] - 0.5).abs() < 0.01);
+}
+
+#[test]
+fn other_pads_sticks_are_not_stretched() {
+    let mut pad = test_pad(DeviceKind::Xbox);
+    apply_abs(&mut pad, ABS_X, (0.9 * 32767.0) as i32);
+    assert!((pad.state.axes[0] - 0.9).abs() < 0.001);
 }

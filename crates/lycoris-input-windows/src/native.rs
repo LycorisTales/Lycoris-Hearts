@@ -330,7 +330,8 @@ impl InputManager {
             std::array::from_fn::<_, 4, _>(|i| entry.info.available_hats.contains(&i));
         let short_sticks = entry.info.kind == DeviceKind::SwitchPro;
         if let Some(path) = entry.report_path.clone() {
-            return self.poll_reports(&path);
+            let kind = entry.info.kind;
+            return self.poll_reports(&path, kind);
         }
         if let Some(slot) = entry.slot {
             let raw = xbox(slot);
@@ -415,7 +416,7 @@ impl InputManager {
     }
 }
 impl InputManager {
-    fn poll_reports(&mut self, path: &str) -> RawInputState {
+    fn poll_reports(&mut self, path: &str, kind: DeviceKind) -> RawInputState {
         if self.reports.as_ref().is_none_or(|r| r.path() != path) {
             self.reports = None;
             self.loose = LooseSticks::starting_at(SWITCH2_STICK_REACH);
@@ -429,7 +430,11 @@ impl InputManager {
         };
         match reader.drain() {
             Ok(Some(report)) => {
-                read_switch2_pro(report, &mut self.loose).unwrap_or(RawInputState {
+                let state = match kind {
+                    DeviceKind::SwitchPro => read_switch1_pro(report, &mut self.loose),
+                    _ => read_switch2_pro(report, &mut self.loose),
+                };
+                state.unwrap_or(RawInputState {
                     connected: true,
                     ..RawInputState::default()
                 })
@@ -457,11 +462,13 @@ impl Drop for InputManager {
 /// The discovery worker's own DirectInput object and started Switch 2 pads.
 struct Provider {
     direct: IDirectInput8W,
+    switch1: crate::switch1::Starter,
     switch2: crate::switch2::Starter,
 }
 fn create_provider() -> Result<Provider, InputError> {
     Ok(Provider {
         direct: create_direct()?,
+        switch1: crate::switch1::Starter::default(),
         switch2: crate::switch2::Starter::default(),
     })
 }
@@ -496,6 +503,7 @@ fn create_device(direct: &IDirectInput8W, guid: &GUID) -> Result<IDirectInputDev
 // DirectInput object. Only Entry's owned strings, capabilities and GUID values
 // leave this function; none of its temporary device interfaces are transferred.
 fn discover_devices(provider: &mut Provider) -> Result<Vec<Entry>, InputError> {
+    provider.switch1.start_attached();
     provider.switch2.start_attached();
     let direct = &provider.direct;
     let mut instances = Vec::<DIDEVICEINSTANCEW>::new();
@@ -557,8 +565,13 @@ fn discover_devices(provider: &mut Provider) -> Result<Vec<Entry>, InputError> {
             unsafe { device.GetProperty(12usize as *const GUID, &mut path.diph) }.is_ok();
         let interface_path = known_path.then(|| String::from_utf16_lossy(&path.wszPath));
         let is_shadow = is_xinput_duplicate(interface_path.as_deref(), vid, pid, &excluded);
-        // Switch 2 pads are read from their own reports below.
-        if is_shadow || (vid, pid) == (crate::switch2::VENDOR, crate::switch2::PRO) {
+        // Switch 2 pads and wired Pro Controllers are read from their own
+        // reports below; a Bluetooth Pro Controller stays on DirectInput.
+        let wired_pro = (vid, pid) == (crate::switch1::VENDOR, crate::switch1::PRO)
+            && interface_path
+                .as_deref()
+                .is_some_and(crate::switch1::is_usb);
+        if is_shadow || wired_pro || (vid, pid) == (crate::switch2::VENDOR, crate::switch2::PRO) {
             continue;
         }
         let mut caps = DIDEVCAPS {
@@ -612,6 +625,27 @@ fn discover_devices(provider: &mut Provider) -> Result<Vec<Entry>, InputError> {
             slot: None,
             hid_path,
             report_path: None,
+        });
+    }
+    for path in crate::switch1::pro_paths() {
+        entries.push(Entry {
+            info: DeviceInfo {
+                id: format!("hid:{}", path.to_ascii_lowercase()),
+                name: DeviceKind::SwitchPro.friendly_name().into(),
+                kind: DeviceKind::SwitchPro,
+                vendor_id: Some(crate::switch1::VENDOR),
+                product_id: Some(crate::switch1::PRO),
+                axis_count: 4,
+                button_count: 14,
+                hat_count: 1,
+                available_axes: vec![0, 1, 3, 4],
+                available_buttons: (0..14).collect(),
+                available_hats: vec![0],
+            },
+            guid: None,
+            slot: None,
+            hid_path: None,
+            report_path: Some(path),
         });
     }
     for path in crate::switch2::pro_paths() {
