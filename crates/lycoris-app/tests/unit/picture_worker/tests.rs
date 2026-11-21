@@ -804,6 +804,59 @@ fn predecode_reclaim_evicts_unreferenced_materials_least_recently_used_first() -
     Ok(())
 }
 
+/// Room for a new source's upscaled pictures is taken from idle entries
+/// only: never from one something holds, nor from one asked for since the
+/// last picture.
+#[test]
+fn upscaled_room_is_reclaimed_from_idle_entries_only() -> Result<(), String> {
+    use crate::materials::{PreparedMaterialSource, PreparedMaterials};
+    let service = LoadingService::idle();
+    let unit = PreparedMaterials::empty_retained_bytes();
+    let key = |disk| PackageKey {
+        disk,
+        selector: Some(1),
+    };
+    let pinned = Arc::new(vec![0u8; 8]);
+    {
+        let mut state = service.state.lock().map_err(|_| "loader lock")?;
+        for disk in [1, 2, 3] {
+            let bytes = if disk == 3 {
+                Arc::clone(&pinned)
+            } else {
+                Arc::new(vec![0u8; 8])
+            };
+            let prepared = Arc::new(PreparedMaterials::empty_upscaled(
+                PreparedMaterialSource::Entity(Arc::clone(&bytes)),
+            ));
+            state.packages.insert(
+                key(disk),
+                PackageState::Ready {
+                    address: "fixture".to_owned(),
+                    bytes,
+                    prepared_materials: Some(prepared),
+                },
+            );
+        }
+    }
+    for disk in [3, 2, 1] {
+        assert!(service.get(DiskIndex(disk), Some(1)).is_some());
+    }
+    {
+        // A picture ends the pass; disk 1 is asked for again after it.
+        let mut state = service.state.lock().map_err(|_| "loader lock")?;
+        state.evict_clock = state.use_clock;
+    }
+    assert!(service.get(DiskIndex(1), Some(1)).is_some());
+    let mut state = service.state.lock().map_err(|_| "loader lock")?;
+    // Three entries hold three units; one more unit takes disk 2 alone.
+    assert_eq!(state.reclaim_upscaled(3 * unit, unit), 2 * unit);
+    assert!(!state.packages.contains_key(&key(2)));
+    // What cannot fit takes nothing more: disk 3 is held, disk 1 asked for.
+    assert_eq!(state.reclaim_upscaled(3 * unit, 3 * unit), 2 * unit);
+    assert_eq!(state.packages.len(), 2);
+    Ok(())
+}
+
 /// The cache key is map id and structural preparation revision. The live
 /// day frame stays out because the background step applies it to the
 /// retained controller each frame. Eviction never takes an entry a picture

@@ -200,16 +200,16 @@ impl Budgets {
     /// and a machine with `system` bytes of memory. An eighth of the
     /// device's memory goes to scene textures and a thirty-second to the
     /// overlay's; an eighth of the machine's goes to the loader's cache.
-    /// None is larger than the fixed sizes a 16 GiB machine was played with.
+    /// Each has a ceiling past which more memory buys nothing.
     #[must_use]
     pub fn for_machine(graphics: Option<u64>, system: Option<u64>) -> Self {
         let system = system.unwrap_or(4 * Self::GIB);
         // A device that does not say is taken to share half the machine's.
         let graphics = graphics.unwrap_or(system / 2);
         // A scene texel is four bytes, and a third again for its mip chain.
-        let scene = (graphics / 8 * 3 / 16).min(240 * 1024 * 1024);
+        let scene = (graphics / 8 * 3 / 16).min(512 * 1024 * 1024);
         let overlay = (graphics / 32).min(448 * 1024 * 1024);
-        let loader = (system / 8).min(3 * Self::GIB / 2);
+        let loader = (system / 8).min(4 * Self::GIB);
         let size = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
         Self {
             scene_pixels: size(scene),

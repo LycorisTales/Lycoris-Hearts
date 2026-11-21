@@ -742,6 +742,16 @@ impl PreparedMaterials {
         }
     }
 
+    /// An empty source all of whose retained bytes count as upscaled
+    /// pictures', for the loader's tests.
+    #[cfg(test)]
+    pub(crate) fn empty_upscaled(source: PreparedMaterialSource) -> Self {
+        Self {
+            added_bytes: Self::empty_retained_bytes(),
+            ..Self::empty(source)
+        }
+    }
+
     /// Includes the cache's Arc header and source-owner handle, not source data.
     pub fn empty_retained_bytes() -> usize {
         size_of::<Self>() + 2 * size_of::<usize>()
@@ -888,8 +898,9 @@ impl PreparedMaterials {
     /// or one whose alpha is on another scale is left as decoded. The
     /// decoded pixels are kept beside the picture, so a live palette is
     /// still decoded from the original image and carried onto the picture
-    /// ([`carry_palette`]). Returns how many images were replaced.
-    pub fn replace_from(&mut self, cache: &std::path::Path, allowance: usize) -> usize {
+    /// ([`carry_palette`]). Returns how many images were replaced, and how
+    /// many images and frames the allowance had no room for.
+    pub fn replace_from(&mut self, cache: &std::path::Path, allowance: usize) -> (usize, usize) {
         // What a 4x picture adds at most: itself and its chain, held once
         // here and once for the GPU, and the chain's own records.
         let adds = |dimensions: [u32; 2]| {
@@ -900,11 +911,13 @@ impl PreparedMaterials {
                 .div_ceil(3)
                 .saturating_add(512)
         };
-        let mut left = allowance;
+        let (mut left, mut refused) = (allowance, 0);
         let mut fits = |dimensions: [u32; 2]| {
             let fits = adds(dimensions) <= left;
             if fits {
                 left -= adds(dimensions);
+            } else {
+                refused += 1;
             }
             fits
         };
@@ -980,7 +993,7 @@ impl PreparedMaterials {
         frames.sort_unstable_by_key(|(key, _)| *key);
         self.added_bytes += frames.iter().map(|(_, frame)| frame.bytes()).sum::<usize>();
         self.frames = frames;
-        replaced
+        (replaced, refused)
     }
 
     /// The upscaled picture of the animation frame at `payload` under

@@ -460,6 +460,45 @@ impl LoadingState {
         if picture {
             self.evict_clock = self.use_clock;
         }
+        for key in self.idle_unreferenced(asked_since) {
+            if self.stats.active_bytes <= budget {
+                break;
+            }
+            match key {
+                CacheKey::Package(key) => self.remove_package(key),
+                CacheKey::Map(key) => self.remove_map(key),
+            }
+        }
+    }
+
+    /// Evict idle unreferenced entries, least recently used first, until
+    /// `need` more bytes of upscaled pictures fit `budget`: a map prepared
+    /// ahead and not asked for since must not hold the room of a model
+    /// about to be drawn. Returns what the entries left still hold.
+    fn reclaim_upscaled(&mut self, budget: usize, need: usize) -> usize {
+        let held = |state: &Self| {
+            state
+                .prepared_materials()
+                .map(crate::materials::PreparedMaterials::upscaled_bytes)
+                .sum::<usize>()
+        };
+        let mut now = held(self);
+        for key in self.idle_unreferenced(self.evict_clock) {
+            if now.saturating_add(need) <= budget {
+                break;
+            }
+            match key {
+                CacheKey::Package(key) => self.remove_package(key),
+                CacheKey::Map(key) => self.remove_map(key),
+            }
+            now = held(self);
+        }
+        now
+    }
+
+    /// The unreferenced Ready entries not handed out or filed after
+    /// `asked_since`, least recently used first.
+    fn idle_unreferenced(&self, asked_since: u64) -> Vec<CacheKey> {
         let mut candidates: Vec<(u64, CacheKey)> = self
             .packages
             .iter()
@@ -481,15 +520,7 @@ impl LoadingState {
             .filter(|(used, _)| *used <= asked_since)
             .collect();
         candidates.sort_unstable();
-        for (_, key) in candidates {
-            if self.stats.active_bytes <= budget {
-                break;
-            }
-            match key {
-                CacheKey::Package(key) => self.remove_package(key),
-                CacheKey::Map(key) => self.remove_map(key),
-            }
-        }
+        candidates.into_iter().map(|(_, key)| key).collect()
     }
 
     fn prepared_materials(&self) -> impl Iterator<Item = &crate::materials::PreparedMaterials> {
@@ -1388,6 +1419,15 @@ impl LoadingService {
                     need.0, need.1
                 );
             }
+            if replacements.is_some() {
+                // What this source's pictures would add at most: sixteen
+                // times its texels and their chain, held twice.
+                let wanted = need.0.saturating_mul(16 * 4 * 8) / 3;
+                let budget = crate::upscaled::budgets()
+                    .loader_bytes
+                    .saturating_sub(unpublished_upscaled);
+                state.reclaim_upscaled(budget, wanted);
+            }
             for prepared in state.prepared_materials() {
                 limits.max_bytes = limits.max_bytes.saturating_sub(prepared.native_bytes());
                 limits.max_pixels = limits.max_pixels.saturating_sub(prepared.pixels());
@@ -1425,7 +1465,15 @@ impl LoadingService {
             let allowance = crate::upscaled::budgets()
                 .loader_bytes
                 .saturating_sub(upscaled_held);
-            prepared.replace_from(&cache, allowance);
+            let (replaced, left) = prepared.replace_from(&cache, allowance);
+            if left != 0 {
+                eprintln!(
+                    "upscaled textures: a {kind} keeps {left} of {} picture(s) at original \
+                     size, {} MiB of the allowance being free",
+                    replaced + left,
+                    allowance / (1024 * 1024)
+                );
+            }
             // A model is prepared because something draws it, so it is
             // staged for the GPU here. A map may be prepared on a prediction
             // and never shown: it is staged when a picture asks to show it

@@ -256,7 +256,8 @@ fn upscaled_pictures_take_images_places_only_while_the_allowance_lasts() -> io::
         both.replace_from(&folder, 2 * one),
     ];
     std::fs::remove_dir_all(&folder)?;
-    assert_eq!(replaced, [0, 1, 2]);
+    // Replaced, and left out for want of room.
+    assert_eq!(replaced, [(0, 2), (1, 1), (2, 0)]);
     // The image past the allowance is left as the disc has it.
     let Some(PreparedImage::Decoded(left)) = first.get(0, [2, 0]) else {
         return Err(io::Error::other("the second image is not prepared"));

@@ -100,8 +100,8 @@ fn budgets_follow_the_machine_and_never_pass_their_ceilings() {
     assert_eq!(small.scene_pixels as u64, 2 * GIB / 8 * 3 / 16);
     assert_eq!(small.overlay_bytes as u64, 2 * GIB / 32);
     assert!(small.scene_pixels < large.scene_pixels);
-    assert_eq!(large.scene_pixels, 240 * 1024 * 1024);
-    assert_eq!(large.loader_bytes as u64, 3 * GIB / 2);
+    assert_eq!(large.scene_pixels, 512 * 1024 * 1024);
+    assert_eq!(large.loader_bytes as u64, 4 * GIB);
     assert_eq!(large.overlay_bytes, 448 * 1024 * 1024);
     // A device that does not say is taken to share half the machine's.
     assert_eq!(
