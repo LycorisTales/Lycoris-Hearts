@@ -7,8 +7,8 @@ use crate::InputError;
 use std::time::{Duration, Instant};
 use windows::Win32::{
     Devices::HumanInterfaceDevice::{
-        HIDP_CAPS, HidD_FreePreparsedData, HidD_GetHidGuid, HidD_GetPreparsedData, HidP_GetCaps,
-        PHIDP_PREPARSED_DATA,
+        HIDD_ATTRIBUTES, HIDP_CAPS, HidD_FreePreparsedData, HidD_GetAttributes, HidD_GetHidGuid,
+        HidD_GetPreparsedData, HidP_GetCaps, PHIDP_PREPARSED_DATA,
     },
     Foundation::{CloseHandle, ERROR_IO_PENDING, HANDLE, WAIT_OBJECT_0},
     Storage::FileSystem::{ReadFile, WriteFile},
@@ -94,7 +94,11 @@ impl Drop for Started {
 impl Starter {
     pub(crate) fn start_attached(&mut self) {
         let paths = pro_paths();
-        self.started.retain(|started| paths.contains(&started.path));
+        // A pad replugged on the same path keeps its path but not its handle,
+        // which the system invalidates when the pad goes: that pad is new, and
+        // unstarted.
+        self.started
+            .retain(|started| paths.contains(&started.path) && alive(started.file));
         self.failed.retain(|(path, _)| paths.contains(path));
         for path in paths {
             if self.started.iter().any(|started| started.path == path) {
@@ -114,6 +118,15 @@ impl Starter {
             }
         }
     }
+}
+
+/// Whether a handle still belongs to an attached pad.
+fn alive(file: HANDLE) -> bool {
+    let mut attributes = HIDD_ATTRIBUTES {
+        Size: size_of::<HIDD_ATTRIBUTES>() as u32,
+        ..Default::default()
+    };
+    unsafe { HidD_GetAttributes(file, &mut attributes) }
 }
 
 fn start(path: String) -> Result<Started, InputError> {

@@ -492,7 +492,7 @@ fn replace_selection<T>(
     previous
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 mod discovery;
 #[cfg(windows)]
 #[allow(unsafe_code)]

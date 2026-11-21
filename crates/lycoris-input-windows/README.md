@@ -82,7 +82,8 @@ lighting player 1. The interface stays open while the pad is attached. A
 pad already sending full reports (started by Steam, or by an earlier run) is
 left alone, since a handshake would stop it, and a pad whose start-up failed
 is retried after 30 s, not on every refresh: each attempt opens with a
-handshake, which interrupts a pad that is sending input. The pad's own
+handshake, which interrupts a pad that is sending input. A pad replugged on the
+same path is started again, since the handle held for it no longer works. The pad's own
 HID interface is then read with `switch2`'s overlapped `Reader` and decoded by
 `read_switch1_pro` (reports 0x30 and 0x21; anything else, such as a late 0x81
 echo, reads as attached but neutral). The DirectInput entry for the same pad is
@@ -108,9 +109,11 @@ Bluetooth, Joy-Con 2 and the GameCube controller are not handled.
 
 `InputManager::new` takes a window handle only to match the other backends; it
 is ignored (the game passes 0). The backend reads `/dev/input/event*` directly
-with plain `libc` ioctl, read and write calls; it starts no thread and uses no
-udev or SDL. `refresh_devices` rescans the nodes on each call, opening each
-briefly, and only the selected pad is held open. A node counts as a gamepad
+with plain `libc` ioctl, read and write calls, and uses no udev or SDL.
+Discovery runs on a worker, like Windows': probing opens every event node, so
+`refresh_devices` returns the cached list at once, can be empty until the first
+scan finishes, and picks up each new scan as it arrives. Only the selected pad
+is held open. A node counts as a gamepad
 when it has `BTN_SOUTH` and `ABS_X`/`ABS_Y`, which leaves out joysticks,
 keyboards and mice, and a DualSense's touchpad and motion nodes (and
 hid-nintendo's separate IMU node). A pad that is still present keeps its open
@@ -122,8 +125,7 @@ is the pad's own unique ID (`EVIOCGUNIQ`, a Bluetooth address) when it has
 one, else the physical port it hangs off (`EVIOCGPHYS`, such as
 `usb-0000:00:14.0-2/input0`), else the node path; a wired pad moved to another
 USB port is a new ID. Identical pads with neither get `#2`, `#3`... in node
-order. A saved selection from before this format (`evdev:/dev/input/...`) no
-longer matches and must be selected afresh. A pad that comes back on a new node
+order. A pad that comes back on a new node
 keeps its ID, drops the dead handle and is reopened on the next poll. An
 absent selected ID reads neutral until it returns.
 
@@ -139,8 +141,9 @@ Input for the app for raw access.
 The family follows `classify_device` (VID/PID plus counts, the same rule as
 Windows) and fills the same slots as the table above: Sony pads in the Sony
 order, the Switch Pro in its own, and every other pad, including unrecognised
-ones, as XInput. Buttons are positional (`BTN_SOUTH` is the bottom face
-button). Axes are scaled from the range the kernel reports (`EVIOCGABS`) to
+ones, as XInput. Sony and Switch pads report buttons by position (`BTN_SOUTH`
+is the bottom face button, as hid-playstation and hid-nintendo do); xpad
+reports Xbox pads by label, so X is code 0x133 and Y 0x134. Axes are scaled from the range the kernel reports (`EVIOCGABS`) to
 [-1, 1]; evdev's Y is already down-positive, so sticks are not inverted.
 Triggers are `ABS_Z`/`ABS_RZ` when the pad has a right stick on
 `ABS_RX`/`ABS_RY`; otherwise Z/RZ are the right stick and the triggers are
@@ -148,11 +151,12 @@ Triggers are `ABS_Z`/`ABS_RZ` when the pad has a right stick on
 `BTN_DPAD_*` keys (hid-nintendo reports its d-pad as keys), merged when a pad
 sends both. The Switch Pro's sticks rest slightly off the middle and stop
 short of the rim (a full push reads about 0.9, which the game takes for a
-walk): each axis takes its reading when the node is opened (when within 0.25
-of the middle) as its centre, rescales either side of it, then stretches each
-half to the furthest it has travelled, starting from 0.85 and reset when the
-pad is opened, as `StickReach` does for the Windows Bluetooth Pro. After a `SYN_DROPPED` the state is
-rebuilt from the kernel's current values without moving the centres.
+walk): each axis takes its reading when the node is opened (when within 0.15
+of the middle, as `LooseSticks` does) as its centre, rescales either side of
+it, then stretches each half to the furthest it has travelled, starting from
+0.85 and reset when the pad is opened, as `StickReach` does for the Windows
+Bluetooth Pro. After a `SYN_DROPPED` the state is rebuilt from the kernel's
+current values without moving the centres.
 
 Reads are non-blocking; `poll` drains the node, applying `EV_KEY` and `EV_ABS`
 events. A read error (the pad was unplugged) closes the node and returns
@@ -160,7 +164,9 @@ neutral state until discovery lists the pad again. Rumble is one `FF_RUMBLE`
 effect uploaded to nodes that advertise it (`motor_capability` is then
 `XInputTwoMotor`): strong and weak magnitudes are the low- and
 high-frequency motors, an unchanged level is replayed every 30 s, and
-`stop_motors` erases the effect. `set_hid_rumble` and
+`stop_motors` erases the effect, as does a failed start (a node opened
+read-only refuses the write), so retries never use up the device's effect
+slots. `set_hid_rumble` and
 `set_background_input` do nothing here.
 
 A Switch Pro over Bluetooth can be listed yet send nothing, and then no
@@ -172,9 +178,8 @@ pad, reloading `hid_nintendo`, re-pairing it or using USB cleared it in
 testing; it is a driver and radio state this crate does not control.
 
 Tests cover the ioctl numbers, struct sizes (64-bit), the slot tables, d-pad
-merging, axis scaling, the permission error, stick centring and a pipe-backed
-`drain`. `examples/evdev_probe.rs` prints what the backend reports the way the
-game polls it.
+merging, axis scaling, the permission error, stick centring and stretching, a
+refresh that never waits for the scan, and a pipe-backed `drain`.
 
 Unsafe code is denied throughout the crate except the private `native`,
 `switch1`, `switch2` and `linux` modules. The public API exposes owned Rust values and an integer HWND boundary;

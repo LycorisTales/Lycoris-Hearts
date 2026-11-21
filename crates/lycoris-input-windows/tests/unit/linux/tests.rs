@@ -82,12 +82,13 @@ fn kernel_structs_have_their_64_bit_sizes() {
 }
 
 #[test]
-fn button_slots_are_positional_and_named_by_the_device_kind() {
+fn button_slots_follow_each_drivers_codes_and_are_named_by_the_device_kind() {
     for (kind, code, slot, name) in [
         (DeviceKind::Xbox, BTN_SOUTH, 0, "A"),
         (DeviceKind::Xbox, BTN_EAST, 1, "B"),
-        (DeviceKind::Xbox, BTN_WEST, 2, "X"),
-        (DeviceKind::Xbox, BTN_NORTH, 3, "Y"),
+        // xpad's BTN_X is 0x133 and BTN_Y 0x134.
+        (DeviceKind::Xbox, 0x133, 2, "X"),
+        (DeviceKind::Xbox, 0x134, 3, "Y"),
         (DeviceKind::Xbox, BTN_SELECT, 6, "View / Back"),
         (DeviceKind::Xbox, BTN_START, 7, "Menu / Start"),
         (DeviceKind::Xbox, BTN_THUMBR, 9, "Right Stick Click"),
@@ -208,13 +209,13 @@ fn digital_dpad_and_hat_axes_share_one_hat() {
 #[test]
 fn keys_land_in_the_slots_of_the_pads_kind() {
     let mut xbox = test_pad(DeviceKind::Xbox);
-    apply_key(&mut xbox, BTN_WEST, true);
+    apply_key(&mut xbox, 0x133, true);
     assert_eq!(held(&xbox), [2]);
     // XInput's layout has no slot for the guide button or digital triggers.
     apply_key(&mut xbox, BTN_MODE, true);
     apply_key(&mut xbox, BTN_TL2, true);
     assert_eq!(held(&xbox), [2]);
-    apply_key(&mut xbox, BTN_WEST, false);
+    apply_key(&mut xbox, 0x133, false);
     assert!(held(&xbox).is_empty());
 
     let mut sony = test_pad(DeviceKind::DualSense);
@@ -359,15 +360,16 @@ fn only_a_scan_where_nothing_opened_reports_a_permission_error() {
 fn a_stick_within_reach_of_the_middle_rests_there_and_one_held_does_not() {
     assert_eq!(centre_of(0.0), 0.0);
     assert_eq!(centre_of(-0.15), -0.15);
-    assert_eq!(centre_of(0.25), 0.25);
-    // Held at open: the true middle stays.
+    assert_eq!(centre_of(0.15), 0.15);
+    // Held at open: the true middle stays, as with `LooseSticks`.
+    assert_eq!(centre_of(0.25), 0.0);
     assert_eq!(centre_of(0.6), 0.0);
     assert_eq!(centre_of(-1.0), 0.0);
 }
 
 #[test]
 fn recentring_zeroes_the_rest_and_keeps_both_ends_of_the_travel() {
-    for centre in [-0.25, -0.15, 0.0, 0.1, 0.25] {
+    for centre in [-0.15, -0.1, 0.0, 0.1, 0.15] {
         assert_eq!(recentred(centre, centre), 0.0);
         assert_eq!(recentred(1.0, centre), 1.0);
         assert_eq!(recentred(-1.0, centre), -1.0);
@@ -380,14 +382,14 @@ fn recentring_zeroes_the_rest_and_keeps_both_ends_of_the_travel() {
 
 #[test]
 fn the_switch_pros_off_centre_sticks_rest_at_zero() {
-    // The rest the pad reported when opened: left (-0.08, +0.14), right
-    // (-0.15, +0.10). Each is over the game's deadzone from the middle.
+    // Rests like the ones the pad reported when opened: left (-0.08, +0.14),
+    // right (-0.14, +0.10). Each is near the game's deadzone from the middle.
     let raw = |value: f32| (value * 32767.0).round() as i32;
     let mut pad = test_pad(DeviceKind::SwitchPro);
     for (code, rest) in [
         (ABS_X, -0.08),
         (ABS_Y, 0.14),
-        (ABS_RX, -0.15),
+        (ABS_RX, -0.14),
         (ABS_RY, 0.10),
     ] {
         // As `sync` does: the rest is what the raw reading normalizes to.
@@ -511,4 +513,25 @@ fn other_pads_sticks_are_not_stretched() {
     let mut pad = test_pad(DeviceKind::Xbox);
     apply_abs(&mut pad, ABS_X, (0.9 * 32767.0) as i32);
     assert!((pad.state.axes[0] - 0.9).abs() < 0.001);
+}
+
+#[test]
+fn refreshing_never_waits_for_the_scan() {
+    let mut manager = InputManager::new(0).unwrap();
+    // The cached list answers at once; the worker's scan arrives later, and
+    // a refused node is reported once, not on every refresh.
+    let mut denials = 0;
+    for _ in 0..50 {
+        let started = Instant::now();
+        match manager.refresh_devices() {
+            Ok(_) => {}
+            Err(error) => {
+                assert!(error.0.starts_with("no permission to open"), "{error}");
+                denials += 1;
+            }
+        }
+        assert!(started.elapsed() < Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(denials <= 1);
 }

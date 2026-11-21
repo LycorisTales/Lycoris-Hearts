@@ -4,8 +4,9 @@
 //! Every gamepad fills the same `RawInputState` slots `native.rs` produces on
 //! Windows, so the app's profiles and default bindings carry over: Sony pads
 //! and the Switch Pro Controller use the layout their DirectInput
-//! counterparts have there, all others the XInput layout. Buttons are
-//! positional (`BTN_SOUTH` is the bottom face button). The family follows
+//! counterparts have there, all others the XInput layout. Sony and Switch
+//! drivers report buttons by position (`BTN_SOUTH` is the bottom face button);
+//! xpad reports Xbox pads by label. The family follows
 //! [`classify_device`]; any other pad with gamepad controls reads as XInput.
 //!
 //! Like the Apple module, nothing here starts a thread: discovery opens each
@@ -75,9 +76,11 @@ const FF_BYTES: usize = 0x80 / 8;
 /// The slot tables, in `RawInputState` order and named as in
 /// `DeviceKind::button_name`.
 ///
-/// XInput: A B X Y, LB RB, View, Menu, L3 R3.
+/// XInput: A B X Y, LB RB, View, Menu, L3 R3. xpad names its buttons by their
+/// labels (`BTN_X` is 0x133 and `BTN_Y` is 0x134), which are the compass
+/// codes' values in the other order: X is `BTN_NORTH`'s code, Y `BTN_WEST`'s.
 const XBOX: [u16; 10] = [
-    BTN_SOUTH, BTN_EAST, BTN_WEST, BTN_NORTH, BTN_TL, BTN_TR, BTN_SELECT, BTN_START, BTN_THUMBL,
+    BTN_SOUTH, BTN_EAST, BTN_NORTH, BTN_WEST, BTN_TL, BTN_TR, BTN_SELECT, BTN_START, BTN_THUMBL,
     BTN_THUMBR,
 ];
 /// Sony: Square Cross Circle Triangle, L1 R1 L2 R2, Share, Options, L3 R3, PS.
@@ -223,7 +226,7 @@ const STICK_REACH: f32 = 0.85;
 
 /// A stick within this of the middle when the pad is opened is at rest; any
 /// further out is held, and keeps the true middle.
-const MAX_CENTRE: f32 = 0.25;
+const MAX_CENTRE: f32 = 0.15;
 
 fn centre_of(rest: f32) -> f32 {
     if rest.abs() <= MAX_CENTRE { rest } else { 0.0 }
@@ -268,6 +271,10 @@ struct LinuxPad {
 }
 
 pub struct InputManager {
+    /// Scans `/dev/input` on a worker, as on Windows: probing opens every
+    /// event node, which the game thread must not do each second. Each answer
+    /// is one `Found`.
+    discovery: crate::discovery::Discovery<Found>,
     pads: Vec<LinuxPad>,
     selected: Option<String>,
     /// Bumped when the motor target changes, as on Windows.
@@ -279,25 +286,34 @@ pub struct InputManager {
 
 impl InputManager {
     /// No window handle is needed; the argument keeps the Windows signature.
+    /// The first list can be empty while the worker finishes its first scan.
     pub fn new(_window_handle: usize) -> Result<Self, InputError> {
-        let mut manager = Self {
+        let discovery = crate::discovery::Discovery::spawn(
+            || Ok(()),
+            |_: &mut ()| discover().map(|found| vec![found]),
+        )?;
+        Ok(Self {
+            discovery,
             pads: Vec::new(),
             selected: None,
             revision: 0,
             denial_reported: false,
-        };
-        // A permission error is not fatal here: the first refresh the app
-        // makes reports it, and still reports it if this scan was refused.
-        let _ = manager.refresh_devices();
-        manager.denial_reported = false;
-        Ok(manager)
+        })
     }
     /// Evdev reports whatever app is in front; the app decides whether to use
     /// what it reads.
     pub fn set_background_input(&mut self, _: bool) {}
     pub fn refresh_devices(&mut self) -> Result<Vec<DeviceInfo>, InputError> {
+        // The cached list until the worker has a new scan.
+        let Some(found) = self
+            .discovery
+            .refresh()?
+            .and_then(|found| found.into_iter().next())
+        else {
+            return Ok(self.pads.iter().map(|pad| pad.info.clone()).collect());
+        };
         let held = self.selected_pad().is_some();
-        let Found { mut pads, denied } = discover()?;
+        let Found { mut pads, denied } = found;
         // The open node, its state and its effect carry over to the new list,
         // unless the pad came back on a different node: the old handle is
         // dead, and the next poll opens the new one.
@@ -890,21 +906,25 @@ fn play_rumble(fd: RawFd, id: i16, (strong, weak): (u16, u16)) -> io::Result<i16
     if written == size_of::<InputEvent>() as isize {
         Ok(effect.id)
     } else {
-        Err(io::Error::last_os_error())
+        let error = io::Error::last_os_error();
+        // The caller forgets the effect on an error, so a failed start (a
+        // node opened read-only refuses the write) must not leave it uploaded:
+        // every retry would take another of the device's slots.
+        erase(fd, effect.id);
+        Err(error)
     }
+}
+
+/// Remove an uploaded effect, which stops it if it is playing.
+fn erase(fd: RawFd, id: i16) {
+    // SAFETY: `EVIOCRMFF` takes the effect ID by value.
+    let _ = unsafe { libc::ioctl(fd, eviocrmff() as _, libc::c_int::from(id)) };
 }
 
 /// Erase the pad's playing effect, which stops it.
 fn stop(pad: &mut LinuxPad) {
     if let (Some(rumble), Some(fd)) = (pad.rumble.take(), pad.fd.as_ref()) {
-        // SAFETY: `EVIOCRMFF` takes the effect ID by value.
-        let _ = unsafe {
-            libc::ioctl(
-                fd.as_raw_fd(),
-                eviocrmff() as _,
-                libc::c_int::from(rumble.id),
-            )
-        };
+        erase(fd.as_raw_fd(), rumble.id);
     }
 }
 
