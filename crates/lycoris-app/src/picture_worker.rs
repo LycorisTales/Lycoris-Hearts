@@ -269,6 +269,11 @@ enum Job {
         keys: Vec<MapKey>,
         controls: EnvironmentControls,
     },
+    /// Stage a ready map's upscaled pictures for the GPU
+    /// ([`LoadingService::stage_map`]).
+    StageMap {
+        key: MapKey,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -324,6 +329,10 @@ struct LoadingState {
     use_clock: u64,
     /// [`Self::use_clock`] as it stood when [`Self::evict_idle`] last ran.
     evict_clock: u64,
+    /// The maps a picture has asked to show or to fade to, whose upscaled
+    /// pictures are therefore staged for the GPU; a map prepared ahead on a
+    /// prediction is not among them until one does.
+    shown_maps: std::collections::BTreeSet<MapKey>,
     closed: bool,
     /// Why the coordinator could not open the game source, when that is what
     /// closed it. It names the source and the check that refused it, and is
@@ -369,6 +378,7 @@ impl LoadingState {
             self.stats.active_bytes = self.stats.active_bytes.saturating_sub(scene.bytes);
             self.stats.maps_evicted = self.stats.maps_evicted.saturating_add(1);
             self.last_used.remove(&CacheKey::Map(key));
+            self.shown_maps.remove(&key);
         }
     }
 
@@ -551,6 +561,7 @@ impl LoadingService {
                 last_used: BTreeMap::new(),
                 use_clock: 0,
                 evict_clock: 0,
+                shown_maps: std::collections::BTreeSet::new(),
                 closed: false,
                 source_failure: None,
             }),
@@ -746,6 +757,42 @@ impl LoadingService {
         (key, discovered)
     }
 
+    /// Say that a picture shows this map, or is fading to it. Its upscaled
+    /// pictures are staged for the GPU from then on: now if it is ready,
+    /// as it is prepared if it is not. A map prepared ahead on a prediction
+    /// is staged only once this is said of it, so the maps never walked into
+    /// hold no second copy of their pictures. Said again of the same map, it
+    /// does nothing.
+    pub fn stage_map(&self, key: MapKey) {
+        if crate::upscaled::active().is_none() {
+            return;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.closed || !state.shown_maps.insert(key) {
+            return;
+        }
+        if matches!(state.maps.get(&key), Some(MapState::Ready(_))) {
+            state.queue.push_front(Job::StageMap { key });
+            drop(state);
+            self.signal.notify_all();
+        }
+    }
+
+    /// Copy `materials`' upscaled pictures for the GPU, when the presenter
+    /// has shown the device it uploads to.
+    fn stage(&self, materials: &crate::materials::PreparedMaterials) {
+        let device = self
+            .upload_device
+            .lock()
+            .ok()
+            .and_then(|device| device.clone());
+        if let Some(device) = device {
+            materials.stage_uploads(&device, self.mip_chains.load(Ordering::Relaxed));
+        }
+    }
+
     pub fn map(&self, key: MapKey) -> Option<MapState> {
         let mut state = self.state.lock().ok()?;
         let entry = state.maps.get(&key).cloned();
@@ -769,6 +816,10 @@ impl LoadingService {
                 let bytes = scene.bytes;
                 state.maps.insert(key, MapState::Ready(Arc::new(scene)));
                 state.touch(CacheKey::Map(key));
+                // A picture asked to show it while it was being prepared.
+                if state.shown_maps.contains(&key) {
+                    state.queue.push_front(Job::StageMap { key });
+                }
                 state.stats.maps_loaded = state.stats.maps_loaded.saturating_add(1);
                 state.stats.active_bytes = state.stats.active_bytes.saturating_add(bytes);
                 state.stats.peak_bytes = state.stats.peak_bytes.max(state.stats.active_bytes);
@@ -1117,7 +1168,31 @@ impl LoadingService {
                     if self.stop.load(Ordering::Acquire) {
                         return;
                     }
+                    // A map a picture is already waiting to show is staged
+                    // before it is filed, so its first upload finds it so.
+                    if let Ok(scene) = &outcome
+                        && let Some(materials) = &scene.prepared_materials
+                        && self
+                            .state
+                            .lock()
+                            .is_ok_and(|state| state.shown_maps.contains(&key))
+                    {
+                        self.stage(materials);
+                    }
                     self.complete_map(key, outcome);
+                }
+                Job::StageMap { key } => {
+                    let materials =
+                        self.state
+                            .lock()
+                            .ok()
+                            .and_then(|state| match state.maps.get(&key) {
+                                Some(MapState::Ready(scene)) => scene.prepared_materials.clone(),
+                                _ => None,
+                            });
+                    if let Some(materials) = materials {
+                        self.stage(&materials);
+                    }
                 }
                 Job::MapBatch { keys, controls } => {
                     // These maps remain private until validation. Charge their
@@ -1360,15 +1435,13 @@ impl LoadingService {
         // Draw the upscaled picture the cache holds for each image.
         if let Some(cache) = replacements {
             prepared.replace_from(&cache);
-            // Their texels are copied for the GPU here, on the loader's
-            // threads; the presenter's upload then only starts the copy.
-            let device = self
-                .upload_device
-                .lock()
-                .ok()
-                .and_then(|device| device.clone());
-            if let Some(device) = device {
-                prepared.stage_uploads(&device, limits.mip_chains);
+            // A model is prepared because something draws it, so its texels
+            // are copied for the GPU here, on the loader's threads, and the
+            // presenter's upload only starts the copy. A map may be prepared
+            // on a prediction and never shown: it is staged when a picture
+            // asks to show it ([`Self::stage_map`]).
+            if kind == "package" {
+                self.stage(&prepared);
             }
         }
         Ok(Some(Arc::new(prepared)))
@@ -2795,6 +2868,7 @@ impl Picture {
             controls.day_frame = f64::from(snapshot.map.day_frame());
             controls.environment_phases = snapshot.map.environment_phases;
             let (key, _) = self.loading.request_map(map, controls);
+            self.loading.stage_map(key);
             match self.loading.map(key) {
                 Some(MapState::Ready(_) | MapState::Unavailable { .. }) => {}
                 Some(MapState::Pending) | None => {
@@ -3114,9 +3188,11 @@ impl Picture {
         {
             // Stage the incoming scene during the outgoing fade, without
             // admitting it as a visible dependency of this picture.
-            let _ = self.loading.request_map(transition.map, controls);
+            let (incoming, _) = self.loading.request_map(transition.map, controls);
+            self.loading.stage_map(incoming);
         }
         let (key, discovered) = self.loading.request_map(map, controls);
+        self.loading.stage_map(key);
         // The map's own disclosures are the same every tick, so they are stated
         // when the map changes and not once per picture: the tick path
         // allocates a diagnostic only where there is a new fact.
