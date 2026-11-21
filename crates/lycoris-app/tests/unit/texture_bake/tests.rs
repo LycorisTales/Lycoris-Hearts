@@ -63,6 +63,28 @@ fn a_solid_image_keeps_its_stored_alpha_texel_for_texel() -> std::io::Result<()>
 }
 
 #[test]
+fn alpha_above_opaque_survives_in_an_image_with_transparency() -> std::io::Result<()> {
+    let Some(baker) = baker()? else {
+        return Ok(());
+    };
+    // A soft image: hidden at the left, over-bright (0xf0) at the right.
+    let soft: Vec<[u8; 4]> = (0..16 * 16)
+        .map(|at| [90, 120, 60, (at % 16 * 16) as u8])
+        .collect();
+    let big = baker.bake([16, 16], &soft)?;
+    let (left, right) = (big[32 * 64 + 1][3], big[32 * 64 + 62][3]);
+    assert!(left < 0x10, "left {left:#x}");
+    assert!(right > 0xe0, "right {right:#x}");
+    // A cut-out between hidden and over-bright keeps both ends.
+    let cut: Vec<[u8; 4]> = (0..16 * 16)
+        .map(|at| [90, 120, 60, if at % 16 < 8 { 0 } else { 0xff }])
+        .collect();
+    let big = baker.bake([16, 16], &cut)?;
+    assert_eq!((big[32 * 64 + 4][3], big[32 * 64 + 60][3]), (0, 0xff));
+    Ok(())
+}
+
+#[test]
 fn a_cut_out_stays_hard_edged_and_its_hidden_colour_does_not_leak() -> std::io::Result<()> {
     let Some(baker) = baker()? else {
         return Ok(());

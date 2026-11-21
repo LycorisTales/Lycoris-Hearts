@@ -121,31 +121,42 @@ impl Baker {
                 .collect());
         }
         let rgb = fill_hidden(dimensions, pixels);
-        // Alpha on the host's 0..255 scale, as a grey picture.
-        let alpha: Vec<[u8; 3]> = pixels
-            .iter()
-            .map(|pixel| [(u16::from(pixel[3]) * 2).min(255) as u8; 3])
-            .collect();
-        let edges = tiling(dimensions, &rgb);
-        let big = self.upscaler.upscale_edged(dimensions, &rgb, edges)?;
-        let big_alpha = self.upscaler.upscale_edged(dimensions, &alpha, edges)?;
         let mut seen = [false; 256];
         for pixel in pixels {
             seen[usize::from(pixel[3])] = true;
         }
-        // A cut-out has two alpha values: its upscaled edge is steepened so
-        // it stays a line and does not become a wide soft band.
+        let top = seen.iter().rposition(|seen| *seen).unwrap_or(0) as u8;
+        // Alpha as a grey picture. Up to opaque it is doubled to fill the
+        // range; an image with alpha above opaque is carried as stored.
+        let doubled = top <= OPAQUE;
+        let grey = |stored: u8| {
+            if doubled {
+                (u16::from(stored) * 2).min(255) as u8
+            } else {
+                stored
+            }
+        };
+        let alpha: Vec<[u8; 3]> = pixels.iter().map(|pixel| [grey(pixel[3]); 3]).collect();
+        let edges = tiling(dimensions, &rgb);
+        let big = self.upscaler.upscale_edged(dimensions, &rgb, edges)?;
+        let big_alpha = self.upscaler.upscale_edged(dimensions, &alpha, edges)?;
+        // A cut-out has two alpha values: its upscaled edge is steepened
+        // about their middle so it stays a line.
         let cut_out = seen.iter().filter(|seen| **seen).count() <= 2;
+        let low = f32::from(grey(seen.iter().position(|seen| *seen).unwrap_or(0) as u8));
+        let high = f32::from(grey(top));
         Ok(big
             .into_iter()
             .zip(big_alpha)
             .map(|([r, g, b], grey)| {
-                let mut alpha = f32::from(grey[1]) / 255.0;
+                let mut alpha = f32::from(grey[1]);
                 if cut_out {
-                    alpha = ((alpha - 0.5) * 4.0 + 0.5).clamp(0.0, 1.0);
+                    let middle = (low + high) / 2.0;
+                    alpha = ((alpha - middle) * 4.0 + middle).clamp(low, high);
                 }
-                let host = (alpha * 255.0 + 0.5) as u16;
-                [r, g, b, ((host + 1) / 2) as u8]
+                let host = (alpha + 0.5) as u16;
+                let stored = if doubled { host.div_ceil(2) } else { host };
+                [r, g, b, stored as u8]
             })
             .collect())
     }
@@ -296,14 +307,10 @@ struct PageShape {
     halves: bool,
 }
 
-/// Judge [`PageShape`] from the body. The draw decides, not the page, and
-/// the draws are spread through the menus' code, so the body is asked
-/// instead: in two packed pictures a texel's low half matches its
-/// neighbour's far more often than the whole byte does, because the other
-/// picture changes under it; in one picture the two rates are almost the
-/// same. Measured over the disc's sheets, known single pictures differ by
-/// three points in a hundred at most and known packed ones by four or more,
-/// so the band between is baked both ways.
+/// Judge [`PageShape`] from the body, since the draw that decides is not in
+/// the page: in two packed pictures a texel's low half matches its
+/// neighbour's far more often than the whole byte does; in one picture the
+/// two rates are almost the same. A body between the two is baked both ways.
 fn page_shape(page: &lycoris_formats::paf::TexturePageImage) -> io::Result<PageShape> {
     let image = page.image(PAGE_BYTES)?;
     if lycoris_formats::paf::is_four_bit_psm(image.psm as u8) {
