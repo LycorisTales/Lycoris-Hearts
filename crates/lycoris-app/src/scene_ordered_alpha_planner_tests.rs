@@ -5,6 +5,7 @@ fn footprint(rect: [u32; 4], fba: bool) -> Footprint {
         rect,
         fba,
         additive: false,
+        date: false,
     }
 }
 
@@ -99,6 +100,35 @@ fn rectangle_and_configuration_errors_are_rejected_before_planning() {
             .unwrap()
             .is_empty()
     );
+}
+
+#[test]
+fn a_footprint_fills_the_arena_by_its_pixels_at_every_sample_count() {
+    // 4096 x 2048 pixels fill the arena exactly; one more row does not fit.
+    let full = [0, 0, 4096, 2048];
+    let over = [0, 0, 4096, 2049];
+    assert_eq!(footprint_source_bytes(full), Some(SOURCE_BYTES));
+    assert!(footprint_source_bytes(over).is_some_and(|bytes| bytes > SOURCE_BYTES));
+    assert_eq!(footprint_source_bytes([0, 0, u32::MAX, u32::MAX]), None);
+    for samples in [1, 2, 4, 8] {
+        let plans = plan_batches(
+            [4096, 2049],
+            samples,
+            &[footprint(full, false)],
+            SOURCE_BYTES,
+        )
+        .unwrap();
+        assert_eq!((plans.len(), plans[0].source_bytes), (1, SOURCE_BYTES));
+        assert!(
+            plan_batches(
+                [4096, 2049],
+                samples,
+                &[footprint(over, false)],
+                SOURCE_BYTES
+            )
+            .is_err()
+        );
+    }
 }
 
 #[test]

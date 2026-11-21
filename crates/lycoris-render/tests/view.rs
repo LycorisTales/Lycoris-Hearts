@@ -214,9 +214,13 @@ fn the_screen_scales_feed_the_engine_frustum_side_bands() -> io::Result<()> {
     let ClipPolicy::EngineFrustum {
         near_z,
         screen_scales,
+        scissor_depth,
     } = policy;
     assert_eq!(near_z, camera.near());
     assert_eq!(screen_scales, Some(camera.screen_scales()));
+    // The recorded field_274 of 0.5 puts the scissor depth at half the focal
+    // scale.
+    assert_eq!(scissor_depth, Some(camera.screen_scales()[0] * 0.5));
 
     // Work in view space directly: rows of the identity model are the view rows
     // for a point already expressed in view coordinates.
@@ -275,6 +279,7 @@ fn the_screen_scales_feed_the_engine_frustum_side_bands() -> io::Result<()> {
     let near_only = ClipPolicy::EngineFrustum {
         near_z,
         screen_scales: None,
+        scissor_depth: None,
     };
     assert!(vertex_survives(
         &near_only,

@@ -1,4 +1,5 @@
 //! Battle plugins attached to the existing field actor and animation owners.
+use super::battle_formation::BattleFormationRuntime;
 use super::*;
 use crate::combat::{
     action::{
@@ -500,6 +501,13 @@ impl BattlePlugins {
             }
         }
     }
+}
+
+/// A stand is refused when its floor query accepted nothing or met a floor
+/// marked 0x40 or 0x80. Before any query the background holds a rejection.
+fn stand_floor_refused(payload: Option<super::fall_ground::BackgroundPayload>) -> bool {
+    let payload = payload.unwrap_or(super::fall_ground::BackgroundPayload::reset(true));
+    !payload.accepted() || payload.words_1430_145f[0] & 0xc0 != 0
 }
 
 fn absent(message: &str) -> io::Error {
@@ -2003,6 +2011,9 @@ impl World {
                 return Ok(());
             }
         }
+        if self.battle.plugins[&id].loader_status == 4 {
+            self.battle_loader_check_animation_precreate(assets, interpreter.as_deref_mut(), id)?;
+        }
         self.battle_loader_action_run(assets, interpreter, id)?;
         let ready = self.battle_loader_resources_ready(id);
         let stage = self.battle.plugins[&id].loader_action_stage;
@@ -2287,8 +2298,9 @@ impl World {
                 ActionEffect::CheckSuddenDeath => {
                     self.battle_check_sudden_death(assets, id, random)?
                 }
-                ActionEffect::GrabStarted { victim, .. } => {
-                    self.battle_grab_start(assets, id, victim, random)?
+                ActionEffect::GrabStarted { victim } => {
+                    let mut runtime = BattleFormationRuntime::Random(&mut *random);
+                    self.battle_grab_start(assets, id, victim, &mut runtime)?
                 }
                 ActionEffect::GrabReleased { .. } => {
                     self.battle_suck_end(assets, id, true, random)?
@@ -2330,6 +2342,13 @@ impl World {
         for effect in effects {
             if *effect == ActionEffect::ResetMotion {
                 self.battle_force_idle_motion_reset(assets, id, Some(&mut *interpreter))?;
+                continue;
+            }
+            if let ActionEffect::GrabStarted { victim } = *effect {
+                // The grab start's ailment cure runs with the live script owner.
+                let mut runtime = BattleFormationRuntime::Full(&mut *interpreter);
+                self.battle_grab_start(assets, id, victim, &mut runtime)?;
+                self.battle_publish_effect_parameters();
                 continue;
             }
             if !self.battle_progression_action_effect_with_scripts(
@@ -2964,6 +2983,7 @@ impl World {
             {
                 return Ok(-1);
             }
+            self.battle_loader_check_animation_precreate(assets, interpreter.as_deref_mut(), id)?;
             let plugin = self
                 .battle
                 .plugins
@@ -3093,7 +3113,19 @@ impl World {
                     ailment = 2;
                 }
             }
-            self.battle_set_ailment(assets, id, ailment, -1.0)?;
+            let live = interpreter.as_deref_mut().ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "battle-start ailment needs shared random owner",
+                )
+            })?;
+            self.battle_set_ailment(
+                assets,
+                id,
+                ailment,
+                -1.0,
+                &mut super::battle_formation::BattleFormationRuntime::Full(live),
+            )?;
             if ailment != 0 && ailment == snapshot.ailment && snapshot.team == 0 && !rebirth {
                 // Carried field ailments use the standard parameter's
                 // constructor path and suppress the battle-onset line. Avoid a duplicate
@@ -3152,7 +3184,7 @@ impl World {
         )
     }
 
-    fn battle_set_stand_position(
+    pub(super) fn battle_set_stand_position(
         &mut self,
         assets: &mut dyn EventAssets,
         id: ActorId,
@@ -3174,26 +3206,25 @@ impl World {
             // while it is absent or detached (status 0x2000). A staged raw
             // map is not a stand owner, and displayed may still name the old
             // map. Placing at the stand uses zero position/posture on failure.
-            let primary = &self.map.slots.slots()[0];
-            let map = primary
-                .resource
-                .filter(|_| primary.status & 0x40 != 0)
-                .map(|resource| resource.map);
             let mut pose = None;
-            if let Some(map) = map {
-                if stand == u32::from(u16::MAX) {
-                    for number in (150..249).chain(1..149) {
-                        if let Some(candidate) = assets.map_stand_position(map, number)?
-                            && !candidate.empty
-                        {
-                            pose = Some(candidate);
-                            break;
-                        }
+            if stand == u32::from(u16::MAX) {
+                for number in (150..249).chain(1..149) {
+                    if let Some(candidate) = self.battle_primary_stand_pose(assets, number)? {
+                        pose = Some(candidate);
+                        break;
                     }
-                } else {
-                    pose = assets
-                        .map_stand_position(map, stand)?
-                        .filter(|pose| !pose.empty);
+                }
+            } else {
+                pose = self.battle_primary_stand_pose(assets, stand)?;
+                // A character that walks the floor goes to the origin when
+                // its stand has no floor or the floor turns it away.
+                if let Some(found) = pose
+                    && self.actors.get(id).is_some_and(|actor| {
+                        actor.collision_present && actor.floor.attribute & 4 != 0
+                    })
+                    && self.battle_stand_floor_refused(assets, id, found.authored)?
+                {
+                    pose = None;
                 }
             }
             let (position, rotation) =
@@ -3218,6 +3249,42 @@ impl World {
         self.battle_sync_actor_facts(id)
     }
 
+    /// A stand of the primary landscape; none while that landscape is absent
+    /// or detached, or when the stand is empty.
+    pub(super) fn battle_primary_stand_pose(
+        &self,
+        assets: &mut dyn EventAssets,
+        stand: u32,
+    ) -> io::Result<Option<crate::trigger_entry::StandPose>> {
+        let primary = &self.map.slots.slots()[0];
+        let Some(map) = primary
+            .resource
+            .filter(|_| primary.status & 0x40 != 0)
+            .map(|resource| resource.map)
+        else {
+            return Ok(None);
+        };
+        Ok(assets
+            .map_stand_position(map, stand)?
+            .filter(|pose| !pose.empty))
+    }
+
+    /// The floor height query at a stand point, sharing the background query
+    /// state; whether it refuses the stand.
+    fn battle_stand_floor_refused(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        point: [f32; 3],
+    ) -> io::Result<bool> {
+        use crate::fall_control::{FallQueries, NativeQuad};
+        let mut ground = super::fall_ground::PreparedFallGround::new(self, assets)?;
+        ground.height(NativeQuad::from_f32([point[0], point[1], point[2], 1.0]))?;
+        let refused = stand_floor_refused(ground.query_state().payload);
+        ground.commit(self, id)?;
+        Ok(refused)
+    }
+
     fn battle_sync_actor_facts(&mut self, id: ActorId) -> io::Result<()> {
         let actor = self
             .actors
@@ -3236,6 +3303,17 @@ impl World {
             character.collision.hurt_enabled = attribute & 0x8000_0000 != 0;
         }
         Ok(())
+    }
+
+    /// Every character's status reads its model's live blend, so each run
+    /// refreshes them all.
+    fn battle_sync_motion_blending(&mut self) {
+        for character in &mut self.battle.characters {
+            character.action.motion_blending = self
+                .actors
+                .get(character.actor)
+                .is_some_and(|actor| actor.anim.blending());
+        }
     }
 
     /// Process consumes the stored group request at priority 3.
@@ -3537,6 +3615,7 @@ impl World {
             return Err(absent("battle actor sync is invalid"));
         }
         self.battle_sync_actor_facts(id)?;
+        self.battle_sync_motion_blending();
         self.battle_sync_shared_volty()?;
         let elapsed = self.battle.elapsed;
         self.battle
@@ -3663,6 +3742,10 @@ impl World {
                 // The battle task's conversation manager; the battle managers
                 // include it.
                 conversation_manager: self.battle.managers_present,
+                motion_blending: self
+                    .actors
+                    .get(id)
+                    .is_some_and(|actor| actor.anim.blending()),
             };
             let catalog = plugin.action_catalog();
             let parameters = character.action_parameters();
@@ -3672,6 +3755,9 @@ impl World {
                 .ok_or_else(|| absent("battle character absent"))?
                 .action
                 .advance_requests_before_colour(facts, parameters, &catalog, &mut live.random)?;
+            let damage_turn = effects
+                .iter()
+                .any(|effect| matches!(effect, ActionEffect::TurnToYaw(_)));
             self.battle
                 .character_mut(id)
                 .ok_or_else(|| absent("battle character absent"))?
@@ -3698,31 +3784,32 @@ impl World {
                 .ok_or_else(|| absent("battle character absent"))?
                 .apply_action_effects(&effects)?;
             self.apply_battle_action_effects_with_scripts(assets, id, &effects, live)?;
-            self.battle_rotation_run(id)?;
+            self.battle_rotation_run(id, damage_turn)?;
             self.battle_action_tactics_run_with_scripts(assets, id, live)?;
             self.battle_formation_run_with_scripts(assets, id, sync, live)?;
             self.battle_full_volty_aura_run_with_scripts(assets, Some(&mut *live), id, sync)?;
             let tail_facts = ActionFrameFacts {
                 model_ready: self.actors.get(id).is_some_and(|actor| actor.data_attached),
                 revive_colour_working: self.battle_revive_colour_working(id)?,
+                motion_blending: self
+                    .actors
+                    .get(id)
+                    .is_some_and(|actor| actor.anim.blending()),
                 ..facts
             };
-            let parameters = self
-                .battle
-                .character(id)
-                .ok_or_else(|| absent("battle character absent"))?
-                .action_parameters();
             let effects = self
                 .battle
                 .character_mut(id)
                 .ok_or_else(|| absent("battle character absent"))?
                 .action
-                .advance_revival_tail(tail_facts, parameters, &catalog)?;
+                .advance_revival_tail(tail_facts)?;
             self.battle
                 .character_mut(id)
                 .ok_or_else(|| absent("battle character absent"))?
                 .apply_action_effects(&effects)?;
             self.apply_battle_action_effects_with_scripts(assets, id, &effects, live)?;
+            // A body that died standing starts its fall in place.
+            self.battle_dead_stander_fall(assets, id, &mut live.random)?;
         }
         self.battle_publish_effect_parameters();
         if self.battle.plugins[&id].ids[3] == 0x401
@@ -3887,7 +3974,7 @@ impl World {
         assets: &mut dyn EventAssets,
         id: ActorId,
         target: ActorId,
-        random: &mut EngineRandom,
+        runtime: &mut BattleFormationRuntime<'_>,
     ) -> io::Result<()> {
         let actor = self
             .actors
@@ -3991,11 +4078,12 @@ impl World {
                 character.target = None;
             }
         }
-        self.battle_clear_ailment(assets, id, true)?;
+        // The grabber cures its own ailment.
+        self.battle_cure_ailment_runtime(assets, id, runtime)?;
         self.battle_sync_actor_facts(id)?;
         // Source setup keeps the connection even if its grab-loop attack
         // refuses. The ordinary -1 is therefore a quiet refusal.
-        match self.dispatch_battle_action(assets, id, random, |character, catalog, _| {
+        match self.dispatch_battle_action(assets, id, runtime.random(), |character, catalog, _| {
             character.action.do_attack(
                 crate::combat::action::AttackRequest::GrabLoop,
                 Some(target),
@@ -4153,6 +4241,41 @@ impl World {
         }
         Ok(())
     }
+    /// The model's facing yaw; zero without a loaded model.
+    pub(super) fn battle_handler_yaw(&self, id: ActorId) -> f32 {
+        self.actors
+            .get(id)
+            .filter(|actor| actor.data_attached)
+            .map_or(0.0, |actor| super::fall_control::chara_rotate2(actor)[1])
+    }
+    /// A dead body still standing idle takes a zero damage launch facing its
+    /// own way; a refused launch leaves it standing.
+    pub(super) fn battle_dead_stander_fall(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        random: &mut EngineRandom,
+    ) -> io::Result<()> {
+        let Some(character) = self.battle.character(id) else {
+            return Ok(());
+        };
+        let parameters = character.action_parameters();
+        if !character.action.dead_stander(parameters) {
+            return Ok(());
+        }
+        let yaw = self.battle_handler_yaw(id);
+        self.battle_damage_motion_only(
+            assets,
+            id,
+            0.0,
+            f32::from_bits(0xbf49_0fdb),
+            yaw,
+            255,
+            false,
+            random,
+        )?;
+        Ok(())
+    }
     #[expect(
         clippy::too_many_arguments,
         reason = "native damage motion call keeps polar components, side and forced-fall flag separate"
@@ -4171,18 +4294,14 @@ impl World {
         if ![magnitude, pitch, yaw].into_iter().all(f32::is_finite) {
             return Err(absent("non-finite damage motion argument"));
         }
-        let current = self
-            .actors
-            .get(id)
-            .ok_or_else(|| absent("damage motion actor absent"))?
-            .local_posture()
-            .yaw;
         let side = if side < 2 {
             side
         } else {
-            let pi = f32::from_bits(0x4049_0fdb);
-            let difference = (current - yaw + pi).rem_euclid(pi * 2.0) - pi;
-            u8::from(difference.abs() <= pi * 0.5)
+            // Within a quarter turn of the model's facing is the front.
+            use crate::fall_control::ee;
+            let current = self.battle_handler_yaw(id);
+            let difference = crate::combat::control::folded_difference(yaw, current);
+            u8::from(!ee::lt(f32::from_bits(0x3fc9_0fdb), difference))
         };
         let result = self.dispatch_battle_action(assets, id, random, |character, catalog, _| {
             character.action.do_damage_motion_only(
@@ -4239,7 +4358,7 @@ impl World {
         }
         Ok(0)
     }
-    fn battle_polar_inertia(
+    pub(super) fn battle_polar_inertia(
         &mut self,
         id: ActorId,
         magnitude: f32,
@@ -4724,27 +4843,28 @@ impl World {
                     },
                 )?,
                 HitEvent::ClearAilment { victim } => {
-                    self.battle_clear_ailment(assets, victim, false)?
+                    // The cure ends the ailment's control even with no effect
+                    // behind it.
+                    if let Some(character) = self.battle.character(victim)
+                        && character.hp_writable
+                    {
+                        self.battle_delete_ailment_control(assets, victim)?;
+                    }
                 }
                 HitEvent::CopyAilment { .. } => {}
                 HitEvent::HpDamage {
                     victim, died: true, ..
                 } => {
-                    self.battle_initialize_ailment_control(
+                    // Setting damage: KO state, field emotion, then withdraw
+                    // only the waiting low-HP conversation.
+                    self.battle_parameter_damage_feedback_runtime(
                         assets,
                         victim,
-                        10,
+                        true,
                         false,
-                        &mut interpreter.random,
-                    )?;
-                    // Setting damage: ailment onset, field emotion,
-                    // then withdraw only the waiting low-HP conversation.
-                    self.battle_add_emotion(victim, -25)?;
-                    self.battle_delete_waiting_conversation(
-                        assets,
-                        Some(&mut *interpreter),
-                        victim,
-                        0xcd,
+                        &mut super::battle_formation::BattleFormationRuntime::Full(
+                            &mut *interpreter,
+                        ),
                     )?;
                 }
                 HitEvent::HpDamage {
@@ -4954,8 +5074,14 @@ impl World {
                     .ok_or_else(missing_deletion_stream)?;
                 self.battle_formation_character_deleted_for(assets, other, id, stream)?;
             }
-            if let Some(character_other) = self.battle.character_mut(other) {
-                character_other.character_deleted(id, character.owner);
+            let effects = self
+                .battle
+                .character_mut(other)
+                .map(|character_other| character_other.character_deleted(id, character.owner))
+                .unwrap_or_default();
+            // An approach on the deleted character stops moving.
+            if effects.contains(&ActionEffect::StopMovement) {
+                self.battle_stop_movement(other)?;
             }
             // Group 4, the shot parameter, only clears its target. Its
             // captured status and Volty reference remain alive by reference

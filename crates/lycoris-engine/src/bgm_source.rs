@@ -357,7 +357,9 @@ static BGM_RUNTIME_FINGERPRINT_SECRETS: RapidSecrets = RapidSecrets::seed(0);
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct BgmSourceStep {
-    pub before_fingerprint: BgmRuntimeFingerprint,
+    /// The predecessor's fingerprint for a public execution. A service job
+    /// names its predecessor by the leased head instead, so it carries none.
+    pub before_fingerprint: Option<BgmRuntimeFingerprint>,
     pub credit_serial: u64,
     pub next: BgmWorkState,
     pub receipts: Vec<BgmReceipt>,
@@ -366,62 +368,21 @@ pub struct BgmSourceStep {
     pub sound_output: Option<crate::native_sound::NativeSoundPcm>,
 }
 
-/// One accepted or staged numeric owner. A job borrows this exact Arc; it
-/// cannot replace the work independently of its fingerprint. Every canonical
-/// word is freshly hashed at admission, acceptance and staged commit, including
-/// shared interior-mutable sound descendants. No word cache is retained.
-#[derive(Debug)]
+/// One accepted or staged numeric owner. A job borrows this exact Arc, and its
+/// result is accepted only while that Arc is still the owner. The work never
+/// changes once sealed, so only a digest hashes its words.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct BgmOwnedHead {
     work: BgmWorkState,
-    fingerprint: BgmRuntimeFingerprint,
 }
 
 impl BgmOwnedHead {
     pub(super) fn seal(work: BgmWorkState) -> Arc<Self> {
-        let fingerprint = work.runtime_fingerprint();
-        Arc::new(Self { work, fingerprint })
+        Arc::new(Self { work })
     }
 
     pub(super) fn as_work(&self) -> &BgmWorkState {
         &self.work
-    }
-
-    pub(super) fn matches_fresh(&self) -> bool {
-        self.work.runtime_fingerprint() == self.fingerprint
-    }
-}
-
-// A sealed head saves its work and the fingerprint it was sealed with. Loading
-// hashes the loaded work freshly and refuses a value whose words differ, so a
-// restored head keeps the `matches_fresh` guarantee.
-impl serde::Serialize for BgmOwnedHead {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        let mut head = serializer.serialize_struct("BgmOwnedHead", 2)?;
-        head.serialize_field("work", &self.work)?;
-        head.serialize_field("fingerprint", &self.fingerprint)?;
-        head.end()
-    }
-}
-
-impl<'de> serde::Deserialize<'de> for BgmOwnedHead {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        struct Saved {
-            work: BgmWorkState,
-            fingerprint: BgmRuntimeFingerprint,
-        }
-        let saved = Saved::deserialize(deserializer)?;
-        let fingerprint = saved.work.runtime_fingerprint();
-        if fingerprint != saved.fingerprint {
-            return Err(serde::de::Error::custom(
-                "saved BGM source head no longer matches its sealed fingerprint",
-            ));
-        }
-        Ok(Self {
-            work: saved.work,
-            fingerprint,
-        })
     }
 }
 
@@ -445,19 +406,12 @@ impl BgmCheckedPredecessor {
         }
     }
 
-    pub(super) fn lease(head: Arc<BgmOwnedHead>) -> io::Result<Self> {
-        if !head.matches_fresh() {
-            return Err(invalid("BGM accepted source head changed before its lease"));
-        }
-        Ok(Self { head })
+    pub(super) fn lease(head: Arc<BgmOwnedHead>) -> Self {
+        Self { head }
     }
 
     pub(super) fn still_owns(&self, head: &Arc<BgmOwnedHead>) -> bool {
-        Arc::ptr_eq(&self.head, head) && self.head.matches_fresh()
-    }
-
-    pub(super) fn fingerprint(&self) -> BgmRuntimeFingerprint {
-        self.head.fingerprint
+        Arc::ptr_eq(&self.head, head)
     }
 
     pub(super) fn execute_with_sound(
@@ -807,6 +761,10 @@ impl BgmWorkState {
             let sound = step.next.sound.as_ref().ok_or_else(|| {
                 unsupported("native sound admission has no qualified source driver")
             })?;
+            // A re-admission that would bind nothing keeps the current driver.
+            if sound.binds_unchanged(admission) {
+                continue;
+            }
             step.next.sound = Some(match sound.bind_bank(admission) {
                 Ok(next) => next,
                 Err(error) => match sound.recover_bank_preparation(admission)? {
@@ -1493,12 +1451,10 @@ impl BgmWorkState {
     fn predecessor_fingerprint(
         &self,
         predecessor: Option<&BgmCheckedPredecessor>,
-    ) -> io::Result<BgmRuntimeFingerprint> {
+    ) -> io::Result<Option<BgmRuntimeFingerprint>> {
         match predecessor {
-            None => Ok(self.runtime_fingerprint()),
-            Some(checked) if std::ptr::eq(self, checked.head.as_work()) => {
-                Ok(checked.fingerprint())
-            }
+            None => Ok(Some(self.runtime_fingerprint())),
+            Some(checked) if std::ptr::eq(self, checked.head.as_work()) => Ok(None),
             Some(_) => Err(invalid("BGM checked fingerprint names another predecessor")),
         }
     }
@@ -1761,3 +1717,7 @@ mod digest_batching_tests;
 #[cfg(test)]
 #[path = "../tests/unit/bgm_source/disc_read_hold.rs"]
 mod disc_read_hold;
+
+#[cfg(test)]
+#[path = "../tests/unit/bgm_source/unchanged_rebind.rs"]
+mod unchanged_rebind;

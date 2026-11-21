@@ -261,7 +261,8 @@ impl World {
             bytes[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
         }
         bytes[0x76] = p.priority;
-        bytes[0x77] = p.model;
+        // 0x77 is the armour byte itself: its writers store it there, and
+        // the copy taken at hydration never writes it back.
     }
     pub(crate) fn person_command(
         &mut self,
@@ -461,6 +462,15 @@ impl World {
                     p.model = model;
                 }
                 p.flags[2] = (p.flags[2] & !32) | ((c.argument >> 7) << 5);
+                // The modelling entry is the personal armour byte.
+                if model != 0
+                    && let Some(record) = self
+                        .session_seed
+                        .as_mut()
+                        .and_then(|seed| seed.state.people.get_mut(u32::from(number)))
+                {
+                    record.set_armor_model(model);
+                }
             }
             0xc6 => {
                 if c.argument == 0 || number == 0 {

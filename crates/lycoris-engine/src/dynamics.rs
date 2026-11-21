@@ -1,5 +1,7 @@
 pub mod tables;
+pub mod world_lists;
 
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::io;
 use tables::{ColliderKind, ColliderSpec, ManagerSpec, joint_flags, link_flags};
@@ -44,6 +46,57 @@ pub const NO_GROUP: u8 = 0xFF;
 /// The halt mask on the owning object's flags (`andi 0x59`).
 pub const HALT_MASK: u16 = 0x59;
 
+/// How far above a joint's lowest point the background's height query starts.
+pub const LANDSCAPE_PROBE_RISE: f32 = 50.0;
+
+/// The friction a background landscape contact adds to the joint.
+pub const LANDSCAPE_FRICTION: f32 = 0.5;
+
+/// A landscape contact: the surface height the joint's lowest point is lifted
+/// to, and the friction the contact adds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LandscapeHit {
+    pub height: f32,
+    pub friction: f32,
+}
+
+/// The background's landscape test. The ground height is looked up
+/// `LANDSCAPE_PROBE_RISE` above the point; a surface above the point (y grows
+/// downward) is a hit. `height` answers `None` where no landscape covers the
+/// query.
+pub fn background_landscape(
+    point: [f32; 3],
+    height: impl FnOnce([f32; 3]) -> Option<f32>,
+) -> Option<LandscapeHit> {
+    use crate::fall_control::ee;
+    let probe = [point[0], ee::sub(point[1], LANDSCAPE_PROBE_RISE), point[2]];
+    let height = height(probe)?;
+    (height < point[1]).then_some(LandscapeHit {
+        height,
+        friction: LANDSCAPE_FRICTION,
+    })
+}
+
+/// Every new manager copies this into its world-list switch; nothing changes
+/// it, so no manager reads the world lists.
+pub const DEFAULT_ENABLE_WORLD: bool = false;
+
+/// A world-list collider or point constraint with its node's world-with-pivot
+/// matrix this Run.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WorldCollider {
+    pub spec: ColliderSpec,
+    pub matrix: Matrix,
+}
+
+/// The world lists as a Run hands them to the managers. A `None` is a hole,
+/// or an entry whose matrix has no answer; either is skipped.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WorldInputs<'a> {
+    pub collisions: &'a [Option<WorldCollider>],
+    pub constraints: &'a [Option<WorldCollider>],
+}
+
 // ---------------------------------------------------------------------------
 // Diagnostics
 // ---------------------------------------------------------------------------
@@ -55,11 +108,6 @@ pub const HALT_MASK: u16 = 0x59;
 /// simulated, and only the named branch is skipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Diagnostic {
-    LandscapeConstraint {
-        manager: u32,
-        joint: u32,
-    },
-
     UnportedLinkCollision {
         manager: u32,
         link: u32,
@@ -84,14 +132,6 @@ pub enum Diagnostic {
         node_type: u8,
     },
 
-    GlobalCollisionListAbsent {
-        manager: u32,
-    },
-
-    GlobalConstraintListAbsent {
-        manager: u32,
-    },
-
     WindEmittersAbsent {
         manager: u32,
     },
@@ -114,13 +154,10 @@ impl Diagnostic {
     /// The manager this diagnostic belongs to, when it names one.
     pub fn manager(self) -> Option<u32> {
         match self {
-            Self::LandscapeConstraint { manager, .. }
-            | Self::UnportedLinkCollision { manager, .. }
+            Self::UnportedLinkCollision { manager, .. }
             | Self::UnknownLinkKind { manager, .. }
             | Self::UnsupportedCollider { manager, .. }
             | Self::UnsupportedPointConstraint { manager, .. }
-            | Self::GlobalCollisionListAbsent { manager }
-            | Self::GlobalConstraintListAbsent { manager }
             | Self::WindEmittersAbsent { manager }
             | Self::DegenerateLink { manager, .. }
             | Self::DegenerateContact { manager, .. } => Some(manager),
@@ -137,8 +174,7 @@ impl Diagnostic {
     pub fn is_authored(self) -> bool {
         matches!(
             self,
-            Self::LandscapeConstraint { .. }
-                | Self::UnportedLinkCollision { .. }
+            Self::UnportedLinkCollision { .. }
                 | Self::UnknownLinkKind { .. }
                 | Self::UnsupportedCollider { .. }
                 | Self::UnsupportedPointConstraint { .. }
@@ -172,8 +208,38 @@ pub fn quaternion_rows(q: [f32; 4], position: [f32; 3]) -> Matrix {
     crate::vu0::micro_quaternion_matrix(q, position)
 }
 
+const ROOT_QUATERNION_SLOTS: usize = 256;
+
+/// The angle words and the quaternion words they convert to.
+type RootQuaternionEntry = Option<([u32; 3], [u32; 4])>;
+
+thread_local! {
+    static ROOT_QUATERNIONS: [Cell<RootQuaternionEntry>; ROOT_QUATERNION_SLOTS] =
+        const { [const { Cell::new(None) }; ROOT_QUATERNION_SLOTS] };
+}
+
+fn root_quaternion_slot(key: [u32; 3]) -> usize {
+    let mixed = key[0] ^ key[1].rotate_left(11) ^ key[2].rotate_left(22);
+    (mixed.wrapping_mul(0x9E37_79B1) >> 24) as usize
+}
+
+/// A pure function of the three angle words; repeats come from a small
+/// per-thread table keyed by the exact words.
 #[must_use]
 pub fn root_quaternion(euler: [f32; 3]) -> [f32; 4] {
+    let key = euler.map(f32::to_bits);
+    ROOT_QUATERNIONS.with(|table| {
+        let cell = &table[root_quaternion_slot(key)];
+        if let Some((_, words)) = cell.get().filter(|(stored, _)| *stored == key) {
+            return words.map(f32::from_bits);
+        }
+        let quaternion = root_quaternion_uncached(euler);
+        cell.set(Some((key, quaternion.map(f32::to_bits))));
+        quaternion
+    })
+}
+
+fn root_quaternion_uncached(euler: [f32; 3]) -> [f32; 4] {
     // Euler to quaternion: each unit rotation is the precise sincos of
     // mul.s 0.5 * angle, mul.s of the axis by the sine. The normalisation
     // after each unit rotation and after the products is VU0 micro 0xCE
@@ -945,8 +1011,22 @@ pub struct Skeleton {
     world: Vec<Matrix>,
     valid: Vec<bool>,
     dirty: Vec<bool>,
+    /// Per node, the exact position, rotation and scale bits its local was
+    /// last composed from; `None` once anything else wrote that local.
+    #[serde(skip)]
+    composed: Vec<Option<[u32; 10]>>,
     root: Matrix,
     stack: Vec<u32>,
+}
+
+/// What [`Skeleton::same_hierarchy`] compares, kept apart from any skeleton:
+/// a root, parents, locals and pivots.
+#[derive(Debug, Clone, Default)]
+pub struct HierarchyCopy {
+    parents: Vec<Option<u32>>,
+    root: Matrix,
+    local: Vec<Matrix>,
+    pivot: Vec<Matrix>,
 }
 
 fn reserved<T: Clone>(value: T, count: usize) -> io::Result<Vec<T>> {
@@ -1060,6 +1140,7 @@ impl Skeleton {
             world: reserved(IDENTITY, count)?,
             valid: reserved(false, count)?,
             dirty: reserved(false, count)?,
+            composed: reserved(None, count)?,
             root,
             stack: Vec::new(),
         };
@@ -1104,6 +1185,7 @@ impl Skeleton {
             + self.runtime_root.capacity()
             + self.valid.capacity()
             + self.dirty.capacity()
+            + self.composed.capacity() * std::mem::size_of::<Option<[u32; 10]>>()
     }
 
     pub fn nodes(&self) -> usize {
@@ -1244,6 +1326,10 @@ impl Skeleton {
 
     /// Recompose the locals of every node the tick's input touched.
     pub fn commit_input(&mut self) {
+        if self.composed.len() != self.local.len() {
+            self.composed.clear();
+            self.composed.resize(self.local.len(), None);
+        }
         for index in 0..self.local.len() {
             // A runtime-root node's local stays IDENTITY: its pose is the
             // matrix `begin_input` installed. Nothing can dirty it, because
@@ -1261,7 +1347,13 @@ impl Skeleton {
                 // composes with.
                 authored_scale(self.scale[index], true)
             };
+            // A local already composed from these exact inputs is kept.
+            let key = compose_key(self.position[index], self.rotation[index], scale);
+            if self.composed[index] == Some(key) {
+                continue;
+            }
             self.local[index] = compose(self.position[index], self.rotation[index], scale);
+            self.composed[index] = Some(key);
         }
         self.valid.fill(false);
     }
@@ -1282,6 +1374,9 @@ impl Skeleton {
                 *value = source[column] * scale[column];
             }
         }
+        if let Some(composed) = self.composed.get_mut(index) {
+            *composed = None;
+        }
         self.invalidate(index);
     }
 
@@ -1292,6 +1387,29 @@ impl Skeleton {
         *slot = value;
         for (row, value) in self.local[index].iter_mut().take(3).zip(value) {
             row[3] = value;
+        }
+        if let Some(composed) = self.composed.get_mut(index) {
+            *composed = None;
+        }
+        self.invalidate(index);
+    }
+
+    /// Puts a node's local channels back exactly as recorded.
+    fn restore_local(
+        &mut self,
+        index: usize,
+        position: [f32; 3],
+        rotation: [f32; 4],
+        local: Matrix,
+    ) {
+        if index >= self.local.len() {
+            return;
+        }
+        self.position[index] = position;
+        self.rotation[index] = rotation;
+        self.local[index] = local;
+        if let Some(composed) = self.composed.get_mut(index) {
+            *composed = None;
         }
         self.invalidate(index);
     }
@@ -1348,10 +1466,51 @@ impl Skeleton {
         multiply(&world, &self.pivot[index])
     }
 
+    /// Copy what [`Skeleton::same_hierarchy`] compares into `copy`, reusing
+    /// its buffers.
+    pub fn copy_hierarchy(&self, copy: &mut HierarchyCopy) {
+        copy.parents.clone_from(&self.parents);
+        copy.root = self.root;
+        copy.local.clone_from(&self.local);
+        copy.pivot.clone_from(&self.pivot);
+    }
+
+    /// Whether every [`Skeleton::world`] and [`Skeleton::render_world`]
+    /// answer equals the copied one's bit for bit: the same root, parents,
+    /// locals and pivots.
+    #[must_use]
+    pub fn same_hierarchy(&self, other: &HierarchyCopy) -> bool {
+        fn same(left: &[Matrix], right: &[Matrix]) -> bool {
+            left.len() == right.len()
+                && left
+                    .iter()
+                    .flatten()
+                    .flatten()
+                    .zip(right.iter().flatten().flatten())
+                    .fold(0, |differ, (a, b)| differ | (a.to_bits() ^ b.to_bits()))
+                    == 0
+        }
+        self.parents == other.parents
+            && same(&[self.root], &[other.root])
+            && same(&self.local, &other.local)
+            && same(&self.pivot, &other.pivot)
+    }
+
     fn world_translation(&mut self, index: usize) -> [f32; 3] {
         let world = self.world(index);
         [world[0][3], world[1][3], world[2][3]]
     }
+}
+
+fn compose_key(position: [f32; 3], rotation: [f32; 4], scale: [f32; 3]) -> [u32; 10] {
+    let mut key = [0; 10];
+    for (slot, value) in key
+        .iter_mut()
+        .zip(position.into_iter().chain(rotation).chain(scale))
+    {
+        *slot = value.to_bits();
+    }
+    key
 }
 
 fn compose(position: [f32; 3], rotation: [f32; 4], scale: [f32; 3]) -> Matrix {
@@ -1429,6 +1588,10 @@ struct ManagerState {
     blend: f32,
     timer: f32,
     ik_after_collision: bool,
+    /// Whether this manager's collision and constraint passes also walk the
+    /// world lists.
+    #[serde(default)]
+    world: bool,
 }
 
 /// Distinct diagnostics one rig retains.
@@ -1480,8 +1643,9 @@ pub struct Tick {
     pub command_serial: u32,
     /// The frame count that timer is loaded with.
     pub strong_frames: f32,
-    /// The owning object's `flags & 0x59`: while set, `Run` snaps and returns.
-    pub halted: bool,
+    /// Bit i: manager i's owning object has `flags & 0x59`, so its Run snaps
+    /// the joints and returns.
+    pub hidden_managers: u64,
 }
 
 impl Default for Tick {
@@ -1492,7 +1656,7 @@ impl Default for Tick {
             root: IDENTITY,
             command_serial: 0,
             strong_frames: 0.0,
-            halted: false,
+            hidden_managers: 0,
         }
     }
 }
@@ -1500,6 +1664,14 @@ impl Default for Tick {
 // ---------------------------------------------------------------------------
 // Rig
 // ---------------------------------------------------------------------------
+
+/// One joint node's local channels as a tick's input left them.
+#[derive(Debug, Clone, Copy)]
+struct PreStepNode {
+    position: [f32; 3],
+    rotation: [f32; 4],
+    local: Matrix,
+}
 
 /// One character's connect-dynamics state: the immutable tables, the skeleton
 /// it drives, and the reusable per-joint store.
@@ -1519,6 +1691,10 @@ pub struct Rig {
     initialized_from_input: bool,
     /// A successful SAF323 store has changed a live collider object word.
     friction_written: bool,
+    /// Every joint node as the last stepped tick's input left it, before any
+    /// manager moved it; a clone made later in that tick starts from these.
+    #[serde(skip)]
+    pre_step: Vec<PreStepNode>,
 }
 
 impl Rig {
@@ -1543,6 +1719,7 @@ impl Rig {
             diagnostics_dropped: 0,
             initialized_from_input: true,
             friction_written: false,
+            pre_step: Vec::new(),
         };
         note_diagnostic(
             &mut rig.diagnostics,
@@ -1554,6 +1731,9 @@ impl Rig {
         }
         let outputs = rig.store.node.len();
         rig.outputs
+            .try_reserve_exact(outputs)
+            .map_err(io::Error::other)?;
+        rig.pre_step
             .try_reserve_exact(outputs)
             .map_err(io::Error::other)?;
         Ok(rig)
@@ -1580,8 +1760,15 @@ impl Rig {
         }
     }
 
-    pub(crate) fn fresh_clone_at_root(&self, root: Matrix) -> io::Result<Self> {
+    pub(crate) fn fresh_clone_at_root(&self, root: Matrix, tick: u64) -> io::Result<Self> {
         let mut skeleton = self.skeleton.clone();
+        // After this tick's step, a clone starts from the joints as the
+        // tick's input left them, not from the step's output.
+        if self.last_tick == Some(tick) {
+            for (saved, node) in self.pre_step.iter().zip(&self.store.node) {
+                skeleton.restore_local(*node as usize, saved.position, saved.rotation, saved.local);
+            }
+        }
         skeleton.root = root;
         skeleton.valid.fill(false);
         let mut cloned = Self::new(self.specs.clone(), skeleton, self.locked_root)?;
@@ -1609,18 +1796,6 @@ impl Rig {
         let spec = &self.specs[index];
         let node = spec.node;
         let before = self.diagnostics.len();
-        for (joint, entry) in spec.joints.iter().enumerate() {
-            if entry.flags & joint_flags::LANDSCAPE != 0 {
-                note_diagnostic(
-                    &mut self.diagnostics,
-                    &mut self.diagnostics_dropped,
-                    Diagnostic::LandscapeConstraint {
-                        manager: node,
-                        joint: joint as u32,
-                    },
-                );
-            }
-        }
         let scoped = scoped_diagnostic_rule_enabled();
         let unported_links = if scoped {
             link_flags::UNPORTED
@@ -1697,12 +1872,8 @@ impl Rig {
         {
             return Ok(());
         }
-        // Reported for every simulated manager: these are engine inputs with no
-        // producer here, not properties of the model's tables.
-        self.diagnostics
-            .push(Diagnostic::GlobalCollisionListAbsent { manager: node });
-        self.diagnostics
-            .push(Diagnostic::GlobalConstraintListAbsent { manager: node });
+        // Reported for every simulated manager until a force-emitter list is
+        // handed to the run.
         self.diagnostics
             .push(Diagnostic::WindEmittersAbsent { manager: node });
 
@@ -1758,6 +1929,7 @@ impl Rig {
             blend: self.specs[index].blend,
             timer: 0.,
             ik_after_collision: self.specs[index].ik_after_collision,
+            world: DEFAULT_ENABLE_WORLD,
         });
         Ok(())
     }
@@ -1833,6 +2005,20 @@ impl Rig {
     /// unported feature is absent here and keeps its animation.
     pub fn active_managers(&self) -> usize {
         self.managers.len()
+    }
+
+    /// Whether any manager's world-list switch is on.
+    #[must_use]
+    pub fn uses_world_lists(&self) -> bool {
+        self.managers.iter().any(|state| state.world)
+    }
+
+    /// Each running manager's owning object, in run order: the node its
+    /// header names, when the header has one.
+    pub fn manager_owners(&self) -> impl Iterator<Item = Option<u32>> + '_ {
+        self.managers
+            .iter()
+            .map(|state| self.specs.get(state.spec).and_then(|spec| spec.root))
     }
 
     /// The parsed tables, in tree order, including unsimulated managers.
@@ -2024,8 +2210,14 @@ impl Rig {
     ///
     /// Calling this twice for the same tick returns the previous result and
     /// does not step: presenting a picture must never advance the solver.
+    /// No landscape is attached: landscape-constrained joints find no ground.
     pub fn advance(&mut self, tick: Tick) -> &[NodeOverride] {
-        self.advance_with_force(tick, &mut |position, _, _| position)
+        self.advance_with_force(
+            tick,
+            &mut |position, _, _| position,
+            &mut |_| None,
+            WorldInputs::default(),
+        )
     }
 
     pub fn advance_with_world_wind(
@@ -2036,49 +2228,76 @@ impl Rig {
     ) -> &[NodeOverride] {
         self.diagnostics
             .retain(|entry| !matches!(entry, Diagnostic::WindEmittersAbsent { .. }));
-        self.advance_with_force(tick, &mut |mut position, mass, dt| {
-            for wind in winds {
-                // Object creation copies the default dynamics id (zero); no
-                // authored id exists in NDNC.
-                let force = wind.force(0, random);
+        self.advance_with_force(
+            tick,
+            &mut |mut position, mass, dt| {
+                for wind in winds {
+                    // Object creation copies the default dynamics id (zero); no
+                    // authored id exists in NDNC.
+                    let force = wind.force(0, random);
 
-                let scale = if mass <= 0. { dt } else { dt / mass };
-                for axis in 0..3 {
-                    position[axis] += force[axis] * scale;
+                    let scale = if mass <= 0. { dt } else { dt / mass };
+                    for axis in 0..3 {
+                        position[axis] += force[axis] * scale;
+                    }
                 }
-            }
-            position
-        })
+                position
+            },
+            &mut |_| None,
+            WorldInputs::default(),
+        )
     }
 
     /// The force pass: for every joint, every force emitter in list order adds
     /// its emitted force (at the joint position) times `dt / mass` (`dt` for a
     /// mass `<= 0`). World, circle and omni winds share it.
+    /// `landscape` answers each landscape-constrained joint's lowest point.
     pub fn advance_with_force_emitters(
         &mut self,
         tick: Tick,
         emitters: &[crate::world::world_wind::ForceEmitter],
         random: &mut crate::particles::random::ParticleRandom<impl Sized>,
+        landscape: &mut dyn FnMut([f32; 3]) -> Option<LandscapeHit>,
+    ) -> &[NodeOverride] {
+        self.advance_with_world_lists(tick, emitters, random, landscape, WorldInputs::default())
+    }
+
+    /// [`Rig::advance_with_force_emitters`] with the world lists, which a
+    /// manager walks only while its world-list switch is on.
+    pub fn advance_with_world_lists(
+        &mut self,
+        tick: Tick,
+        emitters: &[crate::world::world_wind::ForceEmitter],
+        random: &mut crate::particles::random::ParticleRandom<impl Sized>,
+        landscape: &mut dyn FnMut([f32; 3]) -> Option<LandscapeHit>,
+        world: WorldInputs<'_>,
     ) -> &[NodeOverride] {
         self.diagnostics
             .retain(|entry| !matches!(entry, Diagnostic::WindEmittersAbsent { .. }));
-        self.advance_with_force(tick, &mut |mut position, mass, dt| {
-            for emitter in emitters {
-                // Object creation's default dynamics id is 0.
-                let force = emitter.force(position, 0, random);
-                let scale = if mass <= 0. { dt } else { dt / mass };
-                for axis in 0..3 {
-                    position[axis] += force[axis] * scale;
+        self.advance_with_force(
+            tick,
+            &mut |mut position, mass, dt| {
+                for emitter in emitters {
+                    // Object creation's default dynamics id is 0.
+                    let force = emitter.force(position, 0, random);
+                    let scale = if mass <= 0. { dt } else { dt / mass };
+                    for axis in 0..3 {
+                        position[axis] += force[axis] * scale;
+                    }
                 }
-            }
-            position
-        })
+                position
+            },
+            landscape,
+            world,
+        )
     }
 
     fn advance_with_force(
         &mut self,
         tick: Tick,
         force: &mut dyn FnMut([f32; 3], f32, f32) -> [f32; 3],
+        landscape: &mut dyn FnMut([f32; 3]) -> Option<LandscapeHit>,
+        world: WorldInputs<'_>,
     ) -> &[NodeOverride] {
         if self.last_tick == Some(tick.tick) {
             return &self.outputs;
@@ -2090,6 +2309,17 @@ impl Rig {
         if !self.initialized_from_input {
             self.initialize_from_input();
             self.initialized_from_input = true;
+        }
+        // A clone made later this tick copies the joints as the input left
+        // them, before any manager moves them.
+        self.pre_step.clear();
+        for &node in &self.store.node {
+            let node = node as usize;
+            self.pre_step.push(PreStepNode {
+                position: self.skeleton.node_position(node),
+                rotation: self.skeleton.node_rotation(node),
+                local: self.skeleton.local[node],
+            });
         }
         if self.command_serial != tick.command_serial {
             for state in &mut self.managers {
@@ -2106,7 +2336,8 @@ impl Rig {
                 state.blend
             };
             if state.halt_flags_54 == 0 {
-                self.run(index, dt, blend, tick.halted, force);
+                let hidden = index < 64 && (tick.hidden_managers >> index) & 1 != 0;
+                self.run(index, dt, blend, hidden, force, landscape, world);
                 if state.timer != 0.0 {
                     self.managers[index].timer = (state.timer - tick.sync).max(0.0);
                 }
@@ -2139,15 +2370,15 @@ impl Rig {
         for state_index in 0..self.managers.len() {
             let state = self.managers[state_index];
             for joint in state.joints.iter() {
+                // The joints start where the placed model is. Their rest, last
+                // and motion postures stay the model's own, captured when the
+                // rig was made, so a pose playing at that moment is not kept
+                // as the rest.
                 let node = self.store.node[joint] as usize;
                 let position = self.skeleton.world_translation(node);
-                let rotation = self.skeleton.node_rotation(node);
                 self.store.position[joint] = position;
                 self.store.previous[joint] = position;
                 self.store.velocity[joint] = [0.; 3];
-                self.store.last[joint] = rotation;
-                self.store.rest[joint] = rotation;
-                self.store.motion[joint] = rotation;
                 self.store.friction[joint] = 0.;
             }
             let spec = &self.specs[state.spec];
@@ -2207,6 +2438,7 @@ impl Rig {
             + self.skeleton.retained_bytes()
             + self.diagnostics.capacity() * std::mem::size_of::<Diagnostic>()
             + self.outputs.capacity() * std::mem::size_of::<NodeOverride>()
+            + self.pre_step.capacity() * std::mem::size_of::<PreStepNode>()
     }
 
     // -- the solver -------------------------------------------------------
@@ -2228,6 +2460,10 @@ impl Rig {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The run keeps the frame step, the halt, the force pass, the landscape and the world lists separate."
+    )]
     fn run(
         &mut self,
         index: usize,
@@ -2235,6 +2471,8 @@ impl Rig {
         blend: f32,
         halted: bool,
         force: &mut dyn FnMut([f32; 3], f32, f32) -> [f32; 3],
+        landscape: &mut dyn FnMut([f32; 3]) -> Option<LandscapeHit>,
+        world: WorldInputs<'_>,
     ) {
         let state = self.managers[index];
         if dt == 0.0 {
@@ -2259,8 +2497,8 @@ impl Rig {
         for slot in state.groups.iter() {
             self.store.group_hit[slot] = false;
         }
-        let mut hit = self.link_collision(state);
-        hit |= self.point_constraints(state);
+        let mut hit = self.link_collision(state, world);
+        hit |= self.point_constraints(state, landscape, world);
         if state.ik_after_collision {
             self.standard_ik(state, dt, blend, None);
         } else if hit {
@@ -2330,145 +2568,147 @@ impl Rig {
 
     fn internal_force(&mut self, state: ManagerState, dt: f32) {
         let spec = &self.specs[state.spec];
-        for (offset, link) in spec.links.iter().enumerate() {
-            let target = state.joints.start + link.target as usize;
-            self.store.is_target[target] = true;
-            if link.kind > 1 {
-                continue;
-            }
-            let source = state.joints.start + link.source as usize;
-            let rest = self.store.link_rest[state.links.start + offset];
-            let (fixed_source, fixed_target) = (self.store.fixed[source], self.store.fixed[target]);
-            if fixed_source && fixed_target {
-                continue;
-            }
-            let masses = (
-                spec.joints[link.source as usize].mass,
-                spec.joints[link.target as usize].mass,
-            );
-            let spring = if link.kind == 1 {
-                // The spring factor: `mul.s` stiffness * dt.
-                Some(crate::fall_control::ee::mul(link.stiffness, dt))
-            } else {
-                None
-            };
-            let moved = internal_force(
-                (self.store.position[source], self.store.position[target]),
-                (fixed_source, fixed_target),
-                masses,
-                rest,
-                spring,
-            );
-            match moved {
-                Some((source_position, target_position)) => {
-                    self.store.position[source] = source_position;
-                    self.store.position[target] = target_position;
+        // Joint by joint in table order, then that joint's own links in table
+        // order.
+        for source_joint in 0..spec.joints.len() {
+            for (offset, link) in spec.links.iter().enumerate() {
+                if link.source as usize != source_joint {
+                    continue;
                 }
-                None => note_diagnostic(
-                    &mut self.diagnostics,
-                    &mut self.diagnostics_dropped,
-                    Diagnostic::DegenerateLink {
-                        manager: state.node,
-                        link: offset as u32,
-                    },
-                ),
+                let target = state.joints.start + link.target as usize;
+                self.store.is_target[target] = true;
+                if link.kind > 1 {
+                    continue;
+                }
+                let source = state.joints.start + link.source as usize;
+                let rest = self.store.link_rest[state.links.start + offset];
+                let (fixed_source, fixed_target) =
+                    (self.store.fixed[source], self.store.fixed[target]);
+                if fixed_source && fixed_target {
+                    continue;
+                }
+                let masses = (
+                    spec.joints[link.source as usize].mass,
+                    spec.joints[link.target as usize].mass,
+                );
+                let spring = if link.kind == 1 {
+                    // The spring factor: `mul.s` stiffness * dt.
+                    Some(crate::fall_control::ee::mul(link.stiffness, dt))
+                } else {
+                    None
+                };
+                let moved = internal_force(
+                    (self.store.position[source], self.store.position[target]),
+                    (fixed_source, fixed_target),
+                    masses,
+                    rest,
+                    spring,
+                );
+                match moved {
+                    Some((source_position, target_position)) => {
+                        self.store.position[source] = source_position;
+                        self.store.position[target] = target_position;
+                    }
+                    None => note_diagnostic(
+                        &mut self.diagnostics,
+                        &mut self.diagnostics_dropped,
+                        Diagnostic::DegenerateLink {
+                            manager: state.node,
+                            link: offset as u32,
+                        },
+                    ),
+                }
             }
         }
     }
 
-    fn link_collision(&mut self, state: ManagerState) -> bool {
+    fn link_collision(&mut self, state: ManagerState, lists: WorldInputs<'_>) -> bool {
         let mut hit = false;
-        for offset in 0..self.specs[state.spec].links.len() {
-            let link = self.specs[state.spec].links[offset];
-            if link.flags & link_flags::COLLISION == 0 {
-                continue;
-            }
-            if link.flags & link_flags::LOCAL_SPACE != 0 {
-                hit |= self.local_link_collision(state, offset, link);
-                continue;
-            }
-            let source = state.joints.start + link.source as usize;
-            let target = state.joints.start + link.target as usize;
-            let source_node = self.store.node[source] as usize;
-            use crate::{fall_control::ee, vu0};
-            // The source node's world rotation is refreshed from its world
-            // without the pivot; the offset quad turns by that rotation (`vmulax`,
-            // `vmadday`, `vmaddz`) and is added (`vadd.xyz`) to both joint
-            // positions; delta = `vsub.xyz`.
-            let shift = if link.flags & link_flags::OFFSET != 0 {
-                let matrix = self.skeleton.world(source_node);
-                vu0::transform_rows(
-                    &matrix,
-                    [link.offset[0], link.offset[1], link.offset[2], 0.0],
-                )
-            } else {
-                [0.; 3]
-            };
-            let source_point: [f32; 3] = std::array::from_fn(|lane| {
-                vu0::add(self.store.position[source][lane], shift[lane])
-            });
-            let target_point: [f32; 3] = std::array::from_fn(|lane| {
-                vu0::add(self.store.position[target][lane], shift[lane])
-            });
-            let trimmed = link.flags & link_flags::TRIMMED != 0;
-            // span = `add.s` trim start + trim end; ACC = p1 + 0, p1 + delta *
-            // trim start (`vmaddx`); ACC = delta + 0, delta - delta * span
-            // (`vmsubx`).
-            let span = ee::add(link.trim_start, link.trim_end);
-            let mut p1 = source_point;
-            let mut delta = vu0::sub3(target_point, source_point);
-            if trimmed {
-                let whole = delta;
-                p1 = std::array::from_fn(|lane| {
-                    vu0::madd(vu0::add(p1[lane], 0.0), whole[lane], link.trim_start)
-                });
-                delta = std::array::from_fn(|lane| {
-                    vu0::msub(vu0::add(whole[lane], 0.0), whole[lane], span)
-                });
-            }
-            for collider_index in 0..self.specs[state.spec].collisions.len() {
-                let collider = self.specs[state.spec].collisions[collider_index];
-                let matrix = self.skeleton.render_world(collider.node as usize);
-                let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
-                let axis = match collider.kind {
-                    ColliderKind::Capsule { length, .. } => {
-                        scale3(transform_direction(&matrix, CAPSULE_AXIS), length)
-                    }
-                    _ => [0.; 3],
-                };
-                let radius = match collider.kind {
-                    ColliderKind::Capsule { radius, .. } | ColliderKind::Sphere { radius } => {
-                        radius
-                    }
-                    _ => continue,
-                };
-                // `add.s` collider + link radius.
-                let radius = ee::add(radius, link.radius);
-                let capsule = matches!(collider.kind, ColliderKind::Capsule { .. });
-                let Some((unit, t, depth)) =
-                    link_contact(origin, capsule.then_some(axis), p1, delta, radius)
-                else {
+        // Joint by joint in table order, then that joint's own links in table
+        // order.
+        for source_joint in 0..self.specs[state.spec].joints.len() {
+            for offset in 0..self.specs[state.spec].links.len() {
+                let link = self.specs[state.spec].links[offset];
+                if link.source as usize != source_joint || link.flags & link_flags::COLLISION == 0 {
                     continue;
-                };
-                if unit == [0.0; 3] {
-                    note_diagnostic(
-                        &mut self.diagnostics,
-                        &mut self.diagnostics_dropped,
-                        Diagnostic::DegenerateContact {
-                            manager: state.node,
-                            link: offset as u32,
-                        },
-                    );
                 }
-                // `add.s` trim start + t * (`sub.s` 1 - span).
-                let along = if trimmed {
-                    ee::add(link.trim_start, ee::mul(t, ee::sub(1.0, span)))
+                if link.flags & link_flags::LOCAL_SPACE != 0 {
+                    hit |= self.local_link_collision(state, offset, link, lists);
+                    continue;
+                }
+                let source = state.joints.start + link.source as usize;
+                let target = state.joints.start + link.target as usize;
+                let source_node = self.store.node[source] as usize;
+                use crate::{fall_control::ee, vu0};
+                // The source node's world rotation is refreshed from its world
+                // without the pivot; the offset quad turns by that rotation (`vmulax`,
+                // `vmadday`, `vmaddz`).
+                let shift = if link.flags & link_flags::OFFSET != 0 {
+                    let matrix = self.skeleton.world(source_node);
+                    vu0::transform_rows(
+                        &matrix,
+                        [link.offset[0], link.offset[1], link.offset[2], 0.0],
+                    )
                 } else {
-                    t
+                    [0.; 3]
                 };
-                self.apply_contact(source, target, unit, along, depth);
-                self.add_contact_friction(state, source, target, collider.friction);
-                hit = true;
+                let trimmed = link.flags & link_flags::TRIMMED != 0;
+                // span = `add.s` trim start + trim end.
+                let span = ee::add(link.trim_start, link.trim_end);
+                for collider_index in 0..self.link_colliders(state, lists) {
+                    let Some((collider, matrix)) = self.link_collider(state, collider_index, lists)
+                    else {
+                        continue;
+                    };
+                    // Each collider tests the segment the previous contact left.
+                    let (p1, delta) = link_segment(
+                        self.store.position[source],
+                        self.store.position[target],
+                        shift,
+                        &link,
+                        span,
+                    );
+                    let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
+                    let axis = match collider.kind {
+                        ColliderKind::Capsule { length, .. } => {
+                            scale3(transform_direction(&matrix, CAPSULE_AXIS), length)
+                        }
+                        _ => [0.; 3],
+                    };
+                    let radius = match collider.kind {
+                        ColliderKind::Capsule { radius, .. } | ColliderKind::Sphere { radius } => {
+                            radius
+                        }
+                        _ => continue,
+                    };
+                    // `add.s` collider + link radius.
+                    let radius = ee::add(radius, link.radius);
+                    let capsule = matches!(collider.kind, ColliderKind::Capsule { .. });
+                    let Some((unit, t, depth)) =
+                        link_contact(origin, capsule.then_some(axis), p1, delta, radius)
+                    else {
+                        continue;
+                    };
+                    if unit == [0.0; 3] {
+                        note_diagnostic(
+                            &mut self.diagnostics,
+                            &mut self.diagnostics_dropped,
+                            Diagnostic::DegenerateContact {
+                                manager: state.node,
+                                link: offset as u32,
+                            },
+                        );
+                    }
+                    // `add.s` trim start + t * (`sub.s` 1 - span).
+                    let along = if trimmed {
+                        ee::add(link.trim_start, ee::mul(t, ee::sub(1.0, span)))
+                    } else {
+                        t
+                    };
+                    self.apply_contact(source, target, unit, along, depth);
+                    self.add_contact_friction(state, source, target, collider.friction);
+                    hit = true;
+                }
             }
         }
         hit
@@ -2484,6 +2724,7 @@ impl Rig {
         state: ManagerState,
         offset: usize,
         link: tables::LinkSpec,
+        lists: WorldInputs<'_>,
     ) -> bool {
         use crate::{fall_control::ee, vu0};
         let source = state.joints.start + link.source as usize;
@@ -2498,47 +2739,27 @@ impl Rig {
             &self.skeleton.render_world(source_node),
             &world,
         );
-        // The target through the inverse (`vmulax` .. `vmaddw` by 1), plus
-        // the link quad (`vadd.xyz`) when the offset bit is set; the start is
-        // that quad, or vf0.
         let shift = if link.flags & link_flags::OFFSET != 0 {
             link.offset
         } else {
             [0.; 3]
         };
-        let target_position = self.store.position[target];
-        let target_local = vu0::transform_rows(
-            &to_local,
-            [
-                target_position[0],
-                target_position[1],
-                target_position[2],
-                1.0,
-            ],
-        );
-        let target_local: [f32; 3] =
-            std::array::from_fn(|lane| vu0::add(target_local[lane], shift[lane]));
         let trimmed = link.flags & link_flags::TRIMMED != 0;
-        // rest = `sub.s` 1 - (`add.s` trim start + trim end); start = local *
-        // trim start, delta = local * rest (`vmulx`); no start added.
+        // rest = `sub.s` 1 - (`add.s` trim start + trim end).
         let rest = ee::sub(1.0, ee::add(link.trim_start, link.trim_end));
-        let (start, delta) = if trimmed {
-            (
-                target_local.map(|lane| vu0::mul(lane, link.trim_start)),
-                target_local.map(|lane| vu0::mul(lane, rest)),
-            )
-        } else {
-            (shift, target_local)
-        };
         let mut hit = false;
-        for collider_index in 0..self.specs[state.spec].collisions.len() {
-            let collider = self.specs[state.spec].collisions[collider_index];
+        for collider_index in 0..self.link_colliders(state, lists) {
+            let Some((collider, matrix)) = self.link_collider(state, collider_index, lists) else {
+                continue;
+            };
             let (collider_radius, length) = match collider.kind {
                 ColliderKind::Capsule { radius, length } => (radius, Some(length)),
                 ColliderKind::Sphere { radius } => (radius, None),
                 _ => continue,
             };
-            let matrix = self.skeleton.render_world(collider.node as usize);
+            // Each collider tests the segment the previous contact left.
+            let (start, delta) =
+                local_link_segment(self.store.position[target], &to_local, shift, &link, rest);
             let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
             // The local sphere/capsule test: the collider centre through the
             // inverse (`vmaddw` by 1), a capsule axis through its rotation
@@ -2644,154 +2865,206 @@ impl Rig {
         }
     }
 
-    fn point_constraints(&mut self, state: ManagerState) -> bool {
+    fn point_constraints(
+        &mut self,
+        state: ManagerState,
+        landscape: &mut dyn FnMut([f32; 3]) -> Option<LandscapeHit>,
+        lists: WorldInputs<'_>,
+    ) -> bool {
         let mut hit = false;
         for (offset, joint) in state.joints.iter().enumerate() {
             let spec = self.specs[state.spec].joints[offset];
             if spec.fixed {
                 continue;
             }
-            let Some(node) = spec.constraint else {
-                continue;
-            };
-            let Some(collider) = self.specs[state.spec]
-                .constraints
-                .iter()
-                .find(|entry| entry.node == node)
-                .copied()
+            hit |= self.point_constraint(state, joint, spec);
+            if state.world {
+                hit |= self.world_constraints(state, joint, spec.radius, lists.constraints);
+            }
+            // The landscape test sees the position the point constraints left.
+            if spec.flags & joint_flags::LANDSCAPE != 0 {
+                hit |= self.landscape_constraint(state, joint, spec.radius, landscape);
+            }
+        }
+        hit
+    }
+
+    /// A joint's own box or plane constraint.
+    fn point_constraint(
+        &mut self,
+        state: ManagerState,
+        joint: usize,
+        spec: tables::JointSpec,
+    ) -> bool {
+        let Some(node) = spec.constraint else {
+            return false;
+        };
+        let Some(collider) = self.specs[state.spec]
+            .constraints
+            .iter()
+            .find(|entry| entry.node == node)
+            .copied()
+        else {
+            return false;
+        };
+        let matrix = self.skeleton.render_world(node as usize);
+        let position = self.store.position[joint];
+        let Some(corrected) = constraint_correction(collider.kind, &matrix, position, spec.radius)
+        else {
+            return false;
+        };
+        self.store.position[joint] = corrected;
+        // `add.s` joint friction + the constraint's friction.
+        self.store.friction[joint] =
+            crate::fall_control::ee::add(self.store.friction[joint], collider.friction);
+        self.mark_group(state, joint);
+        true
+    }
+
+    /// The world constraint list against one joint, in list order. Each entry
+    /// that moves the joint stores the corrected position and adds the whole
+    /// of its friction.
+    fn world_constraints(
+        &mut self,
+        state: ManagerState,
+        joint: usize,
+        radius: f32,
+        constraints: &[Option<WorldCollider>],
+    ) -> bool {
+        let mut hit = false;
+        for entry in constraints.iter().flatten() {
+            let (spec, position) = (entry.spec, self.store.position[joint]);
+            let Some(corrected) = constraint_correction(spec.kind, &entry.matrix, position, radius)
             else {
                 continue;
             };
-            let matrix = self.skeleton.render_world(node as usize);
-            let position = self.store.position[joint];
-            // The constraint node's inverse world
-            // (`battle_geometry::native_inverse`); the position's w lane is the 1.0
-            // the standard IK stores.
-            let corrected = match collider.kind {
-                ColliderKind::Box { extents } => {
-                    let inverse = crate::world::battle_geometry::native_inverse(&matrix);
-                    let local = crate::vu0::transform_rows(
-                        &inverse,
-                        [position[0], position[1], position[2], 1.0],
-                    );
-                    let Some(corrected) = box_constraint(local, spec.radius, extents) else {
-                        continue;
-                    };
-                    crate::vu0::transform_rows(
-                        &matrix,
-                        [corrected[0], corrected[1], corrected[2], 1.0],
-                    )
-                }
-
-                ColliderKind::Plane => {
-                    let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
-                    let normal = transform_direction(&matrix, CAPSULE_AXIS);
-                    let Some(corrected) = plane_constraint(position, spec.radius, origin, normal)
-                    else {
-                        continue;
-                    };
-                    corrected
-                }
-                ColliderKind::LimitedPlane { limit_x, limit_z } => {
-                    let inverse = crate::world::battle_geometry::native_inverse(&matrix);
-                    let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
-                    let normal = transform_direction(&matrix, CAPSULE_AXIS);
-                    let local = crate::vu0::transform_rows(
-                        &inverse,
-                        [position[0], position[1], position[2], 1.0],
-                    );
-                    let Some(corrected) = limited_plane_constraint(
-                        position,
-                        spec.radius,
-                        origin,
-                        normal,
-                        local,
-                        limit_x,
-                        limit_z,
-                    ) else {
-                        continue;
-                    };
-                    corrected
-                }
-
-                ColliderKind::Capsule { .. }
-                | ColliderKind::Sphere { .. }
-                | ColliderKind::Unsupported { .. } => continue,
-            };
             self.store.position[joint] = corrected;
-            // `add.s` joint friction + the constraint's friction.
+            // `add.s` joint friction + the entry's friction.
             self.store.friction[joint] =
-                crate::fall_control::ee::add(self.store.friction[joint], collider.friction);
+                crate::fall_control::ee::add(self.store.friction[joint], spec.friction);
             self.mark_group(state, joint);
             hit = true;
         }
         hit
     }
 
+    /// How many colliders a link tests: the manager's own collision list, then
+    /// the world collision list while the manager's world switch is on.
+    fn link_colliders(&self, state: ManagerState, lists: WorldInputs<'_>) -> usize {
+        let own = self.specs[state.spec].collisions.len();
+        if state.world {
+            own + lists.collisions.len()
+        } else {
+            own
+        }
+    }
+
+    /// The collider at `index` of [`Rig::link_colliders`] with its node's
+    /// world-with-pivot matrix. `None` is a world-list hole.
+    fn link_collider(
+        &mut self,
+        state: ManagerState,
+        index: usize,
+        lists: WorldInputs<'_>,
+    ) -> Option<(ColliderSpec, Matrix)> {
+        let own = self.specs[state.spec].collisions.len();
+        if index < own {
+            let collider = self.specs[state.spec].collisions[index];
+            let matrix = self.skeleton.render_world(collider.node as usize);
+            return Some((collider, matrix));
+        }
+        let entry = lists.collisions.get(index - own).copied().flatten()?;
+        Some((entry.spec, entry.matrix))
+    }
+
+    /// The landscape arm: the joint's lowest point (y + radius) is tested and,
+    /// on a hit, the joint is lifted to rest one radius above the surface.
+    fn landscape_constraint(
+        &mut self,
+        state: ManagerState,
+        joint: usize,
+        radius: f32,
+        landscape: &mut dyn FnMut([f32; 3]) -> Option<LandscapeHit>,
+    ) -> bool {
+        use crate::fall_control::ee;
+        let [x, y, z] = self.store.position[joint];
+        let Some(contact) = landscape([x, ee::add(y, radius), z]) else {
+            return false;
+        };
+        self.store.position[joint][1] = ee::sub(contact.height, radius);
+        self.store.friction[joint] = ee::add(self.store.friction[joint], contact.friction);
+        self.mark_group(state, joint);
+        true
+    }
+
     fn standard_ik(&mut self, state: ManagerState, dt: f32, blend: f32, groups: Option<Range>) {
         let collision = groups.is_some();
-        for offset in 0..self.specs[state.spec].links.len() {
-            let link = self.specs[state.spec].links[offset];
-            if link.kind != 0 {
-                continue;
-            }
-            let source = state.joints.start + link.source as usize;
-            let target = state.joints.start + link.target as usize;
-            let source_node = self.store.node[source] as usize;
-            let target_node = self.store.node[target] as usize;
-            if self.skeleton.parent(target_node) != Some(source_node as u32) {
-                continue;
-            }
-            if let Some(groups) = groups {
-                let source_hit = self.group_hit(groups, source);
-                let target_hit = self.group_hit(groups, target);
-                if !source_hit && !target_hit {
+        // Joint by joint in table order, then that joint's own links in table
+        // order: a joint with two links settles before the chains under it turn.
+        for source_joint in 0..self.specs[state.spec].joints.len() {
+            for offset in 0..self.specs[state.spec].links.len() {
+                let link = self.specs[state.spec].links[offset];
+                if link.kind != 0 || link.source as usize != source_joint {
                     continue;
                 }
-            }
-            let spec = self.specs[state.spec].joints[link.source as usize];
-            if !collision && spec.flags & joint_flags::RESET_TO_REST != 0 {
-                let rest = self.store.rest[source];
-                self.skeleton.set_rotation(source_node, rest);
-            }
-            // The inverse rotation of the parent's world, transposed
-            // (pextlw/pcpyld) and applied by `vmulax` .. `vmaddw` (x vf0.w = 1) to
-            // the tip's world translation and to the joint position.
-            let parent = self.skeleton.world(source_node);
-            let inverse = crate::vu0::inverse_rotate(&parent);
-            let tip = self.skeleton.world_translation(target_node);
-            let desired = self.store.position[target];
-            let current = crate::vu0::transform_rows(&inverse, [tip[0], tip[1], tip[2], 1.0]);
-            let desired =
-                crate::vu0::transform_rows(&inverse, [desired[0], desired[1], desired[2], 1.0]);
-            if let Some(turn) = ik_turn(current, desired) {
-                // The VU0 product turn (x) posture, then a plain posture
-                // store.
-                let rotation = self.skeleton.node_rotation(source_node);
-                self.skeleton
-                    .set_rotation(source_node, crate::vu0::quaternion_product(turn, rotation));
-            }
-            if collision {
-                continue;
-            }
-            use crate::fall_control::ee;
-            if spec.flags & joint_flags::REST_BLEND != 0 {
-                // `mul.s` rate * dt, `min.s` 1, fast slerp.
-                let from = self.skeleton.node_rotation(source_node);
-                let to = self.store.rest[source];
-                let amount = ee::mul(spec.rest_rate, dt).min(1.0);
-                self.skeleton
-                    .set_rotation(source_node, fast_slerp(from, to, amount));
-            }
-            // blend `c.le.s` eps, `mul.s` blend * motion rate `c.le.s` eps,
-            // `mul.s` that * dt, `min.s` 1, fast slerp.
-            let rate = ee::mul(blend, spec.motion_rate);
-            if !ee::le(blend, RATE_EPSILON) && !ee::le(rate, RATE_EPSILON) {
-                let from = self.skeleton.node_rotation(source_node);
-                let to = self.store.motion[source];
-                let amount = ee::mul(rate, dt).min(1.0);
-                self.skeleton
-                    .set_rotation(source_node, fast_slerp(from, to, amount));
+                let source = state.joints.start + link.source as usize;
+                let target = state.joints.start + link.target as usize;
+                let source_node = self.store.node[source] as usize;
+                let target_node = self.store.node[target] as usize;
+                if self.skeleton.parent(target_node) != Some(source_node as u32) {
+                    continue;
+                }
+                if let Some(groups) = groups {
+                    let source_hit = self.group_hit(groups, source);
+                    let target_hit = self.group_hit(groups, target);
+                    if !source_hit && !target_hit {
+                        continue;
+                    }
+                }
+                let spec = self.specs[state.spec].joints[link.source as usize];
+                if !collision && spec.flags & joint_flags::RESET_TO_REST != 0 {
+                    let rest = self.store.rest[source];
+                    self.skeleton.set_rotation(source_node, rest);
+                }
+                // The inverse rotation of the parent's world, transposed
+                // (pextlw/pcpyld) and applied by `vmulax` .. `vmaddw` (x vf0.w = 1) to
+                // the tip's world translation and to the joint position.
+                let parent = self.skeleton.world(source_node);
+                let inverse = crate::vu0::inverse_rotate(&parent);
+                let tip = self.skeleton.world_translation(target_node);
+                let desired = self.store.position[target];
+                let current = crate::vu0::transform_rows(&inverse, [tip[0], tip[1], tip[2], 1.0]);
+                let desired =
+                    crate::vu0::transform_rows(&inverse, [desired[0], desired[1], desired[2], 1.0]);
+                if let Some(turn) = ik_turn(current, desired) {
+                    // The VU0 product turn (x) posture, then a plain posture
+                    // store.
+                    let rotation = self.skeleton.node_rotation(source_node);
+                    self.skeleton
+                        .set_rotation(source_node, crate::vu0::quaternion_product(turn, rotation));
+                }
+                if collision {
+                    continue;
+                }
+                use crate::fall_control::ee;
+                if spec.flags & joint_flags::REST_BLEND != 0 {
+                    // `mul.s` rate * dt, `min.s` 1, fast slerp.
+                    let from = self.skeleton.node_rotation(source_node);
+                    let to = self.store.rest[source];
+                    let amount = ee::mul(spec.rest_rate, dt).min(1.0);
+                    self.skeleton
+                        .set_rotation(source_node, fast_slerp(from, to, amount));
+                }
+                // blend `c.le.s` eps, `mul.s` blend * motion rate `c.le.s` eps,
+                // `mul.s` that * dt, `min.s` 1, fast slerp.
+                let rate = ee::mul(blend, spec.motion_rate);
+                if !ee::le(blend, RATE_EPSILON) && !ee::le(rate, RATE_EPSILON) {
+                    let from = self.skeleton.node_rotation(source_node);
+                    let to = self.store.motion[source];
+                    let amount = ee::mul(rate, dt).min(1.0);
+                    self.skeleton
+                        .set_rotation(source_node, fast_slerp(from, to, amount));
+                }
             }
         }
         for joint in state.joints.iter() {
@@ -2864,6 +3137,98 @@ impl Rig {
     }
 }
 
+/// A link's world segment from its joints' positions, each moved by the
+/// offset `shift` (`vadd.xyz`); delta = `vsub.xyz`. A trimmed link: ACC = p1 +
+/// 0, p1 + delta * trim start (`vmaddx`); ACC = delta + 0, delta - delta *
+/// span (`vmsubx`).
+fn link_segment(
+    source: [f32; 3],
+    target: [f32; 3],
+    shift: [f32; 3],
+    link: &tables::LinkSpec,
+    span: f32,
+) -> ([f32; 3], [f32; 3]) {
+    use crate::vu0;
+    let source_point: [f32; 3] = std::array::from_fn(|lane| vu0::add(source[lane], shift[lane]));
+    let target_point: [f32; 3] = std::array::from_fn(|lane| vu0::add(target[lane], shift[lane]));
+    let mut p1 = source_point;
+    let mut delta = vu0::sub3(target_point, source_point);
+    if link.flags & link_flags::TRIMMED != 0 {
+        let whole = delta;
+        p1 = std::array::from_fn(|lane| {
+            vu0::madd(vu0::add(p1[lane], 0.0), whole[lane], link.trim_start)
+        });
+        delta =
+            std::array::from_fn(|lane| vu0::msub(vu0::add(whole[lane], 0.0), whole[lane], span));
+    }
+    (p1, delta)
+}
+
+/// A local-space link's segment: the target joint through the source node's
+/// inverse (`vmulax` .. `vmaddw` by 1), plus the link quad (`vadd.xyz`) when
+/// the offset bit is set; the start is that quad, or vf0. A trimmed link
+/// starts at local * trim start with delta = local * rest (`vmulx`).
+fn local_link_segment(
+    target: [f32; 3],
+    to_local: &Matrix,
+    shift: [f32; 3],
+    link: &tables::LinkSpec,
+    rest: f32,
+) -> ([f32; 3], [f32; 3]) {
+    use crate::vu0;
+    let local = vu0::transform_rows(to_local, [target[0], target[1], target[2], 1.0]);
+    let local: [f32; 3] = std::array::from_fn(|lane| vu0::add(local[lane], shift[lane]));
+    if link.flags & link_flags::TRIMMED != 0 {
+        (
+            local.map(|lane| vu0::mul(lane, link.trim_start)),
+            local.map(|lane| vu0::mul(lane, rest)),
+        )
+    } else {
+        (shift, local)
+    }
+}
+
+/// A box, plane or limited-plane constraint's correction of a joint of
+/// `radius` at `position`, in the constraint node's world-with-pivot
+/// `matrix`. The box and limited plane read the node's inverse world
+/// (`battle_geometry::native_inverse`), the position's w lane the 1.0 the
+/// standard IK stores. `None` leaves the joint where it is.
+fn constraint_correction(
+    kind: ColliderKind,
+    matrix: &Matrix,
+    position: [f32; 3],
+    radius: f32,
+) -> Option<[f32; 3]> {
+    match kind {
+        ColliderKind::Box { extents } => {
+            let inverse = crate::world::battle_geometry::native_inverse(matrix);
+            let local =
+                crate::vu0::transform_rows(&inverse, [position[0], position[1], position[2], 1.0]);
+            let corrected = box_constraint(local, radius, extents)?;
+            Some(crate::vu0::transform_rows(
+                matrix,
+                [corrected[0], corrected[1], corrected[2], 1.0],
+            ))
+        }
+        ColliderKind::Plane => {
+            let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
+            let normal = transform_direction(matrix, CAPSULE_AXIS);
+            plane_constraint(position, radius, origin, normal)
+        }
+        ColliderKind::LimitedPlane { limit_x, limit_z } => {
+            let inverse = crate::world::battle_geometry::native_inverse(matrix);
+            let origin = [matrix[0][3], matrix[1][3], matrix[2][3]];
+            let normal = transform_direction(matrix, CAPSULE_AXIS);
+            let local =
+                crate::vu0::transform_rows(&inverse, [position[0], position[1], position[2], 1.0]);
+            limited_plane_constraint(position, radius, origin, normal, local, limit_x, limit_z)
+        }
+        ColliderKind::Capsule { .. }
+        | ColliderKind::Sphere { .. }
+        | ColliderKind::Unsupported { .. } => None,
+    }
+}
+
 fn collider_node_type(collider: &ColliderSpec) -> u8 {
     match collider.kind {
         ColliderKind::Capsule { .. } => tables::CAPSULE_NODE_TYPE,
@@ -2909,3 +3274,15 @@ pub fn rig_from_tree<'a>(
     let specs = tables::parse(tree, segments, limits)?;
     Rig::new(specs, skeleton, locked_root)
 }
+
+#[cfg(test)]
+#[path = "../tests/unit/dynamics/fresh_clone_tests.rs"]
+mod fresh_clone_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/dynamics/owner_halt_tests.rs"]
+mod owner_halt_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/dynamics/root_quaternion_memo_tests.rs"]
+mod root_quaternion_memo_tests;

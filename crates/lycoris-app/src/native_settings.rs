@@ -20,11 +20,7 @@ use std::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NativeSettingsPicker {
-    BootIso,
-    BootFolder,
     AlternateAudioIso,
-    SecondVoiceIso,
-    SecondVoiceFolder,
     MessageFont,
 }
 
@@ -63,7 +59,6 @@ pub(crate) struct NativeSettingsContext<'a> {
     pub source: Option<&'a Path>,
     pub audio_devices: &'a [String],
     pub audio_output_status: Option<&'a str>,
-    pub source_selection_enabled: bool,
     pub pending_restart: &'a [SettingId],
     pub available_font_cuts: &'a [lycoris_render::font_glyphs::TektonCut],
     pub active_audio_language: Option<crate::audio_language::AudioLanguage>,
@@ -92,7 +87,6 @@ impl Default for NativeSettingsContext<'_> {
             source: None,
             audio_devices: &[],
             audio_output_status: None,
-            source_selection_enabled: false,
             pending_restart: &[],
             available_font_cuts: &[],
             active_audio_language: None,
@@ -117,8 +111,10 @@ pub(crate) enum Page {
     Top,
     Category(Category),
     Option(OptionId),
+    /// An output device list: track 1 is the main mix, 2 to 4 the
+    /// recording tracks.
     AudioOutputs {
-        second: bool,
+        track: u8,
     },
     /// The game's pad controls; players capture straight away, Developer opens details.
     SimpleBindings {
@@ -137,9 +133,7 @@ pub(crate) enum Page {
     Calibration,
     ControllerDetails,
     MessageText,
-    Startup,
     Recording,
-    AdvancedApplication,
 }
 impl Page {
     /// Pages drawn as the game's settings windows.
@@ -156,7 +150,7 @@ impl Page {
     }
     fn title(&self) -> String {
         match self {
-            Self::AudioOutputs { .. } => "Second Output",
+            Self::AudioOutputs { track } => return format!("Track {track} Output"),
             Self::SimpleBindings { .. } => return words::text("button_mapping.title"),
             Self::AdvancedControls => "Advanced Controls",
             Self::AdvancedGroups => "Context Bindings",
@@ -166,9 +160,7 @@ impl Page {
             Self::Calibration => "Calibration",
             Self::ControllerDetails => "Input Test",
             Self::MessageText => "Font Details",
-            Self::Startup => "Startup",
             Self::Recording => "Recording",
-            Self::AdvancedApplication => "Playback",
             Self::Top | Self::Category(_) | Self::Option(_) => "",
         }
         .into()
@@ -607,10 +599,16 @@ impl NativeSettings {
             Page::Category(category) => NativeView {
                 kind: WindowKind::Top,
                 title: category.label(),
-                rows: screens::category_rows(*category, session, devices, context.source.is_some())
-                    .into_iter()
-                    .map(|row| label_row(row.label))
-                    .collect(),
+                rows: screens::category_rows(
+                    *category,
+                    session,
+                    devices,
+                    context.source.is_some(),
+                    context.english_voice_available && context.japanese_voice_available,
+                )
+                .into_iter()
+                .map(|row| label_row(row.label))
+                .collect(),
                 end: false,
                 selected: None,
                 room: None,
@@ -749,7 +747,7 @@ pub(crate) enum RowAction {
     Page(Page),
     Picker(NativeSettingsPicker),
     AudioOutput {
-        second: bool,
+        track: u8,
         name: Option<String>,
     },
     Binding(crate::game_settings::ControlsBindingRow),
@@ -775,9 +773,7 @@ pub(crate) enum RowAction {
     },
     ResetBindings(Option<crate::game_actions::ActionGroup>),
     ChooseBasePreset,
-    ClearRememberedSource,
     ClearAlternateSource,
-    ClearSecondVoice,
     ClearFont,
     /// Change Game's window: unload the game, or go back to Settings.
     ChangeGame,
@@ -854,10 +850,6 @@ fn path_label(path: Option<&Path>) -> String {
     })
     .unwrap_or_else(|| "None".into())
 }
-fn path_help(path: Option<&Path>, empty: &str) -> String {
-    path.map(|p| p.display().to_string())
-        .unwrap_or_else(|| empty.into())
-}
 
 impl NativeSettings {
     fn rows(
@@ -914,44 +906,41 @@ impl NativeSettings {
                 ]
             }
             Page::Top | Page::Category(_) | Page::Option(_) => Vec::new(),
-            Page::AudioOutputs { second } => {
-                let current = if *second {
-                    &app.audio.device_2
-                } else {
+            Page::AudioOutputs { track } => {
+                let main = *track == 1;
+                let current = if main {
                     &app.audio.device
+                } else {
+                    &app.audio.track_devices[usize::from(*track - 2)]
                 };
                 let mut result = vec![Row::command(
-                    if *second {
-                        "No Playback Device"
-                    } else {
-                        "System Default"
-                    },
+                    if main { "System Default" } else { "Off" },
                     if current.is_none() { "Selected" } else { "" },
-                    if *second {
-                        "Lane two is rendered for recording and is not played through a device."
-                    } else {
-                        "Use the system's default output."
-                    },
+                    "",
                     RowAction::AudioOutput {
-                        second: *second,
+                        track: *track,
                         name: None,
                     },
                 )];
                 for name in context.audio_devices {
+                    // A device another track plays on says which.
+                    let other = (2..)
+                        .zip(&app.audio.track_devices)
+                        .map(|(other, device)| (other, device.as_ref()))
+                        .chain([(1, app.audio.device.as_ref())])
+                        .find(|(other, device)| *other != *track && *device == Some(name));
                     result.push(Row::command(
                         name,
                         if current.as_ref() == Some(name) {
-                            "Selected"
+                            "Selected".to_owned()
+                        } else if let Some((other, _)) = other {
+                            format!("Track {other}")
                         } else {
-                            ""
+                            String::new()
                         },
-                        if *second {
-                            "Select this configured endpoint for the next game session."
-                        } else {
-                            "Play sound through this device."
-                        },
+                        "",
                         RowAction::AudioOutput {
-                            second: *second,
+                            track: *track,
                             name: Some(name.clone()),
                         },
                     ));
@@ -1159,97 +1148,36 @@ impl NativeSettings {
                 rows[4].enabled = context.message_font_supported && app.message_font.path.is_some();
                 rows
             }
-            Page::Startup => {
-                let mut rows = vec![
-                    Row::setting(
-                        "Remember Game Source",
-                        on_off(game.remember_boot_source),
-                        "Remember the configured ISO or extracted folder for the next boot. It does not replace the current game session.",
-                        "Startup",
-                        SettingId::RememberGameSource,
-                    ),
-                    Row::command(
-                        "Remembered Source",
-                        path_label(game.boot_source.as_deref()),
-                        &path_help(
-                            game.boot_source.as_deref(),
-                            "No game source is currently remembered.",
-                        ),
-                        RowAction::Unsupported,
-                    ),
-                    Row::command(
-                        "Choose Game ISO",
-                        "Browse",
-                        "Select the game ISO to remember for a future boot. The active session keeps its existing source.",
-                        RowAction::Picker(NativeSettingsPicker::BootIso),
-                    ),
-                    Row::command(
-                        "Choose Game Folder",
-                        "Browse",
-                        "Select extracted game data to remember for a future boot. The active session keeps its existing source.",
-                        RowAction::Picker(NativeSettingsPicker::BootFolder),
-                    ),
-                    Row::command(
-                        "Clear Remembered Source",
-                        "Clear",
-                        "Forget the startup source reference. Game data and saves are not deleted.",
-                        RowAction::ClearRememberedSource,
-                    ),
-                ];
-                rows[2].enabled = context.source_selection_enabled;
-                rows[3].enabled = context.source_selection_enabled;
+            Page::Recording => {
+                let device = |device: Option<&String>, none: &str| {
+                    device.map_or_else(|| none.to_owned(), Clone::clone)
+                };
+                let mut rows = vec![Row::page(
+                    "Track 1: Main",
+                    device(app.audio.device.as_ref(), "System Default"),
+                    "",
+                    Page::AudioOutputs { track: 1 },
+                )];
+                for ((track, mix), output) in (2..)
+                    .zip(crate::audio_language::TrackMix::ALL)
+                    .zip(&app.audio.track_devices)
+                {
+                    rows.push(Row::page(
+                        &format!("Track {track}: {}", mix.label()),
+                        device(output.as_ref(), "Off"),
+                        "",
+                        Page::AudioOutputs { track },
+                    ));
+                }
+                rows.push(Row::setting(
+                    "Wait for All Voices",
+                    on_off(app.audio.wait_all_voices),
+                    "",
+                    "Recording",
+                    SettingId::WaitAllVoices,
+                ));
                 rows
             }
-            Page::Recording => vec![
-                Row::setting(
-                    "Second Audio Track",
-                    on_off(app.audio.second_track),
-                    "Record a second mix with the other language's voices on the second output device. Applies at the next session.",
-                    "Recording",
-                    SettingId::SecondAudioTrack,
-                ),
-                Row::command(
-                    "Second Voice Source ISO",
-                    path_label(app.audio.voice_source_2.as_deref()),
-                    "Used when Second Audio Track is on: the other release's ISO for the second track's voices. Separate from primary Audio Language.",
-                    RowAction::Picker(NativeSettingsPicker::SecondVoiceIso),
-                ),
-                Row::command(
-                    "Second Voice Folder",
-                    "Browse",
-                    "Used when Second Audio Track is on: extracted data for the second track's voices. Only supported dialogue clips are rendered on it.",
-                    RowAction::Picker(NativeSettingsPicker::SecondVoiceFolder),
-                ),
-                Row::page(
-                    "Second Output Device",
-                    app.audio
-                        .device_2
-                        .as_deref()
-                        .unwrap_or("No playback device"),
-                    "Used when Second Audio Track is on: the device that plays the second track. Without one it is rendered but not played.",
-                    Page::AudioOutputs { second: true },
-                ),
-                Row::setting(
-                    "Dual Voice Wait",
-                    on_off(app.audio.dual_voice_wait),
-                    "Used when Second Audio Track is on: wait for both voice clips before a voiced page advances. This changes dialogue timing.",
-                    "Recording",
-                    SettingId::DualVoiceWait,
-                ),
-                Row::command(
-                    "Clear Second Voice Source",
-                    "Clear",
-                    "Forget the second voice source without changing the primary Audio Language preference.",
-                    RowAction::ClearSecondVoice,
-                ),
-            ],
-            Page::AdvancedApplication => vec![Row::setting(
-                "Preload Trigger Map",
-                on_off(app.preload_trigger_map),
-                "Viewer preference: attach a triggering map before a viewer event starts. Game mode follows its native field-map lifecycle.",
-                "Viewer",
-                SettingId::PreloadTriggerMap,
-            )],
         }
     }
 }
@@ -2128,12 +2056,16 @@ impl NativeSettings {
                 }
             }
             Page::Category(category) => {
-                let Some(entry) =
-                    screens::category_rows(*category, session, devices, context.source.is_some())
-                        .into_iter()
-                        .nth(index)
-                        .map(|row| row.entry)
-                else {
+                let Some(entry) = screens::category_rows(
+                    *category,
+                    session,
+                    devices,
+                    context.source.is_some(),
+                    context.english_voice_available && context.japanese_voice_available,
+                )
+                .into_iter()
+                .nth(index)
+                .map(|row| row.entry) else {
                     return;
                 };
                 match entry {
@@ -2811,18 +2743,8 @@ impl NativeSettings {
                         &[0, 1, 2, 4, 8],
                         direction,
                     ),
-                    SettingId::RememberGameSource => {
-                        game.remember_boot_source = !game.remember_boot_source;
-                        if game.remember_boot_source && game.boot_source.is_none() {
-                            game.boot_source = context.source.map(Path::to_path_buf);
-                        }
-                    }
-                    SettingId::SecondAudioTrack => app.audio.second_track = !app.audio.second_track,
-                    SettingId::DualVoiceWait => {
-                        app.audio.dual_voice_wait = !app.audio.dual_voice_wait
-                    }
-                    SettingId::PreloadTriggerMap => {
-                        app.preload_trigger_map = !app.preload_trigger_map
+                    SettingId::WaitAllVoices => {
+                        app.audio.wait_all_voices = !app.audio.wait_all_voices
                     }
                     _ => edited = false,
                 }
@@ -2874,14 +2796,14 @@ impl NativeSettings {
                 self.input_armed = false;
                 sound(actions, MenuSound::Confirm);
             }
-            RowAction::AudioOutput { second, name } if confirm => {
-                if *second {
-                    session.draft.app.audio.device_2 = name.clone();
-                    changed(session, actions, SettingId::SecondAudioOutput);
-                } else {
+            RowAction::AudioOutput { track, name } if confirm => {
+                if *track == 1 {
                     session.draft.game.audio_device = name.clone();
                     session.draft.app.audio.device = name.clone();
                     changed(session, actions, SettingId::AudioOutput);
+                } else {
+                    session.draft.app.audio.track_devices[usize::from(*track - 2)] = name.clone();
+                    changed(session, actions, SettingId::RecordingTracks);
                 }
                 self.nested.pop();
                 self.input_armed = false;
@@ -2968,13 +2890,6 @@ impl NativeSettings {
                 self.input_armed = false;
                 sound(actions, MenuSound::Confirm);
             }
-            RowAction::ClearRememberedSource if confirm => {
-                session.draft.game.remember_boot_source = false;
-                session.draft.game.boot_source = None;
-                changed(session, actions, SettingId::RememberGameSource);
-                changed(session, actions, SettingId::BootSource);
-                sound(actions, MenuSound::Confirm);
-            }
             RowAction::ChangeGame if confirm => {
                 actions.push(NativeSettingsAction::ChangeGame);
                 sound(actions, MenuSound::Confirm);
@@ -3023,11 +2938,6 @@ impl NativeSettings {
                 audio.voice_mix = crate::audio_language::VoiceMix::Whole;
                 changed(session, actions, SettingId::AudioLanguage);
                 changed(session, actions, SettingId::AlternateAudioSource);
-                sound(actions, MenuSound::Confirm);
-            }
-            RowAction::ClearSecondVoice if confirm => {
-                session.draft.app.audio.voice_source_2 = None;
-                changed(session, actions, SettingId::SecondVoiceSource);
                 sound(actions, MenuSound::Confirm);
             }
             RowAction::ClearFont if confirm => {
@@ -3344,7 +3254,7 @@ mod tests {
     fn change_game_shows_only_with_a_game_loaded() {
         let session = session();
         let listed = |loaded| {
-            screens::category_rows(screens::Category::Game, &session, &[], loaded)
+            screens::category_rows(screens::Category::Game, &session, &[], loaded, false)
                 .iter()
                 .any(|row| matches!(row.entry, screens::Entry::Option(OptionId::ChangeGame)))
         };
@@ -3376,7 +3286,7 @@ mod tests {
         let session = session();
         for loaded in [false, true] {
             assert!(
-                screens::category_rows(screens::Category::Game, &session, &[], loaded)
+                screens::category_rows(screens::Category::Game, &session, &[], loaded, false)
                     .iter()
                     .any(|row| matches!(row.entry, screens::Entry::Option(OptionId::Mods)))
             );
@@ -3422,7 +3332,8 @@ mod tests {
     fn restore_defaults_is_last_and_a_settings_window() {
         let session = session();
         for loaded in [false, true] {
-            let rows = screens::category_rows(screens::Category::Game, &session, &[], loaded);
+            let rows =
+                screens::category_rows(screens::Category::Game, &session, &[], loaded, false);
             assert!(matches!(
                 rows.last().map(|row| &row.entry),
                 Some(screens::Entry::Option(OptionId::RestoreDefaults))
@@ -3504,48 +3415,87 @@ mod tests {
         assert!(session.draft.game.battle_camera_homing);
         assert_eq!(applied.edited, vec![SettingId::BattleCamera]);
     }
-    /// Recording opens on the Second Audio Track switch; each press flips it,
-    /// edits only that preference and keeps the stored second source.
+    /// Recording lists the main track's device, each recording track's
+    /// device (Off until one is chosen) and Wait for All Voices. Choosing a
+    /// device for a track edits only the recording tracks.
     #[test]
-    fn second_audio_track_is_the_first_recording_row_and_toggles() {
+    fn recording_lists_each_track_device_and_the_wait() {
         let mut menu = NativeSettings::new();
         let mut session = session();
-        session.draft.app.audio.voice_source_2 = Some(std::path::PathBuf::from("second.iso"));
         let mut controls = ControlsEditor::new();
-        let context = NativeSettingsContext::default();
+        let devices = ["Speakers".to_owned(), "CABLE-A Input".to_owned()];
+        let context = NativeSettingsContext {
+            audio_devices: &devices,
+            ..NativeSettingsContext::default()
+        };
         menu.push_page(Page::Recording);
         let rows = menu.rows(&session, &controls, &[], &context);
         assert!(rows.len() <= PAGE_ROWS);
-        assert_eq!(rows[0].label, "Second Audio Track");
-        assert_eq!(rows[0].value, "Off");
-        assert!(matches!(
-            rows[0].action,
-            RowAction::Setting(SettingId::SecondAudioTrack)
-        ));
-        for (expected, value) in [(true, "On"), (false, "Off")] {
-            let rows = menu.rows(&session, &controls, &[], &context);
-            let mut actions = Vec::new();
-            menu.activate_row(
-                &rows[0],
-                1,
-                &mut session,
-                &mut controls,
-                &[],
-                &context,
-                true,
-                &mut actions,
-            );
-            assert_eq!(session.draft.app.audio.second_track, expected);
-            assert_eq!(edits(&actions), vec![SettingId::SecondAudioTrack]);
-            assert_eq!(
-                menu.rows(&session, &controls, &[], &context)[0].value,
-                value
-            );
-        }
+        let labels: Vec<_> = rows.iter().map(|row| row.label.as_str()).collect();
         assert_eq!(
-            session.draft.app.audio.voice_source_2.as_deref(),
-            Some(std::path::Path::new("second.iso"))
+            labels,
+            [
+                "Track 1: Main",
+                "Track 2: Japanese",
+                "Track 3: Mixed",
+                "Track 4: Mixed-Inverse",
+                "Wait for All Voices",
+            ]
         );
+        assert_eq!(rows[2].value, "Off");
+        assert!(matches!(
+            rows[2].action,
+            RowAction::Page(Page::AudioOutputs { track: 3 })
+        ));
+
+        menu.push_page(Page::AudioOutputs { track: 3 });
+        let outputs = menu.rows(&session, &controls, &[], &context);
+        assert_eq!(outputs[0].label, "Off");
+        assert_eq!(outputs[0].value, "Selected");
+        let mut actions = Vec::new();
+        menu.activate_row(
+            &outputs[2],
+            0,
+            &mut session,
+            &mut controls,
+            &[],
+            &context,
+            true,
+            &mut actions,
+        );
+        assert_eq!(
+            session.draft.app.audio.track_devices,
+            [None, Some("CABLE-A Input".to_owned()), None]
+        );
+        assert_eq!(edits(&actions), vec![SettingId::RecordingTracks]);
+        assert_eq!(menu.current().page, Page::Recording);
+        assert_eq!(
+            menu.rows(&session, &controls, &[], &context)[2].value,
+            "CABLE-A Input"
+        );
+
+        // Another track's list names the device track 3 took.
+        menu.push_page(Page::AudioOutputs { track: 2 });
+        assert_eq!(
+            menu.rows(&session, &controls, &[], &context)[2].value,
+            "Track 3"
+        );
+        menu.nested.pop();
+
+        let rows = menu.rows(&session, &controls, &[], &context);
+        let mut actions = Vec::new();
+        menu.activate_row(
+            &rows[4],
+            1,
+            &mut session,
+            &mut controls,
+            &[],
+            &context,
+            true,
+            &mut actions,
+        );
+        assert!(session.draft.app.audio.wait_all_voices);
+        assert_eq!(edits(&actions), vec![SettingId::WaitAllVoices]);
     }
     #[test]
     fn fixed_escape_can_leave_a_waiting_controller_but_end_cannot() {
@@ -3906,8 +3856,14 @@ mod tests {
             "Back returns to the row the window came from"
         );
         // Aspect Ratio, Movie Aspect Ratio, Display Mode, Resolution,
-        // Anti-Aliasing, then Texture Quality.
-        assert_eq!(harness.menu.current().focus, Focus::Row(5));
+        // Anti-Aliasing, then Texture Quality. Apple platforms have no Display
+        // Mode row.
+        let texture_quality = if crate::game_settings::WINDOW_MODE_SETTING {
+            5
+        } else {
+            4
+        };
+        assert_eq!(harness.menu.current().focus, Focus::Row(texture_quality));
     }
     #[test]
     fn held_input_guard_is_silent_and_capture_still_has_cancel_recovery() {

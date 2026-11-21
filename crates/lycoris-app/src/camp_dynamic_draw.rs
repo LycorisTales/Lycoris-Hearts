@@ -643,13 +643,47 @@ pub(crate) fn draw_laid_with_local(
     plate: &paf::Paf,
     index: usize,
     anchor: [i16; 2],
-    mut laid: LaidPage,
+    laid: LaidPage,
     key: u64,
     message_colour: Option<u32>,
 
     bank: usize,
     sequence: &mut u32,
     diagnostics: &mut Vec<String>,
+) -> io::Result<usize> {
+    draw_laid_with(
+        items,
+        images,
+        plate,
+        index,
+        anchor,
+        laid,
+        message_colour,
+        bank,
+        sequence,
+        diagnostics,
+        |laid| {
+            let slots = page_slots(laid, laid.drawn, bank);
+            build_atlases(font, local_tiles, &slots, key, raster)
+        },
+    )
+}
+
+/// [`draw_laid_with_local`] with the atlases `atlases` gives for the placed
+/// page.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_laid_with(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    plate: &paf::Paf,
+    index: usize,
+    anchor: [i16; 2],
+    mut laid: LaidPage,
+    message_colour: Option<u32>,
+    bank: usize,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+    atlases: impl FnOnce(&LaidPage) -> io::Result<(text_layout::AtlasSet, Vec<OverlayImage>)>,
 ) -> io::Result<usize> {
     let prims = primitives(plate);
     let Some(primitive) = prims.get(index) else {
@@ -662,8 +696,7 @@ pub(crate) fn draw_laid_with_local(
     let shift = number_law::reflect_sprite_shift(&laid, origin, number_law::MSG_ALIGN_OFFSET_X);
     lycoris_engine::message::window::translate_page(&mut laid, shift);
 
-    let slots = page_slots(&laid, laid.drawn, bank);
-    let (atlases, uploads) = build_atlases(font, local_tiles, &slots, key, raster)?;
+    let (atlases, uploads) = atlases(&laid)?;
     for image in uploads {
         if !images.iter().any(|held| held.key == image.key) {
             images.push(image);

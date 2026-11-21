@@ -553,7 +553,7 @@ impl CampUseGeometry {
         warning: bool,
     ) -> io::Result<Self> {
         let mut tracks = Vec::new();
-        for id in [250, 252, 254, 256, 258, 260, 262, 136, 92, 94, 458]
+        for id in [250, 252, 256, 258, 260, 262, 136, 92, 94, 458]
             .into_iter()
             .chain(
                 battle
@@ -812,6 +812,7 @@ pub struct BattleCampTarget {
     pub actor: Option<ActorId>,
     pub character: u32,
     pub instance: u16,
+    /// For an enemy, the record variant its name row is matched with.
     pub model_variant: u8,
     pub enemy: bool,
 }
@@ -965,13 +966,8 @@ impl CampItemUse {
             let setup = if target.enemy { 490 } else { 252 };
             let mut window = CampPafWindow::with_setup(setup, geometry.member(setup), sync)
                 .ok_or_else(|| unsupported("battle Camp Use card Setup is absent"))?;
-            let entry = if target.enemy {
-                492
-            } else if eligible {
-                254
-            } else {
-                256
-            };
+            // An item-use card always takes the immediate entry.
+            let entry = if target.enemy { 492 } else { 256 };
             if !window.play(entry, geometry.member(entry), true, sync) {
                 return Err(unsupported("battle Camp Use card entry is absent"));
             }
@@ -1102,8 +1098,8 @@ impl CampItemUse {
                 .ok_or_else(|| unsupported("Camp Use card Setup lifecycle is absent"))?;
             // The card's validity byte.
             let eligible = valid[slot];
-            let entry = if eligible { 254 } else { 256 };
-            if !window.play(entry, geometry.member(entry), true, sync) {
+            // An item-use card always takes the immediate entry.
+            if !window.play(256, geometry.member(256), true, sync) {
                 return Err(unsupported("Camp Use card entry lifecycle is absent"));
             }
             let anchor = geometry
@@ -2188,7 +2184,8 @@ impl World {
                     actor: Some(target.actor),
                     character: target.order.character,
                     instance: target.order.instance as u16,
-                    model_variant: target.order.flags.model_variant(),
+                    // The enemy's name row is chosen by its record variant.
+                    model_variant: target.order.flags.enemy_variant(),
                     enemy: true,
                 },
                 CampUseLife {

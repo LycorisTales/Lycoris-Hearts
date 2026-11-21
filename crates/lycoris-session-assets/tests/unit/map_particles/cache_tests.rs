@@ -246,17 +246,14 @@ fn static_particle_root_store_moves_birth_and_follow_frames_without_accumulating
         ParticleVisibilityNode {
             name: root_name,
             parent: None,
-            accepts_named_visibility: true,
         },
         ParticleVisibilityNode {
             name: [0; 16],
             parent: Some(0),
-            accepts_named_visibility: true,
         },
         ParticleVisibilityNode {
             name: [0; 16],
             parent: None,
-            accepts_named_visibility: true,
         },
     ];
     pack.tree[0].node_index = 1;

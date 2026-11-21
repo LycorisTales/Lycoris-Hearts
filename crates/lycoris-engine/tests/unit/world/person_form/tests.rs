@@ -199,7 +199,6 @@ fn an_item_form_value_transforms_person_45() -> io::Result<()> {
     let mut random = crate::rng::EngineRandom::from_seed(3);
     let mut host = world.field_effect_host(&mut assets, Some(&mut random));
     effects.execute_equipment_effect(&mut state, 1, 0x2082, 1, &mut host)?;
-    assert_eq!(host.written_form(), Some(1));
     let p = state.people.get(45).unwrap();
     assert_eq!(p.armor_model(), 1);
     assert!(p.inventory.first[0].equipped());

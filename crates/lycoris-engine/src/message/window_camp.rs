@@ -454,6 +454,9 @@ pub struct CampStyleWindow {
     /// separate admitted-icon controller below.
     pub warp_base: Option<crate::world::game_mode::MapCamp>,
     pub warp_base_seed: Option<crate::world::game_mode::MapCamp>,
+    /// The world display's base and goal icons, adopted at frame-in.
+    pub warp_icons: super::warp::WarpIcons,
+    pub warp_icons_seed: super::warp::WarpIcons,
     pub warp_cursor: u8,
 
     pub warp_target: u8,
@@ -745,6 +748,8 @@ impl CampStyleWindow {
             warp_region: None,
             warp_base: None,
             warp_base_seed: None,
+            warp_icons: super::warp::WarpIcons::EMPTY,
+            warp_icons_seed: super::warp::WarpIcons::EMPTY,
             warp_cursor: 0,
             warp_target: u8::MAX,
             warp_move_remaining_bits: 0,
@@ -1404,6 +1409,7 @@ impl CampStyleWindow {
         if row.window == 18 {
             self.warp_region = super::warp::region(self.warp_location_code);
             self.warp_base = self.warp_base_seed;
+            self.warp_icons = self.warp_icons_seed;
             let default = self.warp_selected[..usize::from(self.warp_selected_len)]
                 .iter()
                 .position(|id| *id == self.warp_point)

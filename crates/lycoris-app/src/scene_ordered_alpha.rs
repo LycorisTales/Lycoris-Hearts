@@ -216,8 +216,8 @@ impl OrderedAlpha {
             eprintln!("ORDEREDALPHA legacy: optional resource preparation failed: {error}");
             return Ok(false);
         }
-        if target.clear_colour.is_some() || target.clear_depth {
-            let _pass = encoder
+        if target.clear_colour.is_some() || target.clear_depth || target.prelude.is_some() {
+            let mut pass = encoder
                 .raw()
                 .timed_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("scene colour clear"),
@@ -246,6 +246,10 @@ impl OrderedAlpha {
                     }),
                     ..Default::default()
                 });
+            if let Some(prelude) = target.prelude {
+                restrict_to_target(&mut pass, target);
+                prelude(&mut pass);
+            }
         }
         let unit_count = units.len();
         for (index, unit) in units.into_iter().enumerate() {
@@ -261,6 +265,7 @@ impl OrderedAlpha {
                 clear_depth: false,
                 viewport: target.viewport,
                 scissor: target.scissor,
+                prelude: None,
             };
             match unit {
                 Unit::Legacy(ranges) => scene.encode_colour_draws_legacy(
@@ -915,11 +920,7 @@ fn plan(
                     continue;
                 }
                 gpu::validate_rect(rect, size)?;
-                let source_bytes = u64::from(rect[2])
-                    .checked_mul(u64::from(rect[3]))
-                    .and_then(|n| {
-                        n.checked_mul(u64::from(scene.sample_count) * gpu::SOURCE_RECORD_BYTES)
-                    })
+                let source_bytes = gpu::footprint_source_bytes(rect)
                     .ok_or_else(|| other("ordered Alpha primitive footprint size overflow"))?;
                 if source_bytes > gpu::SOURCE_BYTES {
                     fallbacks[1] += 1;
@@ -955,6 +956,7 @@ fn plan(
                         rect,
                         fba,
                         additive,
+                        date: false,
                     },
                 };
                 if additive {

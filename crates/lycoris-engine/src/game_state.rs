@@ -13,8 +13,12 @@ pub const EVENT_FLAG_WORDS: usize = 256;
 pub const GLOBAL_EVENT_VALUES: usize = 256;
 pub const ITEM_PARAMETER_BYTES: usize = 1024 * 28;
 
+/// The warp location code is script global 35: config word 0x49C.
+pub const WARP_LOCATION_GLOBAL: usize = 35;
+
 const FLAGS_OFFSET: usize = 0x10;
 const VALUES_OFFSET: usize = 0x410;
+const WARP_LOCATION_OFFSET: usize = VALUES_OFFSET + WARP_LOCATION_GLOBAL * 4;
 const CURRENT_CHARACTER_OFFSET: usize = 0x830;
 const PARTY_OFFSET: usize = 0x834;
 
@@ -550,11 +554,11 @@ impl ConfigState {
 
     /// Config word 0x49C selects one of the three warp map routes.
     pub fn warp_location_code(&self) -> u32 {
-        self.u32(0x49c)
+        self.u32(WARP_LOCATION_OFFSET)
     }
 
     pub fn set_warp_location_code(&mut self, value: u32) {
-        self.put_u32(0x49c, value);
+        self.put_u32(WARP_LOCATION_OFFSET, value);
     }
 
     /// Config halfword 0x84A packs the current map in the low ten bits and the
@@ -684,6 +688,15 @@ impl PersistentGameState {
     pub fn set_hero_speed_setting(&mut self, value: i32) {
         self.config.set_hero_speed_setting(value);
         self.global_values[52] = value as u32;
+    }
+
+    /// The warp location code is also script global 35. Keep both persistent
+    /// views coherent; the caller publishes the same value to the live
+    /// interpreter, whose next synchronization would otherwise restore the old
+    /// one.
+    pub fn set_warp_location_code(&mut self, value: u32) {
+        self.config.set_warp_location_code(value);
+        self.global_values[WARP_LOCATION_GLOBAL] = value;
     }
 
     /// Settlement writes global 21+class at config 0x468..0x474.

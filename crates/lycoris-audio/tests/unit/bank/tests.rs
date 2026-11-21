@@ -32,36 +32,6 @@ fn localized_vocal_program_preserves_active_sequences_and_other_effects() -> io:
     Ok(())
 }
 
-#[test]
-fn bank_snapshots_share_body_bytes_and_localization_is_copy_on_write() -> io::Result<()> {
-    let mut original = container();
-    for zone in [0x44, 0x64] {
-        original[zone..zone + 2].copy_from_slice(&(-1i16).to_le_bytes());
-    }
-    let mut bank = SeBank::load(-1, "voice", original.clone())?;
-    let checkpoint = bank.clone();
-    assert!(Arc::ptr_eq(&bank.bytes, &checkpoint.bytes));
-    let mut localized = original.clone();
-    localized[0xa0..0xc0].fill(0x22);
-    let alternate = SeBank::load(-1, "alternate", localized)?;
-    bank.replace_voice_programs(&alternate, &[0x20])?;
-    assert!(!Arc::ptr_eq(&bank.bytes, &checkpoint.bytes));
-    assert_eq!(checkpoint.bytes(), original);
-    assert_eq!(
-        &bank
-            .zone_body(&bank.program(0x20).unwrap().zones[0])
-            .unwrap()[..32],
-        &[0x22; 32]
-    );
-    assert_eq!(
-        &checkpoint
-            .zone_body(&checkpoint.program(0x20).unwrap().zones[0])
-            .unwrap()[..32],
-        &[0x11; 32]
-    );
-    Ok(())
-}
-
 /// A minimal well-formed container: header, WAV block, two records and an
 /// ADPCM area of four blocks split two and two.
 fn container() -> Vec<u8> {

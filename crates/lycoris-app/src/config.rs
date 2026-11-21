@@ -172,29 +172,13 @@ pub struct AudioSettings {
     pub effects_volume: f32,
     pub voice_volume: f32,
     pub device: Option<String>,
-    /// The Second Audio Track switch. Off — the default — leaves the second
-    /// source, device and wait stored but unused, so a session loads, opens
-    /// and waits on nothing for lane 2. Sessions read them through
-    /// [`Self::active_voice_source_2`], [`Self::active_device_2`] and
-    /// [`Self::active_dual_voice_wait`].
-    pub second_track: bool,
-    /// The dual-language recording mode's **second** voice asset source: the
-    /// other release, as an extracted folder or an ISO. Only kind-3 dialogue
-    /// voices are read from it; BGM and SE stay with the game path, which is
-    /// what makes the two lanes' music and effects sample-identical.
-    ///
-    /// `None` — the default — is the mode off, and then nothing about audio or
-    /// message timing changes at all.
-    pub voice_source_2: Option<PathBuf>,
-    /// The endpoint the second lane opens, typically a virtual cable OBS
-    /// records as its second track. Matched against
-    /// `lycoris_audio::device::output_device_names` exactly like
-    /// [`Self::device`]; a refusal is named, and lane 2 is still rendered.
-    pub device_2: Option<String>,
-    /// Hold every voiced page until **both** lanes' clips have ended
-    /// (`PlaybackPolicy::dual_voice_wait`). Off by default: it departs from
-    /// the game's page timing, so with it off every digest is unchanged.
-    pub dual_voice_wait: bool,
+    /// Recording tracks 2, 3 and 4 ([`crate::audio_language::TrackMix::ALL`]):
+    /// the output device each plays on, `None` for a track that is off. A
+    /// track opens only while both languages' voices are available.
+    pub track_devices: [Option<String>; 3],
+    /// Hold every voiced page until each recording track's voice has ended
+    /// as well as the main one. It departs from the game's page timing.
+    pub wait_all_voices: bool,
     /// Primary listening language. `None` follows the active game's language.
     /// This never enables the simultaneous recording lane.
     pub primary_language: Option<crate::audio_language::AudioLanguage>,
@@ -223,10 +207,8 @@ impl Default for AudioSettings {
             effects_volume: 1.0,
             voice_volume: 1.0,
             device: None,
-            second_track: false,
-            voice_source_2: None,
-            device_2: None,
-            dual_voice_wait: false,
+            track_devices: [None, None, None],
+            wait_all_voices: false,
             primary_language: None,
             voice_mix: crate::audio_language::VoiceMix::Whole,
             voice_custom_japanese: std::collections::BTreeSet::new(),
@@ -268,56 +250,10 @@ impl AudioSettings {
         }
     }
 
-    /// The label the **second** lane's device chooser shows. Unlike
-    /// [`Self::device_label`] there is no host default: a second lane with no
-    /// endpoint is rendered and exported but never played.
+    /// Whether any recording track has a device.
     #[must_use]
-    pub fn device_2_label(&self) -> String {
-        match &self.device_2 {
-            None => "None (lane 2 rendered, not played)".to_owned(),
-            Some(name) => name.clone(),
-        }
-    }
-
-    /// The second voice source a session loads: none while the second track
-    /// is off.
-    #[must_use]
-    pub fn active_voice_source_2(&self) -> Option<&Path> {
-        self.voice_source_2.as_deref().filter(|_| self.second_track)
-    }
-
-    /// The second output device a session opens: none while the second track
-    /// is off.
-    #[must_use]
-    pub fn active_device_2(&self) -> Option<&str> {
-        self.device_2.as_deref().filter(|_| self.second_track)
-    }
-
-    /// Whether a session holds voiced pages for both lanes: never while the
-    /// second track is off.
-    #[must_use]
-    pub fn active_dual_voice_wait(&self) -> bool {
-        self.second_track && self.dual_voice_wait
-    }
-
-    /// The status sentence the dual-language row shows.
-    #[must_use]
-    pub fn dual_voice_line(&self) -> String {
-        if !self.second_track {
-            return "Second audio track: off. Dual-language recording is off.".to_owned();
-        }
-        match &self.voice_source_2 {
-            None => "Second voice source: none. Dual-language recording is off.".to_owned(),
-            Some(path) => {
-                let exists = path.is_dir() || path.is_file();
-                format!(
-                    "Second voice source: {} ({}). Dual wait: {}.",
-                    path.display(),
-                    if exists { "found" } else { "MISSING" },
-                    if self.dual_voice_wait { "on" } else { "off" }
-                )
-            }
-        }
+    pub fn recording_tracks_on(&self) -> bool {
+        self.track_devices.iter().any(Option::is_some)
     }
 }
 
@@ -483,6 +419,40 @@ impl Resolution {
     }
 }
 
+/// What an occupied save row names: the save point it was made at, or the
+/// location (map name) it was made in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SavePlaceNames {
+    #[default]
+    SavePoint,
+    Location,
+}
+
+impl SavePlaceNames {
+    /// The value the settings file carries.
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::SavePoint => "save_point",
+            Self::Location => "location",
+        }
+    }
+
+    #[must_use]
+    pub const fn location(self) -> bool {
+        matches!(self, Self::Location)
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "save_point" => Some(Self::SavePoint),
+            "location" => Some(Self::Location),
+            _ => None,
+        }
+    }
+}
+
 /// Settings persisted beside the recent-source list.
 ///
 /// [`Default`] is written out rather than derived because two rows default to
@@ -505,17 +475,12 @@ pub struct AppSettings {
     pub anti_aliasing: AntiAliasing,
     /// The live picture's size, 720p up to 4K.
     pub resolution: Resolution,
-    /// Start an event that a map's own trigger launches **on that map**.
-    ///
-    /// 124 shipped events load no map: a map script launches them, so the map
-    /// is attached, settled and standing under the player before the event's
-    /// first command (`lycoris_engine::trigger_entry`). On by default; off
-    /// starts the event cold with no map.
-    pub preload_trigger_map: bool,
     /// Which raster the RMF message text is drawn from, which cut of the
     /// family, and optionally the file to read it from. `GameGlyphs` — disc
     /// file 26's own tiles — is the default.
     pub message_font: crate::live_message::MessageFontRequest,
+    /// The save and load lists' place line.
+    pub save_place_names: SavePlaceNames,
     file: Option<PathBuf>,
     /// Canonical values at load/save time, used to merge only this editor's
     /// changes into a file another settings presentation may have updated.
@@ -535,11 +500,11 @@ impl PartialEq for AppSettings {
             && self.black_bars == other.black_bars
             && self.anti_aliasing == other.anti_aliasing
             && self.resolution == other.resolution
-            && self.preload_trigger_map == other.preload_trigger_map
             && self.message_font.mode == other.message_font.mode
             && self.message_font.cut == other.message_font.cut
             && self.message_font.cell_scale == other.message_font.cell_scale
             && self.message_font.path == other.message_font.path
+            && self.save_place_names == other.save_place_names
     }
 }
 
@@ -554,8 +519,8 @@ impl Default for AppSettings {
             black_bars: true,
             anti_aliasing: AntiAliasing::default(),
             resolution: Resolution::default(),
-            preload_trigger_map: true,
             message_font: crate::live_message::MessageFontRequest::default(),
+            save_place_names: SavePlaceNames::default(),
             file: None,
             baseline: None,
             session_overrides: BTreeSet::new(),
@@ -581,8 +546,8 @@ impl AppSettings {
                 black_bars: true,
                 anti_aliasing: AntiAliasing::default(),
                 resolution: Resolution::default(),
-                preload_trigger_map: true,
                 message_font: crate::live_message::MessageFontRequest::default(),
+                save_place_names: SavePlaceNames::default(),
                 file: None,
                 baseline: None,
                 session_overrides: BTreeSet::new(),
@@ -599,8 +564,8 @@ impl AppSettings {
             black_bars: true,
             anti_aliasing: AntiAliasing::default(),
             resolution: Resolution::default(),
-            preload_trigger_map: true,
             message_font: crate::live_message::MessageFontRequest::default(),
+            save_place_names: SavePlaceNames::default(),
             status: format!("settings: {}", file.display()),
             file: Some(file.clone()),
             baseline: None,
@@ -620,8 +585,8 @@ impl AppSettings {
                 result.black_bars = settings.black_bars;
                 result.anti_aliasing = settings.anti_aliasing;
                 result.resolution = settings.resolution;
-                result.preload_trigger_map = settings.preload_trigger_map;
                 result.message_font = settings.message_font;
+                result.save_place_names = settings.save_place_names;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => result.status = format!("settings unreadable: {error}"),
@@ -734,26 +699,14 @@ impl AppSettings {
             "audio_device = {}",
             self.audio.device.as_deref().unwrap_or("")
         )?;
-        writeln!(
-            handle,
-            "audio_second_track = {}",
-            if self.audio.second_track { "on" } else { "off" }
-        )?;
-        if let Some(device) = &self.audio.device_2 {
-            writeln!(handle, "audio_device_2 = {device}")?;
-        }
-        if let Some(path) = &self.audio.voice_source_2 {
-            writeln!(handle, "audio_voice_source_2 = {}", path.display())?;
-        }
-        writeln!(
-            handle,
-            "audio_dual_voice_wait = {}",
-            if self.audio.dual_voice_wait {
-                "on"
-            } else {
-                "off"
+        for (track, device) in (2..).zip(&self.audio.track_devices) {
+            if let Some(device) = device {
+                writeln!(handle, "audio_track_{track} = {device}")?;
             }
-        )?;
+        }
+        if self.audio.wait_all_voices {
+            writeln!(handle, "audio_wait_all_voices = on")?;
+        }
         writeln!(
             handle,
             "audio_output_mode = {}",
@@ -779,16 +732,11 @@ impl AppSettings {
             "audio_voice_mix = {}",
             self.audio.voice_mix.setting()
         )?;
-        writeln!(
-            handle,
-            "audio_voice_custom_japanese = {}",
-            self.audio
-                .voice_custom_japanese
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join("|")
-        )?;
+        let custom =
+            crate::audio_language::custom_voices_setting(&self.audio.voice_custom_japanese);
+        if !custom.is_empty() {
+            writeln!(handle, "audio_voice_custom_japanese = {custom}")?;
+        }
         if let Some(path) = &self.audio.alternate_voice_source {
             writeln!(handle, "audio_alternate_voice_source = {}", path.display())?;
         }
@@ -808,15 +756,6 @@ impl AppSettings {
         writeln!(handle, "resolution = {}", self.resolution.setting())?;
         writeln!(
             handle,
-            "preload_trigger_map = {}",
-            if self.preload_trigger_map {
-                "on"
-            } else {
-                "off"
-            }
-        )?;
-        writeln!(
-            handle,
             "message_font = {}",
             self.message_font.mode.setting()
         )?;
@@ -833,6 +772,11 @@ impl AppSettings {
         if let Some(path) = &self.message_font.path {
             writeln!(handle, "message_font_file = {}", path.display())?;
         }
+        writeln!(
+            handle,
+            "save_place_names = {}",
+            self.save_place_names.setting()
+        )?;
         handle.flush()
     }
 }
@@ -848,8 +792,11 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
     let mut black_bars = true;
     let mut anti_aliasing = AntiAliasing::default();
     let mut resolution = Resolution::default();
-    let mut preload_trigger_map = true;
     let mut message_font = crate::live_message::MessageFontRequest::default();
+    let mut save_place_names = SavePlaceNames::default();
+    let mut legacy_second_track = false;
+    let mut legacy_device_2 = None;
+    let mut legacy_voice_source_2 = None;
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -883,22 +830,29 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                 // clears a device that no longer exists.
                 audio.device = (!value.is_empty()).then(|| value.to_owned());
             }
+            "audio_track_2" | "audio_track_3" | "audio_track_4" => {
+                let track = usize::from(key.as_bytes()[key.len() - 1] - b'2');
+                audio.track_devices[track] = (!value.is_empty()).then(|| value.to_owned());
+            }
+            // `audio_dual_voice_wait` is the older name.
+            "audio_wait_all_voices" | "audio_dual_voice_wait" => match value {
+                "on" | "true" | "1" => audio.wait_all_voices = true,
+                "off" | "false" | "0" => audio.wait_all_voices = false,
+                _ => {}
+            },
+            // The older single second track: its device becomes track 2's,
+            // its voice source the other-language source.
             "audio_second_track" => match value {
-                "on" | "true" | "1" => audio.second_track = true,
-                "off" | "false" | "0" => audio.second_track = false,
+                "on" | "true" | "1" => legacy_second_track = true,
+                "off" | "false" | "0" => legacy_second_track = false,
                 _ => {}
             },
             "audio_device_2" => {
-                audio.device_2 = (!value.is_empty()).then(|| value.to_owned());
+                legacy_device_2 = (!value.is_empty()).then(|| value.to_owned());
             }
             "audio_voice_source_2" => {
-                audio.voice_source_2 = (!value.is_empty()).then(|| PathBuf::from(value));
+                legacy_voice_source_2 = (!value.is_empty()).then(|| PathBuf::from(value));
             }
-            "audio_dual_voice_wait" => match value {
-                "on" | "true" | "1" => audio.dual_voice_wait = true,
-                "off" | "false" | "0" => audio.dual_voice_wait = false,
-                _ => {}
-            },
             "audio_output_mode" => {
                 if let Some(mode) = crate::audio_lane::AudioOutputMode::parse(value) {
                     audio.output_mode = mode;
@@ -921,12 +875,8 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                 audio.voice_mix = crate::audio_language::VoiceMix::parse(value).unwrap_or_default();
             }
             "audio_voice_custom_japanese" => {
-                audio.voice_custom_japanese = value
-                    .split('|')
-                    .map(str::trim)
-                    .filter(|name| !name.is_empty())
-                    .map(str::to_owned)
-                    .collect();
+                // Also reads the older form, every Japanese speaker's name.
+                audio.voice_custom_japanese = crate::audio_language::parse_custom_voices(value);
             }
             "audio_alternate_voice_source" => {
                 audio.alternate_voice_source = (!value.is_empty()).then(|| PathBuf::from(value));
@@ -976,11 +926,6 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                     anti_aliasing = parsed;
                 }
             }
-            "preload_trigger_map" => match value {
-                "on" | "true" | "1" => preload_trigger_map = true,
-                "off" | "false" | "0" => preload_trigger_map = false,
-                _ => {}
-            },
             "message_font" => {
                 if let Some(parsed) = lycoris_render::font_glyphs::MessageFont::parse(value) {
                     message_font.mode = parsed;
@@ -999,6 +944,11 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
             "message_font_file" if !value.is_empty() => {
                 message_font.path = Some(PathBuf::from(value));
             }
+            "save_place_names" => {
+                if let Some(parsed) = SavePlaceNames::parse(value) {
+                    save_place_names = parsed;
+                }
+            }
             // Retired keys, among them the old movie-decoder rows
             // (`movie_decoder`, `movie_decoder_path_name`,
             // `movie_decoder_executable`) and the old SAC table overrides
@@ -1006,8 +956,17 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
             // are now built in), the old `accuracy_preview` switch (the game
             // now always keeps playing past unimplemented behavior) and the
             // old `cutout_edges` choice (cut-out edges are always smooth), are
-            // ignored and not written back.
+            // ignored and not written back, as is `preload_trigger_map` (the
+            // viewer always enters a trigger-launched event on its map).
             _ => {}
+        }
+    }
+    if legacy_second_track {
+        if audio.track_devices[0].is_none() {
+            audio.track_devices[0] = legacy_device_2;
+        }
+        if audio.alternate_voice_source.is_none() {
+            audio.alternate_voice_source = legacy_voice_source_2;
         }
     }
     AppSettings {
@@ -1019,8 +978,8 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
         black_bars,
         anti_aliasing,
         resolution,
-        preload_trigger_map,
         message_font,
+        save_place_names,
         file: None,
         baseline: None,
         session_overrides: BTreeSet::new(),

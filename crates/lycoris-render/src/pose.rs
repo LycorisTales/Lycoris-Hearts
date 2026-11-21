@@ -584,12 +584,7 @@ impl ScenePose {
             let node = &tree.nodes[index];
             let local = match self.node(index).visibility {
                 Some(value) => value,
-                // Tree creation sets visibility from the record for type 1, type
-                // 8 and the shared 6/9 case.
-                None if matches!((node.category(), node.node_type()), (0 | 2, 1 | 6 | 8 | 9)) => {
-                    node.floats::<1>(0x20)?[0]
-                }
-                None => 1.0,
+                None => stored_visibility(node)?,
             };
             values[index] = if node.authored_render_flags()? & 0x200 != 0 {
                 local * parents[index].map_or(1.0, |parent| values[parent])
@@ -640,6 +635,50 @@ impl ScenePose {
             target.hidden_6c_40 = hidden;
         }
         Ok(())
+    }
+
+    /// Slot 0's object visibility rows on this tree: a row's value replaces
+    /// the object's visibility, and bit 0x40 holds for an object whose gate
+    /// does not make its inherited visibility decide. Returns false, leaving
+    /// the pose untouched, when no row changes it.
+    pub fn apply_object_visibility(
+        &mut self,
+        tree_offset: usize,
+        count: usize,
+        rows: &[lycoris_engine::background::ObjectVisibilityRow],
+    ) -> io::Result<bool> {
+        if !self.applies_to(tree_offset) {
+            return Err(invalid("object visibility belongs to another FSS tree"));
+        }
+        if rows.len() > count {
+            return Err(invalid("object visibility rows outside the FSS tree"));
+        }
+        let changes = rows.iter().enumerate().any(|(index, row)| {
+            let node = self.nodes.get(index);
+            let visibility = node.and_then(|node| node.visibility);
+            let hidden = node.is_some_and(|node| node.hidden_6c_40);
+            row.value.is_some_and(|value| visibility != Some(value))
+                || hidden != (row.hidden_40 && !row.gated_renderer)
+        });
+        if !changes {
+            return Ok(false);
+        }
+        if self.tree_offset.is_none() {
+            self.tree_offset = Some(tree_offset);
+        }
+        self.nodes
+            .try_reserve(count.saturating_sub(self.nodes.len()))
+            .map_err(io::Error::other)?;
+        if self.nodes.len() < count {
+            self.nodes.resize(count, NodePose::default());
+        }
+        for (node, row) in self.nodes.iter_mut().zip(rows) {
+            if let Some(value) = row.value {
+                node.visibility = Some(value);
+            }
+            node.hidden_6c_40 = row.hidden_40 && !row.gated_renderer;
+        }
+        Ok(true)
     }
 
     /// Multiply every node by an inherited programmable alpha layer.
@@ -2859,6 +2898,16 @@ impl ScenePose {
             fold(u32::from(node.extends_transparent()));
         }
         hash
+    }
+}
+
+/// Tree creation sets visibility from the record for type 1, type 8 and the
+/// shared 6/9 case; every other object starts at one.
+fn stored_visibility(node: &ssf::Node<'_>) -> io::Result<f32> {
+    if matches!((node.category(), node.node_type()), (0 | 2, 1 | 6 | 8 | 9)) {
+        Ok(node.floats::<1>(0x20)?[0])
+    } else {
+        Ok(1.0)
     }
 }
 

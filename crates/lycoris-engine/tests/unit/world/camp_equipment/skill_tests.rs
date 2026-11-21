@@ -240,7 +240,7 @@ fn battle_skill_failure_rolls_back_and_preview_keeps_the_menu_usable() -> io::Re
                 world
                     .diagnostics()
                     .iter()
-                    .any(|d| d.code == "accuracy.preview.fallback"
+                    .any(|d| d.code == "runtime.fallback"
                         && d.message.contains("innate skill row is absent"))
             );
             world.run_camp_status_list(&mut interpreter, crate::pad::CIRCLE, 0, 0)?;

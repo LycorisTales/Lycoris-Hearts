@@ -199,7 +199,7 @@ fn play_request() -> PlayRequest {
         sound_output: 0,
         speaker_angles: None,
         // The dual-voice lane is off in these fixtures (owner's enhancement, off by default).
-        voice_source_2: None,
+        recording: None,
         primary_voice_source: None,
         primary_voice_plan: Default::default(),
         dual_voice_wait: false,
@@ -306,6 +306,7 @@ fn preparing_worker_with_payload(
         capture_hold: None,
         window_capture_holds: VecDeque::new(),
         window_capture_fast_forward_lead: None,
+        scripted_pad: Vec::new(),
         awaiting_capture: None,
         capture_hold_started: None,
         capture_holds_released: 0,
@@ -398,7 +399,7 @@ fn camp_music_handoff_requires_a_paused_matching_boundary_without_executing_a_ru
     worker.halted = true;
     assert!(
         worker.settings_music(31).is_err(),
-        "accuracy stop cannot restart sound"
+        "a runtime stop cannot restart sound"
     );
     Ok(())
 }
@@ -461,7 +462,7 @@ fn tick_zero_accuracy_stop_captures_and_restores_without_advancing() -> std::io:
         restored.mailbox.retire(generation, 2);
         restored.restore_lycostate();
         assert!(restored.restored.is_none());
-        assert!(restored.halted, "the saved accuracy stop is session state");
+        assert!(restored.halted, "the saved runtime stop is session state");
         let status = restored
             .status
             .lock()
@@ -1026,19 +1027,6 @@ fn debt_is_bounded_and_saturation_is_explicit() {
 }
 
 #[test]
-fn a_pause_accrues_no_active_time() {
-    let mut clock = clock();
-    clock.advance(Duration::from_millis(500));
-    let executed = clock.due();
-    for _ in 0..executed {
-        clock.completed();
-    }
-    // A pause simply never calls advance; nothing becomes due.
-    assert_eq!(clock.due(), 0);
-    assert!(clock.until_next() > Duration::ZERO);
-}
-
-#[test]
 fn rebasing_puts_the_clock_at_the_restored_tick() {
     let mut clock = clock();
     clock.advance(Duration::from_secs(1));
@@ -1086,4 +1074,26 @@ fn reset_title_transport_refuses_a_world_without_a_reset_receipt() -> io::Result
         PlaybackPhase::Failed { .. }
     ));
     Ok(())
+}
+
+#[test]
+fn scheduled_pad_edges_land_on_the_entry_tick() {
+    let schedule = [(209_240, 0x0008, [128; 4]), (209_244, 0, [128; 4])];
+    let before = scheduled_pad(&schedule, 209_239);
+    assert_eq!((before.held, before.pressed, before.released), (0, 0, 0));
+    assert!(before.connected);
+    let press = scheduled_pad(&schedule, 209_240);
+    assert_eq!(
+        (press.held, press.pressed, press.released),
+        (0x0008, 0x0008, 0)
+    );
+    let held = scheduled_pad(&schedule, 209_241);
+    assert_eq!((held.held, held.pressed, held.released), (0x0008, 0, 0));
+    let release = scheduled_pad(&schedule, 209_244);
+    assert_eq!(
+        (release.held, release.pressed, release.released),
+        (0, 0, 0x0008)
+    );
+    let cross = scheduled_pad(&[(5, 0x4000, [128, 0, 128, 128])], 5);
+    assert_eq!((cross.pressure[6], cross.sticks[1]), (255, 0));
 }

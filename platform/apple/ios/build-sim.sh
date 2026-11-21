@@ -33,6 +33,17 @@ if ! xcrun simctl list devices booted | grep -q "(Booted)"; then
   exit 1
 fi
 
+# Resolve the ISO before changing folder, so a relative path names the file
+# it did where the script was started.
+iso=""
+if [ $# -ge 1 ]; then
+  iso="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+  if [ ! -f "$iso" ]; then
+    echo "No ISO at $1."
+    exit 1
+  fi
+fi
+
 cd "$repo"
 rustup target add aarch64-apple-ios-sim > /dev/null
 export IPHONEOS_DEPLOYMENT_TARGET=16.0
@@ -57,11 +68,11 @@ codesign --force --sign - --timestamp=none "$app" > /dev/null
 xcrun simctl terminate booted "$bundle_id" > /dev/null 2>&1 || true
 xcrun simctl install booted "$app"
 rm -rf "$work"
-if [ $# -ge 1 ]; then
+if [ -n "$iso" ]; then
   data="$(xcrun simctl get_app_container booted "$bundle_id" data)"
   mkdir -p "$data/Documents/Games"
-  cp "$1" "$data/Documents/Games/"
-  echo "Copied $(basename "$1") into the game library."
+  cp "$iso" "$data/Documents/Games/"
+  echo "Copied $(basename "$iso") into the game library."
 fi
 xcrun simctl launch booted "$bundle_id"
 echo "Installed on: $(xcrun simctl list devices booted | grep "(Booted)" | head -n 1 | sed 's/^ *//')"

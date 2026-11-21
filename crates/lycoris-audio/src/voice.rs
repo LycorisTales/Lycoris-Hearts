@@ -381,20 +381,18 @@ impl Envelope {
         self.phase = Phase::Stopped;
         self.value = 0;
     }
-    fn spec(&self) -> Option<PhaseSpec> {
-        match self.phase {
-            Phase::Attack => Some(self.attack),
-            Phase::Decay => Some(self.decay),
-            Phase::Sustain => Some(self.sustain),
-            Phase::Release => Some(self.release),
-            Phase::Stopped => None,
-        }
-    }
     /// One output sample of envelope. Returns false once the voice is finished.
+    #[inline]
     pub fn tick(&mut self) -> bool {
-        let Some(spec) = self.spec() else {
-            self.value = 0;
-            return false;
+        let spec = match self.phase {
+            Phase::Attack => &self.attack,
+            Phase::Decay => &self.decay,
+            Phase::Sustain => &self.sustain,
+            Phase::Release => &self.release,
+            Phase::Stopped => {
+                self.value = 0;
+                return false;
+            }
         };
         let mut counter_increment = 0x8000u32 >> (i32::from(spec.shift) - 11).max(0);
         let mut level_increment = spec.step << (11 - i32::from(spec.shift)).max(0);
@@ -609,8 +607,13 @@ impl Voice {
         self.envelope.stop();
     }
     /// Decode blocks until `read + 4` samples are available, or the chain ends.
+    #[inline]
     fn fill(&mut self, body: &[u8]) {
-        let mut block = [0i16; BLOCK_SAMPLES];
+        if self.written < self.read + 4 {
+            self.decode(body);
+        }
+    }
+    fn decode(&mut self, body: &[u8]) {
         while self.written < self.read + 4 {
             if self.ended {
                 // Past a non-repeating end there is nothing left to read.
@@ -629,6 +632,8 @@ impl Voice {
                 self.envelope.stop();
                 continue;
             };
+            // A decoded block writes every sample; a refused one is never read.
+            let mut block = [0i16; BLOCK_SAMPLES];
             let Ok(header) = adpcm::decode_block(bytes, &mut self.state, &mut block) else {
                 self.ended = true;
                 self.envelope.stop();
@@ -656,6 +661,7 @@ impl Voice {
         }
     }
     /// One output sample, before the stereo volume. `None` once finished.
+    #[inline]
     fn sample(&mut self, body: &[u8]) -> Option<i32> {
         if self.envelope.stopped() {
             return None;
@@ -687,30 +693,45 @@ impl Voice {
 
     /// One sample advance supplies both routes. The mixer owns equally
     /// sized preallocated buffers; a second render would advance the decoder
-    /// and envelope twice and produce the wrong wet signal.
+    /// and envelope twice and produce the wrong wet signal. `wet`, when
+    /// given, is as long as `out`.
     pub(crate) fn render_into_buses(
         &mut self,
         body: &[u8],
         out: &mut [i32],
-        mut wet: Option<&mut [i32]>,
+        wet: Option<&mut [i32]>,
     ) -> usize {
         let left = i32::from(volume_register(self.key.voll));
         let right = i32::from(volume_register(self.key.volr));
         let mut frames = 0;
-        for (index, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            let Some(value) = self.sample(body) else {
-                break;
-            };
-            let stereo = [(left * value) >> 15, (right * value) >> 15];
-            frame[0] += stereo[0];
-            frame[1] += stereo[1];
-            if self.key.wet
-                && let Some(wet) = wet.as_deref_mut()
-            {
-                wet[index * 2] += stereo[0];
-                wet[index * 2 + 1] += stereo[1];
+        // Sampling never changes the route or the volumes, so each route
+        // runs its own loop.
+        match wet.filter(|_| self.key.wet) {
+            Some(wet) => {
+                let wet = wet.as_chunks_mut::<2>().0;
+                for (frame, wet) in out.as_chunks_mut::<2>().0.iter_mut().zip(wet) {
+                    let Some(value) = self.sample(body) else {
+                        break;
+                    };
+                    let stereo = [(left * value) >> 15, (right * value) >> 15];
+                    frame[0] += stereo[0];
+                    frame[1] += stereo[1];
+                    wet[0] += stereo[0];
+                    wet[1] += stereo[1];
+                    frames += 1;
+                }
             }
-            frames += 1;
+            None => {
+                for frame in out.as_chunks_mut::<2>().0 {
+                    let Some(value) = self.sample(body) else {
+                        break;
+                    };
+                    let stereo = [(left * value) >> 15, (right * value) >> 15];
+                    frame[0] += stereo[0];
+                    frame[1] += stereo[1];
+                    frames += 1;
+                }
+            }
         }
         frames
     }

@@ -207,6 +207,123 @@ fn lighting_composes_renderer_rates_and_extra_alpha_once() -> io::Result<()> {
     Ok(())
 }
 
+/// A colour-lane rewrite gives a retained shadow the rate the full write
+/// gives it, so a shadow node faded to zero stays hidden.
+#[test]
+fn a_colour_lane_rewrite_keeps_a_faded_shadow_faded() -> io::Result<()> {
+    let root = lycoris_assets::transform::translated_root([0.0; 3])?;
+    let mut poses = lycoris_render::published::PublishedPoses::default();
+    let index = poses.push_stored()?;
+    poses.apply_node_alphas(index, 3, &[(0, 1.0), (1, 1.0), (2, 0.0)])?;
+    let pose = poses
+        .get(index)
+        .ok_or_else(|| other("the faded pose is missing"))?;
+    let live = LivePlacement {
+        root,
+        pose,
+        page: 0,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0; 4],
+    };
+    let full = shadow_programmable_rate(Some(&live), Some(2), Some(2), [1.0; 4]);
+    assert_eq!(full, [1.0, 1.0, 1.0, 0.0]);
+    let mut retained = build(0, 3, 1, 1);
+    retained.colours = vec![Vec::new()];
+    retained.shade.complete = true;
+    retained.shade.shaded = vec![false];
+    retained.shade.pose_nodes = vec![Some(2)];
+    retained.shade.instances = vec![0];
+    retained.shade.stored = vec![[128; 4]; 3];
+    retained.shade.normals = vec![[0.0; 3]; 3];
+    retained.shadows[0].records = vec![0];
+    retained.shadows[0].ordinal = Some(2);
+    let context = ContentContext::new(SceneOptions::default(), None);
+    shade_only_content(Some(&live), &context, [1.0; 4], &mut retained)?;
+    assert_eq!(
+        retained.shadows[0].programmable_colour_rate, full,
+        "a colour-lane rewrite gives the shadow the rate a full write does"
+    );
+    assert!(retained.shadows[0].framebuffer_alpha_msb);
+    shade_only_content(None, &context, [0.25; 4], &mut retained)?;
+    assert_eq!(retained.shadows[0].programmable_colour_rate, [0.25; 4]);
+    Ok(())
+}
+
+/// Each programmable slot multiplies a shadow's rate once, and a named object
+/// rate replaces the actor rate for that object.
+#[test]
+fn a_shadow_takes_each_programmable_slot_once() -> io::Result<()> {
+    let root = lycoris_assets::transform::translated_root([0.0; 3])?;
+    let mut poses = lycoris_render::published::PublishedPoses::default();
+    let faded = poses.push_stored()?;
+    poses.apply_alpha(faded, 3, 0.5)?;
+    let named = poses.push_stored()?;
+    poses.apply_node_alphas(named, 3, &[(0, 0.5), (1, 0.5), (2, 1.0)])?;
+    let faded = poses
+        .get(faded)
+        .ok_or_else(|| other("the faded pose is missing"))?;
+    let named = poses
+        .get(named)
+        .ok_or_else(|| other("the named pose is missing"))?;
+    let live = LivePlacement {
+        root,
+        pose: faded,
+        page: 0,
+        colour_page: 0,
+        node_colour_rates: &[],
+        shadow_colour_rate: [1.0, 1.0, 1.0, 0.5],
+    };
+    assert_eq!(
+        shadow_programmable_rate(Some(&live), None, Some(2), [1.0; 4]),
+        [1.0, 1.0, 1.0, 0.5],
+        "the actor's alpha is already in the posed node"
+    );
+    let mut sampled = lycoris_render::pose::ScenePose::stored();
+    sampled.set_node_colour_rate(0x200, 3, 2, [1.0, 1.0, 1.0, 0.25])?;
+    let slot0 = LivePlacement {
+        pose: &sampled,
+        ..live
+    };
+    assert_eq!(
+        shadow_programmable_rate(Some(&slot0), None, Some(2), [1.0; 4]),
+        [1.0, 1.0, 1.0, 0.125],
+        "a sampled slot-0 rate and the actor's slots multiply once each"
+    );
+    let stored = lycoris_render::pose::ScenePose::stored();
+    let unposed = LivePlacement {
+        pose: &stored,
+        ..live
+    };
+    assert_eq!(
+        shadow_programmable_rate(Some(&unposed), None, Some(2), [1.0; 4]),
+        [1.0, 1.0, 1.0, 0.5]
+    );
+    let rows = [lycoris_engine::session::NodeColourRatePresentation {
+        node: 2,
+        value: [1.0; 4],
+    }];
+    let restored = LivePlacement {
+        pose: named,
+        node_colour_rates: &rows,
+        ..live
+    };
+    assert_eq!(
+        shadow_programmable_rate(Some(&restored), Some(2), Some(2), [1.0; 4]),
+        [1.0; 4],
+        "a named object rate replaces the actor rate for its shadow"
+    );
+    assert_eq!(
+        shadow_programmable_rate(Some(&restored), Some(0), Some(0), [1.0; 4]),
+        [1.0, 1.0, 1.0, 0.5]
+    );
+    assert_eq!(
+        shadow_programmable_rate(None, Some(2), Some(2), [0.25; 4]),
+        [0.25; 4]
+    );
+    Ok(())
+}
+
 #[test]
 fn a_global_alpha_cap_change_invalidates_the_picture_content_word() {
     let mut packet = crate::playback::FramePacket::default();
@@ -409,8 +526,9 @@ fn item() -> DrawItem {
         two_sided: false,
         zmsk: Some(false),
         lit: false,
+        scissoring: false,
         second_pass: false,
-        sphere_map: false,
+        uv_source: UvSource::Stored,
         shadow: false,
         screen_locked: false,
         colour_sum: 0.0,
@@ -541,6 +659,7 @@ fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBu
                 tex1_1: Ok(None),
                 multipass_target: None,
                 animation: None,
+                palette: Vec::new(),
                 key: PipelineKey::from_item(&item(), BackfacePolicy::default()),
                 flags: 0,
                 tint: None,
@@ -601,6 +720,7 @@ fn build(index: u32, vertices: usize, items: usize, shadows: usize) -> PackageBu
             probe_y_offset: 0.0,
             root_local_y: 0.0,
             programmable_colour_rate: [1.0; 4],
+            ordinal: None,
         });
         build.sphere_centers.push([0.0; 3]);
     }
@@ -985,7 +1105,7 @@ fn a_cold_slot_continues_from_the_previous_picture() -> io::Result<()> {
     };
     seed.builds[1]
         .uv_islands
-        .push(Some((uv_islands::Key::of(&[]), Vec::new())));
+        .push(Some(uv_islands::Islands::of(&[])));
     assert_eq!(seed.seed_source(0, &key, usize::MAX), Some(1));
     assert_eq!(
         seed.seed_source(0, &key, 5),
@@ -1091,7 +1211,7 @@ fn a_rewritten_package_is_spliced_over_the_range_it_already_occupies() -> io::Re
         "each package is concatenated after the one before it"
     );
     assert_eq!(assembled.positions.len(), 18);
-    assert_eq!(assembled.vertex_bytes.len(), 18 * VERTEX_STRIDE as usize);
+    assert_eq!(assembled.vertex_len, 18 * VERTEX_STRIDE as usize);
     assert_eq!(assembled.items.len(), 5);
     assert_eq!(assembled.list.items.len(), 5);
     assert_eq!(assembled.shadows.len(), 3);
@@ -1139,6 +1259,167 @@ fn a_rewritten_package_is_spliced_over_the_range_it_already_occupies() -> io::Re
         vec![[6, 7, 8]],
         "a reused plan keeps its submissions and their triangles"
     );
+    Ok(())
+}
+
+fn uploaded_bytes(
+    builds: &[PackageBuild],
+    projectors: &ProjectorBuild,
+    particles: &ParticleBuild,
+) -> Vec<u8> {
+    scene_vertex_sources(builds, projectors, particles)
+        .flatten()
+        .copied()
+        .collect()
+}
+
+/// The uploaded vertex bytes run packages, projector passes, then particles,
+/// each block at the vertex base assembly gave it. No disc carries projector
+/// data, so this is the only check of where the projector bytes land.
+#[test]
+fn scene_vertex_sources_follow_the_assembly_order() -> io::Result<()> {
+    let bytes = [0u8; 8];
+    let packages = [package(0, &bytes), package(1, &bytes), package(2, &bytes)];
+    let mut builds = vec![build(0, 6, 2, 1), build(1, 4, 1, 0), build(2, 8, 2, 2)];
+    for (fill, build) in (1u8..).zip(&mut builds) {
+        build.vertex_bytes.fill(fill);
+    }
+    let stride = VERTEX_STRIDE_BYTES;
+    let submission = builds[0].items[0].clone();
+    let projectors = ProjectorBuild {
+        positions: vec![[0.0; 3]; 3],
+        vertex_bytes: vec![0xa0; 3 * stride],
+        items: vec![submission.clone()],
+        paint: vec![item()],
+        ..ProjectorBuild::default()
+    };
+    let particles = ParticleBuild {
+        positions: vec![[0.0; 3]; 4],
+        vertex_bytes: vec![0xb0; 4 * stride],
+        items: vec![submission],
+        paint: vec![item()],
+        ..ParticleBuild::default()
+    };
+    let assembled = assemble(&builds, &packages, &particles, &projectors)?;
+    let uploaded = uploaded_bytes(&builds, &projectors, &particles);
+    let mut expected = Vec::new();
+    for build in &builds {
+        expected.extend_from_slice(&build.vertex_bytes);
+    }
+    expected.extend_from_slice(&projectors.vertex_bytes);
+    expected.extend_from_slice(&particles.vertex_bytes);
+    assert_eq!(uploaded, expected);
+    assert_eq!(assembled.vertex_len, expected.len());
+    assert_eq!(assembled.positions.len() * stride, expected.len());
+    for (offset, build) in assembled.offsets.iter().zip(&builds) {
+        let start = offset.vertex_base * stride;
+        let end = start + build.vertex_bytes.len();
+        assert_eq!(uploaded[start..end], build.vertex_bytes[..]);
+    }
+    let projector_start = 18 * stride;
+    let particle_start = assembled.particle_offset.vertex_base * stride;
+    assert_eq!(
+        particle_start,
+        projector_start + projectors.vertex_bytes.len()
+    );
+    assert_eq!(
+        uploaded[projector_start..particle_start],
+        projectors.vertex_bytes[..]
+    );
+    assert_eq!(uploaded[particle_start..], particles.vertex_bytes[..]);
+
+    // A block with bytes but no submissions appends nothing.
+    let idle_projectors = ProjectorBuild {
+        vertex_bytes: vec![0xa0; stride],
+        ..ProjectorBuild::default()
+    };
+    let idle_particles = ParticleBuild {
+        vertex_bytes: vec![0xb0; stride],
+        ..ParticleBuild::default()
+    };
+    let assembled = assemble(&builds, &packages, &idle_particles, &idle_projectors)?;
+    let uploaded = uploaded_bytes(&builds, &idle_projectors, &idle_particles);
+    assert_eq!(uploaded, expected[..projector_start]);
+    assert_eq!(assembled.vertex_len, projector_start);
+    assert_eq!(assembled.particle_offset.vertex_base, 18);
+    Ok(())
+}
+
+/// The default adapter's device, or `None` on a machine without one.
+fn upload_device() -> io::Result<Option<(wgpu::Device, wgpu::Queue)>> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()));
+    let Ok(adapter) = adapter else {
+        return Ok(None);
+    };
+    pollster::block_on(adapter.request_device(&Default::default()))
+        .map(Some)
+        .map_err(io::Error::other)
+}
+
+fn read_vertices(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    length: u64,
+) -> io::Result<Vec<u8>> {
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("scene vertex readback"),
+        size: length,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    encoder.copy_buffer_to_buffer(buffer, 0, &readback, 0, length);
+    queue.submit([encoder.finish()]);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(other)?;
+    receiver.recv().map_err(other)?.map_err(other)?;
+    let mapped = readback.slice(..).get_mapped_range().map_err(other)?;
+    let bytes = mapped.to_vec();
+    drop(mapped);
+    readback.unmap();
+    Ok(bytes)
+}
+
+/// The scene's vertex buffer receives every source's bytes in order, an
+/// empty one included, and an empty scene leaves the buffer as it was.
+#[test]
+fn a_scene_vertex_upload_writes_the_assembled_bytes() -> io::Result<()> {
+    let Some((device, queue)) = upload_device()? else {
+        return Ok(());
+    };
+    let stride = VERTEX_STRIDE_BYTES;
+    let sources: [Vec<u8>; 4] = [
+        (0..2 * stride).map(|byte| byte as u8).collect(),
+        Vec::new(),
+        vec![0xa5; stride],
+        (0..3 * stride).map(|byte| (byte * 7) as u8).collect(),
+    ];
+    let expected = sources.concat();
+    let length = expected.len() as u64;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("scene vertices"),
+        size: length,
+        usage: wgpu::BufferUsages::VERTEX
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let written = write_scene_vertices(&queue, &buffer, sources.iter().map(Vec::as_slice))?;
+    assert_eq!(written, expected.len());
+    assert_eq!(read_vertices(&device, &queue, &buffer, length)?, expected);
+    let nothing: [&[u8]; 2] = [&[], &[]];
+    let written = write_scene_vertices(&queue, &buffer, nothing.into_iter())?;
+    assert_eq!(written, 0);
+    assert_eq!(read_vertices(&device, &queue, &buffer, length)?, expected);
     Ok(())
 }
 
@@ -1611,6 +1892,321 @@ fn scene_shader_validates_with_the_destination_alpha_entry_at_every_sample_count
         projected::projected_source(&scene_shader_source(samples), "projected_shadow.rows")
             .unwrap_or_else(|error| panic!("{samples}x projected: {error}"));
     }
+}
+
+/// One projected triangle's vertices at `corners` (clip XY, z 0), untextured
+/// unless `flags` says otherwise.
+fn projected_test_vertices(corners: [[f32; 2]; 3], colour: [u8; 4], flags: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for [x, y] in corners {
+        for value in [x, y, 0.0, 0.0, 0.0] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&colour);
+        bytes.extend_from_slice(&flags.to_le_bytes());
+        bytes.extend_from_slice(&[0; VERTEX_STRIDE_BYTES - 28]);
+    }
+    bytes
+}
+
+#[test]
+fn forced_alpha_projected_records_test_destination_alpha() -> io::Result<()> {
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0]];
+    let source = FLAG_TEXTURED | FLAG_FRAMEBUFFER_ALPHA;
+    let flags = |bytes: &[u8]| -> Vec<u32> {
+        bytes
+            .chunks_exact(VERTEX_STRIDE_BYTES)
+            .map(|vertex| u32::from_le_bytes(vertex[24..28].try_into().unwrap()))
+            .collect()
+    };
+    // Node +0x90: Alpha at any rate and DATE on every vertex, which the
+    // ordered engine's replay tests.
+    for rate in [1.0, 0.5] {
+        let mut bytes = projected_test_vertices(corners, [19, 51, 43, 35], source);
+        assert_eq!(
+            projected::projected_record_blend(rate, true, &mut bytes),
+            BlendMode::Alpha
+        );
+        assert_eq!(flags(&bytes), [source | FLAG_DESTINATION_ALPHA_TEST; 3]);
+        assert_eq!(
+            projected::projected_known_flags(&[0, 1, 2], 0, &bytes),
+            Some(true)
+        );
+    }
+    // Without it the rate alone picks the blend, and the bytes are unchanged.
+    for (rate, blend) in [(0.5, BlendMode::Alpha), (1.0, BlendMode::Opaque)] {
+        let original = projected_test_vertices(corners, [19, 51, 43, 35], source);
+        let mut bytes = original.clone();
+        assert_eq!(
+            projected::projected_record_blend(rate, false, &mut bytes),
+            blend
+        );
+        assert_eq!(bytes, original);
+        assert_eq!(
+            projected::projected_known_flags(&[0, 1, 2], 0, &bytes),
+            Some(false)
+        );
+    }
+    // The projected shader clears FBA and keeps the DATE bit.
+    let shader = projected::projected_shader_source(1)?;
+    let line = shader
+        .lines()
+        .find(|line| line.contains("output.flags = flags & ~("))
+        .ok_or_else(|| other("projected flag line missing"))?;
+    assert!(line.contains("FLAG_FRAMEBUFFER_ALPHA"), "{line}");
+    assert!(!line.contains("FLAG_DESTINATION_ALPHA_TEST"), "{line}");
+    Ok(())
+}
+
+/// Draws each of `layers` (one triangle's vertices each) as the layered
+/// projected path draws a layer: capture the destination, then draw through
+/// the projected shader's Alpha pipeline under identity flatten rows. The
+/// 64x64 target starts as `ground` everywhere.
+fn draw_projected_layers(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    ground: [u8; 4],
+    layers: &[Vec<u8>],
+) -> io::Result<Vec<[u8; 4]>> {
+    const SIZE: u32 = 64;
+    let materials = MaterialLibrary::new(device, queue, 1 << 16)?;
+    let uniform_layout = |label: &'static str| {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        })
+    };
+    let uniform_bind = |layout: &wgpu::BindGroupLayout, words: &[f32]| {
+        let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
+        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("projected layer uniform"),
+            contents: &bytes,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("projected layer uniform"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffer.as_entire_binding(),
+            }],
+        })
+    };
+    // Identity clip and view rows with z mid-volume; fog, eye and far plane zero.
+    let mut camera = [0.0f32; CAMERA_UNIFORM_BYTES as usize / 4];
+    for word in [0, 5, 15, 16, 21, 26, 31] {
+        camera[word] = 1.0;
+    }
+    camera[11] = 0.5;
+    // Identity flatten rows, then the colour rate.
+    let mut transform = [0.0f32; 20];
+    for word in [0, 5, 10, 15, 16] {
+        transform[word] = 1.0;
+    }
+    let camera_layout = uniform_layout("projected layer camera");
+    let transform_layout = uniform_layout("projected layer transform");
+    let camera_bind = uniform_bind(&camera_layout, &camera[..]);
+    let transform_bind = uniform_bind(&transform_layout, &transform[..]);
+    let feedback_layout = scene_feedback::layout(device, 1);
+    let snapshot = GsBlendSnapshot::new(device, &feedback_layout, [SIZE; 2], 1)?;
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("projected layer"),
+        bind_group_layouts: &[
+            Some(&camera_layout),
+            Some(materials.layout()),
+            Some(&feedback_layout),
+            Some(&transform_layout),
+        ],
+        ..Default::default()
+    });
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("projected layer"),
+        source: wgpu::ShaderSource::Wgsl(projected::projected_shader_source(1)?.into()),
+    });
+    let key = PipelineKey {
+        blend: BlendMode::Alpha,
+        depth_write: false,
+        cull: Cull::None,
+        textured: false,
+        destination_alpha: false,
+    };
+    let pipeline = build_pipeline(device, &layout, &shader, key, 1);
+    let texture = |label: &'static str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
+        device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: SIZE,
+                height: SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+        })
+    };
+    let target = texture(
+        "projected layer target",
+        COLOUR_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+    );
+    let depth = texture(
+        "projected layer depth",
+        DEPTH_FORMAT,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    queue.write_texture(
+        target.as_image_copy(),
+        &ground.repeat((SIZE * SIZE) as usize),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(SIZE * 4),
+            rows_per_image: None,
+        },
+        target.size(),
+    );
+    let view = target.create_view(&Default::default());
+    let depth_view = depth.create_view(&Default::default());
+    let source = snapshot.source_bind(device, &view)?;
+    let neutral = materials
+        .bind(0)
+        .ok_or_else(|| other("neutral material missing"))?;
+    let buffers: Vec<_> = layers
+        .iter()
+        .map(|vertices| {
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("projected layer vertices"),
+                contents: vertices,
+                usage: wgpu::BufferUsages::VERTEX,
+            })
+        })
+        .collect();
+    let mut encoder = device.create_command_encoder(&Default::default());
+    for buffer in &buffers {
+        snapshot.capture(&mut encoder, &source, None)?;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("projected layer"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &camera_bind, &[]);
+        pass.set_bind_group(1, neutral, &[]);
+        pass.set_bind_group(2, snapshot.feedback_bind(), &[]);
+        pass.set_bind_group(3, &transform_bind, &[]);
+        pass.set_vertex_buffer(0, buffer.slice(..));
+        pass.draw(0..3, 0..1);
+    }
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("projected layer readback"),
+        size: u64::from(SIZE) * u64::from(SIZE) * 4,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        target.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(SIZE * 4),
+                rows_per_image: None,
+            },
+        },
+        target.size(),
+    );
+    queue.submit([encoder.finish()]);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(other)?;
+    receiver.recv().map_err(other)?.map_err(other)?;
+    let mapped = readback.slice(..).get_mapped_range().map_err(other)?;
+    let pixels = mapped.as_chunks::<4>().0.to_vec();
+    drop(mapped);
+    readback.unmap();
+    Ok(pixels)
+}
+
+/// A projected shadow mesh is a closed hull, so every shadowed pixel lies
+/// under two or more flattened layers. Under node `+0x90` the first layer
+/// writes its own alpha (FBA cleared, below 128) and DATE drops the later
+/// ones: one blend per pixel, in the first layer's colour.
+#[test]
+fn a_forced_alpha_projected_shadow_blends_each_pixel_once() -> io::Result<()> {
+    let Some((device, queue)) = upload_device()? else {
+        return Ok(());
+    };
+    // Map 313's sand under the tree's SHADOW_00 colour at alpha 35.
+    let sand = [172, 153, 103];
+    let shadow = [19, 51, 43, 35];
+    let once = [130, 125, 86, 35];
+    let twice = [99, 104, 74, 35];
+    // The whole target, then its lower-left half over it.
+    let hull = [
+        [[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]],
+        [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0]],
+    ];
+    let layers = |force_alpha: bool, renderer_alpha: f32| -> Vec<Vec<u8>> {
+        hull.iter()
+            .map(|&corners| {
+                let mut bytes = projected_test_vertices(corners, shadow, FLAG_FRAMEBUFFER_ALPHA);
+                assert_eq!(
+                    projected::projected_record_blend(renderer_alpha, force_alpha, &mut bytes),
+                    BlendMode::Alpha
+                );
+                bytes
+            })
+            .collect()
+    };
+    // The bottom-left pixel lies under both layers, the top-right one under
+    // the first only.
+    let probe = |pixels: &[[u8; 4]]| (pixels[64 * 63], pixels[63]);
+    let ground = [sand[0], sand[1], sand[2], 128];
+    let forced = draw_projected_layers(&device, &queue, ground, &layers(true, 1.0))?;
+    assert_eq!(probe(&forced), (once, once), "node +0x90");
+    let plain = draw_projected_layers(&device, &queue, ground, &layers(false, 0.5))?;
+    assert_eq!(probe(&plain), (twice, once), "no destination-alpha test");
+    // A destination byte below 128 takes no DATE triangle at all.
+    let marked = [sand[0], sand[1], sand[2], 127];
+    let held = draw_projected_layers(&device, &queue, marked, &layers(true, 1.0))?;
+    assert!(held.iter().all(|&pixel| pixel == marked), "DATE over 127");
+    Ok(())
 }
 
 #[test]

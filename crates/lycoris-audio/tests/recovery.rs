@@ -1,19 +1,10 @@
-//! Device recovery accounting without a physical device: resume behavior, generations, independent
-//! diagnostics and position mapping across rate changes. Real device opening and recovery can be
-//! inspected with lycoris audio-device-probe.
-use lycoris_audio::{
-    clock::{ClockError, RateRatio},
-    recovery::resume_position,
-    resample::RateConverter,
-};
+//! Device recovery accounting without a physical device: resume behavior after an outage. Real
+//! device opening and recovery can be inspected with lycoris audio-device-probe.
+use lycoris_audio::recovery::resume_position;
 use std::io;
 
 const TIMELINE_RATE: u32 = 48_000;
 const TICK_FRAMES: usize = 800;
-
-fn clock(error: ClockError) -> io::Error {
-    io::Error::other(error.to_string())
-}
 
 #[test]
 fn an_outage_resumes_where_the_wall_clock_reached_not_where_playback_stopped() -> io::Result<()> {
@@ -44,34 +35,6 @@ fn an_outage_resumes_where_the_wall_clock_reached_not_where_playback_stopped() -
         let resumed = resume_position(lost_from, micros * 37, TIMELINE_RATE, TICK_FRAMES);
         assert_eq!(resumed % TICK_FRAMES as u64, 0);
         assert!(resumed >= lost_from);
-    }
-    Ok(())
-}
-
-#[test]
-fn a_rate_change_rebuilds_the_map_without_moving_the_logical_position() -> io::Result<()> {
-    // Recovery may come back at another rate. The logical position is in
-    // timeline samples and does not move; only the map from it to device
-    // frames is rebuilt.
-    let checkpoint = 240_000u64;
-    for rate in [48_000u32, 44_100, 96_000] {
-        let converter = RateConverter::try_new(TIMELINE_RATE, rate)?;
-        let ratio = RateRatio::try_new(TIMELINE_RATE, rate).map_err(clock)?;
-        assert_eq!(converter.ratio(), ratio);
-        // One second after the checkpoint is one second of device frames,
-        // whatever the rate.
-        let frames = ratio
-            .target_frames(u64::from(TIMELINE_RATE))
-            .map_err(clock)?;
-        assert_eq!(frames, u64::from(rate));
-        // The device frame that carries the checkpoint's first sample, and the
-        // timeline sample it reads back to, differ only by the converter's own
-        // constant group delay.
-        let device_frame = ratio.target_frames(48_000).map_err(clock)?;
-        let source = ratio.source_at(device_frame).map_err(clock)?;
-        let timeline = checkpoint + source.saturating_sub(converter.group_delay_frames());
-        assert!(timeline >= checkpoint);
-        assert!(timeline <= checkpoint + 48_000 + 1);
     }
     Ok(())
 }

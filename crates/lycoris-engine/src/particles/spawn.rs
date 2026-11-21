@@ -1,4 +1,4 @@
-use super::math::{self, Approximation};
+use super::math;
 use super::parameters::{
     Acceleration, ColourAcceleration, ColourMode, EmitterParameters, Launch, RangeMode, Volume,
 };
@@ -53,10 +53,6 @@ pub struct Spawned {
     pub rotation_speed: [f32; 4],
     /// Sprite sub-block `+0x04`.
     pub record: i32,
-    /// The birth wrote no quad lane w (filter size mode 0 skips both stores):
-    /// the slot keeps the lane its previous element left. See
-    /// [`filter_sprite_size`].
-    pub keeps_lane_w: bool,
 }
 
 pub fn volume_draws(volume: Volume, extent: Vector) -> (u32, u32) {
@@ -167,11 +163,6 @@ fn volume_point(
 ) -> Option<Vector> {
     let extent = parameters.extent;
     let k = parameters.falloff;
-    if k != 0.0 && !matches!(parameters.volume, Volume::Point) {
-        diagnostics.push(Diagnostic::HostApproximation {
-            function: Approximation::FastExp,
-        });
-    }
     Some(match parameters.volume {
         Volume::Point => [0.0; 4],
 
@@ -223,13 +214,10 @@ fn volume_point(
         }
 
         Volume::Spot => {
-            diagnostics.push(Diagnostic::HostApproximation {
-                function: Approximation::FastTan,
-            });
             let height = extent[2] * random.unit();
             let theta = 2.0 * math::PI * random.unit();
             let shape = math::shaped(random.unit(), k);
-            let radius = height * (0.5 * extent[0] * shape).tan();
+            let radius = height * math::fast_tan(0.5 * extent[0] * shape);
             let [cos_theta, sin_theta] = math::fast_sincos(theta);
             [radius * cos_theta, height, radius * sin_theta, 0.0]
         }
@@ -867,11 +855,10 @@ pub fn finish_with_normal(
         ),
         colour_speed,
         colour_accel,
-        // Lane w is the filter sprite's half size. When no setter was
-        // installed the slot keeps its previous lane (`keeps_lane_w`).
+        // Lane w is the filter sprite's half size: zeroed first, then written
+        // by an installed setter (see `filter_sprite_size`).
         rotation: [theta, scale[0], scale[1], filter_size.unwrap_or(0.0)],
         rotation_speed: [theta_speed, scale_speed[0], scale_speed[1], 0.0],
         record,
-        keeps_lane_w: filter_size.is_none(),
     }
 }

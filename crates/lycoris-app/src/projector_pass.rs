@@ -9,7 +9,9 @@
 //! divides S and T by Q, so texels are walked linearly in screen space. Quad 2 is the RGBAQ colour
 //! sent unchanged: the pass keeps the base pass's lit RGB and the shader's alpha lands in A.
 
-use lycoris_engine::projector::{ProjectorPresentation, projected_vertex, receiver};
+use lycoris_engine::projector::{
+    ProjectorPresentation, ProjectorReceiver, projected_vertex, receiver,
+};
 use lycoris_formats::chain::Segment;
 use lycoris_render::projector_draw::{ProjectionPassState, projection_pass_state};
 use std::collections::HashMap;
@@ -37,49 +39,67 @@ pub struct PassVertex {
     pub colour: [u8; 4],
 }
 
+/// One receiving object's projector for this picture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ObjectProjection {
+    /// Index of the chosen projector in the presentation's manager.
+    pub projector: usize,
+    /// What the projector leaves in the object, its CLAMP_1 byte included.
+    pub block: ProjectorReceiver,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectorPass {
     /// Index of the chosen projector in the presentation's manager.
     pub projector: usize,
     pub state: ProjectionPassState,
-    /// The receiving object's address mode (1 clamp, 2 repeat), which also sets
-    /// the mesh's own CLAMP_1 (`materials::address_mode_with_projector`).
+    /// The object's CLAMP_1 byte for this picture (1 clamp, 2 repeat).
     pub address_796: u8,
     pub vertices: Vec<PassVertex>,
 }
 
-/// The projector pass for one receiving mesh: the projector lookup with its
-/// node mask and world sphere, then the pass's vertices. `Ok(None)` when no
-/// projector lights it (the pass is off). An `Err` is a fault the caller
-/// reports, leaving the pass out.
-#[allow(clippy::too_many_arguments)]
-pub fn build_pass(
+/// The projector lookup for one receiving object, once per picture, with its
+/// node mask and world sphere. `None` when no projector lights it; the object
+/// then forgets its projector.
+pub fn choose(
     presentation: &mut ProjectorPresentation,
     memory: &mut ReceiverMemory,
     mesh: (usize, u32),
     mask: u32,
     sphere: [f32; 4],
+) -> Option<ObjectProjection> {
+    let previous = memory.previous.get(&mesh).copied();
+    let Some(index) = presentation.select(mask, sphere, previous) else {
+        memory.previous.remove(&mesh);
+        return None;
+    };
+    let projector = presentation.manager.projectors.get(index)?;
+    memory.previous.insert(mesh, projector.node);
+    Some(ObjectProjection {
+        projector: index,
+        block: receiver(projector, &lycoris_engine::dynamics::IDENTITY),
+    })
+}
+
+/// The projector pass of one receiving record of a lit object: its GS state
+/// and vertices. An `Err` is a fault the caller reports, leaving the pass out;
+/// the object's addressing stands either way.
+pub fn build_pass(
+    choice: &ObjectProjection,
     header_tag_upper: u32,
     points: &[[f32; 3]],
     normals: &[[f32; 3]],
     colours: &[[u8; 4]],
-) -> Result<Option<ProjectorPass>, String> {
-    let previous = memory.previous.get(&mesh).copied();
-    let Some(index) = presentation.select(mask, sphere, previous) else {
-        memory.previous.remove(&mesh);
-        return Ok(None);
-    };
-    let projector = &presentation.manager.projectors[index];
-    memory.previous.insert(mesh, projector.node);
+) -> Result<ProjectorPass, String> {
     if normals.len() != points.len() || colours.len() != points.len() {
         return Err(format!(
-            "projector pass: mesh {mesh:?} has {} positions, {} normals, {} colours",
+            "projector pass: a record has {} positions, {} normals, {} colours",
             points.len(),
             normals.len(),
             colours.len()
         ));
     }
-    let block = receiver(projector, &lycoris_engine::dynamics::IDENTITY);
+    let block = &choice.block;
     let state = projection_pass_state(header_tag_upper, block.blend_2be, block.address_796)
         .ok_or_else(|| {
             format!(
@@ -92,19 +112,19 @@ pub fn build_pass(
         .zip(normals)
         .zip(colours)
         .map(|((point, normal), colour)| {
-            let vertex = projected_vertex(&block, *point, *normal);
+            let vertex = projected_vertex(block, *point, *normal);
             PassVertex {
                 stq: vertex.stq_fixed12.map(|value| value as f32 / 4096.0),
                 colour: [colour[0], colour[1], colour[2], vertex.alpha as u8],
             }
         })
         .collect();
-    Ok(Some(ProjectorPass {
-        projector: index,
+    Ok(ProjectorPass {
+        projector: choice.projector,
         state,
         address_796: block.address_796,
         vertices,
-    }))
+    })
 }
 
 #[cfg(test)]

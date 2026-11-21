@@ -52,6 +52,17 @@ impl PrimaryMoviePolicy {
         matches!(self, Self::OmitUsaAttract) && movie_id == 6
     }
 
+    /// The policy for a session whose voices `plan` routes: a mix keeps the
+    /// loaded game's movies, so only a plan with every voice on the other
+    /// source keeps `self`.
+    pub fn for_plan(self, plan: &lycoris_formats::voice_cast::VoicePlan) -> Self {
+        if plan.all_other() {
+            self
+        } else {
+            Self::ActiveSource
+        }
+    }
+
     pub const fn status(self) -> &'static str {
         match self {
             Self::ActiveSource => "active game movie soundtracks",
@@ -211,6 +222,94 @@ impl VoiceMix {
     }
 }
 
+/// Custom's groups in the settings file, as its shortcuts count them
+/// (Genius with the humans).
+const CUSTOM_GROUPS: [(&str, fn(&lycoris_formats::voice_cast::CastRow) -> bool); 4] = [
+    ("", |_| false),
+    ("all", |_| true),
+    ("humans", |row| row.human),
+    ("nonhumans", |row| !row.human),
+];
+
+/// Custom's Japanese speakers as a settings value: the group they are
+/// closest to, then `-Name` for each of its speakers set to English and
+/// `+Name` for each other speaker set to Japanese, e.g. `humans|-Genius`.
+/// With no group the names are plain (`Ganz|Jack`); nobody is empty.
+pub fn custom_voices_setting(japanese: &std::collections::BTreeSet<String>) -> String {
+    let rows = lycoris_formats::voice_cast::cast().rows();
+    let (group, changes) = CUSTOM_GROUPS
+        .iter()
+        .map(|(group, member)| {
+            let mut english = Vec::new();
+            let mut added = Vec::new();
+            for row in rows {
+                match (member(row), japanese.contains(row.name)) {
+                    (true, false) => english.push(row.name),
+                    (false, true) => added.push(row.name),
+                    _ => {}
+                }
+            }
+            english.sort_unstable();
+            added.sort_unstable();
+            let changes: Vec<String> = if group.is_empty() {
+                added.iter().map(|name| (*name).to_owned()).collect()
+            } else {
+                english
+                    .iter()
+                    .map(|name| format!("-{name}"))
+                    .chain(added.iter().map(|name| format!("+{name}")))
+                    .collect()
+            };
+            (*group, changes)
+        })
+        .min_by_key(|(_, changes)| changes.len())
+        .unwrap_or_default();
+    std::iter::once(group)
+        .filter(|group| !group.is_empty())
+        .chain(changes.iter().map(String::as_str))
+        .collect::<Vec<_>>()
+        .join("|")
+}
+
+/// Reads [`custom_voices_setting`]'s value, items in order: a group sets
+/// its speakers Japanese, `Name` or `+Name` one speaker Japanese, `-Name`
+/// one English. Names match the cast ignoring case; others are skipped.
+pub fn parse_custom_voices(value: &str) -> std::collections::BTreeSet<String> {
+    let cast = lycoris_formats::voice_cast::cast();
+    let mut japanese = std::collections::BTreeSet::new();
+    for item in value
+        .split('|')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+    {
+        if let Some((_, member)) = CUSTOM_GROUPS
+            .iter()
+            .find(|(group, _)| !group.is_empty() && group.eq_ignore_ascii_case(item))
+        {
+            japanese.extend(
+                cast.rows()
+                    .iter()
+                    .filter(|row| member(row))
+                    .map(|row| row.name.to_owned()),
+            );
+            continue;
+        }
+        let (name, to_japanese) = match item.strip_prefix('-') {
+            Some(name) => (name, false),
+            None => (item.strip_prefix('+').unwrap_or(item), true),
+        };
+        let Some(name) = cast.canonical_speaker(name) else {
+            continue;
+        };
+        if to_japanese {
+            japanese.insert(name.to_owned());
+        } else {
+            japanese.remove(name);
+        }
+    }
+    japanese
+}
+
 /// The language each voice cast row speaks under `settings`, and the
 /// language of voices with no row, on a game whose own voices are `active`.
 ///
@@ -266,13 +365,90 @@ pub fn cast_languages(
 }
 
 /// [`cast_languages`] as the plan a session routes by: a speaker takes the
-/// other source when their language is not the game's own.
+/// other source when their language is not the game's own. In the mixes, the
+/// lines the cast flips take the other source from their speaker.
 pub fn voice_plan(
     settings: &crate::config::AudioSettings,
     active: AudioLanguage,
 ) -> lycoris_formats::voice_cast::VoicePlan {
     let (rows, rest) = cast_languages(settings, active);
-    lycoris_formats::voice_cast::VoicePlan::new(|row| rows[row] != active, rest != active)
+    let plan =
+        lycoris_formats::voice_cast::VoicePlan::new(|row| rows[row] != active, rest != active);
+    match settings.voice_mix {
+        VoiceMix::Mixed | VoiceMix::MixedInverse => plan.with_mix_flips(),
+        VoiceMix::Whole | VoiceMix::Custom => plan,
+    }
+}
+
+/// The voices a recording track after the main one carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackMix {
+    Japanese,
+    Mixed,
+    MixedInverse,
+}
+
+impl TrackMix {
+    /// Tracks 2, 3 and 4, in order.
+    pub const ALL: [Self; 3] = [Self::Japanese, Self::Mixed, Self::MixedInverse];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Japanese => "Japanese",
+            Self::Mixed => "Mixed",
+            Self::MixedInverse => "Mixed-Inverse",
+        }
+    }
+
+    /// The plan this track routes by on a game whose own voices are
+    /// `active`, the same speakers Voice Language gives the mix.
+    pub fn plan(self, active: AudioLanguage) -> lycoris_formats::voice_cast::VoicePlan {
+        let settings = crate::config::AudioSettings {
+            primary_language: Some(AudioLanguage::Japanese),
+            voice_mix: match self {
+                Self::Japanese => VoiceMix::Whole,
+                Self::Mixed => VoiceMix::Mixed,
+                Self::MixedInverse => VoiceMix::MixedInverse,
+            },
+            ..Default::default()
+        };
+        voice_plan(&settings, active)
+    }
+}
+
+/// The recording tracks' voices for one session: the other language's
+/// source and, for each track that is on, which speakers take it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecordingVoices {
+    pub source: PathBuf,
+    pub plans: [Option<lycoris_formats::voice_cast::VoicePlan>; 3],
+}
+
+impl RecordingVoices {
+    /// Which tracks are on.
+    pub fn lanes(&self) -> [bool; 3] {
+        self.plans.each_ref().map(Option::is_some)
+    }
+}
+
+/// The tracks a session opens: those with a device, and only while the
+/// other language's source is validated and complete.
+pub fn recording_voices(
+    settings: &crate::config::AudioSettings,
+    active: AudioLanguage,
+    alternate: Option<&ValidatedAudioSource>,
+) -> Option<RecordingVoices> {
+    let source = alternate.filter(|source| source.coverage.complete())?;
+    let plans = std::array::from_fn(|track| {
+        settings.track_devices[track]
+            .is_some()
+            .then(|| TrackMix::ALL[track].plan(active))
+    });
+    let voices = RecordingVoices {
+        source: source.path.clone(),
+        plans,
+    };
+    voices.lanes().contains(&true).then_some(voices)
 }
 
 /// Preparation-only policy for a captured request's primary route. Replay and
@@ -280,6 +456,7 @@ pub fn voice_plan(
 pub fn policy_for_primary_source(
     active: &Path,
     primary: Option<&Path>,
+    plan: &lycoris_formats::voice_cast::VoicePlan,
 ) -> io::Result<PrimaryMoviePolicy> {
     let Some(primary) = primary else {
         return Ok(PrimaryMoviePolicy::ActiveSource);
@@ -291,7 +468,7 @@ pub fn policy_for_primary_source(
             validated.coverage.unresolved.join("; "),
         ));
     }
-    Ok(validated.coverage.movie_policy)
+    Ok(validated.coverage.movie_policy.for_plan(plan))
 }
 
 /// Validate metadata, every required alias, bounded SEQW containers and body

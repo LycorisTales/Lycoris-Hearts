@@ -1,5 +1,5 @@
 // Mod feature `global-friend-exp`: after the battle's participant award,
-// every recruited friend outside the party also gets the share.
+// every recruited friend who earned no award of their own gets the share.
 
 /// Actors 1 and 2 win as attached field-party members. Character 3 is in the
 /// configured party but not attached, so it earns no award; 4 and 5 are
@@ -43,13 +43,14 @@ fn off_awards_only_the_participants() {
 }
 
 #[test]
-fn recruited_friends_outside_the_party_get_the_share_after_the_participants() {
+fn recruited_friends_who_did_not_fight_get_the_share_after_the_participants() {
     let (mut world, mut interpreter) = friend_world(Some(50), 125);
-    // 125 * 50 / 100 = 62. Party member 2 gets only its own award, and 3 (in
-    // the party, not attached) gets none; unrecruited 6 gets nothing.
+    // 125 * 50 / 100 = 62. Party member 2 gets only its own award; 3 (in the
+    // party, not attached) sat the battle out and gets the share like 4 and
+    // 5; unrecruited 6 gets nothing.
     assert_eq!(
         liquidate(&mut world, &mut interpreter),
-        [(1, 125), (2, 125), (4, 62), (5, 62)]
+        [(1, 125), (2, 125), (3, 62), (4, 62), (5, 62)]
     );
 }
 

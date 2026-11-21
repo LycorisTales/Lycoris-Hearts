@@ -435,6 +435,7 @@ impl<'a> HostEffects<'a> {
         }
         self.game.presenter.depth_of_field_enabled = target.app.depth_of_field.enabled();
         self.game.presenter.black_bars = target.app.black_bars;
+        crate::save_load_draw::set_location_names(target.app.save_place_names.location());
         self.game.presenter.keep_events_framed = target.game.keep_events_framed;
         // Only the fallback for host UI with no picture: a shown picture keeps
         // the aspect its packet was drawn for, and the engine's switch above
@@ -1423,8 +1424,7 @@ impl Game {
             return;
         }
         let kind = match picker {
-            P::BootIso | P::AlternateAudioIso | P::SecondVoiceIso => source_picker::SourceKind::Iso,
-            P::BootFolder | P::SecondVoiceFolder => source_picker::SourceKind::Folder,
+            P::AlternateAudioIso => source_picker::SourceKind::Iso,
             P::MessageFont => source_picker::SourceKind::MessageFont,
         };
         match source_picker::SourcePicker::open(
@@ -1460,23 +1460,8 @@ impl Game {
         };
         use NativeSettingsPicker as P;
         let id = match kind {
-            P::BootIso | P::BootFolder => {
-                if let Err(error) = validated_game_build(&path) {
-                    session.error = error.to_string();
-                    return;
-                }
-                session.draft.game.boot_source = Some(path);
-                session.draft.game.remember_boot_source = true;
-                session.mark_edited(SettingId::RememberGameSource);
-                SettingId::BootSource
-            }
-            P::AlternateAudioIso | P::SecondVoiceIso | P::SecondVoiceFolder => {
-                let id = if kind == P::AlternateAudioIso {
-                    SettingId::AlternateAudioSource
-                } else {
-                    SettingId::SecondVoiceSource
-                };
-                self.begin_audio_source_validation(path, Some(id));
+            P::AlternateAudioIso => {
+                self.begin_audio_source_validation(path, Some(SettingId::AlternateAudioSource));
                 return;
             }
             P::MessageFont => {
@@ -1552,10 +1537,13 @@ impl Game {
         } else {
             status.push_str(" Supply the other-language game to enable its audio.");
         }
-        let policy = self.settings_alternate_audio.as_ref().map_or_else(
-            || crate::audio_language::PrimaryMoviePolicy::for_languages(active, effective),
-            |source| source.coverage.movie_policy,
-        );
+        // A mix keeps the loaded game's movies.
+        let policy =
+            if self.playback_settings.audio.voice_mix == crate::audio_language::VoiceMix::Whole {
+                crate::audio_language::PrimaryMoviePolicy::for_languages(active, effective)
+            } else {
+                crate::audio_language::PrimaryMoviePolicy::ActiveSource
+            };
         if let Some(notice) = policy.notice() {
             status.push(' ');
             status.push_str(notice);
@@ -1591,9 +1579,7 @@ impl Game {
         }
         self.settings_audio_status =
             Some("Validating the other-language game's metadata and audio assets…".into());
-        if edit != Some(SettingId::SecondVoiceSource) {
-            self.settings_alternate_audio = None;
-        }
+        self.settings_alternate_audio = None;
         self.settings_audio_validation = Some(AudioSourceValidation {
             active,
             path,
@@ -1654,27 +1640,15 @@ impl Game {
                     source.coverage.battle_voice_aliases,
                     source.coverage.file_sound_aliases
                 );
-                if job.edit != Some(SettingId::SecondVoiceSource) {
-                    self.settings_alternate_audio = Some(source);
-                    self.settings_audio_status = Some(status);
-                } else {
-                    self.settings_audio_status = Some("Second recording source verified. Recording stays separate from primary Audio Language.".into());
-                }
-                match job.edit {
-                    Some(SettingId::AlternateAudioSource) => {
-                        session.draft.app.audio.alternate_voice_source = Some(job.path)
-                    }
-                    Some(SettingId::SecondVoiceSource) => {
-                        session.draft.app.audio.voice_source_2 = Some(job.path)
-                    }
-                    _ => {}
+                self.settings_alternate_audio = Some(source);
+                self.settings_audio_status = Some(status);
+                if job.edit == Some(SettingId::AlternateAudioSource) {
+                    session.draft.app.audio.alternate_voice_source = Some(job.path);
                 }
                 if let Some(id) = job.edit {
                     self.handle_settings_action(NativeSettingsAction::Edited(id));
                 }
-                if job.edit != Some(SettingId::SecondVoiceSource) {
-                    self.refresh_settings_language_status();
-                }
+                self.refresh_settings_language_status();
             }
             Err(error) => {
                 let playing = self
@@ -1721,21 +1695,6 @@ impl Game {
             self.media.client().diagnostic_line()
         );
     }
-}
-
-fn validated_game_build(path: &Path) -> io::Result<lycoris_core::GameBuild> {
-    let source =
-        lycoris_formats::source::open_source(path, lycoris_formats::source::DEFAULT_READ_LIMIT)?;
-    let build = lycoris_formats::build::identify(source.as_ref())?.build;
-    if !matches!(
-        build,
-        lycoris_core::GameBuild::Usa | lycoris_core::GameBuild::Japan
-    ) {
-        return Err(io::Error::other(
-            "Select a supported English or Japanese game ISO or extracted folder.",
-        ));
-    }
-    Ok(build)
 }
 
 #[cfg(test)]

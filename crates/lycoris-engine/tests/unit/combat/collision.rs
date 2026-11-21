@@ -409,6 +409,42 @@ fn successful_damage_sets_inertia_then_requests_motion_without_knockback_restart
     assert!(!rows[1].action.fake_death);
 }
 
+#[test]
+fn damage_yaw_follows_the_hit_side_even_when_the_clip_falls_back() {
+    // The victim faces along the hit (side 1), but only the side-0 clip exists.
+    let mut rows = roster();
+    rows[1].action.kind = 1;
+    rows[1].action.base_status = 1;
+    let direction = hit_direction(&rows[1], &rows[0], false);
+    rows[1].yaw = direction;
+    let mut hit = request();
+    hit.attack.damage.flags = 1;
+    let facts = HitFacts {
+        reaction_motions: ReactionMotions {
+            damage: [true, false],
+            ..ReactionMotions::default()
+        },
+        ..HitFacts::default()
+    };
+    let outcome = resolve_hit(
+        &mut rows,
+        &hit,
+        facts,
+        &mut words(&[99, 0, 99, 99, 99]),
+        &mut NoHitEffects,
+    )
+    .unwrap();
+    assert!(outcome.events.iter().any(|event| matches!(
+        event,
+        HitEvent::Motion {
+            effect: ActionEffect::MotionRequest { motion: 16, .. },
+            ..
+        }
+    )));
+    assert_eq!(rows[1].action.damage_side, 0);
+    assert_eq!(rows[1].action.damage_yaw, direction);
+}
+
 /// Accepts every special effect without changing anything (the cure arm runs
 /// a cleared ailment through the effect owner).
 struct AcceptEffects;
@@ -423,43 +459,52 @@ impl HitEffects for AcceptEffects {
     }
 }
 
+/// The draws one cure-by-damage hit takes from the shared RNG, for a victim
+/// whose ailment is `elapsed` frames old.
+fn cure_draws(elapsed: f32) -> usize {
+    let mut rows = roster();
+    rows[1].ailment = 2;
+    rows[1].ailment_elapsed = elapsed;
+    let mut hit = request();
+    hit.attack.damage.flags = 1;
+    let initial = words(&[0, 0, 0, 99, 99]);
+    let mut random = initial.clone();
+    let outcome = resolve_hit(
+        &mut rows,
+        &hit,
+        HitFacts::default(),
+        &mut random,
+        &mut AcceptEffects,
+    )
+    .unwrap();
+    assert!(
+        outcome
+            .events
+            .iter()
+            .any(|event| matches!(event, HitEvent::ClearAilment { .. }))
+    );
+    let mut probe = initial;
+    for count in 0..64 {
+        if probe == random {
+            return count;
+        }
+        probe.draw();
+    }
+    panic!("draw count exceeds the probe bound");
+}
+
 #[test]
 fn cure_by_damage_rolls_even_when_the_reaction_is_damage() {
     // Damage: the cure flag starts as reaction==2, then a
     // separate Random(100) < 25 is drawn for any non-Volty hit whose
     // ailment is at least 180 old.
-    let draws = |elapsed: f32| {
-        let mut rows = roster();
-        rows[1].ailment = 2;
-        rows[1].ailment_elapsed = elapsed;
-        let mut hit = request();
-        hit.attack.damage.flags = 1;
-        let initial = words(&[0, 0, 0, 99, 99]);
-        let mut random = initial.clone();
-        let outcome = resolve_hit(
-            &mut rows,
-            &hit,
-            HitFacts::default(),
-            &mut random,
-            &mut AcceptEffects,
-        )
-        .unwrap();
-        assert!(
-            outcome
-                .events
-                .iter()
-                .any(|event| matches!(event, HitEvent::ClearAilment { .. }))
-        );
-        let mut probe = initial;
-        for count in 0..64 {
-            if probe == random {
-                return count;
-            }
-            probe.draw();
-        }
-        panic!("draw count exceeds the probe bound");
-    };
-    assert_eq!(draws(180.0), draws(0.0) + 1);
+    assert_eq!(cure_draws(180.0), cure_draws(0.0) + 1);
+}
+
+#[test]
+fn cure_by_damage_rolls_when_no_control_is_left() {
+    // With its control deleted, an ailment that stayed counts as long past.
+    assert_eq!(cure_draws(f32::MAX), cure_draws(180.0));
 }
 
 #[test]
@@ -524,4 +569,106 @@ fn one_hit_adds_both_rewards_sequentially_to_a_shared_team_gauge() {
     assert_eq!(rows[0].volty.carry, 0.0);
     assert_eq!(rows[0].owned_volty, rows[0].volty);
     assert_eq!(rows[1].owned_volty.value, 0);
+}
+
+#[test]
+fn death_while_frozen_lifts_the_freeze_before_the_ex_die_motion() {
+    let mut rows = roster();
+    rows[1].hp = 1;
+    rows[1].ailment = 3;
+    rows[1].action.freeze_flags = 2;
+    let facts = HitFacts {
+        reaction_motions: ReactionMotions {
+            ex_die: true,
+            damage: [true, true],
+            down: [true, true],
+            ..ReactionMotions::default()
+        },
+        ..HitFacts::default()
+    };
+    let outcome = resolve_hit(
+        &mut rows,
+        &request(),
+        facts,
+        &mut words(&[99, 0, 99, 99, 99]),
+        &mut AcceptEffects,
+    )
+    .unwrap();
+    assert!(outcome.died);
+    let action = &rows[1].action;
+    assert_eq!(action.freeze_flags, 0);
+    assert!(action.unfreeze_requested);
+    assert_eq!(
+        (
+            action.priority_floor,
+            action.pending_kind,
+            action.dying_stage
+        ),
+        (Some(18), Some(0), 0)
+    );
+    let motions = outcome
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            HitEvent::Motion { effect, .. } => Some(*effect),
+            _ => None,
+        })
+        .filter_map(|effect| match effect {
+            ActionEffect::MotionRequest {
+                motion,
+                action_kind,
+                ..
+            } => Some((motion, action_kind)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(motions, [(19, 18)]);
+}
+
+#[test]
+fn cure_by_damage_lifts_a_freeze_before_the_damage_reaction() {
+    let mut rows = roster();
+    rows[1].ailment = 3;
+    rows[1].action.freeze_flags = 2;
+    let mut hit = request();
+    hit.attack.damage.flags = 1;
+    let facts = HitFacts {
+        reaction_motions: ReactionMotions {
+            damage: [true, true],
+            down: [true, true],
+            ..ReactionMotions::default()
+        },
+        ..HitFacts::default()
+    };
+    let outcome = resolve_hit(
+        &mut rows,
+        &hit,
+        facts,
+        &mut words(&[99, 0, 99, 99, 99]),
+        &mut AcceptEffects,
+    )
+    .unwrap();
+    assert!(!outcome.died);
+    // These effects run no finish, so the ailment itself stays; the freeze
+    // lifts with the cure.
+    assert_eq!((rows[1].ailment, rows[1].action.freeze_flags), (3, 0));
+    assert!(
+        outcome
+            .events
+            .iter()
+            .any(|event| matches!(event, HitEvent::ClearAilment { .. }))
+    );
+    let damaged = outcome.events.iter().any(|event| {
+        matches!(
+            event,
+            HitEvent::Motion {
+                effect: ActionEffect::MotionRequest {
+                    action_kind: 16,
+                    ..
+                },
+                ..
+            }
+        )
+    });
+    assert!(damaged);
 }

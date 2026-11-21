@@ -10,7 +10,7 @@ use crate::{
     },
     bgm_source::{
         BgmBoundary, BgmBoundaryKind, BgmCheckedPredecessor, BgmOutputSpan, BgmOwnedHead,
-        BgmPreparedAdmission, BgmRuntimeFingerprint, BgmSourceStep, BgmWorkBudget, BgmWorkState,
+        BgmPreparedAdmission, BgmSourceStep, BgmWorkBudget, BgmWorkState,
     },
 };
 use std::{
@@ -560,14 +560,28 @@ pub struct BgmCommittedBatch {
 }
 
 impl BgmCommittedBatch {
+    /// The main mix's PCM, which the delivery bounds count. Each recording
+    /// lane's copy rides with its batch ([`Self::lane_pcm_bytes`]).
     pub fn pcm_bytes(&self) -> usize {
         self.output
             .iter()
             .map(|span| span.pcm.len() * std::mem::size_of::<[i16; 2]>())
             .sum::<usize>()
-            + self.sound_output.as_ref().map_or(0, |output| {
-                output.pcm.len() * 4 + output.alternate_pcm.as_ref().map_or(0, |pcm| pcm.len() * 4)
-            })
+            + self
+                .sound_output
+                .as_ref()
+                .map_or(0, |output| output.pcm.len() * 4)
+    }
+    /// The recording lanes' PCM.
+    pub fn lane_pcm_bytes(&self) -> usize {
+        self.sound_output.as_ref().map_or(0, |output| {
+            output
+                .alternate_pcm
+                .iter()
+                .flatten()
+                .map(|pcm| pcm.len() * 4)
+                .sum()
+        })
     }
     pub fn last_span_serial(&self) -> Option<u64> {
         self.output.last().map(|span| span.span_serial)
@@ -968,7 +982,6 @@ struct BgmLease {
     id: u64,
     attachment: u64,
     from: BgmServiceCut,
-    before_fingerprint: BgmRuntimeFingerprint,
 }
 
 #[serde_with::serde_as]
@@ -1185,12 +1198,11 @@ impl BgmService {
             ));
         }
         check_journal_push(&ledger.journal, credit)?;
-        let head = BgmCheckedPredecessor::lease(Arc::clone(&ledger.head))?;
+        let head = BgmCheckedPredecessor::lease(Arc::clone(&ledger.head));
         let lease = BgmLease {
             id: ledger.next_lease,
             attachment: ledger.attachment,
             from: ledger.cut(),
-            before_fingerprint: head.fingerprint(),
         };
         ledger.next_lease = ledger
             .next_lease
@@ -1236,8 +1248,7 @@ impl BgmService {
             if let Some(cost) = &mut cost {
                 cost.mark();
             }
-            if step.before_fingerprint != job.lease.before_fingerprint
-                || step.credit_serial != job.credit.serial
+            if step.credit_serial != job.credit.serial
                 || step.next.profile != self.profile
                 || step.receipts.len() > budget.max_receipts as usize
                 || step.output.len() > MAX_BGM_DELIVERY_SPANS
@@ -1272,9 +1283,8 @@ impl BgmService {
         staged: bool,
     ) -> io::Result<Option<BgmStagedRun>> {
         let mut ledger = self.lock()?;
-        // Freshly hash every canonical predecessor word at acceptance. The
-        // exact Arc lease and numeric cut remain separate lineage guards;
-        // shared sound descendants cannot bypass the fresh traversal.
+        // Accept only while the leased Arc is still the head, at the cut,
+        // attachment and command FIFO the job was admitted with.
         if ledger.in_flight != Some(job.lease)
             || ledger.attachment != job.lease.attachment
             || ledger.cut() != job.lease.from
@@ -1331,8 +1341,8 @@ impl BgmService {
                 .collect();
             let mut callbacks = ledger.callbacks.clone();
             callbacks.extend(step.receipts);
-            // Seal the complete new numeric owner once. No journal, callback
-            // or physical output is accepted before its fingerprint is complete.
+            // Seal the complete new numeric owner once. Nothing from this job
+            // is accepted until it is the sealed candidate.
             let next_head = BgmOwnedHead::seal(step.next);
             if staged {
                 let clock = ledger.journal.clock().accepted(job.credit)?;
@@ -1456,7 +1466,8 @@ impl BgmService {
             ));
         }
         // A public saved work value can have changed since it was captured.
-        // Restore always seals that validated value freshly.
+        // Restore seals that validated value as a new owner, so no older job
+        // can still own it.
         let restored_head = BgmOwnedHead::seal(saved.work);
         // All fallible checks finish before replacing this attachment.
         ledger.attachment = attachment;
@@ -1616,7 +1627,11 @@ impl BgmServicePort for BgmService {
                 };
             if old.content_sha256 != admission.content_sha256
                 || !same_vocal(&old.vocal, &admission.vocal)
-                || !same_vocal(&old.alternate, &admission.alternate)
+                || !old
+                    .alternates
+                    .iter()
+                    .zip(&admission.alternates)
+                    .all(|(old, new)| same_vocal(old, new))
             {
                 return Err(invalid(
                     "native sound preparation conflicts with an admitted source",
@@ -1763,9 +1778,6 @@ impl BgmServicePort for BgmService {
             return Err(invalid(
                 "BGM Run commit differs from its staged tick/profile or drained control step",
             ));
-        }
-        if !staged.work.matches_fresh() {
-            return Err(invalid("BGM Run candidate source changed before commit"));
         }
         let consumed = if commit.consumed_receipt == 0 && staged.callbacks.is_empty() {
             ledger.consumed_receipt
@@ -2221,6 +2233,7 @@ fn batch_retained_bytes(batch: &BgmCommittedBatch) -> usize {
         + batch.effects.len() * std::mem::size_of::<StampedBgmEffect>()
         + batch.output.len() * std::mem::size_of::<BgmOutputSpan>()
         + batch.pcm_bytes()
+        + batch.lane_pcm_bytes()
         + batch.sound_output.as_ref().map_or(0, |output| {
             output.writes.len()
                 * std::mem::size_of::<crate::native_sound::StampedNativeReverbWrite>()
@@ -2627,8 +2640,7 @@ mod tests {
         use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
         /// Isolated service protocol fixture, not an authored sound driver.
-        /// The fold counter is diagnostic only. The shared digest word is zero
-        /// and immutable except in the explicit contract-violation regression.
+        /// The fold counter counts traversals of the owner's words.
         #[derive(Clone, Debug)]
         struct DigestSoundWork {
             profile: NativeSoundProfile,
@@ -2636,11 +2648,10 @@ mod tests {
             folds: Arc<AtomicUsize>,
             shared_digest_word: Arc<AtomicU32>,
             digest_word_count: Arc<AtomicUsize>,
-            mutate_during_advance: bool,
         }
 
         impl DigestSoundWork {
-            fn new(mutate_during_advance: bool) -> Self {
+            fn new() -> Self {
                 Self {
                     profile: NativeSoundProfile {
                         rooms: [RoomParameters {
@@ -2655,7 +2666,6 @@ mod tests {
                     folds: Arc::new(AtomicUsize::new(0)),
                     shared_digest_word: Arc::new(AtomicU32::new(0)),
                     digest_word_count: Arc::new(AtomicUsize::new(1)),
-                    mutate_during_advance,
                 }
             }
         }
@@ -2693,11 +2703,6 @@ mod tests {
                         "digest fixture requires its next empty sound credit",
                     ));
                 }
-                if self.mutate_during_advance {
-                    // Deliberately break the immutable checkpoint contract.
-                    // Final service acceptance must still reject this owner.
-                    self.shared_digest_word.fetch_add(1, Ordering::SeqCst);
-                }
                 let mut next = self.clone();
                 next.frame = credit.iop_frame;
                 let pcm: Arc<[[i16; 2]]> = vec![[19, -19]; 800].into();
@@ -2706,7 +2711,7 @@ mod tests {
                     iop_frame: credit.iop_frame,
                     service_serial: credit.serial,
                     pcm,
-                    alternate_pcm: None,
+                    alternate_pcm: Default::default(),
                     speech_pcm: None,
                     sounding_se: 0,
                     sounding_voice: 0,
@@ -2738,8 +2743,8 @@ mod tests {
             }
         }
 
-        fn counted_service(mutate_during_advance: bool) -> (BgmService, Arc<AtomicUsize>) {
-            let sound = DigestSoundWork::new(mutate_during_advance);
+        fn counted_service() -> (BgmService, Arc<AtomicUsize>) {
+            let sound = DigestSoundWork::new();
             let folds = sound.folds.clone();
             let service = BgmService::new_with_sound(
                 QualifiedBgmInit::usa_small_ring(false),
@@ -2747,8 +2752,7 @@ mod tests {
             )
             .unwrap();
             service.resume(BgmServiceCut::default()).unwrap();
-            // Construction seals the initial owner. Count the following job
-            // separately from that initial canonical traversal.
+            // Count only what follows construction.
             folds.store(0, Ordering::SeqCst);
             (service, folds)
         }
@@ -2762,7 +2766,7 @@ mod tests {
         #[test]
         fn checked_predecessor_matches_public_execution_and_exact_output() {
             let mut work = BgmWorkState::new(QualifiedBgmInit::usa_small_ring(false)).unwrap();
-            work.sound = Some(Arc::new(DigestSoundWork::new(false)));
+            work.sound = Some(Arc::new(DigestSoundWork::new()));
             let commands = [StampedBgmSourceCommand {
                 serial: 1,
                 origin: BgmOrigin::default(),
@@ -2778,7 +2782,11 @@ mod tests {
             let cached = checked
                 .execute_with_sound(&[], &[], &credit, &commands, budget)
                 .unwrap();
-            assert_eq!(cached.before_fingerprint, uncached.before_fingerprint);
+            assert_eq!(cached.before_fingerprint, None);
+            assert_eq!(
+                uncached.before_fingerprint,
+                Some(work.runtime_fingerprint())
+            );
             assert_eq!(cached.next.digest(), uncached.next.digest());
             assert_eq!(cached.receipts, uncached.receipts);
             assert_eq!(cached.work_receipts, uncached.work_receipts);
@@ -2786,13 +2794,16 @@ mod tests {
             assert_eq!(cached.sound_output, uncached.sound_output);
             assert_eq!(cached.next.controls.register, 0x1234);
             assert_eq!(cached.next.last_command_serial, 1);
-            work.validate_step(&cached, &credit, &commands, budget)
+            checked
+                .validate_step(&cached, &credit, &commands, budget)
+                .unwrap();
+            work.validate_step(&uncached, &credit, &commands, budget)
                 .unwrap();
         }
 
         #[test]
         fn owned_head_outputs_and_frozen_futures_match_public_fresh_execution() {
-            let (service, _) = counted_service(false);
+            let (service, _) = counted_service();
             let mut reference = service.lock().unwrap().head.as_work().clone();
             let mut clock = BgmClockState::default();
             for _ in 0..6 {
@@ -2828,17 +2839,10 @@ mod tests {
         }
 
         #[test]
-        fn staged_source_mutation_is_refused_before_run_clock_or_output_commit() {
-            let sound = DigestSoundWork::new(false);
-            let word = sound.shared_digest_word.clone();
-            let service = BgmService::new_with_sound(
-                QualifiedBgmInit::usa_small_ring(false),
-                Arc::new(sound),
-            )
-            .unwrap();
+        fn service_jobs_and_staged_commits_never_refold_the_source_owner() {
+            let (service, folds) = counted_service();
             let staged = stage_next(&service);
-            word.store(0x8000_0001, Ordering::SeqCst);
-            let error = service
+            let committed = service
                 .commit_run(BgmRunCommit {
                     from: staged.from,
                     ee_tick: staged.candidate.cut.ee_tick,
@@ -2847,11 +2851,23 @@ mod tests {
                     commands: Arc::from([]),
                     effects: Arc::from([]),
                 })
-                .unwrap_err();
-            assert!(error.to_string().contains("source changed before commit"));
-            assert_eq!(service.cut().unwrap(), BgmServiceCut::default());
-            assert!(service.peek_batch().unwrap().is_none());
-            assert!(service.lock().unwrap().callbacks.is_empty());
+                .unwrap();
+            service.resume(committed.frozen.cut).unwrap();
+            assert!(
+                service
+                    .held_credit(committed.frozen.cut.ee_tick)
+                    .unwrap()
+                    .is_some()
+            );
+            assert_eq!(folds.load(Ordering::SeqCst), 0);
+            // A digest still folds the owner's current words.
+            let mut words = 0usize;
+            service
+                .freeze(BgmBarrierKind::Save)
+                .unwrap()
+                .fold_digest(&mut |_| words += 1);
+            assert!(words > 0);
+            assert!(folds.load(Ordering::SeqCst) > 0);
         }
     }
 }

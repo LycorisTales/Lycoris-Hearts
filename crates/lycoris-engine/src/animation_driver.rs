@@ -1765,6 +1765,10 @@ pub enum AnimationDiagnostic {
         actor: ActorId,
         address: ClipAddress,
     },
+    ControllerUnbound {
+        actor: ActorId,
+        address: ClipAddress,
+    },
 }
 
 impl AnimationDiagnostic {
@@ -1795,6 +1799,7 @@ impl AnimationDiagnostic {
             Self::ColourWriteUnowned { .. } => "session.animation.colour_write_unowned",
             Self::SubColourRateQuadReplaced { .. } => "session.animation.sub_colour_rate_quad",
             Self::SubRootTrackRefused { .. } => "session.animation.sub_root_track_refused",
+            Self::ControllerUnbound { .. } => "session.animation.controller_unbound",
         }
     }
 
@@ -1837,7 +1842,8 @@ impl AnimationDiagnostic {
             | Self::PrecreatedSubUnowned { actor, address }
             | Self::ColourWriteUnowned { actor, address, .. }
             | Self::SubColourRateQuadReplaced { actor, address }
-            | Self::SubRootTrackRefused { actor, address } => pack(*actor, address.index),
+            | Self::SubRootTrackRefused { actor, address }
+            | Self::ControllerUnbound { actor, address } => pack(*actor, address.index),
         };
         (code, detail)
     }
@@ -1959,6 +1965,10 @@ impl AnimationDiagnostic {
             ),
             Self::SubRootTrackRefused { actor, address } => format!(
                 "the sub animation {address} on actor slot {} carries a whole-position or whole-rotation channel on the main clip's MoveBox track. Only the main controller's MoveBox entries are retargeted to the private differential object (attach controller), so the second controller's value is an ordinary node write that this session's root row cannot carry; it is refused, not folded into the root proxy",
+                actor.index
+            ),
+            Self::ControllerUnbound { actor, address } => format!(
+                "the running clip {address} on actor slot {} was bound to a model that a reload replaced while it played, so its controller drives none of the new model's nodes and nothing is published for it until the next switch binds a new controller; the game's stale controller writes into the freed model instead",
                 actor.index
             ),
         }
@@ -2147,6 +2157,14 @@ pub struct FieldLasting {
 }
 
 impl ActorAnimation {
+    /// A model is attached but the running main controller is bound to none
+    /// of its nodes, as when the model was replaced under a running clip.
+    pub(crate) fn main_controller_unbound(&self) -> bool {
+        self.colours
+            .as_ref()
+            .is_some_and(|model| model.main_tracks.is_none() || model.main_entries.is_none())
+    }
+
     /// Transform with the same retained object posture used by final differ
     /// reflection. Field collision queries and final application must agree.
     pub(crate) fn world_root_delta(&self) -> [f32; 3] {
@@ -2326,17 +2344,34 @@ impl AnimationDriver {
         actor: &mut crate::actors::Actor,
         request: crate::fall_control::MotionGroupRequest,
     ) -> io::Result<bool> {
-        if actor
-            .animation
-            .field_immediate
+        let mut immediate = actor.animation.field_immediate;
+        let admitted = Self::admit_motion_group_row(
+            &mut immediate,
+            actor.animation.motion_active_slot,
+            &actor.animation_sets,
+            request,
+        )?;
+        actor.animation.field_immediate = immediate;
+        Ok(admitted)
+    }
+
+    /// The immediate row a motion-group switch admits, from the actor's
+    /// active slot and animation sets. A refusal leaves the row untouched.
+    pub(crate) fn admit_motion_group_row(
+        immediate: &mut Option<(u8, FieldLasting)>,
+        active_slot: u8,
+        sets: &[Option<u32>],
+        request: crate::fall_control::MotionGroupRequest,
+    ) -> io::Result<bool> {
+        if immediate
             .as_ref()
             .is_some_and(|(old, _)| request.priority < *old)
         {
             return Ok(false);
         }
         let resolution = crate::animation_request_scheduler::active_resolution(
-            actor.animation.motion_active_slot,
-            &actor.animation_sets,
+            active_slot,
+            sets,
             request.motion,
             request.group,
         )
@@ -2357,7 +2392,7 @@ impl AnimationDriver {
             pending_blend: None,
         };
         Ok(crate::animation_request_scheduler::admit_immediate(
-            &mut actor.animation.field_immediate,
+            immediate,
             request.priority,
             row,
         ))
@@ -3140,6 +3175,9 @@ impl AnimationDriver {
         let Some(address) = actor.animation.clip else {
             return Ok(());
         };
+        if actor.animation.main_controller_unbound() {
+            return Ok(());
+        }
 
         let entries = crate::animation_publication::root_only_entries(
             actor.animation.colours.as_ref().ok_or_else(|| {
@@ -4788,10 +4826,16 @@ impl AnimationDriver {
             actor.anim.running().is_some() && actor.animation.clip == Some(address)
         });
         if !same_controller {
+            let released = Self::release_outgoing_main(actors, id)?;
             match Self::acquire_cached_main(actors, assets, id, address)? {
                 Some(crate::animation_precreate::RowAcquisition::Missing) => {
                     if let Some(actor) = actors.get_mut(id) {
                         actor.anim.refuse_parked();
+                        // The outgoing clip runs on with its controller
+                        // released, so it writes nothing until the next switch.
+                        if released {
+                            Self::clear_cached_main_bindings(&mut actor.animation)?;
+                        }
                     }
                     self.note(AnimationDiagnostic::ClipRefusedAbsent { actor: id, address });
                     return Ok(());
@@ -4866,7 +4910,12 @@ impl AnimationDriver {
         }
         if outcome.stamp_complement {
             let result = if let Some(actor) = actors.get_mut(id) {
-                if let Some(state) = actor.animation.colours.as_mut() {
+                if let Some(state) = actor
+                    .animation
+                    .colours
+                    .as_mut()
+                    .filter(|state| state.main_tracks.is_some() && state.main_entries.is_some())
+                {
                     match state.complement_targets(false) {
                         Ok(targets) => {
                             actor
@@ -4945,6 +4994,39 @@ impl AnimationDriver {
         Ok(())
     }
 
+    /// Switching to another clip first releases the running one's controller:
+    /// a cached mode 1 row goes back to bare and a mode 2 row is kept. An
+    /// uncached controller is replaced by the next bind. Returns whether a
+    /// running controller was released.
+    fn release_outgoing_main(actors: &mut ActorStore, id: ActorId) -> io::Result<bool> {
+        let Some(actor) = actors.get_mut(id) else {
+            return Ok(false);
+        };
+        let Some(block) = actor.anim.running() else {
+            return Ok(false);
+        };
+        let Some(table) = actor
+            .animation
+            .precreated_sources
+            .get_mut(usize::from(block.slot))
+            .and_then(Option::as_mut)
+        else {
+            return Ok(true);
+        };
+        if table.mode() != 1 {
+            return Ok(false);
+        }
+        // A row a stopped sub already freed holds nothing live to empty.
+        let index = block.index as usize;
+        if table
+            .row_state(index)
+            .is_some_and(|state| state != crate::animation_precreate::PrecreatedRowState::Deleted)
+        {
+            table.stop_main(index)?;
+        }
+        Ok(true)
+    }
+
     fn outgoing_root_completion(
         &mut self,
         actors: &ActorStore,
@@ -4985,6 +5067,9 @@ impl AnimationDriver {
         let Some(request) = actor.anim.running() else {
             return Ok(None);
         };
+        if actor.animation.main_controller_unbound() {
+            return Ok(None);
+        }
         if actor.animation.root_track.is_none() && actor.animation.root_rotation_track.is_none() {
             return Ok(None);
         }
@@ -5108,6 +5193,12 @@ impl AnimationDriver {
         let Some(address) = actor.animation.clip else {
             return Ok(PublicationAction::Skip);
         };
+        // A controller built for a model since replaced drives none of the new
+        // model's nodes until the next switch binds a new one.
+        if actor.animation.main_controller_unbound() {
+            self.note(AnimationDiagnostic::ControllerUnbound { actor: id, address });
+            return Ok(PublicationAction::Skip);
+        }
         let frame = actor.anim.counter();
         let action = actor
             .animation

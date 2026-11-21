@@ -83,6 +83,8 @@ pub struct BattleSources {
     pub ready_pafs: std::collections::BTreeSet<u32>,
     pub loaded_parameter_kinds: std::collections::BTreeSet<u32>,
     pub released_data_files: std::collections::BTreeSet<u16>,
+    /// Characters whose algorithm lists a boundary has read, including those with none.
+    pub algorithm_characters: std::collections::BTreeSet<u16>,
 }
 
 impl BattleWorld {
@@ -345,6 +347,12 @@ impl BattleWorld {
         for value in &self.sources.released_data_files {
             fold(u32::from(*value));
         }
+        if !self.sources.algorithm_characters.is_empty() {
+            fold(self.sources.algorithm_characters.len() as u32);
+            for character in &self.sources.algorithm_characters {
+                fold(u32::from(*character));
+            }
+        }
     }
 }
 
@@ -462,32 +470,38 @@ impl World {
                 .iter()
                 .map(|order| order.character),
         );
+        // A control plugin made mid-battle is still loading its algorithm.
+        numbers.extend(
+            self.battle
+                .plugins
+                .iter()
+                .filter(|(_, plugin)| plugin.ids[0] == 0x102 && plugin.ai_aux.stage == 1)
+                .filter_map(|(id, _)| self.battle.character(*id))
+                .filter_map(|character| u16::try_from(character.order.character).ok()),
+        );
         numbers.sort_unstable();
         numbers.dedup();
-        let algorithms_active = self
-            .battle
-            .runtime
-            .as_ref()
-            .is_some_and(|runtime| !runtime.teardown_complete())
-            && !self
-                .application
-                .records
-                .iter()
-                .any(|row| row.number == 4 && row.status == 8);
-        if algorithms_active && let Some(algorithms) = assets.prepare_battle_algorithms(&numbers)? {
-            for (key, source) in &algorithms {
-                if !self
-                    .battle
-                    .algorithms
-                    .get(key)
-                    .is_some_and(|old| Arc::ptr_eq(old, source))
-                {
-                    let mut hash = lycoris_core::digest::Digest::new();
-                    hash.update(source.bytes());
-                    self.battle.algorithm_digests.insert(*key, hash.finish());
+        if self.battle_algorithms_active() {
+            if let Some(algorithms) = assets.prepare_battle_algorithms(&numbers)? {
+                for (key, source) in &algorithms {
+                    if !self
+                        .battle
+                        .algorithms
+                        .get(key)
+                        .is_some_and(|old| Arc::ptr_eq(old, source))
+                    {
+                        let mut hash = lycoris_core::digest::Digest::new();
+                        hash.update(source.bytes());
+                        self.battle.algorithm_digests.insert(*key, hash.finish());
+                    }
                 }
+                self.battle.algorithms.extend(algorithms);
             }
-            self.battle.algorithms.extend(algorithms);
+            // Marked even when the provider has none, so no plugin waits forever.
+            self.battle
+                .sources
+                .algorithm_characters
+                .extend(numbers.iter().copied());
         }
         self.battle_prepare_character_orders(assets)?;
         if self.battle.sources.face_icons_requested
@@ -556,6 +570,30 @@ impl World {
             && self.battle.sources.textures.len() == self.battle.sources.ready_textures.len()
             && self.battle.sources.pafs.len() == self.battle.sources.ready_pafs.len();
         Ok(())
+    }
+
+    /// The boundary reads algorithm lists until teardown or the battle task's release.
+    fn battle_algorithms_active(&self) -> bool {
+        self.battle
+            .runtime
+            .as_ref()
+            .is_some_and(|runtime| !runtime.teardown_complete())
+            && !self
+                .application
+                .records
+                .iter()
+                .any(|row| row.number == 4 && row.status == 8)
+    }
+
+    /// A loading control plugin waits until this holds for its character. Once the
+    /// boundary stops reading lists there is nothing left to wait for.
+    pub(super) fn battle_algorithms_prepared(&self, character: u16) -> bool {
+        let reading = self.battle.active() && self.battle_algorithms_active();
+        let sources = &self.battle.sources;
+        let lists = (character, 0)..=(character, u16::MAX);
+        !reading
+            || sources.algorithm_characters.contains(&character)
+            || self.battle.algorithms.range(lists).next().is_some()
     }
 
     pub(crate) fn battle_release_sprite_resource(

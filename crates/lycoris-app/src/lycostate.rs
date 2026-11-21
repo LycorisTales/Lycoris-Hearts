@@ -173,7 +173,7 @@ struct LaunchDto {
     primary_voice_source: Option<PathBuf>,
     #[serde(default)]
     primary_voice_plan: lycoris_formats::voice_cast::VoicePlan,
-    voice_source_2: Option<PathBuf>,
+    recording: Option<crate::audio_language::RecordingVoices>,
     dual_voice_wait: bool,
 }
 
@@ -448,7 +448,7 @@ impl LaunchDto {
             message_auto_advance: request.message_auto_advance,
             primary_voice_source: request.primary_voice_source.clone(),
             primary_voice_plan: request.primary_voice_plan.clone(),
-            voice_source_2: request.voice_source_2.clone(),
+            recording: request.recording.clone(),
             dual_voice_wait: request.dual_voice_wait,
         })
     }
@@ -496,7 +496,7 @@ impl LaunchDto {
             message_auto_advance: self.message_auto_advance,
             primary_voice_source: self.primary_voice_source.clone(),
             primary_voice_plan: self.primary_voice_plan.clone(),
-            voice_source_2: self.voice_source_2.clone(),
+            recording: self.recording.clone(),
             dual_voice_wait: self.dual_voice_wait,
         })
     }

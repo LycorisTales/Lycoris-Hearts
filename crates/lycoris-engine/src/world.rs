@@ -84,6 +84,7 @@ pub mod camp_status_lists;
 pub mod camp_window_status;
 pub mod card_cursor_layout;
 pub mod chara_put_groups;
+mod character_engine_flags;
 mod character_halt;
 mod clip_out;
 pub mod clock;
@@ -95,6 +96,7 @@ mod debug_editors;
 #[cfg(feature = "step2-debug")]
 mod debug_native_actions;
 mod draw_flags;
+pub mod dynamics_world;
 mod equipment_effects;
 pub(crate) mod equipment_fade;
 mod equipment_lookup;
@@ -120,11 +122,13 @@ mod ground_water_effects;
 pub mod hero_door_hit;
 pub mod item_parameters;
 mod kick_runtime;
+mod landscape_enable;
 pub mod line_of_sight;
 #[cfg(test)]
 #[path = "../tests/unit/world/loadcheck_script_tests.rs"]
 mod loadcheck_script_tests;
 pub mod loading;
+mod lod_groups;
 pub mod map_animation;
 pub mod map_change;
 pub mod map_display;
@@ -137,7 +141,7 @@ mod native_bgm;
 mod native_save;
 mod normal_save;
 pub mod object_registration;
-mod occlusion;
+pub(crate) mod occlusion;
 mod p10_digest;
 #[cfg(test)]
 #[path = "../tests/unit/world/p10_eye_rng_tests.rs"]
@@ -490,7 +494,7 @@ impl PlaybackPolicy {
             },
             PolicyKnob {
                 name: "map_particle_visibility",
-                reason: "Apply set visibility and set no render flag to non-together particle engines; paint admission tests engine flags, hiding existing particles immediately while rates, matrices, pools and RNG continue. False explicitly ignores map visibility writes",
+                reason: "Apply set visibility and set no render flag to non-together particle engines; paint admission tests engine flags; a hidden or no-render engine's emitters stop (no rate clock, emission or random draws) while its live pool keeps ageing. False explicitly ignores map visibility writes",
                 default: "true",
             },
             PolicyKnob {
@@ -1093,11 +1097,33 @@ pub trait EventAssets {
         frame: Option<f32>,
         day: f32,
         objects: &[map_object_animation::Frame],
-        visibility: &background::BackgroundVisibility,
-        landscape_visibility: &background::LandscapeVisibility,
+        view: background::ObjectVisibilityView<'_>,
     ) -> io::Result<()> {
-        let _ = (map, frame, day, objects, visibility, landscape_visibility);
+        let _ = (map, frame, day, objects, view);
         Ok(())
+    }
+
+    /// Which of the kind-0 groups 0x5A..0x5D the map's landscape holds, bit i
+    /// for 0x5A + i, found as the group lookup finds them. None: no prepared
+    /// answer.
+    fn landscape_enable_groups(&mut self, map: u32) -> io::Result<Option<u8>> {
+        let _ = map;
+        Ok(None)
+    }
+
+    /// The selectable groups' last writes reach the live query states of the
+    /// selected landscape now. Returns whether a state changed; None: no
+    /// prepared answer, or `resource` is not the selected owner.
+    fn apply_landscape_enable(
+        &mut self,
+        resource: MapResource,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[map_object_animation::Frame],
+        view: background::ObjectVisibilityView<'_>,
+    ) -> io::Result<Option<bool>> {
+        let _ = (resource, frame, day, objects, view);
+        Ok(None)
     }
 
     /// Snapshot an exact prepared slot0 landscape into a private Fall query
@@ -1914,6 +1940,39 @@ pub trait EventAssets {
     fn map_wind_pack(&mut self, _map: u32) -> io::Result<Option<Arc<world_wind::MapWindPack>>> {
         Ok(None)
     }
+
+    /// The map background tree's world-list nodes: its colliders and point
+    /// constraints no manager of the tree claims. None: the tree has none, or
+    /// this provider has no tree. WouldBlock: the map is not prepared yet.
+    fn map_dynamics_world(
+        &mut self,
+        _map: u32,
+    ) -> io::Result<Option<Arc<crate::dynamics::tables::WorldNodes>>> {
+        Ok(None)
+    }
+
+    /// [`EventAssets::map_dynamics_world`] for a character's selected model.
+    fn actor_dynamics_world(
+        &mut self,
+        _disk: DiskIndex,
+        _selector: Option<u8>,
+    ) -> io::Result<Option<Arc<crate::dynamics::tables::WorldNodes>>> {
+        Ok(None)
+    }
+
+    /// The world-with-pivot matrix of every [`EventAssets::map_dynamics_world`]
+    /// node at this frame, collisions then constraints, with the sampling
+    /// `background_node_worlds` does. None: no prepared answer.
+    fn map_dynamics_world_matrices(
+        &mut self,
+        _map: u32,
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[map_object_animation::Frame],
+        _state: &mut BackgroundPoseState,
+    ) -> io::Result<Option<Vec<Option<crate::dynamics::Matrix>>>> {
+        Ok(None)
+    }
     fn map_display_pack(&mut self, _map: u32) -> io::Result<Option<Arc<map_display::Pack>>> {
         Ok(None)
     }
@@ -2063,6 +2122,44 @@ pub trait EventAssets {
         _objects: &[map_object_animation::Frame],
         _state: &mut BackgroundPoseState,
     ) -> io::Result<Option<Vec<Option<crate::dynamics::Matrix>>>> {
+        Ok(None)
+    }
+
+    /// The map's first FSS tree as the object visibility writers read it.
+    /// None: named and landscape requests stay history only.
+    fn background_visibility_tree(
+        &mut self,
+        _map: u32,
+    ) -> io::Result<Option<Arc<background::VisibilityTree>>> {
+        Ok(None)
+    }
+
+    /// The background animation's visibility and runtime parent link per
+    /// object of the map's first tree at this frame; the rates are the
+    /// World's own.
+    fn background_node_inputs(
+        &mut self,
+        _map: u32,
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[map_object_animation::Frame],
+        _state: &mut BackgroundPoseState,
+    ) -> io::Result<Option<background::VisibilityInputs>> {
+        Ok(None)
+    }
+
+    /// The listed objects' local positions of the map's first tree after this
+    /// Run's background sampling, in list order. None: no animation writes
+    /// any of them, so each keeps its created position.
+    fn background_node_positions(
+        &mut self,
+        _map: u32,
+        _nodes: &[u32],
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[map_object_animation::Frame],
+        _state: &mut BackgroundPoseState,
+    ) -> io::Result<Option<Vec<[f32; 3]>>> {
         Ok(None)
     }
 
@@ -2230,9 +2327,13 @@ impl DynamicsRig {
         }
     }
 
-    pub(crate) fn fresh_clone_at_root(&self, root: crate::dynamics::Matrix) -> io::Result<Self> {
+    pub(crate) fn fresh_clone_at_root(
+        &self,
+        root: crate::dynamics::Matrix,
+        tick: u64,
+    ) -> io::Result<Self> {
         Ok(Self {
-            rig: self.rig.fresh_clone_at_root(root)?,
+            rig: self.rig.fresh_clone_at_root(root, tick)?,
             node_names: self.node_names.clone(),
             track_nodes: self.track_nodes.clone(),
             track_clip: self.track_clip,
@@ -2369,8 +2470,6 @@ pub struct ParticleVisibilityNode {
     pub name: [u8; 16],
     /// FSS hierarchy index in the flattened package, independent of SAF.
     pub parent: Option<usize>,
-
-    pub accepts_named_visibility: bool,
 }
 
 #[serde_with::serde_as]
@@ -2762,6 +2861,12 @@ pub struct MapState {
     pub visibility: background::BackgroundVisibility,
 
     pub landscape_visibility: background::LandscapeVisibility,
+    /// The last explicit visibility write per object of slot 0's tree.
+    #[serde(default)]
+    pub object_visibility: background::ObjectVisibility,
+    /// Draw bit 0x08 of each held tree's LOD group members, by map.
+    #[serde(default)]
+    pub lod_members: std::collections::BTreeMap<u32, crate::lod::LodMembers>,
     /// At most the four resource owners; never part of a passive bundle.
     pub landscape_runtimes: std::collections::BTreeMap<u64, field_landscape::Runtime>,
     /// Each RBAD runtime and phase offset, keyed by actual resource serial.
@@ -2862,6 +2967,8 @@ impl Default for MapState {
             world_clock: clock::WorldClock::default(),
             visibility: background::BackgroundVisibility::default(),
             landscape_visibility: background::LandscapeVisibility::default(),
+            object_visibility: background::ObjectVisibility::default(),
+            lod_members: std::collections::BTreeMap::new(),
             landscape_runtimes: std::collections::BTreeMap::new(),
             background_globals: std::collections::BTreeMap::new(),
             auto_rate: crate::auto_rate::CharaAutoRate::default(),
@@ -3228,8 +3335,8 @@ pub struct World {
     /// before the first Run; checkpoints leave it with the live host session.
     pub(crate) camp_save: bool,
     /// Host launch choice, not game state: mod feature `global-friend-exp`,
-    /// the percent of a won battle's EXP that every recruited friend outside
-    /// the party also gets, `None` when off ([`World::set_global_friend_exp`]).
+    /// the percent of a won battle's EXP that every recruited friend who earned
+    /// no award of their own gets, `None` when off ([`World::set_global_friend_exp`]).
     /// Set before the first Run; checkpoints leave it with the live host session.
     pub(crate) global_friend_exp: Option<u32>,
     /// Host window, not game state: how far the shown picture extends past
@@ -3320,6 +3427,8 @@ pub struct World {
     /// Trees attached to slots 1..3 by map number: their engines run hidden.
     pub staged_particle_owners: Vec<(u32, MapParticleOwner)>,
     pub map_wind: world_wind::MapWindOwner,
+    /// The connect dynamics' world lists and the trees registered in them.
+    pub dynamics_world: dynamics_world::DynamicsWorldOwner,
     /// One entry per actor whose package has been asked for its own effect
     /// tree, in actor-slot order. An entry with `pack: None` records the ask,
     /// so a package that declares no particle node is never asked twice.
@@ -3330,6 +3439,9 @@ pub struct World {
     /// from the parent's pose every Run, so it is deliberately outside the
     /// checkpoint.
     pub attach_graphs: Vec<AttachNodeGraph>,
+    /// Each actor slot's last posed battle hit hierarchy, reused only while
+    /// its inputs are bit-identical. A cache outside the checkpoint.
+    pub(crate) hit_pose_memo: Vec<Option<battle_geometry::HitPoseMemo>>,
     /// Occluders per attached map scene and Root shift, built once
     /// (`world/occlusion.rs`). A cache: rebuilt from the provider on demand.
     pub(crate) occluder_cache: Vec<occlusion::OccluderCacheEntry>,
@@ -3763,8 +3875,10 @@ impl World {
             map_particle_owner: None,
             staged_particle_owners: Vec::new(),
             map_wind: world_wind::MapWindOwner::default(),
+            dynamics_world: dynamics_world::DynamicsWorldOwner::default(),
             actor_particle_owners: Vec::new(),
             attach_graphs: Vec::new(),
+            hit_pose_memo: Vec::new(),
             occluder_cache: Vec::new(),
             particle_observed_map: None,
             subsystems: SubsystemStats::default(),
@@ -5422,6 +5536,7 @@ impl World {
         self.pending_motions.clear();
         self.pending_move_arrivals.clear();
         self.attach_graphs.clear();
+        self.hit_pose_memo.clear();
         self.audio_notes.clear();
     }
     pub fn stats(&self) -> WorldStats {
@@ -5505,12 +5620,7 @@ impl World {
             self.map.displayed,
             action,
         )? {
-            self.note(
-                Severity::Warning,
-                "accuracy.preview.fallback",
-                message,
-                opcode,
-            );
+            self.note(Severity::Warning, "runtime.fallback", message, opcode);
         }
         Ok(())
     }
@@ -5580,8 +5690,8 @@ impl World {
 
     /// One `movement::MovementDiagnostic`, folded onto its stable code.
     fn note_movement(&mut self, diagnostic: MovementDiagnostic, opcode: u8) {
-        // Typed, reached omissions only. Numerical risks, absent volumes and
-        // unqualified landscape selectors remain diagnostics, not blockers.
+        // Typed, reached omissions only. Numerical risks and absent volumes
+        // remain diagnostics, not blockers.
         // The box/cylinder pair solver (collision_check_of_chara,
         // character_box_push) is ported, so no box form is refused here.
         if let MovementDiagnostic::UnmodelledRunState(state) = diagnostic {
@@ -5653,8 +5763,35 @@ impl World {
             },
         );
 
-        self.map.auto_rate.run(sync);
+        // The background's rates advance only inside the same settled,
+        // un-halted gate as its animation clock.
+        if self.map.animation.settled && self.map.animation.halt == 0 {
+            self.map.auto_rate.run(sync);
+        }
+        // The animation and rates above rewrote values after this stage's
+        // explicit writes.
+        self.map.object_visibility.advance_stage();
         self.run_background_environment(assets)?;
+        Ok(())
+    }
+
+    /// The projector manager, a level-9 task ahead of the kicker's culling and
+    /// the level-11 modifier managers, for the data map's tree; a tree with
+    /// no projector has none.
+    pub(crate) fn run_map_projectors_task(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        sync: f32,
+    ) -> io::Result<()> {
+        let Some(map) = self.map.data_map() else {
+            return Ok(());
+        };
+        if let Some(pack) = assets.map_display_pack(map)?
+            && !pack.projectors.is_empty()
+        {
+            self.map.object_display.attach(Arc::clone(&pack));
+            self.run_map_projectors(assets, map, &pack, sync);
+        }
         Ok(())
     }
 
@@ -5662,9 +5799,13 @@ impl World {
     /// character model, in task-list order: each tree's managers are appended
     /// when it is created and the task list walks them oldest first, so the
     /// order is the trees' creation order (`task_serial`). The run gates: the
-    /// hooked polygon object's modifier flag is set for every built mesh, the
-    /// global disable switch is never set, the mode is only ever 0 or 2, and
-    /// mode 2 runs a hidden (flags `& 0x59`) object.
+    /// hooked polygon object's modifier flag is set for every built mesh and
+    /// the global disable switch is never set. A mesh whose flags `& 0x59`
+    /// are set skips its Run unless its mode is 2: tree creation sets 2 on a
+    /// mesh with modifiers that another mesh instances, and a character's
+    /// handler sets 2 on every mesh while a clone of it lives and 0 when the
+    /// last clone detaches. A clone hooks its meshes onto the source's
+    /// managers and runs none.
     pub(crate) fn run_wave_modifiers(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -5676,14 +5817,6 @@ impl World {
             Some(map) => assets.map_display_pack(map)?,
             None => None,
         };
-        // The projector manager is a level-9 task, ahead of the
-        // level-11 modifier managers; a tree with no projector has none.
-        if let (Some(map), Some(pack)) = (self.map.data_map(), &pack)
-            && !pack.projectors.is_empty()
-        {
-            self.map.object_display.attach(Arc::clone(pack));
-            self.run_map_projectors(assets, map, pack, sync);
-        }
         if let Some(pack) = &pack {
             if !pack.waves.lens_flares.is_empty() {
                 self.map.object_display.attach(Arc::clone(pack));
@@ -5706,6 +5839,10 @@ impl World {
             tasks.push((self.map.object_display.modifier_task, None));
         }
         for actor in self.actors.iter() {
+            // A clone's meshes draw the source's grids.
+            if actor.clone_of.is_some() {
+                continue;
+            }
             if let Some(waves) = &actor.waves {
                 tasks.push((waves.task_serial, Some(actor.id)));
             }
@@ -5717,32 +5854,174 @@ impl World {
                     let Some(pack) = &pack else {
                         continue;
                     };
-                    if !pack.waves.owners.is_empty()
-                        && self.map.visibility.display(0) != Some(false)
-                    {
-                        self.map.object_display.run_waves(sync / 60.0, random);
+                    if pack.waves.owners.is_empty() {
+                        continue;
                     }
+                    let skip = self.map_wave_skip(assets, pack);
+                    let display = &mut self.map.object_display;
+                    display.run_waves(sync / 60.0, random, &skip);
                 }
                 Some(id) => {
-                    // Cloning sets the source's modifier status 2 while
-                    // a clone of it lives; a hidden model then still runs.
-                    let cloned = self.actors.iter().any(|other| other.clone_of == Some(id));
-                    let Some(actor) = self.actors.get_mut(id) else {
+                    let Some(actor) = self.actors.get(id) else {
                         continue;
                     };
-                    if !actor.anim.data_attached() {
+                    let Some(waves) = actor.waves.as_ref() else {
+                        continue;
+                    };
+                    if !actor.anim.data_attached() || waves.layout.owners.is_empty() {
                         continue;
                     }
-                    if !actor.render.drawn(actor.data_attached) && !cloned {
-                        continue;
-                    }
-                    if let Some(waves) = actor.waves.as_mut() {
-                        waves.run(sync / 60.0, random);
+                    let skip = self.actor_wave_skip(assets, id);
+                    if let Some(actor) = self.actors.get_mut(id)
+                        && let Some(waves) = actor.waves.as_mut()
+                    {
+                        waves.run(sync / 60.0, random, &skip);
                     }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Each map wave owner's mesh bits as the modifier gate reads them: 0x01
+    /// from the slot's no-render and zone writes, 0x08 from its LOD group,
+    /// 0x10 as the last culling walk left it and 0x40 from slot 0's first
+    /// tree. Only first-tree meshes are that tree's objects; a tree that
+    /// cannot answer leaves 0x08 and 0x40 clear.
+    pub(super) fn map_wave_flags(
+        &self,
+        assets: &mut dyn EventAssets,
+        pack: &map_display::Pack,
+    ) -> Vec<u8> {
+        let map = pack.map;
+        let owners = &pack.waves.owners;
+        let first_tree = owners.iter().any(|owner| owner.tree == 0);
+        let slot0 = if first_tree {
+            self.slot0_tree_for_reading(assets)
+                .ok()
+                .flatten()
+                .filter(|(tree_map, _)| *tree_map == map)
+                .map(|(_, tree)| tree)
+        } else {
+            None
+        };
+        let lod_tree = match &slot0 {
+            Some(tree) => Some(Arc::clone(tree)),
+            None if first_tree => assets.background_visibility_tree(map).ok().flatten(),
+            None => None,
+        };
+        let reads_animation = slot0.as_ref().is_some_and(|tree| {
+            owners
+                .iter()
+                .any(|owner| owner.tree == 0 && tree.needs_inputs(owner.mesh.node as u32))
+        });
+        let inputs = if reads_animation {
+            self.visibility_inputs(assets, map).unwrap_or_default()
+        } else if slot0.is_some() {
+            background::VisibilityInputs {
+                rates: self.object_visibility_rates(map),
+                ..background::VisibilityInputs::default()
+            }
+        } else {
+            background::VisibilityInputs::default()
+        };
+        let state = &self.map.object_visibility;
+        owners
+            .iter()
+            .enumerate()
+            .map(|(index, owner)| {
+                let mut flags = 0;
+                if self.map.visibility.object_no_render(
+                    0,
+                    &owner.name,
+                    owner.category,
+                    owner.node_type,
+                ) {
+                    flags |= 0x01;
+                }
+                if owner.tree == 0 {
+                    let node = owner.mesh.node as u32;
+                    if lod_tree
+                        .as_deref()
+                        .is_some_and(|tree| self.lod_member_hidden(map, tree, node))
+                    {
+                        flags |= 0x08;
+                    }
+                    if slot0.as_deref().is_some_and(|tree| {
+                        matches!(tree.hidden_40(node, false, &inputs, state, map), Ok(true))
+                    }) {
+                        flags |= 0x40;
+                    }
+                }
+                if self.map.object_display.wave_culled.get(index) == Some(&true) {
+                    flags |= 0x10;
+                }
+                flags
+            })
+            .collect()
+    }
+
+    /// Each map wave owner that skips its Run: a mesh with `flags & 0x59`,
+    /// unless another mesh instances it.
+    fn map_wave_skip(&self, assets: &mut dyn EventAssets, pack: &map_display::Pack) -> Vec<bool> {
+        self.map_wave_flags(assets, pack)
+            .into_iter()
+            .zip(&pack.waves.owners)
+            .map(|(flags, owner)| !owner.instanced && flags & 0x59 != 0)
+            .collect()
+    }
+
+    /// Each wave owner of a character model that skips its Run. Mode 2 runs a
+    /// hidden mesh: the handler's last modifier status, or before any, tree
+    /// creation's mode for an instanced mesh. Otherwise the mesh's
+    /// `flags & 0x59` skips it; a mesh whose bits cannot be read runs.
+    fn actor_wave_skip(&mut self, assets: &mut dyn EventAssets, id: ActorId) -> Vec<bool> {
+        let Some(actor) = self.actors.get(id) else {
+            return Vec::new();
+        };
+        let status = actor.modifier_status;
+        let Some(layout) = actor.waves.as_ref().map(|waves| Arc::clone(&waves.layout)) else {
+            return Vec::new();
+        };
+        let mut skip = Vec::with_capacity(layout.owners.len());
+        for owner in &layout.owners {
+            let mode_2 = match status {
+                Some(status) => status == 2,
+                None => owner.instanced,
+            };
+            if mode_2 {
+                skip.push(false);
+                continue;
+            }
+            let flags = match self.actor_wave_mesh(assets, id, owner) {
+                Some(node) => self.character_object_flags(assets, id, node).unwrap_or(0),
+                None => 0,
+            };
+            skip.push(flags & 0x59 != 0);
+        }
+        skip
+    }
+
+    /// The handler object of a wave owner's mesh: a first-tree mesh's node is
+    /// its own, another tree's is found through the model's layout.
+    fn actor_wave_mesh(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+        owner: &crate::wave_modifier::WaveOwner,
+    ) -> Option<usize> {
+        use crate::animation_driver::AnimationDriver;
+        if owner.tree == 0 {
+            return Some(owner.mesh.node);
+        }
+        let prepared = AnimationDriver::prepare_colour_model(&mut self.actors, assets, id);
+        prepared.ok()?;
+        let model = self.actors.get(id)?.animation.colours.as_ref()?;
+        model
+            .layout
+            .nodes
+            .iter()
+            .position(|node| node.object == owner.mesh)
     }
 
     /// A model whose tree the attach could not build with the shared Random
@@ -5770,7 +6049,7 @@ impl World {
                 .as_ref()
                 .is_some_and(|waves| waves.disk == file.disk && waves.selector == selector);
             if !current {
-                self.actor_tree_created(assets, id, random)?;
+                self.build_actor_tree(assets, id, random)?;
             }
         }
         Ok(())
@@ -6422,6 +6701,7 @@ impl World {
                         self.animation.reflect_differ(&mut self.actors);
                         // The character run at priority 0x9400.
                         self.fix_object_stage(assets, sync)?;
+                        self.close_landscape_enable(assets, None)?;
                     }
 
                     self.attached_placement_stage(assets)?;
@@ -6429,6 +6709,7 @@ impl World {
 
                 AnimationStage::Dynamics => {
                     self.world_wind_stage(assets)?;
+                    self.dynamics_world_stage(assets);
                     self.dynamics_stage(assets, sync)?;
                 }
 
@@ -6438,6 +6719,7 @@ impl World {
                     self.actor_particle_trees_stage(assets)?;
                     self.run_actor_particle_camera_frames()?;
                     self.map_particle_frames(assets)?;
+                    self.sync_character_engine_flags(assets);
                     self.particles_stage(
                         sync,
                         interpreter
@@ -6635,6 +6917,9 @@ impl World {
                     stairs_check::character_run(actor)?;
                 }
             }
+            // Every character has run, or none did: the selectable landscape
+            // groups close.
+            self.close_landscape_enable(assets, Some(&mut collision.enable))?;
             Ok(())
         })();
         if result.is_ok() {
@@ -7617,6 +7902,7 @@ impl World {
         if existed {
             if index == 0 {
                 self.map.animation.set_halt(0, 0xff);
+                self.map.object_visibility.clear_writes();
             } else if let Some(halt) = self.map.secondary_animation_halts.get_mut(index - 1) {
                 *halt = 0;
             }
@@ -7646,6 +7932,8 @@ impl World {
                 self.map.animation.halt_byte()
             };
             self.map.animation.set_halt(incoming, 0xff);
+            // Slot 0 now holds another tree.
+            self.map.object_visibility.clear_writes();
         }
         if changed && attached {
             self.camera_system.native_primary_detach();
@@ -8005,6 +8293,7 @@ impl World {
         pose: crate::trigger_entry::AuthoredPreviewPose,
     ) -> io::Result<()> {
         self.floor_stage(assets, 0.0)?;
+        self.close_landscape_enable(assets, None)?;
         self.note(
             Severity::Info,
             "session.entry.authored_preview_ground",
@@ -8243,8 +8532,13 @@ impl World {
 
         actor.floor.unlimited_once = true;
         actor.floor.climb_limit = crate::movement::CLIMB_LIMIT_DEFAULT;
-        actor.placement.position =
-            crate::placement::Vector3::new(stand.position[0], stand.position[1], stand.position[2]);
+        // The hair and cloth joints move with the character, so a model kept
+        // across the map change does not swing in from the old position.
+        actor.set_chara_position(crate::placement::Vector3::new(
+            stand.position[0],
+            stand.position[1],
+            stand.position[2],
+        ));
         let posture = crate::placement::Posture {
             pitch: stand.rotation[0],
             yaw: stand.rotation[1],
@@ -8363,7 +8657,7 @@ impl World {
                 self.executed();
             }
             0x47 => {
-                self.background_visibility(command, default_name)?;
+                self.background_visibility(assets, command, default_name)?;
             }
             0x4a => {
                 self.map.background_vibration.command(command)?;
@@ -8395,6 +8689,7 @@ impl World {
                 self.map
                     .landscape_visibility
                     .push(request, self.limits.background_visibility)?;
+                self.landscape_object_visibility(assets, request)?;
                 self.executed();
             }
             0x43 => {
@@ -8979,6 +9274,7 @@ impl World {
 
     fn background_visibility(
         &mut self,
+        assets: &mut dyn EventAssets,
         command: &DecodedCommand,
         default_name: Option<[u8; 16]>,
     ) -> io::Result<()> {
@@ -8994,6 +9290,7 @@ impl World {
             self.map
                 .visibility
                 .push(request, self.limits.background_visibility)?;
+            self.named_object_visibility(assets, &request)?;
         } else {
             self.map
                 .visibility
@@ -9023,6 +9320,199 @@ impl World {
         // binding evaluates the same rule from these ops at every query
         // (session-assets field_landscape.rs update_query_targets).
         self.executed();
+        Ok(())
+    }
+
+    /// The map whose tree slot 0's handler holds, once its data is attached.
+    fn slot0_tree_map(&self) -> Option<u32> {
+        let slot = &self.map.slots.slots()[0];
+        slot.resource
+            .filter(|_| slot.status & 0x40 != 0)
+            .map(|resource| resource.map)
+    }
+
+    /// Slot 0's tree for a writer, noting once when the provider has none.
+    fn slot0_tree(
+        &mut self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<Option<(u32, Arc<background::VisibilityTree>)>> {
+        let Some(map) = self.slot0_tree_map() else {
+            return Ok(None);
+        };
+        let Some(tree) = assets.background_visibility_tree(map)? else {
+            self.note_once(
+                "session.background.object_visibility_tree",
+                format!(
+                    "map {map} has no prepared visibility tree: named and landscape visibility writes are kept as history only"
+                ),
+                Some(0x47),
+            );
+            return Ok(None);
+        };
+        Ok(Some((map, tree)))
+    }
+
+    /// Slot 0's tree for a reader of bit 0x40; without one nothing is hidden
+    /// by it.
+    pub(crate) fn slot0_tree_for_reading(
+        &self,
+        assets: &mut dyn EventAssets,
+    ) -> io::Result<Option<(u32, Arc<background::VisibilityTree>)>> {
+        let Some(map) = self.slot0_tree_map() else {
+            return Ok(None);
+        };
+        Ok(assets
+            .background_visibility_tree(map)?
+            .map(|tree| (map, tree)))
+    }
+
+    /// The inputs the previous background stage left on `map`'s tree: the
+    /// sampled frame, the object animations and the object display rates.
+    pub(crate) fn visibility_inputs(
+        &self,
+        assets: &mut dyn EventAssets,
+        map: u32,
+    ) -> io::Result<background::VisibilityInputs> {
+        let mut inputs = match self.map.background_phase() {
+            Ok(day) => {
+                let frame = self.map.animation.evaluated_frame();
+                let mut scratch = self.map.background_pose.clone();
+                assets
+                    .background_node_inputs(
+                        map,
+                        frame,
+                        day,
+                        &self.map.object_animation.frames,
+                        &mut scratch,
+                    )?
+                    .unwrap_or_default()
+            }
+            Err(_) => background::VisibilityInputs::default(),
+        };
+        inputs.rates = self.object_visibility_rates(map);
+        Ok(inputs)
+    }
+
+    /// The background manager's visibility per object of `map`'s tree; empty
+    /// when its records belong to another map.
+    pub(crate) fn object_visibility_rates(&self, map: u32) -> Vec<Option<f32>> {
+        let display = &self.map.object_display;
+        if !display.pack.as_ref().is_some_and(|pack| pack.map == map) {
+            return Vec::new();
+        }
+        (0..display.rates.len())
+            .map(|node| self.object_rate(map, node as u32))
+            .collect()
+    }
+
+    /// One object's background manager visibility on `map`'s tree.
+    pub(crate) fn object_rate(&self, map: u32, node: u32) -> Option<f32> {
+        let display = &self.map.object_display;
+        if !display.pack.as_ref().is_some_and(|pack| pack.map == map) {
+            return None;
+        }
+        display
+            .rates
+            .get(node as usize)?
+            .node_visibilities()
+            .iter()
+            .find(|channel| channel.node == node)
+            .map(|channel| channel.value)
+    }
+
+    /// A named request reaches slot 0's tree at call time; with no handler
+    /// it changes nothing.
+    fn named_object_visibility(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        request: &background::VisibilityRequest,
+    ) -> io::Result<()> {
+        if request.slot != 0 {
+            return Ok(());
+        }
+        let Some((map, tree)) = self.slot0_tree(assets)? else {
+            return Ok(());
+        };
+        let inputs = self.visibility_inputs(assets, map)?;
+        tree.resolve_named(request, &inputs, map, &mut self.map.object_visibility)?;
+        Ok(())
+    }
+
+    /// Command 0x48 writes the object its group attached.
+    fn landscape_object_visibility(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        request: background::LandscapeVisibilityRequest,
+    ) -> io::Result<()> {
+        if request.slot != 0 {
+            return Ok(());
+        }
+        let Some((map, tree)) = self.slot0_tree(assets)? else {
+            return Ok(());
+        };
+        let Some(node) = tree.attached_node(request.kind, request.id) else {
+            return Ok(());
+        };
+        let inputs = self.visibility_inputs(assets, map)?;
+        tree.write_attached(
+            node,
+            request.hidden,
+            &inputs,
+            map,
+            &mut self.map.object_visibility,
+        )
+    }
+
+    /// The battle's landscape hide: every group of `kind` with an id below
+    /// `count` sets its hidden bit, and each object a group attached stores 0.
+    pub fn hide_landscape_groups(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        kind: u8,
+        count: u32,
+    ) -> io::Result<()> {
+        for id in 0..count {
+            self.map.landscape_visibility.push(
+                background::LandscapeVisibilityRequest {
+                    slot: 0,
+                    kind,
+                    id: id as u8,
+                    hidden: true,
+                },
+                1024,
+            )?;
+        }
+        let Some((map, tree)) = self.slot0_tree(assets)? else {
+            return Ok(());
+        };
+        let mut nodes = Vec::new();
+        for id in 0..count {
+            let Ok(id) = u8::try_from(id) else {
+                break;
+            };
+            if let Some(node) = tree.attached_node(kind, id) {
+                nodes.try_reserve(1).map_err(io::Error::other)?;
+                nodes.push(node);
+            }
+        }
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let rates = self.object_visibility_rates(map);
+        let animated = nodes.iter().any(|&node| {
+            tree.needs_inputs(node) || rates.get(node as usize).copied().flatten().is_some()
+        });
+        let inputs = if animated {
+            self.visibility_inputs(assets, map)?
+        } else {
+            background::VisibilityInputs {
+                rates,
+                ..Default::default()
+            }
+        };
+        for node in nodes {
+            tree.write_attached(node, true, &inputs, map, &mut self.map.object_visibility)?;
+        }
         Ok(())
     }
 
@@ -9431,15 +9921,8 @@ impl World {
                         }
                     }
                 }
-                let written = host.written_form();
                 seed.state = state;
                 self.special_effects = effects;
-                // The person record holds the same model byte.
-                if let Some(model) = written
-                    && let Some(person) = self.persons.get_mut(45)
-                {
-                    person.model = model;
-                }
             } else if request.update_inventory_equipment && character < 305 {
                 // Command 0x1A with item 0: the item search ends each bank at
                 // its first zero id before the compare, so the index is -1 and
@@ -9474,15 +9957,6 @@ impl World {
                         Ok(())
                     },
                 )?;
-            }
-            if let Some(person) = self
-                .persons
-                .get_mut(character as u16)
-                .filter(|_| character < 305)
-            {
-                if let Some(record) = seed.state.people.get(character) {
-                    person.model = record.prefix()[0x77];
-                }
             }
             persistent_equipped = Some(
                 seed.state
@@ -10774,6 +11248,8 @@ impl World {
         // object and parent this Run.
         self.camera_system.settle_character_position();
         self.refresh_camera_look(assets);
+        // The camera manager's LOD group tasks, before the picture is drawn.
+        self.run_lod_groups(assets);
         // The camera manager creates and switches auto focus on its two flags;
         // auto focus refocuses from a Z readback, here an engine depth query.
         self.run_auto_focus(assets, sync);
@@ -11284,7 +11760,11 @@ impl World {
     /// runs it just before that window Run. Warp data a dispatch already built
     /// from the old location is rebuilt from the new one, as the window's
     /// frame-in reads the fresh code.
-    fn run_warp_win_init(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+    fn run_warp_win_init(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        interpreter: Option<&mut crate::interpreter::Interpreter>,
+    ) -> io::Result<()> {
         let due = self
             .messages
             .windows
@@ -11304,11 +11784,15 @@ impl World {
             .session_seed
             .as_ref()
             .map(|seed| seed.state.config.warp_location_code());
+        // The location code is also script global 35, so the found code
+        // survives the Run's script-value sync.
         if let Some(hero) = self
             .actors
             .find(u32::from(self.policy.current_character), 0)
+            && let Some(code) = self.where_is_hero(assets, hero)?
+            && let Some(interpreter) = interpreter
         {
-            self.where_is_hero(assets, hero)?;
+            interpreter.values.global[crate::game_state::WARP_LOCATION_GLOBAL] = code;
         }
         self.application.flags_176 &= !0x20;
         let after = self
@@ -11322,10 +11806,10 @@ impl World {
     }
 
     /// The warp display's region data (other-data block 8 points and names, the
-    /// admitted ids and the town/castle base) for the current location code,
-    /// which the warp window's init and frame-in read. `strict_command` is the
-    /// dispatch that asked for it, whose Strict policy refuses a missing
-    /// region.
+    /// admitted ids, the town/castle base and the world display's base and goal
+    /// icons) for the current location code, which the warp window's init and
+    /// frame-in read. `strict_command` is the dispatch that asked for it, whose
+    /// Strict policy refuses a missing region.
     fn install_warp_region(
         &mut self,
         assets: &mut dyn EventAssets,
@@ -11442,6 +11926,18 @@ impl World {
                 base
             });
         self.messages.windows.set_warp_base_seed(base);
+        let icons = source_region
+            .as_ref()
+            .filter(|_| region_number == Some(1))
+            .map_or(crate::message::warp::WarpIcons::EMPTY, |points| {
+                let seed = self.session_seed.as_ref();
+                crate::message::warp::WarpIcons::new(
+                    points,
+                    seed.map_or(0, |seed| seed.state.config.warp_location_code()),
+                    seed.map_or([0; 4], |seed| seed.state.config.map_icon_targets()),
+                )
+            });
+        self.messages.windows.set_warp_icons_seed(icons);
         self.messages
             .windows
             .set_warp_region(source_region, selected, names);
@@ -11744,7 +12240,7 @@ impl World {
             (dispatch.window == 1 && send.message == 6)
                 || matches!(
                     send.message,
-                    window_message::PUBLISH_RESULT | window_message::WINDOW_STATUS
+                    window_message::PUBLISH_RESULT | window_message::WINDOW_STATUS | 1000 | 1001
                 )
         }) {
             let value = u32::from_ne_bytes(self.messages.obi_window_result.to_ne_bytes());
@@ -12919,7 +13415,7 @@ impl World {
         self.messages
             .windows
             .set_display_mode(self.camera_system.display_option.widescreen());
-        self.run_warp_win_init(assets)?;
+        self.run_warp_win_init(assets, interpreter.as_deref_mut())?;
         let warp_location = self
             .session_seed
             .as_ref()
@@ -17240,12 +17736,12 @@ impl ScriptHost for WorldHost<'_> {
     fn scripts_halted(&self) -> bool {
         self.world.clock_environment.scripts_halted
     }
-    fn character_halt(&self, character: u16, variant: u16) -> u8 {
+    fn character_halt(&self, character: u16, variant: u16) -> Option<u8> {
         self.world
             .actors
             .find(character as u32, variant as u32)
             .and_then(|id| self.world.actors.get(id))
-            .map_or(0, |a| a.halt_mask)
+            .map(|a| a.halt_mask)
     }
     fn prepare_script_request(
         &mut self,
@@ -18130,14 +18626,6 @@ impl ScriptHost for WorldHost<'_> {
                 let record = seed.state.people.get_mut(character)?;
                 let stored =
                     crate::profile::write_personal_field(record, spec, value as i32 as i64);
-                if let Some(person) = self
-                    .world
-                    .persons
-                    .get_mut(character as u16)
-                    .filter(|_| character < 305)
-                {
-                    person.model = record.prefix()[0x77];
-                }
                 self.world.stats.character_parameter_writes = self
                     .world
                     .stats

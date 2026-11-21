@@ -70,17 +70,21 @@ fn zero_sized_and_missing_file_sources_prepare_as_absent_admissions() -> io::Res
     let mut cache = Cache::default();
     for alias in [7, 11] {
         let admission = cache
-            .prepare(&source, -1, 3, alias, None, None)?
+            .prepare(&source, -1, 3, alias, None, None, [None; 3])?
             .expect("a file source with no body is an answer, not a gap");
         assert!(admission.is_absent());
         assert_eq!(
             (admission.slot, admission.kind, admission.alias),
             (-1, 3, alias)
         );
-        assert!(admission.vocal.is_none() && admission.alternate.is_none());
+        assert!(admission.vocal.is_none() && admission.alternates.iter().all(Option::is_none));
         admission.validate()?;
     }
     // A resident bank has no absent form; it stays unprepared.
-    assert!(cache.prepare(&source, 2, 3, 7, None, None)?.is_none());
+    assert!(
+        cache
+            .prepare(&source, 2, 3, 7, None, None, [None; 3])?
+            .is_none()
+    );
     Ok(())
 }

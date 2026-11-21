@@ -470,7 +470,8 @@ mod captured_volty_hit {
             assert_eq!(result.effect_flags & 8, 0);
             assert!(result.damage > 29);
             assert!(result.died);
-            assert_eq!((rows[2].hp, rows[2].ailment), (0, 10));
+            // The KO ailment is stored by the death event, not by the damage.
+            assert_eq!((rows[2].hp, rows[2].ailment), (0, 0));
             assert_eq!(rows[2].damage_stats.defence, 0);
             assert_eq!(rows[2].volty.value, gauge);
             assert_eq!(rows[2].volty.carry.to_bits(), carry_bits);

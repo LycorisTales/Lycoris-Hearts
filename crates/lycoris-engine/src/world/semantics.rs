@@ -561,6 +561,10 @@ impl World {
         if slot >= 8 {
             return Ok(false);
         }
+        // The low seven bits are the mode; bit 0x80 asks a fresh mode 1 table
+        // to pre-bind its rows.
+        let prebind = mode & 0x80 != 0;
+        let mode = mode & 0x7f;
         let entry = self.actors.get(id).expect("resolved actor");
         let table_owned = entry.animation.precreated_sources[usize::from(slot)].is_some();
         let current_mode = entry.animation.precreated_sources[usize::from(slot)]
@@ -796,6 +800,9 @@ impl World {
                     .unwrap()
                     .animation
                     .precreated_sources[usize::from(slot)] = Some(table);
+                if prebind && mode == 1 {
+                    self.prebind_precreated_rows(assets, id, slot)?;
+                }
             }
             return Ok(true);
         }
@@ -805,6 +812,9 @@ impl World {
             && let Some(source) = table_source
             && let Some(rebuilt) = self.precreate_dropped_table(id, slot, source)?
         {
+            if rebuilt && prebind {
+                self.prebind_precreated_rows(assets, id, slot)?;
+            }
             return Ok(rebuilt);
         }
 
@@ -841,9 +851,9 @@ impl World {
     /// The slot's table is read again after both stops. A stop callback that
     /// ran a mode 0 on this slot left it empty, so a fresh row table is
     /// allocated with one controller per row from the data pointer taken
-    /// before the stops. Command 0x2B's mode 1 carries no 0x80 bit, so the
-    /// rows stay bare and mode 1 is stored. `source` is that earlier pointer;
-    /// None when the slot no longer holds the same data.
+    /// before the stops. Without bit 0x80 the rows stay bare; mode 1 is
+    /// stored. `source` is that earlier pointer; None when the slot no longer
+    /// holds the same data.
     fn precreate_dropped_table(
         &mut self,
         id: ActorId,
@@ -1556,13 +1566,11 @@ impl World {
         if ancestors.contains(&actor) || ancestors.len() >= crate::actors::ACTOR_SLOTS {
             return Ok(None);
         }
-        // An unparented handler's world matrix includes its body slope, so
-        // a rider or node read on a tilted mount tilts with it.
-        let Some((world, attachment)) = self
+        let Some(attachment) = self
             .actors
             .get(actor)
             .filter(|entry| entry.data_attached)
-            .map(|entry| (entry.world_matrix(), entry.attachment))
+            .map(|entry| entry.attachment)
         else {
             return Ok(None);
         };
@@ -1608,7 +1616,9 @@ impl World {
                     None
                 }
             }
-            _ => Some(world),
+            // An unparented handler's world matrix includes its body slope, so
+            // a rider or node read on a tilted mount tilts with it.
+            _ => self.actors.get(actor).map(|entry| entry.world_matrix()),
         };
         ancestors.pop();
         let Some(root) = root else {
@@ -3125,7 +3135,7 @@ impl World {
                 if let Some(teleport) = outcome.teleport
                     && let Some(entry) = self.actors.get_mut(id)
                 {
-                    entry.set_local_position(Vector3::new(
+                    entry.set_chara_position(Vector3::new(
                         teleport.position[0],
                         teleport.position[1],
                         teleport.position[2],

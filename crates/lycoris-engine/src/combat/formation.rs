@@ -568,11 +568,9 @@ impl FormationManager {
                 previous: None,
             });
         }
+        // Removing a follower alone leaves the link standing; it is the
+        // character-deleted handler that breaks it.
         self.members[slot] = None;
-        if matches!(self.id, 7 | 9) {
-            self.state = FormationState::Broken;
-            self.broken = true;
-        }
         Ok(output)
     }
 
@@ -746,9 +744,13 @@ impl FormationManager {
                         let actor = fact(actors, member.actor)?;
                         if let Some(hit) = actor.damage
                             && hit.time > self.seen[slot]
-                            && hit.damage > 0
                         {
+                            // A new record is seen whether or not it took
+                            // damage; only a damaging one costs.
                             self.seen[slot] = hit.time;
+                            if hit.damage <= 0 {
+                                continue;
+                            }
                             let mut cost = if hit.kind == 1 {
                                 if self.id == 4 { 0.0 } else { 1.0 }
                             } else {
@@ -1665,6 +1667,34 @@ mod tests {
             amount: 4.0
         }));
     }
+    /// A guarded contact that took no damage is still a seen record, so the
+    /// Guard link refunds it once, not on every later run.
+    #[test]
+    fn guard_refunds_a_zero_damage_contact_once() {
+        let (mut guard, mut actors) = setup(4);
+        guard.state = FormationState::Active;
+        guard.started = true;
+        let mut random = EngineRandom::from_seed(1);
+        actors[1].damage = Some(FormationDamage {
+            time: 1.0,
+            damage: 0,
+            kind: 1,
+        });
+        let output = guard.tick(&actors, frame(), &mut random).unwrap();
+        assert!(output.commands.contains(&FormationCommand::AddVolty {
+            actor: guard.leader.actor,
+            amount: 4.0
+        }));
+        assert_eq!(guard.seen[1], 1.0);
+        let output = guard.tick(&actors, frame(), &mut random).unwrap();
+        assert!(
+            !output
+                .commands
+                .iter()
+                .any(|command| matches!(command, FormationCommand::AddVolty { .. }))
+        );
+        assert_eq!(guard.carry, 0.0);
+    }
     #[test]
     fn ailment_breaks_during_positioning_and_guard_followers_keep_movement() {
         let (mut manager, mut actors) = setup(4);
@@ -1785,6 +1815,22 @@ mod tests {
         );
         assert_eq!(controller.managers[0].state, FormationState::Summoning);
         assert!(!controller.managers[0].started);
+    }
+    /// A follower that leaves on its own takes its slot with it and nothing
+    /// more: Arrow and Square stand like the other links.
+    #[test]
+    fn a_follower_leaving_does_not_break_the_link() {
+        for id in [1, 7, 9] {
+            let (mut manager, actors) = setup(id);
+            manager.state = FormationState::Active;
+            manager.started = true;
+            manager
+                .delete_member(actors[1].identity.actor, &actors)
+                .unwrap();
+            assert_eq!(manager.members[1], None);
+            assert_eq!(manager.state, FormationState::Active, "link {id}");
+            assert!(!manager.broken, "link {id}");
+        }
     }
     #[test]
     fn removal_clears_start_flags_even_before_cutin_and_after_member_effects() {

@@ -145,6 +145,13 @@ fn streamed_whole_file(
     Ok(Some(SplicedFile::streamed(piece)))
 }
 
+/// Whether `operation` can touch a packed copy: packs hold copies of entity
+/// entries only, so only a change at an entry or a new model can.
+fn reaches_packs(operation: &DiscOperation<'_>) -> bool {
+    matches!(operation.change, DiscChange::AddModel { .. })
+        || matches!(operation.target, Target::Vfs(address) if address.region.is_some())
+}
+
 /// What building the modded disc did: per operation, its notes (packed
 /// copies overwritten or kept) or why it could not apply.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -234,16 +241,20 @@ impl ModdedDisc {
         let mut report = BuildReport::default();
         let mut packs: Option<io::Result<PackIndex>> = None;
         for operation in operations {
-            let pack_index = packs.get_or_insert_with(|| {
-                PackIndex::build(&View {
-                    base,
-                    files: &files,
-                    read_limit,
+            // The index reads every pack's table, so it is built only for a
+            // change that can reach a packed copy.
+            let pack_index = reaches_packs(operation).then(|| {
+                &*packs.get_or_insert_with(|| {
+                    PackIndex::build(&View {
+                        base,
+                        files: &files,
+                        read_limit,
+                    })
                 })
             });
             let options = ReplaceOptions {
                 keep_pack_variants: operation.keep_pack_variants,
-                packs: pack_index.as_ref().ok(),
+                packs: pack_index.and_then(|index| index.as_ref().ok()),
             };
             let outcome = (|| -> io::Result<(BTreeMap<DiskIndex, SplicedFile>, Vec<String>)> {
                 let view = View {

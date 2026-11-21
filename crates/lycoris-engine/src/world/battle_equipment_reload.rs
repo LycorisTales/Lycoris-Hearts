@@ -352,6 +352,11 @@ impl World {
                 {
                     return Err(absent("battle reload model attachment refused"));
                 }
+                self.battle_loader_check_animation_precreate(
+                    assets,
+                    interpreter.as_deref_mut(),
+                    id,
+                )?;
                 self.battle_refresh_action_catalog(id)?;
                 let animation_type = self.battle.plugins[&id].loader_animation_type;
                 self.battle
@@ -365,4 +370,57 @@ impl World {
         }
         Ok(())
     }
+
+    /// Keeps the active motion slot's controllers precreated and releases the
+    /// loader's other slot. A slot whose clip is playing, or about to play, is
+    /// left alone.
+    pub(in crate::world) fn battle_loader_check_animation_precreate(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        mut interpreter: Option<&mut Interpreter>,
+        id: ActorId,
+    ) -> io::Result<()> {
+        if self
+            .battle
+            .plugins
+            .get(&id)
+            .is_none_or(|plugin| plugin.ids[1] != 0x201)
+        {
+            return Ok(());
+        }
+        let Some(active) = self
+            .actors
+            .get(id)
+            .map(|actor| actor.animation.motion_active_slot)
+        else {
+            return Ok(());
+        };
+        for slot in 0..2u8 {
+            let Some(actor) = self.actors.get(id) else {
+                return Ok(());
+            };
+            let running = actor.anim.running();
+            let busy = running.is_some_and(|block| block.index & 0x00ff_ffff != 0)
+                || actor.anim.next_parked().is_some();
+            if busy && running.map_or(0, |block| block.slot) == slot {
+                continue;
+            }
+            let mode = u8::from(slot == active);
+            if actor.animation.precreated_mode(slot).unwrap_or(0) == mode {
+                continue;
+            }
+            self.precreate_animation_with_scripts(
+                assets,
+                interpreter.as_deref_mut(),
+                id,
+                slot,
+                mode | 0x80,
+            )?;
+        }
+        Ok(())
+    }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/battle_equipment_reload.rs"]
+mod tests;

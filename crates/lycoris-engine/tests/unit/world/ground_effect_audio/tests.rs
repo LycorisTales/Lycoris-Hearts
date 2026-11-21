@@ -64,14 +64,13 @@ fn foot_fixture() -> io::Result<(World, ActorId, FootAssets)> {
         vec![None],
         vec![0],
     ));
-    Ok((
-        world,
-        id,
-        FootAssets {
-            tree,
-            probes: Vec::new(),
-        },
-    ))
+    let mut assets = FootAssets {
+        tree,
+        probes: Vec::new(),
+    };
+    // The previous picture's view culling made the foot matrices.
+    world.make_ground_feet(&mut assets)?;
+    Ok((world, id, assets))
 }
 
 fn native_walk(world: &mut World, assets: &mut FootAssets, sync: f32) -> io::Result<()> {
@@ -79,6 +78,8 @@ fn native_walk(world: &mut World, assets: &mut FootAssets, sync: f32) -> io::Res
     // Movement and ground audio share the sync count. Move's input reads
     // the world clock; keep it equal to this explicitly selected stage clock.
     world.game_speed = sync / world.policy.frame_scale;
+    // The ground effect reads the feet the previous Run's view culling made.
+    world.make_ground_feet(assets)?;
     world.run_actor_stages(
         assets,
         sync,

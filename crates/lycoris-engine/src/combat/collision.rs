@@ -759,10 +759,11 @@ fn resolve_hit_inner(
                     outcome.events.push(HitEvent::ClearAilment {
                         victim: request.victim,
                     });
-                    // Ailment state 0 (rate -1.0) on the victim runs SE 0x13 and
-                    // deletes the ailment controller, answer dropped as above;
-                    // an Err is a port-owned invariant. This host's manager is
-                    // never absent, so the clear below always follows.
+                    // Ailment state 0 (rate -1.0) on the victim runs SE 0x13,
+                    // answer dropped as above; an Err is a port-owned
+                    // invariant. Each ailment effect's finish clears the
+                    // ailment; an ailment with no effect behind it stays. The
+                    // world deletes the ailment control.
                     let _flags = effects.execute(
                         HitEffectRequest {
                             effect: ApcAddEffect { id: 0x13, value: 0 },
@@ -776,8 +777,9 @@ fn resolve_hit_inner(
                         characters,
                         random,
                     )?;
-                    characters[victim].ailment = 0;
-                    characters[victim].ailment_elapsed = 0.0;
+                    // Deleting the ailment's control lifts its motion freeze
+                    // before the reaction below.
+                    characters[victim].action.off_freeze_flag(2);
                 }
             }
             if !volty && !guarded {
@@ -857,19 +859,17 @@ fn resolve_hit_inner(
                 if applied.died {
                     outcome.hit_kind = 5;
                     reaction = Reaction::Damage;
+                    // The KO state replaces the ailment control first, which
+                    // lifts an ailment's motion freeze before the death reaction.
+                    characters[victim].action.off_freeze_flag(2);
                     if facts.reaction_motions.ex_die {
-                        let mut catalog = ActionCatalog::default();
-                        catalog.motions.insert(19);
-                        if reaction_motion(
-                            &mut characters[victim],
-                            18,
-                            19,
-                            0.0,
-                            &catalog,
-                            &mut outcome.events,
-                        )? {
-                            reaction = Reaction::None;
+                        let mut motion = Vec::new();
+                        characters[victim].action.set_ex_die(&mut motion);
+                        let actor = characters[victim].actor;
+                        for effect in motion {
+                            outcome.events.push(HitEvent::Motion { actor, effect });
                         }
+                        reaction = Reaction::None;
                     } else if characters[victim].action.dying_stage == 0 {
                         characters[victim].action.dying_stage = 1;
                     }
@@ -1277,8 +1277,9 @@ fn apply_reaction(
         }
         if reaction == Reaction::Damage {
             characters[victim].action.damage_side = damage_side as u8;
+            // The damage yaw follows the requested side, not the clip fallback.
             characters[victim].action.damage_yaw =
-                direction + if damage_side == 0 { native_pi() } else { 0.0 };
+                direction + if side == 0 { native_pi() } else { 0.0 };
         }
         let mut stops = Vec::new();
         characters[victim].action.stop_attack_move(true, &mut stops);

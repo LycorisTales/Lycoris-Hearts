@@ -45,6 +45,19 @@ pub struct SaveSummary {
     pub flags: u8,
     /// Native header+5C: character id with armor-model variant in the top byte.
     pub party: [u32; 5],
+    /// Native header+74; host saves have none.
+    pub header_crc: Option<u32>,
+    /// Seconds since 1970: the date the save records, else its file time.
+    pub saved_at: u64,
+}
+impl SaveSummary {
+    pub fn stamp(&self) -> crate::message::save_load_window::SaveStamp {
+        crate::message::save_load_window::SaveStamp {
+            slot: self.slot,
+            header_crc: self.header_crc,
+            saved_at: self.saved_at,
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SlotStatus {
@@ -85,7 +98,14 @@ impl SaveStore {
         for slot in 0..=SLOT_LIMIT {
             let path = self.slot_path(slot)?;
             match fs::metadata(&path) {
-                Ok(_) => match self.read_slot(slot).and_then(|bytes| summary(slot, &bytes)) {
+                Ok(metadata) => match self.read_slot(slot).and_then(|bytes| {
+                    let modified = metadata
+                        .modified()
+                        .ok()
+                        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map_or(0, |since| since.as_secs());
+                    summary(slot, &bytes, modified)
+                }) {
                     Ok(summary) => slots.push(SlotStatus::Ready(summary)),
                     Err(error)
                         if matches!(
@@ -356,9 +376,41 @@ pub fn decode(bytes: &[u8]) -> io::Result<SaveGame> {
     })
 }
 
+/// The header checksum of an encoded memory-card image, as a load reads it.
+pub fn native_header_crc(bytes: &[u8]) -> io::Result<u32> {
+    use lycoris_formats::save::HEADER_CRC_OFFSET;
+    decode_native_image(bytes).map(|image| word(image.bytes(), HEADER_CRC_OFFSET))
+}
+
+/// Seconds since 1970 of the date a memory-card header records, read as UTC,
+/// or `None` when it is not a calendar date.
+fn recorded_seconds(header: &[u8]) -> Option<u64> {
+    let [second, minute, hour, day, month] = [0x49, 0x4a, 0x4b, 0x4c, 0x4d].map(|at| header[at]);
+    let year = u16::from_le_bytes([header[0x4e], header[0x4f]]);
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    // Years start in March so a leap day ends one; eras are 400 years.
+    let year = i64::from(year) - i64::from(month <= 2);
+    let month = i64::from(month);
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    let days = u64::try_from(era * 146_097 + day_of_era - 719_468).ok()?;
+    Some(days * 86_400 + u64::from(hour) * 3_600 + u64::from(minute) * 60 + u64::from(second))
+}
+
 /// Catalog details come from the validated native menu header. Legacy host
 /// files predate that header; reconstruct their fields from persistent state.
-fn summary(slot: u8, bytes: &[u8]) -> io::Result<SaveSummary> {
+/// `modified` (seconds since 1970) dates a save that records no date.
+fn summary(slot: u8, bytes: &[u8], modified: u64) -> io::Result<SaveSummary> {
     use lycoris_formats::save::SaveLayout;
     let save = decode(bytes)?;
     let current_character = save.state.config.current_character();
@@ -385,6 +437,8 @@ fn summary(slot: u8, bytes: &[u8]) -> io::Result<SaveSummary> {
                         .map_or(0, |p| p.armor_model()),
                 ) << 24)
         }),
+        header_crc: save.native_header_crc,
+        saved_at: modified,
     };
     for index in 0..5 {
         if save.state.flags.get(454 + index) {
@@ -398,6 +452,7 @@ fn summary(slot: u8, bytes: &[u8]) -> io::Result<SaveSummary> {
         result.flags = header[0x5a];
         result.level = header[0x5b];
         result.party = std::array::from_fn(|index| word(header, 0x5c + index * 4));
+        result.saved_at = recorded_seconds(header).unwrap_or(modified);
     }
     Ok(result)
 }

@@ -275,12 +275,17 @@ pub enum RunPhase {
     BattleVisuals,
     /// The character tail effects own the default level 9 task.
     CharacterTails,
+    /// The map tree's projector manager, a level-9 task.
+    Projectors,
+    /// The object kicker's view and occlusion culling (level 10, after the
+    /// camera). It keeps running while the scene is paused, as the picture
+    /// does.
+    ViewCulling,
     /// The modifier manager's level-11 tasks: wave modifiers' preparation.
     Modifiers,
-    /// Clip-out: the object manager's view culling (level 10, after the
-    /// camera) and the character display manager (level 12). Both keep running
-    /// while the scene is paused, as the picture does.
-    ClipOut,
+    /// The character display manager (level 12), which keeps running while
+    /// the scene is paused.
+    CharaDisp,
     /// Myopia cure emitter's level12 task continues while the scene is paused.
     BattleVisualTail,
     /// Copy the dynamic presentation inputs into a `TickSnapshot`.
@@ -317,17 +322,39 @@ impl RunPhase {
             | Self::FormationPause
             | Self::BattleVisuals
             | Self::CharacterTails
+            | Self::Projectors
+            | Self::ViewCulling
             | Self::Modifiers
-            | Self::ClipOut
+            | Self::CharaDisp
             | Self::BattleVisualTail => RunStage::ScriptWorld,
             Self::Actors => RunStage::AnimationDynamics,
             Self::Publication => RunStage::Publication,
         }
     }
+
+    /// The phase keeps running while the scene is paused; every other
+    /// gameplay phase skips its Run.
+    #[must_use]
+    pub fn runs_while_held(self) -> bool {
+        matches!(
+            self,
+            Self::Sync
+                | Self::EquipmentEffects
+                | Self::ModelResources
+                | Self::Vibration
+                | Self::FormationPause
+                | Self::BattleVisuals
+                | Self::CharacterTails
+                | Self::ViewCulling
+                | Self::CharaDisp
+                | Self::BattleVisualTail
+                | Self::Publication
+        )
+    }
 }
 
 /// The Run order, walked by index.
-pub const RUN_ORDER: [RunPhase; 22] = [
+pub const RUN_ORDER: [RunPhase; 24] = [
     RunPhase::Sync,
     RunPhase::BattleScene,
     RunPhase::EquipmentEffects,
@@ -346,8 +373,10 @@ pub const RUN_ORDER: [RunPhase; 22] = [
     RunPhase::FormationPause,
     RunPhase::BattleVisuals,
     RunPhase::CharacterTails,
+    RunPhase::Projectors,
+    RunPhase::ViewCulling,
     RunPhase::Modifiers,
-    RunPhase::ClipOut,
+    RunPhase::CharaDisp,
     RunPhase::BattleVisualTail,
     RunPhase::Publication,
 ];
@@ -1779,6 +1808,10 @@ pub struct MapPresentation {
     pub object_animation: crate::world::map_object_animation::State,
 
     pub environment_colour: Option<u32>,
+    /// The Camp clears the frame to black from its start to its exit,
+    /// whatever the map's colour.
+    #[serde(default)]
+    pub camp_clear: bool,
     /// Retained manager RGB for qualified static/script ownership.
     pub ambient: Option<[f32; 4]>,
     /// Whether the event still owns the colour; a released animation leaves
@@ -1796,6 +1829,12 @@ pub struct MapPresentation {
     pub visibility: crate::background::BackgroundVisibility,
 
     pub landscape_visibility: crate::background::LandscapeVisibility,
+    /// The last explicit visibility write per object of slot 0's tree.
+    pub object_visibility: crate::background::ObjectVisibility,
+    /// Draw bit 0x08 of each held tree's LOD group members, by map; a tree
+    /// with groups and no entry keeps its creation bits.
+    #[serde(default)]
+    pub lod_members: std::collections::BTreeMap<u32, crate::lod::LodMembers>,
     pub field_landscape_digest: Option<[u8; 32]>,
 
     pub colour_rate: [f32; 4],
@@ -2730,6 +2769,12 @@ impl TickSnapshot {
                 word(bits);
             }
         }
+        self.map.object_visibility.fold_digest(&mut word);
+        for (map, members) in &self.map.lod_members {
+            word(0x4c4f_4408);
+            word(*map);
+            members.fold_digest(&mut word);
+        }
         word(0x4247_5031);
         word(self.map.background_owner.is_some() as u32);
         if let Some(resource) = self.map.background_owner {
@@ -3065,6 +3110,8 @@ pub enum SaveLoadHostEvent {
         result: Result<[crate::message::save_load_window::SlotKind; 99], String>,
         #[serde_as(as = "[_; 99]")]
         completed: [bool; 99],
+        /// The listed saves, for the slot the cursor opens on.
+        saves: Vec<crate::message::save_load_window::SaveStamp>,
     },
     Io {
         sequence: u64,
@@ -3079,16 +3126,23 @@ pub enum SaveLoadHostEvent {
     },
 }
 impl SaveLoadHostEvent {
-    fn apply(&self, windows: &mut crate::message::window_manager::WindowRuntime) -> io::Result<()> {
+    /// `own_crc` is the game's own save checksum (global 64).
+    fn apply(
+        &self,
+        windows: &mut crate::message::window_manager::WindowRuntime,
+        own_crc: u32,
+    ) -> io::Result<()> {
         match self {
             Self::Catalog {
                 sequence,
                 result,
                 completed,
+                saves,
             } => windows.complete_save_load_catalog_with_completed(
                 *sequence,
                 result.clone(),
                 *completed,
+                crate::message::save_load_window::opening_slot(saves, Some(own_crc)),
             ),
             Self::Io { sequence, result } => {
                 windows.complete_save_load_io(*sequence, result.clone())
@@ -3638,19 +3692,30 @@ impl PlaybackSession {
             }
             // Before the field task and the map's first script.
             world.install_loaded_save_bgm();
+            let source = world
+                .session_seed
+                .as_ref()
+                .map(|seed| seed.provenance.source);
             if startup_script {
                 world.enter_native_script_field(assets.as_mut())?;
                 // Step 0 route 1 (New Game and Strong seeds) only: the default
                 // live flags are initialized after registration.
-                let source = world
-                    .session_seed
-                    .as_ref()
-                    .map(|seed| seed.provenance.source);
                 if source == Some(crate::game_state::SeedSource::NewGame) {
                     world.initialize_default_chara_put_live_flags(assets.as_mut(), interpreter)?;
                 }
             } else {
                 world.enter_native_field(assets.as_mut())?;
+                // The R1/R2 development entry sets them too, after the hero
+                // and party; saved games keep their own.
+                if matches!(
+                    source,
+                    Some(
+                        crate::game_state::SeedSource::FreshR1
+                            | crate::game_state::SeedSource::DebugR2
+                    )
+                ) {
+                    world.initialize_default_chara_put_live_flags(assets.as_mut(), interpreter)?;
+                }
             }
 
             for (flag, value) in std::mem::take(&mut world.field_transition_flags) {
@@ -4302,10 +4367,11 @@ impl PlaybackSession {
             ));
         }
         let mut windows = self.world.messages.windows.clone();
+        let own_crc = self.interpreter.values.global[64];
         for pending in &self.pending_save_load_events {
-            pending.apply(&mut windows)?;
+            pending.apply(&mut windows, own_crc)?;
         }
-        event.apply(&mut windows)?;
+        event.apply(&mut windows, own_crc)?;
         self.pending_save_load_events.push(event);
         Ok(())
     }
@@ -4598,6 +4664,12 @@ impl PlaybackSession {
             self.pending_pad_state = Some(pad);
         }
     }
+    /// A scheduled sample owns this Run's pad: input the host queued since
+    /// the last Run is dropped. The Settings release gates still apply.
+    pub fn replace_pad_state(&mut self, pad: crate::pad::Ps2PadState) {
+        self.pending_pad_state = None;
+        self.set_pad_state(pad);
+    }
     /// Focus/pause boundary: discard pending edges and release persistent held
     /// input at the next Sync, where it is a recorded input like any other.
     pub fn flush_pad_state(&mut self) {
@@ -4762,8 +4834,8 @@ impl PlaybackSession {
     }
 
     /// Mod feature `global-friend-exp` for this launch: after a won battle's
-    /// EXP award, every recruited friend outside the party also gets
-    /// `percent`% of the battle's EXP (`None` is off). A host launch choice,
+    /// EXP award, every recruited friend who earned no award of their own
+    /// gets `percent`% of the battle's EXP (`None` is off). A host launch choice,
     /// like camp save, set before the first Run; a restored snapshot keeps the
     /// live session's choice.
     pub fn configure_global_friend_exp(&mut self, percent: Option<u32>) -> io::Result<()> {
@@ -4937,7 +5009,7 @@ impl PlaybackSession {
         if let Some(message) = &message {
             self.world.note(
                 Severity::Warning,
-                "accuracy.preview.fallback",
+                "runtime.fallback",
                 message.clone(),
                 opcode,
             );
@@ -5355,20 +5427,16 @@ impl PlaybackSession {
                     .battle_myopia_mosaic_run(self.world.in_game_pause.last_mask != 0);
             }
             RunPhase::CharacterTails => self.world.run_character_tails(self.assets.as_mut())?,
+            RunPhase::Projectors => self
+                .world
+                .run_map_projectors_task(self.assets.as_mut(), sync)?,
+            RunPhase::ViewCulling => self.world.run_view_culling(self.assets.as_mut())?,
             RunPhase::Modifiers => self.world.run_wave_modifiers(
                 self.assets.as_mut(),
                 sync,
                 &mut self.interpreter.random,
             )?,
-            RunPhase::ClipOut => {
-                let Self {
-                    world,
-                    assets,
-                    interpreter,
-                    ..
-                } = self;
-                world.run_clip_out(assets.as_mut(), interpreter)?;
-            }
+            RunPhase::CharaDisp => self.world.run_chara_disp(&mut self.interpreter),
             RunPhase::BattleVisualTail => self.world.battle_myopia_cure_run()?,
             RunPhase::Sync | RunPhase::Script | RunPhase::Sound | RunPhase::Publication => {}
         }
@@ -5754,19 +5822,7 @@ impl PlaybackSession {
             // alive. No gameplay task receives a zero delta: its Run is skipped.
             if simulation_held
                 && !(phase == RunPhase::BattleScene && self.world.in_game_pause.last_mask & 3 == 0)
-                && !matches!(
-                    phase,
-                    RunPhase::Sync
-                        | RunPhase::EquipmentEffects
-                        | RunPhase::ModelResources
-                        | RunPhase::Vibration
-                        | RunPhase::FormationPause
-                        | RunPhase::BattleVisuals
-                        | RunPhase::CharacterTails
-                        | RunPhase::ClipOut
-                        | RunPhase::BattleVisualTail
-                        | RunPhase::Publication
-                )
+                && !phase.runs_while_held()
             {
                 timer.charge(phase.stage());
                 continue;
@@ -5962,8 +6018,23 @@ impl PlaybackSession {
                     }
                     if let Some(boundary) = &boundary {
                         for event in &boundary.save_load_events {
-                            event.apply(&mut self.world.messages.windows)?;
+                            event.apply(
+                                &mut self.world.messages.windows,
+                                self.interpreter.values.global[64],
+                            )?;
                             self.world.sync_save_load_audio();
+                            // A written save becomes the game's own save.
+                            if let Some(crc) =
+                                self.world.messages.windows.take_save_load_saved_crc()
+                            {
+                                self.interpreter.values.global[64] = crc;
+                                if let Some(seed) = self.world.session_seed.as_mut() {
+                                    let flags = seed.state.flags.clone();
+                                    let mut values = seed.state.global_values;
+                                    values[64] = crc;
+                                    seed.state.update_script_domains(&flags, values);
+                                }
+                            }
                         }
                         for input in &boundary.window_inputs {
                             self.world.push_window_input(*input);
@@ -6157,8 +6228,6 @@ impl PlaybackSession {
                                 self.interpreter.flags.set(flag, seed.state.flags.get(flag));
                             }
                         }
-                        self.world
-                            .advance_world_clock_gated(sync, &self.interpreter.flags);
                     }
                 }
                 RunPhase::Script => {
@@ -6377,6 +6446,12 @@ impl PlaybackSession {
                 gameplay => {
                     let result = self.run_gameplay_phase(gameplay, sync, session_field);
                     self.recover_phase(gameplay, result)?;
+                    // The scene's own Run ends with the world clock, after its
+                    // game-mode change and only when it is not paused.
+                    if gameplay == RunPhase::BattleScene && !simulation_held {
+                        self.world
+                            .advance_world_clock_gated(sync, &self.interpreter.flags);
+                    }
                 }
             }
             if let Some(fault) = &self.world.accuracy_fault {
@@ -6763,6 +6838,12 @@ impl PlaybackSession {
                 projectors: self.world.map.object_display.projector_presentation(),
                 object_animation: self.world.map.object_animation.clone(),
                 environment_colour: self.world.map.environment_colour,
+                camp_clear: self
+                    .world
+                    .game_mode
+                    .environment
+                    .as_ref()
+                    .is_some_and(|environment| environment.display.is_some()),
                 ambient: self.world.map.environment.manager_colour(),
                 environment_colour_animation_active: self
                     .world
@@ -6779,6 +6860,8 @@ impl PlaybackSession {
                 light_filters: self.world.map.environment.lights,
                 visibility: self.world.map.visibility.clone(),
                 landscape_visibility: self.world.map.landscape_visibility.clone(),
+                object_visibility: self.world.map.object_visibility.clone(),
+                lod_members: self.world.lod_presentation(),
                 field_landscape_digest: crate::world::field_landscape::digest(
                     &self.world.map.landscape_runtimes,
                 ),
@@ -7333,10 +7416,7 @@ fn presentation(
             dynamics_overrides: actor.dynamics_overrides,
             dynamics_applied: actor.dynamics_applied,
             face: actor.face,
-            waves: actor
-                .waves
-                .as_ref()
-                .map_or_else(Vec::new, |waves| waves.rows()),
+            waves: actors.wave_rows(actor.id),
             lens_flares: actor
                 .waves
                 .as_ref()
@@ -7979,6 +8059,10 @@ mod stick_dpad_tests;
 #[cfg(test)]
 #[path = "../tests/unit/session/battle_digest_publication_tests.rs"]
 pub(crate) mod battle_digest_publication_tests;
+
+#[cfg(test)]
+#[path = "../tests/unit/session/clock_after_mode_change_tests.rs"]
+mod clock_after_mode_change_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/session/model_camera_publication_tests.rs"]

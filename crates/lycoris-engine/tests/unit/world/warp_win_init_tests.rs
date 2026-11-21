@@ -15,12 +15,12 @@ fn warp_win_init_runs_in_the_window_s_first_run() -> io::Result<()> {
     world.application.flags_176 = 0x20;
     assert!(world.window_send(18, message::START, None));
     assert_eq!(world.application.flags_176 & 0x20, 0x20, "START alone");
-    world.run_warp_win_init(&mut NoAssets)?;
+    world.run_warp_win_init(&mut NoAssets, None)?;
     assert_eq!(world.application.flags_176 & 0x20, 0);
     // The window's Run leaves Init; the warp init does not run a second time.
     world.messages.windows.run(1, 1.0, None, None);
     world.application.flags_176 |= 0x20;
-    world.run_warp_win_init(&mut NoAssets)?;
+    world.run_warp_win_init(&mut NoAssets, None)?;
     assert_eq!(world.application.flags_176 & 0x20, 0x20);
     world.application.flags_176 = 0;
     world.window_send(18, message::STOP, None);

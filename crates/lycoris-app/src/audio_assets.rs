@@ -1,3 +1,4 @@
+use lycoris_audio::timeline::RECORDING_LANES;
 use lycoris_audio::{
     bank::SeBank,
     bgm_schedule::music_disk_index,
@@ -271,35 +272,18 @@ pub struct AssetLoader {
 impl AssetLoader {
     /// Start the loader. It opens its own source and reads the sound index on
     /// its own thread, so **nothing here is on the startup path**.
-    /// The dual-language recording mode's **second** voice source is the only
-    /// optional argument; pass `None` for the single-lane loader every
-    /// ordinary run uses.
     ///
-    /// The second source is opened on the loader's own thread for the same
-    /// reason the first is — `Box<dyn AssetSource>` is not `Send` — and is
-    /// read for kind-3 dialogue voices only. Nothing else on either lane comes
-    /// from it: BGM and SE stay with `game_path`.
-    pub fn spawn_with_second_voice_source(
-        game_path: PathBuf,
-        voice_source_2: Option<PathBuf>,
-        delivery: AssetDelivery,
-    ) -> io::Result<Self> {
-        Self::spawn_with_voice_sources(
-            game_path,
-            None,
-            VoicePlan::default(),
-            voice_source_2,
-            delivery,
-        )
-    }
-
-    /// Primary language and explicit recording source have separate routing.
-    /// Only speech follows primary; music and ordinary effects stay active.
+    /// The primary language and the recording tracks route separately. Only
+    /// speech follows either; music and ordinary effects stay with
+    /// `game_path`. The recording tracks' other-language source is opened on
+    /// the loader's own thread for the same reason the first is —
+    /// `Box<dyn AssetSource>` is not `Send` — and is read for kind-3
+    /// dialogue voices only.
     pub fn spawn_with_voice_sources(
         game_path: PathBuf,
         primary_voice_source: Option<PathBuf>,
         primary_voice_plan: VoicePlan,
-        voice_source_2: Option<PathBuf>,
+        recording: Option<crate::audio_language::RecordingVoices>,
         delivery: AssetDelivery,
     ) -> io::Result<Self> {
         let (demand, demands) = mpsc::channel::<AssetDemand>();
@@ -316,7 +300,7 @@ impl AssetLoader {
                     &game_path,
                     primary_voice_source,
                     primary_voice_plan,
-                    voice_source_2.as_deref(),
+                    recording.as_ref(),
                     &delivery,
                     &demands,
                     &thread_cancel,
@@ -341,7 +325,7 @@ impl AssetLoader {
     /// takes the switch before it looks up the next demand. A spoken body it
     /// read from the old source is never delivered once this has been called;
     /// it is read again from the new one. Music and ordinary effects, and the
-    /// second voice lane, are untouched.
+    /// recording tracks, are untouched.
     pub fn switch_primary_voice_source(&self, path: Option<PathBuf>, plan: VoicePlan) {
         *lock_switch(&self.switch) = Some((path, plan));
     }
@@ -397,7 +381,7 @@ fn run_loader(
     game_path: &Path,
     primary_voice_source: Option<PathBuf>,
     primary_voice_plan: VoicePlan,
-    voice_source_2: Option<&Path>,
+    recording: Option<&crate::audio_language::RecordingVoices>,
     delivery: &AssetDelivery,
     demands: &mpsc::Receiver<AssetDemand>,
     cancel: &AtomicBool,
@@ -444,20 +428,21 @@ fn run_loader(
             None
         }
     };
-    // The dual-language recording mode's second voice source, opened here for
-    // the same reason the first source is: it is not `Send`.
-    let mut secondary = match voice_source_2 {
-        Some(path) => match SecondaryVoiceSource::open(path) {
+    // The recording tracks' other-language source, opened here for the same
+    // reason the first source is: it is not `Send`.
+    let mut secondary = match recording {
+        Some(recording) => match SecondaryVoiceSource::open(&recording.source) {
             Ok(source) => {
                 let describe = source.describe();
                 amend(report, |held| held.facts.notes.push(describe));
-                Some(source)
+                Some((source, &recording.plans))
             }
             Err(error) => {
                 amend(report, |held| {
                     held.facts.notes.push(format!(
-                        "the second voice source {} could not be opened: {error}; lane 2 stays                          silent",
-                        path.display()
+                        "the recording tracks' voice source {} could not be opened: {error}; the \
+                         tracks stay silent",
+                        recording.source.display()
                     ));
                 });
                 None
@@ -491,34 +476,37 @@ fn run_loader(
         if !demand.fresh || (demand.bank.is_none() && !done.insert((demand.key, demand.alias))) {
             continue;
         }
-        // A fresh voice demand is answered on both lanes: the same alias, the
-        // other release's container. A miss is a line voiced in one language
-        // only, and is named rather than dropped.
-        if let (AssetKey::Voice(alias), Some(second)) = (demand.key, secondary.as_mut()) {
-            let event = match second.take_container(alias) {
-                Ok(Some(container)) => Some(AssetEvent::VoiceSecondary { alias, container }),
-                Ok(None) => Some(AssetEvent::Unavailable {
-                    key: AssetKey::VoiceSecondary(alias),
-                    reason: "the second voice source does not carry this alias; lane 2 stays                              silent for this page"
-                        .to_owned(),
-                }),
-                Err(error) => Some(AssetEvent::Unavailable {
-                    key: AssetKey::VoiceSecondary(alias),
-                    reason: format!("the second voice source could not be read: {error}"),
-                }),
-            };
-            if let Some(event) = event {
-                if let AssetEvent::VoiceSecondary { container, .. } = &event {
-                    let bytes = container.len() as u64;
-                    amend(report, |held| {
-                        held.facts.voices_secondary_loaded += 1;
-                        held.facts.voice_secondary_bytes =
-                            held.facts.voice_secondary_bytes.saturating_add(bytes);
-                    });
-                }
-                if delivery.send(event).is_err() {
-                    return;
-                }
+        // A fresh voice demand is answered on every recording track too: the
+        // same alias, from the other release or the game's own source as the
+        // track's plan says. A miss is a line that track does not voice, and
+        // is named rather than dropped.
+        if let (AssetKey::Voice(alias), Some((second, plans))) = (demand.key, secondary.as_mut()) {
+            let event =
+                match track_containers(second, plans, source.as_deref(), index.as_ref(), alias) {
+                    Ok(containers) if containers.iter().any(Option::is_some) => {
+                        AssetEvent::VoiceSecondary { alias, containers }
+                    }
+                    Ok(_) => AssetEvent::Unavailable {
+                        key: AssetKey::VoiceSecondary(alias),
+                        reason: "no recording track's source carries this alias; the tracks stay \
+                             silent for this page"
+                            .to_owned(),
+                    },
+                    Err(error) => AssetEvent::Unavailable {
+                        key: AssetKey::VoiceSecondary(alias),
+                        reason: format!("a recording track's voice could not be read: {error}"),
+                    },
+                };
+            if let AssetEvent::VoiceSecondary { containers, .. } = &event {
+                let bytes: u64 = containers.iter().flatten().map(|c| c.len() as u64).sum();
+                amend(report, |held| {
+                    held.facts.voices_secondary_loaded += 1;
+                    held.facts.voice_secondary_bytes =
+                        held.facts.voice_secondary_bytes.saturating_add(bytes);
+                });
+            }
+            if delivery.send(event).is_err() {
+                return;
             }
         }
         loop {
@@ -622,10 +610,10 @@ fn record_demand(report: &Mutex<LoaderReport>, demand: &AssetDemand) {
                     hold_ticks: demand.hold_ticks,
                 });
             }
-            // The second lane is answered from the same `Voice` demand — the
-            // page asks once and both lanes read the same alias — so this key
-            // never arrives as a demand of its own. It exists so a delivery
-            // and a refusal can name the lane they belong to.
+            // The recording tracks are answered from the same `Voice` demand —
+            // the page asks once and every track reads the same alias — so
+            // this key never arrives as a demand of its own. It exists so a
+            // delivery and a refusal can name the tracks they belong to.
             AssetKey::VoiceSecondary(alias) => {
                 push_unique(&mut held.outcome.voice_aliases_secondary, alias);
             }
@@ -691,6 +679,34 @@ fn follows_primary(demand: &AssetDemand) -> bool {
                 BankSource::Event(alias)
                     if crate::audio_language::EVENT_VOCAL_BANKS.contains(&alias)
             ))
+}
+
+/// Each recording track's container for one kind-3 alias: the other
+/// release's when the track's plan gives the speaker to it, else the game's
+/// own. Each source is read at most once.
+fn track_containers(
+    other: &mut SecondaryVoiceSource,
+    plans: &[Option<VoicePlan>; RECORDING_LANES],
+    own: Option<&dyn AssetSource>,
+    index: Option<&SoundIndex>,
+    alias: u32,
+) -> io::Result<[Option<Vec<u8>>; RECORDING_LANES]> {
+    let uses_other = plans
+        .each_ref()
+        .map(|plan| plan.as_ref().map(|plan| plan.uses_other(VOICE_KIND, alias)));
+    let other = if uses_other.contains(&Some(true)) {
+        other.container(alias)?.map(<[u8]>::to_vec)
+    } else {
+        None
+    };
+    let own = match (uses_other.contains(&Some(false)), own, index) {
+        (true, Some(source), Some(index)) => read_sound_entry(source, index, VOICE_KIND, alias)?,
+        _ => None,
+    };
+    Ok(uses_other.map(|uses_other| match uses_other? {
+        true => other.clone(),
+        false => own.clone(),
+    }))
 }
 
 fn load_one_with_primary(
@@ -811,7 +827,8 @@ fn load_one_with_primary(
             })
         }
         AssetKey::VoiceSecondary(alias) => Err(format!(
-            "second-lane voice alias {alias} is read beside its first-lane demand, never as a              demand of its own"
+            "recording-track voice alias {alias} is read beside its first-lane demand, never as \
+             a demand of its own"
         )),
         AssetKey::Voice(alias) => {
             let index = index.ok_or_else(|| "the sound index was not read".to_owned())?;

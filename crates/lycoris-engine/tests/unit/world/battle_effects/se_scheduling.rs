@@ -272,6 +272,297 @@ fn lethal_periodic_damage_keeps_the_new_death_control_and_shared_rng_order() -> 
 }
 
 #[test]
+fn ko_ends_the_ailment_effects_before_the_death_control_is_made() -> io::Result<()> {
+    // A party member keeps its ailment elements through the Death control's
+    // battle-effect abort; anyone else loses them there.
+    for party in [[1, 2, 3, 0, 0], [2, 3, 0, 0, 0]] {
+        let (mut world, mut interpreter) = timer_world();
+        world
+            .session_seed
+            .as_mut()
+            .unwrap()
+            .state
+            .config
+            .set_party(party);
+        let actor = id(1);
+        install(&mut world, &mut interpreter, actor, 6, (-1.0f32).to_bits())?;
+        assert_eq!(world.battle.ailments[&actor].ailment, 6);
+        set_hp(&mut world, actor, 1);
+        let mut expected = interpreter.random.clone();
+        expected.draw_modulo(100); // Standard's last-HP survival check.
+        let before_requests = world.audio_requests.len();
+        world.battle_apply_effect_output_with_random(
+            EffectOutput {
+                disposition: EffectDisposition::Applied,
+                result_flags: [0; 2],
+                commands: vec![EffectCommand::SpoilHp { actor, amount: 1 }],
+            },
+            Some(&mut interpreter.random),
+        )?;
+        let character = world.battle.character(actor).unwrap();
+        assert_eq!(
+            (character.hp, character.ailment),
+            (0, 6),
+            "the damage itself leaves the ailment"
+        );
+        assert!(!character.action.untargetable, "death is not untargetable");
+        world.battle_flush_effects_with_scripts(&mut NoAssets, &mut interpreter)?;
+        let character = world.battle.character(actor).unwrap();
+        assert_eq!(character.ailment, 10, "{party:?}");
+        assert!(!character.action.untargetable);
+        assert_eq!(
+            world.battle.ailments[&actor].ailment, 10,
+            "the Death control survives its battle-effect abort ({party:?})"
+        );
+        assert!(
+            !world
+                .battle
+                .effects
+                .contains(world.battle_effect_identity(actor)?, 6, 0xfff),
+            "the full ailment cure removed the poison element ({party:?})"
+        );
+        assert_eq!(world.battle.parameters[&actor].life[0x54], 10);
+        assert_eq!(
+            world
+                .session_seed
+                .as_ref()
+                .unwrap()
+                .state
+                .people
+                .get(1)
+                .unwrap()
+                .prefix()[0x54],
+            10
+        );
+        assert_eq!(
+            world.audio_requests[before_requests..]
+                .iter()
+                .filter(|request| matches!(
+                    &request.kind,
+                    audio::AudioRequestKind::SePlay {
+                        bank: 0,
+                        id: 0x4d,
+                        packed: 0x8000_0000,
+                        ..
+                    }
+                ))
+                .count(),
+            1,
+            "the poison control is deleted once"
+        );
+        assert_eq!(interpreter.random.state(), expected.state());
+        assert!(world.battle.progression.pending_effects.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_ko_ailment_request_keeps_hp_and_makes_the_death_control_at_once() -> io::Result<()> {
+    let (mut world, mut interpreter) = timer_world();
+    let actor = id(1);
+    install(&mut world, &mut interpreter, actor, 6, (-1.0f32).to_bits())?;
+    set_hp(&mut world, actor, 40);
+    world.battle_set_ailment(
+        &mut NoAssets,
+        actor,
+        10,
+        -1.0,
+        &mut BattleFormationRuntime::Full(&mut interpreter),
+    )?;
+    let character = world.battle.character(actor).unwrap();
+    assert_eq!((character.hp, character.ailment), (40, 10));
+    let control = &world.battle.ailments[&actor];
+    assert_eq!(control.ailment, 10);
+    assert!(!control.neglect);
+    assert!(world.battle.progression.pending_effects.is_empty());
+    assert!(
+        !world
+            .battle
+            .effects
+            .contains(world.battle_effect_identity(actor)?, 6, 0xfff)
+    );
+    assert_eq!(world.battle.parameters[&actor].life[0x54], 10);
+    Ok(())
+}
+
+fn cure_ailment(
+    world: &mut World,
+    interpreter: &mut Interpreter,
+    actor: ActorId,
+) -> io::Result<()> {
+    world.battle_set_ailment(
+        &mut NoAssets,
+        actor,
+        0,
+        -1.0,
+        &mut BattleFormationRuntime::Full(interpreter),
+    )
+}
+
+#[test]
+fn an_ailment_cure_finishes_every_effect_then_deletes_the_control() -> io::Result<()> {
+    let (mut world, mut interpreter) = timer_world();
+    let actor = id(1);
+    install(&mut world, &mut interpreter, actor, 6, (-1.0f32).to_bits())?;
+    assert_eq!(world.battle.ailments[&actor].ailment, 6);
+    let random = interpreter.random.clone();
+    let before_requests = world.audio_requests.len();
+    cure_ailment(&mut world, &mut interpreter, actor)?;
+    assert_eq!(world.battle.character(actor).unwrap().ailment, 0);
+    assert!(!world.battle.ailments.contains_key(&actor));
+    assert!(
+        !world
+            .battle
+            .effects
+            .contains(world.battle_effect_identity(actor)?, 6, 0xfff)
+    );
+    assert_eq!(world.battle.parameters[&actor].life[0x54], 0);
+    assert!(world.battle.progression.pending_effects.is_empty());
+    assert_eq!(
+        world.audio_requests[before_requests..]
+            .iter()
+            .filter(|request| matches!(
+                &request.kind,
+                audio::AudioRequestKind::SePlay {
+                    bank: 0,
+                    id: 0x4d,
+                    packed: 0x8000_0000,
+                    ..
+                }
+            ))
+            .count(),
+        1,
+        "the effect's finish deletes the poison control once"
+    );
+    assert_eq!(interpreter.random, random);
+    Ok(())
+}
+
+#[test]
+fn an_ailment_cure_keeps_the_ko_state_and_deletes_only_its_death_control() -> io::Result<()> {
+    let (mut world, mut interpreter) = timer_world();
+    let actor = id(1);
+    install(&mut world, &mut interpreter, actor, 6, (-1.0f32).to_bits())?;
+    set_hp(&mut world, actor, 40);
+    world.battle_set_ailment(
+        &mut NoAssets,
+        actor,
+        10,
+        -1.0,
+        &mut BattleFormationRuntime::Full(&mut interpreter),
+    )?;
+    assert_eq!(world.battle.ailments[&actor].ailment, 10);
+    cure_ailment(&mut world, &mut interpreter, actor)?;
+    let character = world.battle.character(actor).unwrap();
+    assert_eq!((character.hp, character.ailment), (40, 10));
+    // With no control the KO state counts as long past.
+    assert_eq!(character.ailment_elapsed, f32::MAX);
+    assert!(!world.battle.ailments.contains_key(&actor));
+    assert_eq!(world.battle.parameters[&actor].life[0x54], 10);
+    assert!(world.battle.progression.pending_effects.is_empty());
+    Ok(())
+}
+
+#[test]
+fn an_ailment_cure_deletes_a_control_with_no_ailment_left() -> io::Result<()> {
+    let (mut world, mut interpreter) = timer_world();
+    let actor = id(1);
+    world
+        .battle
+        .ailments
+        .insert(actor, AilmentControl::new(3, false)?);
+    cure_ailment(&mut world, &mut interpreter, actor)?;
+    assert_eq!(world.battle.character(actor).unwrap().ailment, 0);
+    assert!(!world.battle.ailments.contains_key(&actor));
+    Ok(())
+}
+
+#[test]
+fn an_ailment_cure_keeps_an_ailment_with_no_effect_behind_it() -> io::Result<()> {
+    let (mut world, mut interpreter) = timer_world();
+    let actor = id(1);
+    set_periodic_control(&mut world, actor, 6)?;
+    cure_ailment(&mut world, &mut interpreter, actor)?;
+    let character = world.battle.character(actor).unwrap();
+    assert_eq!(
+        (character.ailment, character.ailment_elapsed),
+        (6, f32::MAX)
+    );
+    assert!(!world.battle.ailments.contains_key(&actor));
+    Ok(())
+}
+
+#[test]
+fn the_level_panel_cure_ends_the_effect_before_restoring_hp() -> io::Result<()> {
+    let (mut world, mut interpreter) = timer_world();
+    let actor = id(2);
+    install(&mut world, &mut interpreter, actor, 6, (-1.0f32).to_bits())?;
+    set_hp(&mut world, actor, 15);
+    world.battle_results_recover_character(
+        &mut NoAssets,
+        2,
+        90,
+        &mut BattleFormationRuntime::Full(&mut interpreter),
+    )?;
+    let character = world.battle.character(actor).unwrap();
+    assert_eq!((character.hp, character.ailment), (90, 0));
+    assert!(!world.battle.ailments.contains_key(&actor));
+    assert!(
+        !world
+            .battle
+            .effects
+            .contains(world.battle_effect_identity(actor)?, 6, 0xfff)
+    );
+    assert!(world.battle.progression.pending_effects.is_empty());
+    Ok(())
+}
+
+#[test]
+fn battle_cleanup_cures_an_event_curable_ailment_or_any_neglected_one() -> io::Result<()> {
+    // Fire is cured by events and poison is not; a neglected cure takes both.
+    for (ailment, neglect, cured) in [
+        (4u8, false, true),
+        (4, true, true),
+        (6, false, false),
+        (6, true, true),
+    ] {
+        let (mut world, mut interpreter) = timer_world();
+        let actor = id(1);
+        let (kind, value) = (u32::from(ailment), (-1.0f32).to_bits());
+        install(&mut world, &mut interpreter, actor, kind, value)?;
+        assert_eq!(world.battle.ailments[&actor].ailment, ailment);
+        world.battle_progression_lifecycle_effect(
+            &mut NoAssets,
+            Some(&mut interpreter),
+            &BattleEffect::ClearAilment {
+                character: BattleId {
+                    number: 1,
+                    instance: 0,
+                },
+                neglect,
+            },
+        )?;
+        let case = format!("{ailment} {neglect}");
+        assert_eq!(
+            world.battle.character(actor).unwrap().ailment,
+            if cured { 0 } else { ailment },
+            "{case}"
+        );
+        assert_eq!(world.battle.ailments.contains_key(&actor), !cured, "{case}");
+        assert_eq!(
+            world
+                .battle
+                .effects
+                .contains(world.battle_effect_identity(actor)?, kind, 0xfff),
+            !cured,
+            "{case}"
+        );
+        assert!(world.battle.progression.pending_effects.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
 fn attach_time_order_ailment_builds_a_silent_control() -> io::Result<()> {
     use crate::combat::{
         ailments::{AilmentObservation, AilmentOp},
@@ -299,7 +590,13 @@ fn attach_time_order_ailment_builds_a_silent_control() -> io::Result<()> {
         BattlePhase::AttachEtcStart,
     ));
     let actor = id(1);
-    world.battle_set_ailment(&mut NoAssets, actor, 6, -1.0)?;
+    world.battle_set_ailment(
+        &mut NoAssets,
+        actor,
+        6,
+        -1.0,
+        &mut BattleFormationRuntime::Full(&mut interpreter),
+    )?;
     world.battle_flush_effects_with_scripts(&mut NoAssets, &mut interpreter)?;
     let control = world.battle.ailments[&actor].clone();
     assert_eq!(control.ailment, 6);

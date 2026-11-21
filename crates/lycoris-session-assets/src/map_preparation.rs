@@ -264,12 +264,42 @@ impl PreparedMapBundle {
                 Ok(decoded) => {
                     let (scene, saf, animation_attaches, address) =
                         decoded.unwrap_or((None, None, true, String::new()));
+                    // The first tree as the object visibility writers read it,
+                    // with its landscape attachments, for both the field
+                    // binding and the scene table.
+                    let visibility = if needs_cameras || needs_field_binding {
+                        let terrain = self
+                            .landscapes
+                            .get(&map)
+                            .and_then(Option::as_ref)
+                            .map(|cache| cache.bytes.clone());
+                        let terrain = terrain.as_deref().map(Vec::as_slice);
+                        match scene
+                            .as_deref()
+                            .map(|scene| background_nodes::visibility_tree(scene, terrain))
+                            .transpose()
+                        {
+                            Ok(tree) => tree.flatten().map(|prepared| Arc::clone(prepared.tree())),
+                            Err(error) => {
+                                report
+                                    .notes
+                                    .push(format!("map {map} object visibility tree: {error}"));
+                                None
+                            }
+                        }
+                    } else {
+                        None
+                    };
                     // Field rendering consumes the landscape-to-scene binding
                     // during Actors. Build it from this already-decoded scene
                     // now so a newly reached map never reopens its archive from
                     // inside a Run.
                     if let Some(cache) = self.landscapes.get_mut(&map).and_then(Option::as_mut) {
-                        cache.prepare_field_binding(scene.as_deref(), saf.clone());
+                        cache.prepare_field_binding(
+                            scene.as_deref(),
+                            saf.clone(),
+                            visibility.clone(),
+                        );
                     }
                     if needs_cameras {
                         // The same walk `load_scene_cameras` performs, over the
@@ -301,7 +331,11 @@ impl PreparedMapBundle {
                                             background_nodes::Nodes::prepare(scene, saf.as_deref())
                                         })
                                         .transpose()?
-                                        .flatten(),
+                                        .flatten()
+                                        .map(|mut nodes| {
+                                            nodes.set_visibility_tree(visibility.clone());
+                                            nodes
+                                        }),
                                     entries: Arc::new(entries.unwrap_or_default()),
                                     scene: camera_scene,
                                     animation: saf.as_deref().map(Arc::<[u8]>::from),

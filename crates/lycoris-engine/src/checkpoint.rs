@@ -53,6 +53,10 @@ pub struct WorldState {
     pub background_visibility: crate::background::BackgroundVisibility,
 
     pub landscape_visibility: crate::background::LandscapeVisibility,
+    #[serde(default)]
+    pub object_visibility: crate::background::ObjectVisibility,
+    #[serde(default)]
+    pub lod_members: std::collections::BTreeMap<u32, crate::lod::LodMembers>,
     pub landscape_runtimes: std::collections::BTreeMap<u64, crate::world::field_landscape::Runtime>,
     pub background_globals:
         std::collections::BTreeMap<u64, crate::world::background_global::BackgroundGlobalOwner>,
@@ -187,6 +191,8 @@ pub struct WorldState {
     pub map_particle_owner: Option<crate::world::MapParticleOwner>,
     pub staged_particle_owners: Vec<(u32, crate::world::MapParticleOwner)>,
     pub map_wind: crate::world::world_wind::MapWindOwner,
+    #[serde(default)]
+    pub dynamics_world: crate::world::dynamics_world::DynamicsWorldOwner,
 
     pub actor_particle_owners: Vec<crate::world::ActorParticleOwner>,
     pub particle_observed_map: Option<u32>,
@@ -221,6 +227,8 @@ impl WorldState {
             field_party_weapon_preloads: world.field_party_weapon_preloads,
             background_visibility: world.map.visibility.clone(),
             landscape_visibility: world.map.landscape_visibility.clone(),
+            object_visibility: world.map.object_visibility.clone(),
+            lod_members: world.map.lod_members.clone(),
             landscape_runtimes: world.map.landscape_runtimes.clone(),
             background_globals: world.map.background_globals.clone(),
             background_auto_rate: world.map.auto_rate.clone(),
@@ -309,6 +317,7 @@ impl WorldState {
             map_particle_owner: world.map_particle_owner.clone(),
             staged_particle_owners: world.staged_particle_owners.clone(),
             map_wind: world.map_wind.clone(),
+            dynamics_world: world.dynamics_world.clone(),
             actor_particle_owners: world.actor_particle_owners.clone(),
             particle_observed_map: world.particle_observed_map,
             subsystems: world.subsystems,
@@ -352,6 +361,8 @@ impl WorldState {
         world.field_party_weapon_preloads = self.field_party_weapon_preloads;
         world.map.visibility = self.background_visibility.clone();
         world.map.landscape_visibility = self.landscape_visibility.clone();
+        world.map.object_visibility = self.object_visibility.clone();
+        world.map.lod_members = self.lod_members.clone();
         world.map.landscape_runtimes = self.landscape_runtimes.clone();
         world.map.background_globals = self.background_globals.clone();
         world.map.auto_rate = self.background_auto_rate.clone();
@@ -444,6 +455,7 @@ impl WorldState {
         world.map_particle_owner = self.map_particle_owner.clone();
         world.staged_particle_owners = self.staged_particle_owners.clone();
         world.map_wind = self.map_wind.clone();
+        world.dynamics_world = self.dynamics_world.clone();
         world.actor_particle_owners = self.actor_particle_owners.clone();
         world.particle_observed_map = self.particle_observed_map;
         world.subsystems = self.subsystems;
@@ -505,6 +517,14 @@ impl WorldState {
             + self.field_transition_flags.capacity() * std::mem::size_of::<(u32, bool)>()
             + self.background_visibility.retained_bytes()
             + self.landscape_visibility.retained_bytes()
+            + self.object_visibility.retained_bytes()
+            + self
+                .lod_members
+                .values()
+                .map(|members| {
+                    members.retained_bytes() + std::mem::size_of::<(u32, crate::lod::LodMembers)>()
+                })
+                .sum::<usize>()
             + self
                 .landscape_runtimes
                 .values()
@@ -558,6 +578,7 @@ impl WorldState {
                 .saturating_sub(std::mem::size_of::<crate::script_sprites::State>())
             + self.particles.retained_bytes()
             + self.map_wind.retained_bytes()
+            + self.dynamics_world.retained_bytes()
             + self.particle_owners.capacity() * std::mem::size_of::<crate::world::ParticleOwner>()
             + self
                 .map_particle_owner

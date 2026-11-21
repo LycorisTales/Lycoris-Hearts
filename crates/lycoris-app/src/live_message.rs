@@ -299,6 +299,95 @@ pub(crate) fn build_atlases(
     }
 }
 
+/// The game's own glyphs in shared runs of [`ATLAS_COLUMNS`] cells keyed by
+/// their texels, so labels drawing from one run share its atlas and upload,
+/// and a label holds only the runs it touches.
+pub(crate) fn build_chunked_atlases(
+    font: &Font,
+    local_tiles: Option<&lycoris_formats::font::TilePage>,
+    slots: &[BankedSlot],
+) -> io::Result<(AtlasSet, Vec<OverlayImage>)> {
+    let slots = drawable_slots(font, local_tiles, slots);
+    let columns = ATLAS_COLUMNS as usize;
+    let mut runs = Vec::new();
+    for banked in &slots {
+        let slot = banked.slot;
+        let first = slot.index / columns * columns;
+        let run = (banked.bank, slot.page, slot.half, first);
+        if !runs.contains(&run) {
+            runs.push(run);
+        }
+    }
+    runs.sort_unstable();
+    let clut = font
+        .clut()
+        .ok_or_else(|| other("live_message_font_clut: the font source carries no CLUT"))?;
+    let mut set = AtlasSet::default();
+    let mut images = Vec::new();
+    for (bank, page, half, first) in runs {
+        let tiles = slot_tiles(font, local_tiles, page, half).ok_or_else(|| {
+            other(format!(
+                "live_message_font_page: the font source has no page {page} half {half}"
+            ))
+        })?;
+        let count = tiles.readable_tiles().saturating_sub(first).min(columns);
+        if count == 0 {
+            return Err(other(format!(
+                "live_message_atlas_source: page {page} half {half} reads no tile at {first}"
+            )));
+        }
+        let cache_key = atlas_cache_key(tiles, clut, bank, first, count, AtlasSource::GameRun)?;
+        let image = cached_atlas(cache_key, || {
+            let key = game_run_key(tiles, clut, bank, first, count)?;
+            overlay::font_page_atlas(tiles, clut, bank, first, count, ATLAS_COLUMNS, key)
+        })?;
+        set.push(PageAtlas {
+            page,
+            half,
+            bank,
+            key: image.key,
+            columns: ATLAS_COLUMNS,
+            rows: 1,
+            first,
+        });
+        images.push(image);
+    }
+    Ok((set, images))
+}
+
+/// A shared game-glyph run's texture key: the identity of its texels.
+fn game_run_key(
+    tiles: &lycoris_formats::font::TilePage,
+    clut: &lycoris_formats::font::Clut,
+    bank: usize,
+    first: usize,
+    count: usize,
+) -> io::Result<TextureKey> {
+    let mut digest = lycoris_core::digest::Digest::new();
+    digest.update(b"lycoris-game-glyph-run-v1\0");
+    digest.update(tiles.fingerprint());
+    digest.update(&[tiles.page, tiles.half]);
+    for value in [bank as u64, first as u64, count as u64] {
+        digest.update(&value.to_le_bytes());
+    }
+    let palette = clut
+        .bank(bank)
+        .ok_or_else(|| other("live_message_font_clut: requested bank absent"))?;
+    for pixel in palette {
+        digest.update(pixel);
+    }
+    let identity = digest.finish();
+    let word = |at: usize| {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(&identity[at..at + 8]);
+        u64::from_le_bytes(bytes)
+    };
+    Ok(TextureKey {
+        id: 0xFB00_0000_0000_0000 | (word(0) & 0x00FF_FFFF_FFFF_FFFF),
+        revision: word(8),
+    })
+}
+
 /// The page a slot's tiles come from: a message file's own block stands in for
 /// page 0 half 0 while it is attached.
 fn slot_tiles<'a>(
@@ -363,6 +452,8 @@ enum AtlasSource {
         cell_scale: [u32; 2],
         format: lycoris_render::font_glyphs::CellFormat,
     },
+    /// A shared run of the game's own glyphs, keyed by its texels alone.
+    GameRun,
 }
 
 /// Atlas images already built, for the overlays redrawn every frame. A label's
@@ -590,6 +681,11 @@ fn shared_outline_atlas_key(
 
 // Retained as the exact GameGlyphs path and the optional-font pixel reference
 // used by source tests; only optional live publication chooses shared chunks.
+/// Texture keys of a label's second and later spanning atlases: this prefix
+/// over the atlas's content hash.
+const SPANNING_EXTRA_KEY: u64 = 0xF9A7_0000_0000_0000;
+const SPANNING_EXTRA_KEY_MASK: u64 = 0xFFFF_0000_0000_0000;
+
 fn build_spanning_atlases(
     font: &Font,
     local_tiles: Option<&lycoris_formats::font::TilePage>,
@@ -639,6 +735,16 @@ fn build_spanning_atlases(
         }
 
         let raster_tag = raster.map_or(0, GlyphRaster::revision_tag);
+        let revision =
+            || atlas_revision(tiles, page, half, low, count) ^ raster_tag ^ bank_tag(bank);
+        // A label's first atlas takes its own key. Further atlases are named
+        // by their texels: `first_key + n` would be a neighbouring label's key
+        // (the next item's name), and two images under one key drop the overlay.
+        let id = if index == 0 {
+            first_key
+        } else {
+            SPANNING_EXTRA_KEY | (revision() & !SPANNING_EXTRA_KEY_MASK)
+        };
         let cache_key = atlas_cache_key(
             tiles,
             clut,
@@ -646,16 +752,14 @@ fn build_spanning_atlases(
             low,
             count,
             AtlasSource::Spanning {
-                id: first_key + index as u64,
+                id,
                 raster: raster_tag,
             },
         )?;
         let image = cached_atlas(cache_key, || {
             let key = TextureKey {
-                id: first_key + index as u64,
-                revision: atlas_revision(tiles, page, half, low, count)
-                    ^ raster_tag
-                    ^ bank_tag(bank),
+                id,
+                revision: revision(),
             };
             build_spanning_atlas(tiles, clut, bank, low, count, key, raster)
         })?;
@@ -870,8 +974,8 @@ pub fn compose(
     for note in &state.notes {
         out.state.push(format!("Live message: {note}"));
     }
-    let glyphs = lycoris_formats::rmf::english_glyph_table().ok();
-    let text_of = |page: &LaidPage| match &glyphs {
+    let glyphs = crate::profile_model::glyph_table();
+    let text_of = |page: &LaidPage| match glyphs {
         Some(table) => page.text(table),
         None => String::new(),
     };
@@ -2846,8 +2950,8 @@ pub fn compose_published(
 ) -> io::Result<LiveMessageOverlay> {
     let (name, mirrored) = (plate.name, plate.mirrored);
     let mut out = LiveMessageOverlay::default();
-    let glyphs = lycoris_formats::rmf::english_glyph_table().ok();
-    let text_of = |page: &LaidPage| match &glyphs {
+    let glyphs = crate::profile_model::glyph_table();
+    let text_of = |page: &LaidPage| match glyphs {
         Some(table) => page.text(table),
         None => String::new(),
     };

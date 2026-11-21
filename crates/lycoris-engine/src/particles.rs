@@ -992,6 +992,15 @@ impl ParticleWorld {
             if !self.emitters[index].alive || self.emitters[index].engine == NO_ENGINE {
                 continue;
             }
+            // A hidden or no-render engine's emitters skip their Run.
+            if self
+                .engines
+                .get(self.emitters[index].engine)
+                .is_some_and(|engine| engine.draw_flags & 0x49 != 0)
+            {
+                self.emitters[index].last_draws = random.counts();
+                continue;
+            }
 
             // A frozen engine's emitters skip the rate draw, accumulation and
             // emission; the clock ran before.
@@ -1321,15 +1330,9 @@ impl ParticleWorld {
         engine.pool.travel[slot] = [0.0; 4];
         engine.pool.colour_speed[slot] = spawned.colour_speed;
         engine.pool.colour_accel[slot] = spawned.colour_accel;
-        // Emission writes lane w only through an installed filter-size setter;
-        // otherwise the slot's element keeps it. The element storage is the
-        // pool's own array, built over uncleared memory, so a never-used slot
-        // starts here at this pool's zero.
-        let lane_w = engine.pool.rotation[slot][3];
+        // Emission zeroes lane w before the filter-size block, so a birth
+        // without a size setter leaves it at zero.
         engine.pool.rotation[slot] = spawned.rotation;
-        if spawned.keeps_lane_w {
-            engine.pool.rotation[slot][3] = lane_w;
-        }
         engine.pool.rotation_speed[slot] = spawned.rotation_speed;
         engine.pool.owner[slot] = index as u16;
 

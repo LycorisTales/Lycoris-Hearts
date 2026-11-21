@@ -45,6 +45,39 @@ impl Tables {
 /// Backends must implement both without assuming identical precision/rounding.
 pub trait VuDotAccumulator: VuAccumulator {
     fn madda(&mut self, acc: Self::Accumulator, a: u32, b: u32) -> io::Result<Self::Accumulator>;
+
+    /// Four lane-wise dot products of `N >= 2` vector pairs. Lanes x, y, z
+    /// and w run in turn: MULA of the first pair, MADDA of the middle pairs
+    /// and MADD of the last. A backend may compute the lanes together only
+    /// when that keeps every lane's result and the MADD flag state.
+    fn dot_lanes<const N: usize>(
+        &mut self,
+        a: &[[u32; 4]; N],
+        b: &[[u32; 4]; N],
+    ) -> io::Result<[u32; 4]>
+    where
+        Self: Sized,
+    {
+        dot_lanes_in_order(self, a, b)
+    }
+}
+
+/// [`VuDotAccumulator::dot_lanes`] one instruction at a time.
+pub(crate) fn dot_lanes_in_order<A: VuDotAccumulator, const N: usize>(
+    arithmetic: &mut A,
+    a: &[[u32; 4]; N],
+    b: &[[u32; 4]; N],
+) -> io::Result<[u32; 4]> {
+    const { assert!(N >= 2) };
+    let mut sums = [0; 4];
+    for (lane, sum) in sums.iter_mut().enumerate() {
+        let mut acc = arithmetic.mula(a[0][lane], b[0][lane])?;
+        for (x, y) in a[1..N - 1].iter().zip(&b[1..N - 1]) {
+            acc = arithmetic.madda(acc, x[lane], y[lane])?;
+        }
+        *sum = arithmetic.madd(acc, a[N - 1][lane], b[N - 1][lane])?;
+    }
+    Ok(sums)
 }
 
 /// Transform the 256 scratch vectors using the 256 IDCT table vectors loaded at
@@ -61,24 +94,10 @@ pub fn transform(
     arithmetic: &mut impl VuDotAccumulator,
 ) -> io::Result<[[u32; 4]; 256]> {
     let mut output = [[0; 4]; 256];
-    for table in 0..32 {
-        for block in 0..32 {
-            let mut sums = [0; 4];
-            for (lane, sum) in sums.iter_mut().enumerate() {
-                let mut acc = arithmetic.mula(scratch[block * 8][lane], tables[table * 8][lane])?;
-                for j in 1..7 {
-                    acc = arithmetic.madda(
-                        acc,
-                        scratch[block * 8 + j][lane],
-                        tables[table * 8 + j][lane],
-                    )?;
-                }
-                *sum = arithmetic.madd(
-                    acc,
-                    scratch[block * 8 + 7][lane],
-                    tables[table * 8 + 7][lane],
-                )?;
-            }
+    let blocks = scratch.as_chunks::<8>().0;
+    for (table, vectors) in tables.as_chunks::<8>().0.iter().enumerate() {
+        for (block, inputs) in blocks.iter().enumerate() {
+            let sums = arithmetic.dot_lanes(inputs, vectors)?;
             let lane = block % 4;
             let opposite = (lane + 2) % 4;
             let first = arithmetic.add(sums[(lane + 1) % 4], sums[lane])?;

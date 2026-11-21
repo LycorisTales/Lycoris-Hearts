@@ -408,6 +408,9 @@ pub fn pose_digest(pose: &ScenePose) -> u64 {
     for index in 0..pose.node_count() {
         let node = pose.node(index);
         fold_option(node.visibility, &mut fold);
+        if node.hidden_6c_40 {
+            fold(0x40);
+        }
         fold(u32::from(node.colour_rate_written));
         if node.extra_alpha_applied {
             fold(0x414c_5048);
@@ -560,6 +563,9 @@ pub fn pose_digest_parts(pose: &ScenePose) -> PoseDigestParts {
                 fold_into(&mut geometry, value.to_bits());
             }
             None => fold_into(&mut geometry, 0),
+        }
+        if node.hidden_6c_40 {
+            fold_into(&mut geometry, 0x40);
         }
         match node.target_roll {
             Some(value) => {

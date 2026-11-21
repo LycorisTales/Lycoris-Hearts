@@ -1,7 +1,7 @@
 use crate::{
     blend::{self, BlendMode, RecordState, UnnamedAlphaPolicy},
     bucket,
-    paint::{BoundingSphere, DrawItem, PaintList, SpherePolicy, TextureBinding},
+    paint::{BoundingSphere, DrawItem, PaintList, SpherePolicy, TextureBinding, UvSource},
     pose::{NodePose, ScenePose},
 };
 use lycoris_formats::{chain::Segment, fps, model, physique, ssf, texture};
@@ -19,14 +19,27 @@ pub const SHADOW_BRANCH: u32 = 0x4080;
 
 pub const LIGHT_ENABLE: usize = 0x4e;
 
+/// FPS byte that makes a mesh clip, rather than drop, triangles leaving the
+/// clip volume near the camera.
+pub const SCISSORING: usize = 0x4f;
+
 pub const BOUNDING_RADIUS: usize = 0x28;
 
-/// The second-pass selectors whose behaviour has been measured. 18, 22, 28 and
-/// 50 also occur on the disc and are UNKNOWN: a record carrying one is drawn
-/// once rather than drawn wrong.
-pub const SECOND_PASS_SPHERE: i64 = 8;
+/// The second-pass shaders this build draws. A record's second-pass shader is
+/// the first selector of its add-shader chain with a second-pass entry
+/// ([`crate::uv_shift::record_second_pass_shader`]); 2, 4, 6 and 8 are
+/// first-pass skinning and decompress shaders. Any other second-pass shader
+/// is reported, and its record is drawn once.
+///
 /// The second pass reuses pass A's texture coordinates bit for bit.
 pub const SECOND_PASS_REUSE_UV: i64 = 16;
+/// The second pass copies a second stored UV block over pass A's.
+pub const SECOND_PASS_SECOND_UV: i64 = 18;
+/// The sphere map with one direction for the whole record: from the object's
+/// origin to the eye.
+pub const SECOND_PASS_SPHERE_OBJECT_EYE: i64 = 22;
+/// The sphere map with the direction from each vertex to the eye.
+pub const SECOND_PASS_SPHERE: i64 = 28;
 
 /// One thing the build could not answer, reported rather than guessed.
 #[derive(Debug, Clone)]
@@ -391,6 +404,10 @@ fn append_node(
         .data
         .get(LIGHT_ENABLE)
         .is_some_and(|value| *value != 0);
+    let scissoring = segment
+        .data
+        .get(SCISSORING)
+        .is_some_and(|value| *value != 0);
     let sphere = node_sphere(segment, options.sphere);
 
     for (record_index, record) in records.iter().enumerate() {
@@ -452,8 +469,9 @@ fn append_node(
                 && shading_models
                     .get(record_index)
                     .is_some_and(|model| *model != 0),
+            scissoring,
             second_pass: false,
-            sphere_map: false,
+            uv_source: UvSource::Stored,
             shadow,
             screen_locked,
             colour_sum,
@@ -464,6 +482,7 @@ fn append_node(
             segment,
             record,
             record_index,
+            mesh,
             material,
             &entries,
             state,
@@ -477,12 +496,13 @@ fn append_node(
 }
 
 /// The record's second rasterisation, when its own header asks for one and its
-/// shader selector is one whose behaviour has been measured.
+/// second-pass shader is one this build draws.
 #[allow(clippy::too_many_arguments)]
 fn append_second_pass(
     segment: &Segment<'_>,
     record: &fps::Record,
     record_index: usize,
+    mesh: &model::Mesh,
     material: Option<&fps::DrawRecord<'_>>,
     entries: &[texture::Entry<'_>],
     state: Option<RecordState>,
@@ -507,23 +527,70 @@ fn append_second_pass(
         return Ok(());
     };
     let index = u32::try_from(record_index).map_err(io::Error::other)?;
-    let selector = shader_selector(segment.data, record.offset)?;
-    let sphere_map = match selector {
-        SECOND_PASS_REUSE_UV => false,
+    let Some((selector, parameter)) =
+        crate::uv_shift::record_second_pass_shader(segment.data, record.offset)?
+    else {
+        return Ok(());
+    };
+    let node_index = scene
+        .list
+        .items
+        .last()
+        .ok_or_else(|| invalid("second pass without its own first pass"))?
+        .node_index;
+    let vertices = mesh.geometry.positions.len();
+    let uv_source = match selector {
+        SECOND_PASS_REUSE_UV => Some(UvSource::Stored),
+        SECOND_PASS_SECOND_UV => {
+            let block = crate::uv_shift::record_second_uv_block(
+                segment.data,
+                record.offset,
+                parameter,
+                vertices,
+            )?;
+            block.map(|block| UvSource::Block(block.into()))
+        }
         // The paint plan retains the pass, while the GPU vertex stage receives
         // the current camera eye and the posed world position/normal. Keeping
         // camera data out of this pose-independent list means an orbit changes
         // the generated coordinates without rebuilding the package.
-        SECOND_PASS_SPHERE => true,
+        SECOND_PASS_SPHERE => Some(UvSource::SphereVertexEye),
+        SECOND_PASS_SPHERE_OBJECT_EYE => Some(UvSource::SphereObjectEye),
         other => {
             scene.diagnostics.push(Diagnostic {
-                node_index: None,
+                node_index: Some(node_index),
                 record_index: Some(index),
-                message: format!("unimplemented second-pass selector {other}"),
+                message: format!("unimplemented second-pass shader {other}"),
             });
             return Ok(());
         }
     };
+    let Some(uv_source) = uv_source else {
+        scene.diagnostics.push(Diagnostic {
+            node_index: Some(node_index),
+            record_index: Some(index),
+            message: format!(
+                "second-pass shader {selector} names no complete UV block at VU quad {parameter}"
+            ),
+        });
+        return Ok(());
+    };
+    // The sphere map reflects about each vertex's normal; a record that
+    // carries none is drawn once.
+    if uv_source.sphere_map()
+        && mesh
+            .geometry
+            .normals
+            .as_ref()
+            .is_none_or(|normals| normals.len() != vertices)
+    {
+        scene.diagnostics.push(Diagnostic {
+            node_index: Some(node_index),
+            record_index: Some(index),
+            message: format!("second-pass shader {selector} has no normal per vertex"),
+        });
+        return Ok(());
+    }
     let base = scene
         .list
         .items
@@ -546,8 +613,9 @@ fn append_second_pass(
     item.zmsk = Some(slot_b.zmsk);
     // `lit` stays pass A's: the second kick re-sends pass A's RGBAQ bit for
     // bit, so slot B's ALPHA FIX lane (always 0) selects no kernel.
+    // `scissoring` too: the second pass reruns the same clipping loop.
     item.second_pass = true;
-    item.sphere_map = sphere_map;
+    item.uv_source = uv_source;
     // Slot B's state is programmed for this draw and superseded by the next
     // record's own slot A, so it never inherits and is never inherited from.
     item.inherits_state = false;
@@ -659,15 +727,6 @@ fn record_abe(data: &[u8], record_offset: usize) -> bool {
     read_u64(data, record_offset, blend::offsets::RECORD_GIFTAG)
         .and_then(blend::Prim::from_giftag)
         .is_some_and(|prim| prim.blending())
-}
-
-/// The record's shader selector, VU quad 5 lane x of the batch header UNPACK,
-/// or 0 when the record has none.
-///
-/// One definition, in [`crate::uv_shift`], which also reads the shader's own
-/// parameter quad for the UV-shift slot.
-fn shader_selector(data: &[u8], record_offset: usize) -> io::Result<i64> {
-    crate::uv_shift::record_shader_selector(data, record_offset)
 }
 
 fn colour_sum(

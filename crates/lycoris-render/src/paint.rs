@@ -2,6 +2,7 @@ use crate::{blend::BlendMode, bucket};
 use std::{
     collections::{BTreeMap, btree_map::Entry},
     io,
+    sync::Arc,
 };
 
 fn invalid(message: &str) -> io::Error {
@@ -50,6 +51,31 @@ pub enum DepthPolicy {
     NearPointDistance,
 }
 
+/// Where a submission's texture coordinates come from.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum UvSource {
+    /// The record's stored UVs, as every first pass and a reuse-UV second pass
+    /// draw them.
+    #[default]
+    Stored,
+    /// The sphere-map reflection shader, reflecting the direction from each
+    /// vertex to the eye. The coordinates are generated at draw time from the
+    /// posed world position and normal and the camera eye.
+    SphereVertexEye,
+    /// The sphere-map reflection shader, reflecting one direction for the
+    /// whole record: from the object's origin to the eye.
+    SphereObjectEye,
+    /// A second stored UV block, one pair per vertex in the record's order.
+    Block(Arc<[[f32; 2]]>),
+}
+
+impl UvSource {
+    /// Whether the sphere-map shader generates the coordinates.
+    pub fn sphere_map(&self) -> bool {
+        matches!(self, Self::SphereVertexEye | Self::SphereObjectEye)
+    }
+}
+
 /// One record, resolved to a submission.
 #[derive(Debug, Clone)]
 pub struct DrawItem {
@@ -81,12 +107,13 @@ pub struct DrawItem {
     /// FPS `+0x4E` enables light preparation and the active draw's q8.y
     /// selects a shaded VU kernel rather than colour-rate-only processing.
     pub lit: bool,
+    /// FPS `+0x4F`: a triangle leaving the clip volume near the camera is
+    /// clipped rather than dropped.
+    pub scissoring: bool,
     pub second_pass: bool,
-    /// This submission runs the sphere-map reflection shader: its texture
-    /// coordinates are generated from the posed world position and normal and
-    /// the camera eye at draw time. Only measured second-pass selector 8 sets
-    /// this; stored-UV second passes leave it clear.
-    pub sphere_map: bool,
+    /// Where the submission's texture coordinates come from. Only a second
+    /// pass takes them from anywhere but the stored UVs.
+    pub uv_source: UvSource,
 
     pub shadow: bool,
     pub screen_locked: bool,

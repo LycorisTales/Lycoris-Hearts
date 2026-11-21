@@ -343,6 +343,14 @@ impl DeviceSession {
             .as_ref()
             .map(|live| live.device.metadata.name.as_str())
     }
+    /// How the open device's channels are used; stereo when none is open.
+    pub fn device_layout(&self) -> &'static str {
+        crate::device::layout_name(
+            self.live
+                .as_ref()
+                .map_or(2, |live| live.device.metadata.channels),
+        )
+    }
     pub fn sample_format(&self) -> Option<cpal::SampleFormat> {
         self.live
             .as_ref()

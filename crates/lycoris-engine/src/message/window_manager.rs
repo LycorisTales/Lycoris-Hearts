@@ -171,6 +171,7 @@ pub struct WindowRuntime {
     pub session_warp_name: Option<super::layout::LaidPage>,
     pub session_warp_region: Option<super::warp::WarpRegion>,
     pub session_warp_base: Option<crate::world::game_mode::MapCamp>,
+    pub session_warp_icons: super::warp::WarpIcons,
     /// [`super::warp::world_map_covers`] from the session's config flags.
     pub session_warp_covers: u16,
     pub session_warp_selected: Vec<u16>,
@@ -503,6 +504,7 @@ impl WindowRuntime {
                             mask | (u32::from(*enabled) << index)
                         }),
                     animation_clock_bits: window.warp_animation_clock_bits,
+                    icons: window.warp_icons,
                 })
             }),
             map_name: self
@@ -874,6 +876,19 @@ impl WindowRuntime {
         }
     }
 
+    /// The world display's base and goal icons built from the region data;
+    /// a live window 18 adopts them at its frame-in.
+    pub fn set_warp_icons_seed(&mut self, icons: super::warp::WarpIcons) {
+        self.session_warp_icons = icons;
+        for process in &mut self.processes {
+            if process.id == 18
+                && let WindowProcessState::CampStyle(window) = &mut process.state
+            {
+                window.warp_icons_seed = icons;
+            }
+        }
+    }
+
     pub fn set_warp_cursor_ids(&mut self, ids: Vec<u16>) {
         self.session_warp_cursor_ids = ids;
         for process in &mut self.processes {
@@ -1227,6 +1242,7 @@ impl WindowRuntime {
             if let Some(base) = &window.warp_base {
                 base.fold_digest(&mut word);
             }
+            window.warp_icons.fold_digest(&mut word);
             match window.warp_cursor_position() {
                 Some([x, y]) => {
                     word(1);
@@ -1578,9 +1594,22 @@ impl WindowRuntime {
         sequence: u64,
         result: Result<[super::save_load_window::SlotKind; 99], String>,
         completed: [bool; 99],
+        opening: Option<u8>,
     ) -> std::io::Result<()> {
         self.save_load_mut()?
-            .complete_catalog_with_completed(sequence, result, completed)
+            .complete_catalog_with_completed(sequence, result, completed, opening)
+    }
+    /// Note the header checksum of the save the open window is writing.
+    pub(crate) fn note_save_load_encoded_crc(&mut self, crc: u32) {
+        if let Ok(window) = self.save_load_mut() {
+            window.note_encoded_header_crc(crc);
+        }
+    }
+    /// The header checksum of a save the open window has just written.
+    pub(crate) fn take_save_load_saved_crc(&mut self) -> Option<u32> {
+        self.save_load_mut()
+            .ok()
+            .and_then(SaveLoadRuntime::take_saved_header_crc)
     }
     pub fn complete_save_load_catalog(
         &mut self,
@@ -1963,6 +1992,7 @@ impl WindowRuntime {
                 let mut window = window_camp::CampStyleWindow::for_window(id);
                 if id == 18 {
                     window.warp_base_seed = self.session_warp_base;
+                    window.warp_icons_seed = self.session_warp_icons;
                 }
                 if id == 18 {
                     window.set_warp_session(

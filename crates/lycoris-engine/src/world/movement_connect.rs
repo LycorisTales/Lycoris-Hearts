@@ -144,14 +144,18 @@ impl World {
                 let Some(id) = self.find_character(u32::from(number), u32::from(variant)) else {
                     return Ok(None);
                 };
-                let Some(actor) = self.actors.get(id).filter(|actor| actor.data_attached) else {
+                let Some(actor) = self.actors.get(id) else {
                     return Ok(None);
                 };
-                // The capture copies the handler's matrix, slope included.
+                // Without a name the capture copies the character's own object,
+                // slope included, which exists before any model is attached; a
+                // named node needs the model.
                 let matrix = if name[0] == 0 {
                     Some(actor.world_matrix())
-                } else {
+                } else if actor.data_attached {
                     self.actor_node_matrix(assets, id, name)?
+                } else {
+                    None
                 };
                 Ok(matrix.map(|matrix| CaptureSample {
                     matrix,
@@ -380,6 +384,19 @@ impl World {
         result
     }
 
+    /// A character's own object matrix: with a model, its composed root
+    /// (attachment included); without one, its placement.
+    fn character_object_matrix(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        id: ActorId,
+    ) -> io::Result<Option<crate::dynamics::Matrix>> {
+        if self.actors.get(id).is_some_and(|actor| actor.data_attached) {
+            return self.position_character_matrix(assets, id, NodeName::None, &mut Vec::new());
+        }
+        Ok(self.actors.get(id).map(|actor| actor.world_matrix()))
+    }
+
     /// Setting the target character retains the name; the capture resolves it
     /// afresh and composes its render matrix, including the pivot.
     pub(super) fn refresh_rotation_capture(
@@ -411,22 +428,21 @@ impl World {
         let matrix = match target {
             CaptureTarget::Character { number, variant } => {
                 if let Some(target) = self.find_character(u32::from(number), u32::from(variant)) {
-                    let node = if name[0] == 0 {
-                        NodeName::None
+                    let matrix = if name[0] == 0 {
+                        None
                     } else {
-                        NodeName::Inline(name)
-                    };
-                    let matrix =
-                        self.position_character_matrix(assets, target, node, &mut Vec::new())?;
-                    // Setting the rotation's target character enables the
-                    // missing-name root fallback.
-                    match matrix {
-                        None if name[0] != 0 => self.position_character_matrix(
+                        self.position_character_matrix(
                             assets,
                             target,
-                            NodeName::None,
+                            NodeName::Inline(name),
                             &mut Vec::new(),
-                        )?,
+                        )?
+                    };
+                    // No name, or (setting the rotation's target character
+                    // enables this fallback) a name not found: the character's
+                    // own object.
+                    match matrix {
+                        None => self.character_object_matrix(assets, target)?,
                         other => other,
                     }
                 } else {

@@ -71,6 +71,7 @@ pub mod lens_flare;
 pub mod libm_trig;
 pub mod life_controller;
 pub mod live_world;
+pub mod lod;
 pub mod map_preloading;
 pub mod message;
 pub mod model_development;

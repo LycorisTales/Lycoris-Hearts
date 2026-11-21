@@ -248,8 +248,15 @@ impl World {
             }
             let mut calls = Vec::new();
             if p.flags[2] & 32 == 0 {
-                // Zero modelling is an error, after which selector 1 is retried.
-                let model = if p.model == 0 { 1 } else { p.model };
+                // The modelling entry is the personal armour byte; the person
+                // copy stands in only without a personal record. Zero loads
+                // selector 1.
+                let entry = self
+                    .session_seed
+                    .as_ref()
+                    .and_then(|seed| seed.state.people.get(u32::from(number)))
+                    .map_or(p.model, crate::personal::PersonalData::armor_model);
+                let model = if entry == 0 { 1 } else { entry };
                 calls.push(Call::LoadModelingData {
                     actor: target,
                     modelling: ModellingSelector::Literal(model),
@@ -321,24 +328,14 @@ impl World {
                         .unwrap()
                         .movement
                         .move_pause(1, &input);
-                    let slots: Vec<_> = interpreter
-                        .slots()
-                        .iter()
-                        .take(crate::interpreter::SLOT_COUNT)
-                        .filter(|s| {
-                            s.live() && s.defaults.character == number && s.defaults.variant == 0
-                        })
-                        .map(|s| s.index)
-                        .collect();
-                    for slot in slots {
-                        interpreter.stop_script_slot(
-                            &mut WorldHost {
-                                world: self,
-                                assets,
-                            },
-                            slot,
-                        )?;
-                    }
+                    interpreter.stop_character_scripts(
+                        &mut WorldHost {
+                            world: self,
+                            assets,
+                        },
+                        number,
+                        0,
+                    )?;
                 }
 
                 self.person_actor_calls_with_scripts(

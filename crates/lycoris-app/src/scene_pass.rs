@@ -7,7 +7,7 @@ use lycoris_render::{
     blend::{self, BlendMode},
     bucket,
     near_clip::{self, ClipPolicy, ClipRecord, ClipScratch, RecordDiagnostic},
-    paint::{DepthPolicy, DrawItem, PaintList},
+    paint::{DepthPolicy, DrawItem, PaintList, UvSource},
     particle_draw::{self, EngineDraw},
     scene,
     view::{GameCamera, ScreenPlacement},
@@ -51,10 +51,6 @@ pub(crate) mod draw_tests;
 #[cfg(test)]
 #[path = "../tests/unit/scene_projector_tests.rs"]
 mod projector_tests;
-
-#[cfg(test)]
-#[path = "../tests/unit/scene_interpolation_tests.rs"]
-mod interpolation_tests;
 
 #[cfg(test)]
 #[path = "../tests/unit/scene_mip_footprint_tests.rs"]
@@ -237,10 +233,12 @@ pub const COLOUR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Depth/stencil format, shared with the shadow passes.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
 /// Bytes one scene vertex occupies: position, UV, GS colour bytes, flags, the
-/// posed world normal used by selector 8's sphere-map second pass, and the
-/// distances from the UV to its island's four edges (`uv_islands`).
+/// posed world normal used by the sphere-map second passes, and the UV box of
+/// the vertex's island (`uv_islands`).
 const VERTEX_STRIDE_BYTES: usize = 56;
-/// Where a vertex's UV-island distances sit: after the normal.
+/// Where a vertex's UV-island box sits: after the normal. A sphere-map vertex
+/// has no island; for the object-eye shader these lanes carry the object's
+/// world origin with w = 1 instead.
 const ISLAND_LANE_OFFSET: usize = 40;
 const VERTEX_STRIDE: u64 = VERTEX_STRIDE_BYTES as u64;
 /// Where the four GS colour bytes sit inside one scene vertex: after the
@@ -256,8 +254,9 @@ const FLAG_PREMULTIPLY: u32 = 2;
 const FLAG_ALPHA_TEST: u32 = 4;
 
 const FLAG_FOGGED: u32 = 8;
-/// Second-pass selector 8: generate UVs from the posed world position/normal
-/// and the camera eye in the vertex shader.
+/// The sphere-map second passes: generate UVs from the posed world normal and
+/// the camera eye in the vertex shader, reflecting the direction from each
+/// vertex, or from the object's origin, to the eye.
 const FLAG_SPHERE_MAP: u32 = 16;
 /// Apply the GS's integer source-term truncation before additive blending.
 const FLAG_GS_ADD_TRUNCATE: u32 = 32;
@@ -272,8 +271,9 @@ const FLAG_SCREEN_CAPTURE: u32 = 512;
 /// TEST_1 DATE=1, DATM=1: draw only where the destination alpha's bit 7 is
 /// set. A polygon object ORs 0x4000 into TEST_1 when its destination-alpha
 /// mode is nonzero and 0x8000 when it is 2; the scene tree sets mode 2 for
-/// node `+0x1C` bit 0x400 (types 1 and 8). Nothing sets mode 1, so DATM=0
-/// never occurs.
+/// node `+0x1C` bit 0x400 (types 1 and 8) and for a projected shadow whose
+/// node `+0x90` is set, every light's copy included. Nothing sets mode 1, so
+/// DATM=0 never occurs.
 const FLAG_DESTINATION_ALPHA_TEST: u32 = 1024;
 /// GS POINT (program 3): vs_main covers one native raster pixel.
 const FLAG_PARTICLE_POINT: u32 = 128;
@@ -364,6 +364,16 @@ fn keeps_separate_clear_pass(backend: wgpu::Backend, sample_count: u32) -> bool 
 /// before that capture.
 fn clear_in_first_group(first_reads_destination: bool, separate_clear_pass: bool) -> bool {
     !first_reads_destination && !separate_clear_pass
+}
+
+/// Keep a span pass's draws inside the target's viewport and scissor.
+fn restrict_to_target(pass: &mut wgpu::RenderPass<'_>, target: &SceneColourTarget<'_>) {
+    if let Some([x, y, width, height]) = target.viewport {
+        pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+    }
+    if let Some([x, y, width, height]) = target.scissor {
+        pass.set_scissor_rect(x, y, width, height);
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -769,7 +779,7 @@ struct SceneItem {
     /// Material packet's qualified TEX1_1 carry, checked when the persistence filter
     /// consumes the preceding GS state. Inspection can retain unknown packets.
     tex1_1: Result<Option<u64>, String>,
-    /// The selector-8 second pass whose UVs are generated from the camera.
+    /// A sphere-map second pass, whose UVs are generated from the camera.
     /// Retained separately from the shader flag for the sphere-only boundary
     /// control that distinguished the first Queen camera case.
     sphere_map: bool,
@@ -1194,8 +1204,9 @@ fn build_particle_content(
             // is the point: an unknown `ZMSK` writes depth.
             zmsk: Some(draw.zmsk.unwrap_or(state.zmsk)),
             lit: false,
+            scissoring: false,
             second_pass: false,
-            sphere_map: false,
+            uv_source: UvSource::Stored,
             shadow: false,
             screen_locked: draw.screen_locked,
             colour_sum: 0.0,
@@ -2187,16 +2198,19 @@ fn quotient_interval(numerator: (f64, f64), denominator: (f64, f64)) -> Option<(
     (minimum.is_finite() && maximum.is_finite()).then_some((minimum, maximum))
 }
 
-/// Project one retained triangle and expand it to every 2x2 fragment quad any
-/// covered sample could execute in. A one-pixel guard precedes quad alignment
-/// for raster edge and viewport rounding. Any uncertainty returns `None`,
-/// which the caller keeps as a singleton pass.
-fn triangle_pixel_bounds(
+/// Each corner's clip-space x, y, z and w intervals.
+type TriangleClips = [[(f64, f64); 4]; 3];
+
+/// Each corner's NDC x and y intervals.
+type CornerNdc = [[(f64, f64); 2]; 3];
+
+/// The clip-space intervals of one retained triangle's corners, or `None`
+/// for a short index slice, an index out of range or a non-finite value.
+fn triangle_clips(
     triangle: &[u32],
     positions: &[[f32; 3]],
     clip_rows: &[[f32; 4]; 4],
-    frame: PassViewport,
-) -> Option<PixelBounds> {
+) -> Option<TriangleClips> {
     if triangle.len() != 3 {
         return None;
     }
@@ -2207,16 +2221,35 @@ fn triangle_pixel_bounds(
             *value = clip_interval(row, point)?;
         }
     }
-    clip_triangle_pixel_bounds(&clips, frame)
+    Some(clips)
+}
+
+/// Project one retained triangle and expand it to every 2x2 fragment quad any
+/// covered sample could execute in. A one-pixel guard precedes quad alignment
+/// for raster edge and viewport rounding. Any uncertainty returns `None`,
+/// which the caller keeps as a singleton pass.
+fn triangle_pixel_bounds(
+    triangle: &[u32],
+    positions: &[[f32; 3]],
+    clip_rows: &[[f32; 4]; 4],
+    frame: PassViewport,
+) -> Option<PixelBounds> {
+    clip_triangle_pixel_bounds(&triangle_clips(triangle, positions, clip_rows)?, frame)
 }
 
 /// Bounds after the shader's complete homogeneous transform. Projected SPF
 /// shadows have an additional transform, including a nonconstant W for point
 /// lights, so they supply intervals for both dot-product stages here.
-fn clip_triangle_pixel_bounds(
-    clips: &[[(f64, f64); 4]; 3],
+fn clip_triangle_pixel_bounds(clips: &TriangleClips, frame: PassViewport) -> Option<PixelBounds> {
+    clip_triangle_pixel_bounds_ndc(clips, frame).map(|(bounds, _)| bounds)
+}
+
+/// [`clip_triangle_pixel_bounds`] with the corners' NDC intervals it divided.
+/// The NDC intervals are present when the triangle reached the divide.
+fn clip_triangle_pixel_bounds_ndc(
+    clips: &TriangleClips,
     frame: PassViewport,
-) -> Option<PixelBounds> {
+) -> Option<(PixelBounds, Option<CornerNdc>)> {
     if frame.viewport[2] == 0 || frame.viewport[3] == 0 {
         return None;
     }
@@ -2237,16 +2270,19 @@ fn clip_triangle_pixel_bounds(
         }
     }
     if outside.into_iter().any(|outside| outside) {
-        return Some(PixelBounds {
+        let empty = PixelBounds {
             minimum: [0.0; 2],
             maximum: [0.0; 2],
-        });
+        };
+        return Some((empty, None));
     }
+    let mut ndc = [[(0.0, 0.0); 2]; 3];
     let mut ndc_minimum = [f64::INFINITY; 2];
     let mut ndc_maximum = [f64::NEG_INFINITY; 2];
-    for clip in clips {
+    for (corner, clip) in ndc.iter_mut().zip(clips) {
         for axis in 0..2 {
             let coordinate = quotient_interval(clip[axis], clip[3])?;
+            corner[axis] = coordinate;
             ndc_minimum[axis] = ndc_minimum[axis].min(coordinate.0);
             ndc_maximum[axis] = ndc_maximum[axis].max(coordinate.1);
         }
@@ -2274,7 +2310,7 @@ fn clip_triangle_pixel_bounds(
         .iter()
         .chain(&maximum)
         .all(|value| value.is_finite())
-        .then_some(PixelBounds { minimum, maximum })
+        .then_some((PixelBounds { minimum, maximum }, Some(ndc)))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2427,6 +2463,17 @@ fn particle_triangle_coverage(
     clip_rows: &[[f32; 4]; 4],
     frame: PassViewport,
 ) -> Option<TriangleCoverage> {
+    let positions = particle_triangle_positions(triangle, uploaded, vertex_base)?;
+    triangle_coverage(&[0, 1, 2], &positions, clip_rows, frame)
+}
+
+/// One expanded particle triangle's world positions, read from the bytes
+/// uploaded for this camera, or `None` when they cannot bound its fragments.
+fn particle_triangle_positions(
+    triangle: &[u32],
+    uploaded: &[u8],
+    vertex_base: usize,
+) -> Option<[[f32; 3]; 3]> {
     if triangle.len() != 3 {
         return None;
     }
@@ -2447,7 +2494,7 @@ fn particle_triangle_coverage(
             *value = f32::from_le_bytes(vertex[axis * 4..axis * 4 + 4].try_into().ok()?);
         }
     }
-    triangle_coverage(&[0, 1, 2], &positions, clip_rows, frame)
+    Some(positions)
 }
 
 /// How far past the viewport's sides, in pixels, a corner may lie and still
@@ -2461,17 +2508,19 @@ fn triangle_coverage(
     clip_rows: &[[f32; 4]; 4],
     frame: PassViewport,
 ) -> Option<TriangleCoverage> {
-    let bounds = triangle_pixel_bounds(triangle, positions, clip_rows, frame)?;
+    let clips = triangle_clips(triangle, positions, clip_rows)?;
+    let (bounds, divided) = clip_triangle_pixel_bounds_ndc(&clips, frame)?;
     let corners = (|| {
         let empty = RasterCorner {
             world_bits: [0; 3],
             screen: [(0.0, 0.0); 2],
         };
         let mut corners = [empty; 3];
-        for (corner, &index) in corners.iter_mut().zip(triangle) {
+        for (slot, (corner, &index)) in corners.iter_mut().zip(triangle).enumerate() {
             let point = positions.get(index as usize)?;
-            let w = clip_interval(&clip_rows[3], point)?;
-            let z = quotient_interval(clip_interval(&clip_rows[2], point)?, w)?;
+            let clip = &clips[slot];
+            let w = clip[3];
+            let z = quotient_interval(clip[2], w)?;
             // Keep every primitive touching a clip plane on the bounds-only
             // path. Neither GPU clipping nor a guessed near-plane intersection
             // can create a shared endpoint for this proof.
@@ -2480,7 +2529,12 @@ fn triangle_coverage(
             }
             corner.world_bits = point.map(f32::to_bits);
             for axis in 0..2 {
-                let ndc = quotient_interval(clip_interval(&clip_rows[axis], point)?, w)?;
+                // The bounds divided these already, unless the triangle lay
+                // wholly outside a clip plane.
+                let ndc = match divided {
+                    Some(divided) => divided[slot][axis],
+                    None => quotient_interval(clip[axis], w)?,
+                };
                 let (low, high) = if axis == 0 { ndc } else { (-ndc.1, -ndc.0) };
                 let origin = f64::from(frame.viewport[axis]);
                 let extent = f64::from(frame.viewport[axis + 2]);
@@ -2508,6 +2562,24 @@ fn triangle_coverage(
         projection_viewport: frame.viewport,
         source_rows: [[0; 4]; 4],
     })
+}
+
+/// A triangle's pixel bounds after the item's face culling. Only back-face
+/// rejection reads the raster corners.
+fn culled_triangle_bounds(
+    triangle: &[u32],
+    positions: &[[f32; 3]],
+    clip_rows: &[[f32; 4]; 4],
+    frame: PassViewport,
+    cull: Cull,
+    front: wgpu::FrontFace,
+) -> Option<PixelBounds> {
+    if cull == Cull::Back {
+        triangle_coverage(triangle, positions, clip_rows, frame)
+            .map(|coverage| coverage.with_cull(cull, front).bounds)
+    } else {
+        triangle_pixel_bounds(triangle, positions, clip_rows, frame)
+    }
 }
 
 /// Caster geometry one shadow-branch node contributes, with everything the
@@ -2547,6 +2619,9 @@ pub struct RetainedShadow {
     pub root_local_y: f32,
 
     pub programmable_colour_rate: [f32; 4],
+    /// The shadow object's concatenated FSS ordinal, which names its own
+    /// object rate row.
+    pub ordinal: Option<u32>,
 }
 
 pub struct ScenePass {
@@ -2604,8 +2679,9 @@ pub struct ScenePass {
     /// Each receiving mesh's last projector.
     projector_memory: crate::projector_pass::ReceiverMemory,
     /// The flat buffers hold a projector block (between the packages and the
-    /// particles). Only then, or while the map publishes projectors, does a
-    /// rewrite relay the scene out; with no projector this stays `false`.
+    /// particles) or a lit receiver's override bind. Only then, or while the
+    /// map publishes projectors, does a rewrite relay the scene out; with no
+    /// projector this stays `false`.
     projector_block: bool,
     /// Every owner's package the uploaded particle images were decoded out of,
     /// in the same order [`ParticleBuild::item_sources`] indexes.
@@ -2697,6 +2773,10 @@ pub(crate) struct SceneColourTarget<'a> {
     pub(crate) clear_depth: bool,
     pub(crate) viewport: Option<[u32; 4]>,
     pub(crate) scissor: Option<[u32; 4]>,
+    /// A full-screen draw that precedes the span, such as an alpha clear.
+    /// It goes where the span's clear would: at the start of the first
+    /// colour group's pass, or in the clear-only pass before it.
+    pub(crate) prelude: Option<&'a dyn Fn(&mut wgpu::RenderPass<'_>)>,
 }
 
 /// One package drawn into a scene, with the identity the paint order needs.
@@ -3268,12 +3348,16 @@ impl ScenePass {
 
         let vertices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene vertices"),
-            size: assembled.vertex_bytes.len().max(4) as u64,
+            size: assembled.vertex_len.max(4) as u64,
 
             usage: scene_vertex_usage(),
             mapped_at_creation: false,
         });
-        queue.write_buffer(&vertices, 0, &assembled.vertex_bytes);
+        write_scene_vertices(
+            queue,
+            &vertices,
+            scene_vertex_sources(&builds, &ProjectorBuild::default(), &particles),
+        )?;
         let indices = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("scene indices in paint order"),
             size: (assembled.index_capacity.max(1) as u64) * 4,
@@ -3447,7 +3531,7 @@ impl ScenePass {
             multipass,
             vertices,
             indices,
-            vertex_capacity: assembled.vertex_bytes.len(),
+            vertex_capacity: assembled.vertex_len,
             index_capacity: assembled.index_capacity,
             positions: assembled.positions,
             reflect_scratch: RefCell::new(Vec::new()),
@@ -3744,14 +3828,14 @@ impl ScenePass {
 
         #[cfg(test)]
         self.bundles.get_mut().clear();
-        if assembled.vertex_bytes.len() > self.vertex_capacity {
+        if assembled.vertex_len > self.vertex_capacity {
             self.vertices = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("scene vertices"),
-                size: assembled.vertex_bytes.len() as u64,
+                size: assembled.vertex_len as u64,
                 usage: scene_vertex_usage(),
                 mapped_at_creation: false,
             });
-            self.vertex_capacity = assembled.vertex_bytes.len();
+            self.vertex_capacity = assembled.vertex_len;
         }
         if assembled.index_capacity > self.index_capacity {
             self.indices = device.create_buffer(&wgpu::BufferDescriptor {
@@ -3762,7 +3846,11 @@ impl ScenePass {
             });
             self.index_capacity = assembled.index_capacity;
         }
-        queue.write_buffer(&self.vertices, 0, &assembled.vertex_bytes);
+        write_scene_vertices(
+            queue,
+            &self.vertices,
+            scene_vertex_sources(&builds, &projector_build, &particles),
+        )?;
         self.pipelines.extend(added_pipelines);
         self.build_missing_alpha_stage_pipelines(device);
         self.builds = builds;
@@ -3776,7 +3864,7 @@ impl ScenePass {
         self.offsets = assembled.offsets;
         self.particles = particles;
         self.particle_offset = assembled.particle_offset;
-        self.projector_block = !projector_build.items.is_empty();
+        self.projector_block = !projector_build.is_empty();
         self.particle_sources = particle_sources;
         self.particle_axes.set(None);
         if incoming_multipass == retained_multipass {
@@ -4078,9 +4166,10 @@ impl ScenePass {
         rewrite.particle_quads = self.particles.quads;
         // The map's projectors (the projector manager, published per picture).
         // A projector moves every tick and the projector is chosen per receiver,
-        // so while any exists, or the buffers still hold a projector block,
-        // the scene is laid out again. With none, both are false and this
-        // rewrite takes exactly the paths it took before projectors existed.
+        // so while any exists, or the buffers still hold a projector block or
+        // a receiver's override bind, the scene is laid out again. With none,
+        // both are false and this rewrite takes exactly the paths it took
+        // before projectors existed.
         let projectors = prepared
             .and_then(|content| content.projectors.as_ref())
             .filter(|presentation| !presentation.is_empty())
@@ -4121,15 +4210,15 @@ impl ScenePass {
                 None => ProjectorBuild::default(),
             };
             let assembled = assemble(&self.builds, packages, &self.particles, &projector_build)?;
-            self.projector_block = !projector_build.items.is_empty();
-            if assembled.vertex_bytes.len() > self.vertex_capacity {
+            self.projector_block = !projector_build.is_empty();
+            if assembled.vertex_len > self.vertex_capacity {
                 self.vertices = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("scene vertices"),
-                    size: assembled.vertex_bytes.len() as u64,
+                    size: assembled.vertex_len as u64,
                     usage: scene_vertex_usage(),
                     mapped_at_creation: false,
                 });
-                self.vertex_capacity = assembled.vertex_bytes.len();
+                self.vertex_capacity = assembled.vertex_len;
                 rewrite.grown += 1;
             }
             if assembled.index_capacity > self.index_capacity {
@@ -4142,8 +4231,12 @@ impl ScenePass {
                 self.index_capacity = assembled.index_capacity;
                 rewrite.grown += 1;
             }
-            queue.write_buffer(&self.vertices, 0, &assembled.vertex_bytes);
-            rewrite.vertex_bytes = assembled.vertex_bytes.len();
+            write_scene_vertices(
+                queue,
+                &self.vertices,
+                scene_vertex_sources(&self.builds, &projector_build, &self.particles),
+            )?;
+            rewrite.vertex_bytes = assembled.vertex_len;
             rewrite.relaid_out = true;
             self.positions = assembled.positions;
             self.items = assembled.items;
@@ -4646,7 +4739,7 @@ impl ScenePass {
     ///
     /// `camera` is the game camera the frame is drawn with, or `None` for the
     /// inspection orbit. It selects the near-plane policy ([`clip_policy`]) and
-    /// the eye shared by the depth key and selector-8 sphere-map submissions.
+    /// the eye shared by the depth key and the sphere-map submissions.
     pub fn prepare(
         &self,
         queue: &wgpu::Queue,
@@ -4772,6 +4865,7 @@ impl ScenePass {
                         clear_depth: true,
                         viewport: None,
                         scissor: None,
+                        prelude: None,
                     },
                     &state,
                     &target.camera_bind,
@@ -4796,13 +4890,10 @@ impl ScenePass {
         multipass: Option<u8>,
     ) -> io::Result<()> {
         let bustup = bustup_slot.is_some();
-        for build in &self.builds {
-            if build.bustup.map(|draw| draw.slot) != bustup_slot {
+        for (package, build) in self.builds.iter().enumerate() {
+            if build.bustup.map(|draw| draw.slot) != bustup_slot || build.plan.is_none() {
                 continue;
             }
-            let Some(plan) = build.plan.as_ref() else {
-                continue;
-            };
             for record in &build.camera_scroll_records {
                 if record.bustup != bustup {
                     continue;
@@ -4820,11 +4911,8 @@ impl ScenePass {
                 if !selected {
                     continue;
                 }
-                let material = plan
-                    .submissions
-                    .get(record.item)
-                    .ok_or_else(|| other("camera scroll has no planned submission"))?
-                    .material;
+                // A lit receiver may draw an override bind, whose scroll is its own.
+                let material = drawn_material(&self.items, &self.offsets, package, record.item)?;
                 let eye = if record.screen_locked && !bustup && multipass.is_none() {
                     camera_eye(self.sub_camera.as_ref().ok_or_else(|| other(
                         "ordinary specified-camera object has no InitializeDB SubCamera receipt"
@@ -5437,6 +5525,8 @@ impl ScenePass {
         }
     }
 
+    /// The bounds of [`Self::feedback_triangle_coverage`] after culling,
+    /// without building raster corners that culling would not read.
     fn feedback_triangle_bounds(
         &self,
         state: &ClipState,
@@ -5444,17 +5534,31 @@ impl ScenePass {
         item: usize,
         triangle: u32,
     ) -> Option<PixelBounds> {
-        self.feedback_triangle_coverage(state, target, item, triangle)
-            .map(|coverage| coverage.bounds)
+        let cull = self.items.get(item)?.key.cull;
+        let (indices, clip_rows, frame) =
+            self.feedback_triangle_input(state, target, item, triangle)?;
+        let front = self.front_face;
+        if item >= self.particle_offset.item_base {
+            let positions = particle_triangle_positions(
+                indices,
+                &self.particle_scratch.borrow(),
+                self.particle_offset.vertex_base,
+            )?;
+            culled_triangle_bounds(&[0, 1, 2], &positions, &clip_rows, frame, cull, front)
+        } else {
+            culled_triangle_bounds(indices, &self.positions, &clip_rows, frame, cull, front)
+        }
     }
 
-    fn feedback_triangle_coverage(
+    /// One alpha triangle's indices, its item's clip rows and the pass
+    /// viewport it rasterizes in.
+    fn feedback_triangle_input<'s>(
         &self,
-        state: &ClipState,
+        state: &'s ClipState,
         target: &SceneColourTarget<'_>,
         item: usize,
         triangle: u32,
-    ) -> Option<TriangleCoverage> {
+    ) -> Option<(&'s [u32], [[f32; 4]; 4], PassViewport)> {
         #[cfg(test)]
         if self.feedback_reference_per_triangle {
             // Independent pixel oracle: no geometric bounds, culling, or
@@ -5471,6 +5575,18 @@ impl ScenePass {
             target: [size.width, size.height],
             viewport: target.viewport.unwrap_or([0, 0, size.width, size.height]),
         };
+        Some((indices, clip_rows, frame))
+    }
+
+    fn feedback_triangle_coverage(
+        &self,
+        state: &ClipState,
+        target: &SceneColourTarget<'_>,
+        item: usize,
+        triangle: u32,
+    ) -> Option<TriangleCoverage> {
+        let (indices, clip_rows, frame) =
+            self.feedback_triangle_input(state, target, item, triangle)?;
         // The retained particle positions are centres used for sorting. Read
         // the expanded bytes uploaded for this camera to bound the fragments
         // instead. Disjoint sprites can then share an exact GS snapshot, and
@@ -5610,17 +5726,20 @@ impl ScenePass {
             .first()
             .map(|group| self.colour_group(draws, group))
             .transpose()?;
-        let clears = target.clear_colour.is_some() || target.clear_depth;
+        let clears =
+            target.clear_colour.is_some() || target.clear_depth || target.prelude.is_some();
         let clear_in_first = clears
+            && first.is_some()
             && clear_in_first_group(
                 first.as_ref().is_some_and(|(_, feedback)| *feedback),
                 self.separate_clear_pass,
             );
         // A clear that cannot load into the first group's pass gets its own,
         // so a first snapshot capture sees the cleared target. Later
-        // boundaries preserve both depth and colour samples.
+        // boundaries preserve both depth and colour samples. A span with no
+        // groups has no first pass, so its clear gets one too.
         if clears && !clear_in_first {
-            let _pass = encoder
+            let mut pass = encoder
                 .raw()
                 .timed_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("scene colour clear"),
@@ -5649,6 +5768,10 @@ impl ScenePass {
                     }),
                     ..Default::default()
                 });
+            if let Some(prelude) = target.prelude {
+                restrict_to_target(&mut pass, target);
+                prelude(&mut pass);
+            }
         }
         let mut stencil_layer = 0u32;
         for (index, group) in ranges.iter().enumerate() {
@@ -5744,11 +5867,9 @@ impl ScenePass {
                     }),
                     ..Default::default()
                 });
-            if let Some([x, y, width, height]) = target.viewport {
-                pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
-            }
-            if let Some([x, y, width, height]) = target.scissor {
-                pass.set_scissor_rect(x, y, width, height);
+            restrict_to_target(&mut pass, target);
+            if clear_here && let Some(prelude) = target.prelude {
+                prelude(&mut pass);
             }
             pass.set_bind_group(2, snapshot.feedback_bind(), &[]);
             let coverage = Some((state, target));
@@ -6688,8 +6809,9 @@ impl ScenePass {
             for triangle in &item.triangles {
                 state.ordered.extend_from_slice(triangle);
             }
-            let selected_camera =
-                sub_camera.filter(|_| self.list.items.get(index).is_some_and(|p| p.screen_locked));
+            let paint = self.list.items.get(index);
+            let scissoring = paint.is_some_and(|p| p.scissoring);
+            let selected_camera = sub_camera.filter(|_| paint.is_some_and(|p| p.screen_locked));
             if let Some(selected) = selected_camera {
                 state.sub_camera_indices.try_reserve(1).map_err(other)?;
                 state.sub_camera_indices.push(state.records.len());
@@ -6700,6 +6822,7 @@ impl ScenePass {
                     index_base: base,
                     index_count: state.ordered.len() - base,
                     skip: false,
+                    scissoring,
                     rows: selected.clip_rows(&[
                         [1.0, 0.0, 0.0, 0.0],
                         [0.0, 1.0, 0.0, 0.0],
@@ -6714,6 +6837,7 @@ impl ScenePass {
                 index_base: base,
                 index_count: state.ordered.len() - base,
                 skip: selected_camera.is_some(),
+                scissoring,
                 rows,
             });
             state.bases.push(base);
@@ -7374,6 +7498,9 @@ struct PlannedSubmission {
     /// One-based runtime target this material samples, when named by `MlPs`.
     multipass_target: Option<u8>,
     animation: Option<lycoris_render::map_material::AnimatedBinding>,
+    /// The palette-morph values its material decodes with: the package's
+    /// morph rows and the node's own animation writes.
+    palette: Vec<palette_morph::RecordLiveValue>,
     key: PipelineKey,
     /// The shader flag word, fog included.
     flags: u32,
@@ -7500,8 +7627,9 @@ struct PackageBuild {
     /// The UVs one record is translated through, so the per-tick shift costs no
     /// allocation once the widest UV-shift record has been seen.
     uv_scratch: Vec<[f32; 2]>,
-    /// Each instance's UV-island distances (`uv_islands`), kept while its
-    /// meshes stay the same: static data, worked out once, not per picture.
+    /// Each instance's UV islands (`uv_islands`): membership is kept while
+    /// its meshes stay the same; the boxes are measured again on every write,
+    /// as a UV modifier moves the UVs in place.
     uv_islands: uv_islands::Retained,
     /// The shaded bytes of one record, for the same reason: `shade_block_into`
     /// clears and refills it, so the widest record in the package is allocated
@@ -7855,6 +7983,7 @@ fn plans_match(left: Option<&PackagePlan>, right: Option<&PackagePlan>) -> bool 
                     && left.tex1_1 == right.tex1_1
                     && left.multipass_target == right.multipass_target
                     && left.animation == right.animation
+                    && left.palette == right.palette
                     && left.key == right.key
                     && left.flags == right.flags
                     && left.tint == right.tint
@@ -7889,6 +8018,7 @@ fn shadows_match(left: &[RetainedShadow], right: &[RetainedShadow]) -> bool {
                 && left.root_local_y.to_bits() == right.root_local_y.to_bits()
                 && left.programmable_colour_rate.map(f32::to_bits)
                     == right.programmable_colour_rate.map(f32::to_bits)
+                && left.ordinal == right.ordinal
         })
 }
 
@@ -8429,6 +8559,56 @@ fn animated_material_owner_key(
     }
 }
 
+/// The bind one planned record draws with under `address`: 0 for an
+/// untextured record or one with no texture binding. `entries` caches each FPS
+/// segment's texture list across the package's records.
+#[allow(clippy::too_many_arguments)]
+fn resolve_submission_material<'data>(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    library: &mut MaterialLibrary,
+    package: &ScenePackage<'data>,
+    owner: materials::PackageId,
+    segments: &[chain::Segment<'data>],
+    entries: &mut BTreeMap<usize, Vec<texture::Entry<'data>>>,
+    item: &DrawItem,
+    index: usize,
+    submission: &PlannedSubmission,
+    address: materials::AddressMode,
+) -> io::Result<usize> {
+    let (true, Some(binding)) = (item.textured, item.texture) else {
+        return Ok(0);
+    };
+    let segment = segments
+        .get(submission.segment_index)
+        .ok_or_else(|| other("prepared material names no FPS segment"))?;
+    let entries = match entries.entry(submission.segment_index) {
+        std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+        std::collections::btree_map::Entry::Vacant(slot) => {
+            slot.insert(texture::entries(package.bytes, segment, 65536)?)
+        }
+    };
+    library.resolve_animated(
+        device,
+        queue,
+        package.bytes,
+        materials::SlotRequest {
+            package: owner,
+            segment_index: submission.segment_index,
+            segment,
+            entries,
+            slot: usize::from(item.second_pass),
+            reference: binding.reference,
+            address,
+            palette_morph: package.palette_morph,
+            palette_records: &submission.palette,
+        },
+        package.prepared_materials,
+        animated_material_owner_key(item, index, submission.animation.as_ref())?,
+        submission.animation.as_ref(),
+    )
+}
+
 fn apply_prepared_package(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -8466,48 +8646,19 @@ fn apply_prepared_package(
             for (index, (item, submission)) in
                 plan.items.iter().zip(&mut plan.submissions).enumerate()
             {
-                submission.material = match (item.textured, item.texture) {
-                    (true, Some(binding)) => {
-                        let segment = segments
-                            .get(submission.segment_index)
-                            .ok_or_else(|| other("prepared material names no FPS segment"))?;
-                        let entries = match entries.entry(submission.segment_index) {
-                            std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
-                            std::collections::btree_map::Entry::Vacant(slot) => {
-                                slot.insert(texture::entries(package.bytes, segment, 65536)?)
-                            }
-                        };
-                        let palette_records = mesh_palette_records(
-                            package.node_palette_morphs,
-                            submission.mesh,
-                            segment.offset,
-                        );
-                        library.resolve_animated(
-                            device,
-                            queue,
-                            package.bytes,
-                            materials::SlotRequest {
-                                package: owner,
-                                segment_index: submission.segment_index,
-                                segment,
-                                entries,
-                                slot: usize::from(item.second_pass),
-                                reference: binding.reference,
-                                address: submission.address,
-                                palette_morph: package.palette_morph,
-                                palette_records: &palette_records,
-                            },
-                            package.prepared_materials,
-                            animated_material_owner_key(
-                                item,
-                                index,
-                                submission.animation.as_ref(),
-                            )?,
-                            submission.animation.as_ref(),
-                        )?
-                    }
-                    _ => 0,
-                };
+                submission.material = resolve_submission_material(
+                    device,
+                    queue,
+                    library,
+                    package,
+                    owner,
+                    &segments,
+                    &mut entries,
+                    item,
+                    index,
+                    submission,
+                    submission.address,
+                )?;
             }
             Ok(())
         };
@@ -8639,7 +8790,8 @@ impl<'a> ContentContext<'a> {
 /// The flat buffers a scene draws from, concatenated from its packages.
 struct Assembled {
     positions: Vec<[f32; 3]>,
-    vertex_bytes: Vec<u8>,
+    /// How many bytes [`scene_vertex_sources`] yields for the same inputs.
+    vertex_len: usize,
     items: Vec<SceneItem>,
     list: PaintList,
     shadows: Vec<RetainedShadow>,
@@ -8759,7 +8911,6 @@ fn assemble(
     projectors: &ProjectorBuild,
 ) -> io::Result<Assembled> {
     let mut positions: Vec<[f32; 3]> = Vec::new();
-    let mut vertex_bytes: Vec<u8> = Vec::new();
     let mut items: Vec<SceneItem> = Vec::new();
     let mut list = PaintList::default();
     let mut shadows: Vec<RetainedShadow> = Vec::new();
@@ -8786,10 +8937,6 @@ fn assemble(
             .try_reserve(build.positions.len())
             .map_err(other)?;
         positions.extend_from_slice(&build.positions);
-        vertex_bytes
-            .try_reserve(build.vertex_bytes.len())
-            .map_err(other)?;
-        vertex_bytes.extend_from_slice(&build.vertex_bytes);
         items.try_reserve(build.items.len()).map_err(other)?;
         for item in &build.items {
             items.push(rebase_item(item, offset.vertex_base)?);
@@ -8816,12 +8963,12 @@ fn assemble(
         sphere_centers.extend_from_slice(&build.sphere_centers);
         stats.accumulate(&build.stats);
     }
+    apply_receiver_overrides(&mut items, &offsets, &projectors.overrides)?;
     // The projector passes, after every package and before the particles. An
     // empty block appends nothing, so every offset is what it was without it.
     append_projector_passes(
         projectors,
         &mut positions,
-        &mut vertex_bytes,
         &mut items,
         &mut list,
         &mut stats,
@@ -8850,11 +8997,11 @@ fn assemble(
         particles,
         particle_offset,
         &mut positions,
-        &mut vertex_bytes,
         &mut items,
         &mut list,
         &mut stats,
     )?;
+    let vertex_len = scene_vertex_len(scene_vertex_sources(builds, projectors, particles))?;
     let index_capacity: usize = mesh_index_capacity + particles.index_capacity();
     let (scene, focus, receiver_box) = package_boxes(builds, packages);
     let scene_box = scene
@@ -8872,7 +9019,7 @@ fn assemble(
     };
     Ok(Assembled {
         positions,
-        vertex_bytes,
+        vertex_len,
         items,
         list,
         shadows,
@@ -8889,11 +9036,64 @@ fn assemble(
     })
 }
 
+/// The scene's vertex bytes in assembly order: every package, then the
+/// projector passes, then the particles, each block only when it appends
+/// submissions.
+fn scene_vertex_sources<'a>(
+    builds: &'a [PackageBuild],
+    projectors: &'a ProjectorBuild,
+    particles: &'a ParticleBuild,
+) -> impl Iterator<Item = &'a [u8]> + Clone + 'a {
+    builds
+        .iter()
+        .map(|build| build.vertex_bytes.as_slice())
+        .chain((!projectors.items.is_empty()).then_some(projectors.vertex_bytes.as_slice()))
+        .chain((!particles.items.is_empty()).then_some(particles.vertex_bytes.as_slice()))
+}
+
+fn scene_vertex_len<'a>(sources: impl Iterator<Item = &'a [u8]>) -> io::Result<usize> {
+    let mut total: usize = 0;
+    for bytes in sources {
+        total = total
+            .checked_add(bytes.len())
+            .ok_or_else(|| other("scene vertex length overflow"))?;
+    }
+    Ok(total)
+}
+
+/// Upload the scene's vertex bytes to the start of `buffer` straight from
+/// their sources, returning their length.
+fn write_scene_vertices<'a>(
+    queue: &wgpu::Queue,
+    buffer: &wgpu::Buffer,
+    sources: impl Iterator<Item = &'a [u8]> + Clone,
+) -> io::Result<usize> {
+    let total = scene_vertex_len(sources.clone())?;
+    let Some(size) = wgpu::BufferSize::new(u64::try_from(total).map_err(other)?) else {
+        // An empty write is still validated against the buffer.
+        queue.write_buffer(buffer, 0, &[]);
+        return Ok(0);
+    };
+    // A dropped view uploads its whole staging range, so every check comes
+    // before it exists and it is filled completely before it drops. A
+    // refused view has already reported its error, as a refused write does.
+    let Some(mut view) = queue.write_buffer_with(buffer, 0, size) else {
+        return Ok(total);
+    };
+    let mut at = 0;
+    for bytes in sources {
+        let end = at + bytes.len();
+        view.slice(at..end).copy_from_slice(bytes);
+        at = end;
+    }
+    drop(view);
+    Ok(total)
+}
+
 fn append_particles(
     particles: &ParticleBuild,
     offset: PackageOffsets,
     positions: &mut Vec<[f32; 3]>,
-    vertex_bytes: &mut Vec<u8>,
     items: &mut Vec<SceneItem>,
     list: &mut PaintList,
     stats: &mut SceneStats,
@@ -8913,10 +9113,6 @@ fn append_particles(
         .try_reserve(particles.positions.len())
         .map_err(other)?;
     positions.extend_from_slice(&particles.positions);
-    vertex_bytes
-        .try_reserve(particles.vertex_bytes.len())
-        .map_err(other)?;
-    vertex_bytes.extend_from_slice(&particles.vertex_bytes);
     items.try_reserve(particles.items.len()).map_err(other)?;
     for item in &particles.items {
         items.push(rebase_item(item, offset.vertex_base)?);
@@ -8932,19 +9128,86 @@ fn append_particles(
 
 /// The projector passes of one picture: their own vertices, submissions and
 /// paint items, kept apart from every package's retained content so no
-/// package range, plan or item index moves.
+/// package range, plan or item index moves; and the binds lit receivers draw
+/// their own records with this picture.
 #[derive(Default)]
 struct ProjectorBuild {
     positions: Vec<[f32; 3]>,
     vertex_bytes: Vec<u8>,
     items: Vec<SceneItem>,
     paint: Vec<DrawItem>,
+    overrides: Vec<ReceiverOverride>,
+}
+
+impl ProjectorBuild {
+    /// No pass and no override: the assembled packages draw as planned.
+    fn is_empty(&self) -> bool {
+        self.items.is_empty() && self.overrides.is_empty()
+    }
+}
+
+/// One record of a lit receiver whose projector byte changed its addressing,
+/// and the bind it draws with this picture instead of its plan's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ReceiverOverride {
+    package: usize,
+    /// The record's index in its package's plan.
+    local: usize,
+    material: usize,
+}
+
+/// Where a package's item sits in the assembled items, `None` past its
+/// package's range. `items_len` ends the last package's range.
+fn assembled_index(
+    items_len: usize,
+    offsets: &[PackageOffsets],
+    package: usize,
+    local: usize,
+) -> Option<usize> {
+    let offset = offsets.get(package)?;
+    let end = offsets
+        .get(package.saturating_add(1))
+        .map_or(items_len, |next| next.item_base);
+    offset
+        .item_base
+        .checked_add(local)
+        .filter(|&index| index < end)
+}
+
+/// Point each overridden record at its bind for this picture. `items` holds
+/// the packages' items alone; an override naming no item of its package is an
+/// error. A record without an override keeps its plan's bind.
+fn apply_receiver_overrides(
+    items: &mut [SceneItem],
+    offsets: &[PackageOffsets],
+    overrides: &[ReceiverOverride],
+) -> io::Result<()> {
+    for entry in overrides {
+        let item = assembled_index(items.len(), offsets, entry.package, entry.local)
+            .and_then(|index| items.get_mut(index))
+            .ok_or_else(|| other("a receiver override names no assembled item"))?;
+        item.material = entry.material;
+    }
+    Ok(())
+}
+
+/// The bind a package's item draws this picture: its assembled item's, which
+/// a lit receiver's override may have replaced.
+fn drawn_material(
+    items: &[SceneItem],
+    offsets: &[PackageOffsets],
+    package: usize,
+    local: usize,
+) -> io::Result<usize> {
+    assembled_index(items.len(), offsets, package, local)
+        .and_then(|index| items.get(index))
+        .map(|item| item.material)
+        .ok_or_else(|| other("camera scroll has no assembled item"))
 }
 
 fn append_projector_passes(
     projectors: &ProjectorBuild,
     positions: &mut Vec<[f32; 3]>,
-    vertex_bytes: &mut Vec<u8>,
     items: &mut Vec<SceneItem>,
     list: &mut PaintList,
     stats: &mut SceneStats,
@@ -8962,10 +9225,6 @@ fn append_projector_passes(
         .try_reserve(projectors.positions.len())
         .map_err(other)?;
     positions.extend_from_slice(&projectors.positions);
-    vertex_bytes
-        .try_reserve(projectors.vertex_bytes.len())
-        .map_err(other)?;
-    vertex_bytes.extend_from_slice(&projectors.vertex_bytes);
     items.try_reserve(projectors.items.len()).map_err(other)?;
     for item in &projectors.items {
         items.push(rebase_item(item, base)?);
@@ -8986,13 +9245,76 @@ fn report_projector_fault(message: &str) {
     );
 }
 
+fn report_receiver_address_fault(message: &str) {
+    crate::fault_log::report(
+        "picture.projector-address",
+        &format!("picture.projector-address: {message}; the record keeps its plan's addressing"),
+    );
+}
+
 /// One receiving record's inputs to the projector pass, read from its
 /// retained package content.
 struct ProjectorReceiverRecord<'a> {
     words: &'a [[u8; VERTEX_STRIDE_BYTES]],
+    header_tag_upper: u32,
+}
+
+/// One receiving object of a package: its node, what its projector choice is
+/// given (the node `+0x10` mask and the object's placed bounding sphere), and
+/// its records' plan indices.
+struct ReceivingObject {
+    node: (usize, u32),
     mask: u32,
     sphere: [f32; 4],
-    header_tag_upper: u32,
+    records: Vec<usize>,
+}
+
+/// One package's receiving objects, and the records whose packets run the
+/// projection shader.
+#[derive(Default)]
+struct PackageReceivers<'a> {
+    objects: Vec<ReceivingObject>,
+    passes: Vec<(usize, ProjectorReceiverRecord<'a>)>,
+}
+
+/// The receiving objects of one package's plan, in the order of each object's
+/// first record, each with its records in plan order. A record is `(local,
+/// node, shadow, receives)`: every non-shadow record of a receiving segment
+/// belongs to its node's object, second passes included. A shadow record takes
+/// none here: a volume never takes a projector, and a projected shadow is drawn
+/// per light outside the scene list.
+fn group_receivers(
+    records: impl Iterator<Item = (usize, Option<(usize, u32)>, bool, bool)>,
+) -> Vec<((usize, u32), Vec<usize>)> {
+    let mut objects: Vec<((usize, u32), Vec<usize>)> = Vec::new();
+    let mut slots: BTreeMap<(usize, u32), usize> = BTreeMap::new();
+    for (local, node, shadow, receives) in records {
+        let Some(node) = node.filter(|_| receives && !shadow) else {
+            continue;
+        };
+        let slot = *slots.entry(node).or_insert_with(|| {
+            objects.push((node, Vec::new()));
+            objects.len() - 1
+        });
+        if let Some((_, locals)) = objects.get_mut(slot) {
+            locals.push(local);
+        }
+    }
+    objects
+}
+
+/// The records of a lit receiver whose addressing the object's projector byte
+/// changes, each with the addressing it draws with.
+fn receiver_address_changes(
+    byte: u8,
+    planned: impl Iterator<Item = (usize, materials::AddressMode)>,
+) -> Vec<(usize, materials::AddressMode)> {
+    planned
+        .filter_map(|(local, address)| {
+            let drawn = address.with_projector(byte);
+            (drawn != address).then_some((local, drawn))
+        })
+        .collect()
 }
 
 /// The vertex words of a projector pass: the receiving record's words with
@@ -9029,36 +9351,87 @@ fn projector_pass_flags(key: PipelineKey, record_flags: u32) -> u32 {
         | FLAG_PROJECTOR
 }
 
-/// The projector-receiving records of one package, and what the projector
-/// choice is given. A receiving record is a first-pass record of an FPS whose
-/// header `+0x54` has bit 1 and whose packet header quad `0x14 .x` (FPS
-/// record `+0x120`, by the `blend.rs` quad mapping) is set; the projector
-/// choice takes the node `+0x10` mask and the record's placed bounding
-/// sphere. The first record's GIFtag upper word is the projector texture's
-/// source.
+/// The projector receivers of one package. A receiving object is the
+/// non-shadow records of one node whose FPS header `+0x54` has bit 1; it
+/// chooses a projector once per picture, with the node `+0x10` mask and its
+/// placed bounding sphere. A pass record is a first-pass record of a receiving
+/// object whose packet header quad `0x14 .x` (FPS record `+0x120`, by the
+/// `blend.rs` quad mapping) is set. The first record's GIFtag upper word is
+/// the projector texture's source.
 fn projector_receivers<'a>(
     package: &ScenePackage<'_>,
     build: &'a PackageBuild,
-) -> Vec<(usize, ProjectorReceiverRecord<'a>)> {
-    let mut out = Vec::new();
+) -> PackageReceivers<'a> {
+    let mut out = PackageReceivers::default();
     let Some(plan) = &build.plan else {
         return out;
     };
     let Ok(segments) = chain::segments(package.bytes, 65536) else {
         return out;
     };
-    if !segments.iter().any(|segment| {
-        segment.magic == *b"FPS\0" && crate::projector_pass::receives_projection(segment)
-    }) {
+    let receives: Vec<bool> = segments
+        .iter()
+        .map(|segment| {
+            segment.magic == *b"FPS\0" && crate::projector_pass::receives_projection(segment)
+        })
+        .collect();
+    if !receives.contains(&true) {
         return out;
     }
+    let receiving = |local: usize| {
+        plan.submissions
+            .get(local)
+            .and_then(|submission| receives.get(submission.segment_index))
+            .is_some_and(|&flag| flag)
+    };
     let trees: Vec<_> = segments
         .iter()
         .filter(|segment| segment.magic == *b"FSS\0")
         .map(|segment| lycoris_formats::ssf::parse(segment, 65536, 65536).ok())
         .collect();
+    // Shadow records draw outside the scene list and take no projector here.
+    let objects = group_receivers(
+        plan.items
+            .iter()
+            .zip(&build.items)
+            .enumerate()
+            .map(|(local, (_, item))| (local, item.node, item.shadow, receiving(local))),
+    );
+    for (node, records) in objects {
+        let Some(mask) = trees
+            .get(node.0)
+            .and_then(Option::as_ref)
+            .and_then(|tree| tree.nodes.get(node.1 as usize))
+            .and_then(|node| node.light_mask().ok())
+        else {
+            continue;
+        };
+        let Some(sphere) = records
+            .iter()
+            .find_map(|&local| build.sort_spheres.get(local).copied().flatten())
+        else {
+            continue;
+        };
+        out.objects.push(ReceivingObject {
+            node,
+            mask,
+            sphere: [
+                sphere.center[0],
+                sphere.center[1],
+                sphere.center[2],
+                sphere.radius,
+            ],
+            records,
+        });
+    }
     for (local, (draw, item)) in plan.items.iter().zip(&build.items).enumerate() {
-        if draw.second_pass || item.shadow {
+        if draw.second_pass || item.shadow || !receiving(local) {
+            continue;
+        }
+        if !item
+            .node
+            .is_some_and(|node| out.objects.iter().any(|object| object.node == node))
+        {
             continue;
         }
         let (Some(submission), Some(&(_, record_index))) =
@@ -9069,9 +9442,6 @@ fn projector_receivers<'a>(
         let Some(segment) = segments.get(submission.segment_index) else {
             continue;
         };
-        if !crate::projector_pass::receives_projection(segment) {
-            continue;
-        }
         let Ok(records) = fps::records(segment, 65536) else {
             report_projector_fault("a receiving mesh's FPS records do not read");
             continue;
@@ -9091,20 +9461,6 @@ fn projector_receivers<'a>(
             report_projector_fault("a receiving mesh has no first record GIFtag");
             continue;
         };
-        let Some((tree, node)) = item.node else {
-            continue;
-        };
-        let Some(mask) = trees
-            .get(tree)
-            .and_then(Option::as_ref)
-            .and_then(|tree| tree.nodes.get(node as usize))
-            .and_then(|node| node.light_mask().ok())
-        else {
-            continue;
-        };
-        let Some(sphere) = build.sort_spheres.get(local).copied().flatten() else {
-            continue;
-        };
         let begin = item.vertex_base * VERTEX_STRIDE_BYTES;
         let Some(words) = begin
             .checked_add(item.vertex_count * VERTEX_STRIDE_BYTES)
@@ -9113,17 +9469,10 @@ fn projector_receivers<'a>(
             report_projector_fault("a receiving record's vertices are outside its package");
             continue;
         };
-        out.push((
+        out.passes.push((
             local,
             ProjectorReceiverRecord {
                 words: words.as_chunks::<VERTEX_STRIDE_BYTES>().0,
-                mask,
-                sphere: [
-                    sphere.center[0],
-                    sphere.center[1],
-                    sphere.center[2],
-                    sphere.radius,
-                ],
                 header_tag_upper,
             },
         ));
@@ -9191,7 +9540,7 @@ fn projector_pass_submission(
     paint.blend = pass.state.blend;
     paint.textured = true;
     paint.second_pass = true;
-    paint.sphere_map = false;
+    paint.uv_source = UvSource::Stored;
     paint.name = paint.name.map(|name| format!("{name}p"));
     Some((
         submission,
@@ -9200,9 +9549,11 @@ fn projector_pass_submission(
     ))
 }
 
-/// The projector texture processing and pass for every receiving record
-/// of the picture. Every fault is reported through `fault_log` and leaves
-/// that pass out; this never fails the picture.
+/// The projector choice of every receiving object of the picture, the
+/// projector texture processing and pass of each of its pass records, and the
+/// binds its own records draw with under its CLAMP_1 byte. Every fault is
+/// reported through `fault_log` and leaves that pass or bind out; this never
+/// fails the picture.
 #[allow(clippy::too_many_arguments)]
 fn build_projector_passes(
     device: &wgpu::Device,
@@ -9242,11 +9593,27 @@ fn build_projector_passes(
         let Some(plan) = &build.plan else {
             continue;
         };
-        for (local, receiver) in projector_receivers(package, build) {
+        let receivers = projector_receivers(package, build);
+        // The byte is the choice's, whether or not a pass is built from it.
+        let mut choices = BTreeMap::new();
+        for object in &receivers.objects {
+            let (tree, node) = object.node;
+            if let Some(choice) = crate::projector_pass::choose(
+                &mut presentation,
+                memory,
+                (package_index * 65536 + tree, node),
+                object.mask,
+                object.sphere,
+            ) {
+                choices.insert(object.node, choice);
+            }
+        }
+        for (local, receiver) in &receivers.passes {
+            let local = *local;
             let (Some(draw), Some(item)) = (plan.items.get(local), build.items.get(local)) else {
                 continue;
             };
-            let Some((tree, node)) = item.node else {
+            let Some(choice) = item.node.and_then(|node| choices.get(&node)) else {
                 continue;
             };
             let points: Vec<[f32; 3]> = receiver
@@ -9265,18 +9632,13 @@ fn build_projector_passes(
                 .map(|word| std::array::from_fn(|lane| word[COLOUR_LANE_OFFSET + lane]))
                 .collect();
             let pass = match crate::projector_pass::build_pass(
-                &mut presentation,
-                memory,
-                (package_index * 65536 + tree, node),
-                receiver.mask,
-                receiver.sphere,
+                choice,
                 receiver.header_tag_upper,
                 &points,
                 &normals,
                 &colours,
             ) {
-                Ok(Some(pass)) => pass,
-                Ok(None) => continue,
+                Ok(pass) => pass,
                 Err(message) => {
                     report_projector_fault(&message);
                     continue;
@@ -9333,7 +9695,7 @@ fn build_projector_passes(
                 draw,
                 item,
                 build.sort_spheres.get(local).copied().flatten(),
-                &receiver,
+                receiver,
                 &pass,
                 material,
                 multipass_target,
@@ -9347,8 +9709,108 @@ fn build_projector_passes(
             out.items.push(submission);
             out.paint.push(paint);
         }
+        receiver_overrides(
+            device,
+            queue,
+            library,
+            package_index,
+            package,
+            build,
+            &receivers.objects,
+            &choices,
+            &mut out.overrides,
+        );
     }
     out
+}
+
+/// The binds one package's lit receivers draw their own records with: every
+/// record whose addressing the object's byte changes, first and second passes
+/// alike, is resolved again under the addressing it draws with. A fault keeps
+/// the plan's bind for that record.
+#[allow(clippy::too_many_arguments)]
+fn receiver_overrides(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    library: &mut MaterialLibrary,
+    package_index: usize,
+    package: &ScenePackage<'_>,
+    build: &PackageBuild,
+    objects: &[ReceivingObject],
+    choices: &BTreeMap<(usize, u32), crate::projector_pass::ObjectProjection>,
+    out: &mut Vec<ReceiverOverride>,
+) {
+    let Some(plan) = &build.plan else {
+        return;
+    };
+    let mut changes = Vec::new();
+    for object in objects {
+        let Some(choice) = choices.get(&object.node) else {
+            continue;
+        };
+        let planned = object
+            .records
+            .iter()
+            .filter_map(|&local| Some((local, plan.submissions.get(local)?.address)));
+        changes.extend(receiver_address_changes(choice.block.address_796, planned));
+    }
+    if changes.is_empty() {
+        return;
+    }
+    let Some(owner) = build.package_id else {
+        report_receiver_address_fault("a receiving package has no material identity");
+        return;
+    };
+    let segments = match chain::segments(package.bytes, 65536) {
+        Ok(segments) => segments,
+        Err(error) => {
+            report_receiver_address_fault(&format!("a receiving package does not read: {error}"));
+            return;
+        }
+    };
+    let mut entries = BTreeMap::new();
+    for (local, address) in changes {
+        let (Some(draw), Some(submission), Some(item)) = (
+            plan.items.get(local),
+            plan.submissions.get(local),
+            build.items.get(local),
+        ) else {
+            continue;
+        };
+        match resolve_submission_material(
+            device,
+            queue,
+            library,
+            package,
+            owner,
+            &segments,
+            &mut entries,
+            draw,
+            local,
+            submission,
+            address,
+        ) {
+            // Bind 0 is an image that did not resolve; the plan's texture stands.
+            Ok(0) if item.material != 0 => {
+                report_receiver_address_fault(
+                    "a receiving record's texture has no bind under the projector's addressing",
+                );
+            }
+            Ok(material) if material != item.material => {
+                out.push(ReceiverOverride {
+                    package: package_index,
+                    local,
+                    material,
+                });
+            }
+            Ok(_) => {}
+            Err(error) => {
+                report_receiver_address_fault(&format!(
+                    "a receiving record's texture does not resolve: {error}"
+                ));
+            }
+        }
+    }
 }
 
 fn lane_f32(word: &[u8; VERTEX_STRIDE_BYTES], at: usize) -> f32 {
@@ -9869,10 +10331,10 @@ fn build_plan(
         key.textured = textured;
         // Node flag 0x400 sets the object's destination-alpha mode to 2, which
         // becomes DATE=1, DATM=1 for every record of the packet, second passes
-        // included.
-        // Projected shadow objects keep their own destination-alpha passes.
+        // included. Shadow records take their mode from their own shadow
+        // object instead (projected: node `+0x90`).
         key.destination_alpha = !item.shadow && node_destination_alpha_test(node);
-        let flags = submission_shader_flags(key, options.alpha_test, item.sphere_map)
+        let flags = submission_shader_flags(key, options.alpha_test, item.uv_source.sphere_map())
             | if screen_capture {
                 FLAG_SCREEN_CAPTURE
             } else {
@@ -9899,6 +10361,7 @@ fn build_plan(
             tex1_1,
             multipass_target,
             animation,
+            palette: palette_records,
             key,
             flags,
             tint: plan
@@ -10355,29 +10818,21 @@ fn object_colour_rate(
         .unwrap_or(fallback)
 }
 
-/// A shadow object's programmable rate. The auto-rate manager's handler walk
-/// admits mesh type 1, shadow objects included, and a transparency animation
-/// writes their slot through the programmable colour rate, so a character's
-/// slot-0 fade fades its shadow with it.
+/// A shadow object's programmable rate, each slot taken once. The auto-rate
+/// manager's handler walk admits shadow objects, so a character's fade fades
+/// its shadow with it. A posed node already holds the actor's or its own named
+/// alpha, which is not applied again, and a named object rate replaces the
+/// actor rate for that object.
 fn shadow_programmable_rate(
     placement: Option<&LivePlacement<'_>>,
+    ordinal: Option<u32>,
     pose_node: Option<usize>,
     fallback: [f32; 4],
 ) -> [f32; 4] {
     let Some(live) = placement else {
         return fallback;
     };
-    let mut rate = live.shadow_colour_rate;
-    if let Some(posed) = pose_node
-        .map(|node| live.pose.node(node))
-        .filter(|node| node.colour_rate_written)
-    {
-        let own = posed.effective_colour_rate();
-        for lane in 0..4 {
-            rate[lane] *= own[lane];
-        }
-    }
-    rate
+    lighting_colour_rate(placement, ordinal, pose_node, live.shadow_colour_rate)
 }
 
 /// A pose uses local indices in one actual FSS tree. Concatenated ordinals
@@ -10519,8 +10974,6 @@ fn shade_only_content(
     build: &mut PackageBuild,
 ) -> io::Result<()> {
     let started = std::time::Instant::now();
-    let shadow_colour_rate =
-        placement.map_or(colour_rate, |placement| placement.shadow_colour_rate);
     let plan = build
         .plan
         .take()
@@ -10540,12 +10993,15 @@ fn shade_only_content(
     build.colour_scratch = scratch;
     build.plan = Some(plan);
     written?;
+    // A shadow takes the rate a full write gives it, so a faded shadow node
+    // stays faded.
     for shadow in &mut build.shadows {
-        shadow.programmable_colour_rate = shadow_colour_rate;
         let node = shadow
             .records
             .first()
             .and_then(|record| build.shade.pose_nodes.get(*record).copied().flatten());
+        shadow.programmable_colour_rate =
+            shadow_programmable_rate(placement, shadow.ordinal, node, colour_rate);
         if let Some(flags) = object_persistence_flags(placement, node) {
             shadow.framebuffer_alpha_msb = flags & 2 != 0;
         }
@@ -11124,6 +11580,7 @@ fn write_posed_content(
             stored_colours: &stored_colours,
             object_states: &object_states,
             node_world: &node_world,
+            node_ordinal: &node_ordinal,
             node_mask: &node_mask,
             node_tree_fog: &node_tree_fog,
             node_matrix: &node_matrix,
@@ -11152,6 +11609,8 @@ struct WriteItems<'a, 'data> {
     stored_colours: &'a [Vec<[u8; 4]>],
     object_states: &'a [Option<materials::ObjectLightState>],
     node_world: &'a BTreeMap<(usize, usize), [f32; 3]>,
+    /// Each FSS node's concatenated ordinal across the package's trees.
+    node_ordinal: &'a BTreeMap<(usize, usize), u32>,
     node_mask: &'a BTreeMap<(usize, usize), u32>,
 
     node_tree_fog: &'a BTreeMap<(usize, usize), bool>,
@@ -11181,6 +11640,7 @@ fn write_items(
     // every exit, exactly as the stored colours are.
     let mut uv_scratch = std::mem::take(&mut build.uv_scratch);
     let mut islands = std::mem::take(&mut build.uv_islands);
+    uv_islands::begin_write(&mut islands);
     let shifted = if context.probe {
         write_item_rows::<true>(
             input,
@@ -11250,6 +11710,7 @@ fn write_item_rows<const PROBE: bool>(
         stored_colours,
         object_states,
         node_world,
+        node_ordinal,
         node_mask,
         node_tree_fog,
         node_matrix,
@@ -11365,10 +11826,15 @@ fn write_item_rows<const PROBE: bool>(
         }
 
         let normals = mesh.geometry.normals.as_deref().unwrap_or(&[]);
-        if item.sphere_map && normals.len() != count {
+        if item.uv_source.sphere_map() && normals.len() != count {
             return Err(other(
                 "sphere-map second pass has no complete posed world-normal stream",
             ));
+        }
+        if let UvSource::Block(block) = &item.uv_source
+            && block.len() != count
+        {
+            return Err(other("second UV block length differs from the record"));
         }
         let shade_started = detail_started.map(|_| std::time::Instant::now());
         let shade = match object_states.get(instance_index).and_then(Option::as_ref) {
@@ -11621,7 +12087,7 @@ fn write_item_rows<const PROBE: bool>(
             .map_err(other)?;
         // One vertex assembled in a fixed-size array and appended once. The
         // posed world normal follows the pre-existing position, UV, colour and
-        // flag lanes; only a selector-8 second pass reads it.
+        // flag lanes; only a sphere-map second pass reads it.
         // The package's world-space box, folded into the same pass: the same
         // `min`/`max` over the same points in the same order, without a second
         // walk of the positions just written.
@@ -11629,26 +12095,37 @@ fn write_item_rows<const PROBE: bool>(
             .bounds
             .unwrap_or(([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]));
         let mut vertex_flags = resolved_vertex_flags(submission.flags, object_fogged);
+        // The second-UV shader's block replaces the coordinates pass A drew.
+        let block = match &item.uv_source {
+            UvSource::Block(block) => Some(block),
+            _ => None,
+        };
+        // The object-eye sphere map reflects the direction to the eye from the
+        // origin of the matrix the record is drawn with.
+        let object_origin = if matches!(item.uv_source, UvSource::SphereObjectEye) {
+            let world = instance
+                .attachment
+                .and_then(|source| node_matrix.get(&(source.tree_segment, source.node)))
+                .unwrap_or(&root);
+            Some([world[0][3], world[1][3], world[2][3], 1.0])
+        } else {
+            None
+        };
         // Stored UVs only: sphere-map, projector and screen-capture taps take
-        // their coordinates elsewhere, and a texture shift may move part of a
-        // record's UVs, which the stored island no longer measures.
+        // their coordinates elsewhere, and a texture shift or a second UV
+        // block may move part of a record's UVs off the ones its island boxes
+        // measure.
         let island = if filtered
             && uv_scratch.is_empty()
+            && block.is_none()
             && vertex_flags & FLAG_TEXTURED != 0
             && vertex_flags & (FLAG_SPHERE_MAP | FLAG_PROJECTOR | FLAG_SCREEN_CAPTURE) == 0
         {
-            if islands.len() <= instance_index {
-                islands.resize_with(instance_index + 1, || None);
-            }
-            let key = uv_islands::Key::of(&instance.prepared.meshes);
-            if !matches!(&islands[instance_index], Some((kept, _)) if *kept == key) {
-                islands[instance_index] =
-                    Some((key, uv_islands::offsets(&instance.prepared.meshes)));
-            }
-            islands[instance_index]
-                .as_ref()
-                .and_then(|(_, records)| records.get(record_index))
-                .map(Vec::as_slice)
+            Some(uv_islands::current(
+                islands,
+                instance_index,
+                &instance.prepared.meshes,
+            ))
         } else {
             None
         };
@@ -11671,6 +12148,9 @@ fn write_item_rows<const PROBE: bool>(
                     .copied()
                     .unwrap_or([0.0; 2]),
             };
+            let uv = block
+                .and_then(|block| block.get(vertex).copied())
+                .unwrap_or(uv);
             let colour = colours
                 .get(vertex)
                 .ok_or_else(|| other("record colour index out of range"))?;
@@ -11689,12 +12169,15 @@ fn write_item_rows<const PROBE: bool>(
             for (slot, value) in word[28..40].as_chunks_mut::<4>().0.iter_mut().zip(normal) {
                 *slot = value.to_le_bytes();
             }
-            if let Some(distances) = island.and_then(|island| island.get(vertex)) {
+            let lanes = island
+                .and_then(|island| island.bounds(record_index, vertex))
+                .or(object_origin);
+            if let Some(bounds) = lanes {
                 for (slot, value) in word[ISLAND_LANE_OFFSET..ISLAND_LANE_OFFSET + 16]
                     .as_chunks_mut::<4>()
                     .0
                     .iter_mut()
-                    .zip(distances)
+                    .zip(bounds)
                 {
                     *slot = value.to_le_bytes();
                 }
@@ -11736,7 +12219,7 @@ fn write_item_rows<const PROBE: bool>(
                 key: submission.key,
                 material: submission.material,
                 tex1_1: submission.tex1_1.clone(),
-                sphere_map: item.sphere_map,
+                sphere_map: item.uv_source.sphere_map(),
                 multipass_target: submission.multipass_target,
                 shadow: item.shadow,
                 vertex_base,
@@ -11826,6 +12309,7 @@ fn write_item_rows<const PROBE: bool>(
                     .and_then(|parameters| usize::try_from(parameters.caster_node).ok()),
             );
             let shadow_key = tree.zip(node);
+            let shadow_ordinal = shadow_key.and_then(|key| node_ordinal.get(&key).copied());
             let shadow_position = shadow_key
                 .and_then(|key| node_world.get(&key).copied())
                 .unwrap_or([0.0; 3]);
@@ -11906,9 +12390,11 @@ fn write_item_rows<const PROBE: bool>(
                         .map_or(package.position[1], |live| live.root.world[1][3]),
                     programmable_colour_rate: shadow_programmable_rate(
                         placement,
+                        shadow_ordinal,
                         attachment_pose_node(placement, instance.attachment, segments),
                         package.colour_rate,
                     ),
+                    ordinal: shadow_ordinal,
                 },
                 sphere_center,
                 content_limits().triangles,
@@ -12641,6 +13127,7 @@ pub fn clip_policy(camera: Option<&GameCamera>) -> ClipPolicy {
         None => ClipPolicy::EngineFrustum {
             near_z: NEAR_Z,
             screen_scales: None,
+            scissor_depth: None,
         },
     }
 }
@@ -12655,7 +13142,7 @@ pub fn camera_eye(camera: &GameCamera) -> [f32; 3] {
 ///
 /// The orbit has a direction and fitted extent but no perspective origin. This
 /// places an eye far behind the fitted centre along its current view direction,
-/// so both the established depth key and selector-8 reflection respond to each
+/// so both the established depth key and the sphere-map reflection respond to each
 /// orbit rotation without inventing a package-space camera.
 fn inspection_eye(center: [f32; 3], view_rows: &[[f32; 4]; 4]) -> io::Result<[f32; 3]> {
     let row = view_rows.get(2).ok_or_else(|| other("view has no row 2"))?;
@@ -13156,6 +13643,10 @@ fn standalone_items(
             header: fps::transparency_header(segment).ok(),
             ..Default::default()
         })?;
+        let scissoring = segment
+            .data
+            .get(scene::SCISSORING)
+            .is_some_and(|value| *value != 0);
         for (record_index, mesh) in instance.prepared.meshes.iter().enumerate() {
             let state = states.get(record_index).copied().flatten();
             let textured = state.is_none_or(|state| state.textured);
@@ -13186,8 +13677,9 @@ fn standalone_items(
                 two_sided: state.is_none_or(|state| state.two_sided),
                 zmsk: state.map(|state| state.zmsk),
                 lit: false,
+                scissoring,
                 second_pass: false,
-                sphere_map: false,
+                uv_source: UvSource::Stored,
                 shadow: false,
                 screen_locked: false,
                 colour_sum: 0.0,

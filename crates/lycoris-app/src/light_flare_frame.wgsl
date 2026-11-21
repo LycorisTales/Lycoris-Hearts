@@ -15,33 +15,43 @@ struct Params {
 @group(1) @binding(0) var<uniform> params: Params;
 @group(0) @binding(0) var frame: FRAME_TEXTURE;
 
+// Console pixels per level-0 texel: the 576x416 draw buffer squashed to 256².
+const NATIVE_PER_TEXEL = vec2(576.0 / 256.0, 416.0 / 256.0);
+
 @vertex fn vertex(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     let x = f32((index << 1u) & 2u);
     let y = f32(index & 2u);
     return vec4(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
 }
 
-// A stored multisampled pixel is read as the average of its samples, which
-// is what the presented (resolved) frame shows.
-fn frame_texel(point: vec2<i32>) -> vec4<i32> {
-    let clamped = clamp(point, vec2(0), vec2<i32>(params.limit));
+// One console pixel: the picture pixel at its centre, as a console-sized
+// frame would hold one sample there. A stored multisampled pixel is read as
+// the average of its samples, which is what the presented (resolved) frame
+// shows.
+fn native_texel(point: vec2<i32>, size: vec2<i32>, natives: vec2<i32>) -> vec4<i32> {
+    let native = clamp(point, vec2(0), natives - 1);
+    let pixel = min((2 * native + 1) * size / (2 * natives), size - 1);
     var sum = vec4(0.0);
     for (var sample = 0; sample < FRAME_SAMPLES; sample++) {
-        sum += textureLoad(frame, clamped + vec2<i32>(params.origin), FRAME_SAMPLE_ARGUMENT);
+        sum += textureLoad(frame, pixel + vec2<i32>(params.origin), FRAME_SAMPLE_ARGUMENT);
     }
     return vec4<i32>(round(clamp(sum / f32(FRAME_SAMPLES), vec4(0.0), vec4(1.0)) * 255.0));
 }
 
 @fragment fn frame_level(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-    // UV at the pixel's integer coordinate, as the GS evaluates a sprite.
-    let texel = ((position.xy - 0.5) * params.scale) + params.bias - 0.5;
+    let size = vec2<i32>(params.limit) + 1;
+    let grid = round(vec2<f32>(size) / params.scale);
+    let natives = vec2<i32>(grid * NATIVE_PER_TEXEL);
+    // UV in console pixels at the texel's integer coordinate, as the GS
+    // evaluates a sprite.
+    let texel = ((position.xy - 0.5) * NATIVE_PER_TEXEL) + params.bias - 0.5;
     let lower = vec2<i32>(floor(texel));
     let weight = vec2<i32>(floor(fract(texel) * 16.0));
     let inverse = vec2(16) - weight;
-    let a = frame_texel(lower);
-    let b = frame_texel(lower + vec2(1, 0));
-    let c = frame_texel(lower + vec2(0, 1));
-    let d = frame_texel(lower + vec2(1, 1));
+    let a = native_texel(lower, size, natives);
+    let b = native_texel(lower + vec2(1, 0), size, natives);
+    let c = native_texel(lower + vec2(0, 1), size, natives);
+    let d = native_texel(lower + vec2(1, 1), size, natives);
     var filtered = (a * inverse.x * inverse.y + b * weight.x * inverse.y
         + c * inverse.x * weight.y + d * weight.x * weight.y) >> vec4<u32>(8u);
     // _pad bit 0: the glare's prefill is RGBAQ 0x00FFFFFF (white, A=0);

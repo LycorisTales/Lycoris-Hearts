@@ -517,6 +517,13 @@ pub struct ClipOut {
     /// tree build, linked only for a following engine. Kept only when the
     /// facing gate reads it (`object_flags` 0x2 and 0x4000).
     pub parent_world: Option<super::Matrix>,
+    /// The engine's own visibility gate (0x20): the FSS node's `+0x1C` bit 3.
+    pub engine_gated: bool,
+    /// The engine's inherit-visibility bit (0x200): the node's `+0x14` bit 9.
+    pub engine_inherits: bool,
+    /// The tree parent whose inherited visibility the engine multiplies, in
+    /// the concatenated FSS order; linked only for a following engine.
+    pub engine_parent: Option<usize>,
 }
 
 /// Renderer 5's authored terms, installed only for that renderer.

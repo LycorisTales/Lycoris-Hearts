@@ -1031,7 +1031,6 @@ pub(crate) fn decode(
                 ParticleVisibilityNode {
                     name: [0; 16],
                     parent: None,
-                    accepts_named_visibility: false,
                 },
             );
             tree_base += tree.nodes.len();
@@ -1060,7 +1059,6 @@ pub(crate) fn decode(
             visibility_nodes.push(ParticleVisibilityNode {
                 name,
                 parent: hierarchy.parents[index].map(|parent| tree_base + parent),
-                accepts_named_visibility: node.category() != 1 && node.node_type() != 23,
             });
         }
         let mut matrices: Vec<Option<NodeMatrices>> = vec![None; tree.nodes.len()];
@@ -1151,6 +1149,15 @@ pub(crate) fn decode(
             if parameters.clip_out.object_flags & parent_gate == parent_gate {
                 parameters.clip_out.parent_world = parent.map(|parent| transpose(&parent.world));
             }
+            // The engine's own visibility gate, inherit bit and parent, as
+            // tree creation gives them.
+            parameters.clip_out.engine_gated = node.attributes()? & 8 != 0;
+            parameters.clip_out.engine_inherits = node.authored_render_flags()? & 0x200 != 0;
+            parameters.clip_out.engine_parent = if parameters.follow_node {
+                hierarchy.parents[index].map(|parent| tree_base + parent)
+            } else {
+                None
+            };
             let (material, sequence, loop_mode) = if parameters.together {
                 (None, Vec::new(), fisp::LoopMode::Restart)
             } else {
@@ -1183,9 +1190,6 @@ pub(crate) fn decode(
                 }
             }
             names.push(name);
-            if parameters.together {
-                visibility_nodes[tree_base + index].accepts_named_visibility = false;
-            }
 
             let attributes = node.attributes()?;
             let camera_frame_flags = (if attributes & 0x10 != 0 { 0x80 } else { 0 })

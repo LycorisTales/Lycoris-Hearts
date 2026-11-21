@@ -64,8 +64,9 @@ fn item(bucket: u8, node: u32, sphere: Option<BoundingSphere>) -> DrawItem {
         two_sided: false,
         zmsk: Some(false),
         lit: false,
+        scissoring: false,
         second_pass: false,
-        sphere_map: false,
+        uv_source: UvSource::Stored,
         shadow: false,
         screen_locked: false,
         colour_sum: 0.0,
@@ -133,4 +134,13 @@ fn the_resolve_goes_after_receivers_and_before_casters() -> io::Result<()> {
     let order = list.paint_order([0.0; 3], DepthPolicy::default())?;
     assert_eq!(list.shadow_resolve_index(&order, &[0]), Some(1));
     Ok(())
+}
+
+#[test]
+fn only_the_two_sphere_shaders_generate_coordinates() {
+    assert!(UvSource::SphereVertexEye.sphere_map());
+    assert!(UvSource::SphereObjectEye.sphere_map());
+    assert!(!UvSource::Stored.sphere_map());
+    assert!(!UvSource::Block(vec![[0.25, 0.5]].into()).sphere_map());
+    assert_eq!(UvSource::default(), UvSource::Stored);
 }

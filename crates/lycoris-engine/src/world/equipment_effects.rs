@@ -178,11 +178,6 @@ impl<'a> FieldEffectHost<'a> {
     ) -> Self {
         Self { random, forms }
     }
-
-    /// Person 45's model byte as the last 2082 form wrote it.
-    pub(super) fn written_form(&self) -> Option<u8> {
-        self.forms.as_ref().and_then(|forms| forms.written)
-    }
 }
 
 impl SpecialEffectCollection {
@@ -1403,10 +1398,8 @@ impl super::World {
                 &mut host,
             )?;
         }
-        let written = host.written_form();
         self.session_seed.as_mut().unwrap().state = state;
         self.special_effects = Some(effects);
-        self.publish_person_form(written);
         Ok(())
     }
 }

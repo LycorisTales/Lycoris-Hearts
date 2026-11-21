@@ -12,6 +12,10 @@ pub const ACTION_KIND_COUNT: usize = 19;
 const KIND_STATUS: [u8; 19] = [
     0, 1, 5, 2, 13, 19, 6, 21, 20, 14, 16, 15, 18, 7, 11, 8, 9, 10, 12,
 ];
+/// Motion kinds that may turn: idle, guard, move, attack and magic charge.
+const fn motion_can_rotate(kind: u8) -> bool {
+    matches!(kind, 1 | 2 | 3 | 4 | 9)
+}
 const INTERRUPTS: [u32; 19] = [
     0x7ffff,
     (1 << 0) | (1 << 1) | (1 << 2) | (1 << 3),
@@ -198,13 +202,21 @@ pub enum ActionEffect {
     StopRotation,
     /// Expire the finite facing timer while retaining an AI turn request.
     FreezeRotation,
+    /// Turn smoothly to a yaw at the damage turn speed.
+    TurnToYaw(f32),
+    /// Set both rotate postures to the model's current facing, ending any
+    /// turn in progress.
+    SnapPosture,
     AddVolty(f32),
     AttackStarted {
         index: u8,
         special: bool,
     },
+    /// Every exit from the attack status, a chained attack included.
+    /// `chain_ended` is false when the next attack of the chain starts.
     AttackFinished {
         special: bool,
+        chain_ended: bool,
     },
     SetAttackParameter {
         motion: u8,
@@ -233,7 +245,6 @@ pub enum ActionEffect {
     },
     GrabStarted {
         victim: ActorId,
-        clear_own_ailment: bool,
     },
     GrabReleased {
         victim: ActorId,
@@ -334,6 +345,9 @@ pub struct ActionFrameFacts {
     pub grabbed_victim_struggle: f32,
     /// Whether the battle task has its conversation manager.
     pub conversation_manager: bool,
+    /// The model's motion counter is below zero: the motion is still blending in.
+    #[serde(default)]
+    pub motion_blending: bool,
 }
 impl Default for ActionFrameFacts {
     fn default() -> Self {
@@ -355,6 +369,7 @@ impl Default for ActionFrameFacts {
             grabbed_victim_pad_controlled: false,
             grabbed_victim_struggle: 0.0,
             conversation_manager: true,
+            motion_blending: false,
         }
     }
 }
@@ -476,6 +491,10 @@ pub struct ActionState {
     pub volty_cooldown: f32,
     pub revive_state: u8,
     pub special_pose: Option<u8>,
+    /// Mirrors the model's motion counter being below zero; the special pose
+    /// shows only while it is.
+    #[serde(default)]
+    pub motion_blending: bool,
     pub switched: bool,
     pub damage_side: u8,
     pub sudden_death: Vec<SuddenDeathTarget>,
@@ -569,6 +588,7 @@ impl ActionState {
             volty_cooldown: 0.0,
             revive_state: 0,
             special_pose: None,
+            motion_blending: false,
             switched: false,
             damage_side: 0xff,
             sudden_death: Vec::new(),
@@ -598,7 +618,9 @@ impl ActionState {
             6
         } else if self.guard_latch != 0 {
             5
-        } else if let Some(pose) = self.special_pose {
+        } else if let Some(pose) = self.special_pose
+            && self.motion_blending
+        {
             pose
         } else if self.kind == 0 && self.no_down_freeze {
             10
@@ -618,8 +640,10 @@ impl ActionState {
                 .get(usize::from(requested))
                 .is_some_and(|row| current < 19 && row & (1u32 << current) != 0)
     }
+    /// Turning needs a turnable motion; attacking, charging, casting and
+    /// praying keep the current facing.
     pub fn can_rotate(&self) -> bool {
-        matches!(self.kind, 1 | 2 | 3 | 4 | 9)
+        motion_can_rotate(self.kind) && !(13..=16).contains(&self.public_status())
     }
     pub fn can_volty_break(&self) -> bool {
         self.motion_attribute & 2 != 0 && self.volty_cooldown <= 0.0
@@ -762,8 +786,11 @@ impl ActionState {
     pub fn using_item_target(&self) -> Option<ActorId> {
         self.item.as_ref().and_then(|item| item.target)
     }
-    pub fn character_deleted(&mut self, deleted: ActorId) {
+    /// Returns the effects of stopping an approach on the deleted character.
+    pub fn character_deleted(&mut self, deleted: ActorId) -> Vec<ActionEffect> {
+        let mut effects = Vec::new();
         if self.attack_target == Some(deleted) {
+            self.stop_attack_move(false, &mut effects);
             self.attack_target = None;
         }
         self.rehit_locks.retain(|entry| entry.attacker != deleted);
@@ -784,6 +811,7 @@ impl ActionState {
                 tactic.target = None;
             }
         }
+        effects
     }
 
     fn change_kind(
@@ -793,20 +821,25 @@ impl ActionState {
         effects: &mut Vec<ActionEffect>,
     ) {
         let old = self.kind;
-        if old == 4 && new != 4 {
-            effects.push(ActionEffect::CheckSuddenDeath);
+        if old == 4 {
+            let special = !matches!(self.special_attack, 0 | 0xff);
+            if new != 4 {
+                effects.push(ActionEffect::CheckSuddenDeath);
+                self.attack_phase = 0;
+                self.rotation_time = -1.0;
+                self.attack_volty = false;
+                self.attack_target = None;
+                self.chain_step = 0;
+                self.chain_requested = false;
+                self.chain_volty = false;
+                self.combo_accept = false;
+                self.chain_prohibited = false;
+            }
+            // Each attack of a chain is judged and cleared on its own.
             effects.push(ActionEffect::AttackFinished {
-                special: !matches!(self.special_attack, 0 | 0xff),
+                special,
+                chain_ended: new != 4,
             });
-            self.attack_phase = 0;
-            self.rotation_time = -1.0;
-            self.attack_volty = false;
-            self.attack_target = None;
-            self.chain_step = 0;
-            self.chain_requested = false;
-            self.chain_volty = false;
-            self.combo_accept = false;
-            self.chain_prohibited = false;
             self.revenge_window = 0.0;
             if self.special_attack != 0xff {
                 self.special_attack = 0;
@@ -881,6 +914,9 @@ impl ActionState {
         } else {
             None
         };
+        if !motion_can_rotate(new) {
+            effects.push(ActionEffect::SnapPosture);
+        }
         self.criticaled = false;
     }
 
@@ -904,6 +940,63 @@ impl ActionState {
             action_kind: kind,
             compensation,
         });
+        true
+    }
+
+    /// Starts the ex-die motion. When it ends the action drops to kind 0,
+    /// and leaving kind 18 requests the character's deletion.
+    pub fn set_ex_die(&mut self, effects: &mut Vec<ActionEffect>) -> bool {
+        if !self.can_interrupt(18) {
+            return false;
+        }
+        self.priority_floor = Some(18);
+        self.pending_kind = Some(0);
+        effects.push(ActionEffect::MotionRequest {
+            motion: 19,
+            action_kind: 18,
+            compensation: 0.0,
+        });
+        true
+    }
+
+    /// Clears freeze bits; clearing the last one asks the motion to resume.
+    pub fn off_freeze_flag(&mut self, mask: u8) -> bool {
+        let old = self.freeze_flags;
+        self.freeze_flags &= !mask;
+        let released = old != 0 && self.freeze_flags == 0;
+        if released {
+            self.unfreeze_requested = true;
+        }
+        released
+    }
+
+    /// The damage clip on `side`, or on the other side when that one is
+    /// absent, with the down clip queued behind it when there is one.
+    fn set_damage_motion(
+        &mut self,
+        side: u8,
+        parameters: ActionParameters,
+        source: &impl ActionSource,
+        effects: &mut Vec<ActionEffect>,
+    ) -> bool {
+        let chosen = if source.motion_exists(16 + 50 * side) {
+            side
+        } else {
+            1 - side
+        };
+        if !self.start_motion(16, 16 + 50 * chosen, 0.0, parameters, source, effects) {
+            return false;
+        }
+        self.damage_side = chosen;
+        self.pending_kind = Some(17);
+        self.no_down_freeze = !source.motion_exists(17 + 50 * chosen);
+        if !self.no_down_freeze {
+            effects.push(ActionEffect::QueueMotion {
+                motion: 17 + 50 * chosen,
+                action_kind: 17,
+                compensation: source.compensation_frame(16, 17),
+            });
+        }
         true
     }
 
@@ -1136,35 +1229,24 @@ impl ActionState {
         if !magnitude.is_finite() || side > 1 {
             return Err(invalid("damage-motion arguments invalid"));
         }
+        // Every request ends fake death, even a refused one.
+        self.fake_death = false;
         if magnitude == 0.0 && self.public_status() == 9 {
             return Err(refused("zero launch cannot interrupt damage"));
         }
         let mut effects = Vec::new();
-        let chosen = if source.motion_exists(16 + 50 * side) {
-            side
-        } else {
-            1 - side
-        };
-        let started =
-            self.start_motion(16, 16 + 50 * chosen, 0.0, parameters, source, &mut effects);
-        if !started && !force_fall {
+        if !self.set_damage_motion(side, parameters, source, &mut effects) && !force_fall {
             return Err(refused("damage source motion unavailable"));
-        }
-        if started {
-            self.damage_side = chosen;
-            self.pending_kind = Some(17);
-            self.no_down_freeze = !source.motion_exists(17 + 50 * chosen);
-            if !self.no_down_freeze {
-                effects.push(ActionEffect::QueueMotion {
-                    motion: 17 + 50 * chosen,
-                    action_kind: 17,
-                    compensation: source.compensation_frame(16, 17),
-                });
-            }
         }
         self.stop_attack_move(true, &mut effects);
         Ok(effects)
     }
+    /// A spoil that killed: the ex-die clip when the character has one,
+    /// whether or not it starts; otherwise the dying process starts and the
+    /// damage clip plays, or the dying wait is cut to its last tick when the
+    /// clip cannot start. Every such death ends fake death and stops the
+    /// attack move. The World gives a body without the ex-die clip its facing
+    /// and knock-back first.
     pub fn do_damage_spoil_reaction(
         &mut self,
         parameters: ActionParameters,
@@ -1174,23 +1256,22 @@ impl ActionState {
             return Ok(Vec::new());
         }
         let mut effects = Vec::new();
-        if source.motion_exists(19)
-            && self.start_motion(18, 19, 0.0, parameters, source, &mut effects)
-        {
-            self.stop_attack_move(true, &mut effects);
-            return Ok(effects);
-        }
-        if self.dying_stage == 0 {
-            self.dying_stage = 1;
-        }
-        match self.do_damage_motion_only(0.0, 0, false, parameters, source) {
-            Ok(motion) => effects.extend(motion),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+        if source.motion_exists(19) {
+            // A refused ex-die motion does not fall back to the damage fall.
+            self.set_ex_die(&mut effects);
+        } else {
+            if self.dying_stage == 0 {
+                self.dying_stage = 1;
+            }
+            if !self.set_damage_motion(0, parameters, source, &mut effects)
+                && matches!(self.dying_stage, 1 | 2)
+            {
                 self.dying_stage = 2;
                 self.dying_time = 1.0;
             }
-            Err(error) => return Err(error),
         }
+        self.fake_death = false;
+        self.stop_attack_move(true, &mut effects);
         Ok(effects)
     }
     pub fn do_provoke(
@@ -1428,6 +1509,7 @@ impl ActionState {
                 if !self.start_motion(4, motion, -1.0, parameters, source, &mut effects) {
                     return Err(refused("attack motion refused"));
                 }
+                effects.push(ActionEffect::SnapPosture);
             } else {
                 self.attack_target = target;
                 if self.attack_not_move == 0 {
@@ -1488,20 +1570,17 @@ impl ActionState {
         &mut self,
         target: Option<ActorId>,
         parameters: ActionParameters,
-        source: &impl ActionSource,
+        _source: &impl ActionSource,
     ) -> io::Result<Vec<ActionEffect>> {
-        if self.item_state != 0
-            || self.backstep_state != 0
-            || !self.can_interrupt(6)
-            || !source.motion_exists(10)
-        {
+        // The turn toward the target starts in the next process; a missing
+        // back-step motion ends the step there.
+        if self.attack_phase != 0 || self.item_state != 0 || !self.can_interrupt(6) {
             return Err(refused("back step unavailable"));
         }
         let mut effects = Vec::new();
         self.stop_attack_move(false, &mut effects);
-        self.backstep_state = 1;
         self.attack_target = target;
-        self.rotation_time = f32::MAX;
+        self.backstep_state = 1;
         let _ = parameters;
         Ok(effects)
     }
@@ -1694,10 +1773,7 @@ impl ActionState {
             victim,
             remaining: if victim_pad_controlled { 30.0 } else { 120.0 },
         });
-        Ok(vec![ActionEffect::GrabStarted {
-            victim,
-            clear_own_ailment: true,
-        }])
+        Ok(vec![ActionEffect::GrabStarted { victim }])
     }
 
     pub fn stop_attack_move(&mut self, force: bool, effects: &mut Vec<ActionEffect>) {
@@ -1715,9 +1791,18 @@ impl ActionState {
             effects.push(ActionEffect::StopMovement);
         }
         if force {
-            self.item_state = 0;
+            // A forced stop also ends an item or back-step turn and drops its target.
+            if self.item_state != 0 {
+                self.item_state = 0;
+                self.rotation_time = -1.0;
+                self.attack_target = None;
+            }
             self.item = None;
-            self.backstep_state = 0;
+            if self.backstep_state != 0 {
+                self.backstep_state = 0;
+                self.rotation_time = -1.0;
+                self.attack_target = None;
+            }
         }
     }
 
@@ -1756,7 +1841,7 @@ impl ActionState {
         random: &mut EngineRandom,
     ) -> io::Result<Vec<ActionEffect>> {
         let mut effects = self.advance_before_colour(facts, parameters, source, random)?;
-        effects.extend(self.advance_after_colour(facts, parameters, source)?);
+        effects.extend(self.advance_after_colour(facts, parameters)?);
         Ok(effects)
     }
     pub fn advance_before_colour(
@@ -1938,20 +2023,25 @@ impl ActionState {
             if self.rotation_time < 0.0 {
                 effects.push(ActionEffect::FreezeRotation);
                 self.rotation_time = 0.0;
-            } else if self.rotation_time > 0.0
-                && let Some(target) = self.attack_target
-            {
-                effects.push(ActionEffect::RotateTo {
-                    target,
-                    frames: self.rotation_time,
-                });
+            } else if self.rotation_time > 0.0 {
+                // The timer runs down even with no target to face.
+                if let Some(target) = self.attack_target {
+                    effects.push(ActionEffect::RotateTo {
+                        target,
+                        frames: self.rotation_time,
+                    });
+                }
                 if self.rotation_time != f32::MAX {
-                    self.rotation_time -= facts.delta;
-                    if self.rotation_time <= 0.0 {
-                        self.rotation_time = -1.0;
-                    }
+                    self.rotation_time =
+                        crate::camera_runtime::r5900::sub(self.rotation_time, facts.delta);
+                }
+                if self.rotation_time <= 0.0 {
+                    self.rotation_time = -1.0;
                 }
             }
+        } else {
+            // A damaged body turns toward its damage yaw instead of its target.
+            effects.push(ActionEffect::TurnToYaw(self.damage_yaw));
         }
         if self.public_status() == 10 {
             self.down_time += facts.delta;
@@ -2031,13 +2121,12 @@ impl ActionState {
         &mut self,
         facts: ActionFrameFacts,
         parameters: ActionParameters,
-        source: &impl ActionSource,
     ) -> io::Result<Vec<ActionEffect>> {
         let mut effects = self.advance_tactics_after_colour(facts, parameters)?;
         if facts.attach_status >= 4 {
             self.advance_full_volty_cooldown(facts.delta)?;
         }
-        effects.extend(self.advance_revival_tail(facts, parameters, source)?);
+        effects.extend(self.advance_revival_tail(facts)?);
         Ok(effects)
     }
     /// The World executes actual tactics/formation effects before the aura
@@ -2074,8 +2163,6 @@ impl ActionState {
     pub(crate) fn advance_revival_tail(
         &mut self,
         facts: ActionFrameFacts,
-        parameters: ActionParameters,
-        source: &impl ActionSource,
     ) -> io::Result<Vec<ActionEffect>> {
         let mut effects = Vec::new();
         if facts.attach_status < 4 {
@@ -2084,19 +2171,24 @@ impl ActionState {
         if self.revive_state == 1 && facts.model_ready {
             self.revive_state = 2;
             effects.push(ActionEffect::Revive { fraction: 0.2 });
-        } else if self.revive_state == 2 && !facts.revive_colour_working {
+        }
+        // The end check follows in the same frame, and state 1 without a
+        // loaded model reaches it as well.
+        if matches!(self.revive_state, 1 | 2) && !facts.revive_colour_working {
             self.revive_state = 0;
             self.status_invincibility &= !4;
             effects.push(ActionEffect::ReviveFinished);
         }
-        if !parameters.live && self.dying_stage < 2 && self.public_status() == 1 {
-            match self.do_damage_motion_only(0.0, 1, false, parameters, source) {
-                Ok(motion) => effects.extend(motion),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                Err(error) => return Err(error),
-            }
+        // The special pose ends once the motion has finished blending in.
+        self.motion_blending = facts.motion_blending;
+        if self.special_pose.is_some() && !self.motion_blending {
+            self.special_pose = None;
         }
         Ok(effects)
+    }
+    /// Dead, short of the dying wait, and standing idle.
+    pub fn dead_stander(&self, parameters: ActionParameters) -> bool {
+        !parameters.live && self.dying_stage < 2 && self.public_status() == 1
     }
     fn approach_failed(&mut self, facts: ActionFrameFacts) -> bool {
         if !self.hero {

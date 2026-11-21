@@ -241,6 +241,58 @@ fn map_owner_checkpoint_restores_all_mutable_fields_and_charges_their_heaps() ->
 }
 
 #[test]
+fn object_visibility_writes_survive_a_checkpoint() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
+    world
+        .map
+        .object_visibility
+        .record(MAP_A, 3, false, 0.0, true)?;
+    world.map.object_visibility.advance_stage();
+    world
+        .map
+        .object_visibility
+        .record(MAP_A, 5, true, 1.0, false)?;
+    let saved = WorldState::capture(&world);
+    world.map.object_visibility.clear_writes();
+    saved.restore(&mut world)?;
+    let state = &world.map.object_visibility;
+    assert_eq!(state.writes_for(MAP_A).len(), 2);
+    assert_eq!(state.stage(), 1);
+    let named = state.explicit(MAP_A, 3, false).copied();
+    assert_eq!(
+        named.map(|write| (write.value, write.latch, write.stage)),
+        Some((0.0, true, 0))
+    );
+    assert!(state.explicit(MAP_A, 5, true).is_some());
+    Ok(())
+}
+
+#[test]
+fn lod_members_survive_a_checkpoint() -> io::Result<()> {
+    use lycoris_engine::lod::{LodGroup, LodMembers};
+    let groups = [LodGroup {
+        node_index: 1,
+        point: [0.0, 0.0, 1000.0],
+        ranges: vec![(0.5, 1.0), (0.0, 0.5)],
+        levels: vec![vec![2], vec![3]],
+        never_shown: vec![4],
+    }];
+    let mut members = LodMembers::new(9, &groups)?;
+    members.run(&groups, Some(&lycoris_engine::dynamics::IDENTITY), None)?;
+    assert_eq!(members.hidden_nodes(), [3, 4]);
+    let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
+    world.map.lod_members.insert(MAP_A, members.clone());
+    let saved = WorldState::capture(&world);
+    let empty = WorldState::capture(&World::new(GameBuild::Debug, PlaybackPolicy::default()));
+    assert!(saved.retained_bytes() > empty.retained_bytes());
+    world.map.lod_members.clear();
+    saved.restore(&mut world)?;
+    assert_eq!(world.map.lod_members.get(&MAP_A), Some(&members));
+    assert_eq!(world.map.lod_members.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn replays_to_either_side_of_a_map_change_keep_map_assets_state_digest_and_generation_together()
 -> io::Result<()> {
     let mut session = changing_session()?;

@@ -42,6 +42,35 @@ pub(super) struct KeptSphere {
     pub(super) radius: f32,
 }
 
+/// The kicker's culling inputs for map objects this Run: the main camera's
+/// frustum planes and the occluder list over every attached tree.
+pub(super) struct ObjectCulling {
+    planes: FrustumPlanes,
+    camera: OcclusionCamera,
+    listed: Vec<ListedOccluder>,
+    nearest: f32,
+}
+
+impl ObjectCulling {
+    /// View-frustum culling of the authored sphere through the object's
+    /// world, then occlusion culling for a sphere the frustum kept. None: the
+    /// sphere's arithmetic failed.
+    pub(super) fn classify(&self, world: &Matrix, centre: [f32; 3], radius: f32) -> Option<bool> {
+        use lycoris_core::frustum::SphereFrustumClass;
+        let (centre, radius) = lycoris_core::frustum::world_sphere(world, centre, radius).ok()?;
+        Some(match self.planes.classify_sphere(centre, radius).ok()? {
+            SphereFrustumClass::Outside => true,
+            _ => hidden(&self.listed, self.nearest, &self.camera, centre, radius),
+        })
+    }
+
+    /// Whether the object is culled; a sphere whose arithmetic fails is kept,
+    /// as the clip-out walk keeps it.
+    pub(super) fn culled(&self, world: &Matrix, centre: [f32; 3], radius: f32) -> bool {
+        self.classify(world, centre, radius).unwrap_or(false)
+    }
+}
+
 /// One attached map scene's occluders at one Root shift.
 #[derive(Debug, Clone)]
 pub(crate) struct OccluderCacheEntry {
@@ -233,6 +262,132 @@ impl World {
         }
         Ok(occluders)
     }
+
+    /// The kicker's culling for map objects: the view frustum's planes (the
+    /// frame's camera matrix planes as `clip_out_planes`) and the occluder
+    /// list (built over every attached tree's occluders in slot order). None
+    /// without a main camera.
+    pub(super) fn object_culling(&self, assets: &mut dyn EventAssets) -> Option<ObjectCulling> {
+        let planes = self.clip_out_planes()?;
+        let frame = self.camera_system.frame?;
+        let shift = self.map.root_position_before_animation();
+        let maps: Vec<(usize, u32)> = self
+            .map
+            .slots
+            .slots()
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, entry)| entry.resource.map(|resource| (slot, resource.map)))
+            .collect();
+        let mut occluders = Vec::new();
+        for (slot, map) in maps {
+            if let Ok(Some(package)) = assets.map_scene_package(map) {
+                tree_occluders(&package, shift.filter(|_| slot == 0), &mut occluders);
+            }
+        }
+        let (low, high) = self.shown_window(frame.viewport_290, frame.viewport_2a0);
+        let camera = OcclusionCamera::new(&frame.world, low, high, frame.scale_x);
+        let (listed, nearest) = make_occluder_list(&occluders, &camera);
+        Some(ObjectCulling {
+            planes,
+            camera,
+            listed,
+            nearest,
+        })
+    }
+
+    /// The displayed map's first-tree node worlds at this Run's frame, from a
+    /// copy of the pose state so the map's own retained channels stay put.
+    pub(super) fn map_tree0_node_worlds(
+        &self,
+        assets: &mut dyn EventAssets,
+        map: u32,
+    ) -> Option<Vec<Option<Matrix>>> {
+        let mut scratch = self.map.background_pose.clone();
+        let frame = self.map.animation.evaluated_frame();
+        let day = self.map.background_phase().ok()?;
+        assets
+            .background_node_worlds(
+                map,
+                frame,
+                day,
+                &self.map.object_animation.frames,
+                &mut scratch,
+            )
+            .ok()
+            .flatten()
+    }
+
+    /// The culled bit (0x10) of each map wave owner's mesh. Without a main
+    /// camera the walk never starts. A mesh with `flags & 0x49`, and one whose
+    /// world or sphere cannot be made, keeps its bit; an instanced mesh runs
+    /// while hidden, so its bit is never read. The world is the displayed
+    /// map's animated first-tree world, else the authored one with slot 0's
+    /// background Root position on its Root.
+    pub(super) fn cull_map_wave_owners(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        planes: Option<&FrustumPlanes>,
+    ) {
+        if planes.is_none() {
+            return;
+        }
+        let Some(pack) = self.map.object_display.pack.clone() else {
+            return;
+        };
+        let owners = &pack.waves.owners;
+        if owners.iter().all(|owner| owner.instanced) {
+            return;
+        }
+        let Some(culling) = self.object_culling(assets) else {
+            return;
+        };
+        let map = pack.map;
+        let flags = self.map_wave_flags(assets, &pack);
+        let animated = if self.map.displayed == Some(map) {
+            self.map_tree0_node_worlds(assets, map)
+        } else {
+            None
+        };
+        let slot0 = self.map.slots.slots()[0]
+            .resource
+            .map(|resource| resource.map);
+        let shift = self
+            .map
+            .root_position_before_animation()
+            .filter(|_| slot0 == Some(map));
+        let culled = &mut self.map.object_display.wave_culled;
+        culled.resize(owners.len(), false);
+        for (index, owner) in owners.iter().enumerate() {
+            if owner.instanced || flags.get(index).is_some_and(|bits| bits & 0x49 != 0) {
+                continue;
+            }
+            let animated_world = animated
+                .as_ref()
+                .filter(|_| owner.tree == 0)
+                .and_then(|worlds| worlds.get(owner.mesh.node).copied().flatten());
+            let world = match animated_world {
+                Some(world) => world,
+                None => {
+                    let Some(mut world) = owner.static_world else {
+                        continue;
+                    };
+                    if let Some(shift) = shift
+                        .filter(|shift| Some(shift.node) == owner.root.map(|root| root as usize))
+                    {
+                        for (row, value) in world.iter_mut().zip(shift.position) {
+                            row[3] += value;
+                        }
+                    }
+                    world
+                }
+            };
+            let (centre, radius) = owner.sphere;
+            if let Some(bit) = culling.classify(&world, centre, radius) {
+                culled[index] = bit;
+            }
+        }
+    }
 }
 
 /// The tree build's occluders of one package, in tree order.
@@ -299,7 +454,7 @@ fn plane_shape(package: &[u8], node: &ssf::Node<'_>) -> Option<(f32, f32, bool)>
 
 /// The hierarchy matrix down the node's parent chain from its tree's Root,
 /// with every node's authored channels.
-pub(super) fn node_world(
+pub(crate) fn node_world(
     tree: &ssf::Tree<'_>,
     parents: &[Option<usize>],
     index: usize,

@@ -1206,7 +1206,9 @@ pub fn check_at(
                     let slope = 0.75 - 2. * x.abs() - y;
                     let inside = bottom > 0.06 && slope > 0.06;
                     let outside = bottom < -0.06 || slope < -0.06;
-                    if case == 8 && !inside && !outside {
+                    // Cases 8 and 9 differ inside and out, so an edge pixel's
+                    // samples may take either value.
+                    if matches!(case, 8 | 9) && !inside && !outside {
                         return true;
                     }
                     let expected = if inside {

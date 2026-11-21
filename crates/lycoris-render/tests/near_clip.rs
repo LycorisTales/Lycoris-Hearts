@@ -15,6 +15,7 @@ fn engine(near_z: f32, screen_scales: Option<[f32; 2]>) -> ClipPolicy {
     ClipPolicy::EngineFrustum {
         near_z,
         screen_scales,
+        scissor_depth: None,
     }
 }
 
@@ -26,6 +27,7 @@ fn one_record(vertices: usize, indices: usize) -> [ClipRecord; 1] {
         index_base: 0,
         index_count: indices,
         skip: false,
+        scissoring: false,
         rows: IDENTITY_ROWS,
     }]
 }
@@ -186,6 +188,68 @@ fn the_side_bands_accept_0_999_and_reject_1_001_on_x_and_on_y() -> io::Result<()
 }
 
 // ---------------------------------------------------------------------------
+// Scissoring records
+// ---------------------------------------------------------------------------
+
+/// One triangle per row, each corner's z its view depth under
+/// [`IDENTITY_ROWS`]: a band failure inside a scissor depth of 10, the same
+/// beyond it and on its edge, a corner behind the eye with the rest beyond
+/// it, a triangle wholly nearer than a near plane of 1, a corner behind the
+/// eye with the rest inside, and a wholly visible triangle.
+const SCISSOR_CASES: [[[f32; 3]; 3]; 7] = [
+    [[6., 0., 5.], [0., 0., 5.], [0., 1., 5.]],
+    [[21., 0., 20.], [0., 0., 20.], [0., 1., 20.]],
+    [[11., 0., 10.], [0., 0., 10.], [0., 1., 10.]],
+    [[0., 0., -5.], [0., 0., 20.], [1., 0., 20.]],
+    [[0., 0., 0.5], [0.1, 0., 0.5], [0., 0.1, 0.5]],
+    [[0., 0., -5.], [0., 0., 5.], [1., 0., 5.]],
+    [[1., 0., 5.], [0., 0., 5.], [0., 1., 5.]],
+];
+
+#[test]
+fn scissoring_rescues_only_triangles_with_a_corner_inside_the_scissor_depth() -> io::Result<()> {
+    let corners = SCISSOR_CASES.len() * 3;
+    let positions: Vec<[f32; 3]> = SCISSOR_CASES.iter().flatten().copied().collect();
+    let once: Vec<u32> = (0..corners as u32).collect();
+    let indices = [once.as_slice(), once.as_slice()].concat();
+    let record = |index_base: usize, scissoring: bool| ClipRecord {
+        vertex_base: 0,
+        vertex_count: corners,
+        index_base,
+        index_count: corners,
+        skip: false,
+        scissoring,
+        rows: IDENTITY_ROWS,
+    };
+    let records = [record(0, true), record(corners, false)];
+    // sx = sy = 2045 makes the band |coord| <= z.
+    let policy = |scissor_depth| ClipPolicy::EngineFrustum {
+        near_z: 1.0,
+        screen_scales: Some([CLIP_HALF_WIDTH, CLIP_HALF_WIDTH]),
+        scissor_depth,
+    };
+    let triangle = |case: u32| [3 * case, 3 * case + 1, 3 * case + 2];
+
+    let result = run(&policy(Some(10.0)), &positions, &indices, &records)?;
+    assert_eq!(
+        result.kept(&records[0], 0),
+        [triangle(0), triangle(5), triangle(6)].concat()
+    );
+    assert_eq!(result.diagnostics[0].rejected_triangles, 4);
+    // A plain record still drops every failing triangle whole.
+    assert_eq!(result.kept(&records[1], 1), triangle(6));
+    assert_eq!(result.diagnostics[1].rejected_triangles, 6);
+
+    // Without a scissor depth the scissoring record does too.
+    let result = run(&policy(None), &positions, &indices, &records)?;
+    assert_eq!(result.kept(&records[0], 0), triangle(6));
+    assert_eq!(result.kept(&records[1], 1), triangle(6));
+
+    assert!(run(&policy(Some(f32::NAN)), &positions, &indices, &records).is_err());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
 // Cross-record references and error paths
 // ---------------------------------------------------------------------------
 
@@ -242,6 +306,7 @@ fn clip_and_compact_produces_one_contiguous_run_per_record() -> io::Result<()> {
             index_base: 0,
             index_count: 3,
             skip: false,
+            scissoring: false,
             rows: IDENTITY_ROWS,
         },
         ClipRecord {
@@ -250,6 +315,7 @@ fn clip_and_compact_produces_one_contiguous_run_per_record() -> io::Result<()> {
             index_base: 3,
             index_count: 3,
             skip: false,
+            scissoring: false,
             rows: IDENTITY_ROWS,
         },
     ];
@@ -344,6 +410,7 @@ fn scene(rng: &mut XorShift32) -> Scene {
             index_base,
             index_count: triangles * 3,
             skip: rng.below(8) == 0,
+            scissoring: false,
             rows: [
                 [rng.unit(), rng.unit(), rng.unit(), rng.unit()],
                 [rng.unit(), rng.unit(), rng.unit(), rng.unit()],

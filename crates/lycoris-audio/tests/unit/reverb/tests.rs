@@ -246,7 +246,8 @@ fn scalar_network_stages_cross_channel_reflections_and_both_allpass_writes() {
     // Independently calculated from the annotated transfer function:
     // injection−1000; SAME−150; DIFF−200 (opposite source16, not0);
     // comb1000; APF1stored800/out800; APF2stored900/out250.
-    assert_eq!(core.network(0, 1000), 250);
+    let sites = core.sites(0);
+    assert_eq!(core.network(0, 1000, &sites), 250);
     for (offset, expected) in [(4, -150), (8, -200), (28, 800), (36, 900)] {
         assert_eq!(
             core.read(offset),
@@ -346,4 +347,304 @@ fn hall_scalar_impulse_matches_independent_48000_sample_integer_oracle() {
         hash.finish_hex(),
         "e31c5599ff17b890000000000000000000000000000000000000000000000000"
     );
+}
+
+/// Deterministic xorshift test noise.
+struct Noise(u64);
+
+impl Noise {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    /// Bus sums, including the extremes the input clamp saturates.
+    fn input(&mut self) -> i32 {
+        match self.next() % 16 {
+            0 => i32::MAX,
+            1 => i32::MIN,
+            2 => 0,
+            _ => (self.next() as i32) >> (self.next() % 24),
+        }
+    }
+    fn halfword(&mut self) -> i16 {
+        self.next() as i16
+    }
+}
+
+// The effect path before reduced addressing and zero-tap skipping, kept to
+// pin the rewritten one to the same samples and state.
+
+fn reference_index(core: &ReverbCore, offset: i64) -> usize {
+    let count = core.profile.presets[usize::from(core.mode)].work_halfwords;
+    let relative = ((core.samples >> 1) % count as u64) as i64;
+    core.memory.len() - count + (relative + offset).rem_euclid(count as i64) as usize
+}
+
+fn reference_read(core: &ReverbCore, offset: i64) -> i64 {
+    i64::from(core.memory[reference_index(core, offset)])
+}
+
+fn reference_convolution(history: &[i16; HISTORY], next: usize, upsample: bool) -> i16 {
+    let start = next.wrapping_sub(FILTER.len()) & (HISTORY - 1);
+    let sum: i64 = FILTER
+        .iter()
+        .enumerate()
+        .map(|(tap, coefficient)| {
+            let coefficient = if upsample {
+                (i32::from(*coefficient) * 2).clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+            } else {
+                i32::from(*coefficient)
+            };
+            i64::from(history[(start + tap) & (HISTORY - 1)]) * i64::from(coefficient)
+        })
+        .sum();
+    saturate(sum >> 15)
+}
+
+/// The network's reads, returned with its four pending writes.
+fn reference_network_reads(
+    core: &ReverbCore,
+    lane: usize,
+    filtered: i16,
+) -> ([(usize, i16); 4], i64) {
+    let gain = |index: usize| core.parameters[index] as i16;
+    let input = q15(i64::from(filtered), gain(30 + lane));
+    let mut writes = [(0, 0); 4];
+    for (reflection, (destination, source)) in
+        [(10 + lane, 16 + lane), (18 + lane, 24 + (lane ^ 1))]
+            .into_iter()
+            .enumerate()
+    {
+        let previous = reference_read(core, i64::from(core.parameters[destination]) * 4 - 1);
+        let reflected = q15(
+            reference_read(core, i64::from(core.parameters[source]) * 4),
+            gain(7),
+        );
+        let blended = previous + q15(input + reflected - previous, gain(2));
+        writes[reflection] = (
+            reference_index(core, i64::from(core.parameters[destination]) * 4),
+            saturate(blended),
+        );
+    }
+    let mut signal: i64 = [12, 14, 20, 22]
+        .into_iter()
+        .enumerate()
+        .map(|(tap, base)| {
+            q15(
+                reference_read(core, i64::from(core.parameters[base + lane]) * 4),
+                gain(3 + tap),
+            )
+        })
+        .sum();
+    for stage in 0..2 {
+        let destination = core.parameters[26 + stage * 2 + lane];
+        let delayed = reference_read(
+            core,
+            (i64::from(destination) - i64::from(core.parameters[stage])) * 4,
+        );
+        let stored = signal - q15(delayed, gain(8 + stage));
+        signal = delayed + q15(stored, gain(8 + stage));
+        writes[2 + stage] = (
+            reference_index(core, i64::from(destination) * 4),
+            saturate(stored),
+        );
+    }
+    (writes, signal)
+}
+
+fn reference_process(core: &mut ReverbCore, input: [i32; 2]) -> [i32; 2] {
+    let position = usize::from(core.history_position);
+    for (lane, sample) in input.into_iter().enumerate() {
+        core.input_history[lane][position] = saturate(sample as i64);
+    }
+    let lane = (core.samples & 1) as usize;
+    let filtered = reference_convolution(&core.input_history[lane], position, false);
+    let (writes, signal) = reference_network_reads(core, lane, filtered);
+    if core.write_enabled {
+        for (index, value) in writes {
+            core.memory[index] = value;
+        }
+    }
+    core.output_history[lane][position] = saturate(signal);
+    core.output_history[lane ^ 1][position] = 0;
+    core.samples = core.samples.wrapping_add(1);
+    core.history_position = ((position + 1) & (HISTORY - 1)) as u8;
+    std::array::from_fn(|lane| {
+        let filtered = reference_convolution(
+            &core.output_history[lane],
+            usize::from(core.history_position),
+            true,
+        );
+        q15(i64::from(filtered), core.levels[lane]) as i32
+    })
+}
+
+fn assert_same_state(left: &ReverbCore, right: &ReverbCore) {
+    assert_eq!(
+        (left.core, left.mode, left.delay, left.feedback),
+        (right.core, right.mode, right.delay, right.feedback)
+    );
+    assert_eq!(
+        (left.write_enabled, left.samples, left.history_position),
+        (right.write_enabled, right.samples, right.history_position)
+    );
+    assert_eq!(left.parameters, right.parameters);
+    assert_eq!(left.levels, right.levels);
+    assert!(left.memory == right.memory, "work RAM differs");
+    assert_eq!(left.input_history, right.input_history);
+    assert_eq!(left.output_history, right.output_history);
+}
+
+/// Runs the reference, `process` and `process_with` side by side; every
+/// output sample and the whole core state must agree.
+fn drive(cores: &mut [ReverbCore; 3], noise: &mut Noise, samples: usize) {
+    let taps = cores[2].taps();
+    for time in 0..samples {
+        let input = [noise.input(), noise.input()];
+        let expected = reference_process(&mut cores[0], input);
+        assert_eq!(cores[1].process(input), expected, "sample {time}");
+        assert_eq!(
+            cores[2].process_with(&taps, input),
+            expected,
+            "sample {time}"
+        );
+    }
+    assert_same_state(&cores[1], &cores[0]);
+    assert_same_state(&cores[2], &cores[0]);
+}
+
+fn apply_all(cores: &mut [ReverbCore; 3], write: EffectWrite) {
+    let applied = cores.each_mut().map(|core| core.apply(write).is_ok());
+    assert!(applied.iter().all(|ok| *ok == applied[0]), "{write:?}");
+}
+
+#[test]
+fn nonzero_tap_filters_match_the_full_39_tap_sums() {
+    let mut noise = Noise(0x9e37_79b9_7f4a_7c15);
+    assert_eq!(INPUT_FILTER[10], (19, 16384));
+    assert_eq!(
+        UPSAMPLE_FILTER[10],
+        (19, 32767),
+        "the doubled centre saturates"
+    );
+    for round in 0..64 {
+        let mut history = [0i16; HISTORY];
+        for (index, sample) in history.iter_mut().enumerate() {
+            *sample = match round % 4 {
+                0 => i16::MAX,
+                1 => i16::MIN,
+                2 if index.is_multiple_of(2) => i16::MAX,
+                2 => i16::MIN,
+                _ => noise.halfword(),
+            };
+        }
+        for next in 0..HISTORY {
+            for upsample in [false, true] {
+                assert_eq!(
+                    convolution(&history, next, upsample),
+                    reference_convolution(&history, next, upsample),
+                    "round {round} next {next} upsample {upsample}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn reduced_addressing_matches_the_unreduced_network_in_every_mode() -> io::Result<()> {
+    let mut noise = Noise(0x2545_f491_4f6c_dd1d);
+    let embedded = Arc::new(QualifiedReverbProfile::usa_libsd()?);
+    // Offsets far past the area and below zero after a stage delay, an area
+    // of one word, and one as large as the work RAM.
+    let mut wild = (*embedded).clone();
+    for preset in &mut wild.presets {
+        for parameter in &mut preset.parameters {
+            *parameter = noise.next() as u16;
+        }
+    }
+    wild.presets[3].work_halfwords = 1;
+    wild.presets[4].work_halfwords = MAX_WORK_HALFWORDS;
+    for (effect, core) in [(embedded, 0), (Arc::new(wild), 1), (profile(), 0)] {
+        for mode in 0..MODE_COUNT as u32 {
+            for (delay, feedback) in [(0, 0), (0x7f, 127), (u32::MAX, 0xffff)] {
+                if !matches!(mode, 7 | 8) && delay != 0 {
+                    continue;
+                }
+                let mut start = ReverbCore::new(effect.clone(), core)?;
+                start.apply(EffectWrite::SetEffectAttr {
+                    mode,
+                    depth: [noise.halfword(), noise.halfword()],
+                    delay,
+                    feedback,
+                })?;
+                start.apply(EffectWrite::Enable(true))?;
+                for word in &mut start.memory {
+                    *word = noise.halfword();
+                }
+                for history in start
+                    .input_history
+                    .iter_mut()
+                    .chain(&mut start.output_history)
+                {
+                    for sample in history {
+                        *sample = noise.halfword();
+                    }
+                }
+                start.history_position = (noise.next() % HISTORY as u64) as u8;
+                // Start just before the position wraps the area, or before
+                // the sample counter itself wraps.
+                let count = effect.presets[mode as usize].work_halfwords as u64;
+                start.samples = match noise.next() % 3 {
+                    0 => u64::MAX - 300,
+                    _ => (count * 2 * (noise.next() % 64 + 1)).wrapping_sub(300),
+                };
+                let mut cores = [start.clone(), start.clone(), start];
+                drive(&mut cores, &mut noise, 900);
+                let other = (mode + 3) % MODE_COUNT as u32;
+                for write in [
+                    EffectWrite::SetEffectAttr {
+                        mode: mode | 0x100,
+                        depth: [noise.halfword(), noise.halfword()],
+                        delay: noise.next() as u32,
+                        feedback: noise.next() as u32,
+                    },
+                    EffectWrite::Enable(false),
+                    EffectWrite::SetEffectAttr {
+                        mode: other,
+                        depth: [noise.halfword(), noise.halfword()],
+                        delay,
+                        feedback,
+                    },
+                    EffectWrite::Enable(true),
+                    EffectWrite::ClearWorkRange {
+                        offset: (noise.next() % 40_000) as u32,
+                        halfwords: (noise.next() % 9_000) as u32,
+                    },
+                    EffectWrite::ClearWorkRange {
+                        offset: 49_000,
+                        halfwords: 500,
+                    },
+                    EffectWrite::OutputLevel([noise.halfword(), noise.halfword()]),
+                    EffectWrite::ClearWorkArea {
+                        mode: (noise.next() % 10) as u8,
+                    },
+                    EffectWrite::SetEffectAttr {
+                        mode,
+                        depth: [noise.halfword(), noise.halfword()],
+                        delay,
+                        feedback,
+                    },
+                ] {
+                    apply_all(&mut cores, write);
+                    drive(&mut cores, &mut noise, 300);
+                }
+                let digests = cores.each_ref().map(digest);
+                assert_eq!(digests[1], digests[0], "mode {mode} delay {delay:#x}");
+                assert_eq!(digests[2], digests[0], "mode {mode} delay {delay:#x}");
+            }
+        }
+    }
+    Ok(())
 }

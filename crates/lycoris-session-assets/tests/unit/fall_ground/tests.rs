@@ -73,6 +73,8 @@ fn frame() -> GroundFrame {
         objects: Vec::new(),
         visibility: Default::default(),
         landscape_visibility: Default::default(),
+        object_visibility: Default::default(),
+        object_rates: Vec::new(),
     }
 }
 fn assets() -> io::Result<SourceAssets> {
@@ -130,6 +132,7 @@ fn install_geometry(assets: &mut SourceAssets, map: u32) -> io::Result<()> {
         .iter()
         .map(landscape::GroupState::from_authored)
         .collect::<io::Result<_>>()?;
+    let selectable = crate::SelectableGroups::find(&parsed.groups);
     let digest = hash_bytes(&bytes);
     assets.map_ground.insert(
         map,
@@ -151,6 +154,7 @@ fn install_geometry(assets: &mut SourceAssets, map: u32) -> io::Result<()> {
             field_binding: None,
             field_prepared: true,
             runtime_owner: None,
+            selectable,
         }),
     );
     Ok(())
@@ -375,4 +379,55 @@ fn attach(world: &mut World, resource: MapResource) {
         flags: 0,
         resource: (index == 0).then_some(resource),
     }));
+}
+
+/// Without a scene binding a Fall query writes Command 0x48 and Command 0x49
+/// only to the first header of a kind (low two bits) and id.
+#[test]
+fn bindingless_queries_write_only_the_first_header_of_a_kind_and_id() -> io::Result<()> {
+    let mut assets = assets()?;
+    install_geometry(&mut assets, 7)?;
+    let cache = assets.landscapes.get_mut(&7).unwrap().as_mut().unwrap();
+    // Group 1 becomes a second kind-0 group 10.
+    let bytes = Arc::make_mut(&mut cache.bytes);
+    bytes[76..78].copy_from_slice(&0x70u16.to_le_bytes());
+    bytes[78] = 10;
+    cache.geometry_digest = hash_bytes(&cache.bytes);
+    let parsed = rlf::parse(&cache.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
+    cache.states = parsed
+        .groups
+        .iter()
+        .map(landscape::GroupState::from_authored)
+        .collect::<io::Result<_>>()?;
+    cache.authored = cache.states.clone().into();
+    assets.map_ground.get_mut(&7).unwrap().geometry_digest = Some(cache.geometry_digest);
+    let mut writes = frame();
+    writes.landscape_visibility.push(
+        LandscapeVisibilityRequest {
+            slot: 0,
+            kind: 0,
+            id: 10,
+            hidden: true,
+        },
+        8,
+    )?;
+    let moved = [100.0f32, 0.0, 100.0];
+    writes.landscape_visibility.push_position(
+        lycoris_engine::background::LandscapePositionRequest {
+            slot: 0,
+            kind: 0,
+            id: 10,
+            position_bits: moved.map(f32::to_bits),
+        },
+        8,
+    )?;
+    assets.source = Box::new(NoReads);
+    let mut source = snapshot(&assets, binding(7), None, &writes)?;
+    source.height(NativeQuad::from_f32([2.0, 30.0, 2.0, 1.0]))?;
+    let staged = source.runtime()?.unwrap();
+    assert_ne!(staged.groups[0].flags & 0x8000, 0);
+    assert_eq!(staged.groups[0].origin, moved);
+    assert_eq!(staged.groups[1].flags & 0x8000, 0);
+    assert_eq!(staged.groups[1].origin, [0.0; 3]);
+    Ok(())
 }

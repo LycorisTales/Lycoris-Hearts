@@ -173,13 +173,14 @@ fn partial_span_checkpoint_shares_body_and_restores_exact_future() -> io::Result
 fn timeline_uses_committed_pcm_once_without_legacy_gain_admission_or_hold_ramp() -> io::Result<()> {
     let mut timeline = crate::timeline::AudioTimeline::try_new(48000, 60, 1, 800)
         .map_err(|error| io::Error::other(error.to_string()))?;
-    timeline.arm_secondary_voice_lane();
+    timeline.arm_secondary_voice_lane(0);
     let banks = crate::bank::SeBankSet::new();
     let first = batch(1, 1, 1, vec![span(1, 1, 1, 1, 800)]);
     timeline.commit_bgm(&first, 1)?;
     let mut primary = [0i16; 1600];
     let mut secondary = primary;
-    let report = timeline.render_tick_dual(&banks, &mut primary, Some(&mut secondary))?;
+    let report =
+        timeline.render_tick_dual(&banks, &mut primary, [Some(&mut secondary), None, None])?;
     let expected: Vec<i16> = first.output[0]
         .pcm
         .iter()
@@ -197,7 +198,7 @@ fn timeline_uses_committed_pcm_once_without_legacy_gain_admission_or_hold_ramp()
     let held = batch(1, 2, 20, vec![span(1, 2, 20, 2, 800)]);
     timeline.commit_bgm(&held, 1)?;
     let before = timeline.clock();
-    timeline.render_host_hold_dual(&banks, &mut primary, Some(&mut secondary))?;
+    timeline.render_host_hold_dual(&banks, &mut primary, [Some(&mut secondary), None, None])?;
     assert_eq!(timeline.clock(), before);
     let expected: Vec<i16> = held.output[0]
         .pcm
@@ -242,7 +243,7 @@ pub(crate) fn sound_batch(
         iop_frame: serial,
         service_serial: serial,
         pcm,
-        alternate_pcm: other,
+        alternate_pcm: [other, None, None],
         speech_pcm: None,
         sounding_se: 2,
         sounding_voice: 1,
@@ -293,7 +294,7 @@ fn rebind_after_an_overrun_resumes_sound_at_the_producer_cut() -> io::Result<()>
     assert!(consumer.render_ready(800));
     let mut primary = vec![99; 1600];
     assert_eq!(
-        consumer.read_sound(&mut primary, None, None)?,
+        consumer.read_sound(&mut primary, Default::default(), None)?,
         ([2, 1], 800)
     );
     assert!(primary.chunks_exact(2).all(|pair| pair == [41, -43]));
@@ -412,13 +413,13 @@ fn the_second_lane_is_silent_when_source_sound_has_no_second_language_bus() -> i
     for (alternate, silent) in [(None, true), (Some([300, -200]), false)] {
         let mut timeline = crate::timeline::AudioTimeline::try_new(48000, 60, 1, 800)
             .map_err(|error| io::Error::other(error.to_string()))?;
-        timeline.arm_secondary_voice_lane();
+        timeline.arm_secondary_voice_lane(0);
         let mut value = sound_batch(1, 1, 1, [100, -100], alternate);
         value.output = vec![span(1, 1, 1, 1, 800)].into();
         timeline.commit_bgm(&value, 1)?;
         let mut primary = [0i16; 1600];
         let mut secondary = [0i16; 1600];
-        timeline.render_tick_dual(&banks, &mut primary, Some(&mut secondary))?;
+        timeline.render_tick_dual(&banks, &mut primary, [Some(&mut secondary), None, None])?;
         assert!(primary.iter().any(|sample| *sample != 0));
         assert_eq!(
             secondary.iter().all(|sample| *sample == 0),

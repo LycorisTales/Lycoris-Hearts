@@ -1347,8 +1347,10 @@ pub fn draw_camp_card(
     Ok(quads)
 }
 
-type MapNameKey = (u32, u16);
-type MapNameResult = Result<std::sync::Arc<lycoris_engine::message::MessageAsset>, String>;
+/// A map id and a packet of that map's name RMF.
+pub(crate) type MapNameKey = (u32, u16);
+pub(crate) type MapNameResult =
+    Result<std::sync::Arc<lycoris_engine::message::MessageAsset>, String>;
 
 /// Only owned requests/results cross threads; the non-Send source is opened
 /// and retained on the loader thread. Drawing never reads or decodes assets.
@@ -1358,47 +1360,84 @@ pub struct MapNamePackets {
     cache: std::sync::Mutex<std::collections::BTreeMap<MapNameKey, Option<MapNameResult>>>,
 }
 
-fn load_map_name_packet(
+/// One packet of a map's slot-6 name RMF, reading only the archive's slot
+/// table and that block.
+pub(crate) fn load_map_name_packet(
     source: &dyn AssetSource,
     build: GameBuild,
     map: u32,
     packet: u16,
 ) -> io::Result<std::sync::Arc<lycoris_engine::message::MessageAsset>> {
-    let archive = lycoris_assets::map_archive::PreparedMapArchive::load_in_session(
+    let container = lycoris_assets::map_archive::PreparedMapArchive::read_attachment_in_session(
         source,
         map,
+        6,
+        MAX_OVERLAY_ASSET_BYTES,
         MAX_OVERLAY_ASSET_BYTES,
     )?
-    .ok_or_else(|| io::Error::other("map-name archive missing"))?;
-    let container = archive
-        .decode_attachment(6, MAX_OVERLAY_ASSET_BYTES)?
-        .ok_or_else(|| io::Error::other("map-name RMF attachment missing"))?;
+    .ok_or_else(|| io::Error::other("map-name archive missing"))?
+    .ok_or_else(|| io::Error::other("map-name RMF attachment missing"))?;
     let asset = lycoris_session_assets::message_asset_from_rmf(&container, packet, build)?
         .ok_or_else(|| io::Error::other("map-name packet missing"))?;
     Ok(std::sync::Arc::new(asset))
 }
 
+/// Starts a thread that opens the game at `path` once and answers each
+/// requested name packet in request order. Both channels hold `queue`
+/// entries; the thread ends when the request sender is dropped.
+pub(crate) fn spawn_map_name_reader(
+    path: std::path::PathBuf,
+    build: GameBuild,
+    queue: usize,
+) -> (
+    std::sync::mpsc::SyncSender<MapNameKey>,
+    std::sync::mpsc::Receiver<(MapNameKey, MapNameResult)>,
+) {
+    spawn_source_reader(path, queue, move |source, key: &MapNameKey| {
+        load_map_name_packet(source, build, key.0, key.1)
+    })
+}
+
+/// Starts a thread that opens the game at `path` once and answers each
+/// request in request order with `answer`, which runs on that thread. Both
+/// channels hold `queue` entries; the thread ends when the request sender is
+/// dropped.
+pub(crate) fn spawn_source_reader<R, T>(
+    path: std::path::PathBuf,
+    queue: usize,
+    mut answer: impl FnMut(&dyn AssetSource, &R) -> io::Result<T> + Send + 'static,
+) -> (
+    std::sync::mpsc::SyncSender<R>,
+    std::sync::mpsc::Receiver<(R, Result<T, String>)>,
+)
+where
+    R: Send + 'static,
+    T: Send + 'static,
+{
+    let (requests, receive) = std::sync::mpsc::sync_channel::<R>(queue);
+    let (send, results) = std::sync::mpsc::sync_channel(queue);
+    std::thread::spawn(move || {
+        let source = lycoris_formats::source::open_source(
+            &path,
+            lycoris_formats::source::DEFAULT_READ_LIMIT,
+        )
+        .map_err(|error| error.to_string());
+        while let Ok(request) = receive.recv() {
+            let result = match source.as_ref() {
+                Ok(source) => answer(source.as_ref(), &request).map_err(|error| error.to_string()),
+                Err(error) => Err(error.clone()),
+            };
+            if send.send((request, result)).is_err() {
+                break;
+            }
+        }
+    });
+    (requests, results)
+}
+
 impl MapNamePackets {
     pub fn new(path: std::path::PathBuf, build: GameBuild) -> Self {
-        let (requests, receive) = std::sync::mpsc::sync_channel::<MapNameKey>(32);
-        let (send, results) = std::sync::mpsc::sync_channel(32);
-        std::thread::spawn(move || {
-            let source = lycoris_formats::source::open_source(
-                &path,
-                lycoris_formats::source::DEFAULT_READ_LIMIT,
-            )
-            .map_err(|error| error.to_string());
-            while let Ok(key) = receive.recv() {
-                let result = match source.as_ref() {
-                    Ok(source) => load_map_name_packet(source.as_ref(), build, key.0, key.1)
-                        .map_err(|error| error.to_string()),
-                    Err(error) => Err(error.clone()),
-                };
-                if send.send((key, result)).is_err() {
-                    break;
-                }
-            }
-        });
+        let (requests, results) = spawn_map_name_reader(path, build, 32);
         Self {
             requests,
             results: std::sync::Mutex::new(results),

@@ -1,4 +1,4 @@
-//! The lens flare's load-time state: the FSS 0x1E definitions and the random
+//! The lens flare's load-time state: the FSS 0x16 definitions and the random
 //! streak layouts drawn while the tree builds each element. Everything
 //! per-frame is the renderer's.
 use crate::{
@@ -95,7 +95,7 @@ pub fn make_flare(shape: &FlareShape, random: &mut EngineRandom) -> FlareLayout 
     layout
 }
 
-/// One FSS 0x1E node.
+/// One FSS 0x16 node.
 #[serde_with::serde_as]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LensFlareOwner {

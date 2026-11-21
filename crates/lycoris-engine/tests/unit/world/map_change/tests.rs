@@ -68,7 +68,7 @@ fn setting_map_restores_an_event_faded_background_colour_rate() -> io::Result<()
     world
         .map
         .auto_rate
-        .play_colour_rate(0, 0, 0.0, None, [0.0; 3]);
+        .play_colour_rate(0x0e, 0, 0.0, None, [0.0; 3]);
     setting_map(&mut world, &mut NoAssets, 0)?;
     assert_eq!(world.map.auto_rate.colour_rate(0), [1.0; 3]);
     Ok(())
@@ -250,6 +250,36 @@ fn state_three_purges_four_per_run_and_preserves_exact_exemptions() {
     assert_ne!(world.map.transition.map(|value| value.state), Some(3));
 }
 
+/// A run that deletes exactly its budget of four cannot tell that none are
+/// left, so the state holds for one more run.
+#[test]
+fn state_three_holds_one_run_after_spending_its_whole_budget() {
+    let mut world = World::new(GameBuild::Debug, PlaybackPolicy::default());
+    let mut interpreter = crate::interpreter::Interpreter::new(
+        crate::flags::EventFlags::from_words([0; 256]),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let victims: Vec<_> = (2000..2004)
+        .map(|number| actor(&mut world, number, 0))
+        .collect();
+    world.map.transition = Some(MapTransition {
+        from_slot: 0,
+        to_slot: 0,
+        map: 1,
+        started_tick: 0,
+        fade_frames: 0,
+        state: 3,
+        flags: 2,
+        script_file_wait_remaining: 0,
+        saved_model_fast: false,
+    });
+    assert!(process_with_scripts(&mut world, &mut NoAssets, Some(&mut interpreter)).is_ok());
+    assert!(victims.iter().all(|id| world.actors.get(*id).is_none()));
+    assert_eq!(world.map.transition.map(|value| value.state), Some(3));
+    assert!(process_with_scripts(&mut world, &mut NoAssets, Some(&mut interpreter)).is_ok());
+    assert_eq!(world.map.transition.map(|value| value.state), Some(4));
+}
+
 fn map_initializer_world() -> io::Result<World> {
     let mut seed = crate::game_state::SessionSeed::blank(
         GameBuild::Usa,
@@ -291,6 +321,64 @@ fn completed_map_initializer() -> MapTransition {
         script_file_wait_remaining: 0,
         saved_model_fast: false,
     }
+}
+
+#[test]
+fn state_four_holds_the_persons_with_flag_562_once_the_slot_has_loaded() -> io::Result<()> {
+    use crate::{interpreter::Interpreter, rng::EngineRandom};
+    let mut world = map_initializer_world()?;
+    world.map.transition = Some(MapTransition {
+        state: 4,
+        ..completed_map_initializer()
+    });
+    let mut interpreter = Interpreter::new(
+        world.session_seed.as_ref().unwrap().state.flags.clone(),
+        EngineRandom::from_seed(19),
+    );
+    assert!(!interpreter.flags.get(562));
+    process_with_scripts(&mut world, &mut NoAssets, Some(&mut interpreter))?;
+    assert_eq!(
+        world.map.transition.map(|transition| transition.state),
+        Some(5)
+    );
+    assert!(interpreter.flags.get(562));
+    assert!(world.session_seed.as_ref().unwrap().state.flags.get(562));
+    Ok(())
+}
+
+#[test]
+fn state_one_stops_a_running_mode_three_script_298() -> io::Result<()> {
+    use crate::{interpreter::Interpreter, rng::EngineRandom};
+    let mut world = map_initializer_world()?;
+    world.map.transition = Some(MapTransition {
+        state: 1,
+        ..completed_map_initializer()
+    });
+    let mut interpreter = Interpreter::new(
+        world.session_seed.as_ref().unwrap().state.flags.clone(),
+        EngineRandom::from_seed(19),
+    );
+    let started = interpreter.set_prepared_script_number(
+        &mut crate::world::WorldHost {
+            world: &mut world,
+            assets: &mut NoAssets,
+        },
+        [0x0144_5645u32, 0, 0, 0]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect::<Vec<_>>()
+            .into(),
+        MAP_SCRIPT_MODE,
+        298,
+        0,
+        0,
+        0.0,
+    )?;
+    assert!(started.slot.is_some());
+    assert!(interpreter.script_running(MAP_SCRIPT_MODE, 298));
+    process_with_scripts(&mut world, &mut NoAssets, Some(&mut interpreter))?;
+    assert!(!interpreter.script_running(MAP_SCRIPT_MODE, 298));
+    Ok(())
 }
 
 #[test]

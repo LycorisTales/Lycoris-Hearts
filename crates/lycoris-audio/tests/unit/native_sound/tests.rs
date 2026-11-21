@@ -11,10 +11,14 @@ fn driver(secondary: bool) -> io::Result<NativeSoundDriver> {
         feedback: 0,
         distance_curve: [1, 126, 100, 2500],
     };
+    let mut lanes: [Option<SoundLane>; RECORDING_LANES] = Default::default();
+    if secondary {
+        lanes[0] = Some(SoundLane::new(effect.clone())?);
+    }
     Ok(NativeSoundDriver {
         profile: NativeSoundProfile { rooms: [room; 8] },
-        primary: SoundLane::new(effect.clone())?,
-        secondary: secondary.then(|| SoundLane::new(effect)).transpose()?,
+        primary: SoundLane::new(effect)?,
+        secondary: lanes,
         iop_frame: 0,
         handle_counter: 15,
         wake_credits: 0,
@@ -43,7 +47,7 @@ fn bank(slot: i32, alias: u32, wave: [u8; 3]) -> NativeSoundBankAdmission {
         content_sha256: lycoris_formats::sac::work::hash(&bytes),
         bytes,
         vocal: None,
-        alternate: None,
+        alternates: Default::default(),
     }
 }
 
@@ -406,7 +410,7 @@ fn room_dma_preserves_partial_copy_and_descriptor_credit() {
 #[test]
 fn csm_speaker_change_refreshes_keyed_se_and_dialogue_in_both_lanes() -> io::Result<()> {
     let mut voice = bank(-1, 1001, [0x13, 0x57, 0x79]);
-    voice.alternate = Some(lycoris_engine::native_sound::NativeVocalBank {
+    voice.alternates[0] = Some(lycoris_engine::native_sound::NativeVocalBank {
         content_sha256: voice.content_sha256,
         bytes: voice.bytes.clone(),
         programs: Arc::from([]),
@@ -478,7 +482,7 @@ fn csm_speaker_change_refreshes_keyed_se_and_dialogue_in_both_lanes() -> io::Res
     );
     assert!(mono.output.pcm.iter().all(|pair| pair[0] == pair[1]));
     assert!(mono.output.pcm.iter().any(|pair| pair[0] != 0));
-    assert!(mono.output.alternate_pcm.as_deref() == Some(mono.output.pcm.as_ref()));
+    assert!(mono.output.alternate_pcm[0].as_deref() == Some(mono.output.pcm.as_ref()));
     let unchanged_stereo = checkpoint.advance(&credit(2), &[])?;
     assert!(unchanged_stereo.output.pcm.iter().all(|pair| pair[1] == 0));
     assert!(mono.output.pcm != unchanged_stereo.output.pcm);
@@ -647,8 +651,207 @@ fn absent_file_source_retires_its_play_silently_without_a_native_handle() -> io:
     Ok(())
 }
 
+/// A resident bank whose sample ends without a repeat at body block `last`.
+fn one_shot(slot: i32, last: usize, wave: [u8; 3]) -> NativeSoundBankAdmission {
+    let mut bytes = crate::voice_schedule::tests::looping_container(wave);
+    // The body's three blocks start at 0x80; a block's second byte holds its
+    // loop flags.
+    for block in 1..3 {
+        bytes[0x80 + block * 16 + 1] = u8::from(block == last);
+    }
+    let bytes = Arc::new(bytes);
+    NativeSoundBankAdmission {
+        slot,
+        kind: 5,
+        alias: 0,
+        content_sha256: lycoris_formats::sac::work::hash(&bytes),
+        bytes,
+        vocal: None,
+        alternates: Default::default(),
+    }
+}
+
+/// The primary lane's free-voice ring, read from its synth's future words:
+/// four master words, the qualified-reverb tag and two random words come
+/// first.
+fn free_ring(work: &NativeSoundDriver) -> Vec<usize> {
+    let mut words = Vec::new();
+    work.primary.synth.fold_future(&mut |word| words.push(word));
+    assert_eq!(words[4], 0x5256_4231, "qualified reverb tag");
+    let count = words[7] as usize;
+    (0..count)
+        .map(|entry| words[9 + entry * 2] as usize)
+        .collect()
+}
+
+/// A room clear's first descriptor launched after the credit's own wake.
+fn relaunches(write: &StampedNativeReverbWrite) -> bool {
+    let first = NativeReverbWrite::ClearWorkRange {
+        offset: 0,
+        halfwords: 277,
+    };
+    write.core == 0 && write.sample_offset != 0 && write.write == first
+}
+
+/// One credit both ways: whole-span mixing once no effect DMA is in flight,
+/// and one sample at a time throughout. Receipts, every output bit and the
+/// whole driver state must agree.
+fn both_ways(
+    work: &NativeSoundDriver,
+    frame: u64,
+    commands: &[(u64, NativeSoundCommand)],
+) -> io::Result<Credited> {
+    let (next, receipts, output) = work.advance_with(&credit(frame), commands, true)?;
+    let (single, single_receipts, single_output) =
+        work.advance_with(&credit(frame), commands, false)?;
+    assert_eq!(receipts, single_receipts, "credit {frame}");
+    assert!(output == single_output, "credit {frame} output differs");
+    assert_eq!(digest(&next), digest(&single), "credit {frame} state");
+    Ok((next, receipts, output))
+}
+
+/// The commands of one credit in the block comparison. `handle` names an
+/// accepted Play's handle by its admin row.
+fn scheduled(frame: u64, handle: impl Fn(u64) -> i32) -> Vec<NativeSoundCommand> {
+    let ask = |admin: u64, bank: i32, alias: u32| NativeSoundCommand::Play {
+        admin,
+        request: play(bank, alias),
+    };
+    let echo = RoomParameters {
+        mode: 7,
+        depth: 0x2400,
+        delay: 0x7f,
+        feedback: 0x50,
+        distance_curve: [1, 126, 100, 2500],
+    };
+    match frame {
+        // The shorter one-shot takes the higher voices and finishes first.
+        1 => vec![ask(1, 1, 0), ask(2, 2, 0)],
+        3 => vec![ask(3, 0, 0), ask(4, -1, 1001)],
+        4 => vec![NativeSoundCommand::Stack {
+            handle: handle(3),
+            pushed: true,
+            fade: 30,
+        }],
+        5 => vec![NativeSoundCommand::SetReverb {
+            request: 1,
+            parameters: echo,
+        }],
+        // A second room during the first clear starts the moment it ends.
+        6 => vec![
+            NativeSoundCommand::SetReverb {
+                request: 2,
+                parameters: RoomParameters {
+                    mode: 2,
+                    depth: -0x1800,
+                    ..echo
+                },
+            },
+            ask(5, 1, 0),
+        ],
+        7 => vec![NativeSoundCommand::Stop {
+            handle: handle(4),
+            fade: 0,
+        }],
+        14 => vec![ask(6, 2, 0), ask(7, 0, 0), ask(8, 1, 0)],
+        15 => vec![
+            NativeSoundCommand::Stack {
+                handle: handle(3),
+                pushed: false,
+                fade: 0,
+            },
+            NativeSoundCommand::Speaker { mode: 1 },
+        ],
+        16 => vec![
+            NativeSoundCommand::Stop {
+                handle: handle(7),
+                fade: 20,
+            },
+            ask(9, -1, 1001),
+        ],
+        18 => vec![ask(10, 1, 0), ask(11, 2, 0)],
+        20 => vec![NativeSoundCommand::SetReverb {
+            request: 3,
+            parameters: RoomParameters { mode: 5, ..echo },
+        }],
+        27 => vec![
+            NativeSoundCommand::Stop {
+                handle: handle(3),
+                fade: 0,
+            },
+            ask(12, 0, 0),
+            ask(13, 2, 0),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn whole_span_mixing_matches_one_sample_rendering_through_room_dma() -> io::Result<()> {
+    let mut voice = bank(-1, 1001, [0x13, 0x57, 0x79]);
+    voice.alternates[0] = Some(lycoris_engine::native_sound::NativeVocalBank {
+        content_sha256: voice.content_sha256,
+        bytes: voice.bytes.clone(),
+        programs: Arc::from([]),
+    });
+    let bound = driver(true)?
+        .bind_bank(&bank(0, 0, [0x77, 0x25, 0xb3]))?
+        .bind_bank(&voice)?
+        .bind_bank(&one_shot(1, 2, [0x31, 0x42, 0x53]))?
+        .bind_bank(&one_shot(2, 1, [0x64, 0x15, 0x27]))?;
+    let mut work: NativeSoundDriver = lycoris_core::snapshot::decode(&bound.snapshot()?, None)?;
+    let mut handles = BTreeMap::new();
+    let mut serial = 0u64;
+    let (mut whole, mut resumed, mut chained) = (0, 0, 0);
+    for frame in 1..=32 {
+        let commands = scheduled(frame, |admin| handles.get(&admin).copied().unwrap_or(0))
+            .into_iter()
+            .map(|command| {
+                serial += 1;
+                (serial, command)
+            })
+            .collect::<Vec<_>>();
+        let in_flight = work.dma.is_some();
+        let (next, receipts, output) = both_ways(&work, frame, &commands)?;
+        for (_, receipt) in &receipts {
+            if let NativeSoundReceipt::Play {
+                admin,
+                handle: Some(handle),
+            } = receipt
+            {
+                handles.insert(*admin, *handle);
+            }
+        }
+        if !in_flight && output.writes.is_empty() {
+            whole += 1;
+        }
+        if in_flight && next.dma.is_none() {
+            resumed += 1;
+        }
+        if output.writes.iter().any(relaunches) {
+            chained += 1;
+        }
+        if frame == 3 {
+            // The one-shots went back to the free ring behind its never-used
+            // voices, the shorter one's higher voices first.
+            let ring = free_ring(&next);
+            let after = ring
+                .iter()
+                .position(|voice| *voice == 47)
+                .map_or(0, |at| at + 1);
+            assert!(!ring[after..].is_sorted(), "{ring:?}");
+        }
+        work = next;
+    }
+    assert!(whole > 0 && resumed >= 2 && chained >= 1);
+    Ok(())
+}
+
 #[path = "bank_identity_tests.rs"]
 mod bank_identity_tests;
+
+#[path = "rebind_tests.rs"]
+mod rebind_tests;
 
 #[path = "snapshot_tests.rs"]
 mod snapshot_tests;

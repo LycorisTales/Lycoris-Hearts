@@ -32,29 +32,14 @@ impl World {
                 "character script detach requires the global-script interpreter",
             )
         })?;
-        let query = crate::interpreter::SlotQuery {
+        interpreter.stop_character_scripts(
+            &mut WorldHost {
+                world: self,
+                assets,
+            },
             character,
             variant,
-            mode: None,
-            script: None,
-        };
-        let mut previous = -1;
-        while let Some(index) =
-            crate::interpreter::search_script_slot(interpreter.slots(), query, previous)
-        {
-            if matches!(interpreter.slots()[index].mode(), 2 | 4 | 12 | 13) {
-                interpreter.stop_script_slot(
-                    &mut WorldHost {
-                        world: self,
-                        assets,
-                    },
-                    index,
-                )?;
-            }
-            // The search continues in the mutated array AFTER this slot, never
-            // a snapshot; newly authored later slots can be visited this call.
-            previous = index as i32;
-        }
+        )?;
         if self.actors.get(id).is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -299,6 +284,11 @@ impl World {
             let next = self.actors.get(id).unwrap().clone_next;
             if let Some(origin) = self.actors.get_mut(source) {
                 origin.clone_next = next;
+                // A detach that leaves the source with no clone head sets its
+                // modifier status 0.
+                if next.is_none() {
+                    origin.modifier_status = Some(0);
+                }
             }
             let actor = self.actors.get_mut(id).unwrap();
             actor.clone_of = None;
@@ -308,6 +298,9 @@ impl World {
         actor.detach_move_collision_option_classes()?;
         // The character's root object survives the handler with its draw flags.
         actor.retain_root_draw_flags();
+        // The handler's meshes and engines go with it.
+        actor.modifier_status = None;
+        actor.engine_visibility.clear();
         actor.data_attached = false;
         // Detaching the character's data frees the clip-out record.
         actor.clip_out_list = None;

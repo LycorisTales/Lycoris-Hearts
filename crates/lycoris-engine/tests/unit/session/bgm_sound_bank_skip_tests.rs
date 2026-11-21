@@ -48,7 +48,7 @@ impl NativeSoundWork for SilentSoundWork {
                 iop_frame: credit.iop_frame,
                 service_serial: credit.serial,
                 pcm,
-                alternate_pcm: None,
+                alternate_pcm: Default::default(),
                 speech_pcm: None,
                 sounding_se: 0,
                 sounding_voice: 0,

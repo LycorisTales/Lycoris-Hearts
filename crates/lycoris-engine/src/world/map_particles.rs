@@ -195,6 +195,11 @@ impl ParticleWrite {
 impl World {
     pub(super) fn map_particle_frames(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
         self.staged_particle_frames(assets)?;
+        let gate = self.policy.map_particle_visibility;
+        let tree = match self.map_particle_owner.as_ref() {
+            Some(owner) if gate => self.map_particle_tree(assets, &owner.pack)?,
+            _ => None,
+        };
         let Some(owner) = self.map_particle_owner.as_mut() else {
             return Ok(());
         };
@@ -223,7 +228,6 @@ impl World {
             camera,
             &active,
         )?;
-        let gate = self.policy.map_particle_visibility;
         for frame in frames {
             let Some(emitter) = owner.emitters.get(frame.slot).copied() else {
                 return Err(io::Error::other(
@@ -249,9 +253,12 @@ impl World {
             }
         }
 
+        let tree = tree
+            .as_ref()
+            .map(|(map, tree, inputs)| (&**tree, inputs, &self.map.object_visibility, *map));
         for (slot, &emitter) in owner.emitters.iter().enumerate() {
             let flags = if gate {
-                visibility_flags(&owner.pack, &self.map.visibility, slot)
+                visibility_flags(&owner.pack, &self.map.visibility, tree, slot)?
             } else {
                 0
             };
@@ -334,48 +341,67 @@ impl World {
     }
 }
 
+impl World {
+    /// Slot 0's tree when it holds the pack's map, with the animation inputs
+    /// only when an emitter's engine is gated.
+    fn map_particle_tree(
+        &self,
+        assets: &mut dyn EventAssets,
+        pack: &super::MapParticlePack,
+    ) -> io::Result<
+        Option<(
+            u32,
+            std::sync::Arc<crate::background::VisibilityTree>,
+            crate::background::VisibilityInputs,
+        )>,
+    > {
+        let Some((map, tree)) = self.slot0_tree_for_reading(assets)? else {
+            return Ok(None);
+        };
+        if map != pack.map {
+            return Ok(None);
+        }
+        let gated = pack.tree.iter().any(|entry| {
+            tree.objects()
+                .get(entry.node_index)
+                .and_then(|object| object.emitter)
+                .and_then(|emitter| emitter.engine)
+                .is_some_and(|engine| engine.gated)
+        });
+        let inputs = if gated {
+            self.visibility_inputs(assets, map)?
+        } else {
+            crate::background::VisibilityInputs::default()
+        };
+        Ok(Some((map, tree, inputs)))
+    }
+}
+
+/// The engine's bit 0 from the slot's no-render flag and its bit 0x40 from
+/// slot 0's tree; an entry outside the tree takes no 0x40.
 fn visibility_flags(
     pack: &super::MapParticlePack,
     visibility: &crate::background::BackgroundVisibility,
+    tree: Option<(
+        &crate::background::VisibilityTree,
+        &crate::background::VisibilityInputs,
+        &crate::background::ObjectVisibility,
+        u32,
+    )>,
     slot: usize,
-) -> u16 {
+) -> io::Result<u16> {
     let no_render = u16::from(visibility.display(0) == Some(false));
-    let Some(entry) = pack.tree.get(slot) else {
-        return no_render;
+    let (Some(entry), Some((tree, inputs, state, map))) = (pack.tree.get(slot), tree) else {
+        return Ok(no_render);
     };
-    let named = visibility
-        .ops()
-        .iter()
-        .rev()
-        .filter(|op| op.slot == 0)
-        .find(|op| {
-            let mut current = Some(entry.node_index);
-            // The prepared hierarchy is validated. Bound this walk as well so a
-            // synthetic provider cannot create an infinite parent cycle.
-            for _ in 0..pack.visibility_nodes.len() {
-                let Some(index) = current else { break };
-                let Some(node) = pack.visibility_nodes.get(index) else {
-                    break;
-                };
-                if node.accepts_named_visibility && op.matches(&node.name) {
-                    return true;
-                }
-                if !op.with_children {
-                    break;
-                }
-                current = node.parent;
-            }
-            // Older synthetic providers may supply only the emitter's own name.
-            // Production packs always carry the complete FSS visibility hierarchy.
-            pack.visibility_nodes.is_empty()
-                && pack.names.get(slot).is_some_and(|name| op.matches(name))
-        });
-    no_render
-        | if named.is_some_and(|op| op.value < 0.5) {
-            0x40
-        } else {
-            0
-        }
+    let Some(engine) = u32::try_from(entry.node_index)
+        .ok()
+        .and_then(|node| tree.engine_node(node))
+    else {
+        return Ok(no_render);
+    };
+    let hidden = tree.hidden_40(engine, true, inputs, state, map)?;
+    Ok(no_render | if hidden { 0x40 } else { 0 })
 }
 
 #[cfg(test)]

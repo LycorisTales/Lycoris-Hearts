@@ -1146,6 +1146,15 @@ impl Presenter {
         self.pending_picture.is_some() && !self.runtime_reset_pending
     }
 
+    /// The tick of the picture [`Self::picture_pending_paint`] answers for.
+    #[must_use]
+    pub fn pending_paint_tick(&self) -> Option<u64> {
+        self.pending_picture
+            .as_ref()
+            .filter(|_| !self.runtime_reset_pending)
+            .map(|picture| picture.tick)
+    }
+
     #[must_use]
     pub fn has_staged_picture(&self) -> bool {
         self.staged.is_some()
@@ -3013,6 +3022,12 @@ impl Presenter {
             viewport: Some(viewport),
             background: {
                 let mut colour = match &packet.map {
+                    Some(map) if map.camp_clear => wgpu::Color {
+                        r: 0.0,
+                        g: 0.0,
+                        b: 0.0,
+                        a: 1.0,
+                    },
                     Some(map) => match map.environment_colour {
                         Some(word) => crate::map_view::clear_colour(
                             lycoris_render::map_scene::BackgroundColour {
@@ -3365,6 +3380,9 @@ impl Presenter {
         packet: &FramePacket,
         viewport: [u32; 4],
     ) -> Result<(), String> {
+        if packet.overlay.battle_windows.is_none() {
+            crate::battle_window_draw::release_decoded_pages();
+        }
         if !self.overlay_enabled {
             return Ok(());
         }
@@ -3868,6 +3886,8 @@ impl Presenter {
                         origin_point: 0,
                         navigable_mask: 0,
                         animation_clock_bits: 0,
+                        // The camp map's own icons are drawn with its marks.
+                        icons: lycoris_engine::message::warp::WarpIcons::EMPTY,
                     };
                     let before = composed.items.len();
                     let mark = overlay_mark(&composed);
@@ -4687,8 +4707,9 @@ pub(crate) fn map_hidden_nodes(packet: &FramePacket) -> &[(usize, u32)] {
     last.map_or(&[], Vec::as_slice)
 }
 
-/// Map culling for one canvas: the facing gate and frustum culling over the
-/// canvas (Fit to window widens it at the native projector distance), and LOD.
+/// Map culling for one canvas: the engine's LOD bits, and the facing gate and
+/// frustum culling over the canvas (Fit to window widens it at the native
+/// projector distance).
 fn compute_map_hidden_nodes(
     packet: &FramePacket,
     canvas: lycoris_render::view::CanvasExtent,
@@ -4697,6 +4718,7 @@ fn compute_map_hidden_nodes(
         return Vec::new();
     };
     let mut hidden = map.hidden_nodes.clone();
+    hidden.extend(map.lod_hidden.iter().map(|&node| (0, node)));
     if let Some(camera) = packet.camera.frame.as_ref().and_then(|frame| {
         let basis = lycoris_assets::camera::CameraProjectionState::background_defaults(
             CDB_WIDTH, CDB_HEIGHT,
@@ -4728,18 +4750,6 @@ fn compute_map_hidden_nodes(
                 ),
             };
             for node in culled {
-                hidden.push((placement.tree_index, node));
-            }
-            for node in lycoris_render::object_cull::lod_hidden_nodes(
-                Some(camera.view()),
-                &placement.lod_groups,
-            ) {
-                hidden.push((placement.tree_index, node));
-            }
-        }
-    } else {
-        for placement in &map.scene.prepared.placements {
-            for node in lycoris_render::object_cull::lod_hidden_nodes(None, &placement.lod_groups) {
                 hidden.push((placement.tree_index, node));
             }
         }
@@ -4797,10 +4807,9 @@ pub(crate) fn map_facing_fade(packet: &FramePacket) -> Option<&crate::playback::
             alphas.extend_from_slice(&map.object_alphas);
             let applied = !alphas.is_empty() || !map.object_rates.is_empty();
             let mut pose = map
-                .pose
-                .as_ref()
-                .map_or_else(lycoris_render::pose::ScenePose::stored, |pose| {
-                    pose.pose.clone()
+                .pose()
+                .map_or_else(lycoris_render::pose::ScenePose::stored, |(pose, _)| {
+                    pose.clone()
                 });
             let count = pose
                 .node_count()

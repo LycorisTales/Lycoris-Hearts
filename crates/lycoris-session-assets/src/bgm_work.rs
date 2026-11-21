@@ -53,14 +53,11 @@ impl BgmSourceFactory {
     pub(crate) fn service_with_sound(
         &mut self,
         source: &dyn AssetSource,
-        secondary: bool,
+        lanes: [bool; lycoris_engine::native_sound::RECORDING_LANES],
     ) -> io::Result<Option<Arc<dyn BgmServicePort>>> {
         self.qualify()?;
-        let sound = super::native_sound_source::cold_work(
-            source,
-            &crate::embedded::BGM_ROOM_TABLE,
-            secondary,
-        )?;
+        let sound =
+            super::native_sound_source::cold_work(source, &crate::embedded::BGM_ROOM_TABLE, lanes)?;
         Ok(Some(Arc::new(BgmService::new_with_sound(
             QualifiedBgmInit::usa_small_ring(false),
             sound,

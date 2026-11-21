@@ -60,6 +60,41 @@ fn membership_preserves_identity_and_private_schedule_across_travel() -> io::Res
     Ok(())
 }
 
+/// A departing person stops only its own character scripts; an event script
+/// that inherited the person as its default character keeps running.
+#[test]
+fn departure_keeps_event_script_with_the_person_as_default_character() -> io::Result<()> {
+    let (mut world, mut interpreter, mut assets) = setup();
+    world.run_person_map_membership(&mut assets, &mut interpreter, 7, 3)?;
+    assert!(world.actors.find(7, 0).is_some());
+    world.persons.get_mut(7).unwrap().flags[2] |= 2;
+    let payload: std::sync::Arc<[u8]> = [0x0144_5645u32, 0, 0, 0]
+        .into_iter()
+        .flat_map(u32::to_le_bytes)
+        .collect::<Vec<_>>()
+        .into();
+    let mut slots = interpreter.slots_snapshot();
+    for (index, mode) in [(0, 1), (1, 2)] {
+        let slot = &mut slots[index];
+        slot.defaults.status = mode;
+        slot.defaults.character = 7;
+        slot.script_number = 2;
+        slot.payload = Some(payload.clone());
+        slot.cursor = crate::script::Cursor(Some(12));
+    }
+    interpreter.restore_slots(slots)?;
+    world.map.displayed = Some(102);
+    world.run_person_map_membership(&mut assets, &mut interpreter, 7, 3)?;
+    assert!(world.actors.find(7, 0).is_none());
+    assert!(
+        interpreter
+            .slot(0)
+            .is_some_and(|slot| slot.live() && slot.mode() == 1)
+    );
+    assert!(interpreter.slot(1).is_some_and(|slot| !slot.live()));
+    Ok(())
+}
+
 fn archive(count: usize, members: &[(usize, &[u8])]) -> std::sync::Arc<[u8]> {
     let mut bytes = b"Kods".to_vec();
     bytes.extend_from_slice(&(count as u32).to_le_bytes());
@@ -246,5 +281,101 @@ fn deleting_a_persons_character_clears_its_slot_and_lets_all_check_recreate_it()
     world.run_person_map_membership(&mut assets, &mut interpreter, 7, 1)?;
     assert!(world.actors.find(7, 0).is_some());
     assert_eq!(world.persons.get(7).unwrap().phase, 1);
+    Ok(())
+}
+
+fn armour_seed(people: &[(u32, u8)]) -> io::Result<crate::game_state::ReadySessionSeed> {
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "armour-byte".into(),
+        vec![0; crate::game_state::ITEM_PARAMETER_BYTES].into(),
+    )?;
+    for &(number, model) in people {
+        let ready = seed.ready_mut().unwrap();
+        let person = ready.state.people.get_mut(number).unwrap();
+        person.set_armor_model(model);
+    }
+    Ok(seed.ready().unwrap().clone())
+}
+
+fn person_record(world: &World, number: u32) -> &crate::personal::PersonalData {
+    world
+        .session_seed
+        .as_ref()
+        .unwrap()
+        .state
+        .people
+        .get(number)
+        .unwrap()
+}
+
+fn armour_byte(world: &World, number: u32) -> u8 {
+    person_record(world, number).armor_model()
+}
+
+#[test]
+fn record_syncs_keep_an_armour_byte_written_after_hydration() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let mut interpreter =
+        Interpreter::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(0));
+    world.install_session_seed(armour_seed(&[(1, 41)])?);
+    world.initialize_person_records();
+    assert_eq!(world.persons.get(1).unwrap().model, 41);
+    // A camp armour change stores only the personal byte.
+    let seed = world.session_seed.as_mut().unwrap();
+    seed.state.people.get_mut(1).unwrap().set_armor_model(35);
+    // Map placement publishes the hero's map through the record sync.
+    world.persons.get_mut(1).unwrap().map = 404;
+    world.sync_person_record(1);
+    assert_eq!(armour_byte(&world, 1), 35);
+    let prefix = person_record(&world, 1).prefix();
+    assert_eq!(u16::from_le_bytes([prefix[0x78], prefix[0x79]]), 404);
+    // The field task's end before a battle syncs every person record.
+    world.release_person_character_slots(&mut crate::world::NoAssets, &mut interpreter)?;
+    assert_eq!(armour_byte(&world, 1), 35);
+    Ok(())
+}
+
+/// Command 0xC4's model reaches the personal byte now that the record sync
+/// no longer writes it.
+#[test]
+fn command_c4_stores_its_model_in_the_personal_byte() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(armour_seed(&[(7, 41)])?);
+    let command = crate::commands::DecodedCommand {
+        offset: 0,
+        header: 0xc4 | (3 << 8) | (1 << 16),
+        opcode: 0xc4,
+        argument: 1,
+        operand_count: 3,
+        keep_going: false,
+        operands: vec![7, u32::MAX, (12 << 16) | 0xffff],
+    };
+    let origin = RequestOrigin {
+        tick: 0,
+        slot: 0,
+        mode: 0,
+        script: 0,
+    };
+    world.person_command(&mut crate::world::NoAssets, origin, &command, None)?;
+    assert_eq!(armour_byte(&world, 7), 12);
+    Ok(())
+}
+
+#[test]
+fn person_model_load_reads_the_personal_armour_byte() -> io::Result<()> {
+    // The person copy says 77; the personal byte decides, and zero loads 1.
+    for (byte, selector) in [(9, 9), (0, 1)] {
+        let (mut world, mut interpreter, _) = setup();
+        world.install_session_seed(armour_seed(&[(7, byte)])?);
+        world.persons.get_mut(7).unwrap().animation_sets = [1, 1, 0];
+        world.persons.get_mut(7).unwrap().model = 77;
+        world.run_person_map_membership(&mut EntryAssets::new(), &mut interpreter, 7, 3)?;
+        let id = world.actors.find(7, 0).unwrap();
+        assert_eq!(
+            world.actors.get(id).unwrap().modelling_selector,
+            Some(selector)
+        );
+    }
     Ok(())
 }

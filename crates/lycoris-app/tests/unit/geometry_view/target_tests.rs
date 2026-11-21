@@ -101,6 +101,144 @@ fn light_filter_events_split_spans_before_their_draw_and_wait_at_span_ends() {
     assert_eq!(light_flush(&mut late, usize::MAX).len(), 1);
 }
 
+/// A glare prepare joins the span after it only when it is the last effect
+/// before that span and the span draws something.
+#[test]
+fn only_a_trailing_prepare_before_a_drawing_span_joins_it() {
+    use super::{LightEffect, take_trailing_prepare};
+    let mut before = vec![LightEffect::DepthOfField, LightEffect::Prepare];
+    assert!(take_trailing_prepare(&mut before, &(4..9)));
+    assert!(matches!(before.as_slice(), [LightEffect::DepthOfField]));
+    let mut before = vec![LightEffect::Prepare, LightEffect::LensFlares];
+    assert!(!take_trailing_prepare(&mut before, &(4..9)));
+    assert_eq!(before.len(), 2);
+    let mut before = vec![LightEffect::Prepare];
+    assert!(!take_trailing_prepare(&mut before, &(9..9)));
+    assert_eq!(before.len(), 1);
+}
+
+/// Both alpha clears that open a scene span draw in a pass with the scene's
+/// depth attachment, at every sample count, and change only alpha.
+#[test]
+fn span_alpha_clears_draw_in_a_scene_pass_and_keep_the_colour()
+-> Result<(), Box<dyn std::error::Error>> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    for samples in [4, 1] {
+        let flare = crate::light_flare_pass::LightFlarePass::new(
+            &device,
+            &crate::scene_feedback::layout(&device, samples),
+            samples,
+        );
+        let shadow = crate::shadow_resolve::ShadowResolve::new(&device, samples);
+        let draws: [(&dyn Fn(&mut wgpu::RenderPass<'_>), u8); 2] = [
+            (&|pass| shadow.clear_alpha128(pass), 128),
+            (&|pass| flare.draw_prepare_in_scene(pass), 0),
+        ];
+        for (draw, alpha) in draws {
+            let size = wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            };
+            let texture = |format, samples, usage| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: None,
+                    size,
+                    mip_level_count: 1,
+                    sample_count: samples,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage,
+                    view_formats: &[],
+                })
+            };
+            let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+            let colour = texture(
+                wgpu::TextureFormat::Rgba8Unorm,
+                samples,
+                attachment | wgpu::TextureUsages::COPY_SRC,
+            );
+            let resolved = texture(
+                wgpu::TextureFormat::Rgba8Unorm,
+                1,
+                attachment | wgpu::TextureUsages::COPY_SRC,
+            );
+            let depth = texture(crate::scene_pass::DEPTH_FORMAT, samples, attachment);
+            let colour_view = colour.create_view(&Default::default());
+            let resolved_view = resolved.create_view(&Default::default());
+            let depth_view = depth.create_view(&Default::default());
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &colour_view,
+                        depth_slice: None,
+                        resolve_target: (samples > 1).then_some(&resolved_view),
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 102.0 / 255.0,
+                                g: 153.0 / 255.0,
+                                b: 204.0 / 255.0,
+                                a: 1.0,
+                            }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    // An ordinary span's pass: depth loaded and stored, stencil
+                    // read only.
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+                draw(&mut pass);
+            }
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 256 * 4,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            encoder.copy_texture_to_buffer(
+                if samples > 1 { &resolved } else { &colour }.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: None,
+                    },
+                },
+                size,
+            );
+            queue.submit([encoder.finish()]);
+            let (tx, rx) = std::sync::mpsc::channel();
+            readback
+                .slice(..)
+                .map_async(wgpu::MapMode::Read, move |value| {
+                    let _ = tx.send(value);
+                });
+            device.poll(wgpu::PollType::wait_indefinitely())?;
+            rx.recv()??;
+            let bytes = readback.slice(..).get_mapped_range()?;
+            for row in 0..4 {
+                for pixel in bytes[row * 256..row * 256 + 16].chunks_exact(4) {
+                    assert_eq!(pixel, [102, 153, 204, alpha], "{samples}x");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Fit to window's base: a window nearer 4:3 composes in
 /// 4:3 and one nearer 16:9 in 16:9. A narrow band at their geometric mean
 /// (about 1.54:1) keeps the current base while a window is dragged across.

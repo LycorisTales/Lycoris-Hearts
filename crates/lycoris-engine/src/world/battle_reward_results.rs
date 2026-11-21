@@ -1,4 +1,5 @@
 //! Persistent inventory calls made by the battle-results lists.
+use super::battle_formation::BattleFormationRuntime;
 use super::*;
 use crate::{
     combat::reward_results::{ResultInventoryRow, replace_inventory_item, result_inventory_rows},
@@ -96,17 +97,18 @@ impl World {
         }
         Ok(())
     }
-    /// The level-up window's recovery. A living Standard parameter clears its
-    /// ailment and restores the HP max shown by this panel. Base and Shot
-    /// parameters always count as alive and their setters are empty. The dead
-    /// configured hero running Standard alone uses the persistent HP-max
+    /// The level-up window's recovery. A living Standard parameter cures its
+    /// ailment first, then restores the HP max shown by this panel. Base and
+    /// Shot parameters always count as alive and their setters are empty. The
+    /// dead configured hero running Standard alone uses the persistent HP-max
     /// fallback. Its aliased HP getters see that write, while the knockout and
     /// action state remain unchanged.
-    pub(crate) fn battle_results_recover_character(
+    pub(super) fn battle_results_recover_character(
         &mut self,
         assets: &mut dyn EventAssets,
         character: u32,
         shown_hp_max: i32,
+        runtime: &mut BattleFormationRuntime<'_>,
     ) -> io::Result<()> {
         let Some(actor) = self
             .battle
@@ -136,32 +138,7 @@ impl World {
             .ok_or_else(|| io::Error::other("results recovery actor absent"))?
             .live();
         if live {
-            self.battle_clear_ailment(assets, actor, false)?;
-            // These cleanup commands need no RNG or script creation. Consume
-            // them now: result panels run while character actions are halted.
-            let mut index = 0;
-            while index < self.battle.progression.pending_effects.len() {
-                let command = &self.battle.progression.pending_effects[index];
-                let cleanup = matches!(command,
-                    crate::combat::effects::EffectCommand::SetAilment { actor: target, ailment: 0, .. }
-                    | crate::combat::effects::EffectCommand::BuffFinished { actor: target, .. }
-                    if *target == actor);
-                if !cleanup {
-                    index += 1;
-                    continue;
-                }
-                let command = self.battle.progression.pending_effects.remove(index);
-                if matches!(
-                    command,
-                    crate::combat::effects::EffectCommand::SetAilment { .. }
-                ) {
-                    self.battle_delete_ailment_control(assets, actor)?;
-                } else if !self.battle_effect_presentation(assets, &command)? {
-                    return Err(io::Error::other(
-                        "result ailment cleanup has no presentation owner",
-                    ));
-                }
-            }
+            self.battle_cure_ailment_runtime(assets, actor, runtime)?;
             self.battle
                 .character_mut(actor)
                 .ok_or_else(|| io::Error::other("results recovery actor absent"))?

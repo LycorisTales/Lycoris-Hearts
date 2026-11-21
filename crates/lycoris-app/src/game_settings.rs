@@ -1355,9 +1355,12 @@ impl GameSettings {
             &[],
             0.15,
             0.10,
-            self.selected_profile()
-                .map_or(0.5, |p| p.direction_threshold),
+            self.keyboard_direction_threshold(),
         )
+    }
+    fn keyboard_direction_threshold(&self) -> f32 {
+        self.selected_profile()
+            .map_or(0.5, |p| p.direction_threshold)
     }
     pub(crate) fn resolve_controller(
         &self,
@@ -1432,6 +1435,63 @@ impl GameSettings {
         self.remember_boot_source
             .then_some(self.boot_source.as_deref())
             .flatten()
+    }
+}
+/// The keyboard's resolved input, kept until the context, the held keys or
+/// the keyboard's bindings change. The bindings are compared by value, so a
+/// settings change that keeps its revision still counts.
+#[derive(Debug, Default)]
+pub(crate) struct KeyboardResolution {
+    inputs: Option<KeyboardInputs>,
+    output: game_actions::ResolvedInput,
+}
+/// Everything `GameSettings::resolve_keyboard` reads.
+#[derive(Debug)]
+struct KeyboardInputs {
+    context: InputContext,
+    keys: Vec<String>,
+    base: Option<Ps2Mapping>,
+    overrides: Vec<ActionBinding>,
+    mode: ControlsMode,
+    direction_threshold: u32,
+}
+impl KeyboardInputs {
+    fn of(settings: &GameSettings, context: InputContext, keys: &[String]) -> Self {
+        Self {
+            context,
+            keys: keys.to_vec(),
+            base: settings.controls_base().cloned(),
+            overrides: settings.overrides(BindingSource::Keyboard).to_vec(),
+            mode: settings.controls_mode(),
+            direction_threshold: settings.keyboard_direction_threshold().to_bits(),
+        }
+    }
+    fn matches(&self, settings: &GameSettings, context: InputContext, keys: &[String]) -> bool {
+        self.context == context
+            && self.keys.as_slice() == keys
+            && self.mode == settings.controls_mode()
+            && self.direction_threshold == settings.keyboard_direction_threshold().to_bits()
+            && self.base.as_ref() == settings.controls_base()
+            && self.overrides.as_slice() == settings.overrides(BindingSource::Keyboard)
+    }
+}
+impl KeyboardResolution {
+    /// The same input as `settings.resolve_keyboard(context, keys)`.
+    pub(crate) fn resolve(
+        &mut self,
+        settings: &GameSettings,
+        context: InputContext,
+        keys: &[String],
+    ) -> &game_actions::ResolvedInput {
+        if !self
+            .inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.matches(settings, context, keys))
+        {
+            self.output = settings.resolve_keyboard(context, keys);
+            self.inputs = Some(KeyboardInputs::of(settings, context, keys));
+        }
+        &self.output
     }
 }
 fn finite_calibration(value: f32, fallback: f32, min: f32) -> f32 {
@@ -1566,6 +1626,21 @@ fn inherited_actions(base: Option<&Ps2Mapping>, source: BindingSource) -> Vec<Ac
         })
         .collect()
 }
+/// The application shortcuts in table order: their default keys on the
+/// keyboard, unbound on a controller.
+fn application_rows(source: BindingSource) -> Vec<ActionBinding> {
+    ACTIONS
+        .iter()
+        .filter(|action| action.application.is_some())
+        .map(|action| ActionBinding {
+            action: action.id.into(),
+            bindings: match (source, action.key) {
+                (BindingSource::Keyboard, Some(key)) => vec![PhysicalBinding::Key(key.into())],
+                _ => Vec::new(),
+            },
+        })
+        .collect()
+}
 const PRESSURE_BITS: [u16; 12] = [
     32, 128, 16, 64, 4096, 8192, 16384, 32768, 1024, 2048, 256, 512,
 ];
@@ -1632,10 +1707,7 @@ fn resolve_mapping(
     // customizes them. Disabling a recording shortcut also applies in Simple,
     // so loading an older custom F7/F8 mapping cannot opt into recording.
     // Application actions are evaluated once, outside the base pad mapping.
-    let mut actions: Vec<_> = inherited_actions(None, source)
-        .into_iter()
-        .filter(|a| game_actions::action(&a.action).is_some_and(|a| a.application.is_some()))
-        .collect();
+    let mut actions = application_rows(source);
     for custom in overrides.iter().filter(|custom| {
         mode == ControlsMode::Advanced
             || (source == BindingSource::Keyboard

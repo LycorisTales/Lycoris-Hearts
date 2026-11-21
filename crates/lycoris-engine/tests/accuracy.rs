@@ -328,7 +328,7 @@ fn preview_steps_over_a_command_it_cannot_read_and_keeps_playing() -> io::Result
     assert!(preview.interpreter().flags.get(501));
     assert!(
         preview.diagnostics().iter().any(|event| {
-            event.code == "accuracy.preview.fallback" && event.message.contains("code=RC01")
+            event.code == "runtime.fallback" && event.message.contains("code=RC01")
         }),
         "the skipped command is logged"
     );

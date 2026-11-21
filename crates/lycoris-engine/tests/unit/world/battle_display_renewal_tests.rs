@@ -97,3 +97,40 @@ fn display_renewal_rewrites_bit27_of_every_live_battle_window() -> io::Result<()
     }
     Ok(())
 }
+
+#[test]
+fn status_window_hide_and_show_reach_its_icons_while_stopped() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.battle_window_message(0x10, 1)?;
+    let layout = placed(17);
+    let mut icon = BattleStatusIcon::new(
+        ActorId {
+            index: 1,
+            generation: 1,
+        },
+        0,
+        0xA2,
+        layout.clone(),
+        layout,
+        0.0,
+    )?;
+    icon.project([100.0, 50.0, 200.0], true)?;
+    world.battle.presentation.status_icons[0] = Some(icon);
+    // The Camp hides the window, then stops it: the icon goes with the hide.
+    world.battle_window_message(0x10, 4)?;
+    world.battle_window_message(0x10, 8)?;
+    assert!(
+        !world.battle.presentation.status_icons[0]
+            .as_ref()
+            .unwrap()
+            .visible
+    );
+    world.battle_window_message(0x10, 3)?;
+    assert!(
+        world.battle.presentation.status_icons[0]
+            .as_ref()
+            .unwrap()
+            .visible
+    );
+    Ok(())
+}

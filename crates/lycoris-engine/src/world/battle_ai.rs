@@ -388,6 +388,10 @@ impl World {
                     .character,
             )
             .map_err(|_| invalid("ComThink character exceeds native number"))?;
+            // The loader is still reading this character's algorithm.
+            if !self.battle_algorithms_prepared(number) {
+                return Ok(());
+            }
             let requested = plugin.ai_aux.algorithm.unwrap_or(0);
             // _LoadStart3A18F0 retries file1 only when file0 has no loader.
             // Explicit scripts (e.g. tutorial file2) never run that selector.
@@ -649,6 +653,13 @@ impl BattleAiRuntime<'_> {
         match self {
             Self::Full(interpreter) => Ok(interpreter),
             Self::Deletion(_) => Err(invalid("AI deletion callback cannot query script globals")),
+        }
+    }
+    fn formation(&mut self) -> super::battle_formation::BattleFormationRuntime<'_> {
+        use super::battle_formation::BattleFormationRuntime as Runtime;
+        match self {
+            Self::Full(interpreter) => Runtime::Full(interpreter),
+            Self::Deletion(random) => Runtime::Random(random),
         }
     }
 }
@@ -1458,13 +1469,14 @@ impl ComThinkHost for BattleAiHost<'_> {
                 duration,
             } => {
                 let character = self.actor(character)?;
-                if ailment == 0 {
-                    self.world
-                        .battle_clear_ailment(self.assets, character, false)?;
-                } else {
-                    self.world
-                        .battle_set_ailment(self.assets, character, ailment, duration)?;
-                }
+                // Ailment 0 is the full cure.
+                self.world.battle_set_ailment(
+                    self.assets,
+                    character,
+                    ailment,
+                    duration,
+                    &mut self.runtime.formation(),
+                )?;
                 Ok(0)
             }
             AiAction::NavigatorSefaid => {

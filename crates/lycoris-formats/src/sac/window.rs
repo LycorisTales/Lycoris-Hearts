@@ -63,22 +63,9 @@ pub fn accumulate(
             "SAC window position or column outside range",
         ));
     }
-    let mut output = [0; 4];
-    for (lane, value) in output.iter_mut().enumerate() {
-        let mut acc = arithmetic.mula(history[position][lane], coefficients[column][lane])?;
-        for tap in 1..15 {
-            let offset = 32 * (tap / 2) + 24 * (tap % 2);
-            acc = arithmetic.madda(
-                acc,
-                history[(position + offset) & 255][lane],
-                coefficients[column + 8 * tap][lane],
-            )?;
-        }
-        *value = arithmetic.madd(
-            acc,
-            history[(position + 248) & 255][lane],
-            coefficients[column + 120][lane],
-        )?;
-    }
-    Ok(output)
+    // Tap offsets alternate +24 and +8 vectors around the ring: 0, 24, 32 .. 248.
+    let taps: [[u32; 4]; 16] =
+        std::array::from_fn(|tap| history[(position + 32 * (tap / 2) + 24 * (tap % 2)) & 255]);
+    let weights: [[u32; 4]; 16] = std::array::from_fn(|tap| coefficients[column + 8 * tap]);
+    arithmetic.dot_lanes(&taps, &weights)
 }

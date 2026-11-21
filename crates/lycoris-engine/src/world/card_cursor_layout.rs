@@ -259,9 +259,8 @@ impl CardCursorLayout {
                             .float_target(),
                     )));
                 }
-                if matches!(state.focus, Focus::TakeAsk | Focus::EndAsk)
-                    && state.focus_clock() >= 11.
-                {
+                // The cursor heads for Yes/No as the ask window slides in.
+                if matches!(state.focus, Focus::TakeAsk | Focus::EndAsk) {
                     let base = if state.focus == Focus::TakeAsk {
                         288
                     } else {

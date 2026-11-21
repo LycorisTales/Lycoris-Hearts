@@ -145,8 +145,9 @@ struct ProjectedRecord {
     /// Per-triangle coverage of an alpha record outside the reference oracle.
     footprints: Vec<Option<TriangleCoverage>>,
     /// Per alpha triangle: only today's known non-point flags, so its
-    /// coverage bounds every fragment the ordered collector stores.
-    known_flags: Vec<bool>,
+    /// coverage bounds every fragment the ordered collector stores, and
+    /// whether it tests destination alpha.
+    known_flags: Vec<Option<bool>>,
 }
 
 /// Every record's vertices and local indices for one call, uploaded once.
@@ -179,8 +180,44 @@ pub(super) fn projected_source(source: &str, rows: &str) -> io::Result<String> {
         ))
 }
 
-/// Every vertex of the triangle carries only flags with no geometry meaning.
-fn projected_known_flags(triangle: &[u32; 3], vertex_base: usize, vertices: &[u8]) -> bool {
+/// The projected pass's shader: the scene shader with the light's flatten
+/// rows and colour rate bound at group 3.
+pub(super) fn projected_shader_source(samples: u32) -> io::Result<String> {
+    let mut source = projected_source(&scene_shader_source(samples), "projected_shadow.rows")?;
+    source.push_str("\nstruct ProjectedShadow { rows:array<vec4<f32>,4>, rate:vec4<f32>, };\n@group(3) @binding(0) var<uniform> projected_shadow:ProjectedShadow;\n");
+    Ok(source)
+}
+
+/// The blend one projected record draws with. `+0x90` forces Alpha and gives
+/// the object destination-alpha mode 2 (DATE=1, DATM=1), carried in every
+/// vertex's flag word: over a closed hull only the first layer at a pixel
+/// blends, and DATE triangles stay layered.
+pub(super) fn projected_record_blend(
+    renderer_alpha: f32,
+    force_alpha: bool,
+    vertices: &mut [u8],
+) -> BlendMode {
+    if force_alpha {
+        for vertex in vertices.chunks_exact_mut(VERTEX_STRIDE_BYTES) {
+            let flags = u32::from_le_bytes(vertex[24..28].try_into().unwrap());
+            vertex[24..28].copy_from_slice(&(flags | FLAG_DESTINATION_ALPHA_TEST).to_le_bytes());
+        }
+        BlendMode::Alpha
+    } else if renderer_alpha < 1.0 {
+        BlendMode::Alpha
+    } else {
+        BlendMode::Opaque
+    }
+}
+
+/// Every vertex of the triangle carries only flags with no geometry meaning:
+/// `Some` with whether they test destination alpha, `None` otherwise or when
+/// the vertices disagree on that test.
+pub(super) fn projected_known_flags(
+    triangle: &[u32; 3],
+    vertex_base: usize,
+    vertices: &[u8],
+) -> Option<bool> {
     let known = FLAG_TEXTURED
         | FLAG_PREMULTIPLY
         | FLAG_ALPHA_TEST
@@ -188,14 +225,25 @@ fn projected_known_flags(triangle: &[u32; 3], vertex_base: usize, vertices: &[u8
         | FLAG_SPHERE_MAP
         | FLAG_GS_ADD_TRUNCATE
         | FLAG_GS_SUBTRACT_CEIL
-        | FLAG_FRAMEBUFFER_ALPHA;
-    triangle.iter().all(|&index| {
-        (index as usize)
+        | FLAG_FRAMEBUFFER_ALPHA
+        | FLAG_DESTINATION_ALPHA_TEST;
+    let mut date = None;
+    for &index in triangle {
+        let flags = (index as usize)
             .checked_sub(vertex_base)
             .and_then(|local| local.checked_mul(VERTEX_STRIDE_BYTES))
             .and_then(|start| vertices.get(start + 24..start + 28))
-            .is_some_and(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()) & !known == 0)
-    })
+            .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))?;
+        if flags & !known != 0 {
+            return None;
+        }
+        let tests = flags & FLAG_DESTINATION_ALPHA_TEST != 0;
+        if date.is_some_and(|previous| previous != tests) {
+            return None;
+        }
+        date = Some(tests);
+    }
+    date
 }
 
 /// A consecutive stretch of one alpha run, as (record, first index) per
@@ -240,14 +288,9 @@ impl ProjectedPass {
             ],
             ..Default::default()
         });
-        let mut source = projected_source(
-            &scene_shader_source(scene.sample_count),
-            "projected_shadow.rows",
-        )?;
-        source.push_str("\nstruct ProjectedShadow { rows:array<vec4<f32>,4>, rate:vec4<f32>, };\n@group(3) @binding(0) var<uniform> projected_shadow:ProjectedShadow;\n");
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("native projected SPF"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
+            source: wgpu::ShaderSource::Wgsl(projected_shader_source(scene.sample_count)?.into()),
         });
         Ok(Self {
             transform_layout,
@@ -472,14 +515,11 @@ impl ScenePass {
                     .get(index)
                     .filter(|item| item.shadow)
                     .ok_or_else(|| other("projected shadow material record vanished"))?;
-                let (vertex_bytes, renderer_alpha) =
+                let (mut vertex_bytes, renderer_alpha) =
                     self.projected_vertex_bytes(index, draw.colour_rate, &draw.flatten)?;
                 let mut key = item.key;
-                key.blend = if renderer_alpha < 1.0 || draw.force_alpha {
-                    BlendMode::Alpha
-                } else {
-                    BlendMode::Opaque
-                };
+                key.blend =
+                    projected_record_blend(renderer_alpha, draw.force_alpha, &mut vertex_bytes);
                 if !retained.pipelines.contains_key(&key) {
                     retained.pipelines.insert(
                         key,
@@ -640,19 +680,23 @@ impl ScenePass {
                     .enumerate()
                 {
                     let index = triangle as u32 * 3;
-                    let rect = footprint.filter(|_| known && engine).and_then(|coverage| {
-                        let bounds = coverage.bounds;
-                        let x0 = (bounds.minimum[0] as u32).max(scissor[0]);
-                        let y0 = (bounds.minimum[1] as u32).max(scissor[1]);
-                        let x1 = (bounds.maximum[0] as u32).min(scissor[0] + scissor[2]);
-                        let y1 = (bounds.maximum[1] as u32).min(scissor[1] + scissor[3]);
-                        let rect = [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)];
-                        let bytes = u64::from(rect[2])
-                            * u64::from(rect[3])
-                            * u64::from(self.sample_count)
-                            * ordered_alpha::gpu::SOURCE_RECORD_BYTES;
-                        (bytes <= ordered_alpha::gpu::SOURCE_BYTES).then_some(rect)
-                    });
+                    // The replay decides the destination-alpha test after the
+                    // collector, so only a record without depth writes takes it.
+                    let date = known == Some(true);
+                    let admitted = known.is_some() && !(date && record.key.depth_write);
+                    let rect = footprint
+                        .filter(|_| admitted && engine)
+                        .and_then(|coverage| {
+                            let bounds = coverage.bounds;
+                            let x0 = (bounds.minimum[0] as u32).max(scissor[0]);
+                            let y0 = (bounds.minimum[1] as u32).max(scissor[1]);
+                            let x1 = (bounds.maximum[0] as u32).min(scissor[0] + scissor[2]);
+                            let y1 = (bounds.maximum[1] as u32).min(scissor[1] + scissor[3]);
+                            let rect = [x0, y0, x1.saturating_sub(x0), y1.saturating_sub(y0)];
+                            ordered_alpha::gpu::footprint_source_bytes(rect)
+                                .is_some_and(|bytes| bytes <= ordered_alpha::gpu::SOURCE_BYTES)
+                                .then_some(rect)
+                        });
                     match (rect, units.last_mut()) {
                         // No fragment inside the scissor: it draws nothing.
                         (Some(rect), _) if rect[2] == 0 || rect[3] == 0 => {}
@@ -668,6 +712,7 @@ impl ScenePass {
                                 rect,
                                 fba: false,
                                 additive: false,
+                                date,
                             });
                         }
                         (Some(rect), _) => units.push(ProjectedUnit::Ordered {
@@ -676,6 +721,7 @@ impl ScenePass {
                                 rect,
                                 fba: false,
                                 additive: false,
+                                date,
                             }],
                         }),
                         (None, Some(ProjectedUnit::Layered(triangles))) => {

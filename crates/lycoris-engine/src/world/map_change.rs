@@ -19,6 +19,8 @@ pub const STATE_ARMS: [u32; 11] = [
 
 pub const MAP_SCRIPT_MODE: u8 = 3;
 pub const MAP_SCRIPT_NUMBER: u32 = 0;
+/// The mode-3 script a fade-out map change stops when it starts the fade.
+const FADE_OUT_STOPPED_SCRIPT: u32 = 298;
 
 pub const ENTRY_SETTING_MAP_ARGUMENT: u16 = 2;
 
@@ -233,6 +235,9 @@ pub(crate) fn setting_map_with_random(
     // also recreates its tree. Raw-load status 4 has not registered objects
     // yet. Publish this admission before attachment callbacks can admit
     // characters or frame filters.
+    if new_tree {
+        world.map.object_visibility.clear_writes();
+    }
     world.reconcile_object_registration_maps();
     if let Some(resource) = world.map.slots.slots()[0].resource {
         world
@@ -318,6 +323,7 @@ pub(crate) fn setting_map_with_random(
     world.reset_background_pose_to_primary();
     world.map.visibility.clear();
     world.map.landscape_visibility.clear();
+    world.map.object_visibility.clear_writes();
     if let Some(map) = map {
         let changed = world.map.displayed != Some(map);
         world.map.displayed = Some(map);
@@ -424,6 +430,22 @@ pub(crate) fn process_with_scripts(
                         ),
                         Some(0x44),
                     );
+                    // Then the first running mode-3 script 298, of any
+                    // character, is stopped through its cleanup block.
+                    if let Some(interpreter) = interpreter.as_deref_mut() {
+                        let query = crate::interpreter::SlotQuery {
+                            character: 0,
+                            variant: 0,
+                            mode: Some(MAP_SCRIPT_MODE),
+                            script: Some(FADE_OUT_STOPPED_SCRIPT),
+                        };
+                        if let Some(index) =
+                            crate::interpreter::search_script_slot(interpreter.slots(), query, -1)
+                        {
+                            interpreter
+                                .stop_script_slot(&mut super::WorldHost { world, assets }, index)?;
+                        }
+                    }
                 }
                 advance(world);
             }
@@ -461,6 +483,10 @@ pub(crate) fn process_with_scripts(
                         .take(4)
                         .map(|actor| actor.id)
                         .collect();
+                    // A run that spends its whole budget of four ends there,
+                    // even when it deleted the last one: the next run finds
+                    // nothing left and moves on.
+                    let spent = victims.len() == 4;
                     for id in victims {
                         if world.remove_actor_with_scripts(
                             assets,
@@ -478,7 +504,7 @@ pub(crate) fn process_with_scripts(
                                 Some(crate::placement::Attachment::CharacterBone { .. })
                             )
                     });
-                    if more {
+                    if spent || more {
                         return Ok(());
                     }
                 }
@@ -496,6 +522,9 @@ pub(crate) fn process_with_scripts(
                 if loading {
                     return Ok(());
                 }
+                // Config flag 562 holds the persons from here until state 9
+                // clears it.
+                publish_flag(world, interpreter.as_deref_mut(), 562, true);
                 // Save the previous bit before enabling fast.
                 let previous = world.model_resources.fast();
                 if let Some(transition) = world.map.transition.as_mut() {
@@ -567,6 +596,9 @@ pub(crate) fn process_with_scripts(
                 {
                     world.delete_background_data(0)?;
                 } else if let Some(resource) = world.map.slots.slots()[0].resource {
+                    if new_tree {
+                        world.map.object_visibility.clear_writes();
+                    }
                     world.reconcile_object_registration_maps();
                     world
                         .object_registration

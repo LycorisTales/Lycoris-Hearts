@@ -1,12 +1,13 @@
-//! FSS node 0x1E: a lens flare and its ghost / streak elements.
+//! FSS node type 0x16: a lens flare and its ghost / streak elements.
 //!
 //! The node's referenced segment, after its 16-byte chain header, holds the flare and one
-//! element record per ghost or streak: circle ghost (SSF 0x20), ring ghost (0x21), iris ghost
-//! (0x22) and flare streaks (0x23).
+//! element record per ghost or streak: circle ghost, ring ghost, iris ghost and flare streaks
+//! (record types 0..3).
 use crate::reader::Reader;
 use std::io;
 
-pub const NODE_LENS_FLARE: u8 = 0x1E;
+/// Node type 0x1E is a box constraint, not a flare.
+pub const NODE_LENS_FLARE: u8 = 0x16;
 
 /// A flare element keeps 17 floats per streak: the base angle, then eight
 /// lengths and eight widths. A larger ray count would write one streak's

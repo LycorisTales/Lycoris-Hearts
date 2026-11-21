@@ -485,8 +485,9 @@ pub trait ScriptHost {
     fn scripts_halted(&self) -> bool {
         false
     }
-    fn character_halt(&self, _character: u16, _variant: u16) -> u8 {
-        0
+    /// The character's halt byte, or `None` when no such character exists.
+    fn character_halt(&self, _character: u16, _variant: u16) -> Option<u8> {
+        None
     }
     fn slot_defaults(&mut self, character: u16, variant: u16) {
         let _ = (character, variant);
@@ -1455,6 +1456,31 @@ impl Interpreter {
         Ok(())
     }
 
+    /// Stops a character's own scripts: only modes 2, 4, 12 and 13. An event
+    /// or map script whose default character matches keeps running. The
+    /// search continues after each stopped slot in the live array.
+    pub fn stop_character_scripts(
+        &mut self,
+        host: &mut dyn ScriptHost,
+        character: u16,
+        variant: u16,
+    ) -> io::Result<()> {
+        let query = SlotQuery {
+            character,
+            variant,
+            mode: None,
+            script: None,
+        };
+        let mut previous = -1;
+        while let Some(index) = search_script_slot(&self.slots, query, previous) {
+            if matches!(self.slots[index].mode(), 2 | 4 | 12 | 13) {
+                self.stop_script_slot(host, index)?;
+            }
+            previous = i32::try_from(index).unwrap_or(i32::MAX);
+        }
+        Ok(())
+    }
+
     /// Loading a script file cancels old deferred requests on every call,
     /// including a request for the same file. Running slots stay alive
     /// until Run's resource replacement boundary.
@@ -1502,8 +1528,12 @@ impl Interpreter {
             report.active.push(index);
             if self.slots[index].values.mode & 16 != 0 {
                 let slot = &mut self.slots[index];
-                slot.pause_mask =
-                    host.character_halt(slot.defaults.character, slot.defaults.variant);
+                // A character that is not found leaves the pause byte as it was.
+                if let Some(halt) =
+                    host.character_halt(slot.defaults.character, slot.defaults.variant)
+                {
+                    slot.pause_mask = halt;
+                }
             }
             if self.slots[index].pause_mask != 0 {
                 continue;

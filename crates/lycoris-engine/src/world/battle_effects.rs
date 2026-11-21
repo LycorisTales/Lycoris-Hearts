@@ -775,10 +775,22 @@ mod status_reference_tests {
             let mut random = EngineRandom::from_seed(39);
             let before = random.clone();
             world
-                .battle_set_ailment(&mut NoAssets, id(1), 10, -1.0)
+                .battle_set_ailment(
+                    &mut NoAssets,
+                    id(1),
+                    10,
+                    -1.0,
+                    &mut BattleFormationRuntime::Random(&mut random),
+                )
                 .unwrap();
             world
-                .battle_clear_ailment(&mut NoAssets, id(1), true)
+                .battle_set_ailment(
+                    &mut NoAssets,
+                    id(1),
+                    0,
+                    -1.0,
+                    &mut BattleFormationRuntime::Random(&mut random),
+                )
                 .unwrap();
             world
                 .battle_initialize_ailment_control(&mut NoAssets, id(1), 10, false, &mut random)
@@ -882,7 +894,10 @@ mod status_reference_tests {
                 .unwrap();
             let target = world.battle.character(id(1)).unwrap();
             assert_eq!(target.hp, if died { 0 } else { 1 });
-            assert_eq!(target.ailment, if died { 10 } else { 0 });
+            // The KO ailment waits for the queued feedback; death is not
+            // untargetable.
+            assert_eq!(target.ailment, 0);
+            assert!(!target.action.untargetable);
             assert_eq!(
                 world.battle.progression.pending_effects,
                 [
@@ -898,6 +913,92 @@ mod status_reference_tests {
                 ]
             );
             assert_eq!(random, expected);
+        }
+    }
+    #[test]
+    fn rebirth_turns_untargetable_with_its_body_and_releases_it_at_the_end() {
+        let mut world = world();
+        let actor = id(2);
+        world.battle.plugins.get_mut(&actor).unwrap().ids[0] = 0x102;
+        for (other, effect) in [(id(1), false), (id(3), true)] {
+            let character = world.battle.character_mut(other).unwrap();
+            character.target = Some(actor);
+            character.effect = effect;
+        }
+        // A dead record rebuilds the body at 1 HP; the revival HP replaces it.
+        world.battle.character_mut(actor).unwrap().hp = 1;
+        let mut random = EngineRandom::from_seed(42);
+        let before = random.clone();
+        world
+            .battle_rebirth_start(
+                &mut NoAssets,
+                actor,
+                0.2,
+                &mut BattleFormationRuntime::Random(&mut random),
+            )
+            .unwrap();
+        let revived = world.battle.character(actor).unwrap();
+        assert!(revived.action.untargetable);
+        assert_eq!(revived.hp, 20);
+        let plugin = &world.battle.plugins[&actor];
+        assert_eq!(plugin.control_halt_masks[&0x102u16], 1);
+        assert!(plugin.ai_aux.paused);
+        // Only a standard, non-effect character aiming at it loses its target.
+        assert_eq!(world.battle.character(id(1)).unwrap().target, None);
+        assert_eq!(world.battle.character(id(3)).unwrap().target, Some(actor));
+        world
+            .battle_rebirth_finish(
+                &mut NoAssets,
+                actor,
+                &mut BattleFormationRuntime::Random(&mut random),
+            )
+            .unwrap();
+        assert!(!world.battle.character(actor).unwrap().action.untargetable);
+        let plugin = &world.battle.plugins[&actor];
+        assert_eq!(plugin.control_halt_masks[&0x102u16], 0);
+        assert!(!plugin.ai_aux.paused);
+        assert_eq!(random, before);
+        world.battle.character_mut(actor).unwrap().hp = 0;
+        world
+            .battle_rebirth_start(
+                &mut NoAssets,
+                actor,
+                0.2,
+                &mut BattleFormationRuntime::Random(&mut random),
+            )
+            .unwrap();
+        assert_eq!(
+            world.battle.character(actor).unwrap().hp,
+            0,
+            "a body at 0 HP refuses the revival HP"
+        );
+    }
+    #[test]
+    fn replacing_or_clearing_a_freezing_ailment_lifts_the_motion_freeze_at_once() {
+        for (held, next) in [(3u8, 0u8), (3, 6), (7, 0)] {
+            let mut world = world();
+            let character = world.battle.character_mut(id(2)).unwrap();
+            character.ailment = held;
+            character.action.freeze_flags = 2;
+            let command = EffectCommand::SetAilment {
+                actor: id(2),
+                ailment: next,
+                during_setup: false,
+            };
+            world
+                .battle_apply_effect_output_with_random(
+                    EffectOutput {
+                        disposition: EffectDisposition::Applied,
+                        result_flags: [0; 2],
+                        commands: vec![command.clone()],
+                    },
+                    None,
+                )
+                .unwrap();
+            let action = &world.battle.character(id(2)).unwrap().action;
+            assert_eq!(action.freeze_flags, 0);
+            assert!(action.unfreeze_requested);
+            assert!(world.battle.progression.pending_effects.contains(&command));
         }
     }
     struct HistoryFixture;
@@ -1113,14 +1214,20 @@ mod status_reference_tests {
         actor.hp = 15;
         actor.ailment = 1;
         world
-            .battle_results_recover_character(&mut NoAssets, 2, 90)
+            .battle_results_recover_character(
+                &mut NoAssets,
+                2,
+                90,
+                &mut BattleFormationRuntime::Random(&mut EngineRandom::from_seed(1)),
+            )
             .unwrap();
+        // An ailment with no effect behind it survives the cure.
         assert_eq!(
             (
                 world.battle.character(id(2)).unwrap().hp,
                 world.battle.character(id(2)).unwrap().ailment
             ),
-            (90, 0)
+            (90, 1)
         );
         let person = world
             .session_seed
@@ -1146,7 +1253,12 @@ mod status_reference_tests {
             .prefix_mut()[..4]
             .copy_from_slice(&0i32.to_le_bytes());
         world
-            .battle_results_recover_character(&mut NoAssets, 2, 100)
+            .battle_results_recover_character(
+                &mut NoAssets,
+                2,
+                100,
+                &mut BattleFormationRuntime::Random(&mut EngineRandom::from_seed(1)),
+            )
             .unwrap();
         assert_eq!(world.battle.character(id(2)).unwrap().hp, 0);
         assert_eq!(
@@ -1196,7 +1308,12 @@ mod status_reference_tests {
             actor.hp = 1;
             actor.hp_max = 1;
             world
-                .battle_results_recover_character(&mut NoAssets, 1, 100)
+                .battle_results_recover_character(
+                    &mut NoAssets,
+                    1,
+                    100,
+                    &mut BattleFormationRuntime::Random(&mut EngineRandom::from_seed(1)),
+                )
                 .unwrap();
             let actor = world.battle.character(id(1)).unwrap();
             assert_eq!((actor.hp, actor.hp_max), (1, 1));
@@ -1245,7 +1362,12 @@ mod status_reference_tests {
         person.prefix_mut()[8..12].copy_from_slice(&20i32.to_le_bytes());
         person.prefix_mut()[12..16].copy_from_slice(&110i32.to_le_bytes());
         world
-            .battle_results_recover_character(&mut NoAssets, 1, 999)
+            .battle_results_recover_character(
+                &mut NoAssets,
+                1,
+                999,
+                &mut BattleFormationRuntime::Random(&mut EngineRandom::from_seed(1)),
+            )
             .unwrap();
         let actor = world.battle.character(id(1)).unwrap();
         assert_eq!(
@@ -1348,6 +1470,10 @@ mod status_reference_tests {
         );
         assert_eq!(target.action.dying_time, 1.0);
         assert_eq!(target.action.freeze_flags & 4, 4);
+        assert_eq!(
+            (target.action.pending_kind, target.action.priority_floor),
+            (Some(0), Some(0))
+        );
         assert!(!target.action.fake_death);
         assert_eq!(target.action.guard_counter_source, 12.0);
         assert!(world.battle.ailments[&id(2)].initialised);
@@ -3158,6 +3284,11 @@ impl BattleHitEffectHost<'_> {
                     if !find_character(characters, actor)?.hp_writable {
                         continue;
                     }
+                    // Making the control deletes the previous one, which lifts
+                    // its motion freeze at once.
+                    find_character_mut(characters, actor)?
+                        .action
+                        .off_freeze_flag(2);
                     Some(EffectCommand::SetAilment {
                         actor,
                         ailment,
@@ -3272,11 +3403,6 @@ impl BattleHitEffectHost<'_> {
                             .as_deref_mut()
                             .ok_or_else(|| error("damage effect requires the shared battle RNG"))?,
                     );
-                    if result.died {
-                        character.action.dying_stage = 1;
-                        character.action.dying_time = 0.0;
-                        character.action.untargetable = true;
-                    }
                     self.progression
                         .pending_effects
                         .push(EffectCommand::DamageFeedback {
@@ -3321,6 +3447,11 @@ impl BattleHitEffectHost<'_> {
                     self.set_ailment_only(actor, ailment)?;
                     recalculate(characters, self.parameters, actor)?;
                     if (changed || ailment == 0) && !during_setup {
+                        // Deleting or replacing the control lifts its motion
+                        // freeze at once; the control follows with the queue.
+                        find_character_mut(characters, actor)?
+                            .action
+                            .off_freeze_flag(2);
                         Some(EffectCommand::SetAilment {
                             actor,
                             ailment,
@@ -3629,16 +3760,27 @@ impl World {
         }
         Ok(())
     }
-    #[cfg(test)]
+    /// Only the standard parameter keeps the flag. Turning untargetable
+    /// clears the target of every standard, non-effect character aiming at it.
     pub(crate) fn battle_set_untargetable(
         &mut self,
         actor: ActorId,
         value: bool,
     ) -> io::Result<()> {
-        let character = find_character_mut(&mut self.battle.characters, actor)?;
-        if character.hp_writable {
-            character.action.untargetable = value;
+        let character = find_character(&self.battle.characters, actor)?;
+        if !character.hp_writable {
+            return Ok(());
         }
+        if value && !character.action.untargetable {
+            for other in &mut self.battle.characters {
+                if other.hp_writable && !other.effect && other.target == Some(actor) {
+                    other.target = None;
+                }
+            }
+        }
+        find_character_mut(&mut self.battle.characters, actor)?
+            .action
+            .untargetable = value;
         Ok(())
     }
     /// The actor's OWN status, including a shot's retained creator status; it
@@ -3908,6 +4050,8 @@ impl World {
     ) -> io::Result<()> {
         while !self.battle.progression.pending_effects.is_empty() {
             let pending = std::mem::take(&mut self.battle.progression.pending_effects);
+            // Each HP spoil queues its damage feedback right before itself.
+            let mut spoil_feedback = None;
             for command in pending {
                 match command {
                     EffectCommand::SetAilment {
@@ -3932,42 +4076,18 @@ impl World {
                         died,
                         low_hp,
                     } => {
+                        spoil_feedback = Some((actor, died));
                         self.battle_parameter_damage_feedback_runtime(
                             assets, actor, died, low_hp, runtime,
                         )?;
                     }
                     EffectCommand::SpoilHp { actor, amount } => {
-                        if self
-                            .battle
-                            .character(actor)
-                            .is_some_and(|c| c.ailment == 10 && c.action.dying_stage == 1)
+                        // The death reaction follows whenever this spoil's own
+                        // damage killed, whatever the ailment became since.
+                        if spoil_feedback.take() == Some((actor, true))
+                            && self.battle.character(actor).is_some()
                         {
-                            match runtime {
-                                BattleFormationRuntime::Full(interpreter) => self
-                                    .dispatch_battle_action_with_scripts(
-                                        assets,
-                                        actor,
-                                        interpreter,
-                                        |character, source, _| {
-                                            character.action.do_damage_spoil_reaction(
-                                                character.action_parameters(),
-                                                source,
-                                            )
-                                        },
-                                    )?,
-                                BattleFormationRuntime::Random(random) => self
-                                    .dispatch_battle_action(
-                                        assets,
-                                        actor,
-                                        random,
-                                        |character, source, _| {
-                                            character.action.do_damage_spoil_reaction(
-                                                character.action_parameters(),
-                                                source,
-                                            )
-                                        },
-                                    )?,
-                            }
+                            self.battle_damage_spoil_reaction(assets, actor, runtime)?;
                         }
                         if !self.battle_effect_presentation(
                             assets,
@@ -4560,7 +4680,8 @@ impl World {
             .orders()
             .iter()
             .copied()
-            .find(|o| o.character == target.character && o.instance == target.instance);
+            // The first order with the character's number, whatever its instance.
+            .find(|o| o.character == target.character);
         let Some(order) = order else {
             return Ok(());
         };
@@ -4571,6 +4692,12 @@ impl World {
             self.battle_delete_character(assets, Some(interpreter), id, false)?;
             return Ok(());
         }
+        // The reborn character is ordered into the battle before its plugins.
+        self.battle
+            .plugins
+            .get_mut(&id)
+            .ok_or_else(|| error("revive plugin owner missing"))?
+            .attached = true;
         for plugin in [
             0x102,
             0x301,
@@ -4587,17 +4714,174 @@ impl World {
             .ok_or_else(|| error("revive loader plugin missing"))?
             .attach_pending = true;
         self.battle_attach_attack_parameters(id)?;
+        self.battle_add_emotion(id, 10)?;
+        // The rebirth process: state 1, the invincibility bit and the
+        // fade-in colour mode. Untargetable waits for the loaded model.
         let character = self
             .battle
             .character_mut(id)
             .ok_or_else(|| error("revived actor disappeared"))?;
         character.action.revive_state = 1;
         character.action.status_invincibility |= 4;
-        if character.hp_writable {
-            character.action.untargetable = true;
+        self.battle
+            .presentation
+            .colour_controllers
+            .entry(id)
+            .or_default()
+            .start(2)
+    }
+    /// Rebirth with the model loaded: a body that cannot be placed where it
+    /// stands moves to the nearest battle stand that holds it; then the
+    /// control halts, the character turns untargetable, takes its revival
+    /// HP, a cure effect and a heal number.
+    pub(super) fn battle_rebirth_start(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        fraction: f32,
+        runtime: &mut BattleFormationRuntime<'_>,
+    ) -> io::Result<()> {
+        let pose = self
+            .actors
+            .get(actor)
+            .map(|entry| (entry.local_position().as_array(), entry.placement.posture));
+        if let Some((position, posture)) = pose
+            && !self.battle_can_arrange_posture(assets, actor, position, posture, None)?
+            && let Some(stand) = self.battle_nearest_empty_stand(assets, actor, position)?
+        {
+            self.battle_set_stand_position(assets, actor, stand as i32)?;
         }
-        self.battle_add_emotion(id, 10)?;
-        Ok(())
+        self.battle_rebirth_halt(assets, actor, 0x3f, runtime)?;
+        self.battle_set_untargetable(actor, true)?;
+        let character = find_character_mut(&mut self.battle.characters, actor)?;
+        // The revival HP replaces the current HP; a body at 0 HP keeps it.
+        character.set_hp((fraction * character.hp_max as f32) as i32);
+        let hp = character.hp;
+        // Cure type 2; initialization selects authored motion 3 for this
+        // action revival.
+        self.battle_cure_effect_with_scripts(assets, runtime.interpreter(), actor, 2)?;
+        self.battle_damage_number(actor, hp as i32, 3, 50.0, -1.0)
+    }
+    /// The nearest battle stand (150..=169) by VU0 distance from `origin`
+    /// whose ground can hold the character.
+    fn battle_nearest_empty_stand(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        origin: [f32; 3],
+    ) -> io::Result<Option<u32>> {
+        let mut stands: [u32; 20] = std::array::from_fn(|index| 150 + index as u32);
+        let mut distances = [f32::MAX; 20];
+        for (stand, distance) in stands.iter().zip(&mut distances) {
+            if let Some(pose) = self.battle_primary_stand_pose(assets, *stand)? {
+                *distance = crate::vu0::distance(pose.authored, origin);
+            }
+        }
+        crate::combat::script::auxiliary::sort_target_stands(&mut stands, &mut distances);
+        for stand in stands {
+            let Some(pose) = self.battle_primary_stand_pose(assets, stand)? else {
+                continue;
+            };
+            let posture = crate::placement::Posture {
+                pitch: pose.rotation[0],
+                yaw: pose.rotation[1],
+                roll: pose.rotation[2],
+            };
+            if self.battle_can_arrange_posture(assets, actor, pose.authored, posture, None)? {
+                return Ok(Some(stand));
+            }
+        }
+        Ok(None)
+    }
+    /// A spoil that killed. Without the ex-die clip the body first keeps its
+    /// facing as its damage yaw and gets its knock-back inertia.
+    fn battle_damage_spoil_reaction(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        runtime: &mut BattleFormationRuntime<'_>,
+    ) -> io::Result<()> {
+        let ex_die = self
+            .battle
+            .plugins
+            .get(&actor)
+            .is_some_and(|plugin| plugin.catalog.motions.contains(&19));
+        if !ex_die {
+            self.battle_spoil_knock_back(actor)?;
+        }
+        match runtime {
+            BattleFormationRuntime::Full(interpreter) => self.dispatch_battle_action_with_scripts(
+                assets,
+                actor,
+                interpreter,
+                |character, source, _| {
+                    character
+                        .action
+                        .do_damage_spoil_reaction(character.action_parameters(), source)
+                },
+            ),
+            BattleFormationRuntime::Random(random) => {
+                self.dispatch_battle_action(assets, actor, random, |character, source, _| {
+                    character
+                        .action
+                        .do_damage_spoil_reaction(character.action_parameters(), source)
+                })
+            }
+        }
+    }
+    /// The body keeps its facing as its damage yaw. Unless it is airborne it
+    /// slides back from that facing on a fall-off section or a floor that
+    /// does not hold it; otherwise its inertia stops.
+    fn battle_spoil_knock_back(&mut self, actor: ActorId) -> io::Result<()> {
+        let Some(entry) = self.actors.get(actor) else {
+            return Ok(());
+        };
+        let yaw = if entry.data_attached {
+            super::fall_control::chara_rotate2(entry)[1]
+        } else {
+            0.0
+        };
+        let section = entry.fall.as_ref().map(|fall| fall.section);
+        let slides = entry.collision_present && entry.floor.attribute & 2 == 0;
+        if let Some(character) = self.battle.character_mut(actor) {
+            character.action.damage_yaw = yaw;
+        }
+        let Some(section) = section.filter(|section| !(2..=6).contains(section)) else {
+            return Ok(());
+        };
+        if (10..=12).contains(&section) || slides {
+            self.battle_polar_inertia(
+                actor,
+                5.0,
+                f32::from_bits(0xbf75_be0b),
+                crate::fall_control::ee::add(f32::from_bits(0x4049_0fdb), yaw),
+            )
+        } else {
+            self.battle_polar_inertia(actor, 0.0, 0.0, 0.0)
+        }
+    }
+    /// The end of rebirth releases the control halt and the untargetable flag.
+    pub(super) fn battle_rebirth_finish(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        runtime: &mut BattleFormationRuntime<'_>,
+    ) -> io::Result<()> {
+        self.battle_rebirth_halt(assets, actor, 0, runtime)?;
+        self.battle_set_untargetable(actor, false)
+    }
+    fn battle_rebirth_halt(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        mask: u32,
+        runtime: &mut BattleFormationRuntime<'_>,
+    ) -> io::Result<()> {
+        let (interpreter, random) = match runtime {
+            BattleFormationRuntime::Full(interpreter) => (Some(&mut **interpreter), None),
+            BattleFormationRuntime::Random(random) => (None, Some(&mut **random)),
+        };
+        self.battle_function_halt_with_scripts(assets, actor, mask, 0, interpreter, random)
     }
     pub(super) fn battle_check_sudden_death(
         &mut self,
@@ -4672,9 +4956,15 @@ impl World {
                 character.action.dying_stage = 2;
                 character.action.dying_time = 1.0;
             }
-            character.action.freeze_flags |= 4;
             // Clear the fake-death byte the fake-death test reads.
             character.action.fake_death = false;
+            // The body stops where it stands for the fade.
+            self.battle_on_motion_freeze_with_scripts(
+                assets,
+                queued.actor,
+                4,
+                runtime.interpreter(),
+            )?;
             if team != target_team || team == 0xf {
                 match runtime {
                     BattleFormationRuntime::Full(interpreter) => self
@@ -4797,7 +5087,88 @@ impl World {
         }
         Ok(())
     }
-    fn battle_parameter_damage_feedback_runtime(
+    /// Special effect 0x13: every ailment effect on the target finishes.
+    fn battle_cure_all_ailment_effects_runtime(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        target: EffectActor,
+        runtime: &mut BattleFormationRuntime<'_>,
+    ) -> io::Result<()> {
+        self.battle_execute_special_effect_runtime(
+            assets,
+            EffectRequest {
+                id: 0x13,
+                value: 0,
+                executor: None,
+                target,
+                damage: 0,
+                aux: -1,
+                result_flags: [0; 2],
+            },
+            runtime,
+        )?;
+        Ok(())
+    }
+    /// The standard parameter's ailment cure: every ailment effect finishes
+    /// (each finish clears the ailment and deletes its control), then any
+    /// control left is deleted. A KO state or an ailment with no effect behind
+    /// it keeps its value. Base and shot parameters ignore the request.
+    pub(super) fn battle_cure_ailment_runtime(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        runtime: &mut BattleFormationRuntime<'_>,
+    ) -> io::Result<()> {
+        if !self
+            .battle
+            .character(actor)
+            .is_some_and(|character| character.hp_writable)
+        {
+            return Ok(());
+        }
+        // Effects queued before the cure complete first.
+        self.battle_flush_effects_runtime(assets, runtime)?;
+        let Some(target) = self
+            .battle
+            .character(actor)
+            .filter(|character| character.hp_writable)
+            .map(effect_identity)
+        else {
+            return Ok(());
+        };
+        // An actor with no status parameters owns no special effects.
+        if self.battle.parameters.contains_key(&actor) {
+            self.battle_cure_all_ailment_effects_runtime(assets, target, runtime)?;
+        }
+        self.battle_delete_ailment_control(assets, actor)
+    }
+    /// The standard parameter's KO state: the full ailment cure ends every
+    /// ailment effect first (each finish clears the ailment and deletes its
+    /// control), then ailment 10 is stored and the Death control is made.
+    fn battle_set_ko_ailment_runtime(
+        &mut self,
+        assets: &mut dyn EventAssets,
+        actor: ActorId,
+        runtime: &mut BattleFormationRuntime<'_>,
+    ) -> io::Result<()> {
+        // Effects queued before the damage complete before the KO state.
+        self.battle_flush_effects_runtime(assets, runtime)?;
+        let Some(target) = self
+            .battle
+            .character(actor)
+            .filter(|character| character.hp_writable)
+            .map(effect_identity)
+        else {
+            return Ok(());
+        };
+        self.battle_cure_all_ailment_effects_runtime(assets, target, runtime)?;
+        let character = find_character_mut(&mut self.battle.characters, actor)?;
+        character.ailment = 10;
+        character.ailment_elapsed = 0.0;
+        self.battle_publish_effect_parameters();
+        self.battle_initialize_ailment_control(assets, actor, 10, false, runtime.random())
+    }
+    pub(super) fn battle_parameter_damage_feedback_runtime(
         &mut self,
         assets: &mut dyn EventAssets,
         actor: ActorId,
@@ -4806,8 +5177,8 @@ impl World {
         runtime: &mut BattleFormationRuntime<'_>,
     ) -> io::Result<()> {
         if died {
-            // q10, emotion loss, waiting-CD withdrawal.
-            self.battle_initialize_ailment_control(assets, actor, 10, false, runtime.random())?;
+            // KO state, emotion loss, waiting-CD withdrawal.
+            self.battle_set_ko_ailment_runtime(assets, actor, runtime)?;
             self.battle_add_emotion(actor, -25)?;
             self.battle_delete_waiting_conversation(assets, runtime.interpreter(), actor, 0xcd)?;
         } else if low_hp {
@@ -5149,8 +5520,8 @@ impl World {
         self.battle_flush_effects(assets, random)
     }
     /// Mod feature `global-friend-exp` for this launch: the percent of a won
-    /// battle's EXP that every recruited friend outside the party also gets,
-    /// or `None` for the game's own award alone.
+    /// battle's EXP that every recruited friend who earned no award of their
+    /// own also gets, or `None` for the game's own award alone.
     pub fn set_global_friend_exp(&mut self, percent: Option<u32>) {
         self.global_friend_exp = percent;
     }
@@ -5159,7 +5530,8 @@ impl World {
     /// - The share is `base * percent / 100` as one unsigned multiply/divide
     ///   on the product's low word; a zero share awards nobody.
     /// - Each character number 1..=0x130 must be a recruited person (person
-    ///   attribute bit 0x10) who is not in the party.
+    ///   attribute bit 0x10) the participant award did not queue, so party
+    ///   members who sat the battle out get it too.
     /// - The award is queued on the same EXP reflection manager after the
     ///   participants, so level-ups and growth are theirs. It is queued with
     ///   no window, so it is reflected and deleted in the same pass; with a
@@ -5176,11 +5548,6 @@ impl World {
         let Some(seed) = self.session_seed.as_ref() else {
             return Ok(());
         };
-        let config = &seed.state.config;
-        let common = crate::abstraction::CommonCharacters {
-            current: config.current_character(),
-            party: config.party(),
-        };
         let count = crate::personal::PERSONAL_COUNT as u32;
         let mut friends = Vec::new();
         for character in 1..count {
@@ -5190,7 +5557,7 @@ impl World {
             }
             let person = seed.state.people.get(number);
             if person.is_some_and(crate::personal::PersonalData::recruited)
-                && !common.contains_resolved(number)
+                && !self.experience.is_waiting(character)
             {
                 friends.push(character);
             }
@@ -5735,7 +6102,6 @@ impl World {
                 character.order.character == 45 && character.order.instance as u8 == 0
             })
             .map(|character| character.actor);
-        let mut form_written = None;
         if let Some(actor) = actor {
             let order = find_character(&self.battle.characters, actor)?.order;
             let next = BattleParameters::initialize(
@@ -5842,13 +6208,7 @@ impl World {
                     )?,
                 }
             }
-            form_written = host.written_form();
         }
-        if let Some(person) = self.persons.get_mut(45) {
-            person.model = model;
-        }
-        // A form re-entered from the item effects wrote the form byte last.
-        self.publish_person_form(form_written);
         Ok(())
     }
     pub(super) fn battle_progression_lifecycle_effect(
@@ -5904,9 +6264,23 @@ impl World {
             }
             E::ClearAilment { character, neglect } => {
                 if let Some(actor) = self.battle.identity(character) {
-                    let q = find_character(&self.battle.characters, actor)?.ailment;
-                    if neglect || ailment_permissions(q)?.cure_by_event {
-                        self.battle_clear_ailment(assets, actor, neglect)?;
+                    let character = find_character(&self.battle.characters, actor)?;
+                    let (q, writable) = (character.ailment, character.hp_writable);
+                    // Base and shot parameters ignore both the neglect and the cure.
+                    if writable && (neglect || ailment_permissions(q)?.cure_by_event) {
+                        let interpreter = interpreter
+                            .as_deref_mut()
+                            .ok_or_else(|| error("ailment cleanup has no interpreter owner"))?;
+                        if neglect {
+                            self.battle_set_ailment_neglect(assets, actor, true)?;
+                        }
+                        self.battle_set_ailment(
+                            assets,
+                            actor,
+                            0,
+                            -1.0,
+                            &mut BattleFormationRuntime::Full(interpreter),
+                        )?;
                     }
                 }
                 BattleReply::Done
@@ -6070,29 +6444,17 @@ impl World {
         actor: ActorId,
         ailment: u8,
         rate: f32,
+        runtime: &mut BattleFormationRuntime<'_>,
     ) -> io::Result<()> {
         if !find_character(&self.battle.characters, actor)?.hp_writable {
             return Ok(());
         }
         if ailment == 0 {
-            return self.battle_clear_ailment(assets, actor, true);
+            return self.battle_cure_ailment_runtime(assets, actor, runtime);
         }
         if ailment == 10 {
-            self.battle_clear_ailment(assets, actor, true)?;
-            let c = find_character_mut(&mut self.battle.characters, actor)?;
-            c.ailment = 10;
-            c.ailment_elapsed = 0.0;
-            c.hp = 0;
-            self.battle
-                .progression
-                .pending_effects
-                .push(EffectCommand::SetAilment {
-                    actor,
-                    ailment: 10,
-                    during_setup: false,
-                });
-            self.battle_publish_effect_parameters();
-            return Ok(());
+            // The KO state keeps HP and makes its Death control at once.
+            return self.battle_set_ko_ailment_runtime(assets, actor, runtime);
         }
         let subject = effect_subject(
             &self.battle.characters,
@@ -6418,58 +6780,6 @@ impl World {
         let flags = self.battle_apply_effect_output_with_random(output, Some(runtime.random()))?;
         self.battle_flush_effects_runtime(assets, runtime)?;
         Ok(flags)
-    }
-    pub(super) fn battle_clear_ailment(
-        &mut self,
-        assets: &mut dyn EventAssets,
-        actor: ActorId,
-        neglect: bool,
-    ) -> io::Result<()> {
-        let Some(character) = self.battle.character(actor) else {
-            return Ok(());
-        };
-        if !character.hp_writable {
-            return Ok(());
-        }
-        let ailment = character.ailment;
-        if ailment == 0 {
-            return Ok(());
-        }
-        let attached = self.battle.plugins.get(&actor).is_some_and(|p| p.attached);
-        if neglect {
-            self.battle_set_ailment_neglect(assets, actor, true)?;
-        }
-        if ailment == 10 {
-            self.battle_delete_ailment_control(assets, actor)?;
-            find_character_mut(&mut self.battle.characters, actor)?.ailment = 0;
-            self.battle_publish_effect_parameters();
-            return Ok(());
-        }
-        for group in [0, 0x9000, 0xb000, 0xe000] {
-            let output = self.battle_abort_special_effect(
-                actor,
-                group | u32::from(ailment),
-                0xffff,
-                None,
-                attached,
-            )?;
-            self.battle_apply_effect_output(assets, &output)?;
-        }
-        // A source starting q can precede its SE installation.
-        if self
-            .battle
-            .character(actor)
-            .is_some_and(|c| c.ailment == ailment)
-        {
-            find_character_mut(&mut self.battle.characters, actor)?.ailment = 0;
-            recalculate(
-                &mut self.battle.characters,
-                &mut self.battle.parameters,
-                actor,
-            )?;
-        }
-        self.battle_delete_ailment_control(assets, actor)?;
-        Ok(())
     }
     pub(super) fn battle_character_battle_start_effects(
         &mut self,

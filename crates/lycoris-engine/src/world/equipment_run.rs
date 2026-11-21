@@ -149,7 +149,7 @@ impl EquipmentRunOwner<ActorId> for EquipmentRunContext<'_> {
 
         actor.set_local_posture(Posture::default());
         actor.rotate.set_chara_posture(Posture::default());
-        actor.set_local_position(Vector3::ZERO);
+        actor.set_chara_position(Vector3::ZERO);
         Ok(())
     }
 

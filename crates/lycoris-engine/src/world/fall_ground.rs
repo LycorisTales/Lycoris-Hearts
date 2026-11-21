@@ -154,6 +154,23 @@ pub struct GroundFrame {
     pub objects: Vec<map_object_animation::Frame>,
     pub visibility: crate::background::BackgroundVisibility,
     pub landscape_visibility: crate::background::LandscapeVisibility,
+    #[serde(default)]
+    pub object_visibility: crate::background::ObjectVisibility,
+    /// The auto rate's visibility per object of the bound map's tree.
+    #[serde(default)]
+    pub object_rates: Vec<Option<f32>>,
+}
+
+impl GroundFrame {
+    #[must_use]
+    pub fn view(&self) -> crate::background::ObjectVisibilityView<'_> {
+        crate::background::ObjectVisibilityView {
+            requests: &self.visibility,
+            landscape: &self.landscape_visibility,
+            objects: &self.object_visibility,
+            rates: &self.object_rates,
+        }
+    }
 }
 
 /// Implementations must snapshot prepared data only: no file access,
@@ -256,12 +273,17 @@ impl PreparedFallGround {
             // missing provider answer is never used to infer this branch.
             Box::new(VacantGroundSource::new(GroundAdmission::Disabled, None)?)
         } else {
+            let object_rates = binding.resource.map_or_else(Vec::new, |resource| {
+                world.object_visibility_rates(resource.map)
+            });
             let frame = GroundFrame {
                 animation_frame: world.map.animation.evaluated_frame(),
                 day: world.map.background_phase()?,
                 objects: world.map.object_animation.frames.clone(),
                 visibility: world.map.visibility.clone(),
                 landscape_visibility: world.map.landscape_visibility.clone(),
+                object_visibility: world.map.object_visibility.clone(),
+                object_rates,
             };
             assets.prepare_native_fall_ground(binding, runtime, &frame)?
         };

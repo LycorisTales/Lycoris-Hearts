@@ -1436,3 +1436,95 @@ fn deleted_holder_only_releases_its_hermite_controller() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn stand_floor_probe_refuses_rejected_and_marked_floors() {
+    use crate::world::fall_ground::BackgroundPayload;
+    let floor = BackgroundPayload::reset(false);
+    assert!(!stand_floor_refused(Some(floor)));
+    assert!(stand_floor_refused(Some(BackgroundPayload::reset(true))));
+    for (mark, refused) in [(0x40, true), (0x80, true), (0x20, false)] {
+        let mut marked = floor;
+        marked.words_1430_145f[0] = mark;
+        assert_eq!(stand_floor_refused(Some(marked)), refused);
+    }
+    assert!(
+        stand_floor_refused(None),
+        "the initial background state is a rejection"
+    );
+}
+
+#[test]
+fn a_dead_stander_falls_in_place_and_keeps_its_own_yaw() -> io::Result<()> {
+    use crate::combat::action::ActionAnimationEvent;
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let id = motion_fixture(&mut world)?;
+    world
+        .battle
+        .plugins
+        .get_mut(&id)
+        .unwrap()
+        .catalog
+        .motions
+        .insert(16);
+    world.actors.get_mut(id).unwrap().fall = Some(crate::fall_control::FallController::fresh());
+    let character = world.battle.character_mut(id).unwrap();
+    character.hp_writable = true;
+    character.hp = 0;
+    character.action.damage_yaw = 2.0;
+    let mut random = EngineRandom::from_seed(9);
+    let before = random.clone();
+    world.battle_dead_stander_fall(&mut NoAssets, id, &mut random)?;
+    let action = &world.battle.character(id).unwrap().action;
+    assert_eq!(action.pending_kind, Some(17));
+    assert_eq!(
+        action.damage_yaw, 0.0,
+        "no model faces yaw zero, front side"
+    );
+    let fall = world.actors.get(id).unwrap().fall.as_ref().unwrap();
+    assert_eq!(fall.flags & 12, 12);
+    assert!(fall.inertia.to_f32()[..3].iter().all(|lane| *lane == 0.0));
+    assert_eq!(random, before);
+    // Once the damage kind runs the body no longer stands idle.
+    let catalog = world.battle.plugins[&id].action_catalog();
+    let character = world.battle.character_mut(id).unwrap();
+    let parameters = character.action_parameters();
+    character.action.apply_animation_event(
+        ActionAnimationEvent::ChangeKind(16),
+        parameters,
+        &catalog,
+    )?;
+    assert!(!character.action.dead_stander(parameters));
+    character.action.damage_yaw = 3.0;
+    world.battle_dead_stander_fall(&mut NoAssets, id, &mut random)?;
+    assert_eq!(world.battle.character(id).unwrap().action.damage_yaw, 3.0);
+    Ok(())
+}
+
+#[test]
+fn hit_cure_deletes_a_control_with_no_effect_behind_it() -> io::Result<()> {
+    use crate::combat::{ailments::AilmentControl, collision::HitEvent};
+    for writable in [true, false] {
+        let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+        let attacker = shell(&mut world, 2)?;
+        let victim = motion_fixture(&mut world)?;
+        world.battle.character_mut(victim).unwrap().hp_writable = writable;
+        world
+            .battle
+            .ailments
+            .insert(victim, AilmentControl::new(3, false)?);
+        let mut interpreter = Interpreter::new(
+            crate::flags::EventFlags::from_words([0; 256]),
+            EngineRandom::from_seed(9),
+        );
+        world.battle_apply_hit_events(
+            &mut NoAssets,
+            &mut interpreter,
+            attacker,
+            victim,
+            &[HitEvent::ClearAilment { victim }],
+        )?;
+        assert_eq!(world.battle.ailments.contains_key(&victim), !writable);
+    }
+    Ok(())
+}

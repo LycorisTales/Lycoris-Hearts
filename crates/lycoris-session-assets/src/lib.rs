@@ -7,6 +7,7 @@ use lycoris_audio::{
     voice_schedule::{VOICE_BANK_SLOT, voice_play_se},
 };
 use lycoris_core::{DiskIndex, GameBuild, digest::Digest};
+use lycoris_engine::native_sound::RECORDING_LANES;
 use lycoris_engine::{
     actors::ActorId,
     animation_driver::{
@@ -44,6 +45,7 @@ mod actor_material_gap;
 mod actor_particles;
 mod background_globals;
 mod background_nodes;
+pub use background_nodes::{PreparedVisibilityTree, visibility_tree};
 mod bgm_work;
 mod combat_sound;
 mod combat_source;
@@ -67,6 +69,7 @@ pub mod native_sound_source;
 pub mod native_visual;
 pub mod preparation_service;
 mod proper_names;
+mod retained_clips;
 pub mod session_initializer;
 mod task_artifact;
 pub mod trigger_maps;
@@ -195,6 +198,19 @@ impl EventFiles {
         };
         Kods::parse(record, 0)?;
         Ok(true)
+    }
+
+    /// The decoded inner archive [`Self::script_payload`] kept for a script:
+    /// member 0 is the script, member 1 its message container.
+    pub fn retained_archive(&self, high: bool, file: u32, script: u32) -> Option<&[u8]> {
+        self.retained_archives
+            .get(&(high, file, script))
+            .map(|inner| &inner[..])
+    }
+
+    /// Drop every retained inner archive, for walks over the whole table.
+    pub fn clear_retained(&mut self) {
+        self.retained_archives.clear();
     }
 
     /// The scripts an event file holds, as `Kods` member numbers. Member 0 is
@@ -612,6 +628,65 @@ struct LandscapeCache {
     field_binding: Option<Result<field_landscape::Binding, String>>,
     field_prepared: bool,
     runtime_owner: Option<lycoris_engine::world::MapResource>,
+    selectable: SelectableGroups,
+}
+
+/// The kind-0 groups 0x5A..0x5D a character's collision attribute opens,
+/// and the write each one's live query state last took.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SelectableGroups {
+    /// The header the group lookup finds for 0x5A + index.
+    headers: [Option<usize>; 4],
+    /// The hidden bit the live state last took from the group's writes.
+    applied: [Option<bool>; 4],
+}
+
+impl SelectableGroups {
+    fn find(groups: &[rlf::Group<'_>]) -> Self {
+        let mut headers = [None; 4];
+        for (index, header) in (0u8..).zip(headers.iter_mut()) {
+            *header = lycoris_assets::landscape::group_header_index(groups, 0, 0x5a + index);
+        }
+        Self {
+            headers,
+            applied: [None; 4],
+        }
+    }
+
+    /// Bit i for each group 0x5A + i the landscape holds.
+    fn present(&self) -> u8 {
+        let mut bits = 0;
+        for (index, header) in (0u8..).zip(self.headers) {
+            if header.is_some() {
+                bits |= 1u8 << index;
+            }
+        }
+        bits
+    }
+
+    /// The hidden bit the group's last write gives, else its authored bit.
+    fn desired(
+        index: u8,
+        authored: lycoris_assets::landscape::GroupState,
+        writes: &lycoris_engine::background::LandscapeVisibility,
+    ) -> bool {
+        writes
+            .group_hidden(0, 0, 0x5a + index)
+            .unwrap_or(authored.flags & 0x8000 != 0)
+    }
+
+    /// The live states took every group's current write.
+    fn sync(
+        &mut self,
+        authored: &[lycoris_assets::landscape::GroupState],
+        writes: &lycoris_engine::background::LandscapeVisibility,
+    ) {
+        for (index, header) in (0u8..).zip(self.headers) {
+            self.applied[usize::from(index)] = header
+                .and_then(|header| authored.get(header).copied())
+                .map(|authored| Self::desired(index, authored, writes));
+        }
+    }
 }
 
 impl Clone for LandscapeCache {
@@ -625,6 +700,10 @@ impl Clone for LandscapeCache {
             field_binding: self.field_binding.clone(),
             field_prepared: self.field_prepared,
             runtime_owner: None,
+            selectable: SelectableGroups {
+                applied: [None; 4],
+                ..self.selectable
+            },
         }
     }
 }
@@ -632,18 +711,26 @@ impl Clone for LandscapeCache {
 impl LandscapeCache {
     fn reset_runtime(&mut self) {
         self.runtime_owner = None;
+        self.selectable.applied = [None; 4];
         self.states.copy_from_slice(&self.authored);
         if let Some(Ok(binding)) = &mut self.field_binding {
             binding.reset();
         }
     }
-    fn prepare_field_binding(&mut self, scene: Option<&[u8]>, saf: Option<Vec<u8>>) {
+    fn prepare_field_binding(
+        &mut self,
+        scene: Option<&[u8]>,
+        saf: Option<Vec<u8>>,
+        visibility: Option<Arc<lycoris_engine::background::VisibilityTree>>,
+    ) {
         if self.field_prepared {
             return;
         }
         self.field_binding = scene.map(|scene| {
             rlf::parse(&self.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)
-                .and_then(|landscape| field_landscape::Binding::prepare(&landscape, scene, saf))
+                .and_then(|landscape| {
+                    field_landscape::Binding::prepare(&landscape, scene, saf, visibility)
+                })
                 .map_err(|error| error.to_string())
         });
         self.field_prepared = true;
@@ -932,8 +1019,8 @@ pub struct SourceAssets {
     /// Decoded animation packages, keyed by `(disk, packed set, index)`. A
     /// clip is read from the source at most once per session.
     clips: BTreeMap<(u32, u32, u32), Option<ClipCache>>,
-
-    retained_clips: BTreeMap<(u32, u32, u32, Arc<[u8]>), Option<ClipCache>>,
+    /// Clips decoded from sources the engine retains, shared by equal bytes.
+    retained_clips: retained_clips::RetainedClips<ClipCache>,
     active_retained_clip: Option<((u32, u32, u32), Option<ClipCache>)>,
     animation_scripts: BTreeMap<(u32, u32, u32), Option<Arc<[u8]>>>,
     field_motion: field_motion::Cache,
@@ -1035,6 +1122,9 @@ pub struct SourceAssets {
         actor_particles::ActorPackKey,
         Option<Arc<lycoris_engine::particles::tree::Hierarchy>>,
     >,
+    /// Each model's world-list nodes; an unreadable tree is kept as none.
+    actor_dynamics_worlds:
+        BTreeMap<ModelKey, Option<Arc<lycoris_engine::dynamics::tables::WorldNodes>>>,
     /// The head-look and collision half of the same `RCAD` block.
     look: BTreeMap<ModelKey, Option<LookFacts>>,
 
@@ -1053,11 +1143,13 @@ pub struct SourceAssets {
     /// Which speakers' lines `voices_primary` answers for; the rest stay
     /// with the game's own source.
     voice_plan: lycoris_formats::voice_cast::VoicePlan,
-    /// The dual-language recording mode's **second** voice source: the other
-    /// release, opened read-only as a folder or an ISO. `None` — the default —
-    /// makes [`EventAssets::voice_length_secondary`] answer `Ok(None)` for
-    /// every alias, which is the mode being off.
+    /// The recording tracks' other-language source, opened read-only as a
+    /// folder or an ISO. `None` — the default — makes
+    /// [`EventAssets::voice_length_secondary`] answer `Ok(None)` for every
+    /// alias, which is the tracks being off.
     voices_secondary: Option<voice_source::SecondaryVoiceSource>,
+    /// Each recording track's plan; `None` for a track that is off.
+    recording_plans: [Option<lycoris_formats::voice_cast::VoicePlan>; RECORDING_LANES],
     build: GameBuild,
     /// Counters the report prints, so an unresolved lookup is visible even
     /// though the session already diagnoses it.
@@ -1208,6 +1300,7 @@ impl SourceAssets {
         self.faces.clear();
         self.actor_particles.clear();
         self.actor_node_trees.clear();
+        self.actor_dynamics_worlds.clear();
         self.rmf.retain(|key, _| key.0 != 1);
         self.parsed_clip_bytes = 0;
         self.parsed_clip_count = 0;
@@ -1719,21 +1812,34 @@ impl SourceAssets {
         Ok(format!("sample-v2:{}", hasher.finish_hex()))
     }
 
-    /// Attach the dual-language recording mode's **second** voice source: the
-    /// other release, as a folder or an ISO, read-only.
+    /// Attach the recording tracks: the other release, as a folder or an
+    /// ISO, read-only, and each track's plan (`None` for a track that is off).
     ///
-    /// Only kind-3 dialogue voice bodies are read from it, and only to answer
-    /// [`EventAssets::voice_length_secondary`] — the figure the dual-wait
-    /// predicate holds a page against. Nothing else about this provider
-    /// changes, so an event's scripts, packages, clips, poses, packets and
+    /// The tracks' spoken banks take the other source or the game's own as
+    /// each plan says, and [`EventAssets::voice_length_secondary`] answers the
+    /// longest take among them — the figure Wait for All Voices holds a page
+    /// against. An event's scripts, packages, clips, poses, packets and
     /// first-lane voices all still come from the primary source.
     ///
-    /// Returns the second source's one-sentence description for the report.
-    pub fn attach_second_voice_source(&mut self, path: &Path) -> io::Result<String> {
+    /// Returns the source's one-sentence description for the report.
+    pub fn attach_recording_voices(
+        &mut self,
+        path: &Path,
+        plans: &[Option<lycoris_formats::voice_cast::VoicePlan>; RECORDING_LANES],
+    ) -> io::Result<String> {
         let source = voice_source::SecondaryVoiceSource::open(path)?;
         let describe = source.describe();
         self.voices_secondary = Some(source);
+        self.recording_plans.clone_from(plans);
         Ok(describe)
+    }
+
+    /// Which recording tracks are on.
+    fn recording_lanes(&self) -> [bool; RECORDING_LANES] {
+        if self.voices_secondary.is_none() {
+            return [false; RECORDING_LANES];
+        }
+        self.recording_plans.each_ref().map(Option::is_some)
     }
 
     /// Attach a preflight-validated primary spoken source. Primary dialogue
@@ -1910,7 +2016,7 @@ impl SourceAssets {
             preparation_adjacency: None,
             preparation_batch: false,
             clips: BTreeMap::new(),
-            retained_clips: BTreeMap::new(),
+            retained_clips: retained_clips::RetainedClips::default(),
             active_retained_clip: None,
             animation_scripts: BTreeMap::new(),
             field_motion: field_motion::Cache::default(),
@@ -1960,6 +2066,7 @@ impl SourceAssets {
             map_sound: BTreeMap::new(),
             actor_particles: BTreeMap::new(),
             actor_node_trees: BTreeMap::new(),
+            actor_dynamics_worlds: BTreeMap::new(),
             look: BTreeMap::new(),
             camera_walks: BTreeMap::new(),
             faces: BTreeMap::new(),
@@ -1969,6 +2076,7 @@ impl SourceAssets {
             voices_primary: None,
             voice_plan: Default::default(),
             voices_secondary: None,
+            recording_plans: Default::default(),
             build,
             event_script_hits: 0,
             event_script_misses: 0,
@@ -2070,20 +2178,14 @@ impl SourceAssets {
         operation: impl FnOnce(&mut Self) -> io::Result<T>,
     ) -> io::Result<T> {
         let key = (address.disk.0, address.set, address.index);
-        let retained = (key.0, key.1, key.2, source);
-        if !self.retained_clips.contains_key(&retained) {
-            let member = kods_member_slice(&retained.3, address.member())?;
-            let cache = match member {
+        let held = self.retained_clips.intern(&source);
+        let cache = match self.retained_clips.take(held, key) {
+            Some(cache) => cache,
+            None => match kods_member_slice(&source, address.member())? {
                 Some(bytes) => self.decode_clip(bytes.to_vec())?,
                 None => None,
-            };
-            self.retained_clips.insert(retained.clone(), cache);
-        }
-        let cache = self
-            .retained_clips
-            .get_mut(&retained)
-            .expect("prepared retained clip")
-            .take();
+            },
+        };
         let previous = self.active_retained_clip.replace((key, cache));
         let result = operation(self);
         let (_, cache) = self
@@ -2091,10 +2193,7 @@ impl SourceAssets {
             .take()
             .expect("retained clip remains installed");
         self.active_retained_clip = previous;
-        *self
-            .retained_clips
-            .get_mut(&retained)
-            .expect("retained cache entry remains present") = cache;
+        self.retained_clips.put(held, key, cache);
         result
     }
 
@@ -2262,10 +2361,23 @@ impl SourceAssets {
             .map(Arc::<[u8]>::from);
         let scene = Arc::<[u8]>::from(bytes);
         let entries = Arc::new(Self::decode_scene_cameras(&scene, None, false, 0.0)?);
+        let mut nodes = background_nodes::Nodes::prepare(&scene, animation.as_deref())?;
+        if let Some(nodes) = &mut nodes {
+            let terrain = match self.landscapes.get(&map).and_then(Option::as_ref) {
+                Some(cache) => Some(cache.bytes.clone()),
+                None => archive.decode_attachment(5, DECODE_LIMIT)?.map(Arc::new),
+            };
+            let terrain = terrain.as_deref().map(Vec::as_slice);
+            // A tree that cannot be read leaves visibility writes as history.
+            let tree = background_nodes::visibility_tree(&scene, terrain)
+                .ok()
+                .flatten();
+            nodes.set_visibility_tree(tree.map(|prepared| Arc::clone(prepared.tree())));
+        }
         Ok(SceneCameraTable {
             animation_attaches,
             environment_colour: fog::map_install_colour(Some(&scene))?,
-            background_nodes: background_nodes::Nodes::prepare(&scene, animation.as_deref())?,
+            background_nodes: nodes,
             entries,
             scene,
             animation,
@@ -3083,6 +3195,7 @@ impl SourceAssets {
                 }
             }
         }
+        let selectable = SelectableGroups::find(&landscape.groups);
         drop(landscape);
         Ok(Some(LandscapeCache {
             geometry_digest: fall_ground::hash_bytes(&bytes),
@@ -3093,6 +3206,7 @@ impl SourceAssets {
             field_binding: None,
             field_prepared: false,
             runtime_owner: None,
+            selectable,
         }))
     }
 
@@ -3708,13 +3822,19 @@ impl EventAssets for SourceAssets {
         kind: u8,
         alias: u32,
     ) -> io::Result<Option<lycoris_engine::native_sound::NativeSoundBankAdmission>> {
-        // The other voice source answers only for the speakers the plan
-        // gives it; an event bank's crowd vocals (kind 5) go with the rest.
-        let other = if kind == 5 {
-            self.voice_plan.rest_uses_other()
-        } else {
-            self.voice_plan.uses_other(u32::from(kind), alias)
+        // The other voice source answers only for the speakers a plan gives
+        // it; an event bank's crowd vocals (kind 5) go with the rest.
+        let other = |plan: &lycoris_formats::voice_cast::VoicePlan| {
+            if kind == 5 {
+                plan.rest_uses_other()
+            } else {
+                plan.uses_other(u32::from(kind), alias)
+            }
         };
+        let lanes = self
+            .recording_plans
+            .each_ref()
+            .map(|plan| plan.as_ref().map(other));
         self.native_sound_banks.prepare(
             self.source.as_ref(),
             slot,
@@ -3722,11 +3842,12 @@ impl EventAssets for SourceAssets {
             alias,
             self.voices_primary
                 .as_ref()
-                .filter(|_| other)
+                .filter(|_| other(&self.voice_plan))
                 .map(voice_source::SecondaryVoiceSource::path),
             self.voices_secondary
                 .as_ref()
                 .map(voice_source::SecondaryVoiceSource::path),
+            lanes,
         )
     }
     fn prepare_battle_tables(
@@ -3786,11 +3907,10 @@ impl EventAssets for SourceAssets {
     fn bgm_service_port(
         &mut self,
     ) -> io::Result<Option<Arc<dyn lycoris_engine::bgm_service::BgmServicePort>>> {
+        let lanes = self.recording_lanes();
         self.bgm_factory
             .as_mut()
-            .map(|factory| {
-                factory.service_with_sound(self.source.as_ref(), self.voices_secondary.is_some())
-            })
+            .map(|factory| factory.service_with_sound(self.source.as_ref(), lanes))
             .transpose()
             .map(Option::flatten)
     }
@@ -4564,9 +4684,8 @@ impl EventAssets for SourceAssets {
         };
         let landscape =
             lycoris_formats::rlf::parse(&cache.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
-        Ok(Some(landscape.groups.iter().any(|group| {
-            group.id == id && group.flags & 7 == u16::from(kind)
-        })))
+        let found = lycoris_assets::landscape::group_header_index(&landscape.groups, kind, id);
+        Ok(Some(found.is_some()))
     }
 
     fn background_node_exists(&mut self, map: u32, name: &[u8; 16]) -> io::Result<Option<bool>> {
@@ -4594,6 +4713,43 @@ impl EventAssets for SourceAssets {
                 lycoris_engine::world::background_vibration::RootPositionTarget::Missing,
             )),
         }
+    }
+
+    fn background_visibility_tree(
+        &mut self,
+        map: u32,
+    ) -> io::Result<Option<Arc<lycoris_engine::background::VisibilityTree>>> {
+        Ok(self
+            .scene_cameras
+            .get(&map)
+            .and_then(|table| table.background_nodes.as_ref())
+            .and_then(background_nodes::Nodes::visibility_tree))
+    }
+
+    fn background_node_inputs(
+        &mut self,
+        map: u32,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        state: &mut lycoris_engine::world::BackgroundPoseState,
+    ) -> io::Result<Option<lycoris_engine::background::VisibilityInputs>> {
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Ok(None);
+        };
+        let Some(nodes) = &table.background_nodes else {
+            return Ok(None);
+        };
+        nodes
+            .visibility_inputs(
+                &mut self.background_node_sampler,
+                map,
+                frame,
+                day,
+                objects,
+                state,
+            )
+            .map(Some)
     }
 
     fn camera_animation_spans(
@@ -4817,6 +4973,47 @@ impl EventAssets for SourceAssets {
             .map(Some)
     }
 
+    fn map_dynamics_world(
+        &mut self,
+        map: u32,
+    ) -> io::Result<Option<Arc<lycoris_engine::dynamics::tables::WorldNodes>>> {
+        // Map preparation builds the tree's answer; a Run never reads the
+        // archive for it, and asks again until the map is prepared.
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Err(io::ErrorKind::WouldBlock.into());
+        };
+        match &table.background_nodes {
+            Some(nodes) => nodes.dynamics_world(),
+            None => Ok(None),
+        }
+    }
+
+    fn map_dynamics_world_matrices(
+        &mut self,
+        map: u32,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        state: &mut lycoris_engine::world::BackgroundPoseState,
+    ) -> io::Result<Option<Vec<Option<lycoris_engine::dynamics::Matrix>>>> {
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Ok(None);
+        };
+        let Some(nodes) = &table.background_nodes else {
+            return Ok(None);
+        };
+        nodes
+            .sample_dynamics_world(
+                &mut self.background_node_sampler,
+                map,
+                frame,
+                day,
+                objects,
+                state,
+            )
+            .map(Some)
+    }
+
     fn background_node_class(&mut self, map: u32, name: &[u8; 16]) -> io::Result<Option<(u8, u8)>> {
         Ok(self
             .scene_cameras
@@ -4844,6 +5041,32 @@ impl EventAssets for SourceAssets {
             &mut self.background_node_sampler,
             map,
             name,
+            frame,
+            day,
+            objects,
+            state,
+        )
+    }
+
+    fn background_node_positions(
+        &mut self,
+        map: u32,
+        nodes: &[u32],
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        state: &mut lycoris_engine::world::BackgroundPoseState,
+    ) -> io::Result<Option<Vec<[f32; 3]>>> {
+        let Some(table) = self.scene_cameras.get(&map) else {
+            return Ok(None);
+        };
+        let Some(background) = &table.background_nodes else {
+            return Ok(None);
+        };
+        background.object_positions(
+            &mut self.background_node_sampler,
+            map,
+            nodes,
             frame,
             day,
             objects,
@@ -6650,8 +6873,7 @@ impl EventAssets for SourceAssets {
         frame: Option<f32>,
         day: f32,
         objects: &[lycoris_engine::world::map_object_animation::Frame],
-        visibility: &lycoris_engine::background::BackgroundVisibility,
-        landscape_visibility: &lycoris_engine::background::LandscapeVisibility,
+        view: lycoris_engine::background::ObjectVisibilityView<'_>,
     ) -> io::Result<()> {
         let cached = self.landscapes.get_mut(&map).ok_or_else(|| {
             io::Error::new(
@@ -6672,17 +6894,115 @@ impl EventAssets for SourceAssets {
             // An attached group is hidden without replacing its previous
             // origin. Visible queries clear the bit and publish the current
             // matrix.
-            Some(Ok(binding)) => binding.update_query_targets(
+            Some(Ok(binding)) => {
+                binding.update_query_targets(&mut cache.states, frame, day, objects, map, view)?;
+            }
+            Some(Err(error)) => {
+                return Err(io::Error::new(io::ErrorKind::Unsupported, error.clone()));
+            }
+            // With no scene binding no group attached an object: each takes
+            // its authored words and its group writes.
+            None => {
+                let landscape = rlf::parse(&cache.bytes, LANDSCAPE_GROUPS, LANDSCAPE_TRIANGLES)?;
+                if cache.states.len() != landscape.groups.len()
+                    || cache.authored.len() != landscape.groups.len()
+                {
+                    return Err(io::Error::other("field terrain group count mismatch"));
+                }
+                let first = field_landscape::first_headers(&landscape.groups);
+                for (index, group) in landscape.groups.iter().enumerate() {
+                    field_landscape::apply_group_writes(
+                        &mut cache.states[index],
+                        cache.authored[index],
+                        group.id,
+                        first[index],
+                        view.landscape,
+                    );
+                }
+            }
+        }
+        cache.selectable.sync(&cache.authored, view.landscape);
+        Ok(())
+    }
+
+    fn landscape_enable_groups(&mut self, map: u32) -> io::Result<Option<u8>> {
+        let Some(prepared) = self.landscapes.get(&map) else {
+            return Ok(None); // map preparation has not resolved this owner
+        };
+        let present = prepared
+            .as_ref()
+            .map_or(0, |cache| cache.selectable.present());
+        Ok(Some(present))
+    }
+
+    fn apply_landscape_enable(
+        &mut self,
+        resource: lycoris_engine::world::MapResource,
+        frame: Option<f32>,
+        day: f32,
+        objects: &[lycoris_engine::world::map_object_animation::Frame],
+        view: lycoris_engine::background::ObjectVisibilityView<'_>,
+    ) -> io::Result<Option<bool>> {
+        let Some(cache) = self
+            .landscapes
+            .get_mut(&resource.map)
+            .and_then(Option::as_mut)
+            .filter(|cache| cache.runtime_owner == Some(resource))
+        else {
+            return Ok(None);
+        };
+        let mut changed = false;
+        let mut refresh = false;
+        for (index, header) in (0u8..).zip(cache.selectable.headers) {
+            let Some(header) = header else {
+                continue;
+            };
+            let Some(&authored) = cache.authored.get(header) else {
+                return Err(io::Error::other(
+                    "selectable landscape group is unavailable",
+                ));
+            };
+            let desired = SelectableGroups::desired(index, authored, view.landscape);
+            if cache.selectable.applied[usize::from(index)] == Some(desired) {
+                continue;
+            }
+            // An attached group's bit follows its object at every query: the
+            // binding's refresh decides it.
+            if matches!(&cache.field_binding, Some(Ok(binding)) if binding.attaches(header)) {
+                refresh = true;
+                continue;
+            }
+            let Some(state) = cache.states.get_mut(header) else {
+                return Err(io::Error::other(
+                    "selectable landscape group is unavailable",
+                ));
+            };
+            let flags = if desired {
+                state.flags | 0x8000
+            } else {
+                state.flags & 0x7fff
+            };
+            changed |= flags != state.flags;
+            state.flags = flags;
+            cache.selectable.applied[usize::from(index)] = Some(desired);
+        }
+        if refresh && let Some(Ok(binding)) = &mut cache.field_binding {
+            let previous = cache.states.clone();
+            binding.update_query_targets(
                 &mut cache.states,
                 frame,
                 day,
                 objects,
-                visibility,
-                landscape_visibility,
-            ),
-            Some(Err(error)) => Err(io::Error::new(io::ErrorKind::Unsupported, error.clone())),
-            None => Ok(()),
+                resource.map,
+                view,
+            )?;
+            for (after, before) in cache.states.iter().zip(&previous) {
+                changed |= after.flags != before.flags
+                    || after.origin.map(f32::to_bits) != before.origin.map(f32::to_bits);
+            }
+            cache.selectable.sync(&cache.authored, view.landscape);
         }
+        Ok(Some(changed))
     }
 
     fn ground_effect_height(
@@ -7125,6 +7445,23 @@ impl EventAssets for SourceAssets {
         Ok(answer)
     }
 
+    fn actor_dynamics_world(
+        &mut self,
+        disk: DiskIndex,
+        selector: Option<u8>,
+    ) -> io::Result<Option<Arc<lycoris_engine::dynamics::tables::WorldNodes>>> {
+        let key: ModelKey = (disk.0, selector);
+        if let Some(answer) = self.actor_dynamics_worlds.get(&key) {
+            return Ok(answer.clone());
+        }
+        let package = self.model_chain_for(disk, selector)?;
+        let answer = package
+            .and_then(background_nodes::package_world_nodes)
+            .map(Arc::new);
+        self.actor_dynamics_worlds.insert(key, answer.clone());
+        Ok(answer)
+    }
+
     fn actor_texture_database_layout(
         &mut self,
         disk: DiskIndex,
@@ -7440,17 +7777,46 @@ impl EventAssets for SourceAssets {
         Ok(())
     }
 
-    /// The same alias's body length in the dual-language mode's **second**
-    /// source. `Ok(None)` when no second source is attached, which is the mode
-    /// off and the answer every existing run gets.
+    /// The longest take of this alias among the recording tracks: each
+    /// track's from the other source or the game's own, as its plan says.
+    /// `Ok(None)` when no track is on, the answer every other run gets.
     fn voice_length_secondary(
         &mut self,
         alias: u32,
     ) -> io::Result<Option<lycoris_engine::world::VoiceLength>> {
-        match self.voices_secondary.as_mut() {
-            Some(second) => second.length(alias),
-            None => Ok(None),
+        let Self {
+            source,
+            voices,
+            voices_secondary,
+            recording_plans,
+            ..
+        } = self;
+        let Some(second) = voices_secondary.as_mut() else {
+            return Ok(None);
+        };
+        let routes = recording_plans
+            .iter()
+            .flatten()
+            .map(|plan| plan.uses_other(3, alias));
+        let (mut other, mut own) = (false, false);
+        for uses_other in routes {
+            other |= uses_other;
+            own |= !uses_other;
         }
+        let other = if other { second.length(alias)? } else { None };
+        let own = if own {
+            voices.length(source.as_ref(), alias)?
+        } else {
+            None
+        };
+        Ok(match (other, own) {
+            (Some(other), Some(own)) => Some(if own.ticks() > other.ticks() {
+                own
+            } else {
+                other
+            }),
+            (other, own) => other.or(own),
+        })
     }
 
     fn voice_lip(

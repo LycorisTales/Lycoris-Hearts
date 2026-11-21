@@ -530,6 +530,25 @@ fn movie_cycle_failure(smoke: bool, completion: &Result<bool, String>) -> Option
         Ok(_) => None,
     }
 }
+/// Picture pacing lines are written only on a `--playtest` launch.
+fn log_picture_skip(change: Option<crate::frame_pacing::PictureSkipChange>) {
+    use crate::frame_pacing::PictureSkipChange;
+    if !crate::accuracy_log::session_notes_enabled() {
+        return;
+    }
+    match change {
+        Some(PictureSkipChange::On { ticks_per_second }) => eprintln!(
+            "picture skip: on; the screen held the game to {ticks_per_second:.1} ticks a second, so every second picture is drawn unseen"
+        ),
+        Some(PictureSkipChange::NoGain { ticks_per_second }) => eprintln!(
+            "picture skip: off; {ticks_per_second:.1} ticks a second with skipping is no faster, so the screen is not what holds the game"
+        ),
+        Some(PictureSkipChange::Probe) => {
+            eprintln!("picture skip: the screen has room again; showing every picture")
+        }
+        None => {}
+    }
+}
 // Input wakes can arrive far faster than 60 Hz. They mark the UI dirty but do
 // not admit additional GPU submissions, including OS-generated RedrawRequested.
 fn redraw_due(
@@ -758,6 +777,8 @@ struct Game {
     logo_from_mod: bool,
     logo_visible: bool,
     fade: Option<(bool, u16, u16)>,
+    /// R1/R2 at the title: the field it enters once the black fade ends.
+    development_entry: Option<lycoris_engine::game_state::SeedSource>,
     black: f32,
     title_picture_epoch: Option<u64>,
     /// The first title warm-up for this source has run; the Lycoris splash
@@ -804,6 +825,7 @@ struct Game {
     known_devices: Option<Vec<String>>,
     keyboard: u16,
     held_keys: Vec<String>,
+    keyboard_resolution: crate::game_settings::KeyboardResolution,
     /// Held modifier keys, for the macOS shortcuts ([`apple_shortcut`]).
     modifiers: ModifiersState,
     input_context: InputContext,
@@ -828,6 +850,12 @@ struct Game {
     /// A mods warning (a save slot's mods not active now) and when it hides.
     mods_notice: Option<(String, Instant)>,
     present_pacer: crate::frame_pacing::AudioPresentPacer,
+    /// Retires every second game picture unseen while the screen takes them
+    /// slower than the game makes them.
+    picture_skip: crate::frame_pacing::PictureSkip,
+    /// Retires one game picture unseen when the shown picture stays behind
+    /// the clock that admits pictures.
+    picture_catch_up: crate::frame_pacing::PictureCatchUp,
     ui_redraw_pending: bool,
     /// Windows runs its own message loop while the window is dragged or
     /// resized, so `about_to_wait` stops. Set by Moved/Resized and cleared by
@@ -962,6 +990,7 @@ impl Game {
         presenter.set_texture_filtering(playback_settings.texture_filtering);
         presenter.depth_of_field_enabled = playback_settings.depth_of_field.enabled();
         presenter.black_bars = playback_settings.black_bars;
+        crate::save_load_draw::set_location_names(playback_settings.save_place_names.location());
         let settings_captures =
             args.settings_capture_dir
                 .as_ref()
@@ -1091,6 +1120,7 @@ impl Game {
             logo_from_mod: false,
             logo_visible: false,
             fade: None,
+            development_entry: None,
             black: 1.0,
             title_picture_epoch: None,
             title_warmed_up: false,
@@ -1124,6 +1154,7 @@ impl Game {
             known_devices: None,
             keyboard: 0,
             held_keys: Vec::new(),
+            keyboard_resolution: Default::default(),
             modifiers: ModifiersState::empty(),
             input_context: InputContext::default(),
             input_release_gate: game_actions::InputReleaseGate::default(),
@@ -1145,6 +1176,8 @@ impl Game {
             mods_enabled,
             mods_notice: None,
             present_pacer: crate::frame_pacing::AudioPresentPacer::default(),
+            picture_skip: crate::frame_pacing::PictureSkip::default(),
+            picture_catch_up: crate::frame_pacing::PictureCatchUp::default(),
             ui_redraw_pending: true,
             window_interacting: false,
             next_ui_paint: Instant::now(),
@@ -1256,6 +1289,7 @@ impl Game {
         self.logo_from_mod = false;
         self.logo_visible = false;
         self.fade = None;
+        self.development_entry = None;
         self.black = 1.0;
         self.title_picture_epoch = None;
         self.title_warmed_up = false;
@@ -1431,6 +1465,9 @@ impl Game {
             .map_err(|error| format!("Could not normalize settings for the new game: {error}"))?;
         self.settings = service.effective().game.clone();
         self.playback_settings = service.effective().app.clone();
+        crate::save_load_draw::set_location_names(
+            self.playback_settings.save_place_names.location(),
+        );
         self.settings_alternate_audio =
             if normalized.contains(&crate::settings_service::SettingId::AlternateAudioSource) {
                 None
@@ -1747,12 +1784,8 @@ impl Game {
             message_auto_advance: false,
             primary_voice_source: None,
             primary_voice_plan: Default::default(),
-            voice_source_2: self
-                .playback_settings
-                .audio
-                .active_voice_source_2()
-                .map(std::path::Path::to_path_buf),
-            dual_voice_wait: self.playback_settings.audio.active_dual_voice_wait(),
+            recording: None,
+            dual_voice_wait: false,
         };
         let mut audio_options =
             audio_lane::AudioOptions::from_settings(&self.playback_settings.audio);
@@ -1766,6 +1799,14 @@ impl Game {
                 audio_options.primary_movie_policy = language.movie_policy;
                 request.primary_voice_source = language.primary_voice_source.clone();
                 request.primary_voice_plan = language.plan.clone();
+                // The recording tracks open only with both languages' voices.
+                request.recording = crate::audio_language::recording_voices(
+                    &self.playback_settings.audio,
+                    language.active,
+                    language.alternate.as_ref(),
+                );
+                request.dual_voice_wait =
+                    self.playback_settings.audio.wait_all_voices && request.recording.is_some();
                 self.settings_audio_status = Some(language.status.clone());
                 self.active_voice_language = Some(language.active);
                 self.playback_settings.audio.primary_language = Some(language.effective);
@@ -1932,6 +1973,7 @@ impl Game {
         self.deferred_boot_picture.clear();
         self.logo_visible = false;
         self.fade = None;
+        self.development_entry = None;
         self.black = 0.0;
         self.title_picture_epoch = None;
         self.endpoint = None;
@@ -2027,6 +2069,12 @@ impl Game {
             return;
         }
         if self.field_mode {
+            return;
+        }
+        if self.fade.is_none()
+            && let Some(source) = self.development_entry.take()
+        {
+            self.enter_field(source);
             return;
         }
         let warming = !self.deferred_boot_picture.is_empty();
@@ -2584,6 +2632,8 @@ impl Game {
         let signals = self.hidden_signals();
         let hidden = signals.any();
         if hidden != self.hidden.is_some() {
+            self.picture_skip.reset();
+            self.picture_catch_up.reset();
             let world_tick = self
                 .runtime
                 .as_ref()
@@ -2681,6 +2731,12 @@ impl Game {
             crate::pass_timing::frame_presented();
             if let Some(span) = &mut self.hidden {
                 span.retired_game_picture(tick);
+            } else {
+                // Skipped in its turn, not hidden.
+                log_picture_skip(
+                    self.picture_skip
+                        .consumed(Instant::now(), runtime.epoch(), tick),
+                );
             }
         }
     }
@@ -2945,8 +3001,46 @@ impl Game {
                 })
                 && (!self.capture_title_return || self.title_return_capture_armed);
         let render_ms = render_started.elapsed().as_secs_f64() * 1000.0;
+        // The screen takes pictures slower than the game makes them: a plain
+        // game picture nothing waits to see is retired unseen in its turn.
+        // Only the game itself shows every picture; the title passes over
+        // them, so no screen can hold it.
+        let plain_picture = !unprepared
+            && self.field_mode
+            && !movie_owns_picture
+            && !self.smoke_field
+            && !self.capture_field
+            && admission == crate::frame_pacing::RedrawAdmission::Picture
+            && self.presenter.picture_pending_paint()
+            && self
+                .runtime
+                .as_ref()
+                .and_then(|runtime| runtime.presentation_status())
+                .is_some_and(|status| {
+                    status.phase == crate::simulation_worker::PresentationPhase::Playing
+                        && status.step_runs_pending == 0
+                        && !status.picture_paint_pending()
+                });
+        let mut skip_picture = plain_picture && self.picture_skip.skip_next();
+        // The shown picture stayed behind the clock that admits pictures: one
+        // is retired unseen and the line of waiting pictures is one shorter.
+        if plain_picture
+            && !skip_picture
+            && let Some(runtime) = &self.runtime
+            && let Some(tick) = self.presenter.pending_paint_tick()
+            && let Some(behind) = self
+                .picture_catch_up
+                .retire(runtime.slot().ticks_past(runtime.epoch(), tick))
+        {
+            if crate::accuracy_log::session_notes_enabled() {
+                eprintln!(
+                    "picture catch-up: tick {tick} was {behind} ticks behind its sound; retired unseen"
+                );
+            }
+            skip_picture = true;
+        }
         let acquire_started = Instant::now();
-        let acquired = if unprepared {
+        let acquired = if unprepared || skip_picture {
             None
         } else {
             state.surface.acquire()?
@@ -2954,7 +3048,7 @@ impl Game {
         let Some(frame) = acquired else {
             // Nothing can be painted while the window is hidden: what was
             // drawn offscreen counts as shown, so the game carries on.
-            if unprepared || self.update_window_hidden() {
+            if unprepared || skip_picture || self.update_window_hidden() {
                 self.retire_unseen_picture(movie_owns_picture);
                 if probing {
                     self.redraw_probe.forget_present();
@@ -3367,7 +3461,6 @@ impl Game {
                                 source: self.source.as_deref(),
                                 audio_devices: &self.settings_audio_devices,
                                 audio_output_status: self.settings_output_status.as_deref(),
-                                source_selection_enabled: self.settings_picker.is_none() && self.settings_audio_validation.is_none(),
                                 pending_restart: &self.settings_service.as_ref().map_or_else(Vec::new, SettingsService::pending_restart),
                                 available_font_cuts: &self.settings_font_cuts,
                                 active_audio_language,
@@ -3706,6 +3799,16 @@ impl Game {
                 .record(self.frames as u32, runtime.epoch(), tick, None);
             runtime.poll_presented(runtime.epoch(), tick);
             runtime.sample_presented_audio(tick);
+            if self.field_mode {
+                log_picture_skip(
+                    self.picture_skip
+                        .shown_after(Duration::from_secs_f64(acquire_ms / 1000.0)),
+                );
+                log_picture_skip(
+                    self.picture_skip
+                        .consumed(Instant::now(), runtime.epoch(), tick),
+                );
+            }
         }
         apply_window_mode(&state.window, &self.settings);
         state.surface.follow_window_mode();
@@ -4110,6 +4213,7 @@ impl ApplicationHandler for Game {
                     );
                 }
                 state.surface.resize(size.width, size.height);
+                self.picture_skip.reset();
                 self.window_interacting = true;
                 state.window.request_redraw();
             }
@@ -4120,6 +4224,7 @@ impl ApplicationHandler for Game {
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 state.surface.update_picture_hold();
+                self.picture_skip.reset();
             }
             WindowEvent::ModifiersChanged(modifiers) => {
                 self.modifiers = modifiers.state();
@@ -4422,7 +4527,10 @@ impl Game {
         // The touch controls' pad bits join the keyboard's, so every gate
         // and transition rule applies to them alike.
         let touch = self.touch_input(context);
-        let mut keyboard_input = self.settings.resolve_keyboard(context, &self.held_keys);
+        let mut keyboard_input = self
+            .keyboard_resolution
+            .resolve(&self.settings, context, &self.held_keys)
+            .clone();
         touch.merge_into(&mut keyboard_input);
         if context != previous_context {
             let mut previous = self
@@ -4868,10 +4976,14 @@ impl Game {
                     }
                 }
             }
+            let controller_input = if raw.connected {
+                self.settings
+                    .resolve_controller(context, &raw.buttons, &raw.axes, &raw.hats)
+            } else {
+                Default::default()
+            };
             if raw.connected && !self.paused {
-                let resolved =
-                    self.settings
-                        .resolve_controller(context, &raw.buttons, &raw.axes, &raw.hats);
+                let resolved = &controller_input;
                 if context != previous_context {
                     let previous = self.settings.resolve_controller(
                         previous_context,
@@ -4900,12 +5012,6 @@ impl Game {
                     }
                 }
             }
-            let controller_input = if raw.connected {
-                self.settings
-                    .resolve_controller(context, &raw.buttons, &raw.axes, &raw.hats)
-            } else {
-                Default::default()
-            };
             if pad_focus && !self.settings_session.is_some() && self.input_release_gate.allows() {
                 let pressed = controller_input
                     .applications
@@ -5030,7 +5136,7 @@ impl Game {
                 if let Some(runtime) = &self.runtime {
                     let status = runtime.game_status();
                     eprintln!(
-                        "verification.title tick={} phase={:?} flags={:?} held=0x{:04x} pressed=0x{:04x} boot={:?} movie_owner={} movie_picture={} paused={} preparation={} first_picture={:?} error={:?} accuracy_pause={:?}",
+                        "verification.title tick={} phase={:?} flags={:?} held=0x{:04x} pressed=0x{:04x} boot={:?} movie_owner={} movie_picture={} paused={} preparation={} first_picture={:?} error={:?} runtime_stop={:?}",
                         status.tick.0,
                         status.phase,
                         status.title_flags,
@@ -5059,6 +5165,7 @@ impl Game {
         self.pad_delivery.pending.accumulate_sample(self.pad);
         if !self.state_io.paused()
             && !self.state_io.automatic_snapshot_pending()
+            && self.development_entry.is_none()
             && let Some(runtime) = &self.runtime
             && let Some(pad) = self.pad_delivery.next(runtime.epoch())
             && runtime.send(TransportCommand::Pad(pad)).is_ok()
@@ -5071,8 +5178,10 @@ impl Game {
             && !self.state_io.automatic_snapshot_pending()
         {
             // R1/R2 at the title enter a development field only with
-            // `--debug-menu`.
+            // `--debug-menu`, after a 20-frame fade to black. The title takes
+            // no more input meanwhile.
             if !self.field_mode
+                && self.development_entry.is_none()
                 && crate::playback::debug_menu_enabled()
                 && self.boot.state() == BootState::TitleScript
                 && !self.movies.has_script_owner()
@@ -5083,7 +5192,8 @@ impl Game {
                         .development_entry(self.pad.held)
                 })
             {
-                self.enter_field(source);
+                self.development_entry = Some(source);
+                self.fade = Some((true, 20, 0));
             }
             if self.title_load_menu.is_none()
                 && self.endpoint.is_some()

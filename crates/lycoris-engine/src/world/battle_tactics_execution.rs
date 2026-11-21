@@ -231,18 +231,26 @@ pub(super) struct BattleTacticsHost<'a> {
     world: &'a mut World,
     assets: Option<&'a mut dyn EventAssets>,
 }
-impl TacticsHost for BattleTacticsHost<'_> {
-    fn actor(&self, id: ActorId) -> Option<TacticsActorFacts> {
-        let c = self.world.battle.character(id)?;
+impl World {
+    /// What the tactics history reads of one battle character. The role is
+    /// the live leader flag, not the order the character spawned with.
+    pub(super) fn battle_tactics_actor(&self, id: ActorId) -> Option<TacticsActorFacts> {
+        let c = self.battle.character(id)?;
         Some(TacticsActorFacts {
             live: c.live(),
             team: c.team,
+            role: u8::from(c.leader),
             controlled_hero: c.controlled_hero,
             hp_percent: c.hp_percent(),
             ailment: c.ailment,
             support_count: Some(c.damage_serial),
             position: c.position,
         })
+    }
+}
+impl TacticsHost for BattleTacticsHost<'_> {
+    fn actor(&self, id: ActorId) -> Option<TacticsActorFacts> {
+        self.world.battle_tactics_actor(id)
     }
     fn other_team_characters(&self, id: ActorId) -> Vec<ActorId> {
         let Some(owner) = self.world.battle.character(id) else {
@@ -797,6 +805,12 @@ impl World {
         match *effect {
             ActionEffect::CheckSuddenDeath => {
                 self.battle_check_sudden_death_runtime(assets, actor, runtime)?;
+            }
+            ActionEffect::Revive { fraction } => {
+                self.battle_rebirth_start(assets, actor, fraction, runtime)?;
+            }
+            ActionEffect::ReviveFinished => {
+                self.battle_rebirth_finish(assets, actor, runtime)?;
             }
             ActionEffect::TacticsAnnouncement { id, recipient, .. } => {
                 let line = u16::from(id)

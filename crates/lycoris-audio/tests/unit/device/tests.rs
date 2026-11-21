@@ -63,7 +63,52 @@ fn listener_disabled_is_silent_and_mono_handles_full_scale_without_overflow() {
 }
 
 fn fill<T: DeviceSample>(consumer: &mut Consumer, output: &mut [T], stats: &DeviceStats) {
-    fill_with_completion(consumer, output, stats, |_, _| {});
+    fill_with_completion(consumer, output, 2, stats, |_, _| {});
+}
+
+#[test]
+fn one_channel_takes_the_mean_and_extra_channels_stay_silent() -> Result<(), transport::Error> {
+    let input = [[1200, -400], [i16::MAX, i16::MAX], [i16::MIN, i16::MIN]];
+    let (mut tx, mut rx, control) = transport::channel(8)?;
+    let stats = DeviceStats::default();
+    tx.try_push(control.generation(), &input)?;
+    let mut mono = [7i16; 4];
+    fill_with_completion(&mut rx, &mut mono, 1, &stats, |_, _| {});
+    assert_eq!(mono, [400, i16::MAX, i16::MIN, 0]);
+    assert_eq!(stats.rendered_frames.load(Ordering::Relaxed), 3);
+    assert_eq!(stats.output_frames.load(Ordering::Relaxed), 4);
+    tx.try_push(control.generation(), &input[..2])?;
+    let mut wide = [7u16; 8];
+    fill_with_completion(&mut rx, &mut wide, 4, &stats, |_, _| {});
+    assert_eq!(
+        wide,
+        [33968, 32368, 32768, 32768, 65535, 65535, 32768, 32768]
+    );
+    assert_eq!(stats.output_frames.load(Ordering::Relaxed), 6);
+    // A buffer that is not whole frames is silenced and counted.
+    let mut ragged = [7i16; 7];
+    fill_with_completion(&mut rx, &mut ragged, 4, &stats, |_, _| {});
+    assert_eq!(ragged, [0; 7]);
+    assert_eq!(stats.errors.load(Ordering::Relaxed), 1);
+    Ok(())
+}
+
+#[test]
+fn a_long_one_channel_buffer_reports_the_end_at_its_frame() -> Result<(), transport::Error> {
+    let (mut tx, mut rx, control) = transport::channel(512)?;
+    let generation = control.generation();
+    tx.try_push(generation, &[[3, -3]; 300])?;
+    tx.finish(generation)?;
+    let stats = DeviceStats::default();
+    let mut output = [7i16; 512];
+    let mut end = None;
+    fill_with_completion(&mut rx, &mut output, 1, &stats, |_, offset| {
+        end = Some(offset);
+    });
+    assert_eq!(end, Some(300));
+    assert_eq!(output, [0; 512]);
+    assert_eq!(stats.output_frames.load(Ordering::Relaxed), 512);
+    Ok(())
 }
 
 #[test]
@@ -76,7 +121,7 @@ fn completion_fence_uses_exact_tail_and_is_frozen_across_silent_callbacks()
     let stats = DeviceStats::default();
     let mut recorder = CompletionRecorder::default();
     let mut output = [0i16; 1024];
-    fill_with_completion(&mut rx, &mut output, &stats, |generation, offset| {
+    fill_with_completion(&mut rx, &mut output, 2, &stats, |generation, offset| {
         recorder.observe(
             &stats.drain_fence,
             generation,
@@ -91,7 +136,7 @@ fn completion_fence_uses_exact_tail_and_is_frozen_across_silent_callbacks()
         stats.completion_generation.load(Ordering::Acquire),
         generation.value()
     );
-    fill_with_completion(&mut rx, &mut output, &stats, |generation, offset| {
+    fill_with_completion(&mut rx, &mut output, 2, &stats, |generation, offset| {
         recorder.observe(
             &stats.drain_fence,
             generation,
@@ -104,13 +149,13 @@ fn completion_fence_uses_exact_tail_and_is_frozen_across_silent_callbacks()
     );
     let new = control.invalidate()?;
     tx.try_push(new, &[[4, -4]])?;
-    fill_with_completion(&mut rx, &mut output, &stats, |_, _| {
+    fill_with_completion(&mut rx, &mut output, 2, &stats, |_, _| {
         panic!("new stream has no EOF")
     });
     assert_eq!(stats.completion_generation.load(Ordering::Acquire), 0);
     assert_eq!(stats.drain_fence.read(new.value()), None);
     tx.finish(new)?;
-    fill_with_completion(&mut rx, &mut output, &stats, |generation, offset| {
+    fill_with_completion(&mut rx, &mut output, 2, &stats, |generation, offset| {
         recorder.observe(
             &stats.drain_fence,
             generation,

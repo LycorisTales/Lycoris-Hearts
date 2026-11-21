@@ -42,7 +42,7 @@ fn active_lanes_publish_over_saf_and_restore_without_reapplying_idle_lanes() -> 
     assert!(
         actor
             .auto_rate
-            .play_colour_rate_nodes(&[0], 0, 0, 1.0, None, [0.8, 0.7, 0.6])
+            .play_colour_rate_nodes(&[0], 0x0e, 0, 1.0, None, [0.8, 0.7, 0.6])
     );
     let saved = WorldState::capture(&world);
     let mut traces = Vec::new();

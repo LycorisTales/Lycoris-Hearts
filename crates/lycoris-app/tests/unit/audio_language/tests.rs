@@ -16,6 +16,22 @@ fn movie_policy_is_limited_to_effective_usa_japanese_primary_and_optional_movie_
     }
 }
 
+/// Only a whole other-language plan skips the USA attract movie; a mix
+/// keeps the loaded game's movies.
+#[test]
+fn a_mix_keeps_the_usa_attract_movie() {
+    let omit = PrimaryMoviePolicy::for_languages(AudioLanguage::English, AudioLanguage::Japanese);
+    assert!(omit.for_plan(&Default::default()).omits_movie(6));
+    for voice_mix in [VoiceMix::Mixed, VoiceMix::MixedInverse, VoiceMix::Custom] {
+        let settings = crate::config::AudioSettings {
+            voice_mix,
+            ..Default::default()
+        };
+        let plan = voice_plan(&settings, AudioLanguage::English);
+        assert!(!omit.for_plan(&plan).omits_movie(6), "{voice_mix:?}");
+    }
+}
+
 struct DamagedEventSource<'a> {
     source: &'a dyn AssetSource,
     missing: bool,
@@ -93,7 +109,23 @@ fn disc_sources_validate_all_required_vocals_and_event_failures_before_route_sel
             resolved.movie_policy.omits_movie(6),
             language == AudioLanguage::Japanese
         );
-        assert!(settings.voice_source_2.is_none() && !settings.dual_voice_wait);
+        // Language choices alone open no recording track; a track with a
+        // device takes the same validated source.
+        assert!(
+            recording_voices(&settings, resolved.active, resolved.alternate.as_ref()).is_none()
+        );
+        let tracks = crate::config::AudioSettings {
+            track_devices: [Some("CABLE-A".to_owned()), None, None],
+            ..settings.clone()
+        };
+        let recording = recording_voices(&tracks, resolved.active, resolved.alternate.as_ref())
+            .expect("both languages are available");
+        assert_eq!(recording.source, std::fs::canonicalize(alternate)?);
+        assert_eq!(recording.lanes(), [true, false, false]);
+        assert_eq!(
+            recording.plans[0].as_ref().map(|plan| plan.any_other()),
+            Some(resolved.active == AudioLanguage::English)
+        );
         assert!(
             validate_alternate_source(active, active).is_err(),
             "metadata rejects a same-language source"
@@ -229,9 +261,18 @@ fn the_plan_sends_the_other_language_to_the_other_source() {
         !plan.uses_other(3, 30201025),
         "an unlabelled line stays English"
     );
+    // Ridley's chants are Japanese in Mixed, English in Mixed-Inverse.
+    const CHANT: u32 = 90401005;
+    assert!(plan.uses_other(3, CHANT));
+    let inverse = AudioSettings {
+        voice_mix: VoiceMix::MixedInverse,
+        ..AudioSettings::default()
+    };
+    assert!(!voice_plan(&inverse, AudioLanguage::English).uses_other(3, CHANT));
     // An UNDUB game speaks Japanese itself: Jack's English is the other disc's.
     let plan = voice_plan(&mixed, AudioLanguage::Japanese);
     assert!(plan.uses_other(1, jack.into()) && !plan.uses_other(1, zane.into()));
+    assert!(!plan.uses_other(3, CHANT));
     // Nothing to fetch when everyone speaks the game's own language.
     let whole = AudioSettings::default();
     assert!(!voice_plan(&whole, AudioLanguage::English).any_other());

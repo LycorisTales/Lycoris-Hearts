@@ -352,131 +352,6 @@ pub struct Placement {
     /// map that cannot be affected by the zone rule says so with a count.
     pub zone_nodes: Vec<HiddenNode>,
     pub lights: Vec<MapLight>,
-    /// Type-7 nodes with a `PRGL` (byte-reversed "LGRP") record, and the members
-    /// each level shows.
-    pub lod_groups: Vec<LodGroup>,
-}
-
-/// One LOD group. Tree creation copies the `LGRP` payload's level count and
-/// per-level `[min, max)` screen ratios (`+0x04`/`+0x24`), then registers
-/// each child of the group's authored child array, in that order, as one
-/// level: the level starts at the member count so far and the child's
-/// subtree is added, every member hidden (draw bit 0x08).
-#[derive(Debug, Clone, PartialEq)]
-pub struct LodGroup {
-    pub node_index: u32,
-    /// The group's point as tree creation leaves it: its authored position
-    /// plus its first member's (`lycoris_assets::transform::LodPlacement`).
-    /// The group's run takes this local position through the view matrix as
-    /// if it were a world point.
-    pub point: [f32; 3],
-    pub levels: Vec<LodLevel>,
-    /// Members past the group's 64 slots: they were still hidden, and the
-    /// run never shows them again.
-    pub never_shown: Vec<u32>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct LodLevel {
-    pub min: f32,
-    pub max: f32,
-    /// The level's members, in the member walk's pre-order.
-    pub nodes: Vec<u32>,
-}
-
-/// The eight-slot `LGRP` record: count, then `min[8]`, then `max[8]`.
-const LGRP_LEVEL_SLOTS: usize = 8;
-
-/// A LOD group holds at most 64 members.
-const LOD_MEMBER_SLOTS: usize = 64;
-
-fn lod_groups(tree: &ssf::Tree<'_>, segments: &[Segment<'_>]) -> io::Result<Vec<LodGroup>> {
-    let mut groups = Vec::new();
-    for (index, node) in tree.nodes.iter().enumerate() {
-        // Tree creation builds a LOD group for category 1, type 7.
-        if node.category() != 1 || node.node_type() != 7 {
-            continue;
-        }
-        let Some(segment) = node.referenced_segment(segments)? else {
-            continue;
-        };
-        let segment = &segments[segment];
-        // The chain tag reads `PRGL` (the "LGRP" word, byte-reversed).
-        if segment.magic != *b"PRGL" {
-            continue;
-        }
-        let reader = lycoris_formats::reader::Reader::new(segment.payload());
-        let word = |offset: usize| reader.u32(offset).map_err(io::Error::other);
-        let count = usize::try_from(word(0)?)
-            .map_err(io::Error::other)?
-            .min(LGRP_LEVEL_SLOTS);
-        let mut members = Vec::new();
-        let mut never_shown = Vec::new();
-        let mut boundaries = Vec::new();
-        for child in tree.child_array(index) {
-            boundaries.push(members.len());
-            lod_members(tree, child, &mut members, &mut never_shown, 0)?;
-        }
-        boundaries.push(members.len());
-        let mut levels = Vec::new();
-        for (level, range) in boundaries.windows(2).enumerate() {
-            let (min, max) = if level < count {
-                (
-                    f32::from_bits(word(4 + 4 * level)?),
-                    f32::from_bits(word(0x24 + 4 * level)?),
-                )
-            } else {
-                // The run tests only `count` ranges; a later child can
-                // never be selected.
-                (f32::INFINITY, f32::INFINITY)
-            };
-            levels.push(LodLevel {
-                min,
-                max,
-                nodes: members[range[0]..range[1]].to_vec(),
-            });
-        }
-        groups.push(LodGroup {
-            node_index: u32::try_from(index).map_err(io::Error::other)?,
-            point: lycoris_assets::transform::created_local_transform(tree, index)?.position,
-            levels,
-            never_shown,
-        });
-    }
-    Ok(groups)
-}
-
-/// The member walk: a modifier record (handler byte 0, set only by tree
-/// creation's modifier branch for category 0/2 types 0x40..0x47) stops the
-/// walk with its subtree; any other node joins (up to 64) and the walk
-/// recurses over its authored child array.
-fn lod_members(
-    tree: &ssf::Tree<'_>,
-    index: usize,
-    members: &mut Vec<u32>,
-    never_shown: &mut Vec<u32>,
-    depth: usize,
-) -> io::Result<()> {
-    // The game's walk has no guard; a cyclic child list would never end.
-    if depth > tree.nodes.len() {
-        return Ok(());
-    }
-    let Some(node) = tree.nodes.get(index) else {
-        return Ok(());
-    };
-    if matches!(node.category(), 0 | 2) && (0x40..=0x47).contains(&node.node_type()) {
-        return Ok(());
-    }
-    let id = u32::try_from(index).map_err(io::Error::other)?;
-    if members.len() < LOD_MEMBER_SLOTS {
-        members.push(id);
-    } else {
-        never_shown.push(id);
-    }
-    for child in tree.child_array(index) {
-        lod_members(tree, child, members, never_shown, depth + 1)?;
-    }
-    Ok(())
 }
 
 /// One RLF2 group of the slot-5 landscape.
@@ -877,7 +752,6 @@ fn place_tree<'a>(
         .ok_or_else(|| invalid("map scene tree index out of range"))?;
     let tree = ssf::parse(segment, limits.nodes, limits.commands)?;
     let hierarchy = tree.hierarchy()?;
-    let lod_groups = lod_groups(&tree, segments)?;
     let mut visibility_nodes = Vec::new();
     visibility_nodes
         .try_reserve_exact(tree.nodes.len())
@@ -1042,7 +916,6 @@ fn place_tree<'a>(
         hidden_by_zone,
         zone_nodes,
         lights: map_lights,
-        lod_groups,
     })
 }
 

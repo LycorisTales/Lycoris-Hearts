@@ -42,6 +42,8 @@ pub struct ModStatus {
     pub settings: BTreeMap<String, BTreeMap<String, i64>>,
     /// The release the whole mod is for (`release`), if it names one.
     pub release: Option<Release>,
+    /// Save slots do not record the mod (`save_safe`).
+    pub save_safe: bool,
     /// The user's switch (not in the disabled set).
     pub enabled: bool,
     /// Actually applied.
@@ -504,9 +506,9 @@ fn resolve_inner(
                     Vec::new(),
                 ),
             };
-        let (settings, release) = match &entry.manifest {
-            Ok(m) => (m.settings.clone(), m.release),
-            Err(_) => (BTreeMap::new(), None),
+        let (settings, release, save_safe) = match &entry.manifest {
+            Ok(m) => (m.settings.clone(), m.release, m.save_safe),
+            Err(_) => (BTreeMap::new(), None, false),
         };
         let enabled = !disabled.contains(&id);
         // The raw manifest feeds the content hash.
@@ -560,6 +562,7 @@ fn resolve_inner(
             features,
             settings,
             release,
+            save_safe,
             enabled,
             active: reason.is_none(),
             reason,

@@ -26,7 +26,7 @@ fn explicit_fallback_is_preview_only_and_recurrence_is_bounded() {
             )
             .unwrap()
         {
-            assert!(line.contains("qualification=preview-fallback-not-engine-accurate"));
+            assert!(line.starts_with("runtime fallback code="));
             assert!(line.contains("map=Some(320)"));
             emitted += 1;
         }

@@ -95,6 +95,41 @@ fn footstep_id(surface: u8, gait: u8, speed: f32) -> Option<u32> {
 }
 
 impl World {
+    /// View culling makes the matrices of every drawn character's nodes. The
+    /// foot nodes' world positions are kept for the next ground effect Run;
+    /// a hidden or halted handler keeps the ones it was last made with.
+    pub(super) fn make_ground_feet(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let ids: Vec<ActorId> = self
+            .actors
+            .iter()
+            .filter(|actor| {
+                actor.ground_effect_enabled
+                    && actor.data_attached
+                    && actor.clone_of.is_none()
+                    && actor.attributes.is_some_and(|facts| facts.ground_effect)
+                    && actor.display_manager_runs()
+            })
+            .map(|actor| actor.id)
+            .collect();
+        for id in ids {
+            let mut feet = [None; 4];
+            for (lane, name) in FOOT_NODES.iter().enumerate() {
+                feet[lane] = self
+                    .position_character_matrix(
+                        assets,
+                        id,
+                        crate::commands::actor_semantics::NodeName::Inline(*name),
+                        &mut Vec::new(),
+                    )?
+                    .map(|matrix| [matrix[0][3], matrix[1][3], matrix[2][3]]);
+            }
+            if let Some(actor) = self.actors.get_mut(id) {
+                actor.ground_feet_made = feet;
+            }
+        }
+        Ok(())
+    }
+
     /// The character effect stage runs at priority 0x6800, before the option
     /// (0x7000), collision (0x8000) and reflect (0x9000) stages, for each
     /// admitted actor. Its priority word 0x70006800 also withholds it from a
@@ -273,19 +308,15 @@ impl World {
             };
             let context =
                 self.ground_context(assets, actor, sync, surface, speed, sound, origin)?;
-            let mut feet = [None; 4];
-            if eligible {
-                for (lane, name) in FOOT_NODES.iter().enumerate() {
-                    feet[lane] = self
-                        .position_character_matrix(
-                            assets,
-                            actor,
-                            crate::commands::actor_semantics::NodeName::Inline(*name),
-                            &mut Vec::new(),
-                        )?
-                        .map(|matrix| [matrix[0][3], matrix[1][3], matrix[2][3]]);
-                }
-            }
+            // The foot nodes are read as view culling last made them, so a
+            // pose switched this Run is seen on the next one.
+            let feet = if eligible {
+                self.actors
+                    .get(actor)
+                    .map_or([None; 4], |actor| actor.ground_feet_made)
+            } else {
+                [None; 4]
+            };
             candidates.push(Candidate {
                 actor,
                 // Landscape follow (character flag bit 19) is tested. Losing

@@ -222,7 +222,9 @@ fn a_full_completion_history_still_admits_both_lanes_and_folds() -> io::Result<(
             voices: history,
         };
         let mut timeline = AudioTimeline::engine_default().map_err(clock_error)?;
-        if !secondary {
+        if secondary {
+            timeline.arm_secondary_voice_lane(0);
+        } else {
             timeline.voice_library_mut().insert(1001, vec![1, 2, 3]);
         }
         let container = crate::voice_schedule::tests::looping_container([0x77, 0x25, 0xb3]);
@@ -230,7 +232,7 @@ fn a_full_completion_history_still_admits_both_lanes_and_folds() -> io::Result<(
         delivery.send(if secondary {
             AssetEvent::VoiceSecondary {
                 alias: 1001,
-                container,
+                containers: [Some(container), None, None],
             }
         } else {
             AssetEvent::Voice {
@@ -251,7 +253,7 @@ fn a_full_completion_history_still_admits_both_lanes_and_folds() -> io::Result<(
         lazy.voices.apply_at(0, &mut timeline, &mut lazy.pending);
         let identity = |timeline: &mut AudioTimeline<'_>| {
             if secondary {
-                timeline.arm_secondary_voice_lane().identity(1001)
+                timeline.arm_secondary_voice_lane(0).identity(1001)
             } else {
                 timeline.voice_library_mut().identity(1001)
             }
@@ -368,12 +370,21 @@ fn forked_voice_history() -> VoiceCompletionHistory {
             crate::voice_schedule::tests::looping_container(wave),
         ))
     };
+    let lanes = |wave| {
+        VoiceCompletion::ReadyLanes([
+            Some(VoiceLibrary::prepare(
+                crate::voice_schedule::tests::looping_container(wave),
+            )),
+            None,
+            None,
+        ])
+    };
     let mut history = VoiceCompletionHistory::default();
     for (tick, key, completion) in [
         (10, AssetKey::Voice(1), VoiceCompletion::Pending),
         (10, AssetKey::VoiceSecondary(1), VoiceCompletion::Pending),
         (12, AssetKey::Voice(1), body([1, 2, 3])),
-        (15, AssetKey::VoiceSecondary(1), body([4, 5, 6])),
+        (15, AssetKey::VoiceSecondary(1), lanes([4, 5, 6])),
         (30, AssetKey::Voice(2), VoiceCompletion::Pending),
         (40, AssetKey::Voice(2), VoiceCompletion::Unavailable),
         (50, AssetKey::Voice(3), VoiceCompletion::Pending),
@@ -400,7 +411,7 @@ fn voice_residency(
             let identity = match *key {
                 AssetKey::Voice(alias) => timeline.voice_library_mut().identity(alias),
                 AssetKey::VoiceSecondary(alias) => {
-                    timeline.arm_secondary_voice_lane().identity(alias)
+                    timeline.arm_secondary_voice_lane(0).identity(alias)
                 }
                 _ => unreachable!(),
             };

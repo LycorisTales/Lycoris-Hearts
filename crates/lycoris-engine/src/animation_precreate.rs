@@ -24,6 +24,11 @@ pub struct PrecreatedSourceTable {
     flags: Vec<Option<[u8; 2]>>,
     /// Exact IDOM entry owners retained for each successfully built row.
     modifiers: Vec<Option<Vec<modifiers::ModifierEntryBinding>>>,
+    /// The node each track was bound to by the row's first controller creation,
+    /// or by the table's pre-bind; later creations reuse these without a name
+    /// search. None until then.
+    #[serde(default)]
+    bound: Vec<Option<Vec<Option<usize>>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -74,6 +79,9 @@ impl PrecreatedSourceTable {
             .try_reserve_exact(count)
             .map_err(io::Error::other)?;
         modifiers.resize_with(count, || None);
+        let mut bound = Vec::new();
+        bound.try_reserve_exact(count).map_err(io::Error::other)?;
+        bound.resize_with(count, || None);
         Ok(Self {
             source,
             offsets,
@@ -82,6 +90,7 @@ impl PrecreatedSourceTable {
             plans,
             flags,
             modifiers,
+            bound,
         })
     }
     pub fn mode(&self) -> u8 {
@@ -101,6 +110,51 @@ impl PrecreatedSourceTable {
     }
     pub fn row_state(&self, index: usize) -> Option<PrecreatedRowState> {
         self.states.get(index).copied()
+    }
+    pub fn row_bound_targets(&self, index: usize) -> Option<&[Option<usize>]> {
+        self.bound.get(index).and_then(Option::as_deref)
+    }
+    fn keep_bound_targets(&mut self, index: usize, targets: &[Option<usize>]) {
+        if let Some(bound) = self.bound.get_mut(index)
+            && bound.is_none()
+        {
+            *bound = Some(targets.to_vec());
+        }
+    }
+    /// The pre-bind of a fresh mode 1 table: each row's HFAS track names are
+    /// looked up now, in row order, and the nodes found are kept for the row's
+    /// later creations. A track whose first selector is E0 or above is not
+    /// looked up. A row without a version 9 HFAS segment is deleted.
+    pub fn prebind(&mut self, mut search: impl FnMut(&[u8; 16], u32) -> Option<usize>) {
+        for index in 0..self.offsets.len() {
+            let Some(offset) = self.offsets[index] else {
+                continue;
+            };
+            match self.source.get(offset..).and_then(hfas_track_headers) {
+                Some(tracks) => {
+                    let targets: Vec<Option<usize>> = tracks
+                        .iter()
+                        .map(|(name, hash, selector)| {
+                            if *selector < 0xe0 {
+                                search(name, *hash)
+                            } else {
+                                None
+                            }
+                        })
+                        .collect();
+                    if let Some(bound) = self.bound.get_mut(index) {
+                        *bound = Some(targets);
+                    }
+                }
+                None => {
+                    self.offsets[index] = None;
+                    self.states[index] = PrecreatedRowState::Missing;
+                    if let Some(bound) = self.bound.get_mut(index) {
+                        *bound = None;
+                    }
+                }
+            }
+        }
     }
 
     pub fn prepare_mode2(
@@ -208,6 +262,7 @@ impl PrecreatedSourceTable {
             }
             match create(index, offset, &candidate.source)? {
                 Some((row, flags)) => {
+                    candidate.keep_bound_targets(index, &row.controller.targets);
                     candidate.states[index] = PrecreatedRowState::ComponentsReady;
                     candidate.plans[index] = Some(row.controller);
                     candidate.flags[index] = Some(flags);
@@ -219,6 +274,9 @@ impl PrecreatedSourceTable {
                     candidate.plans[index] = None;
                     candidate.flags[index] = None;
                     candidate.modifiers[index] = None;
+                    if let Some(bound) = candidate.bound.get_mut(index) {
+                        *bound = None;
+                    }
                 }
             }
         }
@@ -320,6 +378,7 @@ impl PrecreatedSourceTable {
         })?;
         if result == RowAcquisition::Constructed {
             let (row, flags) = prepared.expect("successful native constructor result");
+            self.keep_bound_targets(index, &row.controller.targets);
             self.plans[index] = Some(row.controller);
             self.flags[index] = Some(flags);
             self.modifiers[index] = Some(row.modifiers);
@@ -405,6 +464,13 @@ impl PrecreatedSourceTable {
                 .flatten()
                 .map(|plan| plan.retained_bytes())
                 .sum::<usize>()
+            + self.bound.capacity() * std::mem::size_of::<Option<Vec<Option<usize>>>>()
+            + self
+                .bound
+                .iter()
+                .flatten()
+                .map(|targets| targets.capacity() * std::mem::size_of::<Option<usize>>())
+                .sum::<usize>()
     }
     pub(crate) fn fold_content_digest(
         &self,
@@ -474,7 +540,50 @@ impl PrecreatedSourceTable {
                 }
             }
         }
+        for bound in &self.bound {
+            hasher.update(&[u8::from(bound.is_some())]);
+            if let Some(targets) = bound {
+                hasher.update(&(targets.len() as u64).to_le_bytes());
+                for target in targets {
+                    hasher.update(&target.map_or(u64::MAX, |node| node as u64).to_le_bytes());
+                }
+            }
+        }
     }
+}
+
+/// The track headers a controller pre-bind reads from one row: the chunk chain
+/// is walked to the HFAS segment, which must be version 9, and each track
+/// gives its name, name hash and first channel selector.
+fn hfas_track_headers(row: &[u8]) -> Option<Vec<([u8; 16], u32, u8)>> {
+    let word = |at: usize| {
+        row.get(at..at.checked_add(4)?)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let mut at = 0usize;
+    while word(at)? != u32::from_le_bytes(*b"HFAS") {
+        let next = word(at.checked_add(0xc)?)?;
+        if next == 0 {
+            return None;
+        }
+        at = at.checked_add(next as usize)?;
+    }
+    if word(at.checked_add(0x18)?)? != 9 {
+        return None;
+    }
+    let payload = at.checked_add(0x10)?;
+    let count = word(payload)? as usize;
+    let mut tracks = Vec::new();
+    tracks.try_reserve(count.min(row.len() / 4)).ok()?;
+    for index in 0..count {
+        let entry = index.checked_mul(4)?.checked_add(0x20)?;
+        let track = word(payload.checked_add(entry)?)? as usize;
+        let name: [u8; 16] = row.get(track..track.checked_add(16)?)?.try_into().ok()?;
+        let hash = word(track.checked_add(0x18)?)?;
+        let selector = *row.get(track.checked_add(0x23)?)?;
+        tracks.push((name, hash, selector));
+    }
+    Some(tracks)
 }
 
 /// A short-lived view of a controller's source. The slot remains the owner;

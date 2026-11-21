@@ -3236,6 +3236,45 @@ impl Picture {
                     }
                     _ => (pose, wave_pose),
                 };
+                // Slot 0's object visibility (named, landscape and battle
+                // writes and the attach seeds) gives each object its value and
+                // bit 0x40, which can show an object the file hides at spawn.
+                let sampled = pose
+                    .as_ref()
+                    .map(|pose| &pose.pose)
+                    .or(wave_pose.as_deref());
+                let object_frame = match scene.prepared.object_visibility_frame(
+                    &snapshot.map.object_visibility,
+                    sampled,
+                    &snapshot.map.object_rates,
+                ) {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        pose_notes.push(format!(
+                            "picture: the map's object visibility could not be resolved \
+                             ({error}); objects keep the file's visibility"
+                        ));
+                        None
+                    }
+                };
+                let (pose, wave_pose) = match &object_frame {
+                    Some(frame) => match scene.prepared.pose_with_object_visibility(
+                        frame,
+                        pose.clone(),
+                        wave_pose.clone(),
+                    ) {
+                        Ok(posed) => posed,
+                        Err(error) => {
+                            pose_notes.push(format!(
+                                "picture: the map's object visibility could not be applied to \
+                                 its pose ({error}); objects it shows that the file hides stay \
+                                 hidden"
+                            ));
+                            (pose, wave_pose)
+                        }
+                    },
+                    None => (pose, wave_pose),
+                };
                 let pose_digest = pose
                     .as_ref()
                     .map(|pose| &pose.pose)
@@ -3249,10 +3288,21 @@ impl Picture {
                         lycoris_render::map_pose::PoseDigestParts::default,
                         lycoris_render::map_pose::pose_digest_parts,
                     );
-                let hidden_nodes = scene.prepared.live_hidden_nodes(
-                    &snapshot.map.visibility,
-                    &snapshot.map.landscape_visibility,
-                );
+                let hidden_nodes = scene
+                    .prepared
+                    .live_hidden_nodes(&snapshot.map.visibility, object_frame.as_ref());
+                // The engine's LOD bits of the first tree's group members.
+                let lod_hidden =
+                    scene
+                        .prepared
+                        .object_visibility
+                        .as_ref()
+                        .map_or_else(Vec::new, |prepared| {
+                            lycoris_engine::lod::hidden_nodes(
+                                snapshot.map.lod_members.get(&map),
+                                prepared.tree().lod_groups(),
+                            )
+                        });
                 // Per object when a background zone change after the hide
                 // shows objects.
                 let display_visible = scene.prepared.display_visible(&snapshot.map.visibility);
@@ -3361,9 +3411,11 @@ impl Picture {
                     items,
                     hidden_by_script: scene.hidden_nodes.len(),
                     hidden_nodes,
+                    lod_hidden,
                     display_visible,
                     colour_rate,
                     environment_colour,
+                    camp_clear: snapshot.map.camp_clear,
                     fog,
                     transition: transition.map(|transition| transition.map),
                     scene,

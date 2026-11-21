@@ -313,6 +313,14 @@ impl SeBankSet {
         Ok(index)
     }
     pub(crate) fn retained_bytes(&self) -> usize {
+        self.retained_bytes_beside_bodies() + self.bodies().map(|body| body.len()).sum::<usize>()
+    }
+    /// Every held bank body; one allocation can be shared with another set.
+    pub(crate) fn bodies(&self) -> impl Iterator<Item = &Arc<Vec<u8>>> {
+        self.banks.iter().flatten().map(|bank| &bank.bytes)
+    }
+    /// [`Self::retained_bytes`] without the bank bodies themselves.
+    pub(crate) fn retained_bytes_beside_bodies(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.banks.capacity() * std::mem::size_of::<Option<SeBank>>()
             + self
@@ -320,8 +328,7 @@ impl SeBankSet {
                 .iter()
                 .flatten()
                 .map(|bank| {
-                    bank.bytes.len()
-                        + bank.label.capacity()
+                    bank.label.capacity()
                         + bank.programs.capacity() * std::mem::size_of::<BankProgram>()
                         + bank
                             .programs

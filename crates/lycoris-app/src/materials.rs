@@ -272,6 +272,18 @@ impl AddressMode {
             Self::Clamp => wgpu::AddressMode::ClampToEdge,
         }
     }
+
+    /// This addressing under the object's projector byte: 2 repeats and any
+    /// other non-zero value clamps, on both axes; 0 keeps the node/header
+    /// choice.
+    #[must_use]
+    pub fn with_projector(self, special_796: u8) -> Self {
+        match special_796 {
+            0 => self,
+            2 => Self::Repeat,
+            _ => Self::Clamp,
+        }
+    }
 }
 
 /// The addressing one FPS mesh's records draw with.
@@ -280,25 +292,8 @@ impl AddressMode {
 /// ([`ssf::Node::clamps_texture`]) or the mesh header's `+0x54` bit 0
 /// (`fps::transparency_header`'s `flags_54`) is set, REPEAT otherwise. A
 /// projector lighting the mesh can override this; see
-/// [`address_mode_with_projector`].
+/// [`AddressMode::with_projector`].
 pub fn address_mode(segment: &Segment<'_>, node: Option<&ssf::Node<'_>>) -> AddressMode {
-    address_mode_with_projector(segment, node, 0)
-}
-
-/// [`address_mode`] with the object's projector addressing: 2 selects REPEAT
-/// (`..FFF0`) and any other non-zero value CLAMP (`..FFF5`), ahead of the node
-/// and header bit tests. It is the whole object's CLAMP_1, so a projector's
-/// addressing reaches the mesh's own records too.
-pub fn address_mode_with_projector(
-    segment: &Segment<'_>,
-    node: Option<&ssf::Node<'_>>,
-    special_796: u8,
-) -> AddressMode {
-    match special_796 {
-        0 => {}
-        2 => return AddressMode::Repeat,
-        _ => return AddressMode::Clamp,
-    }
     if node.is_some_and(ssf::Node::clamps_texture) {
         return AddressMode::Clamp;
     }
@@ -306,6 +301,17 @@ pub fn address_mode_with_projector(
         Ok(header) if header.flags_54 & 1 != 0 => AddressMode::Clamp,
         _ => AddressMode::Repeat,
     }
+}
+
+/// [`address_mode`] under the object's projector byte
+/// ([`AddressMode::with_projector`]). It is the whole object's CLAMP_1, so a
+/// projector's addressing reaches the mesh's own records too.
+pub fn address_mode_with_projector(
+    segment: &Segment<'_>,
+    node: Option<&ssf::Node<'_>>,
+    special_796: u8,
+) -> AddressMode {
+    address_mode(segment, node).with_projector(special_796)
 }
 
 /// Which loaded package a cached image or palette-morph list belongs to.
@@ -2419,7 +2425,7 @@ pub struct SceneLight {
     pub base: lycoris_assets::lights::BaseParameters,
 }
 
-/// One lens-flare node (FSS 0x1E) of a tree this manager list was built from.
+/// One lens-flare node (FSS 0x16) of a tree this manager list was built from.
 #[derive(Debug, Clone)]
 pub struct SceneLensFlare {
     /// The tree's owner, as the light notes name it; with the tree offset

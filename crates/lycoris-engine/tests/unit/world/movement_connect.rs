@@ -205,7 +205,12 @@ fn sword_aura_timed_capture_expires_and_missing_source_stops_tracking() -> io::R
     assert_aura_basis(&world, subject, frozen);
 
     run_aura_command(&mut world, &mut assets, true, u16::MAX)?;
+    // A detached model leaves the character's own object to fall back on.
     world.actors.get_mut(target).unwrap().data_attached = false;
+    world.rotation_capture_stage(&mut assets, Some(subject))?;
+    assert!(world.actors.get(subject).unwrap().rotate.capture_running());
+    // A character that is gone stops the capture.
+    assert!(world.actors.remove(target));
     world.rotation_capture_stage(&mut assets, Some(subject))?;
     assert!(!world.actors.get(subject).unwrap().rotate.active);
     assert!(world.actors.get(subject).unwrap().rotate.capture.is_none());
@@ -383,6 +388,32 @@ fn named_node_reads_posed_model_and_missing_name_does_not_use_character_root() -
             .as_array(),
         [12.0, 23.0, 34.0]
     );
+    Ok(())
+}
+
+#[test]
+fn unnamed_character_target_follows_its_placement_before_a_model_is_attached() -> io::Result<()> {
+    let (mut world, subject, target) = setup()?;
+    world.actors.get_mut(target).unwrap().data_attached = false;
+    let mut assets = Assets::default();
+    let start = request(
+        &world,
+        subject,
+        1,
+        Some(ConnectTarget::Character { character: (1, 0) }),
+    );
+    world.apply_movement_connect(&mut assets, subject, &start)?;
+    run_connect(&mut world, &mut assets, subject, 1.0)?;
+    assert_eq!(
+        world
+            .actors
+            .get(subject)
+            .unwrap()
+            .local_position()
+            .as_array(),
+        [10.0, 20.0, 30.0]
+    );
+    assert_eq!(assets.asks, 0);
     Ok(())
 }
 

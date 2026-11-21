@@ -36,6 +36,29 @@ pub struct WaveOwner {
     /// and vertex order (Apply's first pass, last write wins).
     #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub seed: Option<Arc<[[f32; 4]]>>,
+    /// The FSS tree's ordinal in the package.
+    #[serde(default)]
+    pub tree: u32,
+    /// The mesh's name (NUL padded), category and type.
+    #[serde(default)]
+    pub name: [u8; 16],
+    #[serde(default)]
+    pub category: u8,
+    #[serde(default)]
+    pub node_type: u8,
+    /// Another mesh instances this one: tree creation sets its modifier mode
+    /// 2, so it runs while hidden.
+    #[serde(default)]
+    pub instanced: bool,
+    /// The mesh object's sphere, as the view frustum cull tests it.
+    #[serde(default)]
+    pub sphere: ([f32; 3], f32),
+    /// The mesh's matrix with the authored channels and no Root shift.
+    #[serde(default)]
+    pub static_world: Option<crate::dynamics::Matrix>,
+    /// The mesh's category-3 Root ancestor, in its own tree.
+    #[serde(default)]
+    pub root: Option<u32>,
 }
 
 impl WaveOwner {
@@ -58,7 +81,7 @@ impl WaveOwner {
 #[serde(default)]
 pub struct WaveLayout {
     pub owners: Vec<WaveOwner>,
-    /// The package's lens flare nodes (FSS 0x1E), built with the tree.
+    /// The package's lens flare nodes (FSS 0x16), built with the tree.
     pub lens_flares: Vec<crate::lens_flare::LensFlareOwner>,
     /// The package's circle and omni wind nodes (FSS 0x1B/0x1C).
     pub force_emitters: Vec<crate::world::world_wind::ForceEmitterNode>,
@@ -69,8 +92,13 @@ impl WaveLayout {
         let segments = chain::segments(package, 65_536)?;
         let limits = physique::ModifierLimits::default();
         let mut owners = Vec::new();
-        for tree_segment in segments.iter().filter(|segment| segment.magic == *b"FSS\0") {
+        for (ordinal, tree_segment) in segments
+            .iter()
+            .filter(|segment| segment.magic == *b"FSS\0")
+            .enumerate()
+        {
             let tree = ssf::parse(tree_segment, 65_536, 65_536)?;
+            let mut hierarchy = None;
             for (index, node) in tree.nodes.iter().enumerate() {
                 let kind = match node.node_type() {
                     physique::NODE_WAVE => WaveKind::Height,
@@ -98,6 +126,11 @@ impl WaveLayout {
                 } else {
                     None
                 };
+                if hierarchy.is_none() {
+                    hierarchy = Some(tree.hierarchy().ok().map(|hierarchy| hierarchy.parents));
+                }
+                let parents = hierarchy.as_ref().and_then(Option::as_deref);
+                let place = MeshPlace::new(&tree, &segments, parents, parent);
                 owners.push(WaveOwner {
                     mesh: ColourObjectId {
                         tree_offset: tree_segment.offset,
@@ -114,6 +147,14 @@ impl WaveLayout {
                     unmasked: wave.unmasked,
                     mask: mask.into(),
                     seed: seed.map(Into::into),
+                    tree: u32::try_from(ordinal).map_err(io::Error::other)?,
+                    name: place.name,
+                    category: place.category,
+                    node_type: place.node_type,
+                    instanced: place.instanced,
+                    sphere: place.sphere,
+                    static_world: place.static_world,
+                    root: place.root,
                 });
             }
         }
@@ -122,6 +163,66 @@ impl WaveLayout {
             lens_flares: crate::lens_flare::owners_from_package(package)?,
             force_emitters: crate::world::world_wind::force_emitters_from_package(package)?,
         })
+    }
+}
+
+/// What the gate and the culling read of a wave's mesh object.
+struct MeshPlace {
+    name: [u8; 16],
+    category: u8,
+    node_type: u8,
+    instanced: bool,
+    sphere: ([f32; 3], f32),
+    static_world: Option<crate::dynamics::Matrix>,
+    root: Option<u32>,
+}
+
+impl MeshPlace {
+    fn new(
+        tree: &ssf::Tree<'_>,
+        segments: &[chain::Segment<'_>],
+        parents: Option<&[Option<usize>]>,
+        mesh: usize,
+    ) -> Self {
+        let node = &tree.nodes[mesh];
+        let mut name = [0; 16];
+        for (slot, byte) in name.iter_mut().zip(node.name.unwrap_or_default()) {
+            *slot = *byte;
+        }
+        // Tree creation marks only the immediate source of a type-1/8 instance.
+        let instanced = tree.nodes.iter().any(|candidate| {
+            matches!(candidate.node_type(), 1 | 8)
+                && candidate.spf_source_reference().ok().flatten() == Some(mesh)
+        });
+        // A tree without the authored scale-flag word forces the inherit bits.
+        let inherit = !tree
+            .commands
+            .iter()
+            .any(|command| command.opcode == 4 && command.payload.get(0x1d) == Some(&1));
+        let static_world = parents.and_then(|parents| {
+            crate::world::occlusion::node_world(tree, parents, mesh, None, inherit)
+        });
+        let mut root = None;
+        if let Some(parents) = parents {
+            let mut current = Some(mesh);
+            for _ in 0..=tree.nodes.len() {
+                let Some(at) = current else { break };
+                if tree.nodes.get(at).is_some_and(|node| node.category() == 3) {
+                    root = u32::try_from(at).ok();
+                    break;
+                }
+                current = parents.get(at).copied().flatten();
+            }
+        }
+        Self {
+            name,
+            category: node.category(),
+            node_type: node.node_type(),
+            instanced,
+            sphere: crate::clip_out_model::mesh_sphere(tree, mesh, segments),
+            static_world,
+            root,
+        }
     }
 }
 
@@ -389,8 +490,16 @@ impl WaveRuntime {
             force_emitters,
         }
     }
-    pub fn run(&mut self, dt: f32, random: &mut EngineRandom) {
-        for (owner, state) in self.layout.owners.iter().zip(&mut self.states) {
+    /// Each owner's modifier manager Run; an owner marked in `skip` does not
+    /// run.
+    pub fn run(&mut self, dt: f32, random: &mut EngineRandom, skip: &[bool]) {
+        let owners = self.layout.owners.iter().zip(&mut self.states);
+        for (index, (owner, state)) in owners.enumerate() {
+            // A hidden mesh's modifier manager skips its Run: no prepare,
+            // apply or Random draw.
+            if skip.get(index) == Some(&true) {
+                continue;
+            }
             state.run(owner, dt, random);
         }
     }

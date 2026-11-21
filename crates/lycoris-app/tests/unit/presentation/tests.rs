@@ -376,10 +376,12 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
             items: 365,
             hidden_by_script: 3,
             hidden_nodes: vec![(0, 7)],
+            lod_hidden: Vec::new(),
             display_visible: true,
 
             colour_rate: [0.5, 0.5, 0.5, 1.0],
             environment_colour: None,
+            camp_clear: false,
             fog: None,
             transition: None,
             scene,
@@ -463,6 +465,91 @@ fn the_map_composes_under_the_actors_in_one_paint_order() -> Result<(), String> 
     assert_eq!(packages[0].model_index, 1);
     assert!(live[0].is_some());
     Ok(())
+}
+
+/// The map's LOD hides are the engine's member bits on its first tree, with
+/// a camera or without one (which keeps the last selection), and stay out of
+/// the geometry key.
+#[test]
+fn lod_hides_come_from_the_engine_bits_with_or_without_a_camera() {
+    let packet = |frame: Option<lycoris_engine::camera_runtime::CameraFrame>| {
+        let scene = std::sync::Arc::new(crate::picture_worker::map_scene_fixture(
+            20, 0x20, 4096, true,
+        ));
+        let mut packet = FramePacket {
+            map: Some(crate::playback::MapPlacement {
+                renderer_constructor_flags_59d: None,
+                object_registration: 0,
+                object_alphas: Vec::new(),
+                object_rates: Vec::new(),
+                palette_morphs: Vec::new(),
+                lights: None,
+                animation_frame: None,
+                pose: None,
+                wave_pose: None,
+                pose_digest: 0,
+                pose_parts: lycoris_render::map_pose::PoseDigestParts::default(),
+                map: 20,
+                disk: 226,
+                revision: 0x20,
+                address: "226/3~0".to_owned(),
+                receiver: true,
+                items: 0,
+                hidden_by_script: 1,
+                hidden_nodes: vec![(0, 7)],
+                lod_hidden: vec![5],
+                display_visible: true,
+                colour_rate: [1.0; 4],
+                environment_colour: None,
+                camp_clear: false,
+                fog: None,
+                transition: None,
+                scene,
+            }),
+            ..FramePacket::default()
+        };
+        packet.camera.frame = frame;
+        packet
+    };
+    let frame = lycoris_engine::camera_runtime::CameraFrame {
+        world: [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ],
+        eye: [0.0; 3],
+        target: [0.0, 0.0, 1.0],
+        roll: 0.0,
+        ratio_27c: 1.0,
+        viewport_290: [0.0; 4],
+        viewport_2a0: [0.0; 4],
+        scale_254: 1.0,
+        scale_258: 1.0,
+        angle_260: 1.0,
+        field_274: 1.0,
+        flag_3dd: 0,
+        shake_3f0: 0.0,
+        shake_3f4: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        near_z: 10.0,
+        centre_284: None,
+        centre_288: None,
+        depth_3cc: None,
+        depth_3d0: None,
+        context_3dc: None,
+    };
+    for frame in [None, Some(frame)] {
+        let packet = packet(frame);
+        assert_eq!(
+            map_hidden_nodes(&packet),
+            &[(0, 5), (0, 7)],
+            "camera {}",
+            frame.is_some()
+        );
+        assert_eq!(map_geometry_hidden_nodes(&packet), &[(0, 7)]);
+    }
 }
 
 /// The scene pass compares page **addresses**, so every page whose content

@@ -8,6 +8,7 @@ use lycoris_audio::playback_service::{
     ServiceState, SessionPublicationSender, SinkGap, SinkSubmit, SinkTotals, asset_channel,
     session_publication_channel,
 };
+use lycoris_audio::timeline::RECORDING_LANES;
 use lycoris_audio::transport::StereoFrame;
 use std::{io, path::PathBuf};
 
@@ -100,16 +101,11 @@ pub struct AudioOptions {
     pub mix: lycoris_audio::device::MixGains,
 
     pub device: Option<String>,
-    /// The dual-language recording mode's **second** voice asset source: the
-    /// other release, as a folder or an ISO. Only kind-3 dialogue voices are
-    /// read from it. `None` — the default — leaves the lane single-laned and
-    /// every counter, digest and WAV below exactly as it was.
-    ///
-    /// Persisted as `audio_voice_source_2` and taken only while
-    /// `audio_second_track` is on; overridden by `--voice-source-2`.
-    pub voice_source_2: Option<PathBuf>,
-
-    pub device_2: Option<String>,
+    /// The recording tracks' voices. `None` leaves the lane single-laned
+    /// and every counter, digest and WAV below exactly as it was.
+    pub recording: Option<crate::audio_language::RecordingVoices>,
+    /// The device each recording track plays on.
+    pub track_devices: [Option<String>; RECORDING_LANES],
 }
 
 impl Default for AudioOptions {
@@ -126,8 +122,8 @@ impl Default for AudioOptions {
             volume: lycoris_audio::recovery::UNITY_VOLUME,
             mix: lycoris_audio::device::MixGains::default(),
             device: None,
-            voice_source_2: None,
-            device_2: None,
+            recording: None,
+            track_devices: [None, None, None],
         }
     }
 }
@@ -156,106 +152,167 @@ impl AudioOptions {
             volume: volume_scale(settings.volume),
             mix: mix_gains(settings),
             device: settings.device.clone(),
-            voice_source_2: settings
-                .active_voice_source_2()
-                .map(std::path::Path::to_path_buf),
-            device_2: settings.active_device_2().map(str::to_owned),
+            // The session sets these once the other language is validated.
+            recording: None,
+            track_devices: settings.track_devices.clone(),
         }
     }
 }
 
-/// The dual-language recording sink: lane 1's real sink plus a **second**
-/// endpoint that receives the second voice lane's complete mix.
-///
-/// The second endpoint is a plain [`DeviceSession`] opened directly rather than
-/// a route on the shared [`MediaOutput`]: the shared output exists so the event
-/// lane and a movie can take turns on one endpoint, and lane 2 shares its
-/// endpoint with nothing. It is a **follower** — see
-/// [`BlockSink::submit_secondary`] — so a second endpoint that stalls, refuses
-/// or disappears costs lane 2 frames and lane 1 nothing. Those losses are
-/// counted, never hidden.
-struct DualLaneSink<K: BlockSink, S: BlockSink = lycoris_audio::recovery::DeviceSession> {
-    primary: K,
-    secondary: Option<S>,
-    /// The second endpoint's own name, for the report.
-    secondary_name: String,
-    /// Frames lane 2's endpoint refused because its queue was full. Lane 1's
-    /// tick still went out.
-    secondary_dropped_frames: u64,
-    secondary_frames: u64,
-    secondary_started: bool,
-    secondary_unavailable: bool,
-    secondary_errors: u64,
-    secondary_resets: u64,
-    secondary_last_error: Option<String>,
+/// One recording track's endpoint beside lane 1's sink. It is a follower: a
+/// track endpoint that stalls, refuses or disappears costs that track frames
+/// and lane 1 nothing. Those losses are counted, never hidden.
+struct Follower<S: BlockSink> {
+    session: S,
+    /// The endpoint's own name, for the report.
+    name: String,
+    /// Frames the endpoint refused because its queue was full.
+    dropped_frames: u64,
+    frames: u64,
+    started: bool,
+    unavailable: bool,
+    errors: u64,
+    resets: u64,
+    last_error: Option<String>,
 }
 
-impl<K: BlockSink, S: BlockSink> DualLaneSink<K, S> {
-    fn new(primary: K, secondary: Option<S>) -> Self {
-        let secondary_name = secondary
-            .as_ref()
-            .map_or_else(|| "none".to_owned(), BlockSink::describe);
+impl<S: BlockSink> Follower<S> {
+    fn new(session: S) -> Self {
         Self {
-            primary,
-            secondary,
-            secondary_name,
-            secondary_dropped_frames: 0,
-            secondary_frames: 0,
-            secondary_started: false,
-            secondary_unavailable: false,
-            secondary_errors: 0,
-            secondary_resets: 0,
-            secondary_last_error: None,
+            name: session.describe(),
+            session,
+            dropped_frames: 0,
+            frames: 0,
+            started: false,
+            unavailable: false,
+            errors: 0,
+            resets: 0,
+            last_error: None,
         }
     }
 
-    fn secondary_error(&mut self, operation: &str, error: &io::Error) {
-        self.secondary_errors = self.secondary_errors.saturating_add(1);
-        self.secondary_last_error = Some(format!("{operation}: {error}"));
+    fn error(&mut self, operation: &str, error: &io::Error) {
+        self.errors = self.errors.saturating_add(1);
+        self.last_error = Some(format!("{operation}: {error}"));
     }
 
-    fn pause_secondary(&mut self) {
-        if let Some(session) = self.secondary.as_mut()
-            && let Err(error) = session.pause()
-        {
-            self.secondary_error("pause", &error);
+    fn pause(&mut self) {
+        if let Err(error) = self.session.pause() {
+            self.error("pause", &error);
         }
-        // The old latch meant "ever started" and left the follower paused
-        // after resume. A new start must reach both endpoint streams.
-        self.secondary_started = false;
+        // A new start must reach every endpoint stream again.
+        self.started = false;
     }
 
-    fn reprime_secondary_at(&mut self, timeline_sample: u64) {
-        self.secondary_started = false;
-        let Some(session) = self.secondary.as_mut() else {
-            return;
-        };
-        match session.reprime_at(timeline_sample) {
+    fn reprime_at(&mut self, timeline_sample: u64) {
+        self.started = false;
+        match self.session.reprime_at(timeline_sample) {
             Ok(_) => {
-                self.secondary_unavailable = false;
-                self.secondary_resets = self.secondary_resets.saturating_add(1);
-                self.secondary_name = session.describe();
+                self.unavailable = false;
+                self.resets = self.resets.saturating_add(1);
+                self.name = self.session.describe();
             }
             Err(error) => {
-                // Never append new-time PCM behind a failed old generation.
-                // Retain its configuration for a later reset, but drop/count
-                // this lane's blocks without holding the primary lane.
-                self.secondary_unavailable = true;
-                self.secondary_error("re-prime", &error);
+                // Never append new-time PCM behind a failed old generation:
+                // drop and count this track's blocks until a later reset.
+                self.unavailable = true;
+                self.error("re-prime", &error);
             }
+        }
+    }
+
+    fn submit(&mut self, block: &[StereoFrame]) {
+        if self.unavailable {
+            self.dropped_frames = self.dropped_frames.saturating_add(block.len() as u64);
+            return;
+        }
+        // The endpoint runs its own transport generation.
+        let generation = self.session.generation();
+        match self.session.submit(generation, block) {
+            Ok(report) => {
+                self.frames = self.frames.saturating_add(report.timeline_frames as u64);
+                if report.timeline_frames == 0 {
+                    self.dropped_frames = self.dropped_frames.saturating_add(block.len() as u64);
+                }
+            }
+            Err(error) => {
+                self.dropped_frames = self.dropped_frames.saturating_add(block.len() as u64);
+                self.error("submit", &error);
+            }
+        }
+    }
+
+    fn start(&mut self) {
+        if self.started || self.unavailable {
+            return;
+        }
+        match self.session.start() {
+            Ok(()) => self.started = true,
+            Err(error) => {
+                self.unavailable = true;
+                self.error("start", &error);
+            }
+        }
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "{} ({} frame(s) sent, {} dropped, {} reset(s), {} error(s){})",
+            self.name,
+            self.frames,
+            self.dropped_frames,
+            self.resets,
+            self.errors,
+            self.last_error
+                .as_deref()
+                .map_or_else(String::new, |error| format!(", last {error}")),
+        )
+    }
+}
+
+/// Lane 1's real sink plus each recording track's own endpoint.
+///
+/// A track endpoint is a plain [`DeviceSession`] opened directly rather than
+/// a route on the shared [`MediaOutput`]: the shared output exists so the
+/// event lane and a movie can take turns on one endpoint, and a track shares
+/// its endpoint with nothing.
+///
+/// [`DeviceSession`]: lycoris_audio::recovery::DeviceSession
+struct TrackSink<K: BlockSink, S: BlockSink = lycoris_audio::recovery::DeviceSession> {
+    primary: K,
+    followers: [Option<Follower<S>>; RECORDING_LANES],
+}
+
+impl<K: BlockSink, S: BlockSink> TrackSink<K, S> {
+    fn new(primary: K, followers: [Option<S>; RECORDING_LANES]) -> Self {
+        Self {
+            primary,
+            followers: followers.map(|session| session.map(Follower::new)),
+        }
+    }
+
+    fn pause_followers(&mut self) {
+        for follower in self.followers.iter_mut().flatten() {
+            follower.pause();
+        }
+    }
+
+    fn reprime_followers_at(&mut self, timeline_sample: u64) {
+        for follower in self.followers.iter_mut().flatten() {
+            follower.reprime_at(timeline_sample);
         }
     }
 }
 
-impl<K: BlockSink, S: BlockSink> BlockSink for DualLaneSink<K, S> {
+impl<K: BlockSink, S: BlockSink> BlockSink for TrackSink<K, S> {
     fn listener_control(&self) -> Option<lycoris_audio::device::ListenerControl> {
         self.primary.listener_control()
     }
 
     fn advance(&mut self) {
         self.primary.advance();
-        if let Some(secondary) = self.secondary.as_mut() {
-            secondary.advance();
+        for follower in self.followers.iter_mut().flatten() {
+            follower.session.advance();
         }
     }
     fn generation(&self) -> u64 {
@@ -270,70 +327,38 @@ impl<K: BlockSink, S: BlockSink> BlockSink for DualLaneSink<K, S> {
     fn submit(&mut self, generation: u64, block: &[StereoFrame]) -> io::Result<SinkSubmit> {
         self.primary.submit(generation, block)
     }
-    fn submit_secondary(&mut self, _generation: u64, block: &[StereoFrame]) -> io::Result<()> {
-        if self.secondary_unavailable {
-            self.secondary_dropped_frames = self
-                .secondary_dropped_frames
-                .saturating_add(block.len() as u64);
-            return Ok(());
-        }
-        let Some(session) = self.secondary.as_mut() else {
-            return Ok(());
-        };
-        // The second endpoint runs its own transport generation; lane 1's
-        // token means nothing to it.
-        let generation = session.generation();
-        match session.submit(generation, block) {
-            Ok(report) => {
-                self.secondary_frames = self
-                    .secondary_frames
-                    .saturating_add(report.timeline_frames as u64);
-                if report.timeline_frames == 0 {
-                    self.secondary_dropped_frames = self
-                        .secondary_dropped_frames
-                        .saturating_add(block.len() as u64);
-                }
-            }
-            // A follower never fails the run: the frames are lost from track 2
-            // and counted, and lane 1 is untouched.
-            Err(error) => {
-                self.secondary_dropped_frames = self
-                    .secondary_dropped_frames
-                    .saturating_add(block.len() as u64);
-                self.secondary_error("submit", &error);
-            }
+    // A follower never fails the run: lane 1's token means nothing to it.
+    fn submit_secondary(
+        &mut self,
+        lane: usize,
+        _generation: u64,
+        block: &[StereoFrame],
+    ) -> io::Result<()> {
+        if let Some(follower) = self.followers.get_mut(lane).and_then(Option::as_mut) {
+            follower.submit(block);
         }
         Ok(())
     }
-    fn has_secondary(&self) -> bool {
-        self.secondary.is_some()
+    fn has_secondary(&self, lane: usize) -> bool {
+        self.followers.get(lane).is_some_and(Option::is_some)
     }
     fn start(&mut self) -> io::Result<()> {
-        if let Some(session) = self.secondary.as_mut()
-            && !self.secondary_started
-            && !self.secondary_unavailable
-        {
-            match session.start() {
-                Ok(()) => self.secondary_started = true,
-                Err(error) => {
-                    self.secondary_unavailable = true;
-                    self.secondary_error("start", &error);
-                }
-            }
+        for follower in self.followers.iter_mut().flatten() {
+            follower.start();
         }
         if let Err(error) = self.primary.start() {
-            self.pause_secondary();
+            self.pause_followers();
             return Err(error);
         }
         Ok(())
     }
     fn pause(&mut self) -> io::Result<()> {
-        self.pause_secondary();
+        self.pause_followers();
         self.primary.pause()
     }
     fn finish(&mut self) -> io::Result<bool> {
-        if let Some(session) = self.secondary.as_mut() {
-            let _ = session.finish();
+        for follower in self.followers.iter_mut().flatten() {
+            let _ = follower.session.finish();
         }
         self.primary.finish()
     }
@@ -344,15 +369,15 @@ impl<K: BlockSink, S: BlockSink> BlockSink for DualLaneSink<K, S> {
         self.primary.poll_loss()
     }
     fn recover(&mut self, cause: lycoris_audio::recovery::LossCause) -> io::Result<SinkGap> {
-        self.pause_secondary();
+        self.pause_followers();
         let gap = self.primary.recover(cause)?;
-        self.reprime_secondary_at(gap.timeline_sample_resumed_at);
+        self.reprime_followers_at(gap.timeline_sample_resumed_at);
         Ok(gap)
     }
     fn reprime_at(&mut self, timeline_sample: u64) -> io::Result<SinkGap> {
-        self.pause_secondary();
+        self.pause_followers();
         let gap = self.primary.reprime_at(timeline_sample)?;
-        self.reprime_secondary_at(gap.timeline_sample_resumed_at);
+        self.reprime_followers_at(gap.timeline_sample_resumed_at);
         Ok(gap)
     }
     fn totals(&self) -> SinkTotals {
@@ -365,74 +390,75 @@ impl<K: BlockSink, S: BlockSink> BlockSink for DualLaneSink<K, S> {
         self.primary.playback_delay_micros()
     }
     fn describe(&self) -> String {
-        if self.secondary.is_none() {
-            return self.primary.describe();
+        let mut text = self.primary.describe();
+        for (track, follower) in (2..).zip(&self.followers) {
+            if let Some(follower) = follower {
+                text.push_str(&format!(" | track {track}: {}", follower.describe()));
+            }
         }
-        format!(
-            "{} | lane 2: {} ({} frame(s) sent, {} dropped, {} reset(s), {} error(s){})",
-            self.primary.describe(),
-            self.secondary_name,
-            self.secondary_frames,
-            self.secondary_dropped_frames,
-            self.secondary_resets,
-            self.secondary_errors,
-            self.secondary_last_error
-                .as_deref()
-                .map_or_else(String::new, |error| format!(", last {error}")),
-        )
+        text
     }
     fn take_reports(&mut self) -> Vec<lycoris_audio::sequencer::Diagnostic> {
         self.primary.take_reports()
     }
 }
 
-/// Open the second lane's endpoint, or say in one sentence why there is none.
-fn open_secondary_device(
+/// Open each recording track's endpoint, or say in one sentence why one
+/// stays closed.
+fn open_track_devices(
     options: &AudioOptions,
-    listener: lycoris_audio::device::ListenerControl,
+    listener: &lycoris_audio::device::ListenerControl,
     notes: &mut Vec<String>,
-) -> Option<lycoris_audio::recovery::DeviceSession> {
-    let name = options.device_2.as_deref()?;
-    // Without second-language dialogue the lane would carry music alone, and
-    // a recorder that captures the whole game hears that music twice.
-    if options.voice_source_2.is_none() {
-        notes.push(format!(
-            "the second audio lane stays closed: {name:?} is set as the second output \
-             device, but there is no second voice source"
-        ));
-        return None;
-    }
-    let config = lycoris_audio::recovery::SessionConfig {
-        timeline_rate: 48_000,
-        requested_device_rate: options.rate,
-        queue_frames: 8_192,
-        block_frames: BLOCK_FRAMES,
-        timestamp_capacity: 4_096,
-        allow_rate_fallback: true,
-        mute: false,
-        volume: lycoris_audio::recovery::UNITY_VOLUME,
-        device_name: Some(std::sync::Arc::from(name)),
-        policy: lycoris_audio::recovery::RecoveryPolicy::default(),
-    };
-    match lycoris_audio::recovery::DeviceSession::open_with_listener(
-        config,
-        listener.fork_pcm_stage(false),
-    ) {
-        Ok(session) => {
+) -> [Option<lycoris_audio::recovery::DeviceSession>; RECORDING_LANES] {
+    std::array::from_fn(|lane| {
+        let track = lane + 2;
+        let name = options.track_devices[lane].as_deref()?;
+        // Without the track's voices it would carry music alone, and a
+        // recorder that captures the whole game hears that music twice.
+        if !options
+            .recording
+            .as_ref()
+            .is_some_and(|recording| recording.plans[lane].is_some())
+        {
             notes.push(format!(
-                "the second audio lane opened {name:?} (audio_device_2 / --audio-device-2): \
-                 paired timeline blocks with shared BGM/SE and second-source dialogue; \
-                 physical endpoint and capture timing are independent"
+                "recording track {track} stays closed: {name:?} is set as its device, but both \
+                 languages' voices are not available"
             ));
-            Some(session)
+            return None;
         }
-        Err(error) => {
-            notes.push(format!(
-                "the second audio lane could not open {name:?}: {error}. Lane 2 is still rendered                  and counted, but nothing is sent to a second endpoint"
-            ));
-            None
+        let config = lycoris_audio::recovery::SessionConfig {
+            timeline_rate: 48_000,
+            requested_device_rate: options.rate,
+            queue_frames: 8_192,
+            block_frames: BLOCK_FRAMES,
+            timestamp_capacity: 4_096,
+            allow_rate_fallback: true,
+            mute: false,
+            volume: lycoris_audio::recovery::UNITY_VOLUME,
+            device_name: Some(std::sync::Arc::from(name)),
+            policy: lycoris_audio::recovery::RecoveryPolicy::default(),
+        };
+        match lycoris_audio::recovery::DeviceSession::open_with_listener(
+            config,
+            listener.fork_pcm_stage(false),
+        ) {
+            Ok(session) => {
+                notes.push(format!(
+                    "recording track {track} opened {name:?}: paired timeline blocks with shared \
+                     BGM/SE and its own dialogue; physical endpoint and capture timing are \
+                     independent"
+                ));
+                Some(session)
+            }
+            Err(error) => {
+                notes.push(format!(
+                    "recording track {track} could not open {name:?}: {error}. It is still \
+                     rendered and counted, but nothing is sent to an endpoint"
+                ));
+                None
+            }
         }
-    }
+    })
 }
 
 /// The settings' bus volumes as timeline gains.
@@ -846,7 +872,7 @@ impl AudioLane {
             game_path.to_path_buf(),
             options.primary_voice_source.clone(),
             options.primary_voice_plan.clone(),
-            options.voice_source_2.clone(),
+            options.recording.clone(),
             delivery.clone(),
         ) {
             Ok(loader) => Some(loader),
@@ -866,9 +892,12 @@ impl AudioLane {
             // Natural completion closes the source and drains the final PCM;
             // explicit Stop still interrupts immediately through `finish`.
             stop_when_source_finishes: true,
-            // Arm the second voice lane before any container has arrived, so
-            // the first voiced page is not missed while the loader reads.
-            dual_voice_lane: options.voice_source_2.is_some(),
+            // Arm the track lanes before any container has arrived, so the
+            // first voiced page is not missed while the loader reads.
+            voice_lanes: options
+                .recording
+                .as_ref()
+                .map_or([false; RECORDING_LANES], |recording| recording.lanes()),
             // The default keeps playing past a sound this port cannot
             // produce, like the rest of the game.
             ..ServiceConfig::default()
@@ -888,12 +917,12 @@ impl AudioLane {
                 "the audio output endpoint was chosen explicitly: {device:?} (audio_device / --audio-device). Otherwise the system default output device is used"
             ));
         }
-        if let Some(path) = options.voice_source_2.as_deref() {
+        if let Some(recording) = &options.recording {
             notes.push(format!(
-                "the dual-language recording mode is on: dialogue voices for lane 2 come from {} \
-                 (audio_voice_source_2 / --voice-source-2). BGM and SE are rendered once from the \
-                 game path and shared by the two generated mixes before device conversion",
-                path.display()
+                "recording tracks are on: their other-language dialogue comes from {}. BGM and SE \
+                 are rendered once from the game path and shared by every generated mix before \
+                 device conversion",
+                recording.source.display()
             ));
         }
         let (sender, source, link) = session_publication_channel(generation);
@@ -910,13 +939,13 @@ impl AudioLane {
         } else {
             MediaOutput::default().client()
         };
-        let secondary_device = match output.listener_control() {
-            Ok(listener) => open_secondary_device(options, listener, &mut notes),
+        let track_devices = match output.listener_control() {
+            Ok(listener) => open_track_devices(options, &listener, &mut notes),
             Err(error) => {
                 notes.push(format!(
-                    "second endpoint listener controls unavailable: {error}"
+                    "recording track listener controls unavailable: {error}"
                 ));
-                None
+                [None, None, None]
             }
         };
         let media_baseline = output.counters();
@@ -933,25 +962,26 @@ impl AudioLane {
                 let describe = endpoint.description;
                 let rate = endpoint.device_rate;
                 let master = endpoint.audible;
-                if let Some(session) = secondary_device.as_ref() {
+                let mut describe = describe;
+                for (track, session) in (2..).zip(&track_devices) {
+                    let Some(session) = session else {
+                        continue;
+                    };
                     notes.push(format!(
-                        "dual-lane output timing: primary {} Hz, secondary {} Hz; both mixes use \
-                         one 48000 Hz timeline. Independent device starts, rate conversion and \
-                         virtual-cable/capture buffers can add different delays. No playback-speed \
-                         or fixed-offset correction is applied",
-                        rate,
+                        "track {track} output timing: primary {rate} Hz, track {} Hz; every mix \
+                         uses one 48000 Hz timeline. Independent device starts, rate conversion \
+                         and virtual-cable/capture buffers can add different delays. No \
+                         playback-speed or fixed-offset correction is applied",
                         session.device_rate()
                     ));
-                }
-                let describe = match secondary_device.as_ref() {
-                    Some(session) => format!(
-                        "{describe} | lane 2: {} at {} Hz stereo",
+                    describe.push_str(&format!(
+                        " | track {track}: {} at {} Hz {}",
                         session.device_name().unwrap_or("unknown"),
-                        session.device_rate()
-                    ),
-                    None => describe,
-                };
-                let sink = DualLaneSink::new(sink, secondary_device);
+                        session.device_rate(),
+                        session.device_layout()
+                    ));
+                }
+                let sink = TrackSink::new(sink, track_devices);
                 match AudioPlaybackService::start_with_inbox(
                     config,
                     assets,

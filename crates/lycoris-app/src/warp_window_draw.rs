@@ -274,9 +274,10 @@ fn emit_member_with_uv(
 
 /// Draw source map planes and the world map's admitted destination icons.
 /// The PAF setup marks most base fragments hidden; an ON map display has
-/// activated its own background planes. The world map's pre-authored location
-/// decorations (410 objects 7..47) remain hidden here because their separate
-/// flag and active-location gates are not in `WarpSnapshot`.
+/// activated its own background planes. The world map's covers (410
+/// primitives 7..22) follow their flags; primitives 23..47 keep the setup's
+/// hidden bit. The world display draws its base and goal icons but no
+/// current-location marker.
 pub fn draw(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -376,6 +377,17 @@ pub fn draw(
     }
     if let Some(base) = &warp.base {
         draw_map_camp_marks(items, images, source, warp.region, base, diagnostics)?;
+    } else {
+        emit_map_icons(
+            items,
+            images,
+            source,
+            &warp.icons.slots,
+            warp.icons.floor,
+            f32::from_bits(warp.animation_clock_bits),
+            &mut sequence,
+            diagnostics,
+        )?;
     }
 
     if let Some(position) = warp.cursor {
@@ -677,6 +689,54 @@ pub fn draw_map_camp_name_message(
     )
 }
 
+/// The two base icons, main goal and sub goal, each playing its looping
+/// animation, drawn in the order their windows were made (record order).
+/// An icon shows only on its own floor, except the second base icon, which a
+/// floor change never hides.
+#[allow(clippy::too_many_arguments)]
+fn emit_map_icons(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &WarpWindowPage,
+    icons: &[Option<lycoris_engine::world::game_mode::MapIcon>; 4],
+    floor: i8,
+    clock: f32,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    for (slot, icon) in lycoris_engine::world::game_mode::MapIcon::draw_order(icons)
+        .into_iter()
+        .flatten()
+    {
+        if slot != 1 && icon.floor != floor {
+            continue;
+        }
+        let (Some(setup), Some(anim)) = (source.mark(icon.setup), source.mark(icon.anim)) else {
+            diagnostics.push(format!(
+                "[overlay.map-icon-member-missing] {} {}",
+                icon.setup, icon.anim
+            ));
+            continue;
+        };
+        let mut member = setup.clone();
+        let duration = f32::from(anim.duration.max(1));
+        crate::item_window_draw::replay_paf_animation(&mut member, anim, clock % duration);
+        emit_member(
+            items,
+            images,
+            source,
+            &member,
+            usize::from(icon.setup),
+            sequence,
+            icon.position,
+            |_| true,
+            &[],
+            diagnostics,
+        )?;
+    }
+    Ok(())
+}
+
 pub fn draw_map_camp_marks(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -708,32 +768,16 @@ pub fn draw_map_camp_marks(
             )?;
         }
     }
-    for icon in map.icons.iter().flatten() {
-        if icon.floor != map.floor {
-            continue;
-        }
-        let (Some(setup), Some(anim)) = (source.mark(icon.setup), source.mark(icon.anim)) else {
-            diagnostics.push(format!(
-                "[overlay.map-icon-member-missing] {} {}",
-                icon.setup, icon.anim
-            ));
-            continue;
-        };
-        let mut member = setup.clone();
-        crate::item_window_draw::replay_paf_animation(&mut member, anim, looped(anim));
-        emit_member(
-            items,
-            images,
-            source,
-            &member,
-            usize::from(icon.setup),
-            &mut sequence,
-            icon.position,
-            |_| true,
-            &[],
-            diagnostics,
-        )?;
-    }
+    emit_map_icons(
+        items,
+        images,
+        source,
+        &map.icons,
+        map.floor,
+        clock,
+        &mut sequence,
+        diagnostics,
+    )?;
     if let Some(marker) = map.marker
         && marker.floor == map.floor
     {

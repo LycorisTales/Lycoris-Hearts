@@ -167,6 +167,33 @@ fn status_priority_orders_pending_requests() {
 }
 
 #[test]
+fn attack_charge_magic_and_prayer_keep_facing() {
+    let source = catalog();
+    let mut a = idle(true);
+    assert!(a.can_rotate());
+    let effects = a
+        .do_attack(AttackRequest::NextCombo, None, params(), &source)
+        .unwrap();
+    assert!(effects.contains(&ActionEffect::SnapPosture));
+    let effects = a
+        .apply_animation_event(ActionAnimationEvent::ChangeKind(4), params(), &source)
+        .unwrap();
+    assert!(!effects.contains(&ActionEffect::SnapPosture));
+    assert_eq!(a.public_status(), 13);
+    assert!(!a.can_rotate());
+    let mut a = idle(true);
+    a.kind = 9;
+    a.charge_state = 1;
+    assert!(a.can_rotate());
+    a.charge_state = 3;
+    assert!(!a.can_rotate());
+    let effects = a
+        .apply_animation_event(ActionAnimationEvent::ChangeKind(6), params(), &source)
+        .unwrap();
+    assert!(effects.contains(&ActionEffect::SnapPosture));
+}
+
+#[test]
 fn interrupts_use_current_override_priority_freeze_and_anim_type() {
     let mut a = idle(true);
     assert!(a.can_interrupt(4));
@@ -630,6 +657,80 @@ fn dying_finish_waits_down_ten_ticks_line_and_nonhero_fade() {
 }
 
 #[test]
+fn bend_pose_lasts_only_while_idle_blends_in_then_a_dead_stander_falls() -> io::Result<()> {
+    let source = catalog();
+    let mut a = idle(false);
+    a.apply_animation_event(ActionAnimationEvent::ChangeKind(15), params(), &source)?;
+    a.apply_animation_event(ActionAnimationEvent::ChangeKind(1), params(), &source)?;
+    assert_eq!(a.special_pose, Some(8));
+    a.motion_blending = true;
+    assert_eq!(a.public_status(), 8);
+    a.motion_blending = false;
+    assert_eq!(a.public_status(), 1, "a finished blend hides the pose");
+
+    let dead = ActionParameters {
+        live: false,
+        ..params()
+    };
+    let blending = ActionFrameFacts {
+        motion_blending: true,
+        ..ActionFrameFacts::default()
+    };
+    assert!(a.advance_revival_tail(blending)?.is_empty());
+    assert_eq!((a.special_pose, a.public_status()), (Some(8), 8));
+    assert!(
+        !a.dead_stander(dead),
+        "a blending pose is not standing idle"
+    );
+
+    // The tail only clears the pose; the World starts the fall.
+    let effects = a.advance_revival_tail(ActionFrameFacts::default())?;
+    assert_eq!(a.special_pose, None);
+    assert!(effects.is_empty());
+    assert!(a.dead_stander(dead));
+    assert!(!a.dead_stander(params()));
+    a.dying_stage = 2;
+    assert!(!a.dead_stander(dead));
+    Ok(())
+}
+
+#[test]
+fn damage_status_turns_to_its_damage_yaw_and_keeps_its_turn_timer() -> io::Result<()> {
+    let mut a = idle(false);
+    a.kind = 16;
+    a.base_status = 9;
+    a.damage_yaw = 1.25;
+    a.rotation_time = 5.0;
+    a.attack_target = Some(id(2));
+    let effects = a.advance_requests_before_colour(
+        ActionFrameFacts::default(),
+        params(),
+        &catalog(),
+        &mut EngineRandom::from_seed(7),
+    )?;
+    assert!(effects.contains(&ActionEffect::TurnToYaw(1.25)));
+    assert!(!effects.iter().any(|effect| matches!(
+        effect,
+        ActionEffect::RotateTo { .. } | ActionEffect::FreezeRotation
+    )));
+    assert_eq!(a.rotation_time, 5.0);
+    a.kind = 1;
+    a.base_status = 1;
+    let effects = a.advance_requests_before_colour(
+        ActionFrameFacts::default(),
+        params(),
+        &catalog(),
+        &mut EngineRandom::from_seed(7),
+    )?;
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, ActionEffect::TurnToYaw(_)))
+    );
+    Ok(())
+}
+
+#[test]
 fn thrown_item_turns_toward_its_target_until_facing() -> io::Result<()> {
     let source = catalog();
     let mut action = idle(true);
@@ -721,6 +822,194 @@ fn physical_arrival_waits_one_process_before_motion_and_replays_that_boundary() 
     assert_eq!(action, replay);
     assert_eq!(random, replay_random);
     Ok(())
+}
+
+#[test]
+fn a_targetless_turn_timer_still_runs_down_then_stops_the_turn() -> io::Result<()> {
+    let source = catalog();
+    let mut random = EngineRandom::from_seed(7);
+    let frame = ActionFrameFacts {
+        delta: 1.0,
+        ..ActionFrameFacts::default()
+    };
+    // A combo branch after an in-place first attack arms the timer without a target.
+    let mut a = idle(true);
+    a.do_attack(AttackRequest::NextCombo, None, params(), &source)?;
+    a.apply_animation_event(ActionAnimationEvent::ChangeKind(4), params(), &source)?;
+    a.apply_animation_event(ActionAnimationEvent::ComboAccept, params(), &source)?;
+    a.do_attack(AttackRequest::NextCombo, None, params(), &source)?;
+    a.apply_animation_event(ActionAnimationEvent::ComboBranch, params(), &source)?;
+    assert_eq!((a.attack_target, a.rotation_time), (None, 7.0));
+    let mut t = a.clone();
+    t.attack_target = Some(id(1));
+    let turns = |effects: &[ActionEffect]| {
+        effects.iter().any(|effect| {
+            matches!(
+                effect,
+                ActionEffect::RotateTo { .. } | ActionEffect::FreezeRotation
+            )
+        })
+    };
+    for expected in [6.0, 5.0, 4.0, 3.0, 2.0, 1.0, -1.0] {
+        let effects = a.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+        assert_eq!(a.rotation_time, expected);
+        assert!(!turns(&effects));
+        let before = t.rotation_time;
+        let effects = t.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+        assert_eq!(t.rotation_time, expected);
+        assert!(effects.contains(&ActionEffect::RotateTo {
+            target: id(1),
+            frames: before,
+        }));
+    }
+    let effects = a.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+    assert!(effects.contains(&ActionEffect::FreezeRotation));
+    assert_eq!(a.rotation_time, 0.0);
+    // An unbounded turn never runs down.
+    a.rotation_time = f32::MAX;
+    let effects = a.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+    assert_eq!(a.rotation_time, f32::MAX);
+    assert!(!turns(&effects));
+    Ok(())
+}
+
+#[test]
+fn a_charge_whose_target_was_deleted_still_expires_its_turn() -> io::Result<()> {
+    let source = catalog();
+    let mut random = EngineRandom::from_seed(7);
+    let frame = ActionFrameFacts {
+        delta: 1.0,
+        ..ActionFrameFacts::default()
+    };
+    let mut b = idle(false);
+    b.charge_state = 4;
+    b.charge_needed = 100.0;
+    b.attack_target = Some(id(1));
+    b.character_deleted(id(1));
+    let effects = b.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+    assert_eq!(b.rotation_time, -1.0);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, ActionEffect::RotateTo { .. }))
+    );
+    b.charge_state = 0;
+    let effects = b.advance_requests_before_colour(frame, params(), &source, &mut random)?;
+    assert!(effects.contains(&ActionEffect::FreezeRotation));
+    assert_eq!(b.rotation_time, 0.0);
+    Ok(())
+}
+
+#[test]
+fn a_forced_stop_ends_an_item_or_back_step_turn_and_drops_its_target() -> io::Result<()> {
+    let source = catalog();
+    let mut random = EngineRandom::from_seed(7);
+    let turning = ActionFrameFacts {
+        target: Some(id(1)),
+        direction_difference: 1.0,
+        delta: 1.0,
+        ..ActionFrameFacts::default()
+    };
+    let mut item = idle(true);
+    item.do_use_item(
+        ItemUse {
+            number: 1,
+            target_type: 3,
+            motion_variant: 1,
+            target: Some(id(1)),
+            revive_identity: None,
+        },
+        true,
+    )?;
+    item.advance_requests_before_colour(turning, params(), &source, &mut random)?;
+    assert_eq!(item.item_state, 1);
+    let mut back_step = idle(true);
+    back_step.do_backstep(Some(id(1)), params(), &source)?;
+    back_step.advance_requests_before_colour(turning, params(), &source, &mut random)?;
+    assert_eq!(back_step.backstep_state, 1);
+    for mut a in [item, back_step] {
+        assert_eq!((a.attack_target, a.rotation_time), (Some(id(1)), f32::MAX));
+        // An unforced stop leaves the turn running.
+        let mut stops = Vec::new();
+        a.stop_attack_move(false, &mut stops);
+        assert_eq!((a.attack_target, a.rotation_time), (Some(id(1)), f32::MAX));
+        a.stop_attack_move(true, &mut stops);
+        // Neither branch stops the movement.
+        assert!(stops.is_empty());
+        assert_eq!((a.item_state, a.backstep_state), (0, 0));
+        assert_eq!((a.attack_target, a.rotation_time), (None, -1.0));
+        let effects = a.advance_requests_before_colour(turning, params(), &source, &mut random)?;
+        assert!(effects.contains(&ActionEffect::FreezeRotation));
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, ActionEffect::RotateTo { .. }))
+        );
+        assert_eq!(a.rotation_time, 0.0);
+    }
+    Ok(())
+}
+
+/// Approaches stop by their own rules; only an attack approach drops the Volty flag.
+#[test]
+fn stop_attack_move_cancels_each_pending_state_by_its_own_rule() {
+    let armed = || {
+        let mut a = idle(true);
+        a.attack_target = Some(id(1));
+        a.rotation_time = f32::MAX;
+        a.attack_volty = true;
+        a
+    };
+    let (reset, kept) = ((None, -1.0), (Some(id(1)), f32::MAX));
+    for (phase, force, stops) in [
+        (1, false, true),
+        (2, false, true),
+        (3, false, false),
+        (1, true, true),
+        (3, true, true),
+    ] {
+        let mut a = armed();
+        a.attack_phase = phase;
+        let mut effects = Vec::new();
+        a.stop_attack_move(force, &mut effects);
+        assert_eq!(a.attack_phase, if stops { 0 } else { phase });
+        let expected = if stops {
+            vec![ActionEffect::StopMovement]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(effects, expected);
+        assert_eq!(
+            (a.attack_target, a.rotation_time),
+            if stops { reset } else { kept }
+        );
+        assert_eq!(a.attack_volty, !stops);
+    }
+    for (charge, force, stops) in [
+        (1, false, true),
+        (2, false, false),
+        (4, false, false),
+        (2, true, true),
+        (4, true, true),
+        (5, true, false),
+    ] {
+        let mut a = armed();
+        a.charge_state = charge;
+        let mut effects = Vec::new();
+        a.stop_attack_move(force, &mut effects);
+        assert_eq!(a.charge_state, if stops { 0 } else { charge });
+        let expected = if stops {
+            vec![ActionEffect::StopMovement]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(effects, expected);
+        assert_eq!(
+            (a.attack_target, a.rotation_time),
+            if stops { reset } else { kept }
+        );
+        assert!(a.attack_volty);
+    }
 }
 
 /// A status change keeps the prayer count as a word that stops at 0x7FFFFFFF;
@@ -824,4 +1113,274 @@ fn prohibited_magic_charge_sets_link_refusal_only_from_zero() {
             .is_err()
     );
     assert_eq!(a.link_refusal, 2);
+}
+
+#[test]
+fn rebirth_end_check_follows_its_body_and_a_missing_model() -> io::Result<()> {
+    let working = ActionFrameFacts {
+        model_ready: true,
+        revive_colour_working: true,
+        ..ActionFrameFacts::default()
+    };
+    // The loaded model runs the body; the fade keeps the rebirth going.
+    let mut a = idle(false);
+    a.revive_state = 1;
+    a.status_invincibility = 4;
+    let effects = a.advance_revival_tail(working)?;
+    assert_eq!(effects, [ActionEffect::Revive { fraction: 0.2 }]);
+    assert_eq!((a.revive_state, a.status_invincibility), (2, 4));
+    let effects = a.advance_revival_tail(working)?;
+    assert!(effects.is_empty());
+    let finished = ActionFrameFacts {
+        revive_colour_working: false,
+        ..working
+    };
+    let effects = a.advance_revival_tail(finished)?;
+    assert_eq!(effects, [ActionEffect::ReviveFinished]);
+    assert_eq!((a.revive_state, a.status_invincibility), (0, 0));
+    // A finished fade ends the rebirth in the frame that runs its body.
+    let mut a = idle(false);
+    a.revive_state = 1;
+    a.status_invincibility = 4;
+    let effects = a.advance_revival_tail(finished)?;
+    assert_eq!(
+        effects,
+        [
+            ActionEffect::Revive { fraction: 0.2 },
+            ActionEffect::ReviveFinished
+        ]
+    );
+    assert_eq!((a.revive_state, a.status_invincibility), (0, 0));
+    // State 1 without a loaded model reaches the end check directly.
+    let mut a = idle(false);
+    a.revive_state = 1;
+    a.status_invincibility = 4;
+    let effects = a.advance_revival_tail(ActionFrameFacts {
+        model_ready: false,
+        ..working
+    })?;
+    assert!(effects.is_empty());
+    assert_eq!(a.revive_state, 1);
+    let effects = a.advance_revival_tail(ActionFrameFacts {
+        model_ready: false,
+        ..finished
+    })?;
+    assert_eq!(effects, [ActionEffect::ReviveFinished]);
+    assert_eq!((a.revive_state, a.status_invincibility), (0, 0));
+    Ok(())
+}
+
+fn is_motion(effect: &ActionEffect) -> bool {
+    matches!(
+        effect,
+        ActionEffect::MotionRequest { .. }
+            | ActionEffect::QueueMotion { .. }
+            | ActionEffect::DirectMotion(_)
+    )
+}
+
+fn motion_request(motion: u8, action_kind: u8) -> ActionEffect {
+    ActionEffect::MotionRequest {
+        motion,
+        action_kind,
+        compensation: 0.0,
+    }
+}
+
+#[test]
+fn off_freeze_flag_requests_a_resume_only_when_the_last_bit_clears() {
+    let mut a = idle(false);
+    a.freeze_flags = 3;
+    assert!(!a.off_freeze_flag(2));
+    assert!(!a.unfreeze_requested);
+    assert!(a.off_freeze_flag(1));
+    assert!(a.unfreeze_requested);
+    a.unfreeze_requested = false;
+    assert!(!a.off_freeze_flag(1));
+    assert!(!a.unfreeze_requested);
+}
+
+#[test]
+fn spoil_death_with_an_ex_die_motion_plays_it_and_never_falls_back() {
+    let source = catalog();
+    let dead = ActionParameters {
+        live: false,
+        ..params()
+    };
+    let mut a = idle(false);
+    a.fake_death = true;
+    let effects = a.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert!(effects.contains(&motion_request(19, 18)));
+    assert_eq!(
+        (a.priority_floor, a.pending_kind, a.dying_stage),
+        (Some(18), Some(0), 0)
+    );
+    assert!(!a.fake_death);
+    let mut b = idle(false);
+    b.freeze_flags = 2;
+    b.fake_death = true;
+    let effects = b.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert!(!effects.iter().any(is_motion));
+    assert_eq!(b.dying_stage, 0);
+    assert!(!b.fake_death);
+}
+
+#[test]
+fn spoil_death_without_ex_die_restarts_a_running_damage_fall() {
+    let mut source = catalog();
+    source.motions.remove(&19);
+    let dead = ActionParameters {
+        live: false,
+        ..params()
+    };
+    let mut a = idle(false);
+    a.kind = 16;
+    a.base_status = 9;
+    let effects = a.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert!(effects.contains(&motion_request(16, 16)));
+    let down = ActionEffect::QueueMotion {
+        motion: 17,
+        action_kind: 17,
+        compensation: source.compensation_frame(16, 17),
+    };
+    assert!(effects.contains(&down));
+    assert_eq!((a.dying_stage, a.pending_kind), (1, Some(17)));
+    // A refused fall skips to the fade only from stage 1 or 2.
+    let mut b = idle(false);
+    b.freeze_flags = 4;
+    b.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert_eq!((b.dying_stage, b.dying_time), (2, 1.0));
+    let mut c = idle(false);
+    c.freeze_flags = 4;
+    c.dying_stage = 3;
+    c.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert_eq!(c.dying_stage, 3);
+}
+
+#[test]
+fn spoil_death_ex_die_keeps_no_dying_stage_even_when_refused() {
+    let source = catalog();
+    let dead = ActionParameters {
+        live: false,
+        ..params()
+    };
+    for frozen in [false, true] {
+        let mut a = idle(false);
+        a.fake_death = true;
+        a.attack_phase = 1;
+        if frozen {
+            a.freeze_flags = 2;
+        }
+        let effects = a.do_damage_spoil_reaction(dead, &source).unwrap();
+        assert_eq!(a.dying_stage, 0);
+        assert!(!a.fake_death);
+        assert_eq!(effects.contains(&motion_request(19, 18)), !frozen);
+        assert!(!effects.contains(&motion_request(16, 16)));
+        assert!(effects.contains(&ActionEffect::StopMovement));
+        assert_eq!(a.attack_phase, 0);
+    }
+}
+
+#[test]
+fn spoil_death_without_ex_die_starts_dying_with_the_damage_clip() {
+    let mut source = catalog();
+    source.motions.remove(&19);
+    let dead = ActionParameters {
+        live: false,
+        ..params()
+    };
+    let mut a = idle(false);
+    a.fake_death = true;
+    let effects = a.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert_eq!((a.dying_stage, a.dying_time), (1, 0.0));
+    assert!(effects.contains(&motion_request(16, 16)));
+    assert!(!a.fake_death);
+    let mut b = idle(false);
+    b.freeze_flags = 2;
+    let effects = b.do_damage_spoil_reaction(dead, &source).unwrap();
+    assert_eq!((b.dying_stage, b.dying_time), (2, 1.0));
+    assert!(!effects.iter().any(is_motion));
+}
+
+#[test]
+fn damage_motion_only_ends_fake_death_even_when_refused() {
+    let source = catalog();
+    let mut a = idle(false);
+    a.kind = 16;
+    a.base_status = 9;
+    a.fake_death = true;
+    let error = a
+        .do_damage_motion_only(0.0, 0, false, params(), &source)
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    assert!(!a.fake_death);
+}
+
+/// A back step waits out an attack approach and an item, starts its turn in
+/// the next process, and may restart a step already running.
+#[test]
+fn a_back_step_refuses_only_during_an_attack_or_an_item() -> io::Result<()> {
+    let source = catalog();
+    let mut attacking = idle(true);
+    attacking.attack_phase = 1;
+    assert!(
+        attacking
+            .do_backstep(Some(id(1)), params(), &source)
+            .is_err()
+    );
+    let mut stepping = idle(true);
+    stepping.do_backstep(Some(id(1)), params(), &source)?;
+    assert_eq!(
+        (stepping.backstep_state, stepping.attack_target),
+        (1, Some(id(1)))
+    );
+    assert_eq!(stepping.rotation_time, 0.0);
+    stepping.do_backstep(Some(id(2)), params(), &source)?;
+    assert_eq!(stepping.attack_target, Some(id(2)));
+    Ok(())
+}
+
+/// Deleting the character an approach is heading for stops the approach.
+#[test]
+fn deleting_the_approached_character_stops_the_approach() {
+    let mut a = idle(true);
+    a.attack_phase = 1;
+    a.attack_target = Some(id(1));
+    a.rotation_time = f32::MAX;
+    let effects = a.character_deleted(id(1));
+    assert_eq!(effects, vec![ActionEffect::StopMovement]);
+    assert_eq!((a.attack_phase, a.attack_target), (0, None));
+    let mut other = idle(true);
+    other.attack_phase = 1;
+    other.attack_target = Some(id(2));
+    assert!(other.character_deleted(id(1)).is_empty());
+    assert_eq!(other.attack_target, Some(id(2)));
+}
+
+#[test]
+fn a_chained_attack_clears_its_special_and_revenge_and_keeps_the_chain() {
+    let mut action = idle(true);
+    action.kind = 4;
+    action.chain_step = 1;
+    action.special_attack = 1;
+    action.revenge_window = 30.0;
+    let mut effects = Vec::new();
+    action.change_kind(4, params(), &mut effects);
+    assert!(effects.contains(&ActionEffect::AttackFinished {
+        special: true,
+        chain_ended: false,
+    }));
+    assert!(!effects.contains(&ActionEffect::CheckSuddenDeath));
+    assert_eq!(action.special_attack, 0);
+    assert_eq!(action.revenge_window, 0.0);
+    assert_eq!(action.chain_step, 2);
+
+    let mut effects = Vec::new();
+    action.change_kind(0, params(), &mut effects);
+    assert!(effects.contains(&ActionEffect::AttackFinished {
+        special: false,
+        chain_ended: true,
+    }));
+    assert!(effects.contains(&ActionEffect::CheckSuddenDeath));
+    assert_eq!(action.chain_step, 0);
 }

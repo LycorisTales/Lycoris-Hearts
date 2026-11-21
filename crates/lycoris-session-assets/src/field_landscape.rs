@@ -8,7 +8,6 @@ use std::{io, sync::Arc};
 struct Node {
     name: Vec<u8>,
     parent: Option<usize>,
-    accepts_visibility: bool,
     /// The tree entry's +0x0E category and +0x0F type, which decide whether a
     /// slot's no-render flag reaches the object.
     class: (u8, u8),
@@ -20,8 +19,14 @@ pub(crate) struct Binding {
     attachments: Arc<[Option<usize>]>,
     authored: Arc<[landscape::GroupState]>,
     group_ids: Arc<[u8]>,
+    /// Each group is the first of its kind (low two bits) and id, the one
+    /// the group lookup finds.
+    first: Arc<[bool]>,
     static_positions: Arc<[Option<[f32; 3]>]>,
     animation: Option<Arc<lycoris_engine::world::map_particles::PreparedAnimation>>,
+    /// Slot 0's tree as the object visibility writers read it; the attached
+    /// objects' bit 0x40 comes from it.
+    visibility: Option<Arc<background::VisibilityTree>>,
     sampler: Option<map_particles::Sampler>,
     locals: Vec<ssf::TransformChannels>,
     euler: [f32; 3],
@@ -36,8 +41,10 @@ impl Clone for Binding {
             attachments: self.attachments.clone(),
             authored: self.authored.clone(),
             group_ids: self.group_ids.clone(),
+            first: self.first.clone(),
             static_positions: self.static_positions.clone(),
             animation: self.animation.clone(),
+            visibility: self.visibility.clone(),
             sampler: None,
             locals: Vec::new(),
             euler: [0.0; 3],
@@ -93,8 +100,13 @@ impl Binding {
             + std::mem::size_of_val(self.attachments.as_ref())
             + std::mem::size_of_val(self.authored.as_ref())
             + self.group_ids.len()
+            + self.first.len()
             + std::mem::size_of_val(self.static_positions.as_ref())
             + self.animation.as_ref().map_or(0, |a| a.retained_bytes())
+            + self
+                .visibility
+                .as_ref()
+                .map_or(0, |tree| tree.retained_bytes())
             + self.sampler.as_ref().map_or(0, |s| s.retained_bytes())
             + self.locals.capacity() * std::mem::size_of::<ssf::TransformChannels>()
     }
@@ -102,6 +114,7 @@ impl Binding {
         landscape: &rlf::Landscape<'_>,
         scene: &[u8],
         saf: Option<Vec<u8>>,
+        visibility: Option<Arc<background::VisibilityTree>>,
     ) -> io::Result<Self> {
         let segments = chain::segments(scene, super::SEGMENT_LIMIT)?;
         let mut trees = segments.iter().filter(|segment| segment.magic == *b"FSS\0");
@@ -123,15 +136,7 @@ impl Binding {
             .map(|(index, node)| Node {
                 name: node.name.unwrap_or_default().to_vec(),
                 parent: hierarchy.parents[index],
-                accepts_visibility: node.category() != 1 && node.node_type() != 23,
                 class: (node.category(), node.node_type()),
-            })
-            .collect::<Vec<_>>();
-        let names = nodes
-            .iter()
-            .map(|node| landscape::SceneObjectName {
-                present: true,
-                name: Some(&node.name),
             })
             .collect::<Vec<_>>();
         let authored = landscape
@@ -139,25 +144,45 @@ impl Binding {
             .iter()
             .map(landscape::GroupState::from_authored)
             .collect::<io::Result<Vec<_>>>()?;
-        let attachments = landscape
-            .groups
-            .iter()
-            .map(|group| {
-                Ok(
-                    match landscape::attachment_update(
-                        group.flags,
-                        group.id,
-                        Some(&names),
-                        super::NODE_LIMIT,
-                    )? {
-                        landscape::AttachmentUpdate::Attach { object_index, .. } => {
-                            Some(object_index)
-                        }
-                        _ => None,
-                    },
-                )
-            })
-            .collect::<io::Result<Vec<_>>>()?;
+        // A tree from another incarnation of the scene is not this binding's.
+        let visibility = visibility.filter(|tree| {
+            tree.objects().len() == nodes.len() && tree.groups().len() == landscape.groups.len()
+        });
+        let attachments = match &visibility {
+            Some(tree) => tree
+                .groups()
+                .iter()
+                .map(|group| group.node.map(|node| node as usize))
+                .collect::<Vec<_>>(),
+            None => {
+                let names = nodes
+                    .iter()
+                    .map(|node| landscape::SceneObjectName {
+                        present: true,
+                        name: Some(&node.name),
+                    })
+                    .collect::<Vec<_>>();
+                landscape
+                    .groups
+                    .iter()
+                    .map(|group| {
+                        Ok(
+                            match landscape::attachment_update(
+                                group.flags,
+                                group.id,
+                                Some(&names),
+                                super::NODE_LIMIT,
+                            )? {
+                                landscape::AttachmentUpdate::Attach { object_index, .. } => {
+                                    Some(object_index)
+                                }
+                                _ => None,
+                            },
+                        )
+                    })
+                    .collect::<io::Result<Vec<_>>>()?
+            }
+        };
         let matrices = lights::evaluate_tree(
             &tree,
             &segments,
@@ -184,8 +209,10 @@ impl Binding {
             attachments: attachments.into(),
             authored: authored.into(),
             group_ids: landscape.groups.iter().map(|group| group.id).collect(),
+            first: first_headers(&landscape.groups),
             static_positions,
             animation,
+            visibility,
             sampler: None,
             locals: Vec::new(),
             euler: [0.0; 3],
@@ -194,6 +221,12 @@ impl Binding {
 
     pub(crate) fn height(&self, point: [f32; 3], max_distance: f32) -> io::Result<Option<f32>> {
         self.height_grids.height(point, max_distance)
+    }
+
+    /// The group attached a scene object, whose hidden bits decide the
+    /// group's at every query.
+    pub(crate) fn attaches(&self, index: usize) -> bool {
+        self.attachments.get(index).is_some_and(Option::is_some)
     }
 
     /// Follows two parent links from the selected RLF attachment, then reads
@@ -252,18 +285,11 @@ impl Binding {
         frame: Option<f32>,
         day: f32,
         objects: &[Frame],
-        visibility: &background::BackgroundVisibility,
-        landscape_visibility: &background::LandscapeVisibility,
+        map: u32,
+        view: background::ObjectVisibilityView<'_>,
     ) -> io::Result<()> {
         let previous = states.to_vec();
-        self.update(
-            states,
-            frame,
-            day,
-            objects,
-            visibility,
-            landscape_visibility,
-        )?;
+        self.update(states, frame, day, objects, map, view)?;
         for (index, state) in states.iter_mut().enumerate() {
             if self.attachments[index].is_some() && state.flags & 0x8000 != 0 {
                 state.origin = previous[index].origin;
@@ -278,10 +304,10 @@ impl Binding {
         frame: Option<f32>,
         day: f32,
         objects: &[Frame],
-        visibility: &background::BackgroundVisibility,
-        landscape_visibility: &background::LandscapeVisibility,
+        map: u32,
+        view: background::ObjectVisibilityView<'_>,
     ) -> io::Result<()> {
-        if states.len() != self.authored.len() {
+        if states.len() != self.authored.len() || self.first.len() != self.authored.len() {
             return Err(io::Error::other("field terrain binding count mismatch"));
         }
         let sampled = self
@@ -302,75 +328,52 @@ impl Binding {
         if let Some(sampled) = &sampled {
             self.height_grids.update(&sampled.matrices)?;
         }
+        // The attached objects' bit 0x40 reads the tree; a gated object also
+        // reads this frame's animation.
+        let mut inputs = background::VisibilityInputs::default();
+        if let Some(tree) = &self.visibility {
+            let attached = || self.attachments.iter().flatten().map(|&node| node as u32);
+            if attached().next().is_some() {
+                inputs.rates.extend_from_slice(view.rates);
+            }
+            if let (Some(sampled), Some(animation)) = (&sampled, &self.animation)
+                && attached().any(|node| tree.needs_inputs(node))
+            {
+                crate::background_nodes::visibility_inputs(
+                    animation,
+                    &sampled.pose,
+                    tree.objects().len(),
+                    |name| tree.find(name).map(|node| node as usize),
+                    &mut inputs,
+                )?;
+            }
+        }
         for (index, state) in states.iter_mut().enumerate() {
-            *state = self.authored[index];
-            // Command 0x49's position store replaces the header origin.
-            if let Some(op) = landscape_visibility.positions().iter().find(|op| {
-                op.slot == 0 && op.kind == (state.flags & 7) as u8 && op.id == self.group_ids[index]
-            }) {
-                state.origin = op.position();
-            }
-            let hidden = landscape_visibility
-                .ops()
-                .iter()
-                .rev()
-                .find(|op| {
-                    op.slot == 0
-                        && op.kind == (state.flags & 7) as u8
-                        && op.id == self.group_ids[index]
-                })
-                .map_or(state.flags & 0x8000 != 0, |op| op.hidden);
-            if hidden {
-                state.flags |= 0x8000;
-            } else {
-                state.flags &= 0x7fff;
-            }
+            let hidden = apply_group_writes(
+                state,
+                self.authored[index],
+                self.group_ids[index],
+                self.first[index],
+                view.landscape,
+            );
             let Some(node_index) = self.attachments[index] else {
                 continue;
             };
-            let named = visibility
-                .ops()
-                .iter()
-                .rev()
-                .filter(|op| op.slot == 0)
-                .find(|op| {
-                    let mut current = Some(node_index);
-                    for _ in 0..self.nodes.len() {
-                        let Some(index) = current else { break };
-                        let node = &self.nodes[index];
-                        if node.accepts_visibility && op.matches(&node.name) {
-                            return true;
-                        }
-                        if !op.with_children {
-                            break;
-                        }
-                        current = node.parent;
-                    }
-                    false
-                });
-            let sampled_visibility = sampled.as_ref().and_then(|sampled| {
-                let animation = self.animation.as_ref()?;
-                sampled
-                    .pose
-                    .scalars()
-                    .iter()
-                    .rev()
-                    .find(|scalar| {
-                        matches!(scalar.type_id, 22..=24)
-                            && animation.bindings.get(scalar.track) == Some(&Some(node_index))
-                    })
-                    .map(|scalar| scalar.value)
-            });
             // A height query reads the object's hidden bits (0x41) every time:
             // bit 0 comes from the slot's no-render flag and the later
-            // background-zone change per object class and name.
+            // background-zone change per object class and name, bit 0x40 from
+            // the object's visibility writes, seeds and animation.
             let node = &self.nodes[node_index];
-            let object_hidden = hidden
-                || visibility.object_no_render(0, &node.name, node.class.0, node.class.1)
-                || sampled_visibility.map_or_else(
-                    || named.is_some_and(|op| op.value < 0.5),
-                    |value| value < 0.5,
-                );
+            let no_render =
+                view.requests
+                    .object_no_render(0, &node.name, node.class.0, node.class.1);
+            let object_hidden = match &self.visibility {
+                Some(tree) => {
+                    no_render
+                        || tree.hidden_40(node_index as u32, false, &inputs, view.objects, map)?
+                }
+                None => hidden || no_render,
+            };
             let position = if let Some(sampled) = &sampled {
                 sampled
                     .matrices
@@ -391,6 +394,51 @@ impl Binding {
         }
         Ok(())
     }
+}
+
+/// Whether each group is the first of its kind (low two bits) and id, the
+/// one the group lookup finds.
+pub(crate) fn first_headers(groups: &[rlf::Group<'_>]) -> Arc<[bool]> {
+    let mut first = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        let found = landscape::group_header_index(groups, (group.flags & 3) as u8, group.id);
+        first.push(found == Some(index));
+    }
+    first.into()
+}
+
+/// Command 0x49's origin and the last Command 0x48 or selectable-group write
+/// reach the first header of each kind and id; the header otherwise keeps
+/// `base`, its authored words. Returns the hidden bit.
+pub(crate) fn apply_group_writes(
+    state: &mut landscape::GroupState,
+    base: landscape::GroupState,
+    id: u8,
+    first: bool,
+    writes: &background::LandscapeVisibility,
+) -> bool {
+    *state = base;
+    let target = (0, (base.flags & 3) as u8, id);
+    let reaches = |slot: u8, kind: u8, id: u8| first && (slot, kind, id) == target;
+    if let Some(op) = writes
+        .positions()
+        .iter()
+        .find(|op| reaches(op.slot, op.kind, op.id))
+    {
+        state.origin = op.position();
+    }
+    let hidden = writes
+        .ops()
+        .iter()
+        .rev()
+        .find(|op| reaches(op.slot, op.kind, op.id))
+        .map_or(state.flags & 0x8000 != 0, |op| op.hidden);
+    if hidden {
+        state.flags |= 0x8000;
+    } else {
+        state.flags &= 0x7fff;
+    }
+    hidden
 }
 
 #[cfg(test)]

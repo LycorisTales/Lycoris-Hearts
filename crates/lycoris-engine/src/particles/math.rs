@@ -4,8 +4,11 @@ use super::{Matrix, Vector};
 /// the engine's own polynomial.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Approximation {
+    /// Retained for stored snapshots; `fast_expf` is [`fast_exp`] and nothing
+    /// pushes this.
     FastExp,
-
+    /// Retained for stored snapshots; `fast_tanf` is [`fast_tan`] and nothing
+    /// pushes this.
     FastTan,
 }
 
@@ -44,11 +47,32 @@ pub fn fast_sincos(angle: f32) -> [f32; 2] {
     [sine_reduced(HALF_PI - angle), sine_reduced(angle)]
 }
 
+/// `fast_tanf`: the same two polynomial lanes as [`fast_sincos`], then sine
+/// divided by cosine.
+pub fn fast_tan(angle: f32) -> f32 {
+    let [cosine, sine] = fast_sincos(angle);
+    sine / cosine
+}
+
+/// `fast_expf`: the six-term series 1 + x + x^2/2 + x^3/6 + x^4/24 + x^5/120
+/// + x^6/720, summed in the routine's order. It is not `exp`: it parts from it
+/// beyond |x| of about 2 and turns negative near x = -4.
+pub fn fast_exp(x: f32) -> f32 {
+    let square = x * x;
+    let cube = square * x;
+    let mut sum = 1.0 + x;
+    sum += 0.5 * square;
+    sum += f32::from_bits(0x3e2a_aaab) * cube;
+    sum += f32::from_bits(0x3d2a_aaab) * (square * square);
+    sum += f32::from_bits(0x3c08_8889) * (cube * square);
+    sum + f32::from_bits(0x3ab6_0b61) * (cube * cube)
+}
+
 pub fn shaped(unit: f32, falloff: f32) -> f32 {
     if falloff == 0.0 {
         unit
     } else {
-        1.0 - (-falloff * unit * unit).exp()
+        1.0 - fast_exp(falloff * (-unit * unit))
     }
 }
 
@@ -158,3 +182,7 @@ pub fn normalize3(vector: Vector) -> Vector {
         vector[3],
     ]
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/particles/math.rs"]
+mod tests;

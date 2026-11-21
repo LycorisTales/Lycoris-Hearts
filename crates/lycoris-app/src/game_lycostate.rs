@@ -536,7 +536,13 @@ impl Game {
                 crate::audio_language::validate_alternate_source(&request.game_path, path)
                     .map_err(|e| e.to_string())?;
             if validated.coverage.complete() {
-                Ok((language, validated.coverage.movie_policy))
+                Ok((
+                    language,
+                    validated
+                        .coverage
+                        .movie_policy
+                        .for_plan(&request.primary_voice_plan),
+                ))
             } else {
                 Err(validated.coverage.unresolved.join("; "))
             }
@@ -580,7 +586,7 @@ impl Game {
         }
         audio_options.primary_voice_source = request.primary_voice_source.clone();
         audio_options.primary_voice_plan = request.primary_voice_plan.clone();
-        audio_options.voice_source_2 = request.voice_source_2.clone();
+        audio_options.recording.clone_from(&request.recording);
         // Validate the media leaves before retiring the current session.
         let mut presenter = game_presenter(self.settings.aspect_ratio);
         presenter.stage_persistence_media(media.persistence.take(), saved_tick)?;
@@ -674,6 +680,12 @@ impl Game {
         self.presenter
             .set_overlay(Some(Arc::new(overlay)), Some(runtime.overlay_channel()));
         runtime.set_texture_filtering(self.presenter.texture_filtering);
+        if scripted_continuation
+            && !self.field_pad.is_empty()
+            && let Err(error) = runtime.set_scripted_pad(self.field_pad.clone())
+        {
+            eprintln!("lycostate: verification pad schedule not installed: {error}");
+        }
         self.settings_refresh_picture = None;
         self.settings_picture_refresh = None;
         self.runtime_generation = self.runtime_generation.saturating_add(1);

@@ -147,7 +147,6 @@ impl World {
                     &mut host,
                 )?;
             }
-            let written = host.written_form();
             // Effects can also write config: the speed-up effect changes the
             // hero speed.
             // Retain that staged result when publishing the party selection.
@@ -157,7 +156,6 @@ impl World {
             }
             self.session_seed.as_mut().unwrap().state = state;
             self.special_effects = Some(effects);
-            self.publish_person_form(written);
         }
         if let Some(seed) = self.session_seed.as_mut() {
             seed.state.config = config;

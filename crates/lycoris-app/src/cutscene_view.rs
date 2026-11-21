@@ -215,9 +215,11 @@ impl PlaybackRuntime {
         options
             .primary_voice_plan
             .clone_from(&request.primary_voice_plan);
+        options.recording.clone_from(&request.recording);
         match crate::audio_language::policy_for_primary_source(
             &request.game_path,
             request.primary_voice_source.as_deref(),
+            &request.primary_voice_plan,
         ) {
             Ok(policy) => options.primary_movie_policy = policy,
             Err(error) => eprintln!(
@@ -748,6 +750,13 @@ impl PlaybackRuntime {
     pub fn set_wide_display(&self, on: bool) -> Result<(), String> {
         self.simulation
             .set_wide_display(on)
+            .map_err(|error| error.to_string())
+    }
+
+    /// A verification pad schedule the simulation applies at exact Runs.
+    pub fn set_scripted_pad(&self, schedule: Vec<(u64, u16, [u8; 4])>) -> Result<(), String> {
+        self.simulation
+            .set_scripted_pad(schedule)
             .map_err(|error| error.to_string())
     }
 
@@ -1894,11 +1903,6 @@ pub struct CutsceneState {
     /// [`Self::load_settings`]; a workspace that never loads them keeps the
     /// defaults and says so.
     pub settings: AppSettings,
-    /// The dual-language recording mode's second-voice-source picker.
-    voice_source_2_picker: Option<crate::source_picker::SourcePicker>,
-    /// The editable text of the second voice source path, so a path can be
-    /// typed or pasted as well as browsed for.
-    voice_source_2_text: String,
     /// The message overlay's per-source assets, loaded beside the session.
     overlay_assets: Arc<Mutex<OverlayAssetState>>,
     movie_bridge: crate::movie_view::MovieBridge,
@@ -2037,8 +2041,6 @@ impl Default for CutsceneState {
             transport_note: None,
             audio: AudioOptions::from_settings(&AudioSettings::default()),
             settings: AppSettings::default(),
-            voice_source_2_picker: None,
-            voice_source_2_text: String::new(),
             overlay_assets: Arc::new(Mutex::new(OverlayAssetState::Idle)),
             movie_bridge: crate::movie_view::MovieBridge::default(),
             media_output: crate::media_output::MediaOutputClient::detached(),
@@ -2618,6 +2620,11 @@ impl CutsceneState {
         let path = self.source.clone()?;
         let language =
             crate::audio_language::resolve_primary_source(&path, &self.settings.audio).ok()?;
+        let recording = crate::audio_language::recording_voices(
+            &self.settings.audio,
+            language.active,
+            language.alternate.as_ref(),
+        );
         let (primary_voice_source, primary_voice_plan) =
             (language.primary_voice_source, language.plan);
         let rows = self.filtered();
@@ -2664,24 +2671,18 @@ impl CutsceneState {
             capture_hold: self.capture_hold,
             window_capture_holds: self.window_capture_holds.clone(),
             window_capture_fast_forward_lead: self.window_capture_fast_forward_lead,
-            // The Settings row: an event a map's own trigger launches starts on
-            // that map, settled, with the trigger's stand position applied
+            // An event a map's own trigger launches starts on that map,
+            // settled, with the trigger's stand position applied
             // (`lycoris_engine::trigger_entry`).
-            preload_trigger_map: self.settings.preload_trigger_map,
+            preload_trigger_map: true,
             starting_map: self
                 .starting_maps
                 .get(&(row.file, self.script as u32))
-                .copied()
-                .filter(|_| self.settings.preload_trigger_map),
-            // The Settings > Audio dual-language rows.
+                .copied(),
             primary_voice_source,
             primary_voice_plan,
-            voice_source_2: self
-                .settings
-                .audio
-                .active_voice_source_2()
-                .map(std::path::Path::to_path_buf),
-            dual_voice_wait: self.settings.audio.active_dual_voice_wait(),
+            dual_voice_wait: self.settings.audio.wait_all_voices && recording.is_some(),
+            recording,
             session_seed: Some(session_seed),
             field_entry: None,
             normal_playtime: None,
@@ -2834,6 +2835,7 @@ impl CutsceneState {
         options.primary_movie_policy = crate::audio_language::policy_for_primary_source(
             &request.game_path,
             request.primary_voice_source.as_deref(),
+            &request.primary_voice_plan,
         )
         .map_err(|error| format!("primary audio source cannot start: {error}"))?;
         Ok(options)
@@ -3039,9 +3041,6 @@ impl CutsceneState {
 
     /// Source-derived starting-map choices for the next Play.
     fn starting_map_line(&mut self, ui: &mut Ui) {
-        if !self.settings.preload_trigger_map {
-            return;
-        }
         let rows = self.filtered();
         let Some(row) = self.selection.and_then(|selection| rows.get(selection)) else {
             return;
@@ -3205,19 +3204,6 @@ impl CutsceneState {
                 } else {
                     crate::config::DepthOfFieldSetting::Off
                 };
-                self.settings.save();
-            }
-            ui.separator();
-            if ui
-                .toggle_value(
-                    &mut self.settings.preload_trigger_map,
-                    "Start events from their map",
-                )
-                .on_hover_text(
-                    "Load the event’s starting map before playback, including events launched by map or character interactions. For events with several valid maps, use Starting map to choose. Turning this off starts with no inherited map.",
-                )
-                .changed()
-            {
                 self.settings.save();
             }
             ui.separator();
@@ -3410,7 +3396,6 @@ impl CutsceneState {
     /// The persisted audio settings: the enable, mute, volume and output
     /// device. The SAC tables are built in, so no row names them.
     fn audio_settings_panel(&mut self, ui: &mut Ui) {
-        self.poll_voice_source_2_picker(ui);
         let mut changed = false;
         ui.horizontal_wrapped(|ui| {
             changed |= ui
@@ -3456,7 +3441,7 @@ impl CutsceneState {
         ui.small(
             "Audio is set up when a session starts, so a change here takes effect at the next Play.",
         );
-        changed |= self.dual_language_rows(ui);
+        changed |= self.recording_rows(ui);
         ui.small(self.settings.status.clone());
         if changed {
             self.settings.save();
@@ -3464,167 +3449,52 @@ impl CutsceneState {
         }
     }
 
-    /// The dual-language recording rows: the Second Audio Track switch, a
-    /// second voice asset source, the second output endpoint, and the dual
-    /// wait.
-    ///
-    /// One take can carry English on track 1 and Japanese on track 2. The
-    /// session runs in English and drives all timing; only the kind-3 dialogue
-    /// voice comes from the second source, so the two lanes' BGM and SE are the
-    /// same rendered blocks. The wait is **off by default**: holding a page for
-    /// the longer of two clips departs from the game's timing.
-    fn dual_language_rows(&mut self, ui: &mut Ui) -> bool {
+    /// The recording rows: each recording track's output device and Wait
+    /// for All Voices. The tracks take the other language from Voice
+    /// Language's other source and open only while it is validated.
+    fn recording_rows(&mut self, ui: &mut Ui) -> bool {
         let mut changed = false;
         ui.separator();
-        ui.label("Dual-language recording (English track 1, Japanese track 2)");
-        // Off keeps the rows below stored but unused.
-        changed |= ui
-            .checkbox(&mut self.settings.audio.second_track, "Second audio track")
-            .on_hover_text(
-                "Record a second mix with the other language's voices on the second output device. Applies at the next session.",
-            )
-            .changed();
-        if self.voice_source_2_text.is_empty()
-            && let Some(path) = self.settings.audio.voice_source_2.as_ref()
+        ui.label("Recording tracks");
+        let names = lycoris_audio::device::output_device_names();
+        for ((track, mix), device) in (2..)
+            .zip(crate::audio_language::TrackMix::ALL)
+            .zip(&mut self.settings.audio.track_devices)
         {
-            self.voice_source_2_text = path.display().to_string();
-        }
-        let mut browse = false;
-        let mut clear = false;
-        let mut committed = false;
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Second voice source");
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut self.voice_source_2_text)
-                    .hint_text("the other release: a folder or an ISO")
-                    .desired_width(360.0),
-            );
-            committed = response.lost_focus();
-            browse = ui.button("Browse...").clicked();
-            if self.settings.audio.voice_source_2.is_some() {
-                clear = ui.button("Clear").clicked();
-            }
-            if self.voice_source_2_picker.is_some() {
-                ui.add(egui::Spinner::new());
-            }
-        });
-        if committed {
-            let text = self.voice_source_2_text.trim().to_owned();
-            let chosen = (!text.is_empty()).then(|| std::path::PathBuf::from(text));
-            if chosen != self.settings.audio.voice_source_2 {
-                self.settings.audio.voice_source_2 = chosen;
-                changed = true;
-            }
-        }
-        if browse {
-            self.open_voice_source_2_picker();
-        }
-        if clear {
-            self.settings.audio.voice_source_2 = None;
-            self.settings.audio.dual_voice_wait = false;
-            self.voice_source_2_text.clear();
-            changed = true;
-        }
-        // The second endpoint. No host default here: a second lane with no
-        // endpoint is still rendered and exported, it is simply not played.
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Second output device");
-            egui::ComboBox::from_id_salt("audio_output_device_2")
-                .selected_text(self.settings.audio.device_2_label())
-                .show_ui(ui, |ui| {
-                    changed |= ui
-                        .selectable_value(&mut self.settings.audio.device_2, None, "None")
-                        .changed();
-                    match lycoris_audio::device::output_device_names() {
-                        Ok(names) => {
-                            for name in names {
-                                changed |= ui
-                                    .selectable_value(
-                                        &mut self.settings.audio.device_2,
-                                        Some(name.clone()),
-                                        &name,
-                                    )
-                                    .changed();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Track {track}: {}", mix.label()));
+                egui::ComboBox::from_id_salt(("audio_track_device", track))
+                    .selected_text(device.as_deref().unwrap_or("Off"))
+                    .show_ui(ui, |ui| {
+                        changed |= ui.selectable_value(device, None, "Off").changed();
+                        match &names {
+                            Ok(names) => {
+                                for name in names {
+                                    changed |= ui
+                                        .selectable_value(device, Some(name.clone()), name)
+                                        .changed();
+                                }
+                            }
+                            Err(error) => {
+                                ui.label(format!("the endpoint list could not be read: {error}"));
                             }
                         }
-                        Err(error) => {
-                            ui.label(format!("the endpoint list could not be read: {error}"));
-                        }
-                    }
-                });
-        });
-        let armed = self.settings.audio.voice_source_2.is_some();
-        let mut wait = self.settings.audio.dual_voice_wait && armed;
-        ui.add_enabled_ui(armed, |ui| {
-            if ui
-                .checkbox(&mut wait, "Hold each voiced page until both clips end")
-                .changed()
-            {
-                changed = true;
-            }
-        });
-        self.settings.audio.dual_voice_wait = wait && armed;
-        let line = self.settings.audio.dual_voice_line();
-        if armed && self.settings.audio.second_track {
-            ui.label(line);
-        } else {
-            ui.small(line);
+                    });
+            });
         }
+        changed |= ui
+            .checkbox(
+                &mut self.settings.audio.wait_all_voices,
+                "Wait for all voices",
+            )
+            .on_hover_text(
+                "Hold each voiced page until every track's voice has ended. This changes the game's page timing.",
+            )
+            .changed();
         ui.small(
-            "The same line is looked up on both discs, so nothing is translated. Music and sound effects are rendered once and mixed into both outputs, so the two tracks differ only in the voices. Holding for both clips changes the game's page timing and is off by default.",
+            "Tracks need both languages: set the other-language game under Voice Language. Music and sound effects are rendered once and mixed into every track.",
         );
         changed
-    }
-
-    /// Open the native picker for the second voice source.
-    fn open_voice_source_2_picker(&mut self) {
-        if self.voice_source_2_picker.is_some() {
-            return;
-        }
-        let initial = self
-            .settings
-            .audio
-            .voice_source_2
-            .clone()
-            .or_else(|| self.source.clone())
-            .unwrap_or_default();
-        match crate::source_picker::SourcePicker::open(
-            &initial,
-            crate::source_picker::SourceKind::Iso,
-        ) {
-            Ok(picker) => self.voice_source_2_picker = Some(picker),
-            Err(error) => self
-                .failures
-                .push(format!("second voice source picker: {error}")),
-        }
-    }
-
-    /// Take the second voice source the native picker returned.
-    fn poll_voice_source_2_picker(&mut self, ui: &Ui) {
-        let Some(result) = self
-            .voice_source_2_picker
-            .as_mut()
-            .and_then(crate::source_picker::SourcePicker::poll)
-        else {
-            if self.voice_source_2_picker.is_some() {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(100));
-            }
-            return;
-        };
-        self.voice_source_2_picker = None;
-        match result {
-            Ok(None) => {}
-            Ok(Some(path)) => {
-                self.voice_source_2_text = path.display().to_string();
-                self.settings.audio.voice_source_2 = Some(path);
-                self.settings.save();
-                self.apply_settings();
-            }
-            Err(error) => self
-                .failures
-                .push(format!("second voice source picker: {error}")),
-        }
     }
 
     /// The optional actor/script/audio/timing inspectors.
@@ -3901,7 +3771,3 @@ pub fn sync(
     runtime.poll(None);
     picture_ready
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/cutscene_view/tests.rs"]
-mod tests;

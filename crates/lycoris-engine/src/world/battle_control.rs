@@ -217,12 +217,26 @@ impl World {
         Ok(())
     }
 
+    /// The attacker's active control receives the attack-hit notification.
+    /// Only Pad and ComThink act on it.
     pub(crate) fn battle_control_hit_feedback(&mut self, id: ActorId) -> io::Result<()> {
-        if let Some(plugin) = self.battle.plugins.get_mut(&id)
-            && plugin.ids[0] == 0x101
-            && let Some(pad) = plugin.pad.as_mut()
-        {
-            pad.hit_feedback();
+        let Some(plugin) = self.battle.plugins.get_mut(&id) else {
+            return Ok(());
+        };
+        match plugin.ids[0] {
+            0x101 => {
+                if let Some(pad) = plugin.pad.as_mut() {
+                    pad.hit_feedback();
+                }
+            }
+            // Hits resolve outside the engine's runs, so the engine is never
+            // lent here.
+            0x102 => {
+                if let Some(engine) = plugin.ai.as_mut() {
+                    engine.attack_hit();
+                }
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -358,6 +372,8 @@ impl World {
             }
             ActionEffect::StopRotation => self.battle_stop_rotation(id)?,
             ActionEffect::FreezeRotation => self.battle_freeze_rotation(id)?,
+            ActionEffect::TurnToYaw(yaw) => self.battle_turn_to_yaw(id, yaw),
+            ActionEffect::SnapPosture => self.battle_snap_posture(id)?,
             _ => return Ok(false),
         }
         Ok(true)
@@ -406,12 +422,48 @@ impl World {
         Ok(())
     }
 
+    /// Smooths the facing toward a yaw at the damage turn speed. A missing
+    /// actor turns nothing.
+    pub(crate) fn battle_turn_to_yaw(&mut self, id: ActorId, yaw: f32) {
+        let Some(actor) = self.actors.get_mut(id) else {
+            return;
+        };
+        let target = Posture::from_yaw(yaw);
+        let speed = f32::from_bits(0x3e20_d97c);
+        actor.rotate.set_chara_posture_smooth(target);
+        actor
+            .rotate
+            .set_speed_limit(speed, 0.0, actor.default_rotation_speed);
+    }
+
     pub(crate) fn battle_freeze_rotation(&mut self, id: ActorId) -> io::Result<()> {
         let actor = self
             .actors
             .get_mut(id)
             .ok_or_else(|| invalid("battle rotation actor absent"))?;
         actor.rotate.set_chara_posture_smooth(actor.rotate.current);
+        Ok(())
+    }
+
+    /// Both rotate postures take the model's current quaternion, identity for
+    /// a null model; the mode and capture are kept.
+    pub(crate) fn battle_snap_posture(&mut self, id: ActorId) -> io::Result<()> {
+        let actor = self
+            .actors
+            .get_mut(id)
+            .ok_or_else(|| invalid("battle posture actor absent"))?;
+        if !actor.data_attached {
+            actor.rotate.set_chara_quaternion([0.0, 0.0, 0.0, 1.0]);
+            return Ok(());
+        }
+        let posture = actor.local_posture();
+        let quaternion = if actor.rotate.current == posture {
+            actor.rotate.current_quaternion()
+        } else {
+            crate::dynamics::root_quaternion([posture.pitch, posture.yaw, posture.roll])
+        };
+        actor.rotate.set_chara_quaternion(quaternion);
+        actor.set_local_posture(actor.rotate.current);
         Ok(())
     }
 
@@ -487,13 +539,14 @@ impl World {
     }
 
     /// The action plugin keeps this request dormant while a finite facing
-    /// timer takes precedence. Called after action effects have been applied.
-    pub(crate) fn battle_rotation_run(&mut self, id: ActorId) -> io::Result<()> {
+    /// timer takes precedence, and while the action's damage turn ran this
+    /// process. Called after action effects have been applied.
+    pub(crate) fn battle_rotation_run(&mut self, id: ActorId, damaged: bool) -> io::Result<()> {
         let character = self
             .battle
             .character(id)
             .ok_or_else(|| invalid("rotation character absent"))?;
-        if character.action.rotation_time != 0.0 {
+        if damaged || character.action.rotation_time != 0.0 {
             return Ok(());
         }
         let can_rotate = character.action.can_rotate();

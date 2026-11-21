@@ -51,6 +51,8 @@ const GS_Z_MAX: f32 = 16777215.0;
 @group(0) @binding(5) var scene_depth: DEPTH_TEXTURE_TYPE;
 // The composite's near texels around each working texel (`near_columns`).
 @group(0) @binding(6) var third: texture_2d<f32>;
+// Each full-resolution pixel's distance (`distance`), made once per filter.
+@group(0) @binding(7) var distances: texture_2d<f32>;
 
 @vertex fn fullscreen(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
     let p = array<vec2<f32>, 3>(vec2(-1., -1.), vec2(3., -1.), vec2(-1., 3.));
@@ -68,7 +70,7 @@ fn to_display(c: vec3<f32>) -> vec3<f32> {
 }
 
 // The nearest of a pixel's samples, as a single-sample z buffer keeps it.
-fn pixel_distance(at: vec2<i32>) -> f32 {
+fn depth_distance(at: vec2<i32>) -> f32 {
     let samples = i32(max(lens.law.w, 1.));
     let native = lens.law.x != 0.;
     var nearest_z = 0.;
@@ -90,6 +92,16 @@ fn pixel_distance(at: vec2<i32>) -> f32 {
         nearest = d;
     }
     return max(nearest, lens.screen.z);
+}
+
+// E0: every pixel's distance once, stored as the same f32, so no later pass
+// reads the depth samples again.
+@fragment fn distance(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    return vec4(depth_distance(vec2<i32>(p.xy)), 0., 0., 1.);
+}
+
+fn pixel_distance(at: vec2<i32>) -> f32 {
+    return textureLoad(distances, at, 0).r;
 }
 
 // `FocusOptics::blur_radius`, in optics units.

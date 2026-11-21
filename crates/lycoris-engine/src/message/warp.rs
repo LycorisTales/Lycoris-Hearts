@@ -40,6 +40,61 @@ pub struct WarpSnapshot {
     pub origin_point: u16,
     pub navigable_mask: u32,
     pub animation_clock_bits: u32,
+    /// The world display's base and goal icons; the town and castle ones
+    /// belong to `base`.
+    pub icons: WarpIcons,
+}
+
+/// The world display's two base icons, main goal and sub goal, and the
+/// floor they show on, built when the display opens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WarpIcons {
+    pub slots: [Option<crate::world::game_mode::MapIcon>; 4],
+    pub floor: i8,
+}
+
+impl WarpIcons {
+    pub const EMPTY: Self = Self {
+        slots: [None; 4],
+        floor: 0,
+    };
+
+    /// `targets` are the two base ids, the main goal id and the sub goal id.
+    /// The floor is the first current-location record's; this display has no
+    /// point cursor, so a match whose map number is 0 does not hold the floor
+    /// and a later match replaces it.
+    #[must_use]
+    pub fn new(region: &WarpRegion, location_code: u32, targets: [u32; 4]) -> Self {
+        let current = location_code % 1000;
+        let mut held_map = 0u16;
+        let mut floor = 0i8;
+        for point in &region.points {
+            if u32::from(point.map) % 1000 == current && held_map == 0 {
+                held_map = point.map;
+                floor = point.floor;
+            }
+        }
+        Self {
+            slots: crate::world::game_mode::MapIcon::select(&region.points, targets),
+            floor,
+        }
+    }
+
+    pub(crate) fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        fold(self.floor as u32);
+        for icon in self.slots {
+            match icon {
+                Some(icon) => {
+                    fold(u32::from(icon.setup) | (u32::from(icon.anim) << 16));
+                    fold(u32::from(icon.position[0] as u16));
+                    fold(u32::from(icon.position[1] as u16));
+                    fold(icon.floor as u32);
+                    fold(icon.record);
+                }
+                None => fold(u32::MAX),
+            }
+        }
+    }
 }
 
 pub const WORLD_MAP_COVERS: [(u8, u8); 16] = [

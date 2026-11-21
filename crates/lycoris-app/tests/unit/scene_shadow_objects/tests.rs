@@ -29,6 +29,7 @@ fn record(node: usize, mesh: usize, x: f32) -> RetainedShadow {
         probe_y_offset: 0.,
         root_local_y: 0.,
         programmable_colour_rate: [1.0; 4],
+        ordinal: None,
     }
 }
 

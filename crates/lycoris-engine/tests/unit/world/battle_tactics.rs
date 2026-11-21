@@ -1,5 +1,6 @@
 use super::*;
 use crate::checkpoint::WorldState;
+use crate::pad::Ps2PadState;
 use lycoris_core::GameBuild;
 use lycoris_formats::paf::{Paf, Primitive, Sequence};
 use std::collections::BTreeMap;
@@ -70,6 +71,8 @@ fn admitted_tactics(world: &mut World) -> io::Result<()> {
         ..Default::default()
     });
     let manager = world.battle.presentation.tactics.as_mut().unwrap();
+    // Its Init and Loading Runs are done; the fixture admits the data itself.
+    manager.stage = WindowStage::Loaded;
     manager.admit_descriptors(Arc::from(descriptors))?;
     manager.frame_in(&facts, 1.0, &mut Panels)?;
     world.set_battle_tactics_pause(true, 1)?;
@@ -78,6 +81,10 @@ fn admitted_tactics(world: &mut World) -> io::Result<()> {
 
 fn admitted_analysis(world: &mut World) -> io::Result<AnalysisDataFrame> {
     world.battle_window_message(4, 1)?;
+    // The Init Run pauses the battle menu; the fixture then stands in for the
+    // Loading Run and admits the data itself.
+    world.run_battle_analysis_window(&mut NoAssets, Ps2PadState::default(), 1.0, None)?;
+    world.battle.presentation.analysis.as_mut().unwrap().stage = WindowStage::Loaded;
     let facts = AnalysisDataFrame {
         row: TacticsCharacterRow {
             character: 1001,
@@ -230,6 +237,92 @@ fn tactics_frame_out_keeps_manager_children_until_body_deletion_and_end_destroys
     Ok(())
 }
 
+/// A FrameIn sent before the window has loaded waits, stopped or not, and
+/// Restart drops it, so no party window opens during that camp. The next
+/// camp end's FrameIn waits again. The status answers only shown and stopped.
+#[test]
+fn camp_restart_drops_a_frame_in_still_waiting_for_the_window() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    world.battle_tactics_window_message(1)?;
+    world.battle_tactics_window_message(8)?;
+    world.battle_tactics_window_message(11)?;
+    assert_eq!(world.battle.presentation.tactics_result, 0);
+    assert!(
+        world
+            .battle
+            .presentation
+            .tactics
+            .as_ref()
+            .unwrap()
+            .pending_frame()
+    );
+    assert_eq!(world.battle_tactics_window_message(13)?, 3);
+    world.battle_tactics_window_message(10)?;
+    let tactics = world.battle.presentation.tactics.as_ref().unwrap();
+    assert_eq!(tactics.frame, WindowFrame::Out);
+    assert!(tactics.framing);
+    world.battle_tactics_window_message(11)?;
+    assert!(
+        world
+            .battle
+            .presentation
+            .tactics
+            .as_ref()
+            .unwrap()
+            .pending_frame()
+    );
+    Ok(())
+}
+
+/// Analyze's Start only creates the window and its Restart does nothing. A
+/// FrameIn or FrameOut before the window has loaded waits, stopped or not;
+/// the Init Run pauses the battle menu, and the first Run after loading takes
+/// the waiting FrameOut. The status answers only shown and stopped, and a
+/// second FrameOut does nothing.
+#[test]
+fn analyze_frame_messages_follow_the_base_window() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let pad = Ps2PadState::default();
+    world.battle_window_message(4, 1)?;
+    assert_eq!(world.battle.presentation.analysis_result, -1);
+    assert!(world.battle.presentation.analysis_pause.is_none());
+    world.battle_window_message(4, 10)?;
+    let analysis = world.battle.presentation.analysis.as_ref().unwrap();
+    assert!(!analysis.pending_frame() && !analysis.framing);
+    assert_eq!(analysis.stage, WindowStage::Init);
+    world.battle_window_message(4, 8)?;
+    world.battle_window_message(4, 11)?;
+    let analysis = world.battle.presentation.analysis.as_ref().unwrap();
+    assert!(analysis.pending_frame() && analysis.framing);
+    assert_eq!(world.battle_window_message(4, 13)?, 3);
+    world.battle_window_message(4, 12)?;
+    assert_eq!(
+        world.battle.presentation.analysis.as_ref().unwrap().frame,
+        WindowFrame::PendingOut
+    );
+    world.battle_window_message(4, 9)?;
+    world.run_battle_analysis_window(&mut NoAssets, pad, 1.0, None)?;
+    assert!(world.battle.presentation.analysis_pause.is_some());
+    assert_eq!(world.battle.presentation.analysis_result, 0);
+    let analysis = world.battle.presentation.analysis.as_mut().unwrap();
+    assert_eq!(analysis.stage, WindowStage::Loading);
+    assert_eq!(analysis.frame, WindowFrame::PendingOut);
+    // No battle data here, so the fixture finishes the Loading Run.
+    analysis.stage = WindowStage::Loaded;
+    world.run_battle_analysis_window(&mut NoAssets, pad, 1.0, None)?;
+    assert!(world.battle.presentation.analysis_pause.is_none());
+    let analysis = world.battle.presentation.analysis.as_mut().unwrap();
+    assert_eq!(analysis.frame, WindowFrame::Out);
+    assert_eq!(analysis.result, -1);
+    analysis.result = 0;
+    world.battle_window_message(4, 12)?;
+    assert_eq!(
+        world.battle.presentation.analysis.as_ref().unwrap().result,
+        0
+    );
+    Ok(())
+}
+
 /// Drives the real banter manager's AddRequest/Process into its showing
 /// state; StartShow's script receipt names `slot`.
 struct ShowingLine {
@@ -284,12 +377,11 @@ impl crate::combat::conversation::ConversationHost for ShowingLine {
 }
 
 /// Analysis Ball (SE 0x7B) opens window 4 while a party line is showing.
-/// winInit's SetPause(true) DeleteShowing(true) must stop that line's mode-13
-/// script through the supplied owner, keep the waiting line, and open the
-/// window; it used to fail with "battle conversation stop has no interpreter
-/// owner" because the analysis path handed the manager no interpreter.
+/// Start only creates the window; its Init Run pauses the battle menu, which
+/// must stop that line's mode-13 script through the supplied owner and keep
+/// the waiting line.
 #[test]
-fn analysis_start_finishes_the_showing_banter_line_through_the_script_owner() -> io::Result<()> {
+fn analysis_init_finishes_the_showing_banter_line_through_the_script_owner() -> io::Result<()> {
     let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
     let mut interpreter = Interpreter::new(
         crate::flags::EventFlags::from_words([0; 256]),
@@ -338,8 +430,15 @@ fn analysis_start_finishes_the_showing_banter_line_through_the_script_owner() ->
     world.battle.conversation = manager;
 
     world.battle_window_message_with_scripts(&mut NoAssets, Some(&mut interpreter), 4, 1)?;
-
     assert!(world.battle.presentation.analysis.is_some());
+    assert!(world.battle.conversation.showing().is_some());
+    world.run_battle_analysis_window(
+        &mut NoAssets,
+        Ps2PadState::default(),
+        1.0,
+        Some(&mut interpreter),
+    )?;
+
     assert!(world.battle.conversation.showing().is_none());
     let remaining = world.battle.conversation.requests();
     assert_eq!(remaining.len(), 1);
@@ -347,5 +446,28 @@ fn analysis_start_finishes_the_showing_banter_line_through_the_script_owner() ->
     assert_eq!(remaining[0].id, 0xd2);
     assert_eq!(world.battle.conversation.gap, 60.0);
     assert!(!interpreter.slot(slot).is_some_and(|state| state.live()));
+    Ok(())
+}
+
+/// A second Analysis Ball after the first window was dismissed: Start finds
+/// the window, FrameIn finds it framed in and only reopens the result. The
+/// next Run finds no child windows, reports closed and ends the window, so
+/// the tactics menu is not held.
+#[test]
+fn analysis_without_child_windows_closes_on_its_run() -> io::Result<()> {
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let mut manager = crate::combat::tactics_presentation::AnalysisWindowManager::default();
+    manager.stage = WindowStage::Loaded;
+    manager.frame = WindowFrame::In;
+    world.battle.presentation.analysis = Some(manager);
+
+    world.battle_window_message(4, 1)?;
+    world.battle_window_message(4, 0xB)?;
+    assert_eq!(world.battle.presentation.analysis_result, 0);
+
+    world.run_battle_analysis_window(&mut NoAssets, Ps2PadState::default(), 1.0, None)?;
+    assert!(world.battle.presentation.analysis.is_none());
+    assert_eq!(world.battle.presentation.analysis_result, -1);
+    assert!(!world.battle_tactics_window_doing());
     Ok(())
 }

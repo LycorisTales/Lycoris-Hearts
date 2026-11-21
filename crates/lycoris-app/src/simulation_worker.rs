@@ -770,6 +770,8 @@ enum WorkerCommand {
     ),
     SpeakerAngles([f32; 4]),
     SoundOutput(u8),
+    /// Verification pad schedule `(tick, buttons, sticks)`.
+    ScriptedPad(Vec<(u64, u16, [u8; 4])>),
     BattleCamera {
         epoch: u64,
         homing: bool,
@@ -915,6 +917,14 @@ impl SimulationWorker {
     pub fn set_speaker_angles(&self, angles: [f32; 4]) -> Result<(), TransportError> {
         self.enqueue(WorkerCommand::SpeakerAngles(angles))
     }
+    /// Each field Run reads the latest entry at or before its own tick,
+    /// in place of the host's pad.
+    pub fn set_scripted_pad(
+        &self,
+        schedule: Vec<(u64, u16, [u8; 4])>,
+    ) -> Result<(), TransportError> {
+        self.enqueue(WorkerCommand::ScriptedPad(schedule))
+    }
     /// A live Audio Language change, recorded at the next Run boundary.
     pub fn set_primary_voice_source(
         &self,
@@ -1038,6 +1048,7 @@ impl SimulationWorker {
                         capture_hold,
                         window_capture_holds,
                         window_capture_fast_forward_lead,
+                        scripted_pad: Vec::new(),
                         awaiting_capture: None,
                         capture_hold_started: None,
                         capture_holds_released: 0,
@@ -1454,6 +1465,8 @@ struct Worker {
     /// after the existing bounded hold expires with an explicit failure note.
     window_capture_holds: VecDeque<u64>,
     window_capture_fast_forward_lead: Option<u64>,
+    /// [`SimulationWorker::set_scripted_pad`]; empty when the host owns the pad.
+    scripted_pad: Vec<(u64, u16, [u8; 4])>,
     /// The `(epoch, tick)` the session is holding at, and when the hold began.
     awaiting_capture: Option<(u64, Tick)>,
     capture_hold_started: Option<Instant>,
@@ -1893,7 +1906,7 @@ impl Worker {
             return Err("The settings game changed before the camera option was accepted.".into());
         }
         if self.halted {
-            return Err("The accuracy-paused session cannot accept a camera option.".into());
+            return Err("A session paused by a runtime stop cannot accept a camera option.".into());
         }
         self.session
             .as_mut()
@@ -1915,7 +1928,7 @@ impl Worker {
             return Err("settings completion belongs to an expired runtime".into());
         }
         if self.halted {
-            return Err("cannot complete settings while accuracy-paused".into());
+            return Err("cannot complete settings while paused by a runtime stop".into());
         }
         self.session
             .as_mut()
@@ -1996,6 +2009,10 @@ impl Worker {
                         if let Some(session) = self.session.as_mut() {
                             session.set_primary_voice_source(path, plan);
                         }
+                        true
+                    }
+                    WorkerCommand::ScriptedPad(schedule) => {
+                        self.scripted_pad = schedule;
                         true
                     }
                     WorkerCommand::SoundOutput(mode) => {
@@ -2083,7 +2100,10 @@ impl Worker {
                     }
                     WorkerCommand::SaveLoadEvent { event, reply } => {
                         let result = if self.halted {
-                            Err("cannot complete menu operation while accuracy-paused".to_owned())
+                            Err(
+                                "cannot complete menu operation while paused by a runtime stop"
+                                    .to_owned(),
+                            )
                         } else {
                             self.session
                                 .as_mut()
@@ -2464,6 +2484,10 @@ impl Worker {
             );
             session.set_view_extent(extent);
         }
+        // A scheduled verification pad reaches the exact Run it names.
+        if !self.scripted_pad.is_empty() && session.is_field() {
+            session.replace_pad_state(scheduled_pad(&self.scripted_pad, session.tick().0 + 1));
+        }
         let started = Instant::now();
         self.measuring.set(true);
         let diagnostic_start = session.diagnostics_total();
@@ -2565,7 +2589,7 @@ impl Worker {
         // A `--playtest` launch also logs the engine's `session.*` stand-in
         // notes (counted, never on screen); other launches skip them.
         for diagnostic in session.diagnostics_since(diagnostic_start) {
-            if diagnostic.code == "accuracy.preview.fallback" {
+            if diagnostic.code == "runtime.fallback" {
                 crate::accuracy_log::record(&diagnostic.message);
             } else {
                 crate::accuracy_log::record_session_note(&diagnostic.code, &diagnostic.message);
@@ -4410,6 +4434,32 @@ pub fn record_run_stages(timings: &mut crate::metrics::StageTimings, status: &Si
         timings.record(Stage::Publication, row.publication_ms);
     }
     timings.set_cpu_proxy(crate::metrics::CPU_PROXY, status.calibration.calibrated());
+}
+
+/// The pad Run `tick` reads from a verification schedule: the latest entry
+/// at or before it, with edges against the Run before.
+fn scheduled_pad(schedule: &[(u64, u16, [u8; 4])], tick: u64) -> lycoris_engine::pad::Ps2PadState {
+    let entry = |tick: u64| {
+        schedule
+            .iter()
+            .filter(|(at, _, _)| *at <= tick)
+            .max_by_key(|(at, _, _)| *at)
+            .map_or((0, [128; 4]), |(_, mask, sticks)| (*mask, *sticks))
+    };
+    let (previous, _) = entry(tick.saturating_sub(1));
+    let (held, sticks) = entry(tick);
+    let mut pad = lycoris_engine::pad::Ps2PadState {
+        connected: true,
+        held: previous,
+        ..Default::default()
+    };
+    // Right, left, up, down, triangle, circle, cross, square, L1, R1, L2, R2.
+    let pressure = [
+        32, 128, 16, 64, 4096, 8192, 16384, 32768, 1024, 2048, 256, 512,
+    ]
+    .map(|bit: u16| if held & bit != 0 { 255 } else { 0 });
+    pad.sample(true, held, sticks, pressure);
+    pad
 }
 
 #[cfg(test)]

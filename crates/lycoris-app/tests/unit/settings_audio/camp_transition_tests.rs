@@ -111,9 +111,10 @@ fn assert_camp_handoff_preserves_pcm(
     let sender = caller.sender().unwrap();
     // The original TopConfirm is published on the original caller before the
     // authored twenty-tick outgoing Camp fade. Nothing is removed or replayed.
+    let mut pacer = TickPacer::new(cadence);
     for publication in &history {
         sender.publish_with_map(publication, None)?;
-        std::thread::sleep(cadence);
+        pacer.wait();
     }
     control.pause();
     await_paused(&control)?;
@@ -125,9 +126,10 @@ fn assert_camp_handoff_preserves_pcm(
         settings.sounds.is_empty(),
         "Camp entry queued another Confirm"
     );
+    let mut pacer = TickPacer::new(cadence);
     for _ in 0..SETTINGS_FADE_IN_TICKS + dwell {
         settings.tick()?;
-        std::thread::sleep(cadence);
+        pacer.wait();
     }
     settings.close();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -137,7 +139,7 @@ fn assert_camp_handoff_preserves_pcm(
             "Camp Settings menu did not drain"
         );
         settings.tick()?;
-        std::thread::sleep(cadence);
+        pacer.wait();
     }
     // The pause acknowledgment fixes the held sample boundary for exact
     // comparison. The caller still has no new EE Run.
@@ -165,6 +167,7 @@ fn assert_camp_handoff_preserves_pcm(
     );
 
     let return_start = pcm.lock().unwrap().len();
+    let mut pacer = TickPacer::new(cadence);
     for tick in HOLD_TICK..HOLD_TICK + CAMP_FADE_IN_TICKS {
         // Ordinary caller Runs release their host-work scope before audio
         // publication. Settings intentionally retains the hold until then so
@@ -175,7 +178,7 @@ fn assert_camp_handoff_preserves_pcm(
         if tick == HOLD_TICK {
             control.resume();
         }
-        std::thread::sleep(cadence);
+        pacer.wait();
     }
     caller.complete();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -225,7 +228,7 @@ fn assert_camp_handoff_preserves_pcm(
     }
     for _ in 0..held_frames / 800 {
         let mut block = [0i16; 1600];
-        let rendered = reference.render_host_hold_dual(&banks, &mut block, None)?;
+        let rendered = reference.render_host_hold_dual(&banks, &mut block, [None, None, None])?;
         assert_eq!(reference.clock().tick(), HOLD_TICK);
         held_cue_blocks += usize::from(rendered.se.peak > 0);
         expected.extend(block.as_chunks::<2>().0.iter().copied());
@@ -251,7 +254,7 @@ fn assert_camp_handoff_preserves_pcm(
     }
     for _ in 0..tail_held / 800 {
         let mut block = [0i16; 1600];
-        reference.render_host_hold_dual(&banks, &mut block, None)?;
+        reference.render_host_hold_dual(&banks, &mut block, [None, None, None])?;
         expected.extend(block.as_chunks::<2>().0.iter().copied());
     }
     assert_eq!(

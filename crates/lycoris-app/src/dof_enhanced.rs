@@ -37,6 +37,10 @@ pub(crate) fn work_scale(height: u32) -> u32 {
 
 const WORK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
+/// Each pixel's distance, kept at full precision so every reader sees the
+/// value the depth samples give.
+const DISTANCE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+
 /// The standard filter's Gaussian `exp(-1.625 i^2 / r^2)` has sigma ≈ 0.555 r;
 /// a disc of radius R has per-axis sigma R/2. This is the disc that blurs as much.
 pub(crate) const DISC_PER_GAUSSIAN_RADIUS: f32 = 1.11;
@@ -311,6 +315,7 @@ fn bar_rows(focus: &FrameFocus, rect: [u32; 4], half: u32, work_scale: u32) -> [
 struct EnhancedPrograms {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    distance_pipeline: wgpu::RenderPipeline,
     prefilter_pipeline: wgpu::RenderPipeline,
     reduce_pipeline: wgpu::RenderPipeline,
     tile_reduce_pipeline: wgpu::RenderPipeline,
@@ -396,6 +401,16 @@ impl EnhancedPrograms {
                     count: None,
                 },
                 float_texture(6),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -439,7 +454,13 @@ impl EnhancedPrograms {
             blend: None,
             write_mask: wgpu::ColorWrites::ALL,
         })];
+        let distances = [Some(wgpu::ColorTargetState {
+            format: DISTANCE_FORMAT,
+            blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
         Self {
+            distance_pipeline: pipeline("enhanced dof distance", "distance", &distances, 1),
             prefilter_pipeline: pipeline("enhanced dof prefilter", "prefilter", &work, 1),
             reduce_pipeline: pipeline("enhanced dof reduce", "reduce", &work, 1),
             tile_reduce_pipeline: pipeline("enhanced dof tile reduce", "tile_reduce", &work, 1),
@@ -476,6 +497,10 @@ impl EnhancedPrograms {
 pub(crate) struct EnhancedPass {
     programs: Arc<EnhancedPrograms>,
     uniform: wgpu::Buffer,
+    /// Every full-resolution pixel's distance, made once per filter.
+    distances: wgpu::TextureView,
+    #[cfg(test)]
+    distance_texture: wgpu::Texture,
     /// The prefilter's half-resolution output, then at a quarter scale the
     /// reduced working texture the gather reads.
     prefiltered: Vec<wgpu::TextureView>,
@@ -497,6 +522,7 @@ pub(crate) struct EnhancedPass {
 }
 
 struct Groups {
+    distance: wgpu::BindGroup,
     prefilter: wgpu::BindGroup,
     reduce: wgpu::BindGroup,
     tile_reduce: wgpu::BindGroup,
@@ -609,6 +635,25 @@ impl EnhancedPass {
         let tile_ping = make("enhanced dof tile ping", tile_grid);
         let dilated = make("enhanced dof dilated tiles", tile_grid);
         let placeholder = make("enhanced dof placeholder", (1, 1));
+        let distances = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("enhanced dof distances"),
+            size: wgpu::Extent3d {
+                width: width.max(1),
+                height: height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DISTANCE_FORMAT,
+            usage: if cfg!(test) {
+                usage | wgpu::TextureUsages::COPY_SRC
+            } else {
+                usage
+            },
+            view_formats: &[],
+        });
+        let distances_view = distances.create_view(&Default::default());
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("enhanced dof lens"),
             size: UNIFORM_BYTES as u64,
@@ -619,7 +664,8 @@ impl EnhancedPass {
         let group = |label,
                      first: &wgpu::TextureView,
                      second: &wgpu::TextureView,
-                     third: &wgpu::TextureView| {
+                     third: &wgpu::TextureView,
+                     pixel_distances: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout: &programs.layout,
@@ -652,30 +698,40 @@ impl EnhancedPass {
                         binding: 6,
                         resource: wgpu::BindingResource::TextureView(third),
                     },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(pixel_distances),
+                    },
                 ],
             })
         };
         let none = &placeholder;
+        let d = &distances_view;
         let groups = Groups {
-            prefilter: group("enhanced dof prefilter", none, none, none),
-            reduce: group("enhanced dof reduce", &prefiltered[0], none, none),
-            tile_reduce: group("enhanced dof tile reduce", working, none, none),
-            tile: group("enhanced dof tile max", &tile_steps, none, none),
-            dilate_h: group("enhanced dof dilate h", &tiles, none, none),
-            dilate_v: group("enhanced dof dilate v", &tile_ping, none, none),
-            near_rows: group("enhanced dof near rows", working, none, none),
-            near_columns: group("enhanced dof near columns", &near_rows, none, none),
-            gather: group("enhanced dof gather", working, &dilated, none),
+            distance: group("enhanced dof distance", none, none, none, none),
+            prefilter: group("enhanced dof prefilter", none, none, none, d),
+            reduce: group("enhanced dof reduce", &prefiltered[0], none, none, d),
+            tile_reduce: group("enhanced dof tile reduce", working, none, none, d),
+            tile: group("enhanced dof tile max", &tile_steps, none, none, d),
+            dilate_h: group("enhanced dof dilate h", &tiles, none, none, d),
+            dilate_v: group("enhanced dof dilate v", &tile_ping, none, none, d),
+            near_rows: group("enhanced dof near rows", working, none, none, d),
+            near_columns: group("enhanced dof near columns", &near_rows, none, none, d),
+            gather: group("enhanced dof gather", working, &dilated, none, d),
             composite: group(
                 "enhanced dof composite",
                 &background,
                 &foreground,
                 &near_around,
+                d,
             ),
         };
         Self {
             programs,
             uniform,
+            distances: distances_view,
+            #[cfg(test)]
+            distance_texture: distances,
             prefiltered,
             tile_steps,
             tiles,
@@ -725,6 +781,30 @@ impl EnhancedPass {
             )
             .to_bytes(),
         );
+        {
+            // Every reader addresses pixels by their place in the target, so
+            // the distances are drawn over the rect itself.
+            let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("enhanced dof distance"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.distances,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            #[expect(clippy::cast_precision_loss, reason = "small whole pixel axes")]
+            pass.set_viewport(x as f32, y as f32, width as f32, height as f32, 0.0, 1.0);
+            pass.set_scissor_rect(x, y, width, height);
+            pass.set_pipeline(&self.programs.distance_pipeline);
+            pass.set_bind_group(0, &self.groups.distance, &[]);
+            pass.draw(0..3, 0..1);
+        }
         let mut draw = |label,
                         targets: &[&wgpu::TextureView],
                         pipeline: &wgpu::RenderPipeline,

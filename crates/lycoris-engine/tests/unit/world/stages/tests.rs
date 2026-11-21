@@ -439,3 +439,196 @@ fn clipped_out_character_enrols_in_collision_only_with_a_clone_chain() -> io::Re
     assert!(world.collision_candidate(id).is_some());
     Ok(())
 }
+
+#[test]
+fn strict_dynamics_stage_runs_a_local_collision_link() -> io::Result<()> {
+    use crate::dynamics::{
+        IDENTITY, NodeChannels, Rig, Skeleton,
+        tables::{ColliderKind, ColliderSpec, JointSpec, LinkSpec, ManagerSpec, link_flags},
+    };
+    let node = |position| NodeChannels {
+        position,
+        rotation: [0., 0., 0., 1.],
+        scale: [1.; 3],
+        pivot: IDENTITY,
+        runtime_root: false,
+    };
+    let nodes = [node([0.; 3]), node([10., 0., 0.]), node([5., 1., 0.])];
+    let mut skeleton = Skeleton::new(&nodes, &[None, Some(0), None], IDENTITY)?;
+    skeleton.begin_input(IDENTITY);
+    skeleton.commit_input();
+    let joint = |node, fixed, link_count| JointSpec {
+        node,
+        constraint: None,
+        mass: 1.0,
+        radius: 1.0,
+        motion_rate: 0.0,
+        drag: 0.0,
+        rest_rate: 0.0,
+        fixed,
+        flags: 0,
+        link_count,
+    };
+    let spec = ManagerSpec {
+        node: 0,
+        blend: 0.0,
+        force: [0.; 3],
+        joints: vec![joint(0, true, 1), joint(1, false, 0)],
+        links: vec![LinkSpec {
+            source: 0,
+            target: 1,
+            stiffness: 1.0,
+            radius: 0.5,
+            trim_start: 0.0,
+            trim_end: 0.0,
+            kind: 0,
+            flags: link_flags::COLLISION | link_flags::LOCAL_SPACE,
+            offset: [0.; 3],
+            scale: [1.; 3],
+        }],
+        collisions: vec![ColliderSpec {
+            node: 2,
+            kind: ColliderKind::Sphere { radius: 2.0 },
+            friction: 0.0,
+        }],
+        constraints: Vec::new(),
+        ik_after_collision: false,
+        root: None,
+    };
+    let rig = Rig::new(vec![spec], skeleton, None)?;
+    assert_eq!(rig.active_managers(), 1);
+
+    let mut policy = PlaybackPolicy::default();
+    policy.accuracy = crate::accuracy::AccuracyPolicy::Strict;
+    let mut world = World::new(GameBuild::Usa, policy);
+    let CreateOutcome::Created(id) = world.actors.create(7, 0, None, 0)? else {
+        unreachable!()
+    };
+    let actor = world.actors.get_mut(id).unwrap();
+    actor.data_attached = true;
+    actor.dynamics_asked = true;
+    actor.dynamics = Some(Box::new(crate::world::DynamicsRig::new(
+        rig,
+        vec![[0; 16]; 3],
+    )));
+    world.dynamics_stage(&mut NoAssets, 1.0)?;
+    let actor = world.actors.get(id).unwrap();
+    let rig = &actor.dynamics.as_ref().unwrap().rig;
+    assert_eq!(rig.last_tick(), Some(world.tick()));
+    Ok(())
+}
+
+const SELECT_MAP: u32 = 91;
+
+/// A landscape holding group 0x5A, recording the 0x5A write each reader saw.
+#[derive(Default)]
+struct SelectableGround {
+    /// The write the live query states took.
+    live: Option<bool>,
+    casts: Vec<Option<bool>>,
+    falls: Vec<Option<bool>>,
+}
+
+impl EventAssets for SelectableGround {
+    fn landscape_enable_groups(&mut self, map: u32) -> io::Result<Option<u8>> {
+        Ok(Some(u8::from(map == SELECT_MAP)))
+    }
+
+    fn apply_landscape_enable(
+        &mut self,
+        _resource: crate::world::MapResource,
+        _frame: Option<f32>,
+        _day: f32,
+        _objects: &[crate::world::map_object_animation::Frame],
+        view: crate::background::ObjectVisibilityView<'_>,
+    ) -> io::Result<Option<bool>> {
+        self.live = view.landscape.group_hidden(0, 0, 0x5a);
+        Ok(Some(false))
+    }
+
+    fn capture_field_landscape(
+        &mut self,
+        _runtime: &mut crate::world::field_landscape::Runtime,
+    ) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    fn has_landscape(&mut self, map: u32) -> bool {
+        map == SELECT_MAP
+    }
+
+    fn ground_height(
+        &mut self,
+        _map: Option<u32>,
+        _point: [f32; 3],
+    ) -> io::Result<Option<crate::movement::GroundHit>> {
+        self.casts.push(self.live);
+        Ok(None)
+    }
+
+    fn prepare_native_fall_ground(
+        &mut self,
+        _binding: crate::world::fall_ground::GroundBinding,
+        _runtime: Option<&crate::world::field_landscape::Runtime>,
+        frame: &crate::world::fall_ground::GroundFrame,
+    ) -> io::Result<Box<dyn crate::world::fall_ground::PreparedGroundSource>> {
+        let seen = frame.landscape_visibility.group_hidden(0, 0, 0x5a);
+        self.falls.push(seen);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the fixture only records the frame",
+        ))
+    }
+}
+
+/// Character A's attribute opens group 0x5A for its casts and every later
+/// reader in the walk, B's Fall query included; B's own attribute closes it
+/// for B's casts, and the walk's end closes it again.
+#[test]
+fn a_cast_selection_lasts_until_the_next_cast_or_the_close() -> io::Result<()> {
+    use crate::background::{BackgroundSlot, BackgroundSlots};
+    use crate::world::background_global;
+    let mut world = World::new(GameBuild::Usa, PlaybackPolicy::default());
+    let resource = crate::world::MapResource {
+        map: SELECT_MAP,
+        serial: 5,
+        disk: None,
+    };
+    world.field_active = true;
+    world.map.displayed = Some(SELECT_MAP);
+    world.map.slots = BackgroundSlots::from_slots(std::array::from_fn(|index| BackgroundSlot {
+        map: if index == 0 { SELECT_MAP as u16 } else { 0 },
+        status: if index == 0 { 0x40 } else { 0 },
+        flags: 0,
+        resource: (index == 0).then_some(resource),
+    }));
+    background_global::attach_owner(
+        &mut world.map.background_globals,
+        resource,
+        &background_global::PreparedRbad::Absent,
+    )?;
+    let a = native_collision_actor(&mut world, 1, 0.0, 0)?;
+    let b = native_collision_actor(&mut world, 2, 100.0, 1)?;
+    for (id, attribute) in [(a, 0x1001), (b, 1)] {
+        let actor = world
+            .actors
+            .get_mut(id)
+            .ok_or_else(|| io::Error::other("collision actor missing"))?;
+        actor.floor.landscape_follow = true;
+        actor.floor.attribute = attribute;
+    }
+    let mut assets = SelectableGround::default();
+    let mut frame = CollisionFrame::default();
+    world.floor_stage_selected_mode(&mut assets, 1.0, Some(a), &mut frame, false)?;
+    let after_a = assets.casts.len();
+    assert!(PreparedFallGround::new(&world, &mut assets).is_err());
+    world.floor_stage_selected_mode(&mut assets, 1.0, Some(b), &mut frame, false)?;
+    world.close_landscape_enable(&mut assets, Some(&mut frame.enable))?;
+    let (by_a, by_b) = assets.casts.split_at(after_a);
+    assert!(!by_a.is_empty() && !by_b.is_empty());
+    assert!(by_a.iter().all(|cast| *cast == Some(false)));
+    assert!(by_b.iter().all(|cast| *cast == Some(true)));
+    assert_eq!(assets.falls, [Some(false)]);
+    assert_eq!(assets.live, Some(true));
+    Ok(())
+}

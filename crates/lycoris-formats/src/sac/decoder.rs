@@ -1,5 +1,9 @@
 //! Frame-stage orchestration with explicit arithmetic and VU boundary state.
-use super::{EntropyHistory, ExpandedChannels, Frame, ProbabilityModel, pass1, pass3};
+use super::{
+    EntropyHistory, ExpandedChannels, Frame, ProbabilityModel,
+    arithmetic::{self, Deferred, Portable},
+    pass1, pass3,
+};
 use std::io;
 
 pub struct Tables {
@@ -82,6 +86,23 @@ impl State {
         Ok(result)
     }
 
+    /// [`Self::decode_frame`] through [`Self::reconstruct_portable`].
+    pub fn decode_frame_portable(
+        &mut self,
+        model: &ProbabilityModel,
+        frame: &Frame<'_>,
+        tables: &Tables,
+        parameters: &FrameParameters,
+        arithmetic: &mut Portable,
+    ) -> io::Result<DecodedFrame> {
+        let mut next = self.clone();
+        let expanded = next.entropy.decode(model, *frame)?;
+        let result =
+            next.reconstruct_portable(frame.sequence, &expanded, tables, parameters, arithmetic)?;
+        *self = next;
+        Ok(result)
+    }
+
     /// Reuse the same reconstruction stages for an actually prepared producer
     /// frame. Entropy is already owned by that producer and is not decoded again.
     /// Both synthesis channels commit after success; arithmetic is caller-owned.
@@ -93,6 +114,63 @@ impl State {
         parameters: &FrameParameters,
         arithmetic: &mut impl pass3::VuPass3Arithmetic,
     ) -> io::Result<DecodedFrame> {
+        let (frame, synthesis) =
+            self.reconstruct_channels(sequence, expanded, tables, parameters, arithmetic)?;
+        self.synthesis = synthesis;
+        Ok(frame)
+    }
+
+    /// [`Self::reconstruct_expanded`] with [`Portable`], with the same frame,
+    /// history, arithmetic state and errors. The frame first runs with the
+    /// non-finite checks deferred; a run that met a non-finite value or failed
+    /// is dropped and the frame runs again with `Portable` from the start.
+    pub fn reconstruct_portable(
+        &mut self,
+        sequence: u16,
+        expanded: &ExpandedChannels,
+        tables: &Tables,
+        parameters: &FrameParameters,
+        arithmetic: &mut Portable,
+    ) -> io::Result<DecodedFrame> {
+        if let Some((frame, synthesis, finished)) =
+            self.reconstruct_deferred(sequence, expanded, tables, parameters, arithmetic)
+        {
+            self.synthesis = synthesis;
+            *arithmetic = finished;
+            return Ok(frame);
+        }
+        self.reconstruct_expanded(sequence, expanded, tables, parameters, arithmetic)
+    }
+
+    /// The deferred run, or `None` when `Portable` itself must decide.
+    fn reconstruct_deferred(
+        &self,
+        sequence: u16,
+        expanded: &ExpandedChannels,
+        tables: &Tables,
+        parameters: &FrameParameters,
+        arithmetic: &Portable,
+    ) -> Option<(DecodedFrame, pass3::History, Portable)> {
+        // Portable refuses these as operands, so leave such frames to it.
+        if nonfinite_inputs(&self.synthesis, tables, parameters) {
+            return None;
+        }
+        let mut deferred = Deferred::new(arithmetic);
+        let result =
+            self.reconstruct_channels(sequence, expanded, tables, parameters, &mut deferred);
+        let (frame, synthesis) = result.ok()?;
+        Some((frame, synthesis, deferred.into_portable()?))
+    }
+
+    /// Both channels from the current history, without committing it.
+    fn reconstruct_channels(
+        &self,
+        sequence: u16,
+        expanded: &ExpandedChannels,
+        tables: &Tables,
+        parameters: &FrameParameters,
+        arithmetic: &mut impl pass3::VuPass3Arithmetic,
+    ) -> io::Result<(DecodedFrame, pass3::History)> {
         let mut synthesis = self.synthesis.clone();
         let mut channels = [[0; 2048]; 2];
         for (channel, output) in channels.iter_mut().enumerate() {
@@ -124,11 +202,34 @@ impl State {
             *output = super::output::pack_channel(&result.words);
             synthesis.channels[channel] = result.history;
         }
-        self.synthesis = synthesis;
-        Ok(DecodedFrame {
+        let frame = DecodedFrame {
             sequence,
             channels,
             entropy_bytes_consumed: expanded.entropy_bytes_consumed,
-        })
+        };
+        Ok((frame, synthesis))
     }
 }
+
+/// Whether any table, history or entry register word has exponent 255.
+fn nonfinite_inputs(
+    history: &pass3::History,
+    tables: &Tables,
+    parameters: &FrameParameters,
+) -> bool {
+    let words: [&[u32]; 8] = [
+        tables.pass1.transform.as_flattened(),
+        tables.pass1.lookup.as_flattened(),
+        tables.idct.vectors.as_flattened(),
+        tables.pass3.window.as_flattened(),
+        tables.pass3.synthesis.as_flattened(),
+        history.channels.as_flattened().as_flattened(),
+        parameters.pass1_entry_vf1.as_flattened(),
+        parameters.pass3_entry_vf2.as_flattened(),
+    ];
+    words.into_iter().any(arithmetic::any_nonfinite)
+}
+
+#[cfg(test)]
+#[path = "../../tests/unit/sac/decoder/tests.rs"]
+mod tests;

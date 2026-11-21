@@ -240,6 +240,42 @@ fn remove_tactics_inside_earlier_event_delivers_same_scan_with_shared_rng() -> i
 }
 
 #[test]
+fn an_attack_hit_reaches_the_active_comthink_engine() -> io::Result<()> {
+    // SetAutoChainRate 100 in a block of its own, so the combo branch is taken.
+    let mut source = TacticsSource::new();
+    source.handler(0x64, &[(0x2029, 1, vec![100])]);
+    let block = u32::from_le_bytes([
+        source.bytes[0x64],
+        source.bytes[0x65],
+        source.bytes[0x66],
+        source.bytes[0x67],
+    ]);
+    let (mut world, actor, mut interpreter) = tactics_world(source.finish())?;
+    world.with_battle_ai(
+        &mut NoAssets,
+        actor,
+        &mut interpreter,
+        |engine, host, shared| {
+            engine
+                .execute_block(block, host, shared, AiBudget::default())
+                .map_err(|error| invalid(error.to_string()))?;
+            Ok(())
+        },
+    )?;
+    assert!(world.battle_ai_combo_branch(&mut NoAssets, actor, &mut interpreter)?);
+    let taken = |world: &World| {
+        world.battle.plugins[&actor]
+            .ai
+            .as_ref()
+            .is_some_and(ComThinkEngine::combo_taken)
+    };
+    assert!(taken(&world));
+    world.battle_control_hit_feedback(actor)?;
+    assert!(!taken(&world));
+    Ok(())
+}
+
+#[test]
 fn tactics_notification_survives_fault_after_the_remove_callback() -> io::Result<()> {
     let (mut world, actor, mut interpreter) = tactics_world(tactics_source(
         &[(0x2022, 1, vec![u32::MAX]), (0xeeee, 0, vec![])],
@@ -405,4 +441,60 @@ fn escape_direction_is_folded_degrees_truncated_by_cvt_w_s() {
     assert_eq!(escape_direction_degrees([-1.0, 0.0, 2.0]), 333);
     assert_eq!(escape_direction_degrees([0.0, 0.0, 1.0]), 0);
     assert_eq!(escape_direction_degrees([-0.001, 0.0, 1.0]), 359);
+}
+
+#[test]
+fn cure_queer_keeps_an_ailment_with_no_effect_and_deletes_its_control() -> io::Result<()> {
+    use crate::combat::ailments::AilmentControl;
+    // CureQueer on itself (-2): the full cure finds no effect behind the
+    // ailment, so the value stays and only the control goes.
+    let cure_self = (0x202d, 1, vec![(-2i32) as u32]);
+    let (mut world, actor, mut interpreter) = tactics_world(tactics_source(&[cure_self], &[]))?;
+    world.battle.character_mut(actor).unwrap().ailment = 6;
+    world
+        .battle
+        .ailments
+        .insert(actor, AilmentControl::new(6, false)?);
+    world.battle_ai_run(&mut NoAssets, actor, 1.0, &mut interpreter)?;
+    assert_eq!(world.battle.character(actor).unwrap().ailment, 6);
+    assert!(!world.battle.ailments.contains_key(&actor));
+    Ok(())
+}
+
+#[test]
+fn mid_battle_comthink_waits_until_its_character_algorithms_are_read() -> io::Result<()> {
+    let source = TacticsSource::new().finish();
+    let (mut world, actor, mut interpreter) = tactics_world(source.clone())?;
+    world.battle.runtime = Some(crate::combat::runtime::BattleRuntime::new(
+        crate::combat::setup::BattleSetup::default(),
+        false,
+    ));
+    let activate = |world: &mut World, interpreter: &mut Interpreter| {
+        let plugin = world.battle.plugins.get_mut(&actor).unwrap();
+        plugin.ids[0] = 0x100;
+        plugin.cached_ids[0].clear();
+        plugin.ai = None;
+        plugin.ai_aux = BattleAiAux::default();
+        plugin.attachment = 0;
+        world.battle_activate_plugin(&mut NoAssets, Some(interpreter), actor, 0x102, 0)
+    };
+    // Unread: the loader keeps waiting with no engine.
+    activate(&mut world, &mut interpreter)?;
+    world.battle_ai_run(&mut NoAssets, actor, 1.0, &mut interpreter)?;
+    assert_eq!(world.battle.plugins[&actor].ai_aux.stage, 1);
+    assert!(world.battle.plugins[&actor].ai.is_none());
+    // Read with no lists: the plugin settles engine-less.
+    world.battle.sources.algorithm_characters.insert(1008);
+    world.battle_ai_run(&mut NoAssets, actor, 1.0, &mut interpreter)?;
+    assert_eq!(world.battle.plugins[&actor].ai_aux.stage, 4);
+    assert!(world.battle.plugins[&actor].ai.is_none());
+    // Read with file 1: the absent file 0 falls through to it.
+    world.battle.sources.algorithm_characters.clear();
+    world.battle.algorithms.insert((1008, 1), source);
+    activate(&mut world, &mut interpreter)?;
+    world.battle_ai_run(&mut NoAssets, actor, 1.0, &mut interpreter)?;
+    assert_eq!(world.battle.plugins[&actor].ai_aux.algorithm, Some(1));
+    assert_eq!(world.battle.plugins[&actor].ai_aux.stage, 2);
+    assert!(world.battle.plugins[&actor].ai.is_some());
+    Ok(())
 }

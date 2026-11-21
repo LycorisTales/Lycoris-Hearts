@@ -7,7 +7,8 @@ use crate::{
         RowAcquisition,
         modifiers::{
             ModifierEntryStamp, ModifierRuntimeState, PreparedNativeModifierRow,
-            native_failed_row_cursor, prepare_native_modifier_row,
+            native_failed_row_cursor, native_retained_row_fails, prepare_native_modifier_row,
+            prepare_retained_native_modifier_row,
         },
     },
     world::EventAssets,
@@ -289,6 +290,9 @@ impl AnimationDriver {
             .unwrap()
             .clone();
         let mut binding_model = model;
+        let kept = table
+            .row_bound_targets(address.index as usize)
+            .map(<[Option<usize>]>::to_vec);
         let result =
             table.acquire_native(address.index as usize, |_index, _offset, retained| {
                 let Some(tracks) =
@@ -301,18 +305,35 @@ impl AnimationDriver {
                 else {
                     return Ok(None);
                 };
-                if let Some(cursor) = native_failed_row_cursor(&binding_model, &tracks, sub) {
-                    binding_model.name_cursor = cursor;
-                    return Ok(None);
+                let row = if let Some(kept) = kept.as_deref() {
+                    // A row created before keeps its bound nodes; nothing is
+                    // searched again.
+                    if native_retained_row_fails(&binding_model, &tracks, kept, sub) {
+                        return Ok(None);
+                    }
+                    prepare_retained_native_modifier_row(
+                        &binding_model,
+                        &tracks,
+                        kept,
+                        &layout,
+                        &texture_layout,
+                        &collision_layout,
+                        sub,
+                    )
+                } else {
+                    if let Some(cursor) = native_failed_row_cursor(&binding_model, &tracks, sub) {
+                        binding_model.name_cursor = cursor;
+                        return Ok(None);
+                    }
+                    prepare_native_modifier_row(
+                        &binding_model,
+                        &tracks,
+                        &layout,
+                        &texture_layout,
+                        &collision_layout,
+                        sub,
+                    )
                 }
-                let row = prepare_native_modifier_row(
-                    &binding_model,
-                    &tracks,
-                    &layout,
-                    &texture_layout,
-                    &collision_layout,
-                    sub,
-                )
                 .map_err(io::Error::other)?;
                 if !installed
                     && row.controller.entries.iter().any(|entry| {

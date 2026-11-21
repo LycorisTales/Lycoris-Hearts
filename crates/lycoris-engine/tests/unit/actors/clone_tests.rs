@@ -135,3 +135,22 @@ fn flag_bit_eight_clones_the_children() {
     assert!(plain.create_clone(source, 0, 0x4000_00F0, 0).is_ok());
     assert_eq!(plain.live(), 3, "source, child and one clone");
 }
+
+#[test]
+fn a_clone_keeps_only_rate_records_played_with_the_copy_flag() {
+    let mut store = ActorStore::new();
+    let source = attached(&mut store, 1);
+    let rates = &mut store.get_mut(source).unwrap().auto_rate;
+    assert!(rates.play_colour_rate(0x0e, 1, 5.0, None, [2.0; 3]));
+    assert!(rates.play_transparency(0x80, 2, 5.0, None, 0.0));
+    let Ok(CloneOutcome::Created(clone)) = store.create_clone(source, 0, 0x4000_00F0, 1) else {
+        panic!("the clone is made");
+    };
+    let cloned = &store.get(clone).unwrap().auto_rate;
+    assert!(!cloned.colour_is_working(1));
+    assert_eq!(cloned.colour_rate(1), [1.0; 3]);
+    assert!(cloned.transparency_is_working(2));
+    let source = &store.get(source).unwrap().auto_rate;
+    assert!(source.colour_is_working(1));
+    assert!(source.transparency_is_working(2));
+}

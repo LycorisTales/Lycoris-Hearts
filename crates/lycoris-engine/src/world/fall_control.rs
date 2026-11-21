@@ -502,8 +502,7 @@ impl World {
         self.collect_stage_actors(only);
         let ids = std::mem::take(&mut self.stage_ids);
         for &id in &ids {
-            // The gates read the stored actor in place; only an actor that
-            // enters the Option transaction needs its own working copy.
+            // The gates and the Option prediction read the stored actor in place.
             let Some(actor) = self.actors.get(id) else {
                 continue;
             };
@@ -519,28 +518,33 @@ impl World {
             if !actor.option_present {
                 continue;
             }
-            let mut candidate = actor.clone();
-            let result = (|| -> io::Result<Option<PreparedFallGround>> {
-                let mut fall = candidate
+            // Only the controller, the context fields and the immediate motion
+            // row can change; a refusal leaves the stored actor as it was.
+            let result = (|| -> io::Result<_> {
+                let mut fall = actor
                     .fall
-                    .take()
+                    .clone()
                     .ok_or_else(|| gap("admitted Move/Fall disappeared"))?;
-                let mut context = actor_context(&candidate);
+                let mut context = actor_context(actor);
                 let mut queries = QueryLease::new(self, assets, id);
                 let request = fall.check_start_with_motion(
                     &mut context,
-                    &mut || automatic_motion(&candidate),
+                    &mut || automatic_motion(actor),
                     &mut queries,
                 )?;
-                apply_context(&mut candidate, &context);
-                candidate.fall = Some(fall);
+                let mut immediate = actor.animation.field_immediate;
                 if let Some(request) = request {
-                    AnimationDriver::queue_motion_group_actor(&mut candidate, request)?;
+                    AnimationDriver::admit_motion_group_row(
+                        &mut immediate,
+                        actor.animation.motion_active_slot,
+                        &actor.animation_sets,
+                        request,
+                    )?;
                 }
-                Ok(queries.shadow)
+                Ok((fall, context, immediate, queries.shadow))
             })();
-            let shadow = match result {
-                Ok(shadow) => shadow,
+            let (fall, context, immediate, shadow) = match result {
+                Ok(staged) => staged,
                 Err(error) => {
                     self.fall_refusal::<()>(error)?;
                     continue;
@@ -552,10 +556,13 @@ impl World {
                     continue;
                 }
             }
-            *self
+            let actor = self
                 .actors
                 .get_mut(id)
-                .ok_or_else(|| gap("Fall Option actor changed before commit"))? = candidate;
+                .ok_or_else(|| gap("Fall Option actor changed before commit"))?;
+            apply_context(actor, &context);
+            actor.fall = Some(fall);
+            actor.animation.field_immediate = immediate;
         }
         self.stage_ids = ids;
         Ok(())
@@ -566,22 +573,27 @@ impl World {
         id: ActorId,
         sync: f32,
     ) -> io::Result<()> {
-        let Some(original) = self.actors.get(id).cloned() else {
+        let Some(stored) = self.actors.get(id) else {
             return Ok(());
         };
-        if original.fall.is_none()
-            || original.movement.flags() & crate::movement::move_flags::PAUSED != 0
+        if stored.fall.is_none()
+            || stored.movement.flags() & crate::movement::move_flags::PAUSED != 0
         {
             return Ok(());
         }
-        let connect_sample = if original.movement.connection().kind != 0 {
-            self.movement_connect_capture(assets, original.movement.connection())?
+        // The Run works on one copy; the stored actor stays in its slot as the
+        // rollback image. A connection capture can write the actor it targets,
+        // which may be this one, so a connected actor keeps its image first.
+        let mut candidate = stored.clone();
+        let has_connection = candidate.movement.connection().kind != 0;
+        let image = has_connection.then(|| candidate.clone());
+        let connect_sample = if has_connection {
+            self.movement_connect_capture(assets, candidate.movement.connection())?
         } else {
             None
         };
         let input = self.move_tick_input(id);
-        let root_local = original.local_position().as_array();
-        let mut candidate = original.clone();
+        let root_local = candidate.local_position().as_array();
         let mut movement = candidate.movement.clone();
         let mut connection = movement.connection().clone();
         let mut seed = self.faces.fast_random_state().seed();
@@ -650,11 +662,17 @@ impl World {
         candidate.movement = movement;
         // The camera catch runs AFTER the fall step and may replace its differ.
         apply_move_outcome(&mut candidate, &outcome);
-        let animation_before = self.animation.clone();
-        *self
-            .actors
-            .get_mut(id)
-            .ok_or_else(|| gap("Fall Move actor changed before commit"))? = candidate;
+        // Every branch of the owner step below that can write the driver needs
+        // one of these.
+        let owner_writes = outcome.motion_data_arrival || outcome.motion.is_some();
+        let animation_before = owner_writes.then(|| self.animation.clone());
+        let stored = std::mem::replace(
+            self.actors
+                .get_mut(id)
+                .ok_or_else(|| gap("Fall Move actor changed before commit"))?,
+            candidate,
+        );
+        let original = image.unwrap_or(stored);
         let owner_result = (|| -> io::Result<()> {
             if outcome.motion_data_arrival {
                 self.animation.move_end_differ_bits(&mut self.actors, id);
@@ -677,12 +695,16 @@ impl World {
             original,
         );
         if let Err(error) = owner_result {
-            self.animation = animation_before;
+            if let Some(animation) = animation_before {
+                self.animation = animation;
+            }
             return self.fall_refusal(error);
         }
         if let Some(shadow) = shadow {
             if let Err(error) = shadow.commit(self, id) {
-                self.animation = animation_before;
+                if let Some(animation) = animation_before {
+                    self.animation = animation;
+                }
                 return self.fall_refusal(error);
             }
         }

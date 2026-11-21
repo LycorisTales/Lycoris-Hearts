@@ -572,8 +572,6 @@ impl World {
                     &mut host,
                 )?;
             }
-            let written = host.written_form();
-            self.publish_person_form(written);
         }
         Ok(())
     }
@@ -1492,7 +1490,7 @@ impl World {
             self.actors
                 .get_mut(id)
                 .unwrap()
-                .set_local_position(crate::placement::Vector3 {
+                .set_chara_position(crate::placement::Vector3 {
                     x: position[0],
                     y: position[1],
                     z: position[2],

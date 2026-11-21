@@ -71,6 +71,23 @@ fn live_parent_changes_invalidate_descendants_and_refuse_bad_graphs_atomically()
     Ok(())
 }
 
+#[test]
+fn recomposing_after_a_direct_rotation_uses_the_unchanged_input() -> io::Result<()> {
+    let mut skeleton = two_bone_skeleton()?;
+    let input = [0., 0.707_106_77, 0., 0.707_106_77];
+    let pose = |skeleton: &mut Skeleton| {
+        skeleton.begin_input(dynamics::IDENTITY);
+        skeleton.input_rotation(0, input);
+        skeleton.commit_input();
+        skeleton.world(1)
+    };
+    let posed = pose(&mut skeleton);
+    skeleton.set_rotation(0, [0., 0., 0., 1.]);
+    assert_ne!(skeleton.world(1), posed);
+    assert_eq!(pose(&mut skeleton), posed);
+    Ok(())
+}
+
 fn joint(node: u32, fixed: bool, link_count: u32) -> JointSpec {
     JointSpec {
         node,
@@ -245,6 +262,133 @@ mod engine_derived {
             ..Tick::default()
         });
         assert_ne!(joint_position(&rig, 0, 1)?, position, "a new tick steps");
+        Ok(())
+    }
+
+    /// A joint's links run together, joints in table order, wherever the
+    /// table interleaves them: a branch joint finishes turning before the
+    /// chain under its first branch is solved.
+    #[test]
+    fn links_run_by_source_joint_whatever_their_table_order() -> io::Result<()> {
+        let nodes = [
+            node_at([0., 0., 0.]),
+            node_at([10., 0., 0.]),
+            node_at([10., 0., 0.]),
+            node_at([0., 0., 10.]),
+            node_at([10., 0., 0.]),
+        ];
+        let parents = [None, Some(0), Some(1), Some(1), Some(2)];
+        let run = |links: Vec<LinkSpec>| -> io::Result<Vec<[f32; 3]>> {
+            let mut skeleton = Skeleton::new(&nodes, &parents, dynamics::IDENTITY)?;
+            skeleton.begin_input(dynamics::IDENTITY);
+            skeleton.commit_input();
+            let mut joints = vec![
+                joint(0, true, 1),
+                joint(1, false, 2),
+                joint(2, false, 1),
+                joint(3, false, 0),
+                joint(4, false, 0),
+            ];
+            for spec in &mut joints[1..] {
+                spec.flags = joint_flags::GRAVITY | joint_flags::DRAG;
+                spec.drag = 0.1;
+            }
+            joints[1].flags |= joint_flags::RESET_TO_REST | joint_flags::REST_BLEND;
+            joints[1].rest_rate = 5.0;
+            let spec = ManagerSpec {
+                node: 0,
+                blend: 0.0,
+                force: [0.; 3],
+                joints,
+                links,
+                collisions: Vec::new(),
+                constraints: Vec::new(),
+                ik_after_collision: false,
+                root: None,
+            };
+            let mut rig = Rig::new(vec![spec], skeleton, Some(0))?;
+            for tick in 1..=30_u64 {
+                rig.advance(Tick {
+                    tick,
+                    ..Tick::default()
+                });
+            }
+            (0..5).map(|joint| joint_position(&rig, 0, joint)).collect()
+        };
+        let interleaved = run(vec![
+            string_link(0, 1),
+            string_link(1, 2),
+            string_link(2, 4),
+            string_link(1, 3),
+        ])?;
+        let grouped = run(vec![
+            string_link(0, 1),
+            string_link(1, 2),
+            string_link(1, 3),
+            string_link(2, 4),
+        ])?;
+        let tip = interleaved[4];
+        assert!(tip[1] > 0.0, "the chain fell: {tip:?}");
+        assert_eq!(interleaved, grouped);
+        Ok(())
+    }
+
+    /// A landscape-flagged joint that falls through the ground is lifted to
+    /// rest one radius above it, and the contact friction halves its velocity;
+    /// ground below the joint, or none, leaves the fall alone.
+    #[test]
+    fn a_landscape_joint_rests_on_the_ground_it_falls_through() -> io::Result<()> {
+        use lycoris_engine::particles::random::ParticleRandom;
+        let fall = dynamics::GRAVITY * ((1.0f32 / 60.0) * (1.0 / 60.0));
+        let run = |ground: Option<f32>| -> io::Result<([f32; 3], [f32; 3], Vec<[f32; 3]>)> {
+            let mut skeleton = Skeleton::new(&[node_at([0.; 3])], &[None], dynamics::IDENTITY)?;
+            skeleton.begin_input(dynamics::IDENTITY);
+            skeleton.commit_input();
+            let mut free = joint(0, false, 0);
+            free.flags = joint_flags::GRAVITY | joint_flags::LANDSCAPE;
+            let spec = ManagerSpec {
+                node: 0,
+                blend: 0.0,
+                force: [0.; 3],
+                joints: vec![free],
+                links: Vec::new(),
+                collisions: Vec::new(),
+                constraints: Vec::new(),
+                ik_after_collision: false,
+                root: None,
+            };
+            let mut rig = Rig::new(vec![spec], skeleton, None)?;
+            let mut random = ParticleRandom::new(13, 0);
+            let mut probes = Vec::new();
+            rig.advance_with_force_emitters(
+                Tick {
+                    tick: 1,
+                    ..Tick::default()
+                },
+                &[],
+                &mut random,
+                &mut |point| {
+                    dynamics::background_landscape(point, |probe| {
+                        probes.push(probe);
+                        ground
+                    })
+                },
+            );
+            let position = joint_position(&rig, 0, 0)?;
+            let velocity = joint_velocity(&rig, 0, 0)?;
+            Ok((position, velocity, probes))
+        };
+        let (position, velocity, probes) = run(Some(0.0))?;
+        // The lowest point (radius 2) is probed 50 units higher.
+        assert_eq!(probes.len(), 1);
+        close3(probes[0], [0.0, fall + 2.0 - 50.0, 0.0], 1e-4, "probe");
+        close3(position, [0.0, -2.0, 0.0], 1e-6, "resting on the ground");
+        // (position - previous) / dt, halved by the 0.5 contact friction.
+        close(velocity[1], -60.0, 1e-3, "damped velocity");
+        for ground in [Some(10.0), None] {
+            let (position, _, _) = run(ground)?;
+            close3(position, [0.0, fall, 0.0], 1e-5, "free fall");
+        }
         Ok(())
     }
 

@@ -133,6 +133,7 @@ fn snapshot(tick: u64) -> TickSnapshot {
 
             environment_colour: None,
             ambient: None,
+            camp_clear: false,
             environment_colour_animation_active: false,
             camera_fog: Default::default(),
             hemisphere: [None; 2],
@@ -148,6 +149,8 @@ fn snapshot(tick: u64) -> TickSnapshot {
             clock: lycoris_engine::world::clock::WorldClock::default(),
             visibility: Default::default(),
             landscape_visibility: Default::default(),
+            object_visibility: Default::default(),
+            lod_members: Default::default(),
             field_landscape_digest: None,
         },
         fade: [None; 3],
@@ -375,6 +378,7 @@ fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
 
             environment_colour: None,
             ambient: None,
+            camp_clear: false,
             environment_colour_animation_active: false,
             camera_fog: Default::default(),
             hemisphere: [None; 2],
@@ -389,6 +393,8 @@ fn snapshot_on_map(tick: u64, map: u32) -> TickSnapshot {
             clock,
             visibility: Default::default(),
             landscape_visibility: Default::default(),
+            object_visibility: Default::default(),
+            lod_members: Default::default(),
             field_landscape_digest: None,
         },
         ..snapshot(tick)

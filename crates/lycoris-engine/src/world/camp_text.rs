@@ -882,7 +882,14 @@ impl World {
         vec![chara_name(4, 0, self.enemy_name(enemy, variant))]
     }
 
+    /// A person (an id below 0x131) is named from their record, a monster
+    /// from its enemy parameters.
     fn enemy_name(&self, enemy: u32, variant: u8) -> Option<Vec<u16>> {
+        if let Ok(person) = u16::try_from(enemy)
+            && person < 0x131
+        {
+            return self.camp_record(person).map(|(words, _, _)| words);
+        }
         if !(0x3E9..0x499).contains(&enemy) {
             return None;
         }

@@ -308,7 +308,9 @@ impl BattleCharacter {
     }
 
     /// Caller publishes the damage-number/voice/effect events from this result.
-    /// Survival checks consume their RNG draw only after lethal damage.
+    /// Survival checks consume their RNG draw only after lethal damage. A
+    /// `died` result leaves the ailment to the caller's KO state, which ends
+    /// the ailment effects before it stores ailment 10.
     pub fn set_damage(
         &mut self,
         amount: u32,
@@ -357,8 +359,6 @@ impl BattleCharacter {
             result.endured = true;
         }
         if self.hp == 0 {
-            self.ailment = 10;
-            self.ailment_elapsed = 0.0;
             result.died = true;
         }
         result.removed = old.saturating_sub(self.hp);
@@ -432,12 +432,15 @@ impl BattleCharacter {
                         }
                     }
                 }
-                ActionEffect::AttackFinished { special } => {
+                ActionEffect::AttackFinished {
+                    special,
+                    chain_ended,
+                } => {
                     if let Some(i) = self.investigator.as_mut() {
-                        if i.finish.best_chain < i.current_chain {
-                            i.finish.best_chain = i.current_chain;
+                        // The best chain is kept by the hit that extends it.
+                        if chain_ended {
+                            i.current_chain = 0;
                         }
-                        i.current_chain = 0;
                         if self.attack_hit_times == 0 && self.attack_guard_times == 0 {
                             i.finish.flags |= if special { 4 } else { 2 };
                         }
@@ -446,16 +449,6 @@ impl BattleCharacter {
                     self.attack_guard_times = 0;
                 }
                 ActionEffect::DeleteRequest => self.delete_requested = true,
-                ActionEffect::GrabStarted {
-                    clear_own_ailment: true,
-                    ..
-                } => {
-                    self.ailment = 0;
-                    self.ailment_elapsed = 0.0;
-                }
-                ActionEffect::Revive { fraction } => {
-                    self.set_cure((fraction * self.hp_max as f32) as u32, true);
-                }
                 _ => {}
             }
         }
@@ -485,7 +478,11 @@ impl BattleCharacter {
         Ok(effects)
     }
 
-    pub fn character_deleted(&mut self, deleted: ActorId, inherited_owner: Option<ActorId>) {
+    pub fn character_deleted(
+        &mut self,
+        deleted: ActorId,
+        inherited_owner: Option<ActorId>,
+    ) -> Vec<ActionEffect> {
         if self.owner == Some(deleted) {
             self.owner = inherited_owner.filter(|owner| *owner != self.actor);
         }
@@ -495,7 +492,7 @@ impl BattleCharacter {
         if self.held_by == Some(deleted) {
             self.held_by = None;
         }
-        self.action.character_deleted(deleted);
+        self.action.character_deleted(deleted)
     }
 
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {

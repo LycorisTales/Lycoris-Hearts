@@ -199,7 +199,7 @@ const ROSTER_NAME_MAX: usize = 16;
 /// The reviewed English glyph table, parsed once. `None` when the embedded
 /// document does not parse, in which case every name falls back to its number
 /// rather than to nonsense.
-fn glyph_table() -> Option<&'static GlyphTable> {
+pub(crate) fn glyph_table() -> Option<&'static GlyphTable> {
     static TABLE: OnceLock<Option<GlyphTable>> = OnceLock::new();
     TABLE
         .get_or_init(|| lycoris_formats::rmf::english_glyph_table().ok())

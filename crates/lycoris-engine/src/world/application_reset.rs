@@ -468,6 +468,9 @@ impl World {
                     self.map_particle_owner = None;
                     self.staged_particle_owners.clear();
                     self.map_wind = Default::default();
+                    // The background's trees go with it, and their world-list
+                    // entries with them.
+                    self.dynamics_world.remove_map_trees();
                     self.particle_observed_map = None;
                     // The config reset preserves config bytes 0..1, including
                     // widescreen bit 1. Display configuration survives scene

@@ -145,3 +145,31 @@ fn failed_catalog_never_admits_empty_slot_saves() -> io::Result<()> {
     );
     Ok(())
 }
+/// The list opens on the game's own save, else the newest by date (the later
+/// slot on a tie), whatever slot numbers the saves use.
+#[test]
+fn list_opens_on_own_or_newest_save() {
+    let stamp = |slot, header_crc, saved_at| SaveStamp {
+        slot,
+        header_crc,
+        saved_at,
+    };
+    let saves = [
+        stamp(3, Some(0xaaaa), 300),
+        stamp(42, Some(0xbbbb), 900),
+        stamp(7, None, 500),
+        stamp(60, Some(0xcccc), 900),
+    ];
+    assert_eq!(opening_slot(&saves, None), Some(60));
+    assert_eq!(opening_slot(&saves, Some(0xaaaa)), Some(3));
+    assert_eq!(opening_slot(&saves, Some(0x1234)), Some(60));
+    assert_eq!(opening_slot(&[], Some(0xaaaa)), None);
+
+    let mut w = window(Mode::Load);
+    w.open_on(60);
+    assert_eq!((w.selected_slot(), w.first_visible_slot()), (60, 57));
+    w.open_on(2);
+    assert_eq!((w.selected_slot(), w.first_visible_slot()), (2, 1));
+    w.open_on(99);
+    assert_eq!((w.selected_slot(), w.first_visible_slot()), (99, 96));
+}

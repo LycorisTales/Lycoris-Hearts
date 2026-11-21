@@ -36,9 +36,6 @@ pub(super) struct PersonForms<'a> {
     pub(super) build: lycoris_core::GameBuild,
     pub(super) assets: &'a mut dyn EventAssets,
     pub(super) items: std::sync::Arc<[u8]>,
-    /// Person 45's model byte as the last form wrote it. The person record
-    /// holds the same byte, so the caller mirrors it after committing.
-    pub(super) written: Option<u8>,
 }
 
 impl<'a> PersonForms<'a> {
@@ -51,7 +48,6 @@ impl<'a> PersonForms<'a> {
             build,
             assets,
             items,
-            written: None,
         }
     }
 }
@@ -94,7 +90,6 @@ pub(super) fn execute_person_form(
     }
     let encoded = encode_form_name(&mut *forms.assets, name)?;
     let items = forms.items.clone();
-    forms.written = Some(model);
     let in_party = state.config.party().contains(&45);
     let person = state.people.get_mut(45).unwrap();
     person.set_armor_model(model);
@@ -146,15 +141,6 @@ pub(super) fn execute_person_form(
 }
 
 impl World {
-    /// The person record mirrors the model byte a 2082 form last wrote.
-    pub(super) fn publish_person_form(&mut self, written: Option<u8>) {
-        if let Some(model) = written
-            && let Some(person) = self.persons.get_mut(45)
-        {
-            person.model = model;
-        }
-    }
-
     /// Field effect host with the global Random and this session's forms.
     pub(super) fn field_effect_host<'a>(
         &self,
@@ -215,12 +201,10 @@ impl World {
         let mut manager = self.special_effects.clone();
         let mut host = self.field_effect_host(assets, random);
         execute_person_form(&mut state, manager.as_mut(), value, &mut host)?;
-        let written = host.written_form();
         // Commit the shared personal model/name/inventory and effects together.
         // Run writes personal data; it does not directly reload actors.
         self.session_seed.as_mut().unwrap().state = state;
         self.special_effects = manager;
-        self.publish_person_form(written);
         Ok(())
     }
 }

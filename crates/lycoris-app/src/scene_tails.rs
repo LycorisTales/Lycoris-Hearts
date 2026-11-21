@@ -76,8 +76,9 @@ pub(super) fn append_content(
             // Depth writes are masked exactly for mode != 0.
             zmsk: Some(draw.transparent_mode != 0),
             lit: false,
+            scissoring: false,
             second_pass: false,
-            sphere_map: false,
+            uv_source: UvSource::Stored,
             shadow: false,
             screen_locked: false,
             colour_sum: 0.0,

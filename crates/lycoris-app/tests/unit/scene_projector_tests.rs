@@ -49,24 +49,22 @@ fn the_projector_flag_is_free_and_an_empty_block_appends_nothing() {
     assert_eq!(FLAG_PROJECTOR & others, 0);
     assert_eq!(FLAG_PROJECTOR.count_ones(), 1);
     let mut positions = vec![[1.0; 3]];
-    let mut bytes = vec![7u8; VERTEX_STRIDE_BYTES];
     let mut items = Vec::new();
     let mut list = PaintList::default();
     let mut stats = SceneStats::default();
     append_projector_passes(
         &ProjectorBuild::default(),
         &mut positions,
-        &mut bytes,
         &mut items,
         &mut list,
         &mut stats,
     )
     .unwrap();
-    assert_eq!(
-        (positions.len(), bytes.len(), items.len(), list.items.len()),
-        (1, VERTEX_STRIDE_BYTES, 0, 0)
-    );
+    assert_eq!((positions.len(), items.len(), list.items.len()), (1, 0, 0));
     assert_eq!(stats, SceneStats::default());
+    let empty = ProjectorBuild::default();
+    let particles = ParticleBuild::default();
+    assert_eq!(scene_vertex_sources(&[], &empty, &particles).count(), 0);
 }
 
 /// One receiving record with a projector 10 units behind it gets a second
@@ -122,8 +120,6 @@ fn a_receiving_record_gets_a_projector_submission_over_its_triangles() {
     ];
     let receiver = ProjectorReceiverRecord {
         words: &words,
-        mask: 1,
-        sphere: [0.0, 0.0, 0.0, 2.0],
         header_tag_upper: 0x000C << 15,
     };
     let points: Vec<[f32; 3]> = words
@@ -139,18 +135,21 @@ fn a_receiving_record_gets_a_projector_submission_over_its_triangles() {
         .map(|word| std::array::from_fn(|lane| word[COLOUR_LANE_OFFSET + lane]))
         .collect();
     let mut memory = crate::projector_pass::ReceiverMemory::default();
-    let pass = crate::projector_pass::build_pass(
+    let choice = crate::projector_pass::choose(
         &mut presentation,
         &mut memory,
         (0, 3),
-        receiver.mask,
-        receiver.sphere,
+        1,
+        [0.0, 0.0, 0.0, 2.0],
+    )
+    .unwrap();
+    let pass = crate::projector_pass::build_pass(
+        &choice,
         receiver.header_tag_upper,
         &points,
         &normals,
         &colours,
     )
-    .unwrap()
     .unwrap();
 
     let draw = DrawItem {
@@ -169,8 +168,9 @@ fn a_receiving_record_gets_a_projector_submission_over_its_triangles() {
         two_sided: false,
         zmsk: Some(false),
         lit: true,
+        scissoring: false,
         second_pass: false,
-        sphere_map: false,
+        uv_source: UvSource::Stored,
         shadow: false,
         screen_locked: false,
         colour_sum: 0.0,
@@ -247,4 +247,142 @@ fn a_receiving_record_gets_a_projector_submission_over_its_triangles() {
     assert!(
         projector_pass_submission(&draw, &stray, None, &receiver, &pass, 7, None, 10).is_none()
     );
+}
+
+fn scene_item(material: usize) -> SceneItem {
+    SceneItem {
+        node: Some((0, 3)),
+        key: PipelineKey {
+            blend: BlendMode::Opaque,
+            depth_write: true,
+            cull: Cull::Back,
+            textured: true,
+            destination_alpha: false,
+        },
+        material,
+        tex1_1: Ok(None),
+        sphere_map: false,
+        multipass_target: None,
+        shadow: false,
+        vertex_base: 0,
+        vertex_count: 3,
+        triangles: vec![[0, 1, 2]],
+        bustup: None,
+    }
+}
+
+/// Two packages of two items each, assembled at item bases 0 and 2 with
+/// planned binds 1 to 4.
+fn two_packages() -> (Vec<SceneItem>, Vec<PackageOffsets>) {
+    let items = (1..=4).map(scene_item).collect();
+    let offsets = vec![
+        PackageOffsets::default(),
+        PackageOffsets {
+            vertex_base: 6,
+            item_base: 2,
+            shadow_base: 0,
+        },
+    ];
+    (items, offsets)
+}
+
+fn binds(items: &[SceneItem]) -> Vec<usize> {
+    items.iter().map(|item| item.material).collect()
+}
+
+/// The object's byte replaces the planned addressing of the records it
+/// changes and leaves the rest; an unlit object's byte 0 changes none.
+#[test]
+fn a_lit_receiver_overrides_only_records_whose_address_changes() {
+    use crate::materials::AddressMode::{Clamp, Repeat};
+    let planned = [(0, Clamp), (1, Repeat)];
+    let changes = |byte| receiver_address_changes(byte, planned.into_iter());
+    assert_eq!(changes(2), [(0, Repeat)]);
+    assert_eq!(changes(1), [(1, Clamp)]);
+    assert!(changes(0).is_empty());
+}
+
+/// An override points one assembled item at its bind and leaves every other;
+/// a picture without overrides draws the plan's binds. An override that names
+/// no item of its own package is refused.
+#[test]
+fn receiver_overrides_replace_the_material_and_an_unlit_picture_keeps_the_plan() {
+    let (mut items, offsets) = two_packages();
+    apply_receiver_overrides(&mut items, &offsets, &[]).unwrap();
+    assert_eq!(binds(&items), [1, 2, 3, 4]);
+    let lit = ReceiverOverride {
+        package: 1,
+        local: 1,
+        material: 9,
+    };
+    apply_receiver_overrides(&mut items, &offsets, &[lit]).unwrap();
+    assert_eq!(binds(&items), [1, 2, 3, 9]);
+    for (package, local) in [(0, 2), (1, 2), (2, 0)] {
+        let stray = ReceiverOverride {
+            package,
+            local,
+            material: 9,
+        };
+        assert!(apply_receiver_overrides(&mut items, &offsets, &[stray]).is_err());
+    }
+    assert_eq!(binds(&items), [1, 2, 3, 9]);
+}
+
+/// A lit receiver with no pass record appends no vertices, but its override
+/// still marks the picture's projector block, so the next picture is laid out
+/// again and drops it.
+#[test]
+fn an_override_only_projector_build_is_not_empty() {
+    assert!(ProjectorBuild::default().is_empty());
+    let lit = ProjectorBuild {
+        overrides: vec![ReceiverOverride {
+            package: 0,
+            local: 0,
+            material: 9,
+        }],
+        ..ProjectorBuild::default()
+    };
+    assert!(!lit.is_empty());
+    let particles = ParticleBuild::default();
+    assert_eq!(scene_vertex_sources(&[], &lit, &particles).count(), 0);
+}
+
+/// Every non-shadow record of a receiving mesh belongs to its node's object,
+/// second passes included, in the order of each object's first record. A
+/// shadow-volume record and a record of a mesh that asks for no projector
+/// take none.
+#[test]
+fn receivers_group_by_object_and_skip_shadow_volume_records() {
+    let records = [
+        (0, Some((0, 5)), false, true),
+        (1, Some((0, 7)), false, true),
+        // Node 5's second pass.
+        (2, Some((0, 5)), false, true),
+        // A shadow volume.
+        (3, Some((0, 9)), true, true),
+        (4, Some((0, 11)), false, false),
+        (5, None, false, true),
+    ];
+    assert_eq!(
+        group_receivers(records.into_iter()),
+        [((0, 5), vec![0, 2]), ((0, 7), vec![1])]
+    );
+}
+
+/// A camera scroll advances the bind the item draws this picture, the
+/// override's when a lit receiver has one.
+#[test]
+fn a_camera_scroll_follows_the_drawn_material() {
+    let (mut items, offsets) = two_packages();
+    assert_eq!(drawn_material(&items, &offsets, 1, 0).unwrap(), 3);
+    let lit = ReceiverOverride {
+        package: 1,
+        local: 0,
+        material: 9,
+    };
+    apply_receiver_overrides(&mut items, &offsets, &[lit]).unwrap();
+    assert_eq!(drawn_material(&items, &offsets, 1, 0).unwrap(), 9);
+    assert_eq!(drawn_material(&items, &offsets, 0, 1).unwrap(), 2);
+    assert!(drawn_material(&items, &offsets, 1, 2).is_err());
+    assert!(drawn_material(&items, &offsets, 2, 0).is_err());
 }

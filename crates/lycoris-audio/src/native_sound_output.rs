@@ -1,5 +1,5 @@
 //! Delivery of already synthesized source sound PCM; no sequencer or DSP runs here.
-use lycoris_engine::native_sound::NativeSoundPcm;
+use lycoris_engine::native_sound::{NativeSoundPcm, RECORDING_LANES};
 use std::{collections::VecDeque, io};
 
 #[derive(Clone)]
@@ -18,8 +18,9 @@ pub(crate) struct NativeSoundConsumer {
     /// A snapshot-restored lane knows its service cut but not the IOP ordinal
     /// at it; the first accepted body supplies that, then the chain is strict.
     iop_unanchored: bool,
-    /// Every frame of the last read came with a second-language sound bus.
-    alternate_read: bool,
+    /// Per recording lane: every frame of the last read came with that lane's
+    /// sound bus.
+    alternate_read: [bool; RECORDING_LANES],
 }
 impl NativeSoundConsumer {
     /// An empty lane continuing after `service`/`iop` (a delivery rebind).
@@ -61,8 +62,10 @@ impl NativeSoundConsumer {
                     + value
                         .body
                         .alternate_pcm
-                        .as_ref()
-                        .map_or(0, |pcm| pcm.len() * 4)
+                        .iter()
+                        .flatten()
+                        .map(|pcm| pcm.len() * 4)
+                        .sum::<usize>()
                     + value
                         .body
                         .speech_pcm
@@ -93,17 +96,19 @@ impl NativeSoundConsumer {
         });
         Ok(())
     }
-    /// `speech` receives the dry speech share already inside `primary`.
+    /// `alternates[i]` receives recording lane `i`'s sound bus; `speech`
+    /// receives the dry speech share already inside `primary`.
     pub fn read(
         &mut self,
         primary: &mut [i16],
-        mut alternate: Option<&mut [i16]>,
+        mut alternates: [Option<&mut [i16]>; RECORDING_LANES],
         mut speech: Option<&mut [i16]>,
     ) -> io::Result<([u8; 2], usize)> {
         if primary.len() % 2 != 0
-            || alternate
-                .as_ref()
-                .is_some_and(|other| other.len() < primary.len())
+            || alternates
+                .iter()
+                .flatten()
+                .any(|other| other.len() < primary.len())
             || speech
                 .as_ref()
                 .is_some_and(|other| other.len() < primary.len())
@@ -111,7 +116,7 @@ impl NativeSoundConsumer {
             return Err(invalid("source sound output has an invalid stereo extent"));
         }
         primary.fill(0);
-        if let Some(other) = alternate.as_deref_mut() {
+        for other in alternates.iter_mut().flatten() {
             other[..primary.len()].fill(0);
         }
         if let Some(other) = speech.as_deref_mut() {
@@ -119,20 +124,23 @@ impl NativeSoundConsumer {
         }
         let mut written = 0;
         let mut sounding = [0; 2];
-        let mut alternate_read = true;
+        let mut alternate_read = [true; RECORDING_LANES];
         while written < primary.len() / 2 {
             let Some(next) = self.queue.front_mut() else {
                 break;
             };
             let count = (next.body.pcm.len() - next.offset).min(primary.len() / 2 - written);
-            alternate_read &= count == 0 || next.body.alternate_pcm.is_some();
+            for (read, pcm) in alternate_read.iter_mut().zip(&next.body.alternate_pcm) {
+                *read &= count == 0 || pcm.is_some();
+            }
             for index in 0..count {
                 primary[(written + index) * 2..][..2]
                     .copy_from_slice(&next.body.pcm[next.offset + index]);
-                if let (Some(other), Some(pcm)) =
-                    (alternate.as_deref_mut(), next.body.alternate_pcm.as_ref())
-                {
-                    other[(written + index) * 2..][..2].copy_from_slice(&pcm[next.offset + index]);
+                for (other, pcm) in alternates.iter_mut().zip(&next.body.alternate_pcm) {
+                    if let (Some(other), Some(pcm)) = (other, pcm) {
+                        other[(written + index) * 2..][..2]
+                            .copy_from_slice(&pcm[next.offset + index]);
+                    }
                 }
                 if let (Some(other), Some(pcm)) =
                     (speech.as_deref_mut(), next.body.speech_pcm.as_ref())
@@ -152,12 +160,13 @@ impl NativeSoundConsumer {
                 self.queue.pop_front();
             }
         }
-        self.alternate_read = alternate_read && written > 0;
+        self.alternate_read = alternate_read.map(|read| read && written > 0);
         Ok((sounding, written))
     }
-    /// Whether the last read filled the second-language bus for every frame.
-    pub fn alternate_read(&self) -> bool {
-        self.alternate_read
+    /// Whether the last read filled recording lane `lane`'s bus for every
+    /// frame.
+    pub fn alternate_read(&self, lane: usize) -> bool {
+        self.alternate_read.get(lane).copied().unwrap_or(false)
     }
     pub fn fold_future(&self, word: &mut dyn FnMut(u32)) {
         if !self.enabled {
@@ -190,7 +199,7 @@ mod tests {
             iop_frame: serial,
             service_serial: serial,
             pcm,
-            alternate_pcm: Some(other),
+            alternate_pcm: [Some(other), None, None],
             speech_pcm: None,
             sounding_se: 1,
             sounding_voice: 1,
@@ -206,7 +215,7 @@ mod tests {
         let mut out = vec![0; 1598];
         let mut second = vec![0; 1598];
         assert_eq!(
-            state.read(&mut out, Some(&mut second), None)?,
+            state.read(&mut out, [Some(&mut second), None, None], None)?,
             ([1, 1], 799)
         );
         assert!(out.chunks_exact(2).all(|pair| pair == [7, -3]));
@@ -214,8 +223,8 @@ mod tests {
         let mut replay = state.clone();
         let mut a = vec![0; 1602];
         let mut b = vec![0; 1602];
-        state.read(&mut a, None, None)?;
-        replay.read(&mut b, None, None)?;
+        state.read(&mut a, Default::default(), None)?;
+        replay.read(&mut b, Default::default(), None)?;
         assert_eq!(a, b);
         assert_eq!(state.ready_frames(), 0);
         assert_eq!(state.consumed, 1600);
@@ -246,7 +255,7 @@ mod tests {
         assert!(state.accept(&body(1)).is_err());
         assert!(state.accept(&body(3)).is_err());
         let mut out = vec![0; 1600];
-        state.read(&mut out, None, None)?;
+        state.read(&mut out, Default::default(), None)?;
         state.accept(&body(2))?;
         assert_eq!(state.ready_frames(), 800);
         assert_eq!(state.consumed, 800);

@@ -16,11 +16,10 @@ impl World {
         number: u16,
         message: u32,
     ) -> io::Result<i32> {
-        // Window 4's Start finishes a showing banter line through the script
-        // owner.
+        // Window 4's FrameIn builds its windows from the assets.
         let result = match number {
             countdown::WINDOW => self.battle_countdown_window_message(assets, interpreter, message),
-            4 => self.battle_analysis_window_message_with_scripts(assets, interpreter, message),
+            4 => self.battle_analysis_window_message_with_assets(assets, message),
             _ => return self.battle_window_message(number, message),
         };
         self.window_list_changed();

@@ -507,7 +507,7 @@ impl MovieBridge {
             movie
                 .media
                 .pause_movie(movie.epoch)
-                .map_err(|error| format!("pause movie audio for accuracy stop: {error}"))?;
+                .map_err(|error| format!("pause movie audio for a runtime stop: {error}"))?;
         }
         Ok(())
     }
@@ -549,7 +549,7 @@ impl MovieBridge {
             decoder.store(true, Ordering::Release);
             media
                 .pause_movie(epoch)
-                .map_err(|error| format!("pause movie audio for accuracy stop: {error}"))?;
+                .map_err(|error| format!("pause movie audio for a runtime stop: {error}"))?;
         }
         *guard = Some(AccuracyMoviePause {
             decoder,

@@ -101,9 +101,11 @@ fn survival_draw_is_lethal_only_and_keeps_an_unsigned_percent() {
     c.hp = 100;
     c.revisions.stand_hp_one = 100;
     let before = random.clone();
+    c.ailment = 6;
     let hit = c.set_damage(200, true, &mut random);
     assert!(hit.died);
-    assert_eq!(c.ailment, 10);
+    // The KO state belongs to the caller, after the ailment effects end.
+    assert_eq!(c.ailment, 6);
     assert_eq!(random, before);
 }
 
@@ -179,4 +181,29 @@ fn volty_addition_wraps_the_word_before_clamp_and_keeps_overflow_carry() {
     assert!(gauge.add(f32::INFINITY).is_err());
     assert!(gauge.add(f32::NAN).is_err());
     assert_eq!(gauge, before);
+}
+
+#[test]
+fn each_attack_of_a_chain_is_checked_for_a_miss() {
+    let mut c = character(0, 1);
+    c.investigator_mut().current_chain = 1;
+    c.attack_hit_times = 2;
+    c.apply_action_effects(&[ActionEffect::AttackFinished {
+        special: false,
+        chain_ended: false,
+    }])
+    .unwrap();
+    let investigator = c.investigator.unwrap();
+    assert_eq!(investigator.finish.flags & 6, 0);
+    assert_eq!(investigator.current_chain, 1);
+    assert_eq!(c.attack_hit_times, 0);
+
+    c.apply_action_effects(&[ActionEffect::AttackFinished {
+        special: false,
+        chain_ended: true,
+    }])
+    .unwrap();
+    let investigator = c.investigator.unwrap();
+    assert_eq!(investigator.finish.flags & 6, 2);
+    assert_eq!(investigator.current_chain, 0);
 }

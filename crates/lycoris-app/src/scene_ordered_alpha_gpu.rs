@@ -27,6 +27,15 @@ pub(crate) const SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 /// Every sample of a pixel then replays the same sources, and a sample whose
 /// masks and starting colour repeat the previous sample's takes its result.
 pub(crate) const SOURCE_RECORD_BYTES: u64 = 8;
+
+/// The source-arena bytes one primitive's footprint fills: one record per
+/// pixel at any sample count. `None` when the size overflows.
+pub(crate) fn footprint_source_bytes(rect: [u32; 4]) -> Option<u64> {
+    u64::from(rect[2])
+        .checked_mul(u64::from(rect[3]))?
+        .checked_mul(SOURCE_RECORD_BYTES)
+}
+
 /// Per-primitive flatten rows of the projected collector, by its instance
 /// ordinal. A grouped draw's primitives share one record and thus one light.
 pub(crate) const PROJECTED_ROWS: &str = "ordered_projected.rows[instance_ordinal]";
@@ -43,6 +52,9 @@ pub(crate) struct Footprint {
     /// GS Add, `(Cs - 0) * As >> 7 + Cd`: an additive record between two
     /// Alpha records stays in their span instead of splitting it.
     pub additive: bool,
+    /// TEST_1 DATE=1, DATM=1: the replay skips this primitive where the
+    /// destination alpha byte it meets is below 128.
+    pub date: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -98,11 +110,7 @@ pub(crate) fn plan_batches(
     let mut result: Vec<BatchPlan> = Vec::new();
     for (index, &footprint) in footprints.iter().enumerate() {
         validate_rect(footprint.rect, size)?;
-        let records = u64::from(footprint.rect[2])
-            .checked_mul(u64::from(footprint.rect[3]))
-            .ok_or_else(|| error("ordered Alpha footprint size overflow"))?;
-        let bytes = records
-            .checked_mul(SOURCE_RECORD_BYTES)
+        let bytes = footprint_source_bytes(footprint.rect)
             .ok_or_else(|| error("ordered Alpha source size overflow"))?;
         if bytes > budget {
             return Err(error(
@@ -328,6 +336,8 @@ fn blend(@builtin(global_invocation_id) id: vec3<u32>) {
                 let ordinal = (lane / 4u) * 44u + (lane % 4u) * 11u + firstTrailingBit(bits);
                 bits &= bits - 1u;
                 let primitive = batch.primitives[ordinal];
+                // DATE/DATM1, decided before any write as date_test_passes does.
+                if primitive.data.w != 0u && round(previous.a * 255.0) < 128.0 { continue; }
                 let relative = pixel - primitive.rect.xy;
                 let source_address = primitive.data.x + relative.y * primitive.rect.z + relative.x;
                 // Sign-extend the collector's four 16-bit lanes.
@@ -778,7 +788,7 @@ impl Gpu {
                     plan.bases[index],
                     u32::from(plan.footprints[index].fba),
                     u32::from(plan.footprints[index].additive),
-                    0,
+                    u32::from(plan.footprints[index].date),
                 ]);
             } else {
                 words.extend([0; 8]);

@@ -565,44 +565,95 @@ fn a_faded_object_writes_no_depth() {
 }
 
 #[test]
-fn an_invisible_node_is_skipped() {
-    use crate::background::{BackgroundVisibility, VisibilityRequest, VisibilityTarget};
-    let request = |name: &[u8], value: f32, with_children: bool| {
+fn map_mesh_hidden_follows_the_tree() -> std::io::Result<()> {
+    use crate::background::{
+        ObjectVisibility, VisibilityInputs, VisibilityObject, VisibilityRequest, VisibilityTarget,
+        VisibilityTree,
+    };
+    const MAP: u32 = 12;
+    let request = |name: &[u8], value: f32| {
         let mut bytes = [0u8; crate::background::VISIBILITY_NAME_BYTES];
         bytes[..name.len()].copy_from_slice(name);
         VisibilityRequest {
             slot: 0,
             target: VisibilityTarget::Named,
             value,
-            with_children,
+            with_children: false,
             light_shadow_mode: None,
             name: bytes,
             name_len: name.len(),
         }
     };
-    let mut mesh = depth::DepthMesh::default();
-    mesh.name[..4].copy_from_slice(b"Leaf");
-    let mut parent = [0u8; 16];
-    parent[..4].copy_from_slice(b"Tree");
-    mesh.lineage = vec![parent];
-    let mut visibility = BackgroundVisibility::default();
-    assert!(!map_node_hidden(&visibility, 0, &mesh));
-    // The parent alone, without its subtree.
-    visibility
-        .push(request(b"Tree".as_slice(), 0.0, false), 16)
-        .unwrap();
-    assert!(!map_node_hidden(&visibility, 0, &mesh));
-    // The with-child visibility reaches the leaf; another slot does not count.
-    visibility
-        .push(request(b"Tree".as_slice(), 0.0, true), 16)
-        .unwrap();
-    assert!(map_node_hidden(&visibility, 0, &mesh));
-    assert!(!map_node_hidden(&visibility, 1, &mesh));
-    // The last request that reached it wins.
-    visibility
-        .push(request(b"Leaf".as_slice(), 1.0, false), 16)
-        .unwrap();
-    assert!(!map_node_hidden(&visibility, 0, &mesh));
+    let mut leaf = VisibilityObject::new(b"Leaf", 0, 1);
+    leaf.gated = true;
+    leaf.renderer = true;
+    leaf.stored = 0.0;
+    let tree =
+        VisibilityTree::from_objects(vec![VisibilityObject::new(b"Tree", 0, 2), leaf], Vec::new())?;
+    let mut mesh = depth::DepthMesh {
+        local: 1,
+        ..depth::DepthMesh::default()
+    };
+    let mut state = ObjectVisibility::default();
+    let inputs = VisibilityInputs::default();
+    // Gated and stored at 0: hidden at spawn.
+    assert!(map_mesh_hidden(&tree, &inputs, &state, MAP, &mesh));
+    // A named write shows it.
+    tree.resolve_named(&request(b"Leaf", 1.0), &inputs, MAP, &mut state)?;
+    assert!(!map_mesh_hidden(&tree, &inputs, &state, MAP, &mesh));
+    // Once the stage has run, a rate below one half hides it.
+    state.advance_stage();
+    let rated = VisibilityInputs {
+        rates: vec![None, Some(0.25)],
+        ..Default::default()
+    };
+    assert!(map_mesh_hidden(&tree, &rated, &state, MAP, &mesh));
+    // The tree answers only for its own meshes.
+    mesh.tree = 1;
+    assert!(!map_mesh_hidden(&tree, &rated, &state, MAP, &mesh));
+    mesh.tree = 0;
+    mesh.local = 9;
+    assert!(!map_mesh_hidden(&tree, &rated, &state, MAP, &mesh));
+    Ok(())
+}
+
+#[test]
+fn an_unselected_lod_level_leaves_the_depth_query() -> std::io::Result<()> {
+    use crate::{
+        background::{VisibilityObject, VisibilityTree},
+        lod::{LodGroup, LodMembers},
+    };
+    let groups = vec![LodGroup {
+        node_index: 0,
+        point: [0.0, 0.0, 1000.0],
+        ranges: vec![(0.5, 1.0), (0.0, 0.5)],
+        levels: vec![vec![1], vec![2]],
+        never_shown: Vec::new(),
+    }];
+    let objects = vec![
+        VisibilityObject::new(b"Group", 1, 7),
+        VisibilityObject::new(b"Near", 0, 8),
+        VisibilityObject::new(b"Far", 0, 8),
+    ];
+    let tree = VisibilityTree::from_objects(objects, Vec::new())?.with_lod_groups(groups)?;
+    let mesh = |tree: u32, local: u32| depth::DepthMesh {
+        tree,
+        local,
+        ..depth::DepthMesh::default()
+    };
+    // Before the tree's first Run every level is hidden.
+    assert!(map_mesh_lod_hidden(None, &tree, &mesh(0, 1)));
+    assert!(map_mesh_lod_hidden(None, &tree, &mesh(0, 2)));
+    assert!(!map_mesh_lod_hidden(None, &tree, &mesh(0, 0)));
+    // Depth 1000 selects the near level.
+    let mut state = LodMembers::new(4, tree.lod_groups())?;
+    state.run(tree.lod_groups(), Some(&crate::dynamics::IDENTITY), None)?;
+    assert!(!map_mesh_lod_hidden(Some(&state), &tree, &mesh(0, 1)));
+    assert!(map_mesh_lod_hidden(Some(&state), &tree, &mesh(0, 2)));
+    // Another tree's meshes are not the first tree's members.
+    assert!(!map_mesh_lod_hidden(Some(&state), &tree, &mesh(1, 2)));
+    assert!(!map_mesh_lod_hidden(None, &tree, &mesh(1, 1)));
+    Ok(())
 }
 
 #[test]

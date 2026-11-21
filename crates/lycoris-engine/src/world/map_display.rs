@@ -174,6 +174,9 @@ pub struct State {
     pub palette: Vec<Option<f32>>,
     /// One live grid per `Pack::waves` owner.
     pub waves: Vec<crate::wave_modifier::WaveState>,
+    /// Each `Pack::waves` owner mesh's culled bit (0x10) as the last culling
+    /// walk left it.
+    pub wave_culled: Vec<bool>,
     /// The tree's lens-flare elements, built once per attached map.
     #[serde_as(as = "Option<crate::snapshot::Shared>")]
     pub lens_flares: Option<Arc<[crate::lens_flare::LensFlarePresentation]>>,
@@ -198,6 +201,7 @@ impl State {
     pub fn retained_bytes(&self) -> usize {
         self.rates.capacity() * std::mem::size_of::<CharaAutoRate>()
             + self.palette.capacity() * std::mem::size_of::<Option<f32>>()
+            + self.wave_culled.capacity()
             + self
                 .waves
                 .iter()
@@ -221,6 +225,8 @@ impl State {
                 .iter()
                 .map(crate::wave_modifier::WaveState::new)
                 .collect();
+            // Tree creation leaves a mesh's culled bit clear.
+            self.wave_culled = vec![false; pack.waves.owners.len()];
             self.projectors.create_tree(&pack.projectors);
         }
         self.pack = Some(pack);
@@ -280,12 +286,17 @@ impl State {
             }
         }
     }
-    /// Each wave modifier's Prepare, then Apply's state change.
-    pub fn run_waves(&mut self, dt: f32, random: &mut crate::rng::EngineRandom) {
+    /// Each wave modifier's Prepare, then Apply's state change; an owner
+    /// marked in `skip` does not run.
+    pub fn run_waves(&mut self, dt: f32, random: &mut crate::rng::EngineRandom, skip: &[bool]) {
         let Some(pack) = &self.pack else {
             return;
         };
-        for (owner, state) in pack.waves.owners.iter().zip(&mut self.waves) {
+        for (index, (owner, state)) in pack.waves.owners.iter().zip(&mut self.waves).enumerate() {
+            // A hidden mesh's modifier manager skips its Run.
+            if skip.get(index) == Some(&true) {
+                continue;
+            }
             state.run(owner, dt, random);
         }
     }
@@ -642,8 +653,27 @@ impl super::World {
 
     /// Builds a character model's tree when the model attaches: its flares are
     /// drawn and its modifier managers join the level-11 task list. Called
-    /// where the port attaches the model handler, with the shared Random.
+    /// where the port attaches the model handler, with the shared Random. The
+    /// new handler's meshes take tree creation's modifier modes, and its
+    /// engines start with no visibility write; a clone's copy the source's.
     pub(crate) fn actor_tree_created(
+        &mut self,
+        assets: &mut dyn super::EventAssets,
+        id: crate::actors::ActorId,
+        random: &mut crate::rng::EngineRandom,
+    ) -> io::Result<()> {
+        if let Some(actor) = self.actors.get_mut(id)
+            && actor.clone_of.is_none()
+        {
+            actor.modifier_status = None;
+            actor.engine_visibility.clear();
+        }
+        self.build_actor_tree(assets, id, random)
+    }
+
+    /// The tree-building draws and task registration of a character model's
+    /// tree.
+    pub(super) fn build_actor_tree(
         &mut self,
         assets: &mut dyn super::EventAssets,
         id: crate::actors::ActorId,
@@ -671,11 +701,12 @@ impl super::World {
         Ok(())
     }
 
-    /// A character clone: the cloned tree builds its own flares, modifier
-    /// managers and force emitters, appended at the clone. A clone
-    /// copies the source's `WaveRuntime`; it is rebuilt here with the shared
-    /// Random, or dropped for the Modifiers phase to build when no Random is
-    /// at hand.
+    /// A character clone: the cloned tree builds its own flares and force
+    /// emitters, appended at the clone. Its meshes hook onto the source's
+    /// modifier managers, so its wave owners never run and it draws the
+    /// source's grids. A clone copies the source's `WaveRuntime`; it is
+    /// rebuilt here with the shared Random, or dropped for the Modifiers phase
+    /// to build when no Random is at hand.
     pub(crate) fn clone_tree_created(
         &mut self,
         id: crate::actors::ActorId,
@@ -814,3 +845,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../../tests/unit/world/map_display/modifier_order_tests.rs"]
 mod modifier_order_tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/world/map_display/modifier_gate_tests.rs"]
+mod modifier_gate_tests;

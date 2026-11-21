@@ -110,6 +110,11 @@ impl<'a> AssetGround<'a> {
         self.background_query.as_ref()
     }
 
+    /// The provider the query reads, for writes made between casts.
+    pub(crate) fn assets_mut(&mut self) -> &mut dyn EventAssets {
+        &mut *self.assets
+    }
+
     /// The cross-vector query clears the destination rejection marker and
     /// payload bit 7 before accepting its queried height.
     #[cfg(feature = "step2-debug")]

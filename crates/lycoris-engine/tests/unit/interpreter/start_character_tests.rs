@@ -71,3 +71,25 @@ fn command_14_zero_character_resolves_default_abstraction() -> io::Result<()> {
     assert_eq!(host.calls.last(), Some(&(304, 5, 30, Some(1))));
     Ok(())
 }
+
+/// A character script copies its character's halt byte into its pause byte
+/// every Run; when the character is not found the old pause byte stands.
+#[test]
+fn a_missing_character_leaves_its_script_paused() -> io::Result<()> {
+    let mut interpreter =
+        Interpreter::new(EventFlags::from_words([0; 256]), EngineRandom::from_seed(1));
+    {
+        let slot = interpreter.slot_mut(3).unwrap();
+        slot.cursor = crate::script::Cursor(Some(0x10));
+        slot.defaults.status = 2;
+        slot.defaults.character = 1062;
+        slot.values.mode |= 16;
+        slot.pause_mask = 1;
+    }
+    let mut host = ParameterHost::default();
+    interpreter.run(&mut host)?;
+    let slot = &interpreter.slots()[3];
+    assert_eq!(slot.pause_mask, 1);
+    assert_eq!(slot.cursor, crate::script::Cursor(Some(0x10)));
+    Ok(())
+}

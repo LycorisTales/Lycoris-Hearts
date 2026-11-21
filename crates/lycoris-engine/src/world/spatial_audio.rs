@@ -656,11 +656,7 @@ impl World {
         };
 
         if self.map.visibility.display(0) == Some(false)
-            || self
-                .map
-                .visibility
-                .resolved(0, name)
-                .is_some_and(|v| v < 0.5)
+            || self.background_sound_object_hidden(assets, map, name)?
         {
             volume.left = 0;
             volume.right = 0;
@@ -674,6 +670,54 @@ impl World {
             owner.set_sound_bound_reverb(volume.reverb);
         }
         Ok(Some(volume))
+    }
+    /// A bound sound's object hidden by its no-render bit, its LOD bit or its
+    /// bit 0x40 (the 0x49 test the sound start and the per-frame update make).
+    fn background_sound_object_hidden(
+        &self,
+        assets: &mut dyn EventAssets,
+        map: u32,
+        name: &[u8; 16],
+    ) -> io::Result<bool> {
+        let (tree, slot0) = match self.slot0_tree_for_reading(assets)? {
+            Some((tree_map, tree)) if tree_map == map => (Some(tree), true),
+            _ => (assets.background_visibility_tree(map)?, false),
+        };
+        let Some(tree) = tree else {
+            return Ok(false);
+        };
+        let Some(node) = tree.find(name) else {
+            return Ok(false);
+        };
+        if self.lod_member_hidden(map, &tree, node) {
+            return Ok(true);
+        }
+        let object = &tree.objects()[node as usize];
+        if self
+            .map
+            .visibility
+            .object_no_render(0, object.name(), object.category, object.node_type)
+        {
+            return Ok(true);
+        }
+        let empty = crate::background::ObjectVisibility::default();
+        let state = if slot0 {
+            &self.map.object_visibility
+        } else {
+            &empty
+        };
+        // An ungated object reads only its rate and its last write.
+        let inputs = if tree.needs_inputs(node) {
+            self.visibility_inputs(assets, map)?
+        } else {
+            let mut inputs = crate::background::VisibilityInputs::default();
+            if let Some(rate) = self.object_rate(map, node) {
+                inputs.rates.resize(node as usize + 1, None);
+                inputs.rates[node as usize] = Some(rate);
+            }
+            inputs
+        };
+        tree.hidden_40(node, false, &inputs, state, map)
     }
     pub(super) fn bind_background_sound(
         &mut self,

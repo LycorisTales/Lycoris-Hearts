@@ -715,6 +715,9 @@ pub struct GeometryView {
     defer_portraits: std::cell::Cell<bool>,
     deferred_portraits: std::cell::RefCell<Option<DeferredPortraits>>,
     msaa_seed: std::cell::RefCell<Option<crate::msaa_seed::MsaaSeed>>,
+    /// Colour groups of this view's last scenes, which size the next scene's
+    /// finish segments.
+    scene_finish: crate::scene_pass::encoder::FinishHistory,
     pub decoded_assets: usize,
     pub unresolved_assets: usize,
 }
@@ -1007,6 +1010,17 @@ fn light_segments(
     segments
 }
 
+/// Whether the glare prepare that ends `before` can be the first draw of the
+/// span after it, which draws. Nothing else lies between them, so it is taken
+/// off `before`.
+fn take_trailing_prepare(before: &mut Vec<LightEffect>, span: &std::ops::Range<usize>) -> bool {
+    let trailing = !span.is_empty() && matches!(before.last(), Some(LightEffect::Prepare));
+    if trailing {
+        before.pop();
+    }
+    trailing
+}
+
 /// Every pending effect at or before `at`, for a point between spans.
 fn light_flush(events: &mut Vec<(usize, LightEffect)>, at: usize) -> Vec<LightEffect> {
     let split = events
@@ -1177,6 +1191,7 @@ impl GeometryView {
                     clear_depth: index == 0,
                     viewport: held.viewport,
                     scissor,
+                    prelude: None,
                 },
                 slot,
                 held.ordered_blends,
@@ -1204,7 +1219,20 @@ impl GeometryView {
             pass.as_ref()
                 .ok_or_else(|| io::Error::other("light filter GPU owner is absent"))
         };
-        for effect in effects {
+        let mut effects = effects.iter().peekable();
+        while let Some(effect) = effects.next() {
+            // A masked flare straight after the prepare reads only the
+            // prepare's alpha; the pair draws as the one result.
+            if matches!(effect, LightEffect::Prepare)
+                && let Some(&&LightEffect::Flare(settings)) = effects.peek()
+                && settings.masked()
+            {
+                effects.next();
+                filters()?.encode_prepare_and_masked_flare(
+                    encoder, target, resolve, viewport, settings,
+                )?;
+                continue;
+            }
             if matches!(effect, LightEffect::LensFlares) {
                 if let Some(lens) = self.lens_flare_pass.borrow().as_ref() {
                     lens.encode_draw(encoder, target, resolve, viewport);
@@ -1295,9 +1323,10 @@ impl GeometryView {
                 crate::scene_pass::encoder::OrderedSceneEncoder::new(
                     device,
                     "scene_after_depth_of_field",
+                    &self.scene_finish,
                 ),
             )
-            .finish()?;
+            .finish(&self.scene_finish)?;
             queue.submit(scene);
             self.run_depth_of_field(device, queue, request, multisampled.then_some(target), None)?;
             *filtered = true;
@@ -1827,6 +1856,7 @@ impl GeometryView {
             shadow_volume,
             shadow_timing: _,
             gpu_timing: _,
+            scene_finish: _,
             light_flare_pass: _,
             display_alpha: _,
             msaa_seed: _,
@@ -2046,6 +2076,7 @@ impl GeometryView {
             defer_portraits: std::cell::Cell::new(false),
             deferred_portraits: std::cell::RefCell::new(None),
             msaa_seed: std::cell::RefCell::new(None),
+            scene_finish: Default::default(),
         };
         result.prime_shadow_slot(device);
         result.attach_filter_texture(device)?;
@@ -2515,8 +2546,11 @@ impl GeometryView {
                     .ok_or_else(|| io::Error::other("single-sample blend source absent"))?,
             )
         };
-        let mut encoder =
-            crate::scene_pass::encoder::OrderedSceneEncoder::new(device, "scene_main");
+        let mut encoder = crate::scene_pass::encoder::OrderedSceneEncoder::new(
+            device,
+            "scene_main",
+            &self.scene_finish,
+        );
         let mut gpu_sample = self.gpu_timing.borrow_mut().begin(
             device,
             queue,
@@ -2542,10 +2576,22 @@ impl GeometryView {
             submissions
         };
         let first_end = first_end.min(persistence_at.unwrap_or(submissions));
-        for (index, (segment, before)) in light_segments(&mut light_events, 0..first_end)
+        // A glare prepare right before a span is that span's first draw.
+        let flare_pass = self.light_flare_pass.borrow();
+        let draw_prepare = |pass: &mut wgpu::RenderPass<'_>| {
+            if let Some(flare) = flare_pass.as_ref() {
+                flare.draw_prepare_in_scene(pass);
+            }
+        };
+        let prepare_first = |before: &mut Vec<LightEffect>, segment: &std::ops::Range<usize>| {
+            (flare_pass.is_some() && take_trailing_prepare(before, segment))
+                .then_some(&draw_prepare as &dyn Fn(&mut wgpu::RenderPass<'_>))
+        };
+        for (index, (segment, mut before)) in light_segments(&mut light_events, 0..first_end)
             .into_iter()
             .enumerate()
         {
+            let prelude = prepare_first(&mut before, &segment);
             if !before.is_empty() {
                 self.encode_boundary_events(
                     before,
@@ -2575,6 +2621,7 @@ impl GeometryView {
                         clear_depth: index == 0,
                         viewport: request.viewport,
                         scissor: request.viewport,
+                        prelude,
                     },
                     segment,
                     ordered_blends,
@@ -2594,6 +2641,7 @@ impl GeometryView {
                 clear_depth: false,
                 viewport: request.viewport,
                 scissor: request.viewport,
+                prelude: None,
             },
             request.projected,
         )?;
@@ -2617,6 +2665,8 @@ impl GeometryView {
             shadows,
             4096,
         )?;
+        // The workers finish the scene so far while the rest is recorded.
+        encoder.pass_boundary()?;
         let (continued_view, continued_source) = if !multisampled {
             (
                 view,
@@ -2631,10 +2681,46 @@ impl GeometryView {
                 _ => (msaa_view, &self.blend_sources.msaa),
             }
         };
-        if split {
-            // Map admission appends a stencil-clear object after the shadow
-            // prefix. It writes alpha 128 before later actor geometry,
-            // regardless of whether any volume drew.
+        // Map admission appends a stencil-clear object after the shadow
+        // prefix. It writes alpha 128 before later actor geometry, regardless
+        // of whether any volume drew.
+        let draw_alpha128 =
+            |pass: &mut wgpu::RenderPass<'_>| self.shadow_colour.clear_alpha128(pass);
+        let post_shadow = if split || persistence_at.is_some() {
+            // The casters, after the resolve, into whichever slot the batches
+            // ended in. Depth is loaded, so they still occlude. At one sample
+            // the last batch already wrote `view`, so that is the slot.
+            let after_end = filter_order
+                .as_ref()
+                .map_or(submissions, |order| order.capture_at);
+            let after_start = if split {
+                resolve_at.unwrap_or(0).min(after_end)
+            } else {
+                first_end
+            };
+            let boundary = persistence_at.unwrap_or(after_end);
+            if boundary < after_start || boundary > after_end {
+                return Err(io::Error::other(
+                    "native persistence boundary falls outside the post-shadow, pre-filter scene span",
+                ));
+            }
+            Some((
+                after_end,
+                boundary,
+                light_segments(&mut light_events, after_start..boundary),
+            ))
+        } else {
+            None
+        };
+        // When the actors' span follows with nothing in between, the clear is
+        // its first draw.
+        let alpha128_first = split
+            && post_shadow.as_ref().is_some_and(|(_, _, segments)| {
+                segments
+                    .first()
+                    .is_some_and(|(segment, before)| before.is_empty() && !segment.is_empty())
+            });
+        if split && !alpha128_first {
             let mut pass = encoder.timed_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("native post-shadow alpha clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -2665,25 +2751,13 @@ impl GeometryView {
             }
             self.shadow_colour.clear_alpha128(&mut pass);
         }
-        if split || persistence_at.is_some() {
-            // The casters, after the resolve, into whichever slot the batches
-            // ended in. Depth is loaded, so they still occlude. At one sample
-            // the last batch already wrote `view`, so that is the slot.
-            let after_end = filter_order
-                .as_ref()
-                .map_or(submissions, |order| order.capture_at);
-            let after_start = if split {
-                resolve_at.unwrap_or(0).min(after_end)
-            } else {
-                first_end
-            };
-            let boundary = persistence_at.unwrap_or(after_end);
-            if boundary < after_start || boundary > after_end {
-                return Err(io::Error::other(
-                    "native persistence boundary falls outside the post-shadow, pre-filter scene span",
-                ));
-            }
-            for (segment, before) in light_segments(&mut light_events, after_start..boundary) {
+        if let Some((after_end, boundary, segments)) = post_shadow {
+            for (index, (segment, mut before)) in segments.into_iter().enumerate() {
+                let prelude = if index == 0 && alpha128_first {
+                    Some(&draw_alpha128 as &dyn Fn(&mut wgpu::RenderPass<'_>))
+                } else {
+                    prepare_first(&mut before, &segment)
+                };
                 if !before.is_empty() {
                     self.encode_boundary_events(
                         before,
@@ -2712,6 +2786,7 @@ impl GeometryView {
                             clear_depth: false,
                             viewport: request.viewport,
                             scissor: request.viewport,
+                            prelude,
                         },
                         segment,
                         ordered_blends,
@@ -2738,7 +2813,9 @@ impl GeometryView {
                     .map_err(io::Error::other)?;
             }
             if boundary < after_end {
-                for (segment, before) in light_segments(&mut light_events, boundary..after_end) {
+                for (segment, mut before) in light_segments(&mut light_events, boundary..after_end)
+                {
+                    let prelude = prepare_first(&mut before, &segment);
                     if !before.is_empty() {
                         self.encode_boundary_events(
                             before,
@@ -2767,6 +2844,7 @@ impl GeometryView {
                                 clear_depth: false,
                                 viewport: request.viewport,
                                 scissor: request.viewport,
+                                prelude,
                             },
                             segment,
                             ordered_blends,
@@ -2819,6 +2897,7 @@ impl GeometryView {
                                 clear_depth: false,
                                 viewport: request.viewport,
                                 scissor: request.viewport,
+                                prelude: None,
                             },
                             range.clone(),
                             ordered_blends,
@@ -2893,6 +2972,9 @@ impl GeometryView {
             }
         }
 
+        // The workers take the scene so far; the light, flare and portrait
+        // passes after it finish on this thread.
+        encoder.pass_boundary()?;
         let before = light_flush(&mut light_events, usize::MAX);
         {
             self.encode_boundary_events(
@@ -2923,7 +3005,7 @@ impl GeometryView {
         if filter_before_bustup {
             let continuation = multisampled.then_some(continued_view);
             self.gpu_timing.borrow_mut().end(&mut encoder, gpu_sample);
-            let world = encoder.finish()?;
+            let world = encoder.finish(&self.scene_finish)?;
             if crate::dof_pass::coalesce_submit_by_environment() {
                 // Finish and submit world + DoF before portrait preparation:
                 // later portrait writes must not replace scene resources that
@@ -2939,8 +3021,11 @@ impl GeometryView {
                 queue.submit(world);
                 self.run_depth_of_field(device, queue, request, continuation, None)?;
             }
-            encoder =
-                crate::scene_pass::encoder::OrderedSceneEncoder::new(device, "scene_portrait");
+            encoder = crate::scene_pass::encoder::OrderedSceneEncoder::new(
+                device,
+                "scene_portrait",
+                &self.scene_finish,
+            );
             gpu_sample = self.gpu_timing.borrow_mut().begin(
                 device,
                 queue,
@@ -3012,6 +3097,7 @@ impl GeometryView {
                     clear_depth: portrait_index == 0,
                     viewport: portrait_viewport,
                     scissor,
+                    prelude: None,
                 },
                 draw.slot,
                 ordered_blends,
@@ -3031,7 +3117,7 @@ impl GeometryView {
             now
         });
         self.gpu_timing.borrow_mut().end(&mut encoder, gpu_sample);
-        let command = encoder.finish()?;
+        let command = encoder.finish(&self.scene_finish)?;
         let submit_started = finish_started.map(|start| {
             let now = std::time::Instant::now();
             scene_cost.finish = now.duration_since(start).as_secs_f64() * 1000.0;

@@ -593,6 +593,108 @@ fn a_posed_visibility_is_ignored_without_the_render_gate() -> io::Result<()> {
     Ok(())
 }
 
+fn row(
+    value: Option<f32>,
+    hidden_40: bool,
+    gated_renderer: bool,
+) -> lycoris_engine::background::ObjectVisibilityRow {
+    lycoris_engine::background::ObjectVisibilityRow {
+        value,
+        hidden_40,
+        gated_renderer,
+    }
+}
+
+fn tree_offset(package: &[u8]) -> io::Result<usize> {
+    let segments = chain::segments(package, 64)?;
+    segments
+        .iter()
+        .find(|segment| segment.magic == *b"FSS\0")
+        .map(|segment| segment.offset)
+        .ok_or_else(|| other("fixture has no tree"))
+}
+
+#[test]
+fn object_visibility_shows_a_gated_node_the_file_hides() -> io::Result<()> {
+    let nodes = [
+        NodeSpec::new("treasure02x", 0.0),
+        NodeSpec::new("treasure01", 1.0),
+    ];
+    let options = BuildOptions::default();
+    let package = build_package(&nodes)?;
+    let segments = chain::segments(&package, 64)?;
+    let stored = scene::build_package(&package, &segments, &options)?;
+    assert_eq!(stored.hidden_at_spawn.len(), 1);
+
+    let mut pose = ScenePose::stored();
+    let rows = [row(Some(1.0), false, true), row(None, false, true)];
+    assert!(pose.apply_object_visibility(tree_offset(&package)?, 2, &rows)?);
+    assert_eq!(pose.node(0).visibility, Some(1.0));
+    assert!(!pose.node(0).hidden_6c_40);
+    assert_eq!(pose.node(1).visibility, None);
+
+    let prepared = scene::build_package_posed(&package, &segments, &options, &pose)?;
+    assert!(prepared.hidden_at_spawn.is_empty());
+    assert_eq!(prepared.list.items.len(), 2);
+    assert_eq!(prepared.raised_by_pose.len(), 1);
+    assert_eq!(prepared.raised_by_pose[0].0, 0);
+    Ok(())
+}
+
+#[test]
+fn object_visibility_bit_hides_an_ungated_node() -> io::Result<()> {
+    let nodes = [NodeSpec {
+        render_flags: 0,
+        ..NodeSpec::new("lid", 1.0)
+    }];
+    let options = BuildOptions::default();
+    let package = build_package(&nodes)?;
+    let segments = chain::segments(&package, 64)?;
+    let offset = tree_offset(&package)?;
+
+    let mut hidden = ScenePose::stored();
+    assert!(hidden.apply_object_visibility(offset, 1, &[row(Some(0.0), true, false)])?);
+    assert!(hidden.node(0).hidden_6c_40);
+    let prepared = scene::build_package_posed(&package, &segments, &options, &hidden)?;
+    assert!(prepared.list.items.is_empty());
+    assert_eq!(prepared.hidden_at_spawn.len(), 1);
+
+    // A gated renderer takes no bit 0x40 from its row.
+    let mut gated = ScenePose::stored();
+    assert!(gated.apply_object_visibility(offset, 1, &[row(Some(0.0), true, true)])?);
+    assert!(!gated.node(0).hidden_6c_40);
+    let prepared = scene::build_package_posed(&package, &segments, &options, &gated)?;
+    assert_eq!(prepared.list.items.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn object_visibility_without_changes_keeps_the_pose() -> io::Result<()> {
+    let package = build_package(&[NodeSpec::new("door", 1.0)])?;
+    let offset = tree_offset(&package)?;
+    let mut pose = ScenePose::stored();
+    assert!(!pose.apply_object_visibility(offset, 1, &[row(None, false, false)])?);
+    assert!(pose.is_stored());
+    // A hidden gated renderer changes nothing either: its visibility decides.
+    assert!(!pose.apply_object_visibility(offset, 1, &[row(None, true, true)])?);
+    assert!(pose.is_stored());
+    Ok(())
+}
+
+#[test]
+fn object_visibility_refuses_another_tree() -> io::Result<()> {
+    let package = build_package(&[NodeSpec::new("door", 1.0)])?;
+    let offset = tree_offset(&package)?;
+    let mut pose = ScenePose::stored();
+    assert!(pose.apply_object_visibility(offset, 1, &[row(Some(0.0), true, false)])?);
+    let other = pose.apply_object_visibility(offset + 1, 1, &[row(Some(1.0), false, false)]);
+    assert!(other.is_err());
+    // More rows than the tree has objects are refused too.
+    let rows = [row(None, false, false), row(None, false, false)];
+    assert!(pose.apply_object_visibility(offset, 1, &rows).is_err());
+    Ok(())
+}
+
 #[test]
 fn a_colour_and_alpha_rate_scale_the_colour_sum_and_move_the_bucket() -> io::Result<()> {
     let nodes = [NodeSpec::new("plane", 1.0)];

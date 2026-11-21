@@ -135,7 +135,7 @@ fn lifetime_tail(
         !world
             .diagnostics()
             .iter()
-            .any(|row| row.code == "accuracy.preview.fallback")
+            .any(|row| row.code == "runtime.fallback")
     );
     Ok(rows)
 }
@@ -322,7 +322,7 @@ fn battle_action_vibration_uses_loaded_member_and_retires_with_character() -> io
             !world
                 .diagnostics()
                 .iter()
-                .any(|row| row.code == "accuracy.preview.fallback")
+                .any(|row| row.code == "runtime.fallback")
         );
     }
     Ok(())

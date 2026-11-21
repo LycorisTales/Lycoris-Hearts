@@ -121,6 +121,76 @@ mod tests {
         assert_eq!((acquisition.money, acquisition.experience), (20, 30));
     }
     #[test]
+    fn must_drop_rows_roll_the_growth_rate_and_enemies_draw_a_count() {
+        let bytes = table_bytes();
+        let table = ItemParameters::parse(&bytes, 40).unwrap();
+        let deleted = |character: u32, rate: u8| DeletedRewardCharacter {
+            identity: identity(character),
+            team: 1,
+            live: false,
+            attached: true,
+            money: 0,
+            experience: 0,
+            normal_item: 0,
+            normal_drop_rate: rate,
+            status2_luck: 0,
+            stolen_item: false,
+            drops: vec![DropSlot {
+                item: 1,
+                count: 3,
+                flags: 6,
+            }],
+        };
+        // An enemy's growth row at rate 0 is never kept, but the roll is drawn.
+        let mut random = EngineRandom::from_seed(5);
+        let mut expected = random.clone();
+        expected.draw_modulo(100);
+        let mut acquisition = Acquisition::default();
+        acquisition
+            .character_deleted(&deleted(1000, 0), &table, &mut random)
+            .unwrap();
+        assert!(acquisition.drops.is_empty());
+        assert_eq!(random, expected);
+        // At rate 100 an enemy keeps it, with Random(count) + 1 of the item.
+        let mut random = EngineRandom::from_seed(5);
+        let mut expected = random.clone();
+        expected.draw_modulo(100);
+        let count = expected.draw_modulo(3) + 1;
+        let mut acquisition = Acquisition::default();
+        acquisition
+            .character_deleted(&deleted(1000, 100), &table, &mut random)
+            .unwrap();
+        assert_eq!(
+            acquisition.drops,
+            [DroppedItem {
+                item: 1,
+                count: count as u8,
+                flags: 0,
+                source: 1000
+            }]
+        );
+        assert_eq!(random, expected);
+        // A person rolls the same way but keeps the authored count.
+        let mut random = EngineRandom::from_seed(5);
+        let mut expected = random.clone();
+        expected.draw_modulo(100);
+        let mut acquisition = Acquisition::default();
+        acquisition
+            .character_deleted(&deleted(45, 100), &table, &mut random)
+            .unwrap();
+        assert_eq!(acquisition.drops[0].count, 3);
+        assert_eq!(acquisition.drops[0].source, 45);
+        assert_eq!(random, expected);
+        // A positive item revision doubles the rate: 50 always passes.
+        let mut random = EngineRandom::from_seed(5);
+        let mut acquisition = Acquisition::default();
+        acquisition.revisions.item = 1;
+        acquisition
+            .character_deleted(&deleted(1000, 50), &table, &mut random)
+            .unwrap();
+        assert_eq!(acquisition.drops.len(), 1);
+    }
+    #[test]
     fn losing_results_do_not_settle_inventory_money_or_progress() {
         let bytes = table_bytes();
         let table = ItemParameters::parse(&bytes, 40).unwrap();
@@ -183,6 +253,39 @@ mod tests {
         assert_eq!(acquisition.drops[0].item, 2);
         assert_eq!(acquisition.drops[1].flags, 3);
         assert_eq!(acquisition.obtained_drop_count, 1);
+    }
+    #[test]
+    fn without_an_overflow_the_drops_keep_the_first_sort_order() {
+        let bytes = table_bytes();
+        let table = ItemParameters::parse(&bytes, 40).unwrap();
+        let flags = EventFlags::from_words([0; 256]);
+        let inventory = empty_inventory();
+        let mut acquisition = Acquisition::default();
+        // Item 2 is individual, so the two drops stay separate rows with
+        // equal keys.
+        acquisition.add_dropped_item(2, 1, 45, &table).unwrap();
+        acquisition.add_dropped_item(2, 1, 50, &table).unwrap();
+        let input = SettlementInput {
+            result_word: 0x100,
+            hero: 1,
+            party_money: 0,
+            weapon_skill_points: [0; 4],
+            party_inventory: &inventory,
+            participants: &[],
+            declared_personal_luck: &[],
+            flags: &flags,
+            item_table: &table,
+            hero_thresholds: None,
+            force_volty: false,
+        };
+        acquisition
+            .liquidate(&input, &mut EngineRandom::from_seed(1))
+            .unwrap();
+        // Only an overflow sorts the list again, so the single sort's
+        // exchange of the equal rows stands.
+        let sources: Vec<_> = acquisition.drops.iter().map(|row| row.source).collect();
+        assert_eq!(sources, [50, 45]);
+        assert_eq!(acquisition.obtained_drop_count, 2);
     }
     #[test]
     fn equal_drop_keys_exchange_the_complete_row() {
@@ -887,12 +990,25 @@ impl Acquisition {
                 continue;
             }
             if must_drop(slot.item, table)? {
-                self.add_dropped_item(
-                    slot.item,
-                    i32::from(slot.count),
-                    deleted.identity.character as u16,
-                    table,
-                )?;
+                // Growth items roll against the same doubled rate as normal
+                // drops, with no person or stolen gate. A kept row from an
+                // enemy (id >= 0x131) holds Random(count) + 1 of the item; a
+                // person's keeps the authored count.
+                let rate = u32::from(deleted.normal_drop_rate)
+                    * if self.revisions.item > 0 { 2 } else { 1 };
+                if random.draw_modulo(100) < rate {
+                    let count = if deleted.identity.character >= 305 {
+                        random.draw_modulo(u32::from(slot.count)) + 1
+                    } else {
+                        u32::from(slot.count)
+                    };
+                    self.add_dropped_item(
+                        slot.item,
+                        count as i32,
+                        deleted.identity.character as u16,
+                        table,
+                    )?;
+                }
             } else if deleted.identity.character >= 305 && !deleted.stolen_item {
                 // A person (id < 0x131) or a stolen-from dropper returns
                 // before any draw. Otherwise the u8 drop rate doubles while
@@ -1040,6 +1156,9 @@ impl Acquisition {
         staged.sort_drops();
         let mut inventory = input.party_inventory.clone();
         let initial_count = staged.drops.len();
+        // Set by a row that did not fit: a whole row, or a part whose
+        // remainder row was appended.
+        let mut overflowed = false;
         for index in 0..initial_count {
             let row = staged.drops[index];
             let remaining = inventory.set_possession_item(
@@ -1052,6 +1171,7 @@ impl Acquisition {
             }
             let leftover = remaining.unsigned_abs();
             if leftover == u32::from(row.count) {
+                overflowed = true;
                 staged.drops[index].flags |= 1;
                 let individual =
                     input.item_table.record(u32::from(row.item))?.bytes()[0x16] & 0x10 != 0;
@@ -1063,6 +1183,7 @@ impl Acquisition {
             } else {
                 staged.drops[index].count = u32::from(row.count).saturating_sub(leftover) as u8;
                 if staged.drops.len() < MAX_DROPS {
+                    overflowed = true;
                     staged.drops.push(DroppedItem {
                         item: row.item,
                         count: leftover.min(255) as u8,
@@ -1072,12 +1193,18 @@ impl Acquisition {
                 }
             }
         }
-        staged.sort_drops();
-        staged.obtained_drop_count = staged
-            .drops
-            .iter()
-            .take_while(|entry| entry.flags & 1 == 0)
-            .count();
+        // Only an overflow sorts again and recounts; otherwise every row is
+        // obtained and the first sort's order stands (the sort exchanges
+        // equal keys, so a second pass would reorder equal rows).
+        staged.obtained_drop_count = initial_count;
+        if overflowed {
+            staged.sort_drops();
+            staged.obtained_drop_count = staged
+                .drops
+                .iter()
+                .take_while(|entry| entry.flags & 1 == 0)
+                .count();
+        }
         output.updates.push(RewardUpdate::Inventory {
             character: input.hero,
             inventory: Box::new(inventory),

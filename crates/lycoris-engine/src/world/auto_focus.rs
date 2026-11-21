@@ -503,56 +503,34 @@ pub fn request_depth(
     Some(largest)
 }
 
-/// The kicker's culling inputs for map objects this Run.
-struct MapCulling {
-    planes: lycoris_core::frustum::FrustumPlanes,
-    camera: super::occlusion::OcclusionCamera,
-    listed: Vec<super::occlusion::ListedOccluder>,
-    nearest: f32,
-}
-
-impl MapCulling {
-    /// View-frustum culling (the authored FPS sphere through the object's
-    /// world, as `cull_character_meshes` tests a character mesh), then
-    /// occlusion culling for a sphere the frustum kept. A sphere whose
-    /// arithmetic fails is kept, as the clip-out walk keeps it.
-    fn culled(&self, world: &crate::dynamics::Matrix, mesh: &DepthMesh) -> bool {
-        use lycoris_core::frustum::SphereFrustumClass;
-        let Ok((centre, radius)) =
-            lycoris_core::frustum::world_sphere(world, mesh.authored_centre, mesh.authored_radius)
-        else {
-            return false;
-        };
-        match self.planes.classify_sphere(centre, radius) {
-            Ok(SphereFrustumClass::Outside) => true,
-            Ok(_) => {
-                super::occlusion::hidden(&self.listed, self.nearest, &self.camera, centre, radius)
-            }
-            Err(_) => false,
-        }
-    }
-}
-
-/// The object's hidden bit (0x40) from the slot's background visibility
-/// requests in order (a name prefix, `with_child` reaching the subtree),
-/// hidden when the last value that reached the object is below 0.5.
-fn map_node_hidden(
-    visibility: &crate::background::BackgroundVisibility,
-    slot: usize,
+/// A map mesh's hidden bit (0x40) from its map's first tree; only that
+/// tree's meshes are its objects. A tree that cannot answer keeps the mesh.
+fn map_mesh_hidden(
+    tree: &crate::background::VisibilityTree,
+    inputs: &crate::background::VisibilityInputs,
+    state: &crate::background::ObjectVisibility,
+    map: u32,
     mesh: &DepthMesh,
 ) -> bool {
-    let mut value = None;
-    for request in visibility.ops() {
-        if usize::from(request.slot) != slot {
-            continue;
-        }
-        if request.matches(&mesh.name)
-            || (request.with_children && mesh.lineage.iter().any(|name| request.matches(name)))
-        {
-            value = Some(request.value);
-        }
-    }
-    value.is_some_and(|value| value < 0.5)
+    mesh.tree == 0
+        && matches!(
+            tree.hidden_40(mesh.local, false, inputs, state, map),
+            Ok(true)
+        )
+}
+
+/// A first-tree mesh carrying bit 0x08: the tree's LOD state, or its
+/// creation bits before the tree has run.
+fn map_mesh_lod_hidden(
+    state: Option<&crate::lod::LodMembers>,
+    tree: &crate::background::VisibilityTree,
+    mesh: &DepthMesh,
+) -> bool {
+    mesh.tree == 0
+        && state.map_or_else(
+            || crate::lod::initially_hidden(tree.lod_groups(), mesh.local),
+            |state| state.hidden(mesh.local),
+        )
 }
 
 /// The published wave modifier grids of the mesh's SPF source.
@@ -624,7 +602,9 @@ impl super::World {
             return surfaces;
         }
         let mut carry = CarryState::default();
-        let culling = self.auto_focus_map_culling(assets);
+        // The kicker's culling, which the port does not run for every map
+        // object otherwise.
+        let culling = self.object_culling(assets);
         self.auto_focus_map_surfaces(assets, blocks, culling.as_ref(), &mut carry, &mut surfaces);
         self.auto_focus_actor_surfaces(assets, blocks, &mut carry, &mut surfaces);
         self.auto_focus_particle_surfaces(
@@ -656,46 +636,6 @@ impl super::World {
         }
     }
 
-    /// The kicker's culling for map objects, which the port does not run
-    /// for them otherwise: the view frustum's planes (the frame's camera
-    /// matrix planes as `clip_out_planes`) and the occluder list (built over
-    /// every attached tree's occluders in slot order).
-    fn auto_focus_map_culling(
-        &mut self,
-        assets: &mut dyn super::EventAssets,
-    ) -> Option<MapCulling> {
-        let planes = self.clip_out_planes()?;
-        let frame = self.camera_system.frame?;
-        let shift = self.map.root_position_before_animation();
-        let maps: Vec<(usize, u32)> = self
-            .map
-            .slots
-            .slots()
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, entry)| entry.resource.map(|resource| (slot, resource.map)))
-            .collect();
-        let mut occluders = Vec::new();
-        for (slot, map) in maps {
-            if let Ok(Some(package)) = assets.map_scene_package(map) {
-                super::occlusion::tree_occluders(
-                    &package,
-                    shift.filter(|_| slot == 0),
-                    &mut occluders,
-                );
-            }
-        }
-        let (low, high) = self.shown_window(frame.viewport_290, frame.viewport_2a0);
-        let camera = super::occlusion::OcclusionCamera::new(&frame.world, low, high, frame.scale_x);
-        let (listed, nearest) = super::occlusion::make_occluder_list(&occluders, &camera);
-        Some(MapCulling {
-            planes,
-            camera,
-            listed,
-            nearest,
-        })
-    }
-
     /// Every attached map tree's mesh nodes (attaching hands every slot to the
     /// object manager). The displayed map's first tree takes the
     /// provider's animated node worlds, its background manager's alphas,
@@ -705,7 +645,7 @@ impl super::World {
         &mut self,
         assets: &mut dyn super::EventAssets,
         blocks: &[BlockBounds],
-        culling: Option<&MapCulling>,
+        culling: Option<&super::occlusion::ObjectCulling>,
         carry: &mut CarryState,
         out: &mut Vec<Surface>,
     ) {
@@ -718,29 +658,36 @@ impl super::World {
             .enumerate()
             .filter_map(|(slot, entry)| entry.resource.map(|resource| (slot, resource.map)))
             .collect();
+        let slot0 = self.slot0_tree_for_reading(assets).ok().flatten();
         for (slot, map) in maps {
             let Some(model) = self.auto_focus_model(assets, DepthSource::Map(map)) else {
                 continue;
             };
+            // Bit 0x40 of each object of the map's first tree; slot 0's tree
+            // reads this Run's animation and rates.
+            let visibility = match &slot0 {
+                Some((tree_map, tree)) if slot == 0 && *tree_map == map => {
+                    let reads_animation = tree.objects().iter().any(|object| object.gated)
+                        || self
+                            .object_visibility_rates(map)
+                            .iter()
+                            .any(Option::is_some);
+                    let inputs = if reads_animation {
+                        self.visibility_inputs(assets, map).unwrap_or_default()
+                    } else {
+                        crate::background::VisibilityInputs::default()
+                    };
+                    Some((std::sync::Arc::clone(tree), inputs))
+                }
+                _ => assets
+                    .background_visibility_tree(map)
+                    .ok()
+                    .flatten()
+                    .map(|tree| (tree, crate::background::VisibilityInputs::default())),
+            };
             let displayed = self.map.displayed == Some(map);
             let animated = if displayed {
-                // A copy of the pose state: the query must not move the map's
-                // own retained channels.
-                let mut scratch = self.map.background_pose.clone();
-                let frame = self.map.animation.evaluated_frame();
-                match self.map.background_phase() {
-                    Ok(day) => assets
-                        .background_node_worlds(
-                            map,
-                            frame,
-                            day,
-                            &self.map.object_animation.frames,
-                            &mut scratch,
-                        )
-                        .ok()
-                        .flatten(),
-                    Err(_) => None,
-                }
+                self.map_tree0_node_worlds(assets, map)
             } else {
                 None
             };
@@ -749,14 +696,10 @@ impl super::World {
             // the displayed map's first tree.
             let display = &self.map.object_display;
             let managed = displayed && display.pack.as_ref().is_some_and(|pack| pack.map == map);
-            let (alphas, rates, waves) = if managed {
-                (
-                    display.alphas(),
-                    display.object_rates(),
-                    display.wave_rows(),
-                )
+            let (alphas, waves) = if managed {
+                (display.alphas(), display.wave_rows())
             } else {
-                (Vec::new(), Vec::new(), Vec::new())
+                (Vec::new(), Vec::new())
             };
             let shift = shift.filter(|_| slot == 0);
             let animated_world = |node: u32, tree: u32| {
@@ -775,18 +718,20 @@ impl super::World {
                 ) {
                     continue;
                 }
-                // Background visibility requests and the background
-                // manager's visibility rows (a visibility animation arms the
-                // 0x20 gate; the renderer keeps 0x40 below 0.5).
-                let managed_tree = managed && mesh.tree == 0;
-                let rate_hidden = managed_tree
-                    && rates.iter().any(|rate| {
-                        rate.node == mesh.local as usize
-                            && rate.visibility.is_some_and(|value| value < 0.5)
-                    });
-                if rate_hidden || map_node_hidden(&self.map.visibility, slot, mesh) {
+                // Bit 0x40 from the tree's writes, seeds, animation and rates.
+                if visibility.as_ref().is_some_and(|(tree, inputs)| {
+                    map_mesh_hidden(tree, inputs, &self.map.object_visibility, map, mesh)
+                }) {
                     continue;
                 }
+                // Bit 0x08 of an unselected LOD level.
+                if visibility
+                    .as_ref()
+                    .is_some_and(|(tree, _)| map_mesh_lod_hidden(self.lod_state(map), tree, mesh))
+                {
+                    continue;
+                }
+                let managed_tree = managed && mesh.tree == 0;
                 // Transparency bucket 8 or 11: painted after the store.
                 if mesh.after_store {
                     continue;
@@ -808,7 +753,9 @@ impl super::World {
                     }
                 };
                 // Frustum and occlusion culling set the culled bit (0x10).
-                if culling.is_some_and(|culling| culling.culled(&world, mesh)) {
+                if culling.is_some_and(|culling| {
+                    culling.culled(&world, mesh.authored_centre, mesh.authored_radius)
+                }) {
                     continue;
                 }
                 // A colour-rate alpha below 1 extends the transparency, and
@@ -934,10 +881,7 @@ impl super::World {
                 continue;
             };
             let specified_camera = actor.specified_camera.is_some();
-            let waves = actor
-                .waves
-                .as_ref()
-                .map_or_else(Vec::new, |waves| waves.rows());
+            let waves = self.actors.wave_rows(id);
             // Per mesh: culled by the last frustum/occlusion culling (the
             // clip-out list's bits), and VU 0x0F.y from the object's
             // combined colour-rate alpha.
@@ -1068,7 +1012,7 @@ impl super::World {
         if auto_focus.enabled {
             self.note_once(
                 "session.camera.autofocus_depth_partial",
-                "auto focus sets the focus distance from a Z readback; this session casts the focus pixels against the attached maps' and the drawn characters' meshes and the sprite and strip particle engines painted before the store (depth mask, face culling, alpha test, waves, fades, culling and visibility as the game draws them); morph targets, palette and texture animation, map SAF visibility tracks, LOD selection, tail effects and one-pixel point and line particles are not in the query, and the store's place in the list-7 depth sort is not known".to_owned(),
+                "auto focus sets the focus distance from a Z readback; this session casts the focus pixels against the attached maps' and the drawn characters' meshes and the sprite and strip particle engines painted before the store (depth mask, face culling, alpha test, waves, fades, culling and visibility as the game draws them); morph targets, palette and texture animation, tail effects and one-pixel point and line particles are not in the query, and the store's place in the list-7 depth sort is not known".to_owned(),
                 None,
             );
         }

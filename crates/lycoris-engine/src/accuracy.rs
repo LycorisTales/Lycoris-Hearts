@@ -49,7 +49,7 @@ impl UnsupportedBehavior {
 
 impl fmt::Display for UnsupportedBehavior {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "accuracy stop [{}] tick {}", self.finding, self.tick)?;
+        write!(f, "runtime stop [{}] tick {}", self.finding, self.tick)?;
         if let Some(opcode) = self.opcode {
             write!(f, " opcode {opcode:#04x}")?;
         }
@@ -105,7 +105,7 @@ impl PreviewLimitations {
             return Ok(None);
         }
         Ok(Some(format!(
-            "accuracy limitation mode=preview code={} tick={} map={map:?} opcode={:?} offset={:?} slot={:?} script={:?} count={} counter_scope={} reason={} continuation={} qualification=preview-fallback-not-engine-accurate",
+            "runtime fallback code={} tick={} map={map:?} opcode={:?} offset={:?} slot={:?} script={:?} count={} counter_scope={} reason={} continuation={}",
             fault.finding,
             fault.tick,
             fault.opcode,

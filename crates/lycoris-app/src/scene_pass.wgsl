@@ -37,7 +37,9 @@ const FLAG_PREMULTIPLY: u32 = 2u;
 const FLAG_ALPHA_TEST: u32 = 4u;
 
 const FLAG_FOGGED: u32 = 8u;
-// The sphere-map reflection shader, second-pass selector 8.
+// The sphere-map reflection shaders, second-pass selectors 22 and 28. The
+// object-eye one (22) carries its object's world origin in `island.xyz` with
+// `island.w` = 1; the vertex-eye one (28) leaves those lanes zero.
 const FLAG_SPHERE_MAP: u32 = 16u;
 // Add truncates its source contribution before ONE+ONE blending.
 const FLAG_GS_ADD_TRUNCATE: u32 = 32u;
@@ -52,8 +54,8 @@ const FLAG_FRAMEBUFFER_ALPHA: u32 = 256u;
 // projected position in the frame captured before bucket 8. The bound image is that
 // capture at target resolution, so the texel is its pixel under the fragment.
 const FLAG_SCREEN_CAPTURE: u32 = 512u;
-// TEST_1 DATE=1, DATM=1 (destination-alpha mode 2, node flag 0x400): a
-// pixel is drawn only where the
+// TEST_1 DATE=1, DATM=1 (destination-alpha mode 2: mesh node flag 0x400, or a
+// projected shadow node with its force-alpha byte set): a pixel is drawn only where the
 // destination alpha byte's bit 7 is set. The host reads that byte from the
 // destination snapshot captured before this record's layer.
 const FLAG_DESTINATION_ALPHA_TEST: u32 = 1024u;
@@ -108,7 +110,7 @@ struct VertexOutput {
     // primitive in screen space, exactly as it walks RGBA, and never divides it
     // by Q. The value emitted per vertex is already the whole byte FTOI4 left.
     @location(3) @interpolate(linear) fog: f32,
-    // Selector 8 emits raw (S,T,Q) and the GS walks all three in screen space
+    // The sphere map emits raw (S,T,Q) and the GS walks all three in screen space
     // before dividing ST by Q. Keeping this separate prevents clip.w's ordinary
     // perspective interpolation from replacing the sphere shader's own Q.
     // Centroid for the same reason as `uv`.
@@ -118,10 +120,10 @@ struct VertexOutput {
     // alpha test can find the native pixel a fragment belongs to. Location 6
     // is the ordered-Alpha collector's.
     @location(7) @interpolate(linear) ndc: vec2<f32>,
-    // The UV's distances to its island's lowest and highest u, then v. They
-    // are the same island's at every corner, so walked exactly as `uv` is,
-    // uv - x, uv + y (and z, w for v) stay that island's edges at any pixel.
-    @location(8) @interpolate(perspective, centroid) island: vec4<f32>,
+    // The UV island's lowest and highest u, then v. Every corner of a
+    // triangle carries the same box and it is read flat, so an island edge on
+    // a texel boundary stays exactly on it at every pixel.
+    @location(8) @interpolate(flat) island: vec4<f32>,
 }
 
 @vertex
@@ -188,7 +190,11 @@ fn vs_main(
         // guards only define malformed zero-length inputs and the exact
         // projection pole.
         let n = normal_world / max(length(normal_world), 1e-12);
-        let to_eye = camera.eye_world.xyz - point;
+        // The object-eye shader reflects one direction for the whole record,
+        // from the object's origin to the eye; the vertex-eye shader the
+        // direction from this vertex.
+        let eye_from = select(point, island.xyz, island.w != 0.0);
+        let to_eye = camera.eye_world.xyz - eye_from;
         let w = to_eye / max(length(to_eye), 1e-12);
         let r = 2.0 * dot(n, w) * n - w;
         let q = sqrt(max(8.0 * (1.0 - r.y), 1e-12));
@@ -206,8 +212,11 @@ fn vs_main(
     //   MINIi.w vf18, vf18, 255.0
     //   MAXx.w  vf18, vf18, 0.0
     //   FTOI4   -> the GS reads bits 4..11, so the 16 divides straight out.
-    // A non-positive w never reaches the raster (near_clip rejected it); the
-    // clamp below keeps the lane defined rather than propagating an infinity.
+    // A non-positive w reaches the raster only in a scissoring mesh's
+    // near-crossing triangle. That corner keeps fog 255, as the polygonizer
+    // gives a vertex behind the eye, and its ndc above is a placeholder (0, 0);
+    // the clamp below keeps the lane defined rather than propagating an
+    // infinity.
     output.fog = 255.0;
     if (flags & FLAG_FOGGED) != 0u && camera.fog.z != 0.0 && output.clip.w > 0.0 {
         output.fog = floor(clamp(camera.fog.x + camera.fog.y / output.clip.w, 0.0, GS_MAX));
@@ -237,9 +246,15 @@ fn resolved_texture_coordinate(input: VertexOutput) -> vec2<f32> {
         // and so for every tap that does not reach an edge texel's outer
         // half, the coordinate is unchanged.
         let size = vec2<f32>(textureDimensions(image));
-        let low = floor((input.uv - input.island.xz) * size) + 0.5;
-        let high = max(ceil((input.uv + input.island.yw) * size) - 0.5, low);
-        return clamp(input.uv * size, low, high) / size;
+        let first_cell = floor(input.island.xz * size);
+        let low = first_cell + 0.5;
+        let high = max(ceil(input.island.yw * size) - 0.5, low);
+        let position = input.uv * size;
+        // An axis on which the island lies inside one texel cell, such as a
+        // cap mapped to a single texel row, has no texels of its own: its
+        // taps blend the texels around that coordinate, unclamped.
+        let one_cell = first_cell == floor(input.island.yw * size);
+        return select(clamp(position, low, high), position, one_cell) / size;
     }
     return input.uv;
 }
@@ -263,11 +278,9 @@ fn shade_fragment(input: VertexOutput) -> vec4<f32> {
     let native = vec2((input.ndc.x * 0.5 + 0.5) * NATIVE_DRAW.x,
                       (0.5 - input.ndc.y * 0.5) * NATIVE_DRAW.y);
     let native_step = vec2(dpdx(native.x), dpdy(native.y));
-    // The mip level follows the unclamped coordinate. The island clamp snaps
-    // a tap to texel centres, and on an island edge that lies on a texel
-    // boundary interpolation noise flips the snap from pixel to pixel; its
-    // own derivatives would read that as a wide footprint and pull blurred
-    // texels from far outside the island into single pixels.
+    // The mip level follows the unclamped coordinate. The island clamp holds
+    // a tap still along an island's edge; its own derivatives would read that
+    // as no footprint and drop those pixels alone to the base level.
     let footprint = footprint_texture_coordinate(input);
     let footprint_dx = dpdx(footprint);
     let footprint_dy = dpdy(footprint);

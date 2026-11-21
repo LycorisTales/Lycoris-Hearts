@@ -417,6 +417,11 @@ impl World {
                         damage.visible = true;
                     }
                 }
+                if number == 0x10 {
+                    for icon in self.battle.presentation.status_icons.iter_mut().flatten() {
+                        icon.visible = true;
+                    }
+                }
             }
             4 => {
                 window.shown = false;
@@ -442,6 +447,11 @@ impl World {
                         .chain(self.battle.presentation.volty_damage.iter_mut())
                     {
                         damage.visible = false;
+                    }
+                }
+                if number == 0x10 {
+                    for icon in self.battle.presentation.status_icons.iter_mut().flatten() {
+                        icon.visible = false;
                     }
                 }
             }
@@ -1199,18 +1209,6 @@ impl World {
                     .start(0)?;
                 self.battle_presentation_se(assets, id, 0x65)?;
             }
-            ActionEffect::Revive { .. } => {
-                // Cure type 2; initialization selects authored motion 3 for
-                // this action revival.
-                self.battle_cure_effect_with_scripts(assets, interpreter, id, 2)?;
-                self.battle
-                    .presentation
-                    .colour_controllers
-                    .entry(id)
-                    .or_default()
-                    .start(2)?;
-            }
-            ActionEffect::ReviveFinished => {}
             _ => return Ok(false),
         }
         Ok(true)
@@ -1459,9 +1457,9 @@ impl World {
     }
 
     /// Analysis Ball, special effect SE 0x7B: message 0x3ED to window 0x15,
-    /// then window 4 Start, SetParam and FrameIn. Start's window init
-    /// finishes a showing banter line, which needs the script
-    /// owner; the effect flush hands in its interpreter when it has one.
+    /// then window 4 Start, SetParam and FrameIn. The window's own Init Run
+    /// later pauses the battle menu and finishes a showing banter line; the
+    /// FrameIn completes once the window has loaded.
     pub(super) fn battle_analyze_effect(
         &mut self,
         assets: &mut dyn EventAssets,

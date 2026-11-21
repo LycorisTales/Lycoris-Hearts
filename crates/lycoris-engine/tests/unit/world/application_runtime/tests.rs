@@ -862,6 +862,98 @@ fn camp_new_button_drops_the_same_run_direction() -> io::Result<()> {
     Ok(())
 }
 
+// After the exit fade ends the camp waits on black for the equipment return.
+// Its cursor and windows are gone by then, so a held stick moves nothing and
+// plays no cursor sound, and the stick no longer acts as the D-pad.
+#[test]
+fn camp_exit_reads_no_pad_while_the_black_holds() -> io::Result<()> {
+    let mut seed = crate::game_state::SessionSeed::blank(
+        GameBuild::Usa,
+        "camp-exit-hold".into(),
+        std::sync::Arc::from(vec![0u8; crate::game_state::ITEM_PARAMETER_BYTES]),
+    )?;
+    let ready = seed.ready_mut().unwrap();
+    ready.state.config.set_current_character(1);
+    let mut world = World::new_session(GameBuild::Usa, PlaybackPolicy::default());
+    world.install_session_seed(ready.clone());
+    assert!(world.game_mode.menu.start(3));
+    world.game_mode.stage = 3;
+    assert!(world.game_mode.menu.confirm());
+    assert!(world.game_mode.menu.start_status_party(2, 0));
+    world.application.stick_as_dpad = 1;
+    world.game_mode.menu.saved_pause_byte = Some(0);
+    let mut interpreter = Interpreter::new(
+        ready.state.flags.clone(),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let pad = |pressed| Ps2PadState {
+        connected: true,
+        pressed,
+        ..Default::default()
+    };
+    for _ in 0..9 {
+        world.run_application_mode(&mut interpreter, pad(0), 1.)?;
+    }
+    let down = crate::pad::DOWN;
+    let held = Ps2PadState {
+        connected: true,
+        held: down,
+        ..Default::default()
+    };
+    let cursor_sounds = |world: &World, from: usize| {
+        world.audio_requests[from..]
+            .iter()
+            .filter(|request| {
+                matches!(
+                    request.kind,
+                    super::super::audio::AudioRequestKind::SePlay { bank: 0, id: 0, .. }
+                )
+            })
+            .count()
+    };
+
+    // Before the exit the held stick moves the party cursor.
+    let mut open = world.clone();
+    let mut open_interpreter = Interpreter::new(
+        ready.state.flags.clone(),
+        crate::rng::EngineRandom::from_seed(1),
+    );
+    let sounds = open.audio_requests.len();
+    open.run_application_mode_with_repeat(&mut open_interpreter, held, down, down, 1.)?;
+    assert_eq!(open.game_mode.menu.status_party.unwrap().selected, 1);
+    assert_eq!(cursor_sounds(&open, sounds), 1);
+
+    assert_eq!(
+        world.run_application_mode(&mut interpreter, pad(crate::pad::TRIANGLE), 1.)?,
+        vec![ModeEffect::BeginExitFade]
+    );
+    world.game_mode.equipment_return_pending = true;
+    for _ in 0..64 {
+        if world.fade.get(0).is_none_or(|fade| fade.working() != 1) {
+            break;
+        }
+        world.fade.run(1.0, false)?;
+    }
+    assert_eq!(world.fade.get(0).map(|fade| fade.working()), Some(3));
+    let sounds = world.audio_requests.len();
+    for _ in 0..3 {
+        world.run_application_mode_with_repeat(&mut interpreter, held, down, down, 1.)?;
+        assert_eq!(world.game_mode.menu.exit_stage, 1);
+        assert!(world.game_mode.menu.active);
+        assert_eq!(world.game_mode.menu.saved_pause_byte, None);
+        assert_eq!(world.application.stick_as_dpad, 0);
+    }
+    assert_eq!(world.game_mode.menu.status_party.unwrap().selected, 0);
+    assert_eq!(cursor_sounds(&world, sounds), 0);
+
+    world.game_mode.equipment_return_pending = false;
+    world.run_application_mode_with_repeat(&mut interpreter, held, down, down, 1.)?;
+    assert_eq!(world.game_mode.menu.exit_stage, 2);
+    assert!(!world.game_mode.menu.active);
+    assert_eq!(cursor_sounds(&world, sounds), 0);
+    Ok(())
+}
+
 // The Link cursor moves from the pad's repeat word: a held Down moves on the
 // press, again on the 13th frame after it (delay 12) and then every fourth
 // frame (interval 3).

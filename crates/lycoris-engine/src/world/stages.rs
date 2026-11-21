@@ -1,4 +1,4 @@
-use super::{EventAssets, World, ground::AssetGround};
+use super::{EventAssets, World, fall_ground::PreparedFallGround, ground::AssetGround};
 use crate::{
     actors::{ACTOR_SLOTS, Actor, ActorId},
     animation_driver::AnimationDiagnostic,
@@ -49,18 +49,7 @@ mod ee_float {
 
     /// The word's EE value; exponent 255 is 2^128 times 1.mantissa.
     fn value(bits: u32) -> f64 {
-        let bits = operand(bits);
-        let exponent = ((bits >> 23) & 0xff) as i32;
-        let magnitude = if exponent == 0 {
-            0.0
-        } else {
-            f64::from((bits & 0x7f_ffff) | 0x80_0000) * 2f64.powi(exponent - 150)
-        };
-        if bits & SIGN != 0 {
-            -magnitude
-        } else {
-            magnitude
-        }
+        r5900::pattern_value(operand(bits))
     }
 
     /// An exact value stored as the EE does: truncated toward zero.
@@ -109,6 +98,8 @@ pub(super) struct CollisionFrame {
     /// Live config event flag 0 or 99 for the hero's door test.
     /// `None` reads the admitted save flags, as flag 220 below.
     pub(super) door_event: Option<bool>,
+    /// The selectable landscape groups the walk's casts open.
+    pub(super) enable: super::landscape_enable::WalkEnable,
 }
 
 impl World {
@@ -918,20 +909,29 @@ impl World {
             // the battle stage to its last floor position after display
             // restoration. Only attached terrain is refreshed: a map whose
             // slot was deleted has none (bind and capture use one resource).
+            let mut bound = false;
             if (self.field_active || battle)
                 && let Some(map) = self.map.data_resource().map(|resource| resource.map)
             {
                 self.bind_field_landscape(assets)?;
+                let rates = self.object_visibility_rates(map);
+                let view = crate::background::ObjectVisibilityView {
+                    requests: &self.map.visibility,
+                    landscape: &self.map.landscape_visibility,
+                    objects: &self.map.object_visibility,
+                    rates: &rates,
+                };
                 assets.update_field_landscape(
                     map,
                     self.map.animation.evaluated_frame(),
                     self.map.background_phase()?,
                     &self.map.object_animation.frames,
-                    &self.map.visibility,
-                    &self.map.landscape_visibility,
+                    view,
                 )?;
                 self.capture_field_landscape(assets)?;
+                bound = true;
             }
+            self.resolve_landscape_enable(assets, &mut frame.enable, bound)?;
             frame.actors = self
                 .actors
                 .iter()
@@ -966,9 +966,7 @@ impl World {
         let map = self.map.data_map();
         #[cfg(feature = "step2-debug")]
         let walk_freely = self.debug_walk_freely();
-        #[cfg(not(feature = "step2-debug"))]
-        let walk_freely = false;
-        let battle_lines = if battle
+        let mut battle_lines = if battle
             && self.actors.iter().any(|actor| {
                 only.is_none_or(|id| id == actor.id)
                     && actor.collision_present
@@ -976,7 +974,7 @@ impl World {
                     && actor.floor.attribute & 4 != 0
                     && actor.attachment.is_none()
             }) {
-            super::fall_ground::PreparedFallGround::new(self, assets)?.battle_lines()?
+            PreparedFallGround::new(self, assets)?.battle_lines()?
         } else {
             Vec::new()
         };
@@ -1059,6 +1057,22 @@ impl World {
                 .battle
                 .character(id)
                 .is_some_and(|character| character.rushing);
+            // The character's collision attribute bits 12..15 open the kind-0
+            // groups 0x5A..0x5D its casts see; the selection stays until the
+            // next writer.
+            let selection = self
+                .actors
+                .get(id)
+                .filter(|actor| actor.collision_present && actor.floor.landscape_follow)
+                .map(|actor| (actor.floor.attribute >> 12) & 0xf);
+            if let Some(mask) = selection
+                && self.select_landscape_enable(query.assets_mut(), &mut frame.enable, mask)?
+                && battle
+                && !battle_lines.is_empty()
+            {
+                let mut ground = PreparedFallGround::new(self, query.assets_mut())?;
+                battle_lines = ground.battle_lines()?;
+            }
             let Some(actor) = self.actors.get_mut(id) else {
                 continue;
             };
@@ -1107,24 +1121,6 @@ impl World {
                     .any(|row| row.slot == usize::from(id.index)),
             };
             let follow = actor.floor.landscape_follow;
-            let landscape_selector = (actor.floor.attribute >> 12) & 0xf;
-            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict
-                && self.field_active
-                && landscape_owned
-                && follow
-                && landscape_selector != 0
-                && !walk_freely
-            {
-                let fault = crate::accuracy::UnsupportedBehavior::new(
-                    "AM09",
-                    format!(
-                        "actor slot {} landscape selector {landscape_selector}",
-                        id.index
-                    ),
-                    self.tick,
-                );
-                return Err(fault.into_error());
-            }
             let outcome = if battle {
                 let body = battle_bodies
                     .iter()
@@ -1297,6 +1293,24 @@ impl World {
 // Dynamics and particles
 // ---------------------------------------------------------------------------
 
+/// Bit i set: manager i's owning object has `flags & 0x59`. A manager with no
+/// owner, or whose owner's bits cannot be read, runs.
+pub(super) fn hidden_manager_mask(
+    owners: &[Option<u32>],
+    mut flags: impl FnMut(u32) -> io::Result<u16>,
+) -> u64 {
+    let mut mask = 0u64;
+    for (index, owner) in owners.iter().enumerate().take(64) {
+        let Some(node) = *owner else {
+            continue;
+        };
+        if flags(node).is_ok_and(|bits| bits & 0x59 != 0) {
+            mask |= 1u64 << index;
+        }
+    }
+    mask
+}
+
 impl World {
     pub(super) fn dynamics_stage(
         &mut self,
@@ -1311,6 +1325,26 @@ impl World {
         // The force emitters in list order: the map's world winds and every
         // model's circle/omni winds.
         let emitters = self.force_emitter_list(assets)?;
+        // The background's landscape answers landscape-constrained joints.
+        let landscape_map = self.map.data_map();
+        let mut landscape_fault: Option<io::Error> = None;
+        // The world lists, built only while some manager reads them; a rig
+        // created this Run copies the default switch.
+        let mut world_collisions = Vec::new();
+        let mut world_constraints = Vec::new();
+        let reads_world_lists = self.actors.iter().any(|actor| {
+            actor
+                .dynamics
+                .as_ref()
+                .is_some_and(|rig| rig.rig.uses_world_lists())
+        });
+        if crate::dynamics::DEFAULT_ENABLE_WORLD || reads_world_lists {
+            self.dynamics_world_inputs(assets, &mut world_collisions, &mut world_constraints);
+        }
+        let world_lists = crate::dynamics::WorldInputs {
+            collisions: &world_collisions,
+            constraints: &world_constraints,
+        };
         for id in &ids {
             let id = *id;
             // One ask per actor. `EventAssets::dynamics_rig` reads the entity
@@ -1337,6 +1371,26 @@ impl World {
                     }
                 }
             }
+            // A manager whose header names an owning object reads that
+            // object's draw bits.
+            let owned = self
+                .actors
+                .get(id)
+                .and_then(|actor| actor.dynamics.as_ref())
+                .is_some_and(|rig| rig.rig.manager_owners().any(|owner| owner.is_some()));
+            let hidden_managers = if owned {
+                let owners: Vec<Option<u32>> = self
+                    .actors
+                    .get(id)
+                    .and_then(|actor| actor.dynamics.as_ref())
+                    .map(|rig| rig.rig.manager_owners().collect())
+                    .unwrap_or_default();
+                hidden_manager_mask(&owners, |node| {
+                    self.character_object_flags(assets, id, node as usize)
+                })
+            } else {
+                0
+            };
             let Some(actor) = self.actors.get_mut(id) else {
                 continue;
             };
@@ -1357,30 +1411,6 @@ impl World {
             let Some(rig) = dynamics.as_mut() else {
                 continue;
             };
-            if self.policy.accuracy == crate::accuracy::AccuracyPolicy::Strict {
-                let missing = rig.rig.specs().iter().find_map(|spec| {
-                    if spec.collisions.is_empty()
-                        || !(0..rig.rig.active_managers())
-                            .any(|index| rig.rig.manager_node(index) == Some(spec.node))
-                    {
-                        return None;
-                    }
-                    spec.links.iter().enumerate().find_map(|(link, entry)| {
-                        (entry.kind <= 1 && entry.flags & 0x09 == 0x09).then_some((spec.node, link))
-                    })
-                });
-                if let Some((manager, link)) = missing {
-                    let fault = crate::accuracy::UnsupportedBehavior::new(
-                        "AM14",
-                        format!(
-                            "actor slot {} dynamics manager {manager} local collision link {link}",
-                            id.index
-                        ),
-                        self.tick,
-                    );
-                    return Err(fault.into_error());
-                }
-            }
             rig.bind(&animation.pose, animation.clip);
 
             rig.apply_blend_controls(&animation.pose);
@@ -1431,20 +1461,35 @@ impl World {
             }
             let produced = rig
                 .rig
-                .advance_with_force_emitters(
+                .advance_with_world_lists(
                     crate::dynamics::Tick {
                         tick,
                         sync,
                         root,
                         command_serial: *dynamics_blend_serial,
                         strong_frames: *dynamics_blend_frames,
-                        // The owning object's draw bits `& 0x59` are its halt word. This
-                        // session owns no such object, so nothing halts and the
-                        // solver's halt arm is unreachable rather than guessed at.
-                        halted: false,
+                        hidden_managers,
                     },
                     &emitters,
                     self.particles.random_mut(),
+                    &mut |point: [f32; 3]| {
+                        crate::dynamics::background_landscape(point, |probe| {
+                            // A landscape not ready yet, or one that cannot
+                            // answer, is no ground.
+                            match assets.ground_effect_height(landscape_map, probe, 0.0) {
+                                Ok(height) => height,
+                                Err(error) => {
+                                    if error.kind() != io::ErrorKind::WouldBlock
+                                        && landscape_fault.is_none()
+                                    {
+                                        landscape_fault = Some(error);
+                                    }
+                                    None
+                                }
+                            }
+                        })
+                    },
+                    world_lists,
                 )
                 .len();
             *dynamics_overrides = produced;
@@ -1493,6 +1538,16 @@ impl World {
                 .dynamics_pose_misses
                 .saturating_add(produced.saturating_sub(applied) as u64);
         }
+        if let Some(error) = landscape_fault {
+            self.note_once(
+                "session.dynamics.landscape",
+                format!(
+                    "a landscape-constrained joint's height query failed ({error}); \
+                     that joint found no ground"
+                ),
+                Some(0x23),
+            );
+        }
         self.stage_ids = ids;
         self.subsystems.dynamics_rigs = self
             .actors
@@ -1528,15 +1583,11 @@ impl World {
         Ok(())
     }
 
-    /// The map trees' particle engines. Tree creation registers every engine
-    /// with the system task manager whatever slot the tree attaches to; a
-    /// staged slot only adds the no-render flag. So a tree
-    /// in slots 1..3 (status 0x40) simulates hidden from its attach, and the
-    /// displayed map keeps that simulation when the slot is swapped in.
-    pub(super) fn map_particles_stage(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
-        // Deleting a slot's data deletes its tree with its particle engines.
-        // The picture may still name the deleted map until the next
-        // swap, but no slot holds its tree, so it keeps no engines.
+    /// The maps whose trees the background slots hold: the displayed map while
+    /// a slot still holds it, then each other staged slot's map, each once.
+    /// Deleting a slot's data deletes its tree; the picture may still name the
+    /// deleted map until the next swap, but no slot holds its tree.
+    pub(super) fn held_map_trees(&self) -> (Option<u32>, Vec<u32>) {
         let displayed = self.map.displayed.filter(|map| {
             self.map.slots.slots().iter().any(|slot| {
                 slot.status != 0 && slot.resource.is_some_and(|resource| resource.map == *map)
@@ -1554,6 +1605,50 @@ impl World {
                 staged.push(resource.map);
             }
         }
+        (displayed, staged)
+    }
+
+    /// The slot resources whose trees [`Self::held_map_trees`] names, in its
+    /// order.
+    pub(super) fn held_map_resources(&self) -> Vec<super::MapResource> {
+        let (displayed, staged) = self.held_map_trees();
+        displayed
+            .into_iter()
+            .chain(staged)
+            .filter_map(|map| self.held_map_resource(map))
+            .collect()
+    }
+
+    /// The resource holding `map`'s tree by [`Self::held_map_trees`]' rule:
+    /// the displayed map's first slot holding it, else the first staged slot
+    /// 1..3 holding it.
+    pub(super) fn held_map_resource(&self, map: u32) -> Option<super::MapResource> {
+        let slots = self.map.slots.slots();
+        let holding = |slot: &crate::background::BackgroundSlot<super::MapResource>| {
+            slot.resource.filter(|resource| resource.map == map)
+        };
+        if self.map.displayed == Some(map)
+            && let Some(resource) = slots
+                .iter()
+                .filter(|slot| slot.status != 0)
+                .find_map(holding)
+        {
+            return Some(resource);
+        }
+        slots
+            .iter()
+            .skip(1)
+            .filter(|slot| slot.status & 0x40 != 0)
+            .find_map(holding)
+    }
+
+    /// The map trees' particle engines. Tree creation registers every engine
+    /// with the system task manager whatever slot the tree attaches to; a
+    /// staged slot only adds the no-render flag. So a tree
+    /// in slots 1..3 (status 0x40) simulates hidden from its attach, and the
+    /// displayed map keeps that simulation when the slot is swapped in.
+    pub(super) fn map_particles_stage(&mut self, assets: &mut dyn EventAssets) -> io::Result<()> {
+        let (displayed, staged) = self.held_map_trees();
         // A deleted staged tree takes its engines with it.
         let mut index = 0;
         while index < self.staged_particle_owners.len() {

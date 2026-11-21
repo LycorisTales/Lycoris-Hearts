@@ -538,6 +538,16 @@ fn selector_attack_categories_and_combo_consume_rng() {
 }
 
 #[test]
+fn an_attack_hit_clears_the_combo_taken_flag() {
+    // SetAutoChainRate 100, so the next combo branch is always taken.
+    let (mut engine, _, mut host, _) = run(commands(&[(0x2029, 1, vec![100])]));
+    assert!(engine.combo_branch(&mut host).unwrap());
+    assert_ne!(engine.secondary & COMBO_TAKEN, 0);
+    engine.attack_hit();
+    assert_eq!(engine.secondary & COMBO_TAKEN, 0);
+}
+
+#[test]
 fn unsafe_pc_unknown_opcodes_register_overflow_and_loops_produce_explicit_latched_faults() {
     let mut source = Source::new();
     let offset = source.bytes.len() as u32;

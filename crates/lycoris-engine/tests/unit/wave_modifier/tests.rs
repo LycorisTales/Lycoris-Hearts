@@ -21,7 +21,139 @@ fn owner(kind: WaveKind, mask: Vec<u32>, unmasked: bool) -> WaveOwner {
             seed[12] = [0.0, 1.0, 0.0, 0.0];
             seed.into()
         }),
+        tree: 0,
+        name: [0; 16],
+        category: 0,
+        node_type: 1,
+        instanced: false,
+        sphere: ([0.0; 3], 1.0),
+        static_world: None,
+        root: None,
     }
+}
+
+/// A 160-byte FSS node record named `name`, with unit rotations and scales.
+fn record(parent: i32, category: u8, kind: u8, name: &[u8]) -> [u8; 160] {
+    let mut bytes = [0; 160];
+    bytes[..2].copy_from_slice(&160u16.to_le_bytes());
+    bytes[2..4].copy_from_slice(&0x90u16.to_le_bytes());
+    bytes[4..8].copy_from_slice(&parent.to_le_bytes());
+    bytes[14] = category;
+    bytes[15] = kind;
+    for offset in [0x30, 0x44, 0x48, 0x4c, 0x60, 0x74, 0x78, 0x7c] {
+        bytes[offset..offset + 4].copy_from_slice(&1.0f32.to_le_bytes());
+    }
+    bytes[0x90..0x90 + name.len()].copy_from_slice(name);
+    bytes
+}
+
+fn with_word(mut bytes: [u8; 160], at: usize, value: u32) -> [u8; 160] {
+    bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    bytes
+}
+
+/// One chain segment: the 16-byte header, then the payload; `next` links the
+/// segment that follows.
+fn chunk(magic: &[u8; 4], payload: &[u8], next: bool) -> Vec<u8> {
+    let length = (payload.len() + 16) as u32;
+    let mut bytes = magic.to_vec();
+    bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&if next { length } else { 0 }.to_le_bytes());
+    bytes.extend_from_slice(payload);
+    bytes
+}
+
+/// A named FSS tree: 36 bytes plus 160 per node.
+fn fss(nodes: &[[u8; 160]]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    for word in [2u32, 1, nodes.len() as u32, 3] {
+        payload.extend_from_slice(&word.to_le_bytes());
+    }
+    for node in nodes {
+        payload.extend_from_slice(node);
+    }
+    payload.extend_from_slice(&1u32.to_le_bytes());
+    chunk(b"FSS\0", &payload, true)
+}
+
+/// A 1 x 1 height wave record.
+fn wave_segment() -> Vec<u8> {
+    let mut payload = vec![0u8; 0x20 + 12 * 4];
+    payload[0..4].copy_from_slice(&1u32.to_le_bytes());
+    payload[4..8].copy_from_slice(&1u32.to_le_bytes());
+    chunk(b"IDOM", &payload, false)
+}
+
+/// Each owner records its mesh's tree, name and class. A type-1/8 node whose
+/// `+0x18` names the mesh marks it instanced; only that one hop counts, so a
+/// type-1 node behind a type-9 link leaves the mesh unmarked.
+#[test]
+fn from_package_records_tree_name_class_and_instancing() -> io::Result<()> {
+    let wave_at = 676 + 836;
+    let first = fss(&[
+        record(-1, 3, 6, b"Root"),
+        record(0, 0, 1, b"Water"),
+        with_word(record(1, 0, physique::NODE_WAVE, b"Wave"), 8, wave_at),
+        with_word(record(0, 0, 8, b"Copy"), 0x18, 1),
+    ]);
+    let second = fss(&[
+        record(-1, 3, 6, b"Root"),
+        record(0, 2, 1, b"Pool"),
+        with_word(record(1, 2, physique::NODE_WAVE, b"Wave"), 8, wave_at),
+        with_word(record(0, 2, 9, b"Link"), 0x18, 1),
+        with_word(record(0, 2, 1, b"Far"), 0x18, 3),
+    ]);
+    assert_eq!((first.len(), second.len()), (676, 836));
+    let package = [first, second, wave_segment()].concat();
+    let layout = WaveLayout::from_package(&package)?;
+    let [water, pool] = layout.owners.as_slice() else {
+        panic!("expected two wave owners, got {:?}", layout.owners.len());
+    };
+    assert_eq!(
+        (water.tree, water.mesh.node, water.modifier_node),
+        (0, 1, 2)
+    );
+    assert_eq!(&water.name[..6], b"Water\0");
+    assert_eq!((water.category, water.node_type), (0, 1));
+    assert!(water.instanced);
+    assert_eq!(water.root, Some(0));
+    assert!(water.static_world.is_some());
+    assert_eq!(
+        water.sphere,
+        ([0.0; 3], crate::clip_out_model::DEFAULT_RADIUS)
+    );
+    assert_eq!(
+        (pool.tree, pool.mesh.tree_offset, pool.mesh.node),
+        (1, 676, 1)
+    );
+    assert_eq!(&pool.name[..5], b"Pool\0");
+    assert_eq!((pool.category, pool.node_type), (2, 1));
+    assert!(!pool.instanced);
+    Ok(())
+}
+
+/// An owner marked in the skip list keeps its grid and draws no Random; the
+/// other owner runs as it would alone.
+#[test]
+fn run_skips_marked_owners() {
+    let mut first = owner(WaveKind::Height, vec![1.0f32.to_bits(); 25], true);
+    first.random_drop = true;
+    let second = first.clone();
+    let layout = Arc::new(WaveLayout {
+        owners: vec![first, second],
+        ..WaveLayout::default()
+    });
+    let mut random = EngineRandom::from_seed(3);
+    let mut runtime = WaveRuntime::new(lycoris_core::DiskIndex(0), None, layout, &mut random);
+    let before = runtime.states[0].clone();
+    let mut expected = random.clone();
+    let mut control = runtime.states[1].clone();
+    control.run(&runtime.layout.owners[1], 0.5, &mut expected);
+    runtime.run(0.5, &mut random, &[true, false]);
+    assert_eq!(runtime.states[0], before);
+    assert_eq!(runtime.states[1], control);
+    assert_eq!(random.state(), expected.state());
 }
 
 #[test]

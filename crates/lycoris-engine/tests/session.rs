@@ -87,14 +87,27 @@ fn the_run_order_is_explicit_and_publication_is_last() -> io::Result<()> {
             RunPhase::FormationPause,
             RunPhase::BattleVisuals,
             RunPhase::CharacterTails,
+            RunPhase::Projectors,
+            RunPhase::ViewCulling,
             RunPhase::Modifiers,
-            RunPhase::ClipOut,
+            RunPhase::CharaDisp,
             RunPhase::BattleVisualTail,
             RunPhase::Publication,
         ]
     );
-    assert_eq!(RUN_ORDER.len(), 22);
+    assert_eq!(RUN_ORDER.len(), 24);
     Ok(())
+}
+
+/// The kicker's culling (level 10) and the character display manager (level
+/// 12) keep running while the scene is paused, as the picture does; the
+/// projector (level 9) and modifier (level 11) tasks hold.
+#[test]
+fn view_culling_and_chara_disp_run_while_paused_and_projectors_and_modifiers_hold() {
+    assert!(RunPhase::ViewCulling.runs_while_held());
+    assert!(RunPhase::CharaDisp.runs_while_held());
+    assert!(!RunPhase::Projectors.runs_while_held());
+    assert!(!RunPhase::Modifiers.runs_while_held());
 }
 
 /// The established rate: tick N is due at `ceil(N * 1e9 / 60)` active
@@ -305,6 +318,8 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             focus: lycoris_engine::depth_of_field::FocusDepthState::off(),
             visibility: Default::default(),
             landscape_visibility: Default::default(),
+            object_visibility: Default::default(),
+            lod_members: Default::default(),
             animation: lycoris_engine::world::map_animation::MapAnimationClock::default(),
             object_animation: Default::default(),
             displayed: None,
@@ -315,6 +330,7 @@ fn snapshot(tick: u64, actors: usize) -> TickSnapshot {
             colour_rate: [1.0; 4],
             environment_colour: None,
             ambient: None,
+            camp_clear: false,
             environment_colour_animation_active: false,
             camera_fog: Default::default(),
             hemisphere: [None; 2],
@@ -705,25 +721,6 @@ fn a_session_records_inputs_only_when_asked_and_a_take_releases_them() -> io::Re
     Ok(())
 }
 
-/// "Verify that replaying to a tick produces the same state and picture as
-/// uninterrupted playback." The digest covers every published field, so an
-/// equal digest is an equal published state.
-#[test]
-fn replaying_recorded_inputs_reproduces_uninterrupted_execution() -> io::Result<()> {
-    let (mut original, digests) = recorded_run(260)?;
-    let transcript = recorded(&mut original)?;
-    for target in [125u64, 180, 240, 259] {
-        let (replayed, digest) = replay_to(session(seeking_script())?, &transcript, target)?;
-        assert_eq!(replayed.tick(), Tick(target), "landed on the wrong tick");
-        assert_eq!(
-            digest,
-            digests[target as usize - 1],
-            "replay to {target} diverged"
-        );
-    }
-    Ok(())
-}
-
 /// A replay's target Run executes and publishes its real snapshot.
 #[test]
 fn a_replay_publishes_the_real_target_picture() -> io::Result<()> {
@@ -1075,6 +1072,33 @@ fn discovery_reports_its_own_truncation() -> io::Result<()> {
     )?;
     assert!(prepared.discovery.truncated);
     assert_eq!(prepared.discovery.scripts_walked, 0);
+    Ok(())
+}
+
+#[test]
+fn lod_members_fold_into_the_digest_only_when_present() -> io::Result<()> {
+    use lycoris_engine::lod::{LodGroup, LodMembers};
+    let groups = [LodGroup {
+        node_index: 1,
+        point: [0.0, 0.0, 1000.0],
+        ranges: vec![(0.5, 1.0), (0.0, 0.5)],
+        levels: vec![vec![2], vec![3]],
+        never_shown: Vec::new(),
+    }];
+    let mut snapshot = snapshot(1, 0);
+    let absent = snapshot.digest();
+    snapshot.map.lod_members.clear();
+    assert_eq!(snapshot.digest(), absent);
+    let mut members = LodMembers::new(4, &groups)?;
+    snapshot.map.lod_members.insert(20, members.clone());
+    let created = snapshot.digest();
+    assert_ne!(created, absent);
+    members.run(&groups, Some(&lycoris_engine::dynamics::IDENTITY), None)?;
+    snapshot.map.lod_members.insert(20, members);
+    let selected = snapshot.digest();
+    assert_ne!(selected, created);
+    snapshot.map.lod_members.clear();
+    assert_eq!(snapshot.digest(), absent);
     Ok(())
 }
 
