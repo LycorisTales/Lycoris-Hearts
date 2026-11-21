@@ -81,8 +81,6 @@ pub mod admission_trace {
 /// The unreferenced-evictable asset cache's size; active allocations are
 /// reported separately.
 pub const PACKAGE_CACHE_BYTES: usize = 512 * 1024 * 1024;
-/// How many times that size the cache may reach with upscaled textures.
-const UPSCALED_CACHE_SCALE: usize = 4;
 /// Read limit for one package. A package needing more is a finding.
 const PACKAGE_LIMIT: usize = 16 * 1024 * 1024;
 /// Read limit for one map archive. The largest shipped archive is far inside
@@ -399,7 +397,7 @@ impl LoadingState {
                 .fold((0usize, 0usize), |(pixels, bytes), prepared| {
                     (
                         pixels.saturating_add(prepared.pixels()),
-                        bytes.saturating_add(prepared.retained_bytes()),
+                        bytes.saturating_add(prepared.native_bytes()),
                     )
                 })
         };
@@ -452,21 +450,11 @@ impl LoadingState {
     }
 
     /// Evict unreferenced Ready entries down to `budget`, least recently
-    /// used first, leaving alone any that was handed out or filed since the
-    /// last time this ran.
-    ///
-    /// With upscaled textures the entries a scene references can pass the
-    /// budget on their own. Evicting every unreferenced entry then took a
-    /// map or model the moment it was ready, before the picture that asked
-    /// for it had referenced it, and it was read and prepared again each
-    /// time it was asked for. An entry still being asked for is in use; one
-    /// nothing asks for any more is evicted on the next pass.
-    ///
-    /// A pass is one picture, and only a `picture` call ends one. The loader
-    /// evicts too, after the jobs it finishes, and several of those can end
-    /// before the next picture is prepared: were each a pass, a map filed by
-    /// one job would be idle by the next and gone before any picture could
-    /// ask for it.
+    /// used first, sparing any handed out or filed since the last pass: with
+    /// upscaled textures a scene's own entries can pass the budget, and one
+    /// just made ready is not yet referenced by the picture that asked for
+    /// it. A pass ends only when `picture`, so jobs finishing between two
+    /// pictures do not age each other's entries out.
     fn evict_idle(&mut self, budget: usize, picture: bool) {
         let asked_since = self.evict_clock;
         if picture {
@@ -757,12 +745,10 @@ impl LoadingService {
         (key, discovered)
     }
 
-    /// Say that a picture shows this map, or is fading to it. Its upscaled
-    /// pictures are staged for the GPU from then on: now if it is ready,
-    /// as it is prepared if it is not. A map prepared ahead on a prediction
-    /// is staged only once this is said of it, so the maps never walked into
-    /// hold no second copy of their pictures. Said again of the same map, it
-    /// does nothing.
+    /// Say that a picture shows this map, or is fading to it: its upscaled
+    /// pictures are staged for the GPU, now if it is ready and as it is
+    /// prepared if not. A map only prepared ahead is not staged, so it holds
+    /// no second copy of its pictures.
     pub fn stage_map(&self, key: MapKey) {
         if crate::upscaled::active().is_none() {
             return;
@@ -789,7 +775,7 @@ impl LoadingService {
             .ok()
             .and_then(|device| device.clone());
         if let Some(device) = device {
-            materials.stage_uploads(&device, self.mip_chains.load(Ordering::Relaxed));
+            materials.stage_uploads(&device);
         }
     }
 
@@ -888,11 +874,9 @@ impl LoadingService {
             return;
         };
         let upscaled = crate::upscaled::active().is_some();
-        // An upscaled map is several hundred megabytes on its own. The cache
-        // is given room for the scene just left beside the one shown, so
-        // going back to it (the field after a battle) reads nothing again.
+        // Upscaled pictures have room of their own, sized to the machine.
         let budget = if upscaled {
-            budget.saturating_mul(UPSCALED_CACHE_SCALE)
+            budget.saturating_add(crate::upscaled::budgets().loader_bytes)
         } else {
             budget
         };
@@ -1199,6 +1183,7 @@ impl LoadingService {
                     // material pixels against the same budget as ready maps.
                     let mut unpublished_bytes = 0usize;
                     let mut unpublished_pixels = 0usize;
+                    let mut unpublished_upscaled = 0usize;
                     let results =
                         prepare_validated_map_batch(source.as_ref(), &keys, |source, key| {
                             if self.stop.load(Ordering::Acquire) {
@@ -1219,12 +1204,15 @@ impl LoadingService {
                                 )),
                                 unpublished_bytes,
                                 unpublished_pixels,
+                                unpublished_upscaled,
                             )?;
                             if let Some(materials) = &scene.prepared_materials {
                                 unpublished_bytes =
-                                    unpublished_bytes.saturating_add(materials.retained_bytes());
+                                    unpublished_bytes.saturating_add(materials.native_bytes());
                                 unpublished_pixels =
                                     unpublished_pixels.saturating_add(materials.pixels());
+                                unpublished_upscaled =
+                                    unpublished_upscaled.saturating_add(materials.upscaled_bytes());
                             }
                             scene.bytes = scene.bytes.saturating_add(
                                 scene
@@ -1261,7 +1249,7 @@ impl LoadingService {
         &self,
         source: crate::materials::PreparedMaterialSource,
     ) -> io::Result<Option<Arc<crate::materials::PreparedMaterials>>> {
-        self.prepare_materials_with_pending(source, 0, 0)
+        self.prepare_materials_with_pending(source, 0, 0, 0)
     }
 
     fn prepare_cpu_map(
@@ -1372,16 +1360,14 @@ impl LoadingService {
         source: crate::materials::PreparedMaterialSource,
         unpublished_bytes: usize,
         unpublished_pixels: usize,
+        unpublished_upscaled: usize,
     ) -> io::Result<Option<Arc<crate::materials::PreparedMaterials>>> {
         use crate::materials::{PredecodeLimits, PreparedMaterials};
+        // The disc's own images keep their own limits, counted as the disc
+        // has them; upscaled pictures have an allowance beside it.
         let mut limits = PredecodeLimits::default();
         let replacements = crate::upscaled::active();
-        if replacements.is_some() {
-            // A 4x picture holds sixteen times the pixels, and the shared
-            // budget counts what earlier sources retain.
-            limits.max_bytes = limits.max_bytes.saturating_mul(16);
-            limits.max_pixels = limits.max_pixels.saturating_mul(16);
-        }
+        let mut upscaled_held = unpublished_upscaled;
         limits.max_bytes = limits.max_bytes.saturating_sub(unpublished_bytes);
         limits.max_pixels = limits.max_pixels.saturating_sub(unpublished_pixels);
         // Chains built here are what the upload would build; a library whose
@@ -1403,8 +1389,9 @@ impl LoadingService {
                 );
             }
             for prepared in state.prepared_materials() {
-                limits.max_bytes = limits.max_bytes.saturating_sub(prepared.retained_bytes());
+                limits.max_bytes = limits.max_bytes.saturating_sub(prepared.native_bytes());
                 limits.max_pixels = limits.max_pixels.saturating_sub(prepared.pixels());
+                upscaled_held = upscaled_held.saturating_add(prepared.upscaled_bytes());
             }
         }
         if self.stop.load(Ordering::Acquire) {
@@ -1432,14 +1419,17 @@ impl LoadingService {
                 limits.max_bytes
             );
         }
-        // Draw the upscaled picture the cache holds for each image.
+        // Draw the upscaled picture the cache holds for each image, while
+        // the machine's allowance has room for it.
         if let Some(cache) = replacements {
-            prepared.replace_from(&cache);
-            // A model is prepared because something draws it, so its texels
-            // are copied for the GPU here, on the loader's threads, and the
-            // presenter's upload only starts the copy. A map may be prepared
-            // on a prediction and never shown: it is staged when a picture
-            // asks to show it ([`Self::stage_map`]).
+            let allowance = crate::upscaled::budgets()
+                .loader_bytes
+                .saturating_sub(upscaled_held);
+            prepared.replace_from(&cache, allowance);
+            // A model is prepared because something draws it, so it is
+            // staged for the GPU here. A map may be prepared on a prediction
+            // and never shown: it is staged when a picture asks to show it
+            // ([`Self::stage_map`]).
             if kind == "package" {
                 self.stage(&prepared);
             }

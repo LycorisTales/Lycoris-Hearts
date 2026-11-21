@@ -153,10 +153,6 @@ impl UpscaledLookups {
     }
 }
 
-/// With upscaled pictures the same pages take sixteen times the bytes; the
-/// ceiling follows part of the way, as a page set is rarely all upscaled.
-const UPSCALED_BUDGET_SCALE: usize = 8;
-
 impl OverlayTextures {
     fn new(budget: usize) -> Self {
         Self {
@@ -170,19 +166,22 @@ impl OverlayTextures {
         }
     }
 
-    /// The live-texture ceiling this sync holds to.
+    /// The live-texture ceiling this sync holds to: the images' own, and
+    /// beside it what upscaled ones may add on this machine.
     fn budget(&self) -> usize {
         if self.upscaled_dir.is_some() {
-            self.budget.saturating_mul(UPSCALED_BUDGET_SCALE)
+            self.budget
+                .saturating_add(crate::upscaled::budgets().overlay_bytes)
         } else {
             self.budget
         }
     }
 
-    /// `images` with every picture the upscaled cache holds put in its
-    /// place. The items' texture coordinates are fractions of the picture,
-    /// so a larger one needs nothing else changed. A distance-field atlas is
-    /// left alone: its texels are not colour.
+    /// `images` with the pictures the upscaled cache holds put in their
+    /// place, while what they add fits the machine's allowance and no side
+    /// passes `limit`. The items' texture coordinates are fractions of the
+    /// picture, so a larger one needs nothing else changed. A distance-field
+    /// atlas is left alone: its texels are not colour.
     ///
     /// The cache is read on another thread. An image seen for the first time
     /// is drawn as published until its upscaled image has been read, a frame
@@ -191,6 +190,7 @@ impl OverlayTextures {
         &mut self,
         images: &[OverlayImage],
         used: Option<&BTreeSet<u64>>,
+        limit: u32,
     ) -> Option<Vec<OverlayImage>> {
         // Another game, or the setting changed: what was looked up in the
         // old cache says nothing about the new one.
@@ -214,6 +214,28 @@ impl OverlayTextures {
         let mut held = std::mem::take(&mut self.upscaled);
         let mut out = Vec::with_capacity(images.len());
         let mut published = BTreeSet::new();
+        // The upscaled image when it fits, or the image as published. Field
+        // atlases are drawn whatever else is, so the seven eighths of each
+        // that its tiles would not take come out of the allowance first.
+        let allowance = crate::upscaled::budgets().overlay_bytes;
+        let mut fields = BTreeSet::new();
+        let mut added: usize = images
+            .iter()
+            .filter(|image| image.sdf.is_some() && fields.insert(image.key.id))
+            .map(|image| image.pixels.len() / 2 * 7)
+            .sum();
+        let mut choose = |swapped: &Option<OverlayImage>, image: &OverlayImage| {
+            if let Some(big) = swapped {
+                let more = big.pixels.len().saturating_sub(image.pixels.len()) * 4;
+                if big.dimensions.iter().all(|side| *side <= limit)
+                    && added.saturating_add(more) <= allowance
+                {
+                    added += more;
+                    return big.clone();
+                }
+            }
+            image.clone()
+        };
         for image in images {
             let key = (image.key.id, image.key.revision);
             if image.sdf.is_none() {
@@ -226,7 +248,7 @@ impl OverlayTextures {
             // An image published twice in one frame is swapped the same way
             // both times.
             if let Some(swapped) = self.upscaled.get(&key) {
-                out.push(swapped.clone().unwrap_or_else(|| image.clone()));
+                out.push(choose(swapped, image));
                 continue;
             }
             let swapped = match held.remove(&key).or_else(|| lookups.ready.remove(&key)) {
@@ -245,7 +267,7 @@ impl OverlayTextures {
                     continue;
                 }
             };
-            out.push(swapped.clone().unwrap_or_else(|| image.clone()));
+            out.push(choose(&swapped, image));
             self.upscaled.insert(key, swapped);
         }
         // An upscaled image, or a reader's answer, is dropped once the image
@@ -284,7 +306,8 @@ impl OverlayTextures {
         images: &[OverlayImage],
         used: Option<&BTreeSet<u64>>,
     ) -> io::Result<()> {
-        let upscaled = self.with_upscaled(images, used);
+        let limit = device.limits().max_texture_dimension_2d;
+        let upscaled = self.with_upscaled(images, used, limit);
         let images = upscaled.as_deref().unwrap_or(images);
         let live = std::mem::take(&mut self.entries);
         let mut fresh = BTreeMap::new();

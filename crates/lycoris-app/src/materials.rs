@@ -252,6 +252,9 @@ enum SamplerKind {
     Console,
     /// The selected mode's sampling.
     Filtered,
+    /// An upscaled picture's: the selected tap over a mip chain in every
+    /// mode, since it is drawn smaller than itself at almost any distance.
+    Upscaled,
 }
 
 /// Per-image decode ceiling, matching the inspection path's previous budget.
@@ -571,6 +574,10 @@ struct UploadLevels<'a> {
     /// Where these same texels may wait already copied for the GPU; the
     /// upload takes what it finds there.
     staged: Option<&'a std::sync::Mutex<Option<ReadyPicture>>>,
+    /// For an upscaled picture, the pixels of the image it stands for. It
+    /// is charged as that image, always has its mip chain, and its pixels
+    /// past that count are held against the upscaled allowance.
+    native_pixels: Option<usize>,
 }
 
 impl<'a> UploadLevels<'a> {
@@ -580,6 +587,18 @@ impl<'a> UploadLevels<'a> {
             pixels: &image.pixels,
             mips: None,
             staged: None,
+            native_pixels: None,
+        }
+    }
+
+    /// An upscaled picture standing for an image of `native` pixels.
+    fn upscaled(picture: &'a decode::Picture, native: usize) -> Self {
+        Self {
+            dimensions: picture.dimensions,
+            pixels: &picture.pixels,
+            mips: Some(&picture.mips),
+            staged: None,
+            native_pixels: Some(native),
         }
     }
 }
@@ -845,9 +864,15 @@ pub struct MaterialLibrary {
     palette_pixels: BTreeMap<usize, Arc<Vec<[u8; 4]>>>,
     /// Camera-mode texture tags write this binding's texels again for each active view.
     camera_scroll: std::cell::RefCell<BTreeMap<usize, CameraScrollSurface>>,
-    /// The upscaled texture cache the loaded game draws from, for an image
-    /// decoded at draw time whose upscaled picture is found by its pixels.
+    /// The upscaled texture cache the loaded game draws from.
     upscaled_dir: Option<std::path::PathBuf>,
+    /// The pixels each upscaled bind holds past its image's own, which are
+    /// what [`Self::remaining_pixels`] was charged.
+    upscaled_extra: BTreeMap<usize, usize>,
+    /// Particle and trail binds drawn as the disc has them until the cache
+    /// reader has their upscaled picture: its file name, the bind and its
+    /// address mode.
+    awaiting: Vec<(String, usize, AddressMode)>,
     /// The upload routine returns a bind index; this is its matching GPU image.
     last_uploaded_texture: Option<wgpu::Texture>,
     /// Palette-morph records per package FPS segment, parsed once. Keyed the
@@ -962,6 +987,20 @@ impl MaterialLibrary {
                     ..Default::default()
                 }),
             );
+            samplers.insert(
+                (mode, SamplerKind::Upscaled),
+                device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("upscaled picture sampler"),
+                    address_mode_u: mode.wgpu(),
+                    address_mode_v: mode.wgpu(),
+                    address_mode_w: mode.wgpu(),
+                    mag_filter: filter.wgpu(),
+                    min_filter: filter.wgpu(),
+                    mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                    anisotropy_clamp: filtering.anisotropy(filter),
+                    ..Default::default()
+                }),
+            );
         }
         let mut library = Self {
             layout,
@@ -980,6 +1019,8 @@ impl MaterialLibrary {
             palette_pixels: BTreeMap::new(),
             camera_scroll: std::cell::RefCell::new(BTreeMap::new()),
             upscaled_dir: crate::upscaled::active().map(|cache| cache.to_path_buf()),
+            upscaled_extra: BTreeMap::new(),
+            awaiting: Vec::new(),
             last_uploaded_texture: None,
             morph: BTreeMap::new(),
             particle_cache: BTreeMap::new(),
@@ -1495,13 +1536,105 @@ impl MaterialLibrary {
         self.resolve_prepared(device, queue, package, request, None)
     }
 
-    /// The upscaled picture the cache holds for a particle or tail image, or
-    /// the image itself.
-    fn upscaled_particle(&self, image: fis::RgbaImage) -> fis::RgbaImage {
-        self.upscaled_dir
-            .as_deref()
-            .and_then(|cache| decode::cached_upscale(cache, &image))
-            .unwrap_or(image)
+    /// Whether an upscaled picture of `dimensions` standing for an image of
+    /// `native` pixels fits the device and the upscaled allowance. One that
+    /// does not is drawn as the disc has it.
+    fn upscaled_fits(
+        &mut self,
+        device: &wgpu::Device,
+        dimensions: [u32; 2],
+        native: usize,
+    ) -> bool {
+        let limit = device.limits().max_texture_dimension_2d;
+        if dimensions[0] > limit || dimensions[1] > limit {
+            return false;
+        }
+        let binds = &self.binds;
+        self.upscaled_extra
+            .retain(|index, _| binds.get(*index).is_some_and(Option::is_some));
+        let held: usize = self.upscaled_extra.values().sum();
+        let extra = (dimensions[0] as usize * dimensions[1] as usize).saturating_sub(native);
+        held.saturating_add(extra) <= crate::upscaled::budgets().scene_pixels
+    }
+
+    /// Upload a particle or trail image as the disc has it, and its upscaled
+    /// picture in its place when the cache reader already has it. Otherwise
+    /// the picture is asked for and takes the bind over once it has been
+    /// read ([`Self::take_loose_pictures`]).
+    fn upload_loose(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: &fis::RgbaImage,
+        address: AddressMode,
+    ) -> io::Result<usize> {
+        let cache = self
+            .upscaled_dir
+            .clone()
+            .filter(|_| image.alpha == fis::AlphaScale::GsStored && !image.pixels.is_empty());
+        let Some(cache) = cache else {
+            return self.upload_console(device, queue, image, address);
+        };
+        let name = decode::cache_name(image.dimensions, &image.pixels);
+        match decode::loose_picture(&cache, &name) {
+            decode::Loose::Ready(Some(picture))
+                if picture.enlarges(image.dimensions)
+                    && self.upscaled_fits(device, picture.dimensions, image.pixels.len()) =>
+            {
+                let levels = UploadLevels::upscaled(&picture, image.pixels.len());
+                self.upload_kind(device, queue, &levels, address, SamplerKind::Console)
+            }
+            decode::Loose::Ready(_) => self.upload_console(device, queue, image, address),
+            decode::Loose::Pending => {
+                let index = self.upload_console(device, queue, image, address)?;
+                self.awaiting.push((name, index, address));
+                Ok(index)
+            }
+        }
+    }
+
+    /// Give each particle or trail bind whose upscaled picture has been read
+    /// since it was uploaded that picture.
+    fn take_loose_pictures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.awaiting.is_empty() {
+            return;
+        }
+        let Some(cache) = self.upscaled_dir.clone() else {
+            self.awaiting.clear();
+            return;
+        };
+        for (name, index, address) in std::mem::take(&mut self.awaiting) {
+            let native = self.bind_pixels.get(index).copied().unwrap_or(0);
+            match decode::loose_picture(&cache, &name) {
+                decode::Loose::Pending => self.awaiting.push((name, index, address)),
+                decode::Loose::Ready(Some(picture))
+                    if self.binds.get(index).is_some_and(Option::is_some)
+                        && picture.pixels.len() > native
+                        && self.upscaled_fits(device, picture.dimensions, native) =>
+                {
+                    // The picture is uploaded to a bind of its own, which
+                    // then takes the waiting bind's place.
+                    let levels = UploadLevels::upscaled(&picture, native);
+                    let Ok(fresh) =
+                        self.upload_kind(device, queue, &levels, address, SamplerKind::Console)
+                    else {
+                        continue;
+                    };
+                    self.binds.swap(index, fresh);
+                    self.binds[fresh] = None;
+                    self.bind_pixels[fresh] = 0;
+                    if let Some(extra) = self.upscaled_extra.remove(&fresh) {
+                        self.upscaled_extra.insert(index, extra);
+                    }
+                    let extent = self
+                        .alpha_uploads
+                        .as_mut()
+                        .and_then(|uploads| uploads.remove(&fresh));
+                    self.record_alpha_upload(index, extent);
+                }
+                decode::Loose::Ready(_) => {}
+            }
+        }
     }
 
     pub fn resolve_particle(
@@ -1517,6 +1650,7 @@ impl MaterialLibrary {
             csa,
             address,
         } = request;
+        self.take_loose_pictures(device, queue);
         let key = (digest.to_owned(), fis_offset, csa, self.filtering);
         if let Some(&index) = self.particle_cache.get(&key) {
             if let Some(timing) = &mut self.timing {
@@ -1537,9 +1671,8 @@ impl MaterialLibrary {
                     .checked_sub(image.pixels.len())
                     .ok_or_else(|| io::Error::other("decoded texture pixel budget exceeded"))?;
                 let started = self.timing.map(|_| Instant::now());
-                let image = self.upscaled_particle(image);
                 // Particle images keep the GS-exact sampler in every mode.
-                let index = self.upload_console(device, queue, &image, address)?;
+                let index = self.upload_loose(device, queue, &image, address)?;
                 if let (Some(timing), Some(started)) = (&mut self.timing, started) {
                     timing.upload += started.elapsed();
                 }
@@ -1573,6 +1706,7 @@ impl MaterialLibrary {
         queue: &wgpu::Queue,
         request: ParticleImageRequest<'_>,
     ) -> io::Result<usize> {
+        self.take_loose_pictures(device, queue);
         let key = (
             request.digest.to_owned(),
             request.fis_offset,
@@ -1599,8 +1733,7 @@ impl MaterialLibrary {
             .remaining_pixels
             .checked_sub(image.pixels.len())
             .ok_or_else(|| io::Error::other("decoded tail texture pixel budget exceeded"))?;
-        let image = self.upscaled_particle(image);
-        let index = self.upload_console(device, queue, &image, request.address)?;
+        let index = self.upload_loose(device, queue, &image, request.address)?;
         self.remaining_pixels = remaining;
         self.decoded += 1;
         self.particle_cache.insert(key, index);
@@ -1644,7 +1777,9 @@ impl MaterialLibrary {
             scroll_scaled(&mut image, scroll, surface.scale)?;
         }
         let mut levels = vec![(image.dimensions[0], image.dimensions[1], image.pixels)];
-        if self.filtering.generates_mips() {
+        // The texture has a chain under a mipmapped mode, and always when
+        // its picture is an upscaled one.
+        if surface.texture.mip_level_count() > 1 {
             let mips = decode::box_mip_chain(surface.pristine.dimensions, &levels[0].2)?;
             levels.extend(
                 mips.into_iter()
@@ -1797,17 +1932,37 @@ impl MaterialLibrary {
             )
             .map_err(io::Error::other)?
         };
-        // The upscaled picture of this image: a frame of its own is looked up
-        // in the cache by its pixels, and the material's own image is the
-        // prepared picture with this decode's palette carried onto it.
-        let upscaled = if animation.texture.is_some() {
-            self.upscaled_dir
-                .as_deref()
-                .and_then(|dir| decode::cached_upscale(dir, &image))
+        // The upscaled picture of this image, while it fits: a frame's is
+        // the one its source took in as it was prepared, and the material's
+        // own image is the prepared picture with this decode's palette
+        // carried onto it.
+        let native_pixels = image.pixels.len();
+        let mut frame_mips = None;
+        let upscaled = if let Some(payload) = animation.texture {
+            let frame = prepared
+                .and_then(|prepared| prepared.frame(payload, request.reference[1]))
+                .filter(|frame| frame.enlarges(image.dimensions));
+            match frame {
+                Some(frame) if self.upscaled_fits(device, frame.dimensions, native_pixels) => {
+                    // A scrolled frame's chain is built from what is drawn.
+                    frame_mips = animation
+                        .scrolls
+                        .is_empty()
+                        .then_some(frame.mips.as_slice());
+                    Some(fis::RgbaImage {
+                        dimensions: frame.dimensions,
+                        pixels: frame.pixels.clone(),
+                        alpha: image.alpha,
+                    })
+                }
+                _ => None,
+            }
         } else {
-            prepared.and_then(|prepared| {
-                prepared.carry(request.segment_index, request.reference, &image)
-            })
+            prepared
+                .and_then(|prepared| {
+                    prepared.carry(request.segment_index, request.reference, &image)
+                })
+                .filter(|big| self.upscaled_fits(device, big.dimensions, native_pixels))
         };
         let mut scale = 1;
         if let Some(big) = upscaled {
@@ -1857,7 +2012,20 @@ impl MaterialLibrary {
         }
         // Allocate before retiring old bindings, so failed upload leaves the
         // selected picture valid. The refund above is charged exactly once.
-        let index = self.upload(device, queue, &image, request.address)?;
+        let levels = UploadLevels {
+            dimensions: image.dimensions,
+            pixels: &image.pixels,
+            mips: frame_mips,
+            staged: None,
+            native_pixels: (scale > 1).then_some(native_pixels),
+        };
+        let index = self.upload_kind(
+            device,
+            queue,
+            &levels,
+            request.address,
+            SamplerKind::Filtered,
+        )?;
         for (held, retired) in &replaceable {
             self.animated.remove(held);
             self.binds[*retired] = None;
@@ -1866,7 +2034,7 @@ impl MaterialLibrary {
             self.palette_pixels.remove(retired);
             self.camera_scroll.borrow_mut().remove(retired);
         }
-        let image_pixels = image.pixels.len();
+        let image_pixels = native_pixels;
         self.palette_pixels.insert(index, Arc::new(image.pixels));
         if let Some(pristine) = pristine {
             let texture = self
@@ -2034,18 +2202,51 @@ impl MaterialLibrary {
         let prepared = prepared.filter(|_| !live);
         let decoded = match prepared.and_then(|prepared| prepared.get(segment_index, reference)) {
             Some(decode::PreparedImage::Decoded(texture))
-                if texture.pixels.len() <= self.remaining_pixels =>
+                if texture
+                    .native()
+                    .map_or(texture.pixels.len(), |(_, original)| original.len())
+                    <= self.remaining_pixels =>
             {
-                self.remaining_pixels -= texture.pixels.len();
-                Ok((
-                    texture.dimensions,
-                    texture.alpha,
-                    Arc::clone(&texture.pixels),
-                    texture.mips.as_deref(),
-                    // An upscaled picture alone is staged, and alone shares
-                    // the texture its first upload makes.
-                    texture.original.as_ref().map(|_| &texture.staged),
-                ))
+                match texture.native() {
+                    // An upscaled picture that fits. It alone is staged and
+                    // shares the texture its first upload makes.
+                    Some((_, original))
+                        if self.upscaled_fits(device, texture.dimensions, original.len()) =>
+                    {
+                        self.remaining_pixels -= original.len();
+                        Ok((
+                            texture.dimensions,
+                            texture.alpha,
+                            Arc::clone(&texture.pixels),
+                            texture.mips.as_deref(),
+                            Some(&texture.staged),
+                            Some(original.len()),
+                        ))
+                    }
+                    // One that does not: the image as the disc has it.
+                    Some((dimensions, original)) => {
+                        self.remaining_pixels -= original.len();
+                        Ok((
+                            dimensions,
+                            texture.alpha,
+                            Arc::clone(original),
+                            None,
+                            None,
+                            None,
+                        ))
+                    }
+                    None => {
+                        self.remaining_pixels -= texture.pixels.len();
+                        Ok((
+                            texture.dimensions,
+                            texture.alpha,
+                            Arc::clone(&texture.pixels),
+                            texture.mips.as_deref(),
+                            None,
+                            None,
+                        ))
+                    }
+                }
             }
             found => {
                 if let Some(timing) = &mut self.timing {
@@ -2071,15 +2272,19 @@ impl MaterialLibrary {
                     planes,
                 )
                 .map(|image| {
-                    let image = upscaled
+                    let native = image.pixels.len();
+                    let big = upscaled
                         .and_then(|prepared| prepared.carry(segment_index, reference, &image))
-                        .unwrap_or(image);
+                        .filter(|big| self.upscaled_fits(device, big.dimensions, native));
+                    let charged = big.as_ref().map(|_| native);
+                    let image = big.unwrap_or(image);
                     (
                         image.dimensions,
                         image.alpha,
                         Arc::new(image.pixels),
                         None,
                         None,
+                        charged,
                     )
                 })
             }
@@ -2089,7 +2294,7 @@ impl MaterialLibrary {
             timing.misses += 1;
         }
         let index = match decoded {
-            Ok((dimensions, alpha, pixels, mips, staged)) => {
+            Ok((dimensions, alpha, pixels, mips, staged, native_pixels)) => {
                 if let Some((old_key, old_index)) = &prior_palette
                     && self
                         .palette_pixels
@@ -2107,6 +2312,7 @@ impl MaterialLibrary {
                     pixels: &pixels,
                     mips,
                     staged,
+                    native_pixels,
                 };
                 let index =
                     self.upload_kind(device, queue, &levels, address, SamplerKind::Filtered)?;
@@ -2364,9 +2570,15 @@ impl MaterialLibrary {
 
         // A chain built ahead of time is written as it stands; anything else
         // is built here from level 0.
+        let upscaled = image.native_pixels.is_some();
+        let kind = if upscaled {
+            SamplerKind::Upscaled
+        } else {
+            kind
+        };
         let built;
         let mips: &[decode::MipLevel] =
-            if kind == SamplerKind::Filtered && self.filtering.generates_mips() {
+            if upscaled || (kind == SamplerKind::Filtered && self.filtering.generates_mips()) {
                 match image
                     .mips
                     .filter(|mips| decode::mip_chain_fits(image.dimensions, mips))
@@ -2513,12 +2725,20 @@ impl MaterialLibrary {
                 },
             ],
         });
+        // A bind is charged as the image it stands for; an upscaled
+        // picture's further pixels are held against their own allowance.
+        let charged = image.native_pixels.unwrap_or(image.pixels.len());
+        let extra = image.pixels.len().saturating_sub(charged);
         if let Some(index) = self.binds.iter().position(Option::is_none) {
             if let (Some(slot), Some(pixels)) =
                 (self.binds.get_mut(index), self.bind_pixels.get_mut(index))
             {
                 *slot = Some(bind);
-                *pixels = image.pixels.len();
+                *pixels = charged;
+                self.upscaled_extra.remove(&index);
+                if upscaled {
+                    self.upscaled_extra.insert(index, extra);
+                }
                 self.camera_scroll.borrow_mut().remove(&index);
                 self.record_alpha_upload(index, alpha_extent);
                 return Ok(index);
@@ -2530,8 +2750,11 @@ impl MaterialLibrary {
         self.binds.try_reserve(1).map_err(io::Error::other)?;
         self.bind_pixels.try_reserve(1).map_err(io::Error::other)?;
         self.binds.push(Some(bind));
-        self.bind_pixels.push(image.pixels.len());
+        self.bind_pixels.push(charged);
         let index = self.binds.len() - 1;
+        if upscaled {
+            self.upscaled_extra.insert(index, extra);
+        }
         self.record_alpha_upload(index, alpha_extent);
         Ok(index)
     }

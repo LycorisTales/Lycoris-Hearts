@@ -221,7 +221,7 @@ fn the_split_carry_gives_the_one_loop_carry_texel_for_texel() {
         let count = (dimensions[0] * dimensions[1]) as usize;
         let big_dimensions = dimensions.map(|side| side * scale);
         let big_count = count * (scale * scale) as usize;
-        let mut colour = |levels: u64| -> [u8; 4] { std::array::from_fn(|_| next(levels) * 37) };
+        let mut colour = |levels: u64| -> [u8; 4] { std::array::from_fn(|_| next(levels) * 31) };
         let default: Vec<[u8; 4]> = (0..count).map(|_| colour(5)).collect();
         let mut live = Vec::with_capacity(count);
         for texel in &default {

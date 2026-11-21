@@ -132,8 +132,9 @@ fn read_cache_file(path: &std::path::Path) -> Option<([u32; 2], Vec<[u8; 4]>, Ve
 /// Every frame picture a texture animation in `bytes` can select: the
 /// pictures of each texture's frame table, decoded as the draw path decodes
 /// one, under each palette selector a material of that segment uses. They
-/// are no material's own image, so preparation never decodes them.
-pub(super) fn animation_frames(bytes: &[u8]) -> Vec<fis::RgbaImage> {
+/// are no material's own image, so preparation never decodes them. Each is
+/// named by its payload's offset and its selector.
+pub(super) fn animation_frames(bytes: &[u8]) -> Vec<((usize, u32), fis::RgbaImage)> {
     let Ok(segments) = chain::segments(bytes, 65536) else {
         return Vec::new();
     };
@@ -188,7 +189,7 @@ pub(super) fn animation_frames(bytes: &[u8]) -> Vec<fis::RgbaImage> {
                         },
                     );
                     if let Ok(image) = decoded {
-                        frames.push(image);
+                        frames.push(((payload, selector), image));
                     }
                 }
             }
@@ -290,25 +291,119 @@ pub(crate) fn cached_upscale_pixels(
     (scale >= 2 && big == dimensions.map(|side| side * scale)).then_some((big, upscaled))
 }
 
-/// The upscaled picture `cache` holds for `image`, found by its pixels;
-/// `None` when it holds none or `image`'s alpha is not on the stored scale.
-pub(super) fn cached_upscale(
-    cache: &std::path::Path,
-    image: &fis::RgbaImage,
-) -> Option<fis::RgbaImage> {
-    if image.alpha != fis::AlphaScale::GsStored || image.pixels.is_empty() {
-        return None;
+/// An upscaled picture and the chain below it, as its cache file holds them.
+#[derive(Debug)]
+pub(super) struct Picture {
+    pub(super) dimensions: [u32; 2],
+    pub(super) pixels: Vec<[u8; 4]>,
+    pub(super) mips: Vec<MipLevel>,
+}
+
+impl Picture {
+    fn bytes(&self) -> usize {
+        (self.pixels.len() + self.mips.iter().map(|mip| mip.pixels.len()).sum::<usize>())
+            * size_of::<[u8; 4]>()
     }
-    let path = cache.join(cache_name(image.dimensions, &image.pixels));
-    let (dimensions, pixels, _) = read_cache_file(&path)?;
-    let scale = dimensions[0] / image.dimensions[0].max(1);
-    (scale >= 2 && dimensions == image.dimensions.map(|side| side * scale)).then_some(
-        fis::RgbaImage {
-            dimensions,
-            pixels,
-            alpha: image.alpha,
-        },
-    )
+
+    /// Whether this is a whole multiple, at least twice, of an image of
+    /// `dimensions`.
+    pub(super) fn enlarges(&self, dimensions: [u32; 2]) -> bool {
+        let scale = self.dimensions[0] / dimensions[0].max(1);
+        scale >= 2 && self.dimensions == dimensions.map(|side| side * scale)
+    }
+}
+
+/// How a picture no source prepares stands.
+pub(super) enum Loose {
+    /// Read: the picture, or `None` when the cache holds none.
+    Ready(Option<Arc<Picture>>),
+    /// Asked for; the reader has not answered yet.
+    Pending,
+}
+
+/// The most bytes of loose pictures kept in memory.
+const LOOSE_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Default)]
+struct LoosePictures {
+    cache: Option<std::path::PathBuf>,
+    held: BTreeMap<String, Option<Arc<Picture>>>,
+    asked: BTreeSet<String>,
+    bytes: usize,
+    ask: Option<std::sync::mpsc::Sender<(std::path::PathBuf, String)>>,
+}
+
+static LOOSE: std::sync::LazyLock<std::sync::Mutex<LoosePictures>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn loose_reader(requests: std::sync::mpsc::Receiver<(std::path::PathBuf, String)>) {
+    for (cache, name) in requests {
+        let found = read_cache_file(&cache.join(&name))
+            .map(|(dimensions, pixels, mips)| Picture {
+                dimensions,
+                pixels,
+                mips,
+            })
+            .filter(|picture| picture.bytes() <= LOOSE_BYTES)
+            .map(Arc::new);
+        let Ok(mut loose) = LOOSE.lock() else {
+            return;
+        };
+        // An answer about a cache no longer in use is dropped.
+        if loose.cache.as_deref() != Some(&*cache) {
+            continue;
+        }
+        loose.asked.remove(&name);
+        let bytes = found.as_ref().map_or(0, |picture| picture.bytes());
+        if loose.bytes.saturating_add(bytes) > LOOSE_BYTES {
+            loose.held.clear();
+            loose.bytes = 0;
+        }
+        loose.bytes += bytes;
+        loose.held.insert(name, found);
+    }
+}
+
+/// The upscaled picture `cache` holds under `name`, for an image no source
+/// prepares (a particle's, a trail's). The file is read on a thread of its
+/// own and never by the caller: the first call asks, and a later one finds
+/// the answer.
+pub(super) fn loose_picture(cache: &std::path::Path, name: &str) -> Loose {
+    let Ok(mut loose) = LOOSE.lock() else {
+        return Loose::Ready(None);
+    };
+    if loose.cache.as_deref() != Some(cache) {
+        *loose = LoosePictures {
+            cache: Some(cache.to_path_buf()),
+            ask: loose.ask.take(),
+            ..LoosePictures::default()
+        };
+    }
+    if let Some(found) = loose.held.get(name) {
+        return Loose::Ready(found.clone());
+    }
+    if loose.asked.contains(name) {
+        return Loose::Pending;
+    }
+    if loose.ask.is_none() {
+        let (ask, requests) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("upscaled-loose".to_owned())
+            .spawn(move || loose_reader(requests));
+        if started.is_err() {
+            return Loose::Ready(None);
+        }
+        loose.ask = Some(ask);
+    }
+    let sent = loose
+        .ask
+        .as_ref()
+        .is_some_and(|ask| ask.send((cache.to_path_buf(), name.to_owned())).is_ok());
+    if !sent {
+        return Loose::Ready(None);
+    }
+    loose.asked.insert(name.to_owned());
+    Loose::Pending
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -356,17 +451,12 @@ const SHARED_PIXELS_HEADER: usize = 2 * size_of::<usize>() + size_of::<Vec<[u8; 
 /// carried on.
 const PICTURE_WORKERS: usize = 8;
 
-/// Carry a palette change onto an upscaled image.
-///
-/// `big` is the upscaled picture of `default`, the image as decoded with its
-/// authored palette; `live` is the same image decoded with the palette an
-/// actor carries now. Each upscaled texel takes the colour change of the
-/// original texel it belongs to: of the four around it, the one whose
+/// Carry a palette change onto `big`, the upscaled picture of `default`
+/// (the image under its authored palette); `live` is the image under the
+/// palette an actor carries now. Each upscaled texel takes the colour change
+/// of the original texel it belongs to: of the four around it, the one whose
 /// authored colour is nearest its own, so a change follows the upscaled
-/// outline and does not bleed across it.
-///
-/// Which texel each one belongs to does not depend on `live`: it is worked
-/// out at the first palette that differs and kept in `follows` for the rest.
+/// outline. That choice does not depend on `live` and is kept in `follows`.
 pub(super) fn carry_palette(
     big_dimensions: [u32; 2],
     big: &[[u8; 4]],
@@ -549,11 +639,18 @@ impl PreparedTexture {
             })
     }
 
+    /// The image as the disc has it, when an upscaled picture took its
+    /// place: its size and pixels.
+    pub(super) fn native(&self) -> Option<([u32; 2], &Arc<Vec<[u8; 4]>>)> {
+        let original = self.original.as_ref()?;
+        let scale = (self.pixels.len() / original.len().max(1)).isqrt().max(1) as u32;
+        Some((self.dimensions.map(|side| side / scale), original))
+    }
+
     /// The bytes an upscaled picture is held a second time, for the GPU:
     /// staged for its first upload, then as the texture that upload made.
-    /// Counted by what the picture is and not by what is there at the
-    /// moment, so the figure is the same when the loader files the picture
-    /// and when it evicts it.
+    /// Counted by what the picture is, so the figure is the same when the
+    /// loader files the picture and when it evicts it.
     fn gpu_copy_bytes(&self) -> usize {
         self.original.as_ref().map_or(0, |_| {
             self.pixels.len() * size_of::<[u8; 4]>()
@@ -620,7 +717,13 @@ pub struct PreparedMaterials {
     /// Unswizzled indices of the textures a palette morph can change, so a
     /// live palette costs a lookup on the presentation thread.
     planes: Vec<(Reference, Vec<u8>)>,
+    /// The upscaled pictures of the animation frames in this source, by
+    /// payload offset and selector ([`animation_frames`]).
+    frames: Vec<((usize, u32), Picture)>,
+    /// The pixels decoded from the disc, whatever took their place since.
     pixels: usize,
+    /// The bytes upscaled pictures add to what the disc's own images retain.
+    added_bytes: usize,
     stats: PredecodeStats,
 }
 
@@ -632,7 +735,9 @@ impl PreparedMaterials {
             digest,
             entries: Vec::new(),
             planes: Vec::new(),
+            frames: Vec::new(),
             pixels: 0,
+            added_bytes: 0,
             stats: PredecodeStats::default(),
         }
     }
@@ -643,9 +748,8 @@ impl PreparedMaterials {
     }
     /// What this source holds against the loader's cache: its retained
     /// bytes, and the second holding of each upscaled picture for the GPU.
-    /// The same figure for as long as the source is prepared, so the cache
-    /// takes away at eviction exactly what it added when the source was
-    /// filed. (`follows` appears later and is in neither figure.)
+    /// The same figure for as long as the source is prepared. (`follows`
+    /// appears later and is in neither figure.)
     pub fn cache_bytes(&self) -> usize {
         self.retained_bytes()
             + self
@@ -657,8 +761,21 @@ impl PreparedMaterials {
                 })
                 .sum::<usize>()
     }
+    /// What the disc's own images retain: [`Self::retained_bytes`] less
+    /// what upscaled pictures add.
+    pub fn native_bytes(&self) -> usize {
+        self.retained_bytes().saturating_sub(self.added_bytes)
+    }
+    /// What upscaled pictures hold of [`Self::cache_bytes`].
+    pub fn upscaled_bytes(&self) -> usize {
+        self.cache_bytes().saturating_sub(self.native_bytes())
+    }
     pub fn retained_bytes(&self) -> usize {
-        Self::empty_retained_bytes()
+        self.frames
+            .iter()
+            .map(|(_, frame)| frame.bytes())
+            .sum::<usize>()
+            + Self::empty_retained_bytes()
             + self.entries.capacity() * size_of::<(Reference, PreparedImage)>()
             + self
                 .entries
@@ -765,17 +882,34 @@ impl PreparedMaterials {
     }
 
     /// Swap each decoded image for the upscaled picture `cache` holds for
-    /// it, found by its pixels. A cache file is ready as it stands: its
-    /// alpha is on the stored scale and its mip chain is built. An image the
-    /// cache has no picture of, or whose alpha is on another scale, is left
-    /// as decoded. The index planes keep their size, and the decoded pixels
-    /// are kept beside the picture, so a live palette is still decoded from
-    /// the original image and carried onto the picture
+    /// it, found by its pixels, and take in the pictures of the source's
+    /// animation frames, while what they add stays within `allowance`
+    /// bytes. An image past the allowance, one the cache has no picture of,
+    /// or one whose alpha is on another scale is left as decoded. The
+    /// decoded pixels are kept beside the picture, so a live palette is
+    /// still decoded from the original image and carried onto the picture
     /// ([`carry_palette`]). Returns how many images were replaced.
-    pub fn replace_from(&mut self, cache: &std::path::Path) -> usize {
-        // Finding and decoding a picture is most of a load with upscaled
-        // textures, and each picture is independent of the rest: they are
-        // read on several threads and put in place afterwards, in order.
+    pub fn replace_from(&mut self, cache: &std::path::Path, allowance: usize) -> usize {
+        // What a 4x picture adds at most: itself and its chain, held once
+        // here and once for the GPU, and the chain's own records.
+        let adds = |dimensions: [u32; 2]| {
+            let texels = dimensions[0] as usize * dimensions[1] as usize;
+            let scale = (crate::upscale::SCALE * crate::upscale::SCALE) as usize;
+            texels
+                .saturating_mul(scale * size_of::<[u8; 4]>() * 8)
+                .div_ceil(3)
+                .saturating_add(512)
+        };
+        let mut left = allowance;
+        let mut fits = |dimensions: [u32; 2]| {
+            let fits = adds(dimensions) <= left;
+            if fits {
+                left -= adds(dimensions);
+            }
+            fits
+        };
+        // The images that fit, in order, are read on several threads and
+        // put in place afterwards.
         let wanted: Vec<(usize, [u32; 2], Arc<Vec<[u8; 4]>>)> = self
             .entries
             .iter()
@@ -785,11 +919,13 @@ impl PreparedMaterials {
                     return None;
                 };
                 let [width, height] = texture.dimensions;
-                (width != 0 && height != 0 && texture.alpha == fis::AlphaScale::GsStored)
-                    .then(|| (index, texture.dimensions, Arc::clone(&texture.pixels)))
+                (width != 0
+                    && height != 0
+                    && texture.alpha == fis::AlphaScale::GsStored
+                    && fits(texture.dimensions))
+                .then(|| (index, texture.dimensions, Arc::clone(&texture.pixels)))
             })
             .collect();
-        // An image with no answer, or none in the cache, stays as decoded.
         let mut found: Vec<_> = on_workers(&wanted, |(_, dimensions, pixels)| {
             read_cache_file(&cache.join(cache_name(*dimensions, pixels)))
         })
@@ -808,29 +944,60 @@ impl PreparedMaterials {
             if scale < 2 || dimensions != [width * scale, height * scale] {
                 continue;
             }
-            self.pixels = self
-                .pixels
-                .saturating_sub(texture.pixels.len())
-                .saturating_add(pixels.len());
+            let before = texture.retained_bytes();
             texture.dimensions = dimensions;
             texture.original = Some(std::mem::replace(&mut texture.pixels, Arc::new(pixels)));
             texture.follows = Follows::new();
             texture.staged = std::sync::Mutex::new(None);
             texture.mips = Some(mips);
+            self.added_bytes += texture.retained_bytes().saturating_sub(before);
             replaced += 1;
         }
+        let frames: Vec<_> = animation_frames(self.source.bytes())
+            .into_iter()
+            .filter(|(_, frame)| {
+                frame.alpha == fis::AlphaScale::GsStored
+                    && !frame.pixels.is_empty()
+                    && fits(frame.dimensions)
+            })
+            .collect();
+        let mut frames: Vec<_> = on_workers(&frames, |(_, frame)| {
+            read_cache_file(&cache.join(cache_name(frame.dimensions, &frame.pixels)))
+        })
+        .into_iter()
+        .filter_map(|(at, picture)| {
+            let (dimensions, pixels, mips) = picture?;
+            let picture = Picture {
+                dimensions,
+                pixels,
+                mips,
+            };
+            picture
+                .enlarges(frames[at].1.dimensions)
+                .then_some((frames[at].0, picture))
+        })
+        .collect();
+        frames.sort_unstable_by_key(|(key, _)| *key);
+        self.added_bytes += frames.iter().map(|(_, frame)| frame.bytes()).sum::<usize>();
+        self.frames = frames;
         replaced
     }
 
-    /// Copy each upscaled picture, with its chain when `mips`, into a buffer
-    /// of `device` that a texture is filled from with one GPU copy. An
-    /// upscaled picture holds sixteen times the bytes of its image, and
-    /// copying them is most of what its upload costs: done here, on the
-    /// thread that prepares the source, the thread that draws only starts
-    /// the copy. A picture that already has something ready for `device` is
-    /// left as it is; one that cannot be staged uploads from its pixels.
-    /// Pictures are staged on several threads, as they are read.
-    pub fn stage_uploads(&self, device: &wgpu::Device, mips: bool) {
+    /// The upscaled picture of the animation frame at `payload` under
+    /// `selector`, when this source took one in.
+    pub(super) fn frame(&self, payload: usize, selector: u32) -> Option<&Picture> {
+        self.frames
+            .binary_search_by_key(&(payload, selector), |(key, _)| *key)
+            .ok()
+            .map(|index| &self.frames[index].1)
+    }
+
+    /// Copy each upscaled picture and its chain into a buffer of `device`
+    /// that a texture is filled from with one GPU copy, so the thread that
+    /// draws only starts the copy. A picture that already has something
+    /// ready for `device` is left as it is; one that cannot be staged
+    /// uploads from its pixels.
+    pub fn stage_uploads(&self, device: &wgpu::Device) {
         let wanted: Vec<&PreparedTexture> = self
             .entries
             .iter()
@@ -846,7 +1013,7 @@ impl PreparedMaterials {
             if ready.as_ref().is_some_and(|held| held.is_for(device)) {
                 return;
             }
-            let chain = texture.mips.as_deref().filter(|_| mips).unwrap_or(&[]);
+            let chain = texture.mips.as_deref().unwrap_or(&[]);
             *ready = super::StagedPicture::new(device, texture.dimensions, &texture.pixels, chain)
                 .map(super::ReadyPicture::Staged);
         });
@@ -862,7 +1029,10 @@ impl PreparedMaterials {
         cache: &std::path::Path,
     ) -> io::Result<(usize, usize)> {
         let (mut baked, mut kept) = (0, 0);
-        let mut frames = animation_frames(self.source.bytes());
+        let mut frames: Vec<fis::RgbaImage> = animation_frames(self.source.bytes())
+            .into_iter()
+            .map(|(_, frame)| frame)
+            .collect();
         frames.extend(particle_images(self.source.bytes()));
         let images = self
             .entries
