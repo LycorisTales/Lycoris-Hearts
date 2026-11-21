@@ -191,24 +191,10 @@ fn shuffle(
     out
 }
 
-/// The convolution for one layer shape. The device computes in 16-bit floats
-/// where it can, which is about twice as fast and what the weights are
-/// stored in, and in 32-bit ones elsewhere.
-///
-/// The sum of every out group is kept as a running value: each input is read
-/// once, as it is needed, and added into all of them, so nothing but the sums
-/// stays live between steps. How the work is laid out matters far more than
-/// its amount, and was measured on one device (an M1 Pro), in input pixels a
-/// second: holding all nine taps' inputs in an array and summing a group at a
-/// time, 0.41 million; the same with every step written out, 0.21; this
-/// form, 0.73 in work groups of 8 by 8 and 0.80 in 16 by 16. Weights laid
-/// out input by input, to be read in order, measured slower (0.45).
-///
-/// One invocation computes `per` of the out groups, the ones its `z` names,
-/// so a layer is dispatched `out_groups / per` deep. Every group at once
-/// measured fastest (0.73 against 0.65 for four and 0.45 for eight), so that
-/// is what is used; the weights' place is still worked out from `z`, as it
-/// was when that was measured.
+/// The convolution for one layer shape, in 16-bit floats where the device
+/// has them. Each input is read once and added into a running sum per out
+/// group. One invocation computes `per` of the out groups, the ones its `z`
+/// names.
 fn accumulating_shader(
     in_groups: usize,
     out_groups: usize,
@@ -225,7 +211,7 @@ fn accumulating_shader(
     }
     let _ = write!(
         source,
-        "struct Params {{ width: u32, height: u32, in_groups: u32, out_groups: u32, prelu: u32 }}
+        "struct Params {{ width: u32, height: u32, first_row: u32 }}
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> weights: array<mat4x4<{float}>>;
 @group(0) @binding(2) var<storage, read> extra: array<vec4<{float}>>;
@@ -234,7 +220,8 @@ fn accumulating_shader(
 
 @compute @workgroup_size({}, {}, 1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
-    if id.x >= params.width || id.y >= params.height {{
+    let row = id.y + params.first_row;
+    if id.x >= params.width || row >= params.height {{
         return;
     }}
     let wide = i32(params.width);
@@ -252,7 +239,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
         source,
         "    for (var tap = 0u; tap < 9u; tap += 1u) {{
         let x = i32(id.x) + i32(tap % 3u) - 1;
-        let y = i32(id.y) + i32(tap / 3u) - 1;
+        let y = i32(row) + i32(tap / 3u) - 1;
         let inside = x >= 0 && y >= 0 && x < wide && y < high;
         let texel = (u32(max(y, 0)) * params.width + u32(max(x, 0))) * {in_groups}u;
         for (var lane = 0u; lane < {in_groups}u; lane += 1u) {{
@@ -269,7 +256,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     source.push_str("        }\n    }\n");
     let _ = writeln!(
         source,
-        "    let out = (id.y * params.width + id.x) * {out_groups}u + base;"
+        "    let out = (row * params.width + id.x) * {out_groups}u + base;"
     );
     for group in 0..per {
         if prelu {
@@ -288,7 +275,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
 struct DeviceLayer {
     in_groups: u32,
     out_groups: u32,
-    prelu: bool,
     weights: wgpu::Buffer,
     extra: wgpu::Buffer,
     /// The convolution compiled for this layer's group counts.
@@ -301,6 +287,10 @@ struct DeviceLayer {
 /// The work group's size across and down: 256 invocations, the most every
 /// device allows.
 const WORK_GROUP: [u32; 2] = [16, 16];
+/// The most input pixels one dispatch covers, and the most pixel-layers one
+/// submit holds: a slow device is never given seconds of work in one piece.
+const BAND_PIXELS: u32 = 1 << 17;
+const SUBMIT_PIXELS: u64 = 1 << 19;
 
 /// Working buffers of at least `bytes` each.
 struct Scratch {
@@ -318,7 +308,7 @@ struct Scratch {
 fn assemble_shader(out_groups: u32, half: bool) -> String {
     let float = if half { "f16" } else { "f32" };
     format!(
-        "{}struct Size {{ width: u32, height: u32 }}
+        "{}struct Size {{ width: u32, height: u32, first_row: u32 }}
 @group(0) @binding(0) var<uniform> size: Size;
 @group(0) @binding(1) var<storage, read> features: array<vec4<{float}>>;
 @group(0) @binding(2) var<storage, read> picture: array<u32>;
@@ -327,11 +317,12 @@ fn assemble_shader(out_groups: u32, half: bool) -> String {
 @compute @workgroup_size(16, 16, 1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
     let wide = size.width * {SCALE}u;
-    if id.x >= wide || id.y >= size.height * {SCALE}u {{
+    let row = id.y + size.first_row * {SCALE}u;
+    if id.x >= wide || row >= size.height * {SCALE}u {{
         return;
     }}
-    let pixel = (id.y / {SCALE}u) * size.width + id.x / {SCALE}u;
-    let part = (id.y % {SCALE}u) * {SCALE}u + id.x % {SCALE}u;
+    let pixel = (row / {SCALE}u) * size.width + id.x / {SCALE}u;
+    let part = (row % {SCALE}u) * {SCALE}u + id.x % {SCALE}u;
     let input = picture[pixel];
     var word = 0u;
     for (var lane = 0u; lane < 3u; lane += 1u) {{
@@ -340,7 +331,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {{
         let value = residual * 255.0 + f32((input >> (lane * 8u)) & 255u) + 0.5;
         word |= u32(clamp(value, 0.0, 255.0)) << (lane * 8u);
     }}
-    result[id.y * wide + id.x] = word;
+    result[row * wide + id.x] = word;
 }}
 ",
         if half { "enable f16;\n" } else { "" },
@@ -473,7 +464,6 @@ impl Upscaler {
                 DeviceLayer {
                     in_groups: in_groups as u32,
                     out_groups: out_groups as u32,
-                    prelu: layer.slopes.is_some(),
                     weights: storage(device, queue, &weights, half),
                     extra: storage(device, queue, &extra, half),
                     pipeline: pipeline_for((in_groups, out_groups, layer.slopes.is_some())),
@@ -506,6 +496,16 @@ impl Upscaler {
 
     /// The 4x picture of `rgb`, `dimensions[0]` wide and `dimensions[1]` high.
     pub fn upscale(&self, dimensions: [u32; 2], rgb: &[[u8; 3]]) -> io::Result<Vec<[u8; 3]>> {
+        self.upscale_banded(dimensions, rgb, BAND_PIXELS)
+    }
+
+    /// [`Self::upscale`] in dispatches of at most `band_pixels` input pixels.
+    fn upscale_banded(
+        &self,
+        dimensions: [u32; 2],
+        rgb: &[[u8; 3]],
+        band_pixels: u32,
+    ) -> io::Result<Vec<[u8; 3]>> {
         let [width, height] = dimensions;
         let pixels = width as usize * height as usize;
         if pixels != rgb.len() || rgb.is_empty() {
@@ -592,101 +592,104 @@ impl Upscaler {
             .collect();
         self.queue.write_buffer(&maps[0], 0, &input);
         self.queue.write_buffer(picture, 0, &words);
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("upscale"),
-            });
-        for (index, layer) in self.layers.iter().enumerate() {
-            let words = [
-                width,
-                height,
-                layer.in_groups,
-                layer.out_groups,
-                u32::from(layer.prelu),
-                0,
-                0,
-                0,
-            ];
-            let params = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("upscale layer size"),
-                size: 32,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bytes: Vec<u8> = words.iter().flat_map(|word| word.to_le_bytes()).collect();
-            self.queue.write_buffer(&params, 0, &bytes);
-            fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-                wgpu::BindGroupEntry {
-                    binding,
-                    resource: buffer.as_entire_binding(),
-                }
+        // Whole work groups of rows to a band, and one size record a band.
+        let band_rows = (band_pixels / width.max(1) / WORK_GROUP[1]).max(1) * WORK_GROUP[1];
+        let bands: Vec<(u32, wgpu::Buffer)> = (0..height)
+            .step_by(band_rows as usize)
+            .map(|first_row| {
+                let size = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("upscale band"),
+                    size: 16,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let bytes: Vec<u8> = [width, height, first_row, 0]
+                    .iter()
+                    .flat_map(|word| word.to_le_bytes())
+                    .collect();
+                self.queue.write_buffer(&size, 0, &bytes);
+                (band_rows.min(height - first_row), size)
+            })
+            .collect();
+        fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+            wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
             }
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("upscale layer"),
-                layout: &layer.pipeline.get_bind_group_layout(0),
-                entries: &[
-                    entry(0, &params),
-                    entry(1, &layer.weights),
-                    entry(2, &layer.extra),
-                    entry(3, &maps[index % 2]),
-                    entry(4, &maps[(index + 1) % 2]),
-                ],
-            });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("upscale layer"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&layer.pipeline);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.dispatch_workgroups(
-                width.div_ceil(WORK_GROUP[0]),
-                height.div_ceil(WORK_GROUP[1]),
-                layer.depth,
-            );
         }
-        // The last step, on the device as well: the 48 channels rearranged
-        // into the 4x picture, the input added, and each pixel packed into
-        // one word, so what is read back is the picture itself.
-        {
-            let size = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("upscale picture size"),
-                size: 16,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bytes: Vec<u8> = [width, height, 0, 0]
-                .iter()
-                .flat_map(|word| word.to_le_bytes())
-                .collect();
-            self.queue.write_buffer(&size, 0, &bytes);
-            fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-                wgpu::BindGroupEntry {
-                    binding,
-                    resource: buffer.as_entire_binding(),
+        let begin = || {
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("upscale"),
+                })
+        };
+        let mut encoder = begin();
+        let mut held = 0u64;
+        // The layers, then the last step: the 48 channels rearranged into
+        // the 4x picture with the input added, one word a pixel.
+        let steps = self
+            .layers
+            .iter()
+            .map(Some)
+            .chain(std::iter::once(None))
+            .enumerate();
+        for (index, layer) in steps {
+            for (rows, size) in &bands {
+                let bind = match layer {
+                    Some(layer) => self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("upscale layer"),
+                        layout: &layer.pipeline.get_bind_group_layout(0),
+                        entries: &[
+                            entry(0, size),
+                            entry(1, &layer.weights),
+                            entry(2, &layer.extra),
+                            entry(3, &maps[index % 2]),
+                            entry(4, &maps[(index + 1) % 2]),
+                        ],
+                    }),
+                    None => self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("upscale picture"),
+                        layout: &self.assemble.get_bind_group_layout(0),
+                        entries: &[
+                            entry(0, size),
+                            entry(1, &maps[index % 2]),
+                            entry(2, picture),
+                            entry(3, result),
+                        ],
+                    }),
+                };
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("upscale step"),
+                        timestamp_writes: None,
+                    });
+                    pass.set_bind_group(0, &bind, &[]);
+                    match layer {
+                        Some(layer) => {
+                            pass.set_pipeline(&layer.pipeline);
+                            pass.dispatch_workgroups(
+                                width.div_ceil(WORK_GROUP[0]),
+                                rows.div_ceil(WORK_GROUP[1]),
+                                layer.depth,
+                            );
+                        }
+                        None => {
+                            pass.set_pipeline(&self.assemble);
+                            pass.dispatch_workgroups(
+                                (width * SCALE).div_ceil(16),
+                                (rows * SCALE).div_ceil(16),
+                                1,
+                            );
+                        }
+                    }
+                }
+                held += u64::from(width) * u64::from(*rows);
+                if held >= SUBMIT_PIXELS {
+                    self.queue
+                        .submit([std::mem::replace(&mut encoder, begin()).finish()]);
+                    held = 0;
                 }
             }
-            let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("upscale picture"),
-                layout: &self.assemble.get_bind_group_layout(0),
-                entries: &[
-                    entry(0, &size),
-                    entry(1, &maps[self.layers.len() % 2]),
-                    entry(2, picture),
-                    entry(3, result),
-                ],
-            });
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("upscale picture"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.assemble);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.dispatch_workgroups(
-                (width * SCALE).div_ceil(16),
-                (height * SCALE).div_ceil(16),
-                1,
-            );
         }
         let result_bytes = (pixels * (SCALE * SCALE) as usize * 4) as u64;
         encoder.copy_buffer_to_buffer(result, 0, readback, 0, result_bytes);

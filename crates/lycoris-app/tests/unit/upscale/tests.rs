@@ -85,6 +85,24 @@ fn the_device_runs_the_same_arithmetic_as_the_plain_loops() -> std::io::Result<(
 }
 
 #[test]
+fn a_picture_run_in_many_small_pieces_comes_out_the_same() -> std::io::Result<()> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()));
+    let Ok(adapter) = adapter else {
+        return Ok(());
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        .map_err(std::io::Error::other)?;
+    let upscaler = Upscaler::new(&device, &queue, &Model::built_in()?);
+    // Taller than two work groups, so the smallest band splits it in three.
+    let rgb = picture(21, 40);
+    let whole = upscaler.upscale([21, 40], &rgb)?;
+    let pieces = upscaler.upscale_banded([21, 40], &rgb, 1)?;
+    assert_eq!(whole, pieces);
+    Ok(())
+}
+
+#[test]
 fn every_sixteen_bit_float_survives_the_round_trip_and_ties_round_to_even() {
     for bits in 0..=u16::MAX {
         if super::half(bits).is_nan() {
