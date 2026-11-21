@@ -966,9 +966,18 @@ pub(crate) fn option_window(
                     row.disabled(Some("upscaled_textures.unavailable_help"))
                 }
             };
+            // On, with a game loaded that still draws its own textures: its
+            // pictures are not prepared, and the row says so.
+            let mut on = OptionRow::keyed("upscaled_textures.on");
+            if context.source.is_some()
+                && app.upscaled_textures.enabled()
+                && crate::upscaled::active().is_none()
+            {
+                on.comment = words::screen("upscaled_textures.on_unprepared_help");
+            }
             (
                 vec![
-                    OptionRow::keyed("upscaled_textures.on"),
+                    on,
                     OptionRow::keyed("upscaled_textures.off"),
                     command(
                         "upscaled_textures.rebuild",

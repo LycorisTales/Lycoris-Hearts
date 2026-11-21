@@ -3390,6 +3390,27 @@ mod tests {
                 .collect::<Vec<_>>(),
             [true, true, false, false]
         );
+        // On says what it does; with a game loaded that still draws its own
+        // textures, it also says they are not prepared. Off never does.
+        assert_eq!(
+            window.rows[0].comment.english(),
+            "Sharper textures and text."
+        );
+        let loaded = NativeSettingsContext {
+            source: Some(std::path::Path::new("game.iso")),
+            ..NativeSettingsContext::default()
+        };
+        let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &loaded);
+        assert_eq!(
+            window.rows[0].comment.english(),
+            "Sharper textures and text. Not prepared for this game yet."
+        );
+        session.draft.app.upscaled_textures = crate::config::UpscaledTextures::Off;
+        let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &loaded);
+        assert_eq!(
+            window.rows[0].comment.english(),
+            "Sharper textures and text."
+        );
         let prompt = screens::option_window(
             OptionId::UpscaledRestart(C::Rebuild),
             &session,
