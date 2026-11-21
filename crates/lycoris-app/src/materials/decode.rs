@@ -724,10 +724,18 @@ pub struct PreparedMaterials {
     pixels: usize,
     /// The bytes upscaled pictures add to what the disc's own images retain.
     added_bytes: usize,
+    /// Whether the cache has been asked for this source's pictures
+    /// ([`Self::replace_from`]). A map prepared ahead is not, until shown.
+    sought_upscaled: bool,
     stats: PredecodeStats,
 }
 
 impl PreparedMaterials {
+    /// Whether the upscaled cache has been asked for this source's pictures.
+    pub fn sought_upscaled(&self) -> bool {
+        self.sought_upscaled
+    }
+
     pub fn empty(source: PreparedMaterialSource) -> Self {
         let digest = super::content_digest(source.bytes());
         Self {
@@ -738,6 +746,7 @@ impl PreparedMaterials {
             frames: Vec::new(),
             pixels: 0,
             added_bytes: 0,
+            sought_upscaled: false,
             stats: PredecodeStats::default(),
         }
     }
@@ -911,6 +920,7 @@ impl PreparedMaterials {
                 .div_ceil(3)
                 .saturating_add(512)
         };
+        self.sought_upscaled = true;
         let (mut left, mut refused) = (allowance, 0);
         let mut fits = |dimensions: [u32; 2]| {
             let fits = adds(dimensions) <= left;

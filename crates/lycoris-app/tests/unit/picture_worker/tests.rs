@@ -842,11 +842,16 @@ fn upscaled_room_is_reclaimed_from_idle_entries_only() -> Result<(), String> {
         assert!(service.get(DiskIndex(disk), Some(1)).is_some());
     }
     {
-        // A picture ends the pass; disk 1 is asked for again after it.
+        // Nothing is idle before a picture has gone by without asking.
         let mut state = service.state.lock().map_err(|_| "loader lock")?;
-        state.evict_clock = state.use_clock;
+        assert_eq!(state.reclaim_upscaled(3 * unit, unit), 3 * unit);
+        assert_eq!(state.packages.len(), 3);
     }
+    // Two pictures go by, each well under its budget; only disk 1 is asked
+    // for between them.
+    service.evict_unreferenced(usize::MAX);
     assert!(service.get(DiskIndex(1), Some(1)).is_some());
+    service.evict_unreferenced(usize::MAX);
     let mut state = service.state.lock().map_err(|_| "loader lock")?;
     // Three entries hold three units; one more unit takes disk 2 alone.
     assert_eq!(state.reclaim_upscaled(3 * unit, unit), 2 * unit);
