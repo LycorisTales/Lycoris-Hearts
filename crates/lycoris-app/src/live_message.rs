@@ -295,85 +295,160 @@ pub(crate) fn build_atlases(
     let slots = drawable_slots(font, local_tiles, slots);
     match raster {
         Some(raster) => build_shared_outline_atlases(font, local_tiles, &slots, raster),
+        // Fields are drawn a run at a time: a spanning atlas of them would
+        // be eight times the texels of every tile between the lowest and
+        // the highest a label uses.
+        None if crate::upscaled::active().is_some() => {
+            build_chunked_atlases(font, local_tiles, &slots)
+        }
         None => build_spanning_atlases(font, local_tiles, &slots, first_key, None),
     }
 }
 
-/// Whether the game's own glyphs are drawn from distance fields: they are
-/// while the loaded game draws from an upscaled cache. The first text drawn
-/// from a cache loads the fields its bake measured; a glyph it lacks is
-/// measured once and kept.
-fn glyph_fields() -> bool {
-    static LOADED: std::sync::Mutex<Option<std::sync::Arc<std::path::Path>>> =
-        std::sync::Mutex::new(None);
-    let Some(cache) = crate::upscaled::active() else {
-        return false;
-    };
-    if let Ok(mut loaded) = LOADED.lock()
-        && loaded.as_deref() != Some(&*cache)
-    {
-        crate::texture_bake::load_glyphs(&cache);
-        *loaded = Some(cache);
-    }
-    true
+/// One run of the game's own glyphs to be redrawn as distance fields.
+struct FieldRun {
+    /// The cache the fields its bake measured are loaded from.
+    cache: std::sync::Arc<std::path::Path>,
+    retained: AtlasCacheKey,
+    tiles: std::sync::Arc<lycoris_formats::font::TilePage>,
+    clut: lycoris_formats::font::Clut,
+    request: lycoris_render::font_glyphs::AtlasRequest,
 }
 
-/// One atlas of the game's own glyphs: the shipped tiles as they are, or,
-/// with upscaled textures, each tile redrawn as a distance field of its own
-/// fill so the overlay shader draws its edges at the picture's resolution.
-/// The cells, their order and the key are the same either way.
-fn game_glyph_atlas(
+/// The thread that draws field atlases, and what has been asked of it.
+#[derive(Default)]
+struct FieldRuns {
+    ask: Option<std::sync::mpsc::Sender<FieldRun>>,
+    done: Option<std::sync::mpsc::Receiver<(AtlasCacheKey, Option<OverlayImage>)>>,
+    asked: std::collections::HashSet<AtlasCacheKey>,
+    /// Runs that could not be drawn as fields; they stay tiles.
+    failed: std::collections::HashSet<AtlasCacheKey>,
+    /// The pages asked about, shared with the thread and not copied a run.
+    pages: std::collections::HashMap<[u8; 32], std::sync::Arc<lycoris_formats::font::TilePage>>,
+}
+
+/// The key prefix of a run's field atlas; its tiles' atlas has 0xFB.
+const FIELD_RUN_KEY: u64 = 0xFC00_0000_0000_0000;
+
+/// The most runs waiting on the field thread, and pages kept for it.
+const PENDING_FIELD_RUNS: usize = 256;
+const FIELD_PAGES: usize = 32;
+
+thread_local! {
+    static FIELD_RUNS: std::cell::RefCell<FieldRuns> =
+        std::cell::RefCell::new(FieldRuns::default());
+}
+
+fn draw_field_runs(
+    runs: std::sync::mpsc::Receiver<FieldRun>,
+    done: std::sync::mpsc::Sender<(AtlasCacheKey, Option<OverlayImage>)>,
+) {
+    let mut loaded: Option<std::sync::Arc<std::path::Path>> = None;
+    for run in runs {
+        // The fields the bake measured are read once a cache; a glyph it
+        // lacks is measured here and kept.
+        if loaded.as_deref() != Some(&*run.cache) {
+            crate::texture_bake::load_glyphs(&run.cache);
+            loaded = Some(std::sync::Arc::clone(&run.cache));
+        }
+        let image =
+            lycoris_render::font_glyphs::tile_field_atlas(&run.tiles, &run.clut, &run.request).ok();
+        if done.send((run.retained, image)).is_err() {
+            return;
+        }
+    }
+}
+
+/// The field atlas of one run of the game's glyphs, once the field thread
+/// has drawn it. Until then, and for a run it could not draw, `None`: the
+/// caller draws the tiles as they are, so no frame waits on a field.
+fn field_run_atlas(
+    cache: &std::sync::Arc<std::path::Path>,
     tiles: &lycoris_formats::font::TilePage,
     clut: &lycoris_formats::font::Clut,
     bank: usize,
     first: usize,
     count: usize,
-    key: TextureKey,
-) -> io::Result<OverlayImage> {
-    if !glyph_fields() {
-        return overlay::font_page_atlas(tiles, clut, bank, first, count, ATLAS_COLUMNS, key);
-    }
-    // An atlas is kept by what it is made of (its tiles' bytes and its
-    // bank's colours), so a frame that asks for the same run again copies
-    // nothing; only the key it is published under is the caller's.
-    use std::hash::{Hash, Hasher};
-    thread_local! {
-        static HELD: std::cell::RefCell<std::collections::HashMap<u64, OverlayImage>> =
-            std::cell::RefCell::new(std::collections::HashMap::new());
-    }
-    const HELD_ATLASES: usize = 128;
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for index in first..first.saturating_add(count) {
-        tiles.tile(index).hash(&mut hasher);
-    }
-    clut.bank(bank).hash(&mut hasher);
-    (bank, count).hash(&mut hasher);
-    let identity = hasher.finish();
-    if let Some(mut image) = HELD.with(|held| held.borrow().get(&identity).cloned()) {
-        image.key = key;
-        return Ok(image);
-    }
-    let image = lycoris_render::font_glyphs::tile_field_atlas(
+) -> io::Result<Option<OverlayImage>> {
+    let retained = atlas_cache_key(
         tiles,
         clut,
-        &lycoris_render::font_glyphs::AtlasRequest {
-            bank,
-            first,
-            count,
-            columns: ATLAS_COLUMNS,
-            key,
-            cell_scale: lycoris_render::font_glyphs::TILE_FIELD_SCALE,
-            format: lycoris_render::font_glyphs::CellFormat::SignedDistance,
-        },
+        bank,
+        first,
+        count,
+        AtlasSource::GameRun { fields: true },
     )?;
-    HELD.with(|held| {
-        let mut held = held.borrow_mut();
-        if held.len() >= HELD_ATLASES {
-            held.clear();
+    FIELD_RUNS.with(|runs| {
+        let mut runs = runs.borrow_mut();
+        let finished: Vec<_> = runs
+            .done
+            .as_ref()
+            .map(|done| done.try_iter().collect())
+            .unwrap_or_default();
+        for (key, image) in finished {
+            runs.asked.remove(&key);
+            match image {
+                Some(image) => retain_atlas(key, &image),
+                None => {
+                    runs.failed.insert(key);
+                }
+            }
         }
-        held.insert(identity, image.clone());
-    });
-    Ok(image)
+        if let Some(image) =
+            ATLAS_CACHE.with(|cache| cache.borrow().entries.get(&retained).cloned())
+        {
+            return Ok(Some(image));
+        }
+        if runs.failed.contains(&retained)
+            || runs.asked.contains(&retained)
+            || runs.asked.len() >= PENDING_FIELD_RUNS
+        {
+            return Ok(None);
+        }
+        if runs.ask.is_none() {
+            let (ask, requests) = std::sync::mpsc::channel();
+            let (answer, done) = std::sync::mpsc::channel();
+            let started = std::thread::Builder::new()
+                .name("glyph-fields".to_owned())
+                .spawn(move || draw_field_runs(requests, answer));
+            if started.is_err() {
+                return Ok(None);
+            }
+            runs.ask = Some(ask);
+            runs.done = Some(done);
+        }
+        if runs.pages.len() >= FIELD_PAGES && !runs.pages.contains_key(tiles.fingerprint()) {
+            runs.pages.clear();
+        }
+        let page = std::sync::Arc::clone(
+            runs.pages
+                .entry(*tiles.fingerprint())
+                .or_insert_with(|| std::sync::Arc::new(tiles.clone())),
+        );
+        // Its own key id: the tiles' atlas of the same run is another
+        // texture, and a label drawn earlier may still publish it.
+        let mut key = game_run_key(tiles, clut, bank, first, count)?;
+        key.id = FIELD_RUN_KEY | (key.id & 0x00FF_FFFF_FFFF_FFFF);
+        let run = FieldRun {
+            cache: std::sync::Arc::clone(cache),
+            retained: retained.clone(),
+            tiles: page,
+            clut: clut.clone(),
+            request: lycoris_render::font_glyphs::AtlasRequest {
+                bank,
+                first,
+                count,
+                columns: ATLAS_COLUMNS,
+                key,
+                cell_scale: lycoris_render::font_glyphs::TILE_FIELD_SCALE,
+                format: lycoris_render::font_glyphs::CellFormat::SignedDistance,
+            },
+        };
+        if runs.ask.as_ref().is_some_and(|ask| ask.send(run).is_ok()) {
+            runs.asked.insert(retained);
+        }
+        Ok(None)
+    })
 }
 
 /// The game's own glyphs in shared runs of [`ATLAS_COLUMNS`] cells keyed by
@@ -401,6 +476,7 @@ pub(crate) fn build_chunked_atlases(
         .ok_or_else(|| other("live_message_font_clut: the font source carries no CLUT"))?;
     let mut set = AtlasSet::default();
     let mut images = Vec::new();
+    let fields = crate::upscaled::active();
     for (bank, page, half, first) in runs {
         let tiles = slot_tiles(font, local_tiles, page, half).ok_or_else(|| {
             other(format!(
@@ -413,14 +489,23 @@ pub(crate) fn build_chunked_atlases(
                 "live_message_atlas_source: page {page} half {half} reads no tile at {first}"
             )));
         }
-        let source = AtlasSource::GameRun {
-            fields: glyph_fields(),
+        // With upscaled textures the run is drawn from distance fields of
+        // its tiles, once they have been drawn off this thread.
+        let fields = match &fields {
+            Some(cache) => field_run_atlas(cache, tiles, clut, bank, first, count)?,
+            None => None,
         };
-        let cache_key = atlas_cache_key(tiles, clut, bank, first, count, source)?;
-        let image = cached_atlas(cache_key, || {
-            let key = game_run_key(tiles, clut, bank, first, count)?;
-            game_glyph_atlas(tiles, clut, bank, first, count, key)
-        })?;
+        let image = match fields {
+            Some(image) => image,
+            None => {
+                let source = AtlasSource::GameRun { fields: false };
+                let cache_key = atlas_cache_key(tiles, clut, bank, first, count, source)?;
+                cached_atlas(cache_key, || {
+                    let key = game_run_key(tiles, clut, bank, first, count)?;
+                    overlay::font_page_atlas(tiles, clut, bank, first, count, ATLAS_COLUMNS, key)
+                })?
+            }
+        };
         set.push(PageAtlas {
             page,
             half,
@@ -524,9 +609,8 @@ struct AtlasCacheKey {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum AtlasSource {
     /// A spanning atlas: its `TextureKey::id` and raster tag (0 for the
-    /// shipped glyphs), and whether those glyphs are drawn as distance
-    /// fields of their tiles.
-    Spanning { id: u64, raster: u64, fields: bool },
+    /// shipped glyphs).
+    Spanning { id: u64, raster: u64 },
     /// A shared outline chunk: the outline font's pixel identity and cell law.
     SharedOutline {
         font: [u8; 32],
@@ -549,6 +633,9 @@ struct AtlasCache {
 }
 
 const ATLAS_CACHE_TEXELS: usize = 24 * 1024 * 1024;
+/// The budget while glyphs are drawn from fields, whose runs are eight times
+/// the texels: room for some 360 of them.
+const FIELD_ATLAS_CACHE_TEXELS: usize = 48 * 1024 * 1024;
 
 thread_local! {
     static ATLAS_CACHE: std::cell::RefCell<AtlasCache> = std::cell::RefCell::new(AtlasCache {
@@ -590,16 +677,26 @@ fn cached_atlas(
         return Ok(image);
     }
     let image = build()?;
+    retain_atlas(key, &image);
+    Ok(image)
+}
+
+/// Keep `image` under `key`, emptying the cache first when it is full.
+fn retain_atlas(key: AtlasCacheKey, image: &OverlayImage) {
+    let budget = if crate::upscaled::active().is_some() {
+        FIELD_ATLAS_CACHE_TEXELS
+    } else {
+        ATLAS_CACHE_TEXELS
+    };
     ATLAS_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.texels.saturating_add(image.pixels.len()) > ATLAS_CACHE_TEXELS {
+        if cache.texels.saturating_add(image.pixels.len()) > budget {
             cache.entries.clear();
             cache.texels = 0;
         }
         cache.texels = cache.texels.saturating_add(image.pixels.len());
         cache.entries.insert(key, image.clone());
     });
-    Ok(image)
 }
 
 fn build_shared_outline_atlases(
@@ -836,7 +933,6 @@ fn build_spanning_atlases(
             AtlasSource::Spanning {
                 id,
                 raster: raster_tag,
-                fields: raster.is_none() && glyph_fields(),
             },
         )?;
         let image = cached_atlas(cache_key, || {
@@ -875,7 +971,7 @@ fn build_spanning_atlas(
     // `GameGlyphs` is this exact call and no other: the default mode's
     // texels, key and revision are the ones this path has always produced.
     Ok(match raster {
-        None => game_glyph_atlas(tiles, clut, bank, low, count, key)?,
+        None => overlay::font_page_atlas(tiles, clut, bank, low, count, ATLAS_COLUMNS, key)?,
         Some(raster) => {
             let mut guard = raster
                 .font

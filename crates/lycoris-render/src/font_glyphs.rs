@@ -2111,16 +2111,11 @@ const TILE_FIELD_GRID: usize = 8;
 
 /// One shipped tile as a [`CellFormat::SignedDistance`] cell: the signed
 /// distance to the tile's own fill edge, in cell units, at `scale` texels per
-/// cell unit.
-///
-/// A glyph tile is a ramp, not a picture: index 0 is outside, 1 to 8 fade
-/// into the solid ring and 9 to 15 are the fill from its edge to its body
-/// ([`BankPalette`]). So `(index - 8) / 7` is how much of a texel the fill
-/// covers. That coverage is interpolated smoothly onto a grid
-/// [`TILE_FIELD_GRID`] times finer, cut at one half, and measured with the
-/// same exact transform the outline font's cells use. The ring is drawn by
-/// the shader at [`OUTLINE_RING`] from that edge, as it is for an outline
-/// cell. `None` is a tile with no fill, which stays a tile.
+/// cell unit. Indices 9 to 15 are the fill from its edge to its body
+/// ([`BankPalette`]), so `(index - 8) / 7` is the fill's coverage of a
+/// texel; it is interpolated onto a grid [`TILE_FIELD_GRID`] times finer,
+/// cut at one half and measured as the outline font's cells are. `None` is
+/// a tile with no fill, which stays a tile.
 #[must_use]
 pub fn tile_field_cell(indices: &[u8], scale: [u32; 2]) -> Option<Vec<[u8; 4]>> {
     if indices.len() != TILE_WIDTH * TILE_HEIGHT
