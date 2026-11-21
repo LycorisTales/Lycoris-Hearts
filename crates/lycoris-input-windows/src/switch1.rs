@@ -4,7 +4,7 @@
 //! Bluetooth Windows' own HID driver already works and is left to DirectInput.
 //! The reader is `switch2`'s: it only needs the HID interface path.
 use crate::InputError;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::{
     Devices::HumanInterfaceDevice::{
         HIDP_CAPS, HidD_FreePreparsedData, HidD_GetHidGuid, HidD_GetPreparsedData, HidP_GetCaps,
@@ -68,11 +68,19 @@ fn padded(report: &[u8], length: usize) -> Vec<u8> {
     padded
 }
 
+/// How long a pad whose start-up failed is left alone before another try.
+/// Every attempt opens with a handshake, which interrupts a pad that is
+/// already sending input, so trying on every refresh would cut its input for
+/// a moment each time.
+const RETRY: Duration = Duration::from_secs(30);
+
 /// Pads this process has started, held open while the pad stays attached. A
 /// pad another program holds (Steam) was started by that program.
 #[derive(Default)]
 pub(crate) struct Starter {
     started: Vec<Started>,
+    /// Pads whose start-up failed, and when.
+    failed: Vec<(String, Instant)>,
 }
 struct Started {
     path: String,
@@ -87,11 +95,22 @@ impl Starter {
     pub(crate) fn start_attached(&mut self) {
         let paths = pro_paths();
         self.started.retain(|started| paths.contains(&started.path));
+        self.failed.retain(|(path, _)| paths.contains(path));
         for path in paths {
-            if !self.started.iter().any(|started| started.path == path)
-                && let Ok(started) = start(path)
-            {
-                self.started.push(started);
+            if self.started.iter().any(|started| started.path == path) {
+                continue;
+            }
+            let waiting = self
+                .failed
+                .iter()
+                .any(|(failed, at)| *failed == path && at.elapsed() < RETRY);
+            if waiting {
+                continue;
+            }
+            self.failed.retain(|(failed, _)| *failed != path);
+            match start(path.clone()) {
+                Ok(started) => self.started.push(started),
+                Err(_) => self.failed.push((path, Instant::now())),
             }
         }
     }
@@ -116,9 +135,30 @@ fn start(path: String) -> Result<Started, InputError> {
         usize::from(caps.InputReportByteLength),
     );
     let event = unsafe { CreateEventW(None, true, false, None) }.map_err(error)?;
-    let result = run(file, event, output, input);
+    // A pad already sending full reports was started (by an earlier run of
+    // this program, or by Steam): leave it alone, a handshake would stop it.
+    let result = if streaming(file, event, input) {
+        Ok(())
+    } else {
+        run(file, event, output, input)
+    };
     let _ = unsafe { CloseHandle(event) };
     result.map(|()| started)
+}
+
+/// Whether the pad is already sending full input reports. Reads what is
+/// queued, which is quick when it is streaming and costs one short wait when
+/// it is silent.
+fn streaming(file: HANDLE, event: HANDLE, input: usize) -> bool {
+    let mut report = vec![0u8; input];
+    for _ in 0..64 {
+        match read(file, event, &mut report, Duration::from_millis(50)) {
+            Ok(got) if got > 0 && matches!(report[0], 0x30 | 0x21) => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 /// The start-up sequence, then the report mode and the light. The 0x80 steps
@@ -133,7 +173,7 @@ fn run(file: HANDLE, event: HANDLE, output: usize, input: usize) -> Result<(), I
         }
         // Other reports may be queued ahead of the echo.
         let mut answered = false;
-        for _ in 0..8 {
+        for _ in 0..64 {
             let Ok(got) = read(file, event, &mut reply, Duration::from_millis(200)) else {
                 break;
             };

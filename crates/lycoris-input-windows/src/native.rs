@@ -544,6 +544,7 @@ fn discover_devices(provider: &mut Provider) -> Result<Vec<Entry>, InputError> {
             });
         }
     }
+    let wired_pros = crate::switch1::pro_paths();
     for instance in instances {
         let vid = (instance.guidProduct.data1 & 0xffff) as u16;
         let pid = (instance.guidProduct.data1 >> 16) as u16;
@@ -567,10 +568,13 @@ fn discover_devices(provider: &mut Provider) -> Result<Vec<Entry>, InputError> {
         let is_shadow = is_xinput_duplicate(interface_path.as_deref(), vid, pid, &excluded);
         // Switch 2 pads and wired Pro Controllers are read from their own
         // reports below; a Bluetooth Pro Controller stays on DirectInput.
+        // DirectInput decodes the wired pad's full reports with a descriptor
+        // for another layout, so it must never read one. Without an exact path,
+        // a wired pad attached means the instance is taken to be it.
         let wired_pro = (vid, pid) == (crate::switch1::VENDOR, crate::switch1::PRO)
             && interface_path
                 .as_deref()
-                .is_some_and(crate::switch1::is_usb);
+                .map_or(!wired_pros.is_empty(), crate::switch1::is_usb);
         if is_shadow || wired_pro || (vid, pid) == (crate::switch2::VENDOR, crate::switch2::PRO) {
             continue;
         }
@@ -627,7 +631,7 @@ fn discover_devices(provider: &mut Provider) -> Result<Vec<Entry>, InputError> {
             report_path: None,
         });
     }
-    for path in crate::switch1::pro_paths() {
+    for path in wired_pros {
         entries.push(Entry {
             info: DeviceInfo {
                 id: format!("hid:{}", path.to_ascii_lowercase()),

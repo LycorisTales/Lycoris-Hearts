@@ -79,7 +79,10 @@ stay on DirectInput): output report 0x80 handshake, 3 Mbaud, handshake again
 (each echoed by input report 0x81), then "HID only, no timeout" (never
 answered), then subcommands selecting the standard full report 0x30 and
 lighting player 1. The interface stays open while the pad is attached. A
-pad another program holds (Steam) was started by that program. The pad's own
+pad already sending full reports (started by Steam, or by an earlier run) is
+left alone, since a handshake would stop it, and a pad whose start-up failed
+is retried after 30 s, not on every refresh: each attempt opens with a
+handshake, which interrupts a pad that is sending input. The pad's own
 HID interface is then read with `switch2`'s overlapped `Reader` and decoded by
 `read_switch1_pro` (reports 0x30 and 0x21; anything else, such as a late 0x81
 echo, reads as attached but neutral). The DirectInput entry for the same pad is
