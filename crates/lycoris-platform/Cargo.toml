@@ -6,7 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Win32_Foundation", "Win32_Graphics_Dxgi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging"] }
 # `present_hold`: the DirectX 12 surface's present interval.
 wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "vulkan"] }
 

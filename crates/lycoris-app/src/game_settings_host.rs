@@ -881,41 +881,8 @@ impl Game {
             self.input_release_gate.block();
             return;
         }
-        if matches!(action, A::RebuildUpscaled) {
-            // Nothing is deleted here: Settings closes, the game unloads,
-            // and the startup screen asks before the cache is made again
-            // (`Game::follow_upscaled_textures`). The row also turned the
-            // setting on, which is saved as Settings closes.
-            if let Some(path) = &self.source {
-                self.upscale_declined.remove(path);
-            }
-            self.handle_settings_action(A::Close(CloseIntent::Back));
-            // A blocked close changes nothing, as for Change Game.
-            self.upscale_rebuild = self.settings_session.is_none()
-                || self.settings_finishing.is_some()
-                || self.settings_completion.is_some();
-            self.ui_redraw_pending = true;
-            return;
-        }
-        if matches!(action, A::RemoveUpscaled) {
-            // The loaded game's cache is deleted now. The row also turned
-            // the setting off, which is saved as Settings closes; the game
-            // then loads again with its own textures.
-            let cache = self
-                .source
-                .as_deref()
-                .and_then(|path| crate::upscaled::cache_dir(path).ok());
-            if let Some(cache) = cache
-                && let Err(error) = crate::upscaled::remove(&cache)
-            {
-                eprintln!("settings.upscaled stage=remove error={error}");
-                if let Some(session) = self.settings_session.as_mut() {
-                    session.error = format!("The upscaled textures could not be removed: {error}");
-                }
-                self.ui_redraw_pending = true;
-                return;
-            }
-            self.ui_redraw_pending = true;
+        if let A::ApplyUpscaled(change) = action {
+            self.apply_upscaled(change);
             return;
         }
         if matches!(action, A::ChangeGame) {
@@ -1455,27 +1422,82 @@ impl Game {
         self.settings_service = Some(service);
     }
 
-    /// Save the answer to the launcher's upscaled-textures question, as a
-    /// Settings edit of that one row would.
-    pub(super) fn persist_upscaled_textures(&mut self, value: config::UpscaledTextures) {
-        self.playback_settings.upscaled_textures = value;
-        let Some(mut service) = self.settings_service.take() else {
-            return;
+    /// Carry out an Upscaled Textures change. One that restarts the loaded
+    /// game closes Settings, and the game loads again once it has closed
+    /// (`Game::follow_upscaled_textures`).
+    fn apply_upscaled(&mut self, change: crate::settings_screens::UpscaledChange) {
+        use crate::{
+            native_settings::NativeSettingsAction as A, settings_screens::UpscaledChange as C,
         };
-        let mut session = service.begin_session(SettingsCaller::Startup);
-        session.draft.app.upscaled_textures = value;
-        session.mark_edited(SettingId::UpscaledTextures);
-        let known = service.effective_is_known;
-        let result = service.save(
-            &mut session,
-            &mut HostEffects::new(self).with_effective_known(known),
-        );
-        if let Err(error) = result {
-            self.controller_error = Some(format!(
-                "Could not remember the upscaled textures choice: {error}"
-            ));
+        self.ui_redraw_pending = true;
+        let cache = self
+            .source
+            .as_deref()
+            .and_then(|path| crate::upscaled::cache_dir(path).ok());
+        let restarts = change.restarts(self.source.is_some());
+        let refuse = |game: &mut Self, message: String| {
+            eprintln!("settings.upscaled change={change:?} error={message}");
+            if let Some(session) = game.settings_session.as_mut() {
+                session.error = message;
+            }
+        };
+        let fresh = change == C::Rebuild;
+        // A bake with no room for it is refused here, where it can be said.
+        if restarts
+            && matches!(change, C::On | C::Rebuild)
+            && let Some(cache) = &cache
+            && (fresh || !crate::upscaled::is_complete(cache))
+        {
+            let room = crate::upscaled::room(cache, fresh);
+            if let (false, Some(free)) = (room.enough(), room.free) {
+                let gigabytes = |bytes: u64| bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+                refuse(
+                    self,
+                    format!(
+                        "Not enough free disk space: about {:.1} GB is needed and {:.1} GB is free.",
+                        gigabytes(room.needed),
+                        gigabytes(free)
+                    ),
+                );
+                return;
+            }
         }
-        self.settings_service = Some(service);
+        if change == C::Remove
+            && let Some(cache) = cache
+            && self.upscale_removal.is_none()
+        {
+            match crate::upscaled::Removal::start(cache) {
+                Ok(removal) => self.upscale_removal = Some(removal),
+                Err(error) => {
+                    refuse(
+                        self,
+                        format!("The upscaled textures could not be removed: {error}"),
+                    );
+                    return;
+                }
+            }
+        }
+        if let Some(session) = self.settings_session.as_mut() {
+            session.draft.app.upscaled_textures = if matches!(change, C::On | C::Rebuild) {
+                config::UpscaledTextures::On
+            } else {
+                config::UpscaledTextures::Off
+            };
+        }
+        self.handle_settings_action(A::Edited(SettingId::UpscaledTextures));
+        if !restarts {
+            return;
+        }
+        if let Some(path) = &self.source {
+            self.upscale_declined.remove(path);
+        }
+        self.handle_settings_action(A::Close(CloseIntent::Back));
+        // A blocked close changes nothing, as for Change Game.
+        let closing = self.settings_session.is_none()
+            || self.settings_finishing.is_some()
+            || self.settings_completion.is_some();
+        self.upscale_reload = closing;
+        self.upscale_rebuild = closing && fresh;
     }
 
     fn open_settings_picker(&mut self, picker: NativeSettingsPicker) {

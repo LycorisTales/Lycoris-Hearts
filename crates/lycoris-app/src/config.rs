@@ -257,12 +257,10 @@ impl AudioSettings {
     }
 }
 
-/// Whether a game draws the upscaled textures prepared for it.
+/// Whether a game draws upscaled textures, preparing them first if need be.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum UpscaledTextures {
-    /// Never chosen: the first game loaded asks.
     #[default]
-    Ask,
     Off,
     On,
 }
@@ -272,7 +270,6 @@ impl UpscaledTextures {
     #[must_use]
     pub const fn setting(self) -> &'static str {
         match self {
-            Self::Ask => "ask",
             Self::Off => "off",
             Self::On => "on",
         }
@@ -286,7 +283,6 @@ impl UpscaledTextures {
     #[must_use]
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "ask" => Some(Self::Ask),
             "on" | "true" | "1" => Some(Self::On),
             "off" | "false" | "0" => Some(Self::Off),
             _ => None,

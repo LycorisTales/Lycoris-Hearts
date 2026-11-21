@@ -338,6 +338,29 @@ impl VoiceShortcut {
 /// Rows of the Custom Voices window above the cast: the shortcuts.
 pub(crate) const VOICE_CUSTOM_SHORTCUTS: usize = VoiceShortcut::ALL.len();
 
+/// What an Upscaled Textures row asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpscaledChange {
+    On,
+    Off,
+    Rebuild,
+    Remove,
+}
+
+impl UpscaledChange {
+    /// Whether the change loads the loaded game again: every change to what
+    /// it draws its textures from does, and a rebuild always.
+    pub(crate) fn restarts(self, loaded: bool) -> bool {
+        let drawn = crate::upscaled::active().is_some();
+        loaded
+            && match self {
+                Self::On => !drawn,
+                Self::Off | Self::Remove => drawn,
+                Self::Rebuild => true,
+            }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OptionId {
     Screen,
@@ -350,6 +373,8 @@ pub(crate) enum OptionId {
     /// The textures upscaled for the loaded game: on, off, made again or
     /// removed.
     UpscaledTextures,
+    /// A change to them that restarts the loaded game: restart, or cancel.
+    UpscaledRestart(UpscaledChange),
     DepthOfField,
     BlackBars,
     SoundMode,
@@ -398,6 +423,7 @@ impl OptionId {
             Self::AntiAliasing => "anti_aliasing.title",
             Self::TextureQuality => "texture_quality.title",
             Self::UpscaledTextures => "upscaled_textures.title",
+            Self::UpscaledRestart(_) => "upscaled_restart.title",
             Self::DepthOfField => "depth_of_field.title",
             Self::BlackBars => "black_bars.title",
             Self::SoundMode => "sound_mode.title",
@@ -944,12 +970,28 @@ pub(crate) fn option_window(
                 vec![
                     OptionRow::keyed("upscaled_textures.on"),
                     OptionRow::keyed("upscaled_textures.off"),
-                    command("upscaled_textures.rebuild", RowAction::RebuildUpscaled),
-                    command("upscaled_textures.remove", RowAction::RemoveUpscaled),
+                    command(
+                        "upscaled_textures.rebuild",
+                        RowAction::Upscaled(UpscaledChange::Rebuild),
+                    ),
+                    command(
+                        "upscaled_textures.remove",
+                        RowAction::Upscaled(UpscaledChange::Remove),
+                    ),
                 ],
                 on_off(app.upscaled_textures.enabled()),
             )
         }
+        OptionId::UpscaledRestart(change) => (
+            vec![
+                OptionRow::keyed_command(
+                    "upscaled_restart.restart",
+                    RowAction::ConfirmUpscaled(change),
+                ),
+                OptionRow::keyed_command("upscaled_restart.cancel", RowAction::KeepPlaying),
+            ],
+            None,
+        ),
         OptionId::DepthOfField => (
             vec![
                 OptionRow::keyed("depth_of_field.on"),
@@ -1515,12 +1557,18 @@ pub(crate) fn choose(
             }
         }
         OptionId::UpscaledTextures => {
-            app.upscaled_textures = if index == 0 {
-                crate::config::UpscaledTextures::On
+            let (change, value) = if index == 0 {
+                (UpscaledChange::On, crate::config::UpscaledTextures::On)
             } else {
-                crate::config::UpscaledTextures::Off
+                (UpscaledChange::Off, crate::config::UpscaledTextures::Off)
             };
-            edit(SettingId::UpscaledTextures);
+            // A change that restarts the loaded game is confirmed first.
+            if change.restarts(context.source.is_some()) {
+                open = Some(OptionId::UpscaledRestart(change));
+            } else {
+                app.upscaled_textures = value;
+                edit(SettingId::UpscaledTextures);
+            }
         }
         OptionId::DepthOfField => {
             app.depth_of_field = if index == 0 {
@@ -1650,6 +1698,7 @@ pub(crate) fn choose(
         | OptionId::StickDeadzone
         | OptionId::ChangeGame
         | OptionId::RestoreDefaults
+        | OptionId::UpscaledRestart(_)
         | OptionId::Mods
         | OptionId::ModsRestart
         | OptionId::VoiceCustom

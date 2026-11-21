@@ -18,11 +18,12 @@ use std::{
 
 const APP_FOLDER: &str = "Lycoris Tales";
 const CACHE_FOLDER: &str = "upscaled";
-/// The stamp a finished cache carries. Its contents name the cache's
-/// version, so a build whose upscaler or file layout differs does not take
-/// an older cache for its own.
+/// The cache's version: written to its version file as a bake starts and to
+/// its stamp once the bake has reached the end. A folder of another version
+/// is emptied before a bake writes into it.
+const VERSION: &str = "2\n";
+const VERSION_FILE: &str = "version";
 const STAMP_FILE: &str = "complete";
-const STAMP: &str = "1\n";
 
 /// `~/Library/Caches/Lycoris Tales/upscaled` on macOS and iOS,
 /// `%LOCALAPPDATA%\Lycoris Tales\upscaled` on Windows, and the XDG cache
@@ -90,7 +91,24 @@ pub fn cache_dir(path: &Path) -> io::Result<PathBuf> {
 /// Whether `cache` holds a finished bake of this build's version.
 #[must_use]
 pub fn is_complete(cache: &Path) -> bool {
-    std::fs::read_to_string(cache.join(STAMP_FILE)).is_ok_and(|stamp| stamp == STAMP)
+    std::fs::read_to_string(cache.join(STAMP_FILE)).is_ok_and(|stamp| stamp == VERSION)
+}
+
+/// Whether what `cache` holds was written by this build's version, so a
+/// bake may keep it and go on from there.
+#[must_use]
+pub fn is_current(cache: &Path) -> bool {
+    std::fs::read_to_string(cache.join(VERSION_FILE)).is_ok_and(|version| version == VERSION)
+}
+
+/// Make `cache` ready for a bake to write into: emptied first when it is to
+/// be made again or holds another version's files.
+fn begin(cache: &Path, fresh: bool) -> io::Result<()> {
+    if fresh || !is_current(cache) {
+        remove(cache)?;
+    }
+    std::fs::create_dir_all(cache)?;
+    std::fs::write(cache.join(VERSION_FILE), VERSION)
 }
 
 /// Delete a disc's cache. A folder that is not there is not an error. The
@@ -142,23 +160,94 @@ impl Room {
     }
 }
 
-/// The room a bake into `cache` needs and has.
+/// The room a bake into `cache` needs and has. A bake that goes on from what
+/// is there needs the rest; one that starts again (`fresh`, or over another
+/// version's files) needs all of it and has what deleting them frees.
 #[must_use]
-pub fn room(cache: &Path) -> Room {
-    Room {
-        needed: BAKE_BYTES.saturating_sub(bytes_on_disk(cache)),
-        free: lycoris_platform::disk::free_bytes(cache),
+pub fn room(cache: &Path, fresh: bool) -> Room {
+    let held = bytes_on_disk(cache);
+    let free = lycoris_platform::disk::free_bytes(cache);
+    if fresh || !is_current(cache) {
+        Room {
+            needed: BAKE_BYTES,
+            free: free.map(|free| free.saturating_add(held)),
+        }
+    } else {
+        Room {
+            needed: BAKE_BYTES.saturating_sub(held),
+            free,
+        }
     }
 }
 
-/// The room making `cache` again from nothing needs and has: all of it, and
-/// what is free once the cache there now has been deleted.
+/// What upscaled pictures may hold on this machine, over what the disc's own
+/// pictures are allowed. A picture that does not fit is drawn as the disc
+/// has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budgets {
+    /// Texels of scene textures, level 0 only.
+    pub scene_pixels: usize,
+    /// Bytes of 2-D overlay textures.
+    pub overlay_bytes: usize,
+    /// Bytes of prepared pictures in the loader's cache.
+    pub loader_bytes: usize,
+}
+
+impl Budgets {
+    const GIB: u64 = 1024 * 1024 * 1024;
+
+    /// The budgets for a graphics device advised to hold `graphics` bytes
+    /// and a machine with `system` bytes of memory. An eighth of the
+    /// device's memory goes to scene textures and a thirty-second to the
+    /// overlay's; an eighth of the machine's goes to the loader's cache.
+    /// None is larger than the fixed sizes a 16 GiB machine was played with.
+    #[must_use]
+    pub fn for_machine(graphics: Option<u64>, system: Option<u64>) -> Self {
+        let system = system.unwrap_or(4 * Self::GIB);
+        // A device that does not say is taken to share half the machine's.
+        let graphics = graphics.unwrap_or(system / 2);
+        // A scene texel is four bytes, and a third again for its mip chain.
+        let scene = (graphics / 8 * 3 / 16).min(240 * 1024 * 1024);
+        let overlay = (graphics / 32).min(448 * 1024 * 1024);
+        let loader = (system / 8).min(3 * Self::GIB / 2);
+        let size = |bytes: u64| usize::try_from(bytes).unwrap_or(usize::MAX);
+        Self {
+            scene_pixels: size(scene),
+            overlay_bytes: size(overlay),
+            loader_bytes: size(loader),
+        }
+    }
+}
+
+static BUDGETS: RwLock<Option<Budgets>> = RwLock::new(None);
+
+/// The budgets in force: those set for the window's device, or the
+/// machine's memory alone before any were.
 #[must_use]
-pub fn room_to_rebuild(cache: &Path) -> Room {
-    let held = bytes_on_disk(cache);
-    Room {
-        needed: BAKE_BYTES,
-        free: lycoris_platform::disk::free_bytes(cache).map(|free| free.saturating_add(held)),
+pub fn budgets() -> Budgets {
+    BUDGETS
+        .read()
+        .ok()
+        .and_then(|budgets| *budgets)
+        .unwrap_or_else(|| Budgets::for_machine(None, lycoris_platform::capacity::system_bytes()))
+}
+
+/// Size the budgets from the window's graphics device and the machine, the
+/// first time this is called.
+pub fn size_budgets(adapter: &wgpu::Adapter, device: &wgpu::Device) {
+    if BUDGETS.read().is_ok_and(|budgets| budgets.is_some()) {
+        return;
+    }
+    #[cfg(any(target_vendor = "apple", windows))]
+    let graphics = lycoris_platform::capacity::graphics_bytes(adapter, device);
+    #[cfg(not(any(target_vendor = "apple", windows)))]
+    let graphics = {
+        let _ = (adapter, device);
+        None
+    };
+    let sized = Budgets::for_machine(graphics, lycoris_platform::capacity::system_bytes());
+    if let Ok(mut budgets) = BUDGETS.write() {
+        *budgets = Some(sized);
     }
 }
 
@@ -198,9 +287,57 @@ pub struct Bake {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// A cache being deleted on a thread of its own: it is thousands of files.
+pub struct Removal {
+    cache: PathBuf,
+    thread: Option<std::thread::JoinHandle<io::Result<()>>>,
+}
+
+impl Removal {
+    pub fn start(cache: PathBuf) -> io::Result<Self> {
+        let folder = cache.clone();
+        let thread = std::thread::Builder::new()
+            .name("upscaled texture removal".into())
+            .spawn(move || remove(&folder))?;
+        Ok(Self {
+            cache,
+            thread: Some(thread),
+        })
+    }
+
+    /// The cache being deleted.
+    #[must_use]
+    pub fn cache(&self) -> &Path {
+        &self.cache
+    }
+
+    #[must_use]
+    pub fn finished(&self) -> bool {
+        self.thread
+            .as_ref()
+            .is_none_or(|thread| thread.is_finished())
+    }
+
+    /// Wait for the deletion to end and say how it went.
+    pub fn wait(mut self) -> io::Result<()> {
+        match self.thread.take().map(std::thread::JoinHandle::join) {
+            Some(Ok(result)) => result,
+            Some(Err(_)) => Err(io::Error::other("the removal stopped unexpectedly")),
+            None => Ok(()),
+        }
+    }
+}
+
 impl Bake {
-    /// Start baking the disc at `disc` into `cache`.
-    pub fn start(adapter: &wgpu::Adapter, disc: PathBuf, cache: PathBuf) -> io::Result<Self> {
+    /// Start baking the disc at `disc` into `cache`: from nothing when
+    /// `fresh`, and once `after`, a deletion still under way, has ended.
+    pub fn start(
+        adapter: &wgpu::Adapter,
+        disc: PathBuf,
+        cache: PathBuf,
+        fresh: bool,
+        after: Option<Removal>,
+    ) -> io::Result<Self> {
         let progress = Arc::new(Mutex::new((BakeProgress::default(), BakeState::Running)));
         let cancel = Arc::new(AtomicBool::new(false));
         let (adapter, shared, stop) = (adapter.clone(), Arc::clone(&progress), Arc::clone(&cancel));
@@ -208,6 +345,10 @@ impl Bake {
             .name("upscaled texture bake".into())
             .spawn(move || {
                 let run = || -> io::Result<BakeProgress> {
+                    if let Some(removal) = after {
+                        removal.wait()?;
+                    }
+                    begin(&cache, fresh)?;
                     let (device, queue) =
                         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                             label: Some("upscaled texture bake"),
@@ -223,7 +364,7 @@ impl Bake {
                         }
                     })?;
                     if !done.stopped {
-                        std::fs::write(cache.join(STAMP_FILE), STAMP)?;
+                        std::fs::write(cache.join(STAMP_FILE), VERSION)?;
                     }
                     Ok(done)
                 };
