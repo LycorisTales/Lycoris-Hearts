@@ -708,6 +708,9 @@ struct Game {
     /// Settings' restart was confirmed: load the game again once Settings
     /// has finished closing.
     upscale_reload: bool,
+    /// The next load may prepare the textures: only a choice confirmed in
+    /// Settings starts a bake, never a load by itself.
+    upscale_prepare: bool,
     /// The next load makes the cache again from nothing.
     upscale_rebuild: bool,
     /// A cache being deleted.
@@ -1063,6 +1066,7 @@ impl Game {
             upscale_flow: None,
             upscale_declined: std::collections::BTreeSet::new(),
             upscale_reload: false,
+            upscale_prepare: false,
             upscale_rebuild: false,
             upscale_removal: None,
             upscale_seen: playback_settings.upscaled_textures,
@@ -1260,10 +1264,11 @@ impl Game {
 
     /// Decide what the game at `path` draws its textures from. `true` holds
     /// the load: the game is unloaded and its bake is on the screen. Nothing
-    /// is asked: the setting is the answer, and a bake that cannot run
-    /// leaves the game its own textures.
+    /// is asked, and nothing is prepared unless Settings asked for it: a
+    /// game whose textures are not prepared plays with its own until then.
     fn hold_for_upscaled_textures(&mut self, path: &std::path::Path) -> bool {
         let rebuild = std::mem::take(&mut self.upscale_rebuild);
+        let prepare = std::mem::take(&mut self.upscale_prepare) || rebuild;
         self.upscale_flow = None;
         crate::upscaled::set_active(None);
         if !self.playback_settings.upscaled_textures.enabled()
@@ -1277,6 +1282,9 @@ impl Game {
         };
         if !rebuild && crate::upscaled::is_complete(&cache) {
             self.use_upscaled(&cache);
+            return false;
+        }
+        if !prepare {
             return false;
         }
         // A run nobody is watching (a smoke run, a capture) is not held.

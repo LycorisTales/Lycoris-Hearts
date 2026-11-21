@@ -1497,6 +1497,7 @@ impl Game {
             || self.settings_finishing.is_some()
             || self.settings_completion.is_some();
         self.upscale_reload = closing;
+        self.upscale_prepare = closing && matches!(change, C::On | C::Rebuild);
         self.upscale_rebuild = closing && fresh;
     }
 
