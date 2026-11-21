@@ -81,6 +81,8 @@ pub mod admission_trace {
 /// The unreferenced-evictable asset cache's size; active allocations are
 /// reported separately.
 pub const PACKAGE_CACHE_BYTES: usize = 512 * 1024 * 1024;
+/// How many times that size the cache may reach with upscaled textures.
+const UPSCALED_CACHE_SCALE: usize = 4;
 /// Read limit for one package. A package needing more is a finding.
 const PACKAGE_LIMIT: usize = 16 * 1024 * 1024;
 /// Read limit for one map archive. The largest shipped archive is far inside
@@ -353,7 +355,7 @@ impl LoadingState {
             let length = bytes.len().saturating_add(
                 prepared_materials
                     .as_ref()
-                    .map_or(0, |prepared| prepared.retained_bytes()),
+                    .map_or(0, |prepared| prepared.cache_bytes()),
             );
             self.stats.active_bytes = self.stats.active_bytes.saturating_sub(length);
             self.stats.evicted = self.stats.evicted.saturating_add(1);
@@ -449,9 +451,17 @@ impl LoadingState {
     /// for it had referenced it, and it was read and prepared again each
     /// time it was asked for. An entry still being asked for is in use; one
     /// nothing asks for any more is evicted on the next pass.
-    fn evict_idle(&mut self, budget: usize) {
+    ///
+    /// A pass is one picture, and only a `picture` call ends one. The loader
+    /// evicts too, after the jobs it finishes, and several of those can end
+    /// before the next picture is prepared: were each a pass, a map filed by
+    /// one job would be idle by the next and gone before any picture could
+    /// ask for it.
+    fn evict_idle(&mut self, budget: usize, picture: bool) {
         let asked_since = self.evict_clock;
-        self.evict_clock = self.use_clock;
+        if picture {
+            self.evict_clock = self.use_clock;
+        }
         let mut candidates: Vec<(u64, CacheKey)> = self
             .packages
             .iter()
@@ -513,6 +523,9 @@ pub struct LoadingService {
     /// Whether preparations also build mip chains, as the texture filtering
     /// in use would at upload.
     mip_chains: AtomicBool,
+    /// The device the presenter uploads to, once it has shown one, so
+    /// upscaled pictures are staged for it as they are prepared.
+    upload_device: Mutex<Option<wgpu::Device>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -544,6 +557,7 @@ impl LoadingService {
             signal: Condvar::new(),
             stop: AtomicBool::new(false),
             mip_chains: AtomicBool::new(false),
+            upload_device: Mutex::new(None),
             thread: Mutex::new(None),
         })
     }
@@ -811,15 +825,35 @@ impl LoadingService {
             .unwrap_or_default()
     }
 
+    /// Evict down to `budget` as one picture is prepared.
     pub fn evict_unreferenced(&self, budget: usize) {
+        self.evict(budget, true);
+    }
+
+    /// Evict down to `budget`; `picture` when the caller is preparing one,
+    /// which is what ends a pass of [`LoadingState::evict_idle`].
+    fn evict(&self, budget: usize, picture: bool) {
         let Ok(mut state) = self.state.lock() else {
             return;
+        };
+        let upscaled = crate::upscaled::active().is_some();
+        // An upscaled map is several hundred megabytes on its own. The cache
+        // is given room for the scene just left beside the one shown, so
+        // going back to it (the field after a battle) reads nothing again.
+        let budget = if upscaled {
+            budget.saturating_mul(UPSCALED_CACHE_SCALE)
+        } else {
+            budget
         };
         if state.stats.active_bytes <= budget {
             return;
         }
-        if crate::upscaled::active().is_some() {
-            state.evict_idle(budget);
+        if upscaled {
+            // Jobs that finish with no picture between them (a load, a run
+            // of predicted maps) are let past the budget by half of it and
+            // no further: beyond that the loader's call ends a pass too.
+            let picture = picture || state.stats.active_bytes > budget.saturating_add(budget / 2);
+            state.evict_idle(budget, picture);
             return;
         }
         let evictable: Vec<PackageKey> = state
@@ -983,7 +1017,7 @@ impl LoadingService {
                             let length = bytes.len().saturating_add(
                                 prepared_materials
                                     .as_ref()
-                                    .map_or(0, |prepared| prepared.retained_bytes()),
+                                    .map_or(0, |prepared| prepared.cache_bytes()),
                             );
 
                             let resolved = match (key.selector, entry_of_address(&address)) {
@@ -1076,7 +1110,7 @@ impl LoadingService {
                                 scene
                                     .prepared_materials
                                     .as_ref()
-                                    .map_or(0, |prepared| prepared.retained_bytes()),
+                                    .map_or(0, |prepared| prepared.cache_bytes()),
                             );
                             Ok(scene)
                         });
@@ -1121,7 +1155,7 @@ impl LoadingService {
                                 scene
                                     .prepared_materials
                                     .as_ref()
-                                    .map_or(0, |materials| materials.retained_bytes()),
+                                    .map_or(0, |materials| materials.cache_bytes()),
                             );
                             Ok(scene)
                         });
@@ -1248,7 +1282,7 @@ impl LoadingService {
                                 }
                             }
                         }
-                        self.evict_unreferenced(PACKAGE_CACHE_BYTES);
+                        self.evict(PACKAGE_CACHE_BYTES, false);
                     }
                 }
             }
@@ -1326,6 +1360,16 @@ impl LoadingService {
         // Draw the upscaled picture the cache holds for each image.
         if let Some(cache) = replacements {
             prepared.replace_from(&cache);
+            // Their texels are copied for the GPU here, on the loader's
+            // threads; the presenter's upload then only starts the copy.
+            let device = self
+                .upload_device
+                .lock()
+                .ok()
+                .and_then(|device| device.clone());
+            if let Some(device) = device {
+                prepared.stage_uploads(&device, limits.mip_chains);
+            }
         }
         Ok(Some(Arc::new(prepared)))
     }
@@ -1855,6 +1899,15 @@ impl PictureWorker {
         self.loading
             .mip_chains
             .store(filtering.generates_mips(), Ordering::Relaxed);
+    }
+    /// The device the presenter uploads textures to. Upscaled pictures
+    /// prepared from here on are staged in its memory.
+    pub fn set_upload_device(&self, device: &wgpu::Device) {
+        if let Ok(mut held) = self.loading.upload_device.lock()
+            && held.as_ref() != Some(device)
+        {
+            *held = Some(device.clone());
+        }
     }
     pub fn preparation_service(
         &self,

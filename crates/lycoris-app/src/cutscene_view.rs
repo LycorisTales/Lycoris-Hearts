@@ -709,6 +709,12 @@ impl PlaybackRuntime {
         self.picture.set_texture_filtering(filtering);
     }
 
+    /// The device the presenter uploads textures to, so upscaled pictures
+    /// are staged for it as they are prepared.
+    pub fn set_upload_device(&self, device: &wgpu::Device) {
+        self.picture.set_upload_device(device);
+    }
+
     pub fn epoch(&self) -> u64 {
         self.simulation.epoch()
     }

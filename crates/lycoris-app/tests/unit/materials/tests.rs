@@ -443,3 +443,119 @@ fn the_projector_byte_overrides_the_planned_address() {
         }
     }
 }
+
+/// Every level of a texture filled from a staged picture reads back as the
+/// texels that were staged, at widths whose rows are padded in the buffer
+/// and at one whose rows are not.
+#[test]
+fn a_staged_picture_fills_a_texture_with_its_own_texels() -> io::Result<()> {
+    let adapter =
+        pollster::block_on(wgpu::Instance::default().request_adapter(&Default::default()));
+    let Ok(adapter) = adapter else {
+        return Ok(());
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        .map_err(io::Error::other)?;
+    for dimensions in [[12u32, 8u32], [64, 64], [200, 3]] {
+        let pixels: Vec<[u8; 4]> = (0..dimensions[0] * dimensions[1])
+            .map(|at| {
+                [
+                    at as u8,
+                    (at >> 8) as u8,
+                    (at * 7) as u8,
+                    if at % 5 == 0 { 0 } else { 128 },
+                ]
+            })
+            .collect();
+        let mips = decode::box_mip_chain(dimensions, &pixels)?;
+        let staged = StagedPicture::new(&device, dimensions, &pixels, &mips)
+            .ok_or_else(|| io::Error::other("the picture was not staged"))?;
+        assert!(staged.fits(&device, dimensions, &mips));
+        // It also serves an upload that wants level 0 alone, and no other size.
+        assert!(staged.fits(&device, dimensions, &[]));
+        assert!(!staged.fits(&device, [dimensions[0] + 1, dimensions[1]], &mips));
+        let level_0_only = StagedPicture::new(&device, dimensions, &pixels, &[])
+            .ok_or_else(|| io::Error::other("level 0 was not staged"))?;
+        assert!(!level_0_only.fits(&device, dimensions, &mips));
+
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: dimensions[0],
+                height: dimensions[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mips.len() as u32 + 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        staged.copy_into(&mut encoder, &texture, mips.len());
+        queue.submit([encoder.finish()]);
+
+        let levels = std::iter::once((dimensions[0], dimensions[1], pixels.as_slice())).chain(
+            mips.iter()
+                .map(|mip| (mip.width, mip.height, mip.pixels.as_slice())),
+        );
+        for (level, (width, height, expected)) in levels.enumerate() {
+            let stride = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let readback = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: u64::from(stride) * u64::from(height),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(stride),
+                        rows_per_image: Some(height),
+                    },
+                },
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+            queue.submit([encoder.finish()]);
+            let slice = readback.slice(..);
+            let (sender, receiver) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |result| {
+                let _ = sender.send(result);
+            });
+            device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: None,
+                })
+                .map_err(io::Error::other)?;
+            receiver
+                .recv()
+                .map_err(io::Error::other)?
+                .map_err(io::Error::other)?;
+            let mapped = slice.get_mapped_range().map_err(io::Error::other)?;
+            for (line, row) in expected.chunks_exact(width as usize).enumerate() {
+                let at = line * stride as usize;
+                assert_eq!(
+                    &mapped[at..at + width as usize * 4],
+                    row.as_flattened(),
+                    "{dimensions:?} level {level} row {line}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

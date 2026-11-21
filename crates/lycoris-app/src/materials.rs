@@ -568,6 +568,9 @@ struct UploadLevels<'a> {
     dimensions: [u32; 2],
     pixels: &'a [[u8; 4]],
     mips: Option<&'a [decode::MipLevel]>,
+    /// Where these same texels may wait already copied for the GPU; the
+    /// upload takes what it finds there.
+    staged: Option<&'a std::sync::Mutex<Option<ReadyPicture>>>,
 }
 
 impl<'a> UploadLevels<'a> {
@@ -576,6 +579,180 @@ impl<'a> UploadLevels<'a> {
             dimensions: image.dimensions,
             pixels: &image.pixels,
             mips: None,
+            staged: None,
+        }
+    }
+}
+
+/// What a prepared upscaled picture holds ready for the GPU.
+#[derive(Debug)]
+enum ReadyPicture {
+    /// Its texels copied where the GPU reads them from, before any upload.
+    Staged(StagedPicture),
+    /// The texture its first upload made. The picture's texels never change
+    /// while it is held, so every later bind of it shares this texture, and
+    /// coming back to a source that is still prepared uploads nothing.
+    Uploaded {
+        device: wgpu::Device,
+        texture: wgpu::Texture,
+    },
+}
+
+impl ReadyPicture {
+    /// Whether this belongs to `device`.
+    fn is_for(&self, device: &wgpu::Device) -> bool {
+        match self {
+            Self::Staged(staged) => staged.is_for(device),
+            Self::Uploaded { device: owner, .. } => owner == device,
+        }
+    }
+}
+
+/// One level of a [`StagedPicture`]: where its rows start in the buffer, the
+/// bytes from one row to the next, and its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StagedLevel {
+    offset: u64,
+    stride: u32,
+    width: u32,
+    height: u32,
+}
+
+/// An upscaled picture, and the chain below it when it was staged with one,
+/// copied into a GPU buffer ahead of its upload. Filling a texture from it
+/// is a copy the GPU makes; the thread that draws moves no texels.
+#[derive(Debug)]
+struct StagedPicture {
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    levels: Vec<StagedLevel>,
+}
+
+impl StagedPicture {
+    /// `None` when the levels disagree with their sizes or the device will
+    /// not hold them in one buffer.
+    fn new(
+        device: &wgpu::Device,
+        dimensions: [u32; 2],
+        pixels: &[[u8; 4]],
+        mips: &[decode::MipLevel],
+    ) -> Option<Self> {
+        let sources: Vec<(u32, u32, &[[u8; 4]])> =
+            std::iter::once((dimensions[0], dimensions[1], pixels))
+                .chain(
+                    mips.iter()
+                        .map(|mip| (mip.width, mip.height, mip.pixels.as_slice())),
+                )
+                .collect();
+        let mut levels = Vec::with_capacity(sources.len());
+        let mut size = 0u64;
+        for (width, height, pixels) in &sources {
+            if *width == 0
+                || *height == 0
+                || pixels.len() as u64 != u64::from(*width) * u64::from(*height)
+            {
+                return None;
+            }
+            // A copy into a texture reads rows a whole alignment apart.
+            let stride = width
+                .checked_mul(4)?
+                .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)?;
+            levels.push(StagedLevel {
+                offset: size,
+                stride,
+                width: *width,
+                height: *height,
+            });
+            size = size.checked_add(u64::from(stride) * u64::from(*height))?;
+        }
+        let size = size.checked_next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)?;
+        if size > device.limits().max_buffer_size {
+            return None;
+        }
+        // A buffer the device could not make is a picture not staged, never
+        // a device fault. Error scopes belong to the calling thread, and on
+        // a native device their answer is ready when asked for.
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staged upscaled picture"),
+            size,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        let refused = [
+            pollster::block_on(validation.pop()),
+            pollster::block_on(memory.pop()),
+        ];
+        if refused.iter().any(Option::is_some) {
+            return None;
+        }
+        {
+            let mut view = buffer.slice(..).get_mapped_range_mut().ok()?;
+            for ((width, _, pixels), level) in sources.iter().zip(&levels) {
+                let row = *width as usize * 4;
+                let (offset, stride) = (usize::try_from(level.offset).ok()?, level.stride as usize);
+                let bytes = pixels.as_flattened();
+                if stride == row {
+                    view.slice(offset..offset + bytes.len())
+                        .copy_from_slice(bytes);
+                } else {
+                    for (line, texels) in bytes.chunks_exact(row).enumerate() {
+                        let at = offset + line * stride;
+                        view.slice(at..at + row).copy_from_slice(texels);
+                    }
+                }
+            }
+        }
+        buffer.unmap();
+        Some(Self {
+            device: device.clone(),
+            buffer,
+            levels,
+        })
+    }
+
+    /// Whether this was staged in `device`'s memory.
+    fn is_for(&self, device: &wgpu::Device) -> bool {
+        self.device == *device
+    }
+
+    /// Whether this holds a texture of `dimensions` with `mips` levels below
+    /// level 0 (it may hold more), for `device`.
+    fn fits(&self, device: &wgpu::Device, dimensions: [u32; 2], mips: &[decode::MipLevel]) -> bool {
+        self.is_for(device)
+            && self.levels.len() > mips.len()
+            && self.levels.first().map(|level| [level.width, level.height]) == Some(dimensions)
+            && self.levels[1..]
+                .iter()
+                .zip(mips)
+                .all(|(level, mip)| [level.width, level.height] == [mip.width, mip.height])
+    }
+
+    /// Fill level 0 and the next `mips` levels of `texture` from the buffer.
+    fn copy_into(&self, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, mips: usize) {
+        for (index, level) in self.levels.iter().take(mips + 1).enumerate() {
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &self.buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: level.offset,
+                        bytes_per_row: Some(level.stride),
+                        rows_per_image: Some(level.height),
+                    },
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: index as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: level.width,
+                    height: level.height,
+                    depth_or_array_layers: 1,
+                },
+            );
         }
     }
 }
@@ -1829,7 +2006,10 @@ impl MaterialLibrary {
         }
         let started = self.timing.map(|_| Instant::now());
         // Share immutable prepared pixels; every live owner still receives its
-        // own texture/bind and is charged its own original GPU pixel allowance.
+        // own bind and is charged its own original GPU pixel allowance. Its
+        // texture is its own too, but for an upscaled picture, whose owners
+        // share the one texture its first upload makes: nothing writes to a
+        // prepared picture's texture after that upload.
         // Loader preparation decodes at the authored morph parameter, which is
         // the right image only while nothing has changed the live one; a live
         // set decodes here instead. `PreparedMaterials` is never re-prepared, so the
@@ -1862,6 +2042,9 @@ impl MaterialLibrary {
                     texture.alpha,
                     Arc::clone(&texture.pixels),
                     texture.mips.as_deref(),
+                    // An upscaled picture alone is staged, and alone shares
+                    // the texture its first upload makes.
+                    texture.original.as_ref().map(|_| &texture.staged),
                 ))
             }
             found => {
@@ -1891,7 +2074,13 @@ impl MaterialLibrary {
                     let image = upscaled
                         .and_then(|prepared| prepared.carry(segment_index, reference, &image))
                         .unwrap_or(image);
-                    (image.dimensions, image.alpha, Arc::new(image.pixels), None)
+                    (
+                        image.dimensions,
+                        image.alpha,
+                        Arc::new(image.pixels),
+                        None,
+                        None,
+                    )
                 })
             }
         };
@@ -1900,7 +2089,7 @@ impl MaterialLibrary {
             timing.misses += 1;
         }
         let index = match decoded {
-            Ok((dimensions, alpha, pixels, mips)) => {
+            Ok((dimensions, alpha, pixels, mips, staged)) => {
                 if let Some((old_key, old_index)) = &prior_palette
                     && self
                         .palette_pixels
@@ -1917,6 +2106,7 @@ impl MaterialLibrary {
                     dimensions,
                     pixels: &pixels,
                     mips,
+                    staged,
                 };
                 let index =
                     self.upload_kind(device, queue, &levels, address, SamplerKind::Filtered)?;
@@ -2199,61 +2389,109 @@ impl MaterialLibrary {
             .ok()
             .and_then(|levels| levels.checked_add(1))
             .ok_or_else(|| io::Error::other("mip chain is longer than a texture can hold"))?;
-        let gpu = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("decoded FIS image"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            gpu.as_image_copy(),
-            image.pixels.as_flattened(),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.uploaded_texels = self.uploaded_texels.saturating_add(image.pixels.len());
-        for (level, mip) in mips.iter().enumerate() {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &gpu,
-                    mip_level: u32::try_from(level)
-                        .ok()
-                        .and_then(|level| level.checked_add(1))
-                        .ok_or_else(|| io::Error::other("mip level index overflows"))?,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                mip.pixels.as_flattened(),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(mip.width * 4),
-                    rows_per_image: Some(mip.height),
-                },
-                wgpu::Extent3d {
-                    width: mip.width,
-                    height: mip.height,
+        // What the picture already has for the GPU: the texture an earlier
+        // upload of these same texels made, which is bound again as it is, or
+        // its texels staged ahead of time, which the GPU copies. Anything
+        // else found there is of no further use.
+        let mut slot = image.staged.and_then(|slot| slot.lock().ok());
+        let create = || {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("decoded FIS image"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
                     depth_or_array_layers: 1,
                 },
-            );
-            self.uploaded_texels = self.uploaded_texels.saturating_add(mip.pixels.len());
-            self.mip_texels = self.mip_texels.saturating_add(mip.pixels.len());
+                mip_level_count,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let (gpu, sent) = match slot.as_mut().and_then(|slot| slot.take()) {
+            Some(ReadyPicture::Uploaded {
+                device: owner,
+                texture,
+            }) if owner == *device
+                && [texture.width(), texture.height()] == image.dimensions
+                && texture.mip_level_count() == mip_level_count =>
+            {
+                // Its texels are already there.
+                (texture, false)
+            }
+            Some(ReadyPicture::Staged(staged)) if staged.fits(device, image.dimensions, mips) => {
+                let gpu = create();
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("staged upscaled picture"),
+                });
+                staged.copy_into(&mut encoder, &gpu, mips.len());
+                // Submitted here, so the copy precedes every draw of the
+                // texture whichever pass comes to it first.
+                queue.submit([encoder.finish()]);
+                (gpu, true)
+            }
+            _ => {
+                let gpu = create();
+                queue.write_texture(
+                    gpu.as_image_copy(),
+                    image.pixels.as_flattened(),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(width * 4),
+                        rows_per_image: Some(height),
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                for (level, mip) in mips.iter().enumerate() {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &gpu,
+                            mip_level: u32::try_from(level)
+                                .ok()
+                                .and_then(|level| level.checked_add(1))
+                                .ok_or_else(|| io::Error::other("mip level index overflows"))?,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        mip.pixels.as_flattened(),
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(mip.width * 4),
+                            rows_per_image: Some(mip.height),
+                        },
+                        wgpu::Extent3d {
+                            width: mip.width,
+                            height: mip.height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                (gpu, true)
+            }
+        };
+        if sent {
+            let mip_texels: usize = mips.iter().map(|mip| mip.pixels.len()).sum();
+            self.uploaded_texels = self
+                .uploaded_texels
+                .saturating_add(image.pixels.len())
+                .saturating_add(mip_texels);
+            self.mip_texels = self.mip_texels.saturating_add(mip_texels);
         }
+        // Kept for the picture's later uploads only now, with every level of
+        // the texture written.
+        if let Some(slot) = slot.as_mut() {
+            **slot = Some(ReadyPicture::Uploaded {
+                device: device.clone(),
+                texture: gpu.clone(),
+            });
+        }
+        drop(slot);
         self.last_uploaded_texture = Some(gpu.clone());
         let sampler = self
             .samplers

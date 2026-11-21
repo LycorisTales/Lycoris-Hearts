@@ -339,6 +339,10 @@ pub(super) struct PreparedTexture {
     /// palette change ([`palette_follows`]), worked out at the first change
     /// and dropped when the picture or the original is replaced.
     pub(super) follows: Follows,
+    /// What an upscaled picture holds ready for the GPU: its texels staged
+    /// for the first upload ([`PreparedMaterials::stage_uploads`]), then the
+    /// texture that upload made, shared by every later one.
+    pub(super) staged: std::sync::Mutex<Option<super::ReadyPicture>>,
 }
 
 /// The texel choices of one picture, once a palette change has needed them;
@@ -526,6 +530,7 @@ impl PreparedTexture {
             mips: None,
             original: None,
             follows: Follows::new(),
+            staged: std::sync::Mutex::new(None),
         }
     }
 
@@ -542,12 +547,53 @@ impl PreparedTexture {
             + self.original.as_ref().map_or(0, |original| {
                 SHARED_PIXELS_HEADER + original.capacity() * size_of::<[u8; 4]>()
             })
-            + self
-                .follows
-                .get()
-                .and_then(Option::as_ref)
-                .map_or(0, Vec::capacity)
     }
+
+    /// The bytes an upscaled picture is held a second time, for the GPU:
+    /// staged for its first upload, then as the texture that upload made.
+    /// Counted by what the picture is and not by what is there at the
+    /// moment, so the figure is the same when the loader files the picture
+    /// and when it evicts it.
+    fn gpu_copy_bytes(&self) -> usize {
+        self.original.as_ref().map_or(0, |_| {
+            self.pixels.len() * size_of::<[u8; 4]>()
+                + self.mips.as_ref().map_or(0, |mips| {
+                    mips.iter()
+                        .map(|level| level.pixels.len() * size_of::<[u8; 4]>())
+                        .sum::<usize>()
+                })
+        })
+    }
+}
+
+/// `work` for each of `items` on up to [`PICTURE_WORKERS`] threads: each
+/// answer beside its item's index, in no order. An item whose thread died
+/// has no answer.
+fn on_workers<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<(usize, R)> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZero::get)
+        .min(PICTURE_WORKERS)
+        .min(items.len().max(1));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let run = || {
+        let mut done = Vec::new();
+        loop {
+            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(item) = items.get(index) else {
+                break;
+            };
+            done.push((index, work(item)));
+        }
+        done
+    };
+    std::thread::scope(|scope| {
+        let others: Vec<_> = (1..workers).map(|_| scope.spawn(run)).collect();
+        let mut done = run();
+        for other in others {
+            done.extend(other.join().unwrap_or_default());
+        }
+        done
+    })
 }
 
 /// The bytes [`box_mip_chain`] retains for an image of these dimensions.
@@ -594,6 +640,22 @@ impl PreparedMaterials {
     /// Includes the cache's Arc header and source-owner handle, not source data.
     pub fn empty_retained_bytes() -> usize {
         size_of::<Self>() + 2 * size_of::<usize>()
+    }
+    /// What this source holds against the loader's cache: its retained
+    /// bytes, and the second holding of each upscaled picture for the GPU.
+    /// The same figure for as long as the source is prepared, so the cache
+    /// takes away at eviction exactly what it added when the source was
+    /// filed. (`follows` appears later and is in neither figure.)
+    pub fn cache_bytes(&self) -> usize {
+        self.retained_bytes()
+            + self
+                .entries
+                .iter()
+                .map(|(_, image)| match image {
+                    PreparedImage::Decoded(texture) => texture.gpu_copy_bytes(),
+                    PreparedImage::Unresolved(_) => 0,
+                })
+                .sum::<usize>()
     }
     pub fn retained_bytes(&self) -> usize {
         Self::empty_retained_bytes()
@@ -644,6 +706,7 @@ impl PreparedMaterials {
                 texture.alpha = owned.alpha;
                 *Arc::make_mut(&mut texture.pixels) = owned.pixels;
                 texture.follows = Follows::new();
+                texture.staged = std::sync::Mutex::new(None);
                 if texture.mips.is_some() {
                     texture.mips = box_mip_chain(texture.dimensions, &texture.pixels).ok();
                 }
@@ -726,32 +789,13 @@ impl PreparedMaterials {
                     .then(|| (index, texture.dimensions, Arc::clone(&texture.pixels)))
             })
             .collect();
-        let workers = std::thread::available_parallelism()
-            .map_or(1, std::num::NonZero::get)
-            .min(PICTURE_WORKERS)
-            .min(wanted.len().max(1));
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let read = || {
-            let mut found = Vec::new();
-            while let Some((index, dimensions, pixels)) =
-                wanted.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-            {
-                let path = cache.join(cache_name(*dimensions, pixels));
-                if let Some(picture) = read_cache_file(&path) {
-                    found.push((*index, picture));
-                }
-            }
-            found
-        };
-        let mut found: Vec<_> = std::thread::scope(|scope| {
-            let others: Vec<_> = (1..workers).map(|_| scope.spawn(read)).collect();
-            let mut found = read();
-            for other in others {
-                // A reader that died found nothing: its images stay as decoded.
-                found.extend(other.join().unwrap_or_default());
-            }
-            found
-        });
+        // An image with no answer, or none in the cache, stays as decoded.
+        let mut found: Vec<_> = on_workers(&wanted, |(_, dimensions, pixels)| {
+            read_cache_file(&cache.join(cache_name(*dimensions, pixels)))
+        })
+        .into_iter()
+        .filter_map(|(at, picture)| Some((wanted[at].0, picture?)))
+        .collect();
         found.sort_unstable_by_key(|(index, _)| *index);
         let mut replaced = 0;
         for (index, (dimensions, pixels, mips)) in found {
@@ -771,10 +815,41 @@ impl PreparedMaterials {
             texture.dimensions = dimensions;
             texture.original = Some(std::mem::replace(&mut texture.pixels, Arc::new(pixels)));
             texture.follows = Follows::new();
+            texture.staged = std::sync::Mutex::new(None);
             texture.mips = Some(mips);
             replaced += 1;
         }
         replaced
+    }
+
+    /// Copy each upscaled picture, with its chain when `mips`, into a buffer
+    /// of `device` that a texture is filled from with one GPU copy. An
+    /// upscaled picture holds sixteen times the bytes of its image, and
+    /// copying them is most of what its upload costs: done here, on the
+    /// thread that prepares the source, the thread that draws only starts
+    /// the copy. A picture that already has something ready for `device` is
+    /// left as it is; one that cannot be staged uploads from its pixels.
+    /// Pictures are staged on several threads, as they are read.
+    pub fn stage_uploads(&self, device: &wgpu::Device, mips: bool) {
+        let wanted: Vec<&PreparedTexture> = self
+            .entries
+            .iter()
+            .filter_map(|(_, image)| match image {
+                PreparedImage::Decoded(texture) if texture.original.is_some() => Some(texture),
+                _ => None,
+            })
+            .collect();
+        on_workers(&wanted, |texture| {
+            let Ok(mut ready) = texture.staged.lock() else {
+                return;
+            };
+            if ready.as_ref().is_some_and(|held| held.is_for(device)) {
+                return;
+            }
+            let chain = texture.mips.as_deref().filter(|_| mips).unwrap_or(&[]);
+            *ready = super::StagedPicture::new(device, texture.dimensions, &texture.pixels, chain)
+                .map(super::ReadyPicture::Staged);
+        });
     }
 
     /// Upscale every decoded image that has no cache file in `cache` yet and

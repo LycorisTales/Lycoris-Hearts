@@ -3166,6 +3166,7 @@ impl Game {
         };
         let render_started = Instant::now();
         if !movie_owns_picture && let Some(runtime) = &self.runtime {
+            runtime.set_upload_device(&state.surface.render_state().device);
             if probing {
                 crate::playback::gate_miss::clear();
             }
