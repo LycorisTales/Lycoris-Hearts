@@ -335,10 +335,22 @@ pub(super) struct PreparedTexture {
     /// The pixels as decoded, kept when an upscaled picture took their place:
     /// a palette change is measured against them ([`carry_palette`]).
     pub(super) original: Option<Arc<Vec<[u8; 4]>>>,
+    /// Which original texel each texel of the picture follows under a
+    /// palette change ([`palette_follows`]), worked out at the first change
+    /// and dropped when the picture or the original is replaced.
+    pub(super) follows: Follows,
 }
+
+/// The texel choices of one picture, once a palette change has needed them;
+/// `None` inside when the picture is not a whole multiple of its image.
+pub(super) type Follows = std::sync::OnceLock<Option<Vec<u8>>>;
 
 /// The Arc counts and the vector header a shared pixel buffer adds.
 const SHARED_PIXELS_HEADER: usize = 2 * size_of::<usize>() + size_of::<Vec<[u8; 4]>>();
+
+/// The most threads the cache's pictures are read on, or a palette change is
+/// carried on.
+const PICTURE_WORKERS: usize = 8;
 
 /// Carry a palette change onto an upscaled image.
 ///
@@ -348,66 +360,160 @@ const SHARED_PIXELS_HEADER: usize = 2 * size_of::<usize>() + size_of::<Vec<[u8; 
 /// original texel it belongs to: of the four around it, the one whose
 /// authored colour is nearest its own, so a change follows the upscaled
 /// outline and does not bleed across it.
+///
+/// Which texel each one belongs to does not depend on `live`: it is worked
+/// out at the first palette that differs and kept in `follows` for the rest.
 pub(super) fn carry_palette(
     big_dimensions: [u32; 2],
     big: &[[u8; 4]],
     dimensions: [u32; 2],
     default: &[[u8; 4]],
     live: &[[u8; 4]],
+    follows: &Follows,
+) -> Vec<[u8; 4]> {
+    if default == live || live.len() != default.len() {
+        return big.to_vec();
+    }
+    match follows.get_or_init(|| palette_follows(big_dimensions, big, dimensions, default)) {
+        Some(follows) => carry_along(big_dimensions, big, dimensions, follows, default, live),
+        None => big.to_vec(),
+    }
+}
+
+/// The two original texels each upscaled one lies between on one axis, and
+/// whether the second is the nearer.
+fn between(length: usize, scale: usize) -> Vec<(usize, usize, bool)> {
+    (0..length * scale)
+        .map(|at| {
+            let twice = 2 * at as isize + 1 - scale as isize;
+            let first = twice.div_euclid(2 * scale as isize);
+            let second_nearer = twice.rem_euclid(2 * scale as isize) >= scale as isize;
+            let clamp = |value: isize| value.clamp(0, length as isize - 1) as usize;
+            (clamp(first), clamp(first + 1), second_nearer)
+        })
+        .collect()
+}
+
+/// Run `fill` over `out` a band of whole rows at a time, on several threads
+/// when the image is large enough to repay starting them. `fill` takes the
+/// band's first row and its texels.
+fn fill_rows<T: Send>(out: &mut [T], row: usize, fill: impl Fn(usize, &mut [T]) + Sync) {
+    const PARALLEL_FROM: usize = 1 << 18;
+    let rows = out.len() / row.max(1);
+    let workers = if out.len() < PARALLEL_FROM {
+        1
+    } else {
+        std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(PICTURE_WORKERS)
+    };
+    let band = rows.div_ceil(workers).max(1);
+    if workers == 1 {
+        fill(0, out);
+        return;
+    }
+    std::thread::scope(|scope| {
+        for (index, part) in out.chunks_mut(band * row.max(1)).enumerate() {
+            let fill = &fill;
+            scope.spawn(move || fill(index * band, part));
+        }
+    });
+}
+
+/// Which of the four original texels around it each upscaled texel follows
+/// when the palette changes (0 to 3: upper left, upper right, lower left,
+/// lower right). It depends only on the picture and the image as authored,
+/// so it is worked out once and serves every palette after. `None` when the
+/// picture is not a whole multiple of the image.
+pub(super) fn palette_follows(
+    big_dimensions: [u32; 2],
+    big: &[[u8; 4]],
+    dimensions: [u32; 2],
+    default: &[[u8; 4]],
+) -> Option<Vec<u8>> {
+    let (width, height) = (dimensions[0] as usize, dimensions[1] as usize);
+    let scale = (big_dimensions[0] / dimensions[0].max(1)) as usize;
+    if scale == 0 || default.len() != width * height || big.len() != default.len() * scale * scale {
+        return None;
+    }
+    let (across, down) = (between(width, scale), between(height, scale));
+    let mut follows = vec![0u8; big.len()];
+    fill_rows(&mut follows, width * scale, |first, part| {
+        for (line, row) in part.chunks_mut(width * scale).enumerate() {
+            let y = first + line;
+            let (y0, y1, lower) = down[y];
+            for (x, choice) in row.iter_mut().enumerate() {
+                let (x0, x1, right) = across[x];
+                let texel = big[y * width * scale + x];
+                // The nearest of the four wins a tie.
+                let candidates = [
+                    (y0 * width + x0, u32::from(right) + u32::from(lower)),
+                    (y0 * width + x1, u32::from(!right) + u32::from(lower)),
+                    (y1 * width + x0, u32::from(right) + u32::from(!lower)),
+                    (y1 * width + x1, u32::from(!right) + u32::from(!lower)),
+                ];
+                let mut chosen = (0u8, u32::MAX);
+                for (which, (source, far)) in candidates.into_iter().enumerate() {
+                    let apart: u32 = texel
+                        .iter()
+                        .zip(default[source])
+                        .map(|(a, b)| u32::from(a.abs_diff(b)))
+                        .sum();
+                    let cost = apart * 4 + far;
+                    if cost < chosen.1 {
+                        chosen = (which as u8, cost);
+                    }
+                }
+                *choice = chosen.0;
+            }
+        }
+    });
+    Some(follows)
+}
+
+/// [`carry_palette`] with the texel each upscaled one follows already known
+/// ([`palette_follows`]): what a palette change costs each frame it moves.
+pub(super) fn carry_along(
+    big_dimensions: [u32; 2],
+    big: &[[u8; 4]],
+    dimensions: [u32; 2],
+    follows: &[u8],
+    default: &[[u8; 4]],
+    live: &[[u8; 4]],
 ) -> Vec<[u8; 4]> {
     let (width, height) = (dimensions[0] as usize, dimensions[1] as usize);
     let scale = (big_dimensions[0] / dimensions[0].max(1)) as usize;
-    if default == live
-        || scale == 0
+    if scale == 0
         || default.len() != width * height
         || live.len() != default.len()
         || big.len() != default.len() * scale * scale
+        || follows.len() != big.len()
     {
         return big.to_vec();
     }
-    // The two original texels an upscaled one lies between on one axis, and
-    // whether the second is the nearer.
-    let between = |at: usize, length: usize| {
-        let twice = 2 * at as isize + 1 - scale as isize;
-        let first = twice.div_euclid(2 * scale as isize);
-        let second_nearer = twice.rem_euclid(2 * scale as isize) >= scale as isize;
-        let clamp = |value: isize| value.clamp(0, length as isize - 1) as usize;
-        (clamp(first), clamp(first + 1), second_nearer)
-    };
-    let mut out = Vec::with_capacity(big.len());
-    for y in 0..height * scale {
-        let (y0, y1, down) = between(y, height);
-        for x in 0..width * scale {
-            let (x0, x1, right) = between(x, width);
-            let texel = big[y * width * scale + x];
-            // The nearest of the four wins a tie.
-            let candidates = [
-                (y0 * width + x0, u32::from(right) + u32::from(down)),
-                (y0 * width + x1, u32::from(!right) + u32::from(down)),
-                (y1 * width + x0, u32::from(right) + u32::from(!down)),
-                (y1 * width + x1, u32::from(!right) + u32::from(!down)),
-            ];
-            let mut chosen = (candidates[0].0, u32::MAX);
-            for (source, far) in candidates {
-                let apart: u32 = texel
-                    .iter()
-                    .zip(default[source])
-                    .map(|(a, b)| u32::from(a.abs_diff(b)))
-                    .sum();
-                let cost = apart * 4 + far;
-                if cost < chosen.1 {
-                    chosen = (source, cost);
+    let (across, down) = (between(width, scale), between(height, scale));
+    let mut out = big.to_vec();
+    fill_rows(&mut out, width * scale, |first, part| {
+        for (line, row) in part.chunks_mut(width * scale).enumerate() {
+            let y = first + line;
+            let (y0, y1, _) = down[y];
+            for (x, texel) in row.iter_mut().enumerate() {
+                let (x0, x1, _) = across[x];
+                let choice = follows[y * width * scale + x];
+                let source = if choice & 2 == 0 { y0 } else { y1 } * width
+                    + if choice & 1 == 0 { x0 } else { x1 };
+                let (from, to) = (default[source], live[source]);
+                if from == to {
+                    continue;
+                }
+                for lane in 0..4 {
+                    let value =
+                        i16::from(texel[lane]) + i16::from(to[lane]) - i16::from(from[lane]);
+                    texel[lane] = value.clamp(0, 255) as u8;
                 }
             }
-            let (from, to) = (default[chosen.0], live[chosen.0]);
-            let mut carried = texel;
-            for lane in 0..4 {
-                let value = i16::from(texel[lane]) + i16::from(to[lane]) - i16::from(from[lane]);
-                carried[lane] = value.clamp(0, 255) as u8;
-            }
-            out.push(carried);
         }
-    }
+    });
     out
 }
 
@@ -419,6 +525,7 @@ impl PreparedTexture {
             alpha: image.alpha,
             mips: None,
             original: None,
+            follows: Follows::new(),
         }
     }
 
@@ -435,6 +542,11 @@ impl PreparedTexture {
             + self.original.as_ref().map_or(0, |original| {
                 SHARED_PIXELS_HEADER + original.capacity() * size_of::<[u8; 4]>()
             })
+            + self
+                .follows
+                .get()
+                .and_then(Option::as_ref)
+                .map_or(0, Vec::capacity)
     }
 }
 
@@ -531,6 +643,7 @@ impl PreparedMaterials {
                 texture.dimensions = owned.dimensions;
                 texture.alpha = owned.alpha;
                 *Arc::make_mut(&mut texture.pixels) = owned.pixels;
+                texture.follows = Follows::new();
                 if texture.mips.is_some() {
                     texture.mips = box_mip_chain(texture.dimensions, &texture.pixels).ok();
                 }
@@ -563,18 +676,20 @@ impl PreparedMaterials {
     ) -> Option<fis::RgbaImage> {
         let texture = self.upscaled(segment, material)?;
         let original = texture.original.as_ref()?;
-        (image.alpha == texture.alpha && image.pixels.len() == original.len()).then(|| {
-            fis::RgbaImage {
-                dimensions: texture.dimensions,
-                pixels: carry_palette(
-                    texture.dimensions,
-                    &texture.pixels,
-                    image.dimensions,
-                    original,
-                    &image.pixels,
-                ),
-                alpha: image.alpha,
-            }
+        if image.alpha != texture.alpha || image.pixels.len() != original.len() {
+            return None;
+        }
+        Some(fis::RgbaImage {
+            dimensions: texture.dimensions,
+            pixels: carry_palette(
+                texture.dimensions,
+                &texture.pixels,
+                image.dimensions,
+                original,
+                &image.pixels,
+                &texture.follows,
+            ),
+            alpha: image.alpha,
         })
     }
 
@@ -595,19 +710,56 @@ impl PreparedMaterials {
     /// the original image and carried onto the picture
     /// ([`carry_palette`]). Returns how many images were replaced.
     pub fn replace_from(&mut self, cache: &std::path::Path) -> usize {
-        let mut replaced = 0;
-        for (_, image) in &mut self.entries {
-            let PreparedImage::Decoded(texture) = image else {
-                continue;
-            };
-            let [width, height] = texture.dimensions;
-            if width == 0 || height == 0 || texture.alpha != fis::AlphaScale::GsStored {
-                continue;
+        // Finding and decoding a picture is most of a load with upscaled
+        // textures, and each picture is independent of the rest: they are
+        // read on several threads and put in place afterwards, in order.
+        let wanted: Vec<(usize, [u32; 2], Arc<Vec<[u8; 4]>>)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, image))| {
+                let PreparedImage::Decoded(texture) = image else {
+                    return None;
+                };
+                let [width, height] = texture.dimensions;
+                (width != 0 && height != 0 && texture.alpha == fis::AlphaScale::GsStored)
+                    .then(|| (index, texture.dimensions, Arc::clone(&texture.pixels)))
+            })
+            .collect();
+        let workers = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(PICTURE_WORKERS)
+            .min(wanted.len().max(1));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let read = || {
+            let mut found = Vec::new();
+            while let Some((index, dimensions, pixels)) =
+                wanted.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            {
+                let path = cache.join(cache_name(*dimensions, pixels));
+                if let Some(picture) = read_cache_file(&path) {
+                    found.push((*index, picture));
+                }
             }
-            let path = cache.join(cache_name(texture.dimensions, &texture.pixels));
-            let Some((dimensions, pixels, mips)) = read_cache_file(&path) else {
+            found
+        };
+        let mut found: Vec<_> = std::thread::scope(|scope| {
+            let others: Vec<_> = (1..workers).map(|_| scope.spawn(read)).collect();
+            let mut found = read();
+            for other in others {
+                // A reader that died found nothing: its images stay as decoded.
+                found.extend(other.join().unwrap_or_default());
+            }
+            found
+        });
+        found.sort_unstable_by_key(|(index, _)| *index);
+        let mut replaced = 0;
+        for (index, (dimensions, pixels, mips)) in found {
+            let Some((_, PreparedImage::Decoded(texture))) = self.entries.get_mut(index) else {
                 continue;
             };
+            let width = texture.dimensions[0];
+            let height = texture.dimensions[1];
             let scale = dimensions[0] / width;
             if scale < 2 || dimensions != [width * scale, height * scale] {
                 continue;
@@ -618,6 +770,7 @@ impl PreparedMaterials {
                 .saturating_add(pixels.len());
             texture.dimensions = dimensions;
             texture.original = Some(std::mem::replace(&mut texture.pixels, Arc::new(pixels)));
+            texture.follows = Follows::new();
             texture.mips = Some(mips);
             replaced += 1;
         }

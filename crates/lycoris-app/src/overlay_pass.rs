@@ -88,6 +88,69 @@ pub struct OverlayTextures {
     /// the upscaled image, or `None` when it holds none. An image is looked
     /// up once, when its key first appears.
     upscaled: BTreeMap<(u64, u64), Option<OverlayImage>>,
+    /// The thread that reads the cache, so reading and decoding an upscaled
+    /// image never hold a frame; `None` until the first image is asked for.
+    lookups: Option<UpscaledLookups>,
+}
+
+/// The most images waiting on the cache reader at once.
+const PENDING_LOOKUPS: usize = 64;
+
+/// One image to look for in the cache, and the answer.
+type LookupKey = (u64, u64);
+type LookupRequest = (std::sync::Arc<std::path::Path>, OverlayImage);
+type LookupReply = (LookupKey, Option<OverlayImage>);
+
+/// The cache reader: images asked for and not yet answered, and the answers
+/// that have come back. Dropping it ends the thread.
+struct UpscaledLookups {
+    ask: std::sync::mpsc::Sender<LookupRequest>,
+    answers: std::sync::mpsc::Receiver<LookupReply>,
+    asked: BTreeSet<LookupKey>,
+    ready: BTreeMap<LookupKey, Option<OverlayImage>>,
+}
+
+impl UpscaledLookups {
+    fn start() -> Option<Self> {
+        let (ask, requests) = std::sync::mpsc::channel::<LookupRequest>();
+        let (reply, answers) = std::sync::mpsc::channel::<LookupReply>();
+        std::thread::Builder::new()
+            .name("upscaled-overlay".to_owned())
+            .spawn(move || {
+                for (cache, image) in requests {
+                    // A read that fails outright answers as an image the
+                    // cache does not hold, so the reader outlives it.
+                    let found = std::panic::catch_unwind(|| {
+                        crate::materials::cached_upscale_pixels(
+                            &cache,
+                            image.dimensions,
+                            &image.pixels,
+                        )
+                    })
+                    .ok()
+                    .flatten()
+                    .map(|(dimensions, pixels)| OverlayImage {
+                        key: image.key,
+                        dimensions,
+                        pixels: pixels.into(),
+                        sdf: None,
+                    });
+                    if reply
+                        .send(((image.key.id, image.key.revision), found))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            ask,
+            answers,
+            asked: BTreeSet::new(),
+            ready: BTreeMap::new(),
+        })
+    }
 }
 
 /// With upscaled pictures the same pages take sixteen times the bytes; the
@@ -103,6 +166,7 @@ impl OverlayTextures {
             stats: TextureStats::default(),
             upscaled_dir: None,
             upscaled: BTreeMap::new(),
+            lookups: None,
         }
     }
 
@@ -119,6 +183,10 @@ impl OverlayTextures {
     /// place. The items' texture coordinates are fractions of the picture,
     /// so a larger one needs nothing else changed. A distance-field atlas is
     /// left alone: its texels are not colour.
+    ///
+    /// The cache is read on another thread. An image seen for the first time
+    /// is drawn as published until its upscaled image has been read, a frame
+    /// or a few later, so opening a menu never waits on the disk.
     fn with_upscaled(
         &mut self,
         images: &[OverlayImage],
@@ -129,34 +197,67 @@ impl OverlayTextures {
         let active = crate::upscaled::active();
         if self.upscaled_dir != active {
             self.upscaled.clear();
+            // Answers still on their way are about the old cache.
+            self.lookups = None;
             self.upscaled_dir = active;
         }
         let cache = self.upscaled_dir.clone()?;
+        if self.lookups.is_none() {
+            self.lookups = UpscaledLookups::start();
+        }
+        // Without a reader thread the images are drawn as published.
+        let lookups = self.lookups.as_mut()?;
+        for (key, found) in lookups.answers.try_iter() {
+            lookups.asked.remove(&key);
+            lookups.ready.insert(key, found);
+        }
         let mut held = std::mem::take(&mut self.upscaled);
         let mut out = Vec::with_capacity(images.len());
+        let mut published = BTreeSet::new();
         for image in images {
+            let key = (image.key.id, image.key.revision);
+            if image.sdf.is_none() {
+                published.insert(key);
+            }
             if image.sdf.is_some() || used.is_some_and(|used| !used.contains(&image.key.id)) {
                 out.push(image.clone());
                 continue;
             }
-            let key = (image.key.id, image.key.revision);
-            let swapped = held.remove(&key).unwrap_or_else(|| {
-                let found = crate::materials::cached_upscale_pixels(
-                    &cache,
-                    image.dimensions,
-                    &image.pixels,
-                )
-                .map(|(dimensions, pixels)| OverlayImage {
-                    key: image.key,
-                    dimensions,
-                    pixels: pixels.into(),
-                    sdf: None,
-                });
-                found
-            });
+            // An image published twice in one frame is swapped the same way
+            // both times.
+            if let Some(swapped) = self.upscaled.get(&key) {
+                out.push(swapped.clone().unwrap_or_else(|| image.clone()));
+                continue;
+            }
+            let swapped = match held.remove(&key).or_else(|| lookups.ready.remove(&key)) {
+                Some(swapped) => swapped,
+                None => {
+                    // A full queue leaves the image to be asked for on a
+                    // later frame: an image that changes every frame cannot
+                    // pile requests up behind the reader.
+                    if lookups.asked.len() < PENDING_LOOKUPS
+                        && lookups.asked.insert(key)
+                        && lookups.ask.send((cache.clone(), image.clone())).is_err()
+                    {
+                        lookups.asked.remove(&key);
+                    }
+                    out.push(image.clone());
+                    continue;
+                }
+            };
             out.push(swapped.clone().unwrap_or_else(|| image.clone()));
             self.upscaled.insert(key, swapped);
         }
+        // An upscaled image, or a reader's answer, is dropped once the image
+        // it belongs to is no longer published. While that image is still
+        // published but has no item drawing it this frame, both are kept, so
+        // an image whose items come and go is read from the cache once.
+        for (key, swapped) in held {
+            if published.contains(&key) {
+                self.upscaled.entry(key).or_insert(swapped);
+            }
+        }
+        lookups.ready.retain(|key, _| published.contains(key));
         Some(out)
     }
 
