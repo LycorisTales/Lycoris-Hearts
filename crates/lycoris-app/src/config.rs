@@ -453,6 +453,58 @@ impl SavePlaceNames {
     }
 }
 
+/// Whether the Data Feed serves progress to apps, and to which devices.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DataFeedSetting {
+    #[default]
+    Off,
+    ThisDevice,
+    LocalNetwork,
+}
+
+impl DataFeedSetting {
+    /// The value the settings file carries.
+    #[must_use]
+    pub const fn setting(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::ThisDevice => "this_device",
+            Self::LocalNetwork => "local_network",
+        }
+    }
+
+    #[must_use]
+    pub const fn on(self) -> bool {
+        !matches!(self, Self::Off)
+    }
+
+    /// Whether other devices on the local network may connect.
+    #[must_use]
+    pub const fn network(self) -> bool {
+        matches!(self, Self::LocalNetwork)
+    }
+
+    /// The row the setting shows as selected: Off, This Device, Local Network.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::ThisDevice => 1,
+            Self::LocalNetwork => 2,
+        }
+    }
+
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Some(Self::Off),
+            "this_device" => Some(Self::ThisDevice),
+            "local_network" => Some(Self::LocalNetwork),
+            _ => None,
+        }
+    }
+}
+
 /// Settings persisted beside the recent-source list.
 ///
 /// [`Default`] is written out rather than derived because two rows default to
@@ -481,6 +533,7 @@ pub struct AppSettings {
     pub message_font: crate::live_message::MessageFontRequest,
     /// The save and load lists' place line.
     pub save_place_names: SavePlaceNames,
+    pub data_feed: DataFeedSetting,
     file: Option<PathBuf>,
     /// Canonical values at load/save time, used to merge only this editor's
     /// changes into a file another settings presentation may have updated.
@@ -505,6 +558,7 @@ impl PartialEq for AppSettings {
             && self.message_font.cell_scale == other.message_font.cell_scale
             && self.message_font.path == other.message_font.path
             && self.save_place_names == other.save_place_names
+            && self.data_feed == other.data_feed
     }
 }
 
@@ -521,6 +575,7 @@ impl Default for AppSettings {
             resolution: Resolution::default(),
             message_font: crate::live_message::MessageFontRequest::default(),
             save_place_names: SavePlaceNames::default(),
+            data_feed: DataFeedSetting::default(),
             file: None,
             baseline: None,
             session_overrides: BTreeSet::new(),
@@ -548,6 +603,7 @@ impl AppSettings {
                 resolution: Resolution::default(),
                 message_font: crate::live_message::MessageFontRequest::default(),
                 save_place_names: SavePlaceNames::default(),
+                data_feed: DataFeedSetting::default(),
                 file: None,
                 baseline: None,
                 session_overrides: BTreeSet::new(),
@@ -566,6 +622,7 @@ impl AppSettings {
             resolution: Resolution::default(),
             message_font: crate::live_message::MessageFontRequest::default(),
             save_place_names: SavePlaceNames::default(),
+            data_feed: DataFeedSetting::default(),
             status: format!("settings: {}", file.display()),
             file: Some(file.clone()),
             baseline: None,
@@ -587,6 +644,7 @@ impl AppSettings {
                 result.resolution = settings.resolution;
                 result.message_font = settings.message_font;
                 result.save_place_names = settings.save_place_names;
+                result.data_feed = settings.data_feed;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => result.status = format!("settings unreadable: {error}"),
@@ -777,6 +835,7 @@ impl AppSettings {
             "save_place_names = {}",
             self.save_place_names.setting()
         )?;
+        writeln!(handle, "data_feed = {}", self.data_feed.setting())?;
         handle.flush()
     }
 }
@@ -794,6 +853,7 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
     let mut resolution = Resolution::default();
     let mut message_font = crate::live_message::MessageFontRequest::default();
     let mut save_place_names = SavePlaceNames::default();
+    let mut data_feed = DataFeedSetting::default();
     let mut legacy_second_track = false;
     let mut legacy_device_2 = None;
     let mut legacy_voice_source_2 = None;
@@ -949,6 +1009,11 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
                     save_place_names = parsed;
                 }
             }
+            "data_feed" => {
+                if let Some(parsed) = DataFeedSetting::parse(value) {
+                    data_feed = parsed;
+                }
+            }
             // Retired keys, among them the old movie-decoder rows
             // (`movie_decoder`, `movie_decoder_path_name`,
             // `movie_decoder_executable`) and the old SAC table overrides
@@ -980,6 +1045,7 @@ pub fn parse_app_settings(text: &str) -> AppSettings {
         resolution,
         message_font,
         save_place_names,
+        data_feed,
         file: None,
         baseline: None,
         session_overrides: BTreeSet::new(),

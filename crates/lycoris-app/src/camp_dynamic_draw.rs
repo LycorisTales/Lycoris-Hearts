@@ -1112,6 +1112,8 @@ pub(crate) fn draw_card_with_text(
         };
         let start = items.len();
         if value >= 0 {
+            // Values past 9999 (a monster's HP) take more columns, rightwards.
+            let digits = value.max(maximum).max(1).ilog10() as u8 + 1;
             draw_number(
                 items,
                 images,
@@ -1119,7 +1121,7 @@ pub(crate) fn draw_card_with_text(
                 &primitive,
                 anchor,
                 value,
-                4,
+                digits.max(4),
                 Some(maximum),
                 sequence,
             )?;

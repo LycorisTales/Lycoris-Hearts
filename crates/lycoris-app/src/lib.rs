@@ -30,6 +30,8 @@ pub mod config;
 pub mod console_particles;
 pub mod cursor_orbit_draw;
 pub mod cutscene_view;
+pub mod data_feed;
+pub mod data_feed_art;
 #[cfg(feature = "step2-debug")]
 pub mod debug_free_camera;
 #[cfg(feature = "step2-debug")]

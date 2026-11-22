@@ -2743,6 +2743,9 @@ impl Worker {
         } else {
             None
         };
+        if live_state.is_some() {
+            crate::data_feed::publish(session);
+        }
         let digest = outcome.digest;
         let witness = self.request.witness.filter(|witness| *witness == tick.0);
         let world = session.stats();
@@ -3505,6 +3508,7 @@ impl Worker {
         self.movie.reset_accuracy_stop();
         self.halted = false;
         self.live_state_tick = 0;
+        crate::data_feed::clear();
         self.update(|status| {
             status.playback_policy = None;
             status.unsupported_pause = None;

@@ -1352,7 +1352,7 @@ impl BitmapText {
         }
     }
 }
-fn bitmap_glyph(font: &Font, word: u16) -> Option<lycoris_formats::fis::RgbaImage> {
+pub(crate) fn bitmap_glyph(font: &Font, word: u16) -> Option<lycoris_formats::fis::RgbaImage> {
     let slot = font.resolve(word, 1)?;
     font.glyph_image(
         word,
@@ -1362,7 +1362,7 @@ fn bitmap_glyph(font: &Font, word: u16) -> Option<lycoris_formats::fis::RgbaImag
     )
     .ok()
 }
-fn ink_bounds(pixels: &[[u8; 4]]) -> Option<[usize; 4]> {
+pub(crate) fn ink_bounds(pixels: &[[u8; 4]]) -> Option<[usize; 4]> {
     let mut bounds = [32, 32, 0, 0];
     for (index, pixel) in pixels.iter().enumerate() {
         if pixel[3] == 0 {

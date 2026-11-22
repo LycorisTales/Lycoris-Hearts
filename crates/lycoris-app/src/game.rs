@@ -197,6 +197,9 @@ struct Args {
     /// Enable the development Select debug menu and its processing-status overlay.
     #[arg(long)]
     debug_menu: bool,
+    /// Keep the Data Feed on for this launch whatever the setting says.
+    #[arg(long, hide = true)]
+    data_feed: bool,
     /// Ignore the mods folder for this launch (the disc as released).
     #[arg(long)]
     no_mods: bool,
@@ -991,6 +994,11 @@ impl Game {
         presenter.depth_of_field_enabled = playback_settings.depth_of_field.enabled();
         presenter.black_bars = playback_settings.black_bars;
         crate::save_load_draw::set_location_names(playback_settings.save_place_names.location());
+        if args.data_feed {
+            crate::data_feed::force_on();
+        } else {
+            crate::data_feed::configure(playback_settings.data_feed);
+        }
         let settings_captures =
             args.settings_capture_dir
                 .as_ref()
@@ -1227,6 +1235,7 @@ impl Game {
         self.window_icon
             .detach(self.window.as_ref().map(|state| state.window.as_ref()));
         self.touch_bar.detach();
+        crate::data_feed_art::detach();
         self.touch_icons.detach();
         self.touch_overlay.release();
         if let Some(service) = &mut self.settings_service {
@@ -1422,6 +1431,7 @@ impl Game {
         self.movies.attach_source(path.clone());
         self.window_icon.attach(&path);
         self.touch_bar.attach(&path, self.normal_save_build);
+        crate::data_feed_art::attach(&path, self.normal_save_build);
         self.touch_icons.attach(&path);
         // Read the Settings artwork behind the splash. Loading it at the
         // first Settings entry blocked the main thread for ~65 ms, a visible

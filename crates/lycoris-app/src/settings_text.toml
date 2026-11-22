@@ -312,6 +312,15 @@ save_point_help = "The default location name will be displayed."
 location = "Location"
 location_help = "The exact location name will be displayed."
 
+[data_feed]
+title = "Data Feed"
+off = "Off"
+off_help = "Do not broadcast progress data."
+this_device = "This Device"
+this_device_help = "Broadcasting progress data on {address}."
+local_network = "Local Network"
+no_port_help = "No free port; other copies of the game may be using them."
+
 # A mod's description is its own (the `description` in its mod.toml).
 [mods]
 title = "Mods"

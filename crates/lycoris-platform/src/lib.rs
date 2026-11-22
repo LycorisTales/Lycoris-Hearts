@@ -20,6 +20,8 @@ pub mod memory;
 #[cfg(target_vendor = "apple")]
 #[allow(unsafe_code)]
 pub mod metal;
+#[allow(unsafe_code)]
+pub mod network;
 #[cfg(any(windows, target_os = "android"))]
 #[allow(unsafe_code)]
 pub mod present_hold;

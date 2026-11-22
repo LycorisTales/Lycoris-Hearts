@@ -371,6 +371,8 @@ pub(crate) enum OptionId {
     TextFont,
     /// What the save and load lists name each save by.
     SavePlaceNames,
+    /// Progress for apps on this device or the local network, or none.
+    DataFeed,
     /// The mods in the mods folder, each with its switch.
     Mods,
     /// Leaving Mods with switches changed while a game is loaded: restart
@@ -411,6 +413,7 @@ impl OptionId {
             Self::StickDeadzone => "stick_deadzone.title",
             Self::TextFont => "text_font.title",
             Self::SavePlaceNames => "save_place_names.title",
+            Self::DataFeed => "data_feed.title",
             Self::Mods => "mods.title",
             Self::ModsRestart => "mods_restart.title",
             Self::ChangeGame => "change_game.title",
@@ -532,6 +535,9 @@ pub(crate) fn category_rows(
                 // With a game or without one: changes apply at the next load.
                 CategoryRow::option(OptionId::Mods),
             ];
+            if !cfg!(target_os = "ios") {
+                rows.insert(3, CategoryRow::option(OptionId::DataFeed));
+            }
             // Back to the startup screen's game list, while a game is up.
             if game_loaded {
                 rows.push(CategoryRow::option(OptionId::ChangeGame));
@@ -1295,6 +1301,7 @@ pub(crate) fn option_window(
             ],
             Some(usize::from(app.save_place_names.location())),
         ),
+        OptionId::DataFeed => (data_feed_rows(app.data_feed), Some(app.data_feed.index())),
         OptionId::Mods => (mods_rows(&crate::mods_page::view()), None),
         OptionId::ModsRestart => (
             vec![
@@ -1338,6 +1345,44 @@ const MOD_LABEL_CHARS: usize = 26;
 /// 100 characters (roughly 35 to 40 a line), and cuts the rest. A mod that
 /// cannot be read says why instead, and a switched-on mod the last game
 /// load could not apply says so above its description.
+/// Off, This Device and Local Network, each of the last two with the address
+/// the feed listens on (or the port range it will try, while it is not the
+/// one running).
+fn data_feed_rows(setting: crate::config::DataFeedSetting) -> Vec<OptionRow> {
+    let ports = crate::data_feed::PORTS;
+    let status = crate::data_feed::status();
+    let comment = |host: &str, running: bool| match status {
+        crate::data_feed::FeedStatus::Listening(port) if running => words::fill(
+            "data_feed.this_device_help",
+            &[("address", &format!("{host}:{port}"))],
+        ),
+        crate::data_feed::FeedStatus::NoFreePort if running => {
+            words::text("data_feed.no_port_help")
+        }
+        _ => words::fill(
+            "data_feed.this_device_help",
+            &[(
+                "address",
+                &format!("{host}:{}-{}", ports.start(), ports.end()),
+            )],
+        ),
+    };
+    let network_host = crate::data_feed::network_address()
+        .unwrap_or(std::net::Ipv4Addr::UNSPECIFIED)
+        .to_string();
+    vec![
+        OptionRow::keyed("data_feed.off"),
+        OptionRow {
+            comment: ScreenText::Plain(comment("127.0.0.1", !setting.network())),
+            ..OptionRow::keyed("data_feed.this_device")
+        },
+        OptionRow {
+            comment: ScreenText::Plain(comment(&network_host, setting.network())),
+            ..OptionRow::keyed("data_feed.local_network")
+        },
+    ]
+}
+
 fn mods_rows(view: &crate::mods_page::ModsView) -> Vec<OptionRow> {
     let mut rows = Vec::new();
     // iOS cannot open a Files folder: the row creates it and says where it is.
@@ -1600,6 +1645,14 @@ pub(crate) fn choose(
                 lycoris_render::font_glyphs::MessageFont::TektonPro
             };
             edit(SettingId::MessageFont);
+        }
+        OptionId::DataFeed => {
+            app.data_feed = match index {
+                1 => crate::config::DataFeedSetting::ThisDevice,
+                2 => crate::config::DataFeedSetting::LocalNetwork,
+                _ => crate::config::DataFeedSetting::Off,
+            };
+            edit(SettingId::DataFeed);
         }
         OptionId::SavePlaceNames => {
             app.save_place_names = if index == 1 {
