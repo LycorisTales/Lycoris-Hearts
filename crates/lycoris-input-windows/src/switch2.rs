@@ -79,7 +79,7 @@ fn error(e: windows::core::Error) -> InputError {
     InputError(e.to_string())
 }
 
-fn interface_paths(class: &GUID, product: u16) -> Vec<String> {
+pub(crate) fn interface_paths(class: &GUID, product: u16) -> Vec<String> {
     let needle = format!("vid_{VENDOR:04x}&pid_{product:04x}");
     let mut len = 0u32;
     unsafe {
@@ -110,7 +110,7 @@ fn interface_paths(class: &GUID, product: u16) -> Vec<String> {
     }
 }
 
-fn open(path: &str) -> Result<HANDLE, InputError> {
+pub(crate) fn open(path: &str) -> Result<HANDLE, InputError> {
     unsafe {
         CreateFileW(
             &HSTRING::from(path),

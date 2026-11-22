@@ -1,6 +1,7 @@
 //! Native controller discovery and polling, independent of engine types:
 //! DirectInput/XInput on Windows (`native`), GameController on macOS and iOS
-//! (`apple`). All OS pointers and unsafe calls are confined to those modules.
+//! (`apple`), evdev on Linux (`linux`). All OS pointers and unsafe calls are
+//! confined to those modules.
 
 mod motors;
 pub use motors::{MotorCapability, MotorOutput};
@@ -35,7 +36,8 @@ pub enum DeviceKind {
     Xbox,
     DualShock4,
     DualSense,
-    /// Nintendo's Pro Controller through Windows' own Bluetooth HID driver.
+    /// Nintendo's Pro Controller: through Windows' own Bluetooth HID driver, or
+    /// on USB read from its own input reports.
     SwitchPro,
     /// The Switch 2 Pro Controller on USB, read from its own input reports.
     Switch2Pro,
@@ -382,6 +384,71 @@ pub fn read_switch2_pro(report: &[u8], sticks: &mut LooseSticks) -> Option<RawIn
     };
     Some(state)
 }
+/// The original Pro Controller's standard full input report (0x30, or the 0x21
+/// that answers a subcommand, which lays out the same bytes), the format its
+/// USB start-up selects. Buttons follow `DeviceKind::SwitchPro`'s names; the
+/// sticks fill slots 0, 1, 3 and 4, down-positive; the D-pad is hat 0.
+pub fn read_switch1_pro(report: &[u8], sticks: &mut LooseSticks) -> Option<RawInputState> {
+    if report.len() < 12 || !matches!(report[0], 0x30 | 0x21) {
+        return None;
+    }
+    let bit = |byte: usize, mask: u8| report[byte] & mask != 0;
+    let mut state = RawInputState {
+        connected: true,
+        ..RawInputState::default()
+    };
+    for (index, (byte, mask)) in [
+        (3, 0x04), // B
+        (3, 0x08), // A
+        (3, 0x01), // Y
+        (3, 0x02), // X
+        (5, 0x40), // L
+        (3, 0x40), // R
+        (5, 0x80), // ZL
+        (3, 0x80), // ZR
+        (4, 0x01), // Minus
+        (4, 0x02), // Plus
+        (4, 0x08), // left stick click
+        (4, 0x04), // right stick click
+        (4, 0x10), // Home
+        (4, 0x20), // Capture
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        state.buttons[index] = bit(byte, mask);
+    }
+    // Two 12-bit values share three bytes.
+    let twelve = |at: usize, high: bool| {
+        let value = if high {
+            u16::from(report[at] >> 4) | (u16::from(report[at + 1]) << 4)
+        } else {
+            u16::from(report[at]) | (u16::from(report[at + 1] & 0x0f) << 8)
+        };
+        (f32::from(value) - 2048.0) / 2048.0
+    };
+    // The pad's sticks are up-positive.
+    state.axes = sticks.read(&[
+        (0, twelve(6, false)),
+        (1, -twelve(7, true)),
+        (3, twelve(9, false)),
+        (4, -twelve(10, true)),
+    ]);
+    let vertical = i32::from(bit(5, 0x01)) - i32::from(bit(5, 0x02));
+    let horizontal = i32::from(bit(5, 0x04)) - i32::from(bit(5, 0x08));
+    state.hats[0] = match (horizontal, vertical) {
+        (0, 0) => None,
+        (0, -1) => Some(0),
+        (1, -1) => Some(4500),
+        (1, 0) => Some(9000),
+        (1, 1) => Some(13500),
+        (0, 1) => Some(18000),
+        (-1, 1) => Some(22500),
+        (-1, 0) => Some(27000),
+        _ => Some(31500),
+    };
+    Some(state)
+}
 pub fn normalize_signed(value: i32, min: i32, max: i32) -> f32 {
     if min >= max {
         return 0.0;
@@ -425,11 +492,14 @@ fn replace_selection<T>(
     previous
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, target_os = "linux", test))]
 mod discovery;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod native;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod switch1;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod switch2;
@@ -440,10 +510,15 @@ pub use native::InputManager;
 mod apple;
 #[cfg(target_vendor = "apple")]
 pub use apple::InputManager;
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::InputManager;
 
-#[cfg(not(any(windows, target_vendor = "apple")))]
+#[cfg(not(any(windows, target_vendor = "apple", target_os = "linux")))]
 pub struct InputManager;
-#[cfg(not(any(windows, target_vendor = "apple")))]
+#[cfg(not(any(windows, target_vendor = "apple", target_os = "linux")))]
 impl InputManager {
     pub fn new(_: usize) -> Result<Self, InputError> {
         Err(InputError("Native controllers require Windows".into()))
