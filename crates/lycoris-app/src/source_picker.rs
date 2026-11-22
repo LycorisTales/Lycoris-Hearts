@@ -1,14 +1,16 @@
 //! Native source picker, with no additional crate or unsafe code: PowerShell
 //! on Windows, `osascript` on macOS. iOS, which runs no child processes,
 //! presents the system document picker and imports the copy it hands over
-//! (`source_picker_ios.rs`).
+//! (`source_picker_ios.rs`). Linux asks the XDG desktop portal's FileChooser
+//! over the session bus, framing the D-Bus messages itself
+//! (`source_picker_linux.rs`).
 //!
 //! The fixed embedded script only shows the OS dialog. Paths are child-process
 //! environment data or arguments, never script code. The UI polls; a bounded
 //! pipe reader prevents either a long path or the modal dialog from blocking
 //! rendering.
 use std::path::{Path, PathBuf};
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "linux")))]
 use std::{
     io::{self, Read},
     process::{Child, Command, Stdio},
@@ -23,11 +25,17 @@ mod ios;
 #[cfg(target_os = "ios")]
 pub use ios::SourcePicker;
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(target_os = "linux")]
+#[path = "source_picker_linux.rs"]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::SourcePicker;
+
+#[cfg(not(any(target_os = "ios", target_os = "linux")))]
 const MAX_REPLY_BYTES: u64 = 128 * 1024;
 /// How much of the helper's error output a failure quotes; the rest is read
 /// and dropped, so the helper never stalls on a full pipe.
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "linux")))]
 const MAX_COMPLAINT_BYTES: u64 = 4 * 1024;
 
 #[derive(Clone, Copy)]
@@ -46,7 +54,7 @@ pub enum SourceKind {
     LycoStateLoad,
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "linux")))]
 pub struct SourcePicker {
     child: Child,
     reply: Receiver<io::Result<Vec<u8>>>,
@@ -55,7 +63,7 @@ pub struct SourcePicker {
     complaint: Receiver<String>,
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "linux")))]
 impl SourcePicker {
     pub fn open(initial: &Path, kind: SourceKind) -> io::Result<Self> {
         let kind = match kind {
@@ -159,7 +167,7 @@ impl SourcePicker {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(not(any(target_os = "ios", target_os = "linux")))]
 impl Drop for SourcePicker {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -221,9 +229,9 @@ fn command(initial: &Path, kind: &str) -> io::Result<Command> {
     Ok(command)
 }
 
-/// Where a macOS dialog opens, and the file name a save suggests: the
+/// Where a macOS or Linux dialog opens, and the file name a save suggests: the
 /// `initial` folder, the folder holding `initial`, else the home folder.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
 pub(crate) fn macos_start(initial: &Path, home: Option<PathBuf>) -> (PathBuf, String) {
     let name = initial
         .file_name()
@@ -247,7 +255,7 @@ pub(crate) fn macos_start(initial: &Path, home: Option<PathBuf>) -> (PathBuf, St
     (folder, name)
 }
 
-#[cfg(not(any(windows, target_os = "macos", target_os = "ios")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "ios", target_os = "linux")))]
 fn command(_initial: &Path, _kind: &str) -> io::Result<Command> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
