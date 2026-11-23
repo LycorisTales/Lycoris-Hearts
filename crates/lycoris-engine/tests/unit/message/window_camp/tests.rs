@@ -1342,11 +1342,13 @@ fn the_leave_prompt_exits_on_no_and_yes() {
     window.run_input(1.0, Some(WindowInput::Down), &mut se);
     assert_eq!(window.party_confirm_cursor, 0);
     assert_eq!(
-        prompt(&window).map(|card| (card.cursor_only, card.clock())),
-        Some((true, 2.0))
+        prompt(&window).map(|card| (card.cursor_only, card.cursor_cleared, card.clock())),
+        Some((true, true, 2.0)),
+        "the cursor follows the destroyed prompt once"
     );
     assert_eq!(window.camp_cards()[0].map(clocks), Some((true, 1.0, entry)));
     window.run_input(1.0, None, &mut se);
+    assert!(prompt(&window).is_some_and(|card| card.cursor_only && !card.cursor_cleared));
     let cards = window.camp_cards();
     assert!(cards[0].is_none() && cards[1].is_none());
     assert!(cards[2].is_some_and(|card| card.visible));

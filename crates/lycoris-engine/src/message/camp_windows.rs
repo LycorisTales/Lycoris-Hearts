@@ -1593,6 +1593,9 @@ pub struct CampCardState {
     /// That prompt is gone: only the cursor is drawn, where it last stood.
     #[serde(default)]
     pub cursor_only: bool,
+    /// That prompt was destroyed this Run: the cursor follows it once more.
+    #[serde(default)]
+    pub cursor_cleared: bool,
 }
 
 impl CampCardState {
@@ -1740,6 +1743,7 @@ impl CampCardState {
             prompt_deleted: false,
             prompt_held: false,
             cursor_only: false,
+            cursor_cleared: false,
         }
     }
 }

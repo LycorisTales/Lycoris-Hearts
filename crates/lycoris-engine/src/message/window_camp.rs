@@ -614,6 +614,10 @@ pub struct CampStyleWindow {
     /// The manager's calls on its field window cursor (windows 13, 20, 24).
     #[serde(default)]
     pub cursor_calls: crate::cursor_orbit::CursorCalls,
+    /// The party panels as they stood the Run a panel holding the cursor's
+    /// point was destroyed: the cursor follows them once more.
+    #[serde(default)]
+    pub cleared_cards: Option<[Option<super::camp_windows::CampCardState>; 6]>,
 }
 
 const PROMPT_EXITS: usize = 8;
@@ -632,6 +636,9 @@ struct PromptExit {
     held: bool,
     /// Its exit has ended and it is gone.
     ended: bool,
+    /// Its exit ended this Run.
+    #[serde(default)]
+    just_ended: bool,
 }
 
 /// A party-select list push, taken by the manager's next Run.
@@ -921,6 +928,7 @@ impl CampStyleWindow {
             party_lists_exit: None,
             party_prompt_exits: [None; PROMPT_EXITS],
             cursor_calls: crate::cursor_orbit::CursorCalls::NONE,
+            cleared_cards: None,
         }
     }
 
@@ -1463,6 +1471,7 @@ impl CampStyleWindow {
             cursor: self.party_confirm_cursor,
             held,
             ended: false,
+            just_ended: false,
         };
         if self.party_prompt_exits.iter().all(Option::is_some) {
             self.party_prompt_exits.rotate_left(1);
@@ -1491,9 +1500,11 @@ impl CampStyleWindow {
         let mut kept = [None; PROMPT_EXITS];
         let mut next = 0;
         for mut exit in self.party_prompt_exits.into_iter().flatten() {
+            exit.just_ended = false;
             if !exit.ended {
                 exit.exit_bits = step(exit.exit_bits);
                 exit.ended = duration.is_none_or(|frames| f32::from_bits(exit.exit_bits) >= frames);
+                exit.just_ended = exit.ended;
             }
             if !exit.ended || exit.held {
                 kept[next] = Some(exit);
@@ -1530,6 +1541,7 @@ impl CampStyleWindow {
         state.confirm_cursor = exit.cursor;
         state.prompt_held = exit.held;
         state.cursor_only = exit.ended;
+        state.cursor_cleared = exit.just_ended && exit.held;
         Some(state)
     }
 
@@ -2280,6 +2292,10 @@ impl CampStyleWindow {
                         [usize::from(super::camp_windows::PARTY_SELECT_CONFIRM_VARIANT)]
                     .map(|paf| paf.exit);
                     if duration.is_some_and(|duration| clock >= f32::from(duration)) {
+                        // Yes destroys the prompt holding the cursor's point.
+                        if self.party_confirm_exit_choice == 1 {
+                            self.cleared_cards = Some(self.camp_cards());
+                        }
                         self.party_confirm_exiting = false;
                         if self.party_confirm_exit_choice == 1 {
                             self.event_party.outgoing =
@@ -2476,6 +2492,7 @@ impl CampStyleWindow {
         // A suspended window (flags bit 1) answers 0; the rest is set below.
         self.run_answer = false;
         let before = *self;
+        self.cleared_cards = None;
 
         if self.show == camp_state::PENDING_ON {
             self.on_show();
@@ -2496,6 +2513,9 @@ impl CampStyleWindow {
                 .active_paf_duration()
                 .is_some_and(|paf| clock >= f32::from(paf.exit))
             {
+                if self.is_party_select() || self.is_event_party() {
+                    self.cleared_cards = Some(self.camp_cards());
+                }
                 self.card = None;
                 self.card_exiting = false;
                 self.manager_elements = self.manager_elements.saturating_sub(1);

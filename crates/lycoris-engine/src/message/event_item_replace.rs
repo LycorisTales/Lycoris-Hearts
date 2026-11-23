@@ -44,7 +44,11 @@ pub struct Replacement {
     pub leave_yes: bool,
     pub can_leave: bool,
     pub pending_swap: Option<(u8, u32)>,
+    /// The lists' exits have ended: they are destroyed this Run.
     pub finished: bool,
+    /// The Run after: the replacement is gone.
+    #[serde(default)]
+    pub gone: bool,
     pub panel_clock_bits: u32,
     pub confirm_clock_bits: u32,
     pub exiting: bool,
@@ -120,6 +124,7 @@ impl Replacement {
             can_leave: false,
             pending_swap: None,
             finished: false,
+            gone: false,
             panel_clock_bits: 0,
             confirm_clock_bits: 0,
             exiting: false,
@@ -345,6 +350,7 @@ impl Replacement {
     }
     pub fn advance(&mut self, sync: f32) {
         let sync = sync.max(0.0);
+        self.gone |= self.finished;
         self.panel_clock_bits = (self.panel_clock() + sync).to_bits();
         if let Some((_, bits)) = &mut self.detail {
             *bits = (f32::from_bits(*bits) + sync).to_bits();

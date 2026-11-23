@@ -139,6 +139,17 @@ impl CardCursorLayout {
                     Focus::CurrentDetail => false,
                 }
             }
+            WindowProcessState::CampStyle(window) => {
+                if let Some(list) = &window.event_item_replacement {
+                    return list.finished && !list.gone;
+                }
+                window.cleared_cards.is_some()
+                    || window
+                        .camp_cards()
+                        .into_iter()
+                        .flatten()
+                        .any(|card| card.visible && card.cursor_cleared)
+            }
             WindowProcessState::Training(window) => {
                 use crate::message::training_window::{SCROLL_END_FRAMES, TrainingPhase};
                 if !matches!(
@@ -543,8 +554,9 @@ impl CardCursorLayout {
                 if let Some(state) = &window.event_item_replacement {
                     use crate::message::event_item_replace::Phase;
                     // The lists keep the cursor's point on the End stop while
-                    // their exits play; once they are destroyed it has none.
-                    if state.finished {
+                    // their exits play and the Run they are destroyed; after
+                    // that it has none.
+                    if state.gone {
                         return Ok(None);
                     }
                     return match state.phase {
@@ -596,13 +608,14 @@ impl CardCursorLayout {
                     };
                 }
                 // All party panels share one owner. A deleted panel keeps
-                // the point while its exit plays; once it is gone the cursor
-                // has no point.
+                // the point while its exit plays and the Run it is
+                // destroyed; after that the cursor has no point.
                 for card in window
-                    .camp_cards()
+                    .cleared_cards
+                    .unwrap_or_else(|| window.camp_cards())
                     .into_iter()
                     .flatten()
-                    .filter(|c| c.visible && !c.cursor_only)
+                    .filter(|c| c.visible && (!c.cursor_only || c.cursor_cleared))
                 {
                     let index = match (card.party_panel, card.party_focus) {
                         (Some(law::PartyPanel::CurrentParty), law::PartyFocus::CurrentParty) => {

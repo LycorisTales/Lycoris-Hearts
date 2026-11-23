@@ -61,6 +61,9 @@ fn swap_preserves_displaced_stack_and_cancel_preserves_inventory() -> io::Result
     assert!(window.confirm_closing && !window.finished);
     window.advance(1.0);
     assert!(window.finished && !window.confirm_closing);
+    assert!(!window.gone, "the lists are destroyed this Run");
+    window.advance(1.0);
+    assert!(window.gone, "and gone the next");
     assert_eq!(checkpoint.incoming[0], (1, 7));
     assert_eq!(inv.get(0).unwrap().item(), 2);
     Ok(())

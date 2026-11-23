@@ -2176,11 +2176,19 @@ pub fn draw_item_select_pooled(
     let info_id = if shop { 82 } else { 30 };
     // After an R1 the live panel replays its own entry, and the replaced one
     // plays its exit.
+    // Each window the frame-out deleted is destroyed once its own exit ends.
+    let gone = |exit: u16, at: f32| {
+        page.member(revise(exit))
+            .is_some_and(|member| at >= f32::from(member.duration))
+    };
     let panel_paf = |setup: u16,
                      entry: u16,
                      exit: u16,
                      panel: Option<item_select::ShopPanel>,
                      leaving: bool| {
+        if !leaving && exiting && gone(exit, clock) {
+            return None;
+        }
         let base = page.member(revise(setup))?;
         Some(match panel {
             None => animated_setup_from(
@@ -2299,7 +2307,10 @@ pub fn draw_item_select_pooled(
 
     // The bag count window: objects 1..3 are artwork, object 4 shows the
     // current character's possession slots out of 100.
-    if shop && let Some(bag) = page.member(revise(item_select::SHOP_BAG_COUNT_SETUP)) {
+    if shop
+        && !(exiting && gone(item_select::SHOP_BAG_COUNT_EXIT, clock))
+        && let Some(bag) = page.member(revise(item_select::SHOP_BAG_COUNT_SETUP))
+    {
         let bag = animated_setup_from(
             page,
             bag,
@@ -2326,7 +2337,10 @@ pub fn draw_item_select_pooled(
             )?;
         }
     }
-    if shop && let Some(money) = page.member(revise(130)) {
+    if shop
+        && !(exiting && gone(134, clock))
+        && let Some(money) = page.member(revise(130))
+    {
         let money = animated_setup_from(
             page,
             money,
@@ -2430,7 +2444,9 @@ pub fn draw_item_select_pooled(
         // The departing card keeps its digit, but no count PAF replays on it.
         let count =
             (!departing && state.count_paf != 0).then(|| (state.count_paf, state.count_clock()));
-        if let Some(quantity) = page.member(revise(110)) {
+        if !quantity_exit.is_some_and(|at| gone(116, at))
+            && let Some(quantity) = page.member(revise(110))
+        {
             let mut quantity = animated_setup_from(
                 page,
                 quantity,
@@ -2491,7 +2507,9 @@ pub fn draw_item_select_pooled(
                 }
             }
         }
-        if let Some(subtotal) = page.member(revise(150)) {
+        if !quantity_exit.is_some_and(|at| gone(154, at))
+            && let Some(subtotal) = page.member(revise(150))
+        {
             let subtotal = animated_setup_from(
                 page,
                 subtotal,
@@ -2550,8 +2568,10 @@ pub fn draw_item_select_pooled(
         } else {
             42
         };
-        if let Some(confirm) = page.member(revise(id)) {
-            let (entry_clock, exit_clock) = modal_clocks(departing);
+        let (entry_clock, exit_clock) = modal_clocks(departing);
+        if !exit_clock.is_some_and(|at| gone(id + 4, at))
+            && let Some(confirm) = page.member(revise(id))
+        {
             let confirm = animated_setup_from(
                 page,
                 confirm,
@@ -2610,8 +2630,10 @@ pub fn draw_item_select_pooled(
             continue;
         }
 
-        if let Some(equip) = page.member(revise(410)) {
-            let (entry_clock, exit_clock) = modal_clocks(departing);
+        let (entry_clock, exit_clock) = modal_clocks(departing);
+        if !exit_clock.is_some_and(|at| gone(414, at))
+            && let Some(equip) = page.member(revise(410))
+        {
             let equip = animated_setup_from(
                 page,
                 equip,
@@ -2803,7 +2825,8 @@ pub fn draw_event_item_replacement_pooled(
             id
         }
     };
-    for incoming in [false, true] {
+    // The lists are destroyed once their exits have ended.
+    for incoming in [false, true].into_iter().filter(|_| !state.finished) {
         let id = if incoming { 446 } else { 430 };
         let (base_id, tracks) = state.list_pafs(incoming);
         let Some(base) = page.member(revise(base_id)) else {
