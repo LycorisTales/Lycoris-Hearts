@@ -222,6 +222,9 @@ fn party_selector_publishes_and_commits_a_changed_party() {
         step(&mut manager, 8, 1.0, None);
     }
     manager.send(9, 13, message::PUBLISH_RESULT, None);
+    assert_eq!(manager.result, 0);
+    step(&mut manager, 9, 1.0, None);
+    manager.send(10, 13, message::PUBLISH_RESULT, None);
     assert_eq!(manager.result, 1, "the party change is reported");
     assert_eq!(manager.take_party_change(), Some([1, 4, 3, 0, 99]));
     assert_eq!(manager.take_party_change(), None, "commit is one-shot");

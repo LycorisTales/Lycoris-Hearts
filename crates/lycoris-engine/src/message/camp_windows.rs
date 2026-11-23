@@ -1579,6 +1579,20 @@ pub struct CampCardState {
     /// Where an exiting card's entry stood when it was deleted.
     #[serde(default = "settled_entry_bits")]
     entry_bits: u32,
+    /// Window 13's arrow clock: the manager's, or its exit clock once the
+    /// frame-out deletes it.
+    #[serde(default)]
+    party_arrow_clock_bits: u32,
+    /// A deleted window 13 leave prompt playing its exit.
+    #[serde(default)]
+    pub prompt_deleted: bool,
+    /// Window 13's leave prompt deleted by Yes: the camp cursor keeps its
+    /// point on it while it exits.
+    #[serde(default)]
+    pub prompt_held: bool,
+    /// That prompt is gone: only the cursor is drawn, where it last stood.
+    #[serde(default)]
+    pub cursor_only: bool,
 }
 
 impl CampCardState {
@@ -1597,6 +1611,10 @@ impl CampCardState {
     #[must_use]
     pub fn clock(&self) -> f32 {
         f32::from_bits(self.clock_bits)
+    }
+
+    pub(crate) fn set_clock(&mut self, clock: f32) {
+        self.clock_bits = clock.to_bits();
     }
 
     /// Where an exiting card's entry stood when it was deleted: its exit
@@ -1649,6 +1667,16 @@ impl CampCardState {
 
     pub(crate) fn set_party_cursor_clock(&mut self, clock: f32) {
         self.party_cursor_clock_bits = clock.to_bits();
+    }
+
+    /// Window 13's arrow clock.
+    #[must_use]
+    pub fn party_arrow_clock(&self) -> f32 {
+        f32::from_bits(self.party_arrow_clock_bits)
+    }
+
+    pub(crate) fn set_party_arrow_clock(&mut self, clock: f32) {
+        self.party_arrow_clock_bits = clock.to_bits();
     }
 }
 
@@ -1708,6 +1736,10 @@ impl CampCardState {
             face: None,
             select_paf: None,
             entry_bits: settled_entry_bits(),
+            party_arrow_clock_bits: 0,
+            prompt_deleted: false,
+            prompt_held: false,
+            cursor_only: false,
         }
     }
 }

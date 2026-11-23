@@ -907,6 +907,26 @@ pub fn draw_camp_card(
     let mut quads = CampCardQuads::default();
     let mut sequence = CARD_FIRST_SEQUENCE + card.window * 256 + u32::from(card.variant) * 1024;
 
+    // The leave prompt Yes deleted is gone: only the camp cursor is left,
+    // without its line.
+    if card.cursor_only {
+        if let Some(target) = prims.get(6 + usize::from(card.confirm_cursor)) {
+            let before = items.len();
+            draw_select_cursor(
+                items,
+                images,
+                page,
+                target,
+                layout.slide,
+                &mut sequence,
+                cursor,
+                false,
+            )?;
+            quads.cursor += items.len() - before;
+        }
+        return Ok(quads);
+    }
+
     // ---- the plate primitives, straight from the PAF ------------------------
     let hidden = paf_draw::PrimitiveOverride {
         hide: true,
@@ -988,7 +1008,11 @@ pub fn draw_camp_card(
         (Some(law::PartyPanel::Friends), law::PartyFocus::Friends) => {
             Some(law::PARTY_SELECT_FIRST_TARGET + card.cursor_row)
         }
-        (Some(law::PartyPanel::Confirm), law::PartyFocus::Confirm) => Some(7 + card.confirm_cursor),
+        (Some(law::PartyPanel::Confirm), law::PartyFocus::Confirm)
+            if !card.prompt_deleted || card.prompt_held =>
+        {
+            Some(7 + card.confirm_cursor)
+        }
         _ => None,
     };
     if let Some(target) = cursor_target.and_then(|object| prims.get(usize::from(object) - 1)) {

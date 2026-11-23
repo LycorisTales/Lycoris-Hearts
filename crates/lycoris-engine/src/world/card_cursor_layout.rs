@@ -367,12 +367,14 @@ impl CardCursorLayout {
                         ),
                     };
                 }
-                // All party panels share one owner.
+                // All party panels share one owner. The leave prompt Yes
+                // deleted keeps the point while it exits; once it is gone
+                // the cursor has no point.
                 for card in window
                     .camp_cards()
                     .into_iter()
                     .flatten()
-                    .filter(|c| c.visible && !c.exiting)
+                    .filter(|c| c.visible && (!c.exiting || c.prompt_held) && !c.cursor_only)
                 {
                     let index = match (card.party_panel, card.party_focus) {
                         (Some(law::PartyPanel::CurrentParty), law::PartyFocus::CurrentParty) => {
@@ -399,6 +401,16 @@ impl CardCursorLayout {
                             } else {
                                 index as u32
                             };
+                        if card.exiting {
+                            let mut plate =
+                                self.plate(art.setup_paf, art.entry_paf, card.entry_clock(), wide)?;
+                            self.replay(&mut plate, self.revise(art.exit_paf, wide), card.clock())?;
+                            return Ok(Some((
+                                key,
+                                self.object(&plate, art.setup_paf, index, wide, None)?
+                                    .float_target(),
+                            )));
+                        }
                         return self.target(
                             art.setup_paf,
                             art.entry_paf,
