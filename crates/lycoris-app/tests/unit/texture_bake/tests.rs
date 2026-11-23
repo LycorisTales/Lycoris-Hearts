@@ -1,5 +1,105 @@
-use super::{Baker, OPAQUE, fill_hidden};
-use crate::upscale::{Edge, tiling};
+use super::{Baker, OPAQUE, fill_hidden, keep_soft_alpha};
+use crate::upscale::{Edge, SCALE, tiling};
+
+/// The bilinear enlargement of `alpha`, clamped at the ends.
+fn enlarged(dimensions: [u32; 2], alpha: &[f32]) -> Vec<f32> {
+    let (width, height) = (dimensions[0] as usize, dimensions[1] as usize);
+    let scale = SCALE as usize;
+    let at = |position: f32, length: usize| {
+        let first = position.floor();
+        let clamp = |v: f32| (v.max(0.0) as usize).min(length - 1);
+        (clamp(first), clamp(first + 1.0), position - first)
+    };
+    let mut out = Vec::new();
+    for y in 0..height * scale {
+        let (y0, y1, b) = at((y as f32 + 0.5) / scale as f32 - 0.5, height);
+        for x in 0..width * scale {
+            let (x0, x1, a) = at((x as f32 + 0.5) / scale as f32 - 0.5, width);
+            out.push(
+                alpha[y0 * width + x0] * (1.0 - a) * (1.0 - b)
+                    + alpha[y0 * width + x1] * a * (1.0 - b)
+                    + alpha[y1 * width + x0] * (1.0 - a) * b
+                    + alpha[y1 * width + x1] * a * b,
+            );
+        }
+    }
+    out
+}
+
+#[test]
+fn a_gentle_fade_is_enlarged_as_the_disc_has_it_whatever_the_upscaler_drew() {
+    // Alpha falling 16 of 240 per column: every step is small.
+    let dimensions = [16, 4];
+    let alpha: Vec<f32> = (0..64).map(|at| (240 - (at % 16) * 16) as f32).collect();
+    let mut big = vec![255.0; 64 * 16];
+    keep_soft_alpha(dimensions, &alpha, [Edge::Clamp; 2], &mut big);
+    let expected = enlarged(dimensions, &alpha);
+    for (at, (got, want)) in big.iter().zip(&expected).enumerate() {
+        assert!(
+            (got - want).abs() < 0.01,
+            "texel {at}: {got} against {want}"
+        );
+    }
+}
+
+#[test]
+fn a_hard_step_keeps_the_upscalers_edge_and_a_middling_one_mixes() {
+    // Clear on the left, solid on the right, a middling texel far off.
+    let dimensions = [8, 8];
+    let mut alpha = vec![0.0f32; 64];
+    for at in 0..64 {
+        if at % 8 >= 4 {
+            alpha[at] = 200.0;
+        }
+    }
+    alpha[63] = 100.0;
+    let drawn: Vec<f32> = (0..64 * 16).map(|at| (at % 7) as f32 * 30.0).collect();
+    let mut big = drawn.clone();
+    keep_soft_alpha(dimensions, &alpha, [Edge::Clamp; 2], &mut big);
+    // Across the step (columns 3 to 4 of the original, 14 to 17 upscaled)
+    // the four texels around each upscaled one span the whole range: kept.
+    for y in 0..20 {
+        for x in 14..18 {
+            let at = y * 32 + x;
+            assert_eq!(big[at], drawn[at], "texel ({x}, {y})");
+        }
+    }
+    // Inside either side nothing changes, so the enlargement stands.
+    let expected = enlarged(dimensions, &alpha);
+    assert!((big[4 * 32 + 2] - expected[4 * 32 + 2]).abs() < 0.01);
+    // Between the middling texel and the solid one beside it the step is
+    // half the range: half of each.
+    let at = 31 * 32 + 27;
+    let half = 0.5 * drawn[at] + 0.5 * expected[at];
+    assert!((big[at] - half).abs() < 0.01, "{} against {half}", big[at]);
+}
+
+#[test]
+fn a_soft_layer_bakes_to_the_disc_fade_not_a_sharpened_one() -> std::io::Result<()> {
+    let Some(baker) = baker()? else {
+        return Ok(());
+    };
+    // A white disc whose alpha fades out over many texels, as a haze does.
+    let (size, centre) = (32usize, 15.5f32);
+    let pixels: Vec<[u8; 4]> = (0..size * size)
+        .map(|at| {
+            let (x, y) = ((at % size) as f32 - centre, (at / size) as f32 - centre);
+            let fade = (1.0 - (x * x + y * y).sqrt() / 14.0).clamp(0.0, 1.0);
+            [255, 255, 255, (fade * f32::from(OPAQUE)).round() as u8]
+        })
+        .collect();
+    let big = baker.bake([32, 32], &pixels)?;
+    let grey: Vec<f32> = pixels.iter().map(|p| f32::from(p[3]) * 2.0).collect();
+    let expected = enlarged([32, 32], &grey);
+    let worst = big
+        .iter()
+        .zip(&expected)
+        .map(|(texel, want)| (f32::from(texel[3]) * 2.0 - want).abs())
+        .fold(0.0, f32::max);
+    // Stored alpha is half the grey scale, so one step of it is two.
+    assert!(worst <= 2.0, "furthest from the disc's fade: {worst}");
+    Ok(())
+}
 
 #[test]
 fn hidden_texels_take_the_nearest_visible_colour_and_visible_ones_keep_theirs() {

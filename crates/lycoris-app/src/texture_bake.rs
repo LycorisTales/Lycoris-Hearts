@@ -5,11 +5,14 @@
 //! upscaled in two parts: its colour, with the hidden area first filled from
 //! the nearest visible colour so no hidden colour is mixed into an edge, and
 //! its alpha as a picture of its own, so the outline gains detail as the
-//! colour does.
+//! colour does. The upscaled alpha is kept only where the disc's own alpha
+//! steps between neighbouring texels; where it fades a little at a time, a
+//! bilinear enlargement of the disc's alpha takes its place, so a soft layer
+//! drawn large stays soft.
 use crate::{
     map_view::{self, EnvironmentControls},
     materials::{PredecodeLimits, PreparedMaterialSource, PreparedMaterials},
-    upscale::{Model, SCALE, Upscaler, tiling},
+    upscale::{Edge, Model, SCALE, Upscaler, tiling},
 };
 use lycoris_formats::source::AssetSource;
 use std::{io, path::Path, sync::Arc};
@@ -89,6 +92,66 @@ fn fill_hidden(dimensions: [u32; 2], pixels: &[[u8; 4]]) -> Vec<[u8; 3]> {
         .collect()
 }
 
+/// The step in alpha, as a share of the image's highest, across the four
+/// original texels around an upscaled one: up to `SOFT_STEP` the disc's alpha
+/// fades there and is enlarged as it stands; from `HARD_STEP` it is an edge
+/// and keeps the upscaler's; between, the two are mixed.
+const SOFT_STEP: f32 = 0.3;
+const HARD_STEP: f32 = 0.7;
+
+/// The two original texels an upscaled one lies between on one axis, and the
+/// second's bilinear weight, wrapping or clamping at the ends as `edge` says.
+fn between(at: usize, length: usize, edge: Edge) -> (usize, usize, f32) {
+    let position = (at as f32 + 0.5) / SCALE as f32 - 0.5;
+    let first = position.floor();
+    let place = |index: f32| match edge {
+        Edge::Wrap => (index as isize).rem_euclid(length as isize) as usize,
+        Edge::Clamp => (index.max(0.0) as usize).min(length - 1),
+    };
+    (place(first), place(first + 1.0), position - first)
+}
+
+/// Mix the upscaled alpha `big` (one value per upscaled texel) with the
+/// bilinear enlargement of `alpha`, the original, by how sharply the original
+/// steps around each upscaled texel (see [`SOFT_STEP`]).
+fn keep_soft_alpha(dimensions: [u32; 2], alpha: &[f32], edges: [Edge; 2], big: &mut [f32]) {
+    let (width, height) = (dimensions[0] as usize, dimensions[1] as usize);
+    let scale = SCALE as usize;
+    let highest = alpha.iter().copied().fold(0.0, f32::max);
+    if highest <= 0.0 {
+        return;
+    }
+    let across: Vec<_> = (0..width * scale)
+        .map(|x| between(x, width, edges[0]))
+        .collect();
+    let down: Vec<_> = (0..height * scale)
+        .map(|y| between(y, height, edges[1]))
+        .collect();
+    for (y, &(y0, y1, lower)) in down.iter().enumerate() {
+        for (x, &(x0, x1, right)) in across.iter().enumerate() {
+            let four = [
+                alpha[y0 * width + x0],
+                alpha[y0 * width + x1],
+                alpha[y1 * width + x0],
+                alpha[y1 * width + x1],
+            ];
+            let step = (four.iter().copied().fold(f32::MIN, f32::max)
+                - four.iter().copied().fold(f32::MAX, f32::min))
+                / highest;
+            let kept = ((step - SOFT_STEP) / (HARD_STEP - SOFT_STEP)).clamp(0.0, 1.0);
+            if kept >= 1.0 {
+                continue;
+            }
+            let smooth = four[0] * (1.0 - right) * (1.0 - lower)
+                + four[1] * right * (1.0 - lower)
+                + four[2] * (1.0 - right) * lower
+                + four[3] * right * lower;
+            let texel = &mut big[y * width * scale + x];
+            *texel = kept * *texel + (1.0 - kept) * smooth;
+        }
+    }
+}
+
 impl Baker {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> io::Result<Self> {
         Ok(Self {
@@ -145,15 +208,20 @@ impl Baker {
         let cut_out = seen.iter().filter(|seen| **seen).count() <= 2;
         let low = f32::from(grey(seen.iter().position(|seen| *seen).unwrap_or(0) as u8));
         let high = f32::from(grey(top));
+        let mut big_alpha: Vec<f32> = big_alpha.iter().map(|grey| f32::from(grey[1])).collect();
+        if cut_out {
+            let middle = (low + high) / 2.0;
+            for alpha in &mut big_alpha {
+                *alpha = ((*alpha - middle) * 4.0 + middle).clamp(low, high);
+            }
+        } else {
+            let original: Vec<f32> = alpha.iter().map(|grey| f32::from(grey[0])).collect();
+            keep_soft_alpha(dimensions, &original, edges, &mut big_alpha);
+        }
         Ok(big
             .into_iter()
             .zip(big_alpha)
-            .map(|([r, g, b], grey)| {
-                let mut alpha = f32::from(grey[1]);
-                if cut_out {
-                    let middle = (low + high) / 2.0;
-                    alpha = ((alpha - middle) * 4.0 + middle).clamp(low, high);
-                }
+            .map(|([r, g, b], alpha)| {
                 let host = (alpha + 0.5) as u16;
                 let stored = if doubled { host.div_ceil(2) } else { host };
                 [r, g, b, stored as u8]
