@@ -245,6 +245,89 @@ fn shop_r1_param_panel_draws_its_artwork_labels_and_numbers() -> io::Result<()> 
     Ok(())
 }
 
+/// Source-backed: the page holds every PAF the shop and present windows play,
+/// and the bag count draws its number.
+#[test]
+#[ignore = "reads the game source"]
+fn shop_bag_count_and_list_scroll_pafs_load_and_draw() -> io::Result<()> {
+    use lycoris_engine::message::item_select_window::{
+        ItemSelectRow, ItemSelectWindow, SCROLL_PAF_IDS, SHOP_BAG_COUNT_ENTRY, SHOP_BAG_COUNT_EXIT,
+        SHOP_BAG_COUNT_SETUP, SHOP_TRANSITION_FRAMES,
+    };
+    use lycoris_engine::message::window::WindowParam;
+    let Some(path) = std::env::var_os("LYCORIS_GAME_PATH") else {
+        return Ok(());
+    };
+    let source = lycoris_formats::source::open_source(
+        std::path::Path::new(&path),
+        lycoris_formats::source::DEFAULT_READ_LIMIT,
+    )?;
+    let build = lycoris_core::GameBuild::Usa;
+    let page = CampCardPage::load(source.as_ref(), build)?;
+    for id in [
+        SHOP_BAG_COUNT_SETUP,
+        SHOP_BAG_COUNT_ENTRY,
+        SHOP_BAG_COUNT_EXIT,
+        0x168,
+    ]
+    .into_iter()
+    .chain(SCROLL_PAF_IDS)
+    {
+        assert!(page.member(id).is_some(), "PAF {id} not loaded");
+    }
+    let font = lycoris_formats::font::Font::load(
+        source.as_ref(),
+        build,
+        &lycoris_formats::font::Limits::default(),
+    )?;
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    let row = ItemSelectRow {
+        item: 10,
+        count: 1,
+        maximum_quantity: 1,
+        source_slot: 0,
+        kind: 1,
+        price: 100,
+        owned: 0,
+        owned_marker: false,
+        enabled: true,
+        purchasable: true,
+    };
+    window.set_session(&[row], 1000);
+    window.send(11);
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    let draw = |window: &ItemSelectWindow| -> io::Result<usize> {
+        let (mut items, mut images, mut diagnostics) = (Vec::new(), Vec::new(), Vec::new());
+        draw_item_select(
+            &mut items,
+            &mut images,
+            &page,
+            &font,
+            None,
+            &window.publish(),
+            false,
+            &mut diagnostics,
+            None,
+        )?;
+        Ok(items.len())
+    };
+    let without = draw(&window)?;
+    window.set_carried_count(Some(8));
+    let with = draw(&window)?;
+    // "8/100" at three digits: two shown digits, the slash and three more.
+    assert!(
+        with > without,
+        "bag count drew no number: {with} vs {without}"
+    );
+    Ok(())
+}
+
 /// A number object's sprite state: the stored colour replaces the template's
 /// RGB unless it is 0 or -1; alpha stays.
 #[test]

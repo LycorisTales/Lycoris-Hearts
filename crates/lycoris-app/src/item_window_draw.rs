@@ -153,6 +153,20 @@ impl CampCardPage {
                 }
             }
         }
+        // Every other member too, so each window finds the PAFs it plays.
+        for id in 0..kods.count {
+            let Ok(id) = u16::try_from(id) else {
+                break;
+            };
+            if members.iter().any(|(held, _)| *held == id) {
+                continue;
+            }
+            if let Some(member) = archive.member(usize::from(id), &paf::Limits::default())?
+                && member.duration != u16::MAX
+            {
+                members.push((id, member));
+            }
+        }
         if members.is_empty() {
             return Err(other(format!(
                 "PAF archive {CAMP_PAF_ID} holds none of the camp cards' members"
