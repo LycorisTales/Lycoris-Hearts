@@ -619,3 +619,68 @@ fn warning_and_detail_exits_start_from_their_entry_pose() {
     window.run_with_pads(1.0, None, CROSS, CROSS);
     assert_eq!(window.detail_exit.map(ItemSelectDetail::entry), Some(3.0));
 }
+
+/// The lists take their pushes while their entry plays: the present list
+/// every push, the shop list all but Cross, which waits for its PAFs.
+#[test]
+fn lists_take_pushes_during_their_entry() {
+    let mut present = ItemSelectWindow::default();
+    present.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 1,
+        character_b: 48,
+        field_08: 7,
+        field_09: 0,
+    }));
+    present.set_session(&[row(42, 4)], 0);
+    present.send(11);
+    present.run(2.0, None);
+    present.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(present.phase, ItemSelectPhase::Entering);
+    assert_eq!(present.focus, ItemSelectFocus::Confirm);
+
+    let mut shop = shop_window(&[row(11, 3)]);
+    shop.run(2.0, None);
+    shop.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(shop.focus, ItemSelectFocus::List);
+    // R1 swaps the panels: the replaced one leaves from the list's entry pose.
+    shop.run_with_pads(1.0, None, crate::pad::R1, crate::pad::R1);
+    assert_eq!(shop.panel_exit.map(ShopPanel::entry), Some(4.0));
+    assert!(shop.take_sounds().contains(&ItemSelectSound::WinMove));
+}
+
+/// The shop's Circle: the manager's next Run deletes the list alone, which
+/// exits from where its entry stood; the frame-out deletes the rest, and the
+/// window ends once every exit has played.
+#[test]
+fn shop_circle_deletes_only_the_list() {
+    let mut window = shop_window(&[row(11, 3)]);
+    window.run(3.0, None);
+    window.run(1.0, Some(WindowInput::Cancel));
+    assert!(!window.list_deleted && !window.accepting_input());
+    window.run(1.0, None);
+    let snapshot = window.publish();
+    assert!(snapshot.list_deleted && snapshot.list_shown());
+    assert_eq!(snapshot.list_exit(), Some((0.0, 4.0)));
+    assert_eq!(snapshot.phase, ItemSelectPhase::Entering);
+    assert_eq!(window.result, RESULT_END);
+    assert!(window.publish().sinfo_switch().is_some_and(|(_, e)| !e));
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    assert!(!window.publish().list_shown());
+    assert_eq!(window.phase, ItemSelectPhase::Active);
+    window.send(12);
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    assert_eq!(window.phase, ItemSelectPhase::Finished);
+}
+
+/// The count card refuses Up/Down until its own entry has played.
+#[test]
+fn count_card_waits_for_its_entry_before_up_and_down() {
+    let mut window = shop_window(&[row(11, 3)]);
+    window.count_entry_frames = Some(9);
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(3.0, Some(WindowInput::Up));
+    assert_eq!(window.quantity, 1);
+    window.run(6.0, Some(WindowInput::Up));
+    assert_eq!(window.quantity, 2);
+}

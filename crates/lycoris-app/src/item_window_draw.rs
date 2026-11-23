@@ -1925,7 +1925,14 @@ pub fn draw_item_select_pooled(
             replay_paf_animation(&mut setup, animation, at);
         }
     };
-    replay(entry_id, entry_clock);
+    // The shop list deleted by its Circle plays its own exit; once that ends
+    // it no longer draws while the other windows wait for the frame-out.
+    let list_shown = state.list_shown();
+    let (list_entry, list_exit) = match state.list_exit() {
+        Some((exit, entry)) => (entry, Some(exit)),
+        None => (entry_clock, exit_clock),
+    };
+    replay(entry_id, list_entry);
     if let Some([_, _, settle]) = state.scroll_pafs() {
         if let Some(at) = state.scroll_settle_clock() {
             replay(settle, at);
@@ -1934,8 +1941,8 @@ pub fn draw_item_select_pooled(
             replay(state.scroll_paf, state.scroll_clock());
         }
     }
-    if exiting {
-        replay(exit_id, clock);
+    if let Some(at) = list_exit {
+        replay(exit_id, at);
     }
     let prims = primitives(&setup);
     let shift = page.setup_offset(revise(setup_id), widescreen);
@@ -1943,10 +1950,15 @@ pub fn draw_item_select_pooled(
     let mut runs = Vec::<CardRun>::new();
     // Only the two frame layers and heading rule are static artwork. The
     // remaining authored slots belong to icons, messages, numbers and cursors.
-    for object in [1, 2, if shop { 66 } else { 39 }] {
+    for object in [1, 2, if shop { 66 } else { 39 }]
+        .into_iter()
+        .filter(|_| list_shown)
+    {
         draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
     }
-    let headings: Vec<(usize, u16)> = if shop {
+    let headings: Vec<(usize, u16)> = if !list_shown {
+        Vec::new()
+    } else if shop {
         vec![
             (67, if state.subtype == 9 { 61 } else { 58 }),
             (68, 59),
@@ -1986,9 +1998,9 @@ pub fn draw_item_select_pooled(
         .rows
         .iter()
         .skip(top)
-        .take(8)
+        .take(if list_shown { 8 } else { 0 })
         .enumerate()
-        .chain(incoming)
+        .chain(incoming.filter(|_| list_shown))
     {
         let object = 12 + row;
         let name_pool = pool(FieldWindowKey::ItemList, object);
@@ -2102,7 +2114,11 @@ pub fn draw_item_select_pooled(
             }
         }
     }
-    if !state.rows.is_empty() && state.focus == ItemSelectFocus::List && state.detail.is_none() {
+    if !state.list_deleted
+        && !state.rows.is_empty()
+        && state.focus == ItemSelectFocus::List
+        && state.detail.is_none()
+    {
         let row = state.cursor.saturating_sub(state.first).min(7);
 
         if let Some(target) = prims.get(20 + row) {
@@ -2913,13 +2929,13 @@ pub fn draw_event_item_replacement_pooled(
     }
 
     if let Some(base) = page.member(revise(462)) {
-        let setup = animated_setup(
+        let setup = animated_setup_from(
             page,
             base,
             revise(464),
             revise(466),
-            state.panel_clock(),
-            state.exiting,
+            state.panel_entry(),
+            state.exiting.then(|| state.panel_clock()),
         );
         let prims = primitives(&setup);
         let shift = page.setup_offset(revise(462), widescreen);
@@ -2966,21 +2982,24 @@ pub fn draw_event_item_replacement_pooled(
             continue;
         }
         if let Some(base) = page.member(revise(id)) {
-            let setup = animated_setup(
+            // A deleted window's exit plays on from where its entry stood.
+            let (entry_clock, exit_clock) = match id {
+                474 if state.confirm_closing => {
+                    (state.confirm_entry(), Some(state.confirm_clock()))
+                }
+                474 => (state.confirm_clock(), None),
+                _ => (
+                    state.panel_entry(),
+                    state.exiting.then(|| state.panel_clock()),
+                ),
+            };
+            let setup = animated_setup_from(
                 page,
                 base,
                 revise(id + 2),
                 revise(id + 4),
-                if id == 474 {
-                    state.confirm_clock()
-                } else {
-                    state.panel_clock()
-                },
-                if id == 474 {
-                    state.confirm_closing
-                } else {
-                    state.exiting
-                },
+                entry_clock,
+                exit_clock,
             );
             let prims = primitives(&setup);
             let shift = page.setup_offset(revise(id), widescreen);

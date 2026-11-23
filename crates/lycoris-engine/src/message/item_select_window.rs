@@ -12,6 +12,8 @@ pub const COUNT_LEFT_PAF: u16 = 122;
 pub const COUNT_RIGHT_PAF: u16 = 124;
 /// Each of the four count PAFs lasts seven frames.
 pub const COUNT_ANIM_FRAMES: f32 = 7.0;
+/// The count card's entry PAF.
+pub const COUNT_ENTRY_PAF: u16 = 112;
 pub const RESULT_IDLE: i32 = 0;
 pub const RESULT_END: i32 = 1;
 /// Every list scroll PAF whose length the window reads: the shop's down and
@@ -433,6 +435,12 @@ pub struct ItemSelectSnapshot {
     /// Where a closed warning window's entry stood when it closed.
     #[serde(default = "settled_entry_bits")]
     warning_entry_bits: u32,
+    /// The shop list has been deleted by its Circle.
+    #[serde(default)]
+    pub list_deleted: bool,
+    /// The deleted list's exit clock and entry pose while its exit plays.
+    #[serde(default)]
+    list_exit: Option<(u32, u32)>,
 }
 
 impl ItemSelectSnapshot {
@@ -451,6 +459,20 @@ impl ItemSelectSnapshot {
     #[must_use]
     pub fn warning_entry(&self) -> f32 {
         f32::from_bits(self.warning_entry_bits)
+    }
+
+    /// The deleted shop list's exit clock and entry pose while its exit
+    /// plays.
+    #[must_use]
+    pub fn list_exit(&self) -> Option<(f32, f32)> {
+        self.list_exit
+            .map(|(exit, entry)| (f32::from_bits(exit), f32::from_bits(entry)))
+    }
+
+    /// The list still draws: live, or playing its exit.
+    #[must_use]
+    pub fn list_shown(&self) -> bool {
+        !self.list_deleted || self.list_exit.is_some()
     }
 
     /// The list's `[down, up, settle]` scroll PAFs.
@@ -648,6 +670,21 @@ pub struct ItemSelectWindow {
     /// Where a closed warning window's entry stood when it closed.
     #[serde(default = "settled_entry_bits")]
     warning_exit_entry_bits: u32,
+    /// The count card's entry length, read from the camp PAF archive.
+    #[serde(default)]
+    count_entry_frames: Option<u16>,
+    /// The shop list's Circle waits for the manager's next Run to delete it.
+    #[serde(default)]
+    list_close_pending: bool,
+    /// The shop list has been deleted; the other windows wait for the
+    /// frame-out.
+    #[serde(default)]
+    list_deleted: bool,
+    /// The deleted list's exit clock, until its exit ends.
+    #[serde(default)]
+    list_exit_bits: Option<u32>,
+    #[serde(default = "settled_entry_bits")]
+    list_exit_entry_bits: u32,
 }
 
 /// The warning window's setup, entry and exit PAFs.
@@ -725,6 +762,11 @@ impl Default for ItemSelectWindow {
             exit_entry_bits: settled_entry_bits(),
             quantity_clock_bits: settled_entry_bits(),
             warning_exit_entry_bits: settled_entry_bits(),
+            count_entry_frames: None,
+            list_close_pending: false,
+            list_deleted: false,
+            list_exit_bits: None,
+            list_exit_entry_bits: settled_entry_bits(),
         }
     }
 }
@@ -804,6 +846,9 @@ impl ItemSelectWindow {
         self.scroll_paf = 0;
         self.scroll_clock_bits = 0.0f32.to_bits();
         self.scroll_settle_bits = None;
+        self.list_close_pending = false;
+        self.list_deleted = false;
+        self.list_exit_bits = None;
         if self.phase == ItemSelectPhase::Entering {
             self.frame_in_sinfo();
         }
@@ -1089,10 +1134,13 @@ impl ItemSelectWindow {
     /// Swap the shop's right-hand panel.
     fn switch_panel(&mut self) {
         let param = self.panel.is_some_and(|panel| panel.param);
-        // The first panel's entry ran with the list's and has settled.
-        let entry_bits = self
-            .panel
-            .map_or(settled_entry_bits(), |panel| panel.clock_bits);
+        // The first panel's entry runs with the list's.
+        let list_entry = if self.phase == ItemSelectPhase::Entering {
+            self.phase_clock_bits
+        } else {
+            settled_entry_bits()
+        };
+        let entry_bits = self.panel.map_or(list_entry, |panel| panel.clock_bits);
         self.panel_exit = Some(ShopPanel {
             param,
             clock_bits: 0.0f32.to_bits(),
@@ -1129,6 +1177,7 @@ impl ItemSelectWindow {
                 .filter(|duration| *duration != u16::MAX))
         };
         self.warning_exit_frames = frames(PRESENT_WARNING_PAFS[2])?;
+        self.count_entry_frames = frames(COUNT_ENTRY_PAF)?;
         for (slot, id) in self.scroll_paf_frames.iter_mut().zip(SCROLL_PAF_IDS) {
             *slot = frames(id)?;
         }
@@ -1144,7 +1193,8 @@ impl ItemSelectWindow {
             .map_or(0.0, f32::from)
     }
 
-    /// The list window's own PAFs move: a one-row scroll or the settle.
+    /// The list window's own PAFs move: its entry, a one-row scroll or the
+    /// settle.
     fn list_animating(&self) -> bool {
         let scrolling = self.scroll_paf != 0
             && f32::from_bits(self.scroll_clock_bits) < self.scroll_paf_length(self.scroll_paf);
@@ -1152,7 +1202,7 @@ impl ItemSelectWindow {
             list_scroll_pafs(self.kind(), self.subtype)
                 .is_some_and(|[_, _, settle]| f32::from_bits(bits) < self.scroll_paf_length(settle))
         });
-        scrolling || settling
+        self.phase == ItemSelectPhase::Entering || scrolling || settling
     }
 
     fn advance_scroll(&mut self, sync: f32) {
@@ -1254,6 +1304,12 @@ impl ItemSelectWindow {
                 self.panel_exit = None;
             }
         }
+        if let Some(bits) = &mut self.list_exit_bits {
+            *bits = (f32::from_bits(*bits) + step).to_bits();
+            if f32::from_bits(*bits) >= SHOP_TRANSITION_FRAMES {
+                self.list_exit_bits = None;
+            }
+        }
 
         // Money window status: 1 when the shown money already equals the
         // party's or a new Cross snaps it; 2 while it rolls.
@@ -1286,15 +1342,22 @@ impl ItemSelectWindow {
         }
         match self.phase {
             ItemSelectPhase::WaitingParameter | ItemSelectPhase::Finished => {}
-            ItemSelectPhase::Entering => {
-                self.advance_clock(sync);
-                if self.phase_clock() >= self.transition_frames() {
-                    self.phase = ItemSelectPhase::Active;
-                    self.phase_clock_bits = 0.0f32.to_bits();
+            // The list takes its pushes while its entry still plays.
+            ItemSelectPhase::Entering | ItemSelectPhase::Active => {
+                // The shop's Circle: the manager's next Run deletes the list
+                // alone; the other windows stay until the frame-out.
+                if std::mem::take(&mut self.list_close_pending) {
+                    self.delete_list();
                 }
-            }
-            ItemSelectPhase::Active => {
-                self.idle_runs = self.idle_runs.saturating_add(1);
+                if self.phase == ItemSelectPhase::Entering {
+                    self.advance_clock(sync);
+                    if self.phase_clock() >= self.transition_frames() {
+                        self.phase = ItemSelectPhase::Active;
+                        self.phase_clock_bits = 0.0f32.to_bits();
+                    }
+                } else {
+                    self.idle_runs = self.idle_runs.saturating_add(1);
+                }
                 self.focus_clock_bits =
                     (f32::from_bits(self.focus_clock_bits) + sync.max(0.0)).to_bits();
                 if matches!(
@@ -1309,6 +1372,9 @@ impl ItemSelectWindow {
                         .to_bits();
                 }
                 self.advance_outgoing(sync);
+                if self.list_deleted {
+                    return;
+                }
                 // The manager runs before the list and its child. The child
                 // releases first; the list consumes it next Run, and the
                 // manager publishes a completed gift on the following Run. Do
@@ -1348,7 +1414,10 @@ impl ItemSelectWindow {
             ItemSelectPhase::Exiting => {
                 self.advance_outgoing(sync);
                 self.advance_clock(sync);
-                if self.phase_clock() >= self.transition_frames() && self.outgoing_focus.is_none() {
+                if self.phase_clock() >= self.transition_frames()
+                    && self.outgoing_focus.is_none()
+                    && self.list_exit_bits.is_none()
+                {
                     self.phase = ItemSelectPhase::Finished;
 
                     self.result = -1;
@@ -1419,12 +1488,16 @@ impl ItemSelectWindow {
                 }
                 (false, true)
             }
+            // The shop list refuses Cross while any of its PAFs moves.
+            Some(WindowInput::Confirm) if shop && self.list_animating() => return,
             Some(WindowInput::Confirm) => (true, self.confirm_list()),
             Some(WindowInput::Cancel) => {
                 self.pending_sounds.push(ItemSelectSound::Cancel);
                 if self.kind() == ItemSelectKind::Present {
                     self.confirm_yes = true;
                     self.set_focus(ItemSelectFocus::Leave);
+                } else if shop {
+                    self.list_close_pending = true;
                 } else {
                     self.begin_exit();
                 }
@@ -1552,6 +1625,11 @@ impl ItemSelectWindow {
         );
         let moving =
             self.count_paf != 0 && f32::from_bits(self.count_clock_bits) < COUNT_ANIM_FRAMES;
+        // Up/Down also wait for the card's own entry.
+        let settled = !moving
+            && self
+                .count_entry_frames
+                .is_none_or(|frames| self.quantity_clock() >= f32::from(frames));
         let fresh = self.fresh_pad;
         if !moving && fresh & LEFT != 0 && !self.quantity_tens {
             self.quantity_tens = true;
@@ -1566,7 +1644,7 @@ impl ItemSelectWindow {
         let step = if self.quantity_tens { 10 } else { 1 };
         let value = i32::from(self.quantity);
         match input {
-            Some(WindowInput::Up) if !moving => {
+            Some(WindowInput::Up) if settled => {
                 if value == max && fresh & UP == 0 {
                     return;
                 }
@@ -1577,7 +1655,7 @@ impl ItemSelectWindow {
                 self.quantity = next as u8;
                 self.play_count(COUNT_UP_PAF);
             }
-            Some(WindowInput::Down) if !moving => {
+            Some(WindowInput::Down) if settled => {
                 if value == 1 && fresh & DOWN == 0 {
                     return;
                 }
@@ -1865,6 +1943,21 @@ impl ItemSelectWindow {
         }
     }
 
+    /// Deleting the shop list plays its exit from where its entry stood and
+    /// publishes the end result.
+    fn delete_list(&mut self) {
+        self.list_deleted = true;
+        self.list_exit_entry_bits = if self.phase == ItemSelectPhase::Entering {
+            self.phase_clock_bits
+        } else {
+            settled_entry_bits()
+        };
+        self.list_exit_bits = Some(0.0f32.to_bits());
+        if self.result == RESULT_IDLE {
+            self.result = RESULT_END;
+        }
+    }
+
     pub fn take_action(&mut self) -> Option<ItemSelectAction> {
         self.pending_action.take()
     }
@@ -1899,7 +1992,12 @@ impl ItemSelectWindow {
     pub const fn accepting_input(&self) -> bool {
         self.shown
             && !self.suspended
-            && matches!(self.phase, ItemSelectPhase::Active)
+            && matches!(
+                self.phase,
+                ItemSelectPhase::Entering | ItemSelectPhase::Active
+            )
+            && !self.list_close_pending
+            && !self.list_deleted
             && self.child_result.is_none()
             && self.result_pending.is_none()
             && !self.equipment_pending
@@ -1964,6 +2062,10 @@ impl ItemSelectWindow {
             exit_entry_bits: self.exit_entry_bits,
             quantity_clock_bits: self.quantity_clock_bits,
             warning_entry_bits: self.warning_exit_entry_bits,
+            list_deleted: self.list_deleted,
+            list_exit: self
+                .list_exit_bits
+                .map(|bits| (bits, self.list_exit_entry_bits)),
         }
     }
 }

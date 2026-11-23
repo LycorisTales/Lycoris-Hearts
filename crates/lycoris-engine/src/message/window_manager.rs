@@ -1493,13 +1493,15 @@ impl WindowRuntime {
                 });
             let held_row = match &process.state {
                 WindowProcessState::ItemSelect(window)
-                    if window.phase == item_select_window::ItemSelectPhase::Active
-                        && matches!(
-                            window.focus,
-                            item_select_window::ItemSelectFocus::Quantity
-                                | item_select_window::ItemSelectFocus::Confirm
-                        )
-                        && !window.rows.is_empty() =>
+                    if matches!(
+                        window.phase,
+                        item_select_window::ItemSelectPhase::Entering
+                            | item_select_window::ItemSelectPhase::Active
+                    ) && matches!(
+                        window.focus,
+                        item_select_window::ItemSelectFocus::Quantity
+                            | item_select_window::ItemSelectFocus::Confirm
+                    ) && !window.rows.is_empty() =>
                 {
                     Some(
                         window
@@ -2920,8 +2922,11 @@ fn window_status(process: &WindowProcess) -> i32 {
 
 fn auto_confirm_due(process: &WindowProcess, after: u32) -> bool {
     match &process.state {
+        // The policy acts only once the list's entry has played.
         WindowProcessState::ItemSelect(window) => {
-            window.accepting_input() && window.idle_runs >= after
+            window.phase == item_select_window::ItemSelectPhase::Active
+                && window.accepting_input()
+                && window.idle_runs >= after
         }
         WindowProcessState::FriendDictionary(window) => {
             window.accepting_input() && window.idle_runs >= after

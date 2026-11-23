@@ -917,11 +917,14 @@ fn item_select_windows(
         })
         .into_iter()
         .collect();
-    out.push(FieldWindowDesired {
-        key: FieldWindowKey::ItemList,
-        ops,
-        draws,
-    });
+    // A shop list deleted by its Circle frees its text once its exit ends.
+    if state.list_shown() {
+        out.push(FieldWindowDesired {
+            key: FieldWindowKey::ItemList,
+            ops,
+            draws,
+        });
+    }
     // The simple info (made second) updates on every cursor move.
     let cursor_item = state.rows.get(state.cursor).map(|entry| entry.item);
     let sinfo = if shop {

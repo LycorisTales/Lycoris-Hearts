@@ -166,9 +166,19 @@ impl CardCursorLayout {
                     ItemSelectFocus as Focus, ItemSelectKind, ItemSelectPhase as Phase,
                 };
                 let state = window.publish();
-                if state.phase != Phase::Active || state.detail.is_some() {
+                // The list's point is live from its frame-in and follows the
+                // list as it enters; a deleted list has none.
+                if !matches!(state.phase, Phase::Entering | Phase::Active)
+                    || state.detail.is_some()
+                    || state.list_deleted
+                {
                     return Ok(None);
                 }
+                let list_clock = if state.phase == Phase::Entering {
+                    state.phase_clock()
+                } else {
+                    f32::MAX
+                };
                 let shop = state.kind == ItemSelectKind::Shop;
                 let base = if shop {
                     if state.subtype == 9 { 106 } else { 70 }
@@ -183,7 +193,7 @@ impl CardCursorLayout {
                     Focus::List if !state.rows.is_empty() => self.target(
                         base,
                         entry,
-                        f32::MAX,
+                        list_clock,
                         20 + state.cursor.saturating_sub(state.first).min(7),
                         state.cursor as u32,
                         wide,
