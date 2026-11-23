@@ -1170,13 +1170,29 @@ fn the_current_party_list_plays_select_and_deselect_pafs() {
         Some(NOW_LIST_SELECT_PAF)
     );
 
+    let turn = |window: &CampStyleWindow| {
+        let card = window.camp_cards()[0].unwrap();
+        (card.party_focus_turn, card.party_focus_turn_clock())
+    };
     window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::CurrentParty);
+    assert_eq!(
+        started(&window).map(|(id, _)| id),
+        Some(NOW_LIST_SELECT_PAF)
+    );
+    assert_eq!(turn(&window).0, 0);
+    window.run_input(1.0, None, &mut se);
     assert_eq!(window.party_focus, PartyFocus::Friends);
     assert_eq!(started(&window), Some((NOW_LIST_DESELECT_PAF, 0.0)));
+    assert_eq!(turn(&window), (-1, 0.0));
 
     window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::Friends);
+    assert_eq!(started(&window), Some((NOW_LIST_DESELECT_PAF, 1.0)));
+    window.run_input(1.0, None, &mut se);
     assert_eq!(window.party_focus, PartyFocus::CurrentParty);
     assert_eq!(started(&window), Some((NOW_LIST_SELECT_PAF, 0.0)));
+    assert_eq!(turn(&window), (1, 0.0));
 }
 
 /// The friends list is not selected at the frame-in; taking the cursor
@@ -1205,12 +1221,64 @@ fn the_friends_list_plays_select_and_deselect_pafs() {
     assert_eq!(started(&window), None, "not selected by the frame-in");
 
     window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    assert_eq!(started(&window), None);
+    window.run_input(1.0, None, &mut se);
     assert_eq!(window.party_focus, PartyFocus::Friends);
     assert_eq!(started(&window), Some((FRIENDS_SELECT_PAF, 0.0)));
 
     window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    assert_eq!(started(&window), Some((FRIENDS_SELECT_PAF, 1.0)));
+    window.run_input(1.0, None, &mut se);
     assert_eq!(window.party_focus, PartyFocus::CurrentParty);
     assert_eq!(started(&window), Some((FRIENDS_DESELECT_PAF, 0.0)));
+}
+
+/// Back from the friends list the cursor stands on the first empty slot, or
+/// on End with a full party; No on the leave prompt returns it to the list's
+/// slot index, which End leaves at 0 and a refused slot push still sets.
+#[test]
+fn the_current_party_cursor_returns_to_the_first_empty_slot() {
+    use super::super::camp_windows::PartyFocus;
+    let open = |party: &[u16; 5]| {
+        let mut window = CampStyleWindow::for_window(13);
+        window.set_session(party, 0);
+        window.flags = 1;
+        window.send(11);
+        window.state = BaseState::Run;
+        window.frame = camp_state::ON;
+        window
+    };
+    let mut se = Vec::new();
+
+    let mut window = open(&[1, 2, 0, 0, 0]);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::Friends);
+    assert_eq!(window.party_cursor, 1);
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(window.party_focus, PartyFocus::CurrentParty);
+    assert_eq!((window.party_cursor, window.party_edit_slot), (2, 2));
+    window.current_character = 1;
+    window.run_input(1.0, Some(WindowInput::Up), &mut se);
+    window.run_input(1.0, Some(WindowInput::Up), &mut se);
+    assert_eq!(window.party_cursor, 0);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(window.party_focus, PartyFocus::CurrentParty);
+    assert_eq!(window.party_edit_slot, 0);
+
+    let mut window = open(&[1, 2, 3, 4, 0]);
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    window.run_input(1.0, None, &mut se);
+    assert_eq!((window.party_cursor, window.party_edit_slot), (4, 0));
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::Confirm);
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    assert_eq!(
+        (window.party_focus, window.party_cursor),
+        (PartyFocus::CurrentParty, 0)
+    );
 }
 
 /// A frame-out during a card's entry stops the entry where it stood; the exit

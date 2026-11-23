@@ -600,6 +600,21 @@ pub struct CampStyleWindow {
     /// Their durations.
     #[serde(default)]
     pub friends_select_durations: [Option<u16>; 2],
+    /// A list push the manager's next Run acts on.
+    #[serde(default)]
+    party_handoff: Option<PartyHandoff>,
+}
+
+/// A party-select list push, taken by the manager's next Run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum PartyHandoff {
+    /// A slot push: the friends list takes the cursor.
+    ToFriends,
+    /// A friend push: the friend joins, then the current-party list takes
+    /// the cursor back.
+    Join,
+    /// The friends list's cancel: the current-party list takes it back.
+    Back,
 }
 
 /// One of the party-select managers' two lists that take the cursor in turn.
@@ -871,6 +886,7 @@ impl CampStyleWindow {
             now_list_select_durations: [None; 2],
             friends_select: super::camp_windows::CampPafQueue::EMPTY,
             friends_select_durations: [None; 2],
+            party_handoff: None,
         }
     }
 
@@ -1077,6 +1093,30 @@ impl CampStyleWindow {
         };
         let moving = self.select_list_moving(list, variant);
         self.select_queue_mut(list).run(moving);
+    }
+
+    /// The manager's Run takes the push a list took in the Run before: a
+    /// friend joins, the cursor changes lists, the current-party list's
+    /// selection changes, then the friends list's, then the arrow turns.
+    fn take_party_handoff(&mut self) {
+        let Some(handoff) = self.party_handoff.take() else {
+            return;
+        };
+        match handoff {
+            PartyHandoff::ToFriends => {
+                self.party_focus = super::camp_windows::PartyFocus::Friends;
+            }
+            PartyHandoff::Join => {
+                self.apply_friend_candidate();
+                self.return_to_current_party();
+            }
+            PartyHandoff::Back => self.return_to_current_party(),
+        }
+        let to_friends = handoff == PartyHandoff::ToFriends;
+        self.set_list_select(SelectList::Now, !to_friends);
+        self.set_list_select(SelectList::Friends, to_friends);
+        self.party_focus_turn = if to_friends { -1 } else { 1 };
+        self.party_focus_turn_clock_bits = 0.0f32.to_bits();
     }
 
     /// Window 13's sort-type window: made by the frame-in with the current
@@ -1328,13 +1368,19 @@ impl CampStyleWindow {
         self.selector_first = u16::try_from(first).unwrap_or(0);
     }
 
+    /// Whether the friends list takes a push on its cursor row: Remove, or a
+    /// friend not in the party.
+    fn friend_candidate_joinable(&self) -> bool {
+        self.recruited
+            .get(usize::from(self.selector_index))
+            .is_some_and(|&candidate| candidate == 0 || !self.selected_party.contains(&candidate))
+    }
+
     fn apply_friend_candidate(&mut self) -> bool {
-        let Some(&candidate) = self.recruited.get(usize::from(self.selector_index)) else {
-            return false;
-        };
-        if candidate != 0 && self.selected_party.contains(&candidate) {
+        if !self.friend_candidate_joinable() {
             return false;
         }
+        let candidate = self.recruited[usize::from(self.selector_index)];
         let slot = usize::from(self.party_edit_slot).min(self.selected_party.len() - 1);
         let old = self.selected_party[slot];
         if candidate == old {
@@ -1360,6 +1406,21 @@ impl CampStyleWindow {
         self.party_len =
             u8::try_from(self.party.iter().take_while(|member| **member != 0).count()).unwrap_or(0);
         true
+    }
+
+    /// The friends list hands the cursor back: it stands on the first empty
+    /// slot, or on End with a full party, where the list's slot index is 0.
+    fn return_to_current_party(&mut self) {
+        let filled = self
+            .selected_party
+            .iter()
+            .take_while(|member| **member != 0)
+            .count();
+        let full = filled >= self.selected_party.len();
+        let filled = u8::try_from(filled).unwrap_or(0);
+        self.party_cursor = filled;
+        self.party_edit_slot = if full { 0 } else { filled };
+        self.party_focus = super::camp_windows::PartyFocus::CurrentParty;
     }
 
     fn party_slot_removable(&self, slot: usize) -> bool {
@@ -1617,6 +1678,9 @@ impl CampStyleWindow {
             // not aim at the first empty slot.
             self.party_focus = super::camp_windows::PartyFocus::CurrentParty;
             self.party_cursor = 1;
+            // The new list's slot index starts at 0.
+            self.party_edit_slot = 0;
+            self.party_handoff = None;
             // The info card is added before the lists. It sets up the face
             // sheet (0x80, 0x40, 0x10; four entries), whose first draw only
             // starts the face file's load, and attaches it. The character
@@ -2919,6 +2983,9 @@ impl CampStyleWindow {
         self.friends_select.advance(sync);
         let previous_info = self.selected_info_character();
         let previous_focus = self.party_focus;
+        // The lists' pushes run after the manager in a Run, so the manager
+        // takes a push in the Run after it, before its sort and the cursors.
+        self.take_party_handoff();
 
         let mut input_se = None;
         // The new press is an else-if chain: Cross and Circle return before
@@ -3005,11 +3072,10 @@ impl CampStyleWindow {
                 } else {
                     let slot = usize::from(self.party_cursor);
                     let member = self.selected_party.get(slot).copied().unwrap_or(0);
+                    // A slot push records the slot even when it is refused.
+                    self.party_edit_slot = self.party_cursor;
                     if member == 0 || self.party_slot_removable(slot) {
-                        self.party_edit_slot = self.party_cursor;
-                        self.party_focus = PartyFocus::Friends;
-                        self.party_focus_turn = -1;
-                        self.party_focus_turn_clock_bits = 0.0f32.to_bits();
+                        self.party_handoff = Some(PartyHandoff::ToFriends);
                         input_se = Some((1, WindowSeReason::Confirm));
                     } else {
                         input_se = Some((3, WindowSeReason::Open));
@@ -3039,21 +3105,15 @@ impl CampStyleWindow {
                 }
             }
             (PartyFocus::Friends, Some(WindowInput::Confirm)) => {
-                if self.apply_friend_candidate() {
-                    self.party_cursor = self.party_edit_slot;
-                    self.party_focus = PartyFocus::CurrentParty;
-                    self.party_focus_turn = 1;
-                    self.party_focus_turn_clock_bits = 0.0f32.to_bits();
+                if self.friend_candidate_joinable() {
+                    self.party_handoff = Some(PartyHandoff::Join);
                     input_se = Some((1, WindowSeReason::Confirm));
                 } else {
                     input_se = Some((3, WindowSeReason::Open));
                 }
             }
             (PartyFocus::Friends, Some(WindowInput::Cancel)) => {
-                self.party_cursor = self.party_edit_slot;
-                self.party_focus = PartyFocus::CurrentParty;
-                self.party_focus_turn = 1;
-                self.party_focus_turn_clock_bits = 0.0f32.to_bits();
+                self.party_handoff = Some(PartyHandoff::Back);
                 input_se = Some((2, WindowSeReason::Cancel));
             }
             (PartyFocus::Confirm, Some(WindowInput::Up | WindowInput::Down)) => {
@@ -3080,7 +3140,8 @@ impl CampStyleWindow {
                 return;
             }
             (PartyFocus::Confirm, Some(choice @ (WindowInput::Confirm | WindowInput::Cancel))) => {
-                self.party_cursor = 4;
+                // No puts the cursor back on the list's slot index.
+                self.party_cursor = self.party_edit_slot;
                 self.party_focus = PartyFocus::CurrentParty;
                 input_se = Some(match choice {
                     WindowInput::Confirm => (1, WindowSeReason::Confirm),
@@ -3139,19 +3200,6 @@ impl CampStyleWindow {
         }
         if self.party_focus == PartyFocus::Confirm && previous_focus != PartyFocus::Confirm {
             self.party_confirm_clock_bits = 0.0f32.to_bits();
-        }
-        // Handing the cursor between the two lists changes the current-party
-        // list's selection first, then the friends list's.
-        match (previous_focus, self.party_focus) {
-            (PartyFocus::CurrentParty, PartyFocus::Friends) => {
-                self.set_list_select(SelectList::Now, false);
-                self.set_list_select(SelectList::Friends, true);
-            }
-            (PartyFocus::Friends, PartyFocus::CurrentParty) => {
-                self.set_list_select(SelectList::Now, true);
-                self.set_list_select(SelectList::Friends, false);
-            }
-            _ => {}
         }
         let (_, first_visible) = self.selector_page();
         self.cursor_row = match self.party_focus {
