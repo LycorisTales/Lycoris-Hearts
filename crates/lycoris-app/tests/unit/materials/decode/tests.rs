@@ -235,3 +235,54 @@ fn the_fixture_prepares_mip_chains_only_when_asked() -> io::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn upscaled_pictures_take_images_places_only_while_the_allowance_lasts() -> io::Result<()> {
+    let pixels = gradient(8);
+    let big: Vec<[u8; 4]> = (0..32 * 32).map(|at| [at as u8, 9, 9, 128]).collect();
+    let folder = std::env::temp_dir().join(format!("lycoris-allowance-{}", std::process::id()));
+    std::fs::create_dir_all(&folder)?;
+    write_cache_file(&folder.join(cache_name([8, 8], &pixels)), [32, 32], &big)?;
+    // What one 4x picture of an 8x8 image adds at most: itself and its
+    // chain, twice, and the chain's records.
+    let one = (8usize * 8 * 16 * 4 * 8).div_ceil(3) + 512;
+    let mut none = with_images(&[[1, 0], [2, 0]], &pixels);
+    let mut first = with_images(&[[1, 0], [2, 0]], &pixels);
+    let mut both = with_images(&[[1, 0], [2, 0]], &pixels);
+    let native = none.retained_bytes();
+    let replaced = [
+        none.replace_from(&folder, one - 1),
+        first.replace_from(&folder, one),
+        both.replace_from(&folder, 2 * one),
+    ];
+    std::fs::remove_dir_all(&folder)?;
+    // Replaced, and left out for want of room.
+    assert_eq!(replaced, [(0, 2), (1, 1), (2, 0)]);
+    // The image past the allowance is left as the disc has it.
+    let Some(PreparedImage::Decoded(left)) = first.get(0, [2, 0]) else {
+        return Err(io::Error::other("the second image is not prepared"));
+    };
+    assert_eq!((left.dimensions, left.native().is_none()), ([8, 8], true));
+    let Some(PreparedImage::Decoded(texture)) = first.get(0, [1, 0]) else {
+        return Err(io::Error::other("the first image is not prepared"));
+    };
+    assert_eq!(texture.dimensions, [32, 32]);
+    assert_eq!(*texture.pixels, big);
+    assert_eq!(texture.mips, Some(box_mip_chain([32, 32], &big)?));
+    // The image it stands for is still there, at its own size.
+    assert_eq!(
+        texture
+            .native()
+            .map(|(size, original)| (size, original.to_vec())),
+        Some(([8, 8], pixels.clone()))
+    );
+    // The disc's own images are counted as before; the pictures beside them.
+    for cache in [&none, &first, &both] {
+        assert_eq!(cache.native_bytes(), native);
+        assert_eq!(cache.pixels(), none.pixels());
+    }
+    assert_eq!(none.upscaled_bytes(), 0);
+    assert!(first.upscaled_bytes() > 0 && first.upscaled_bytes() <= one);
+    assert!(both.upscaled_bytes() <= 2 * one);
+    Ok(())
+}

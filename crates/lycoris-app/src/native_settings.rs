@@ -38,6 +38,9 @@ pub(crate) enum NativeSettingsAction {
     /// Mods: create the mods folder and show it in Explorer or Finder (on
     /// iOS only create it, for the Files app).
     OpenModsFolder,
+    /// Upscaled Textures: carry out a change, confirmed where it restarts
+    /// the loaded game.
+    ApplyUpscaled(screens::UpscaledChange),
     /// Mods' restart prompt, Yes: write the switches, close Settings and
     /// load the current game again from the beginning.
     RestartForMods,
@@ -779,6 +782,10 @@ pub(crate) enum RowAction {
     ChangeGame,
     /// Mods' Open Mods Folder.
     OpenModsFolder,
+    /// Upscaled Textures' Rebuild or Remove.
+    Upscaled(screens::UpscaledChange),
+    /// The restart prompt's Restart: carry the change out.
+    ConfirmUpscaled(screens::UpscaledChange),
     /// Mods' restart prompt: Yes restarts the game with the switches.
     RestartForMods,
     /// Mods' restart prompt: No drops the switches.
@@ -2696,7 +2703,7 @@ impl NativeSettings {
         direction: i32,
         session: &mut SettingsSession,
         controls: &mut ControlsEditor,
-        _devices: &[ControllerDeviceView],
+        devices: &[ControllerDeviceView],
         context: &NativeSettingsContext<'_>,
         confirm: bool,
         actions: &mut Vec<NativeSettingsAction>,
@@ -2896,6 +2903,24 @@ impl NativeSettings {
             }
             RowAction::OpenModsFolder if confirm => {
                 actions.push(NativeSettingsAction::OpenModsFolder);
+                sound(actions, MenuSound::Confirm);
+            }
+            RowAction::Upscaled(change) if confirm => {
+                // A change that restarts the loaded game is confirmed first.
+                if change.restarts(context.source.is_some()) {
+                    self.push_option(
+                        OptionId::UpscaledRestart(*change),
+                        session,
+                        devices,
+                        context,
+                    );
+                } else {
+                    actions.push(NativeSettingsAction::ApplyUpscaled(*change));
+                }
+                sound(actions, MenuSound::Confirm);
+            }
+            RowAction::ConfirmUpscaled(change) if confirm => {
+                actions.push(NativeSettingsAction::ApplyUpscaled(*change));
                 sound(actions, MenuSound::Confirm);
             }
             RowAction::RestartForMods if confirm => {
@@ -3325,6 +3350,97 @@ mod tests {
                 .iter()
                 .all(|row| !row.comment.english().is_empty())
         );
+    }
+    /// Upscaled Textures is off until chosen, changes nothing by itself
+    /// with no game loaded, and asks before a change restarts a loaded one.
+    #[test]
+    fn upscaled_textures_start_off_and_a_restart_is_confirmed() {
+        use screens::UpscaledChange as C;
+        let mut session = session();
+        assert!(!session.draft.app.upscaled_textures.enabled());
+        assert_eq!(
+            crate::config::UpscaledTextures::parse("ask"),
+            None,
+            "the retired first-load question is no setting"
+        );
+        // With no game loaded nothing restarts: On is only stored.
+        for change in [C::On, C::Off, C::Rebuild, C::Remove] {
+            assert!(!change.restarts(false));
+        }
+        assert!(C::Rebuild.restarts(true));
+        let context = NativeSettingsContext::default();
+        let mut controls = ControlsEditor::default();
+        let applied = screens::choose(
+            OptionId::UpscaledTextures,
+            0,
+            &mut session,
+            &mut controls,
+            &[],
+            &context,
+        );
+        assert!(applied.open.is_none());
+        assert!(session.draft.app.upscaled_textures.enabled());
+        // On, Rebuild and Remove need a game: On prepares the loaded one.
+        let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &context);
+        assert_eq!(
+            window
+                .rows
+                .iter()
+                .map(|row| row.enabled)
+                .collect::<Vec<_>>(),
+            [false, true, false, false]
+        );
+        assert_eq!(window.rows[0].comment.english(), "Load a game first.");
+        // On says what it does; with a game loaded that still draws its own
+        // textures, it also says they are not prepared. Off never does.
+        let loaded = NativeSettingsContext {
+            source: Some(std::path::Path::new("game.iso")),
+            ..NativeSettingsContext::default()
+        };
+        let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &loaded);
+        assert!(window.rows.iter().all(|row| row.enabled));
+        assert_eq!(
+            window.rows[0].comment.english(),
+            "Sharper textures and text. Not prepared for this game yet."
+        );
+        session.draft.app.upscaled_textures = crate::config::UpscaledTextures::Off;
+        let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &loaded);
+        assert_eq!(
+            window.rows[0].comment.english(),
+            "Sharper textures and text."
+        );
+        assert_eq!(
+            window.rows[1].comment.english(),
+            "Original textures and text."
+        );
+        let prompt = screens::option_window(
+            OptionId::UpscaledRestart(C::Rebuild),
+            &session,
+            &[],
+            &context,
+        );
+        assert!(matches!(
+            prompt.rows[..],
+            [
+                screens::OptionRow {
+                    kind: OptionKind::Command(RowAction::ConfirmUpscaled(C::Rebuild)),
+                    ..
+                },
+                screens::OptionRow {
+                    kind: OptionKind::Command(RowAction::KeepPlaying),
+                    ..
+                },
+            ]
+        ));
+        // Worded as the mods' restart prompt.
+        assert_eq!(prompt.rows[0].label.english(), "Yes");
+        assert_eq!(
+            prompt.rows[0].comment.english(),
+            "Restart the game to apply the upscaled textures change. Any unsaved progress will \
+             be lost."
+        );
+        assert_eq!(prompt.rows[1].label.english(), "No");
+        assert_eq!(prompt.rows[1].comment.english(), "Undo the change.");
     }
     /// Restore Defaults is Game's last row, game or not, and opens a window
     /// like the others: Yes restores, No goes back, each with its line.

@@ -4701,6 +4701,12 @@
       "source_url": "https://github.com/jpd002/Play-/blob/83700b2c31e593bc94e845b4b31b797be84dda59/License.txt"
     },
     {
+      "source": "licensing/real-esrgan/LICENSE",
+      "sha256": "4a699ec4863d96a91fc265948a0c90033f7e8735d515524dcf3444736406e0c2",
+      "text_id": "4a699ec4863d96a91fc265948a0c90033f7e8735d515524dcf3444736406e0c2",
+      "source_url": "https://github.com/xinntao/Real-ESRGAN/blob/v0.2.5.0/LICENSE"
+    },
+    {
       "source": "vendor/wgpu-hal-30.0.1/PATCHES.md",
       "sha256": "c1f997ed5faf7f78c183bf6d45b453785d6e601bcb06dd0fe98bb6afd3e08359",
       "text_id": "c1f997ed5faf7f78c183bf6d45b453785d6e601bcb06dd0fe98bb6afd3e08359"

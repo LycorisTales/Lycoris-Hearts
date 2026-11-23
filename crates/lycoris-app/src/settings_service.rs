@@ -72,6 +72,7 @@ pub enum SettingId {
     Fullscreen,
     TextureFilter,
     TextureSampling,
+    UpscaledTextures,
     DepthOfField,
     BlackBars,
     AntiAliasing,
@@ -107,13 +108,14 @@ pub enum SettingId {
 }
 
 impl SettingId {
-    pub const ALL: [Self; 38] = [
+    pub const ALL: [Self; 39] = [
         Self::AspectRatio,
         Self::KeepEventsFramed,
         Self::MovieAspect,
         Self::Fullscreen,
         Self::TextureFilter,
         Self::TextureSampling,
+        Self::UpscaledTextures,
         Self::DepthOfField,
         Self::BlackBars,
         Self::AntiAliasing,
@@ -156,6 +158,7 @@ impl SettingId {
             Self::Fullscreen => "screen.fullscreen",
             Self::TextureFilter => "screen.texture_filter",
             Self::TextureSampling => "screen.texture_sampling",
+            Self::UpscaledTextures => "screen.upscaled_textures",
             Self::DepthOfField => "screen.depth_of_field",
             Self::BlackBars => "screen.black_bars",
             Self::AntiAliasing => "screen.anti_aliasing",
@@ -199,6 +202,7 @@ impl SettingId {
             | Self::Fullscreen
             | Self::TextureFilter
             | Self::TextureSampling
+            | Self::UpscaledTextures
             | Self::DepthOfField
             | Self::BlackBars
             | Self::AntiAliasing
@@ -1546,6 +1550,9 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
         }
         SettingId::TextureFilter => target.app.texture_filter = source.app.texture_filter,
         SettingId::TextureSampling => target.app.texture_filtering = source.app.texture_filtering,
+        SettingId::UpscaledTextures => {
+            target.app.upscaled_textures = source.app.upscaled_textures;
+        }
         SettingId::DepthOfField => target.app.depth_of_field = source.app.depth_of_field,
         SettingId::BlackBars => target.app.black_bars = source.app.black_bars,
         SettingId::AntiAliasing => target.app.anti_aliasing = source.app.anti_aliasing,
