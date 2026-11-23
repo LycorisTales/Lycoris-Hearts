@@ -559,7 +559,8 @@ fn lottery_card_is_not_starved_by_an_earlier_window() {
 
 /// The scene deletes a window whose Run answers non-zero. The item-get
 /// window answers 1 in the Run its exit animation ends with no failure talk,
-/// and in the Run after the failure talk ended (state 4).
+/// and in the Run after the failure talk ended (state 4). The card closes
+/// itself on Confirm; the failure talk follows only that close.
 #[test]
 fn a_finished_item_get_card_leaves_the_list_in_the_run_it_finishes() {
     use crate::message::field_item_get::TRANSITION_FRAMES;
@@ -575,8 +576,8 @@ fn a_finished_item_get_card_leaves_the_list_in_the_run_it_finishes() {
         manager.resolve_item_get_grant(granted);
         assert!(manager.send(0, 10, message::OPEN, None));
         manager.run(1, TRANSITION_FRAMES, None, None);
-        assert!(manager.send(1, 10, message::CLOSE, None));
-        manager.run(2, TRANSITION_FRAMES - 1.0, None, None);
+        manager.run(2, 1.0, Some(WindowInput::Confirm), None);
+        manager.run(3, TRANSITION_FRAMES - 1.0, None, None);
         assert!(manager.get(10).is_some(), "the exit is still playing");
         manager.run(3, 1.0, None, None);
         if granted {
@@ -600,6 +601,29 @@ fn a_finished_item_get_card_leaves_the_list_in_the_run_it_finishes() {
         assert_eq!(manager.result, WINDOW_RESULT_ABSENT);
         assert!(!manager.send(6, 10, message::STOP, None));
     }
+}
+
+/// A script CLOSE while the card is up deletes it: its exit plays and the
+/// window ends with it, with no failure talk even when the grant failed.
+#[test]
+fn a_closed_item_get_card_ends_with_its_exit_and_no_failure_talk() {
+    use crate::message::field_item_get::TRANSITION_FRAMES;
+    let mut manager = field_manager();
+    assert!(manager.send(0, 10, message::START, None));
+    let param = WindowParam::ItemGet {
+        abstraction: 0,
+        item: 42,
+    };
+    assert!(manager.send(0, 10, message::SET_PARAMETER, Some(&param)));
+    assert!(manager.take_item_get_grant().is_some());
+    manager.resolve_item_get_grant(false);
+    assert!(manager.send(0, 10, message::OPEN, None));
+    manager.run(1, TRANSITION_FRAMES, None, None);
+    assert!(manager.send(1, 10, message::CLOSE, None));
+    manager.run(2, TRANSITION_FRAMES, None, None);
+    manager.run(3, 1.0, None, None);
+    assert!(!manager.take_item_get_failure_talk());
+    assert!(manager.get(10).is_none());
 }
 
 /// A talk's name command: `cmd[4]` bit 3 sends window 5 START, the parameter

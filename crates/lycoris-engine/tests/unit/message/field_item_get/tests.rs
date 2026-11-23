@@ -68,3 +68,117 @@ fn init_text_pos_centres_with_ee_truncation() {
     let [_, number, _] = money_text_positions(-200, 400, 10, 96, 12, 16);
     assert_eq!(number, -1);
 }
+
+/// Deleted mid-entry, the card's exit plays on from where its entry stood; a
+/// card closed by Cross exits from its settled end.
+#[test]
+fn a_deleted_card_exits_from_where_its_entry_stood() {
+    let open = || {
+        let mut window = ItemGetWindow::default();
+        window.set_parameter(Some(&WindowParam::ItemGet {
+            abstraction: 1,
+            item: 10,
+        }));
+        let _ = window.take_grant();
+        window.resolve_grant(true);
+        window.send(11);
+        window
+    };
+    let mut window = open();
+    window.run(4.0, None, false);
+    window.send(12);
+    let snapshot = window.snapshot().expect("the exiting card");
+    assert_eq!(
+        (snapshot.phase, snapshot.clock(), snapshot.exit_entry()),
+        (ItemGetPhase::Exiting, 0.0, 4.0)
+    );
+    let mut settled = open();
+    settled.run(TRANSITION_FRAMES, None, false);
+    settled.run(1.0, Some(WindowInput::Confirm), false);
+    let snapshot = settled.snapshot().expect("the exiting card");
+    assert_eq!(
+        (snapshot.phase, snapshot.exit_entry()),
+        (ItemGetPhase::Exiting, f32::MAX)
+    );
+}
+
+fn opened_card(granted: bool) -> ItemGetWindow {
+    let mut window = ItemGetWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemGet {
+        abstraction: 1,
+        item: 10,
+    }));
+    let _ = window.take_grant();
+    window.resolve_grant(granted);
+    window.send(11);
+    window
+}
+
+/// A delete during the card's own exit plays the exit again from where it
+/// stood; a delete once the window has finished does nothing.
+#[test]
+fn a_delete_during_the_exit_plays_it_again_from_its_pose() {
+    let mut window = opened_card(true);
+    window.run(TRANSITION_FRAMES, None, false);
+    window.run(1.0, Some(WindowInput::Confirm), false);
+    window.run(4.0, None, false);
+    window.send(12);
+    let snapshot = window.snapshot().expect("the exiting card");
+    assert_eq!(
+        (
+            snapshot.clock(),
+            snapshot.earlier_exits().collect::<Vec<_>>()
+        ),
+        (0.0, vec![4.0])
+    );
+    window.run(TRANSITION_FRAMES, None, false);
+    assert_eq!(window.phase, ItemGetPhase::Finished);
+    window.send(12);
+    assert_eq!(window.phase, ItemGetPhase::Finished);
+    assert!(window.snapshot().is_none());
+}
+
+/// A card deleted while it runs, or during its failure talk, ends with its
+/// exit: no failure talk follows.
+#[test]
+fn a_deleted_card_ends_with_its_exit() {
+    let mut entering = opened_card(false);
+    entering.run(4.0, None, false);
+    entering.send(12);
+    entering.run(TRANSITION_FRAMES, None, false);
+    assert_eq!(entering.phase, ItemGetPhase::Finished);
+    assert!(!entering.take_failure_talk());
+
+    let mut talking = opened_card(false);
+    talking.run(TRANSITION_FRAMES, None, false);
+    talking.run(1.0, Some(WindowInput::Confirm), false);
+    talking.run(TRANSITION_FRAMES, None, false);
+    assert_eq!(talking.phase, ItemGetPhase::FailureTalk);
+    assert!(talking.take_failure_talk());
+    talking.send(12);
+    let snapshot = talking.snapshot().expect("the exit plays again");
+    assert_eq!(snapshot.earlier_exits().collect::<Vec<_>>(), vec![f32::MAX]);
+    talking.run(TRANSITION_FRAMES, None, false);
+    assert_eq!(talking.phase, ItemGetPhase::Finished);
+    assert!(!talking.take_failure_talk());
+}
+
+/// Deleted once opened but before it entered, the card leaves as it enters.
+#[test]
+fn a_card_deleted_before_it_enters_leaves_from_its_first_pose() {
+    let mut window = ItemGetWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemGet {
+        abstraction: 1,
+        item: 10,
+    }));
+    window.send(11);
+    window.send(12);
+    assert_eq!(window.phase, ItemGetPhase::WaitingParameter);
+    let _ = window.take_grant();
+    window.resolve_grant(true);
+    let snapshot = window.snapshot().expect("the exiting card");
+    assert_eq!(
+        (snapshot.phase, snapshot.exit_entry()),
+        (ItemGetPhase::Exiting, 0.0)
+    );
+}
