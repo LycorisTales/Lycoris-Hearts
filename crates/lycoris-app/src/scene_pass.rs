@@ -8623,15 +8623,23 @@ fn apply_prepared_package(
         .as_ref()
         .ok_or_else(|| other("prepared package has no plan"))?;
 
-    let replanned = !target.plan.as_ref().is_some_and(|plan| {
-        plan.paint == source_plan.paint
+    let (kept, texture_kept) = target.plan.as_ref().map_or((false, false), |plan| {
+        let kept = plan.paint == source_plan.paint
             && plan.renderer_constructor_flags_59d == source_plan.renderer_constructor_flags_59d
             && plan.morph == source_plan.morph
             && plan.morph_record_digest == source_plan.morph_record_digest
-            && plan.texture_record_digest == source_plan.texture_record_digest
             && plan.static_texture_comparison == source_plan.static_texture_comparison
+            && plan.submissions.len() == source_plan.submissions.len()
+            && target.items.len() == source.items.len();
+        (
+            kept,
+            plan.texture_record_digest == source_plan.texture_record_digest,
+        )
     });
-    if replanned {
+    let mut replanned = !(kept && texture_kept);
+    if kept && !texture_kept {
+        replanned = rebind_prepared_textures(device, queue, library, package, source_plan, target)?;
+    } else if replanned {
         let mut plan = source_plan.clone();
         let segments = chain::segments(package.bytes, 65536)?;
         let owner = target
@@ -8716,6 +8724,112 @@ fn apply_prepared_package(
         target.uv_shift_pairs.clone_from(&source.uv_shift_pairs);
     }
     Ok(replanned)
+}
+
+/// Take a prepared plan whose texture rows alone moved: its paint list is the
+/// held one, so only the draws in a material group with a moved animation are
+/// resolved again. An animated resolve retires binds only within its own
+/// group, so every other draw keeps its bind. Returns whether any draw's
+/// material changed; nothing is written when resolving fails.
+fn rebind_prepared_textures(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    library: &mut MaterialLibrary,
+    package: &ScenePackage<'_>,
+    source_plan: &PackagePlan,
+    target: &mut PackageBuild,
+) -> io::Result<bool> {
+    let owner = target
+        .package_id
+        .ok_or_else(|| other("uploaded package has no material identity"))?;
+    let plan = target
+        .plan
+        .as_mut()
+        .ok_or_else(|| other("uploaded package has no plan"))?;
+    let group =
+        |index: usize, item: &DrawItem, submission: &PlannedSubmission| -> io::Result<Option<_>> {
+            let (true, Some(binding)) = (item.textured, item.texture) else {
+                return Ok(None);
+            };
+            Ok(Some((
+                submission.segment_index,
+                animated_material_owner_key(item, index, submission.animation.as_ref())?,
+                binding.reference,
+                submission.address,
+            )))
+        };
+    let mut moved = Vec::new();
+    for (index, (item, (held, incoming))) in plan
+        .items
+        .iter()
+        .zip(plan.submissions.iter().zip(&source_plan.submissions))
+        .enumerate()
+    {
+        // Palette rows are part of the plan key, so they are the held ones.
+        let same = held.animation == incoming.animation
+            && held.segment_index == incoming.segment_index
+            && held.address == incoming.address;
+        if !same && let Some(group) = group(index, item, incoming)? {
+            moved.push(group);
+        }
+    }
+    let mut materials = Vec::new();
+    if !moved.is_empty() {
+        let segments = chain::segments(package.bytes, 65536)?;
+        let mut entries = BTreeMap::new();
+        let animated = source_plan
+            .submissions
+            .iter()
+            .any(|submission| submission.animation.is_some());
+        let mut resolve = |library: &mut MaterialLibrary| {
+            for (index, (item, incoming)) in
+                plan.items.iter().zip(&source_plan.submissions).enumerate()
+            {
+                if !group(index, item, incoming)?.is_some_and(|group| moved.contains(&group)) {
+                    continue;
+                }
+                let material = resolve_submission_material(
+                    device,
+                    queue,
+                    library,
+                    package,
+                    owner,
+                    &segments,
+                    &mut entries,
+                    item,
+                    index,
+                    incoming,
+                    incoming.address,
+                )?;
+                materials.push((index, material));
+            }
+            Ok(())
+        };
+        if animated {
+            library.transaction(resolve)?;
+        } else {
+            resolve(library)?;
+        }
+    }
+    for (held, incoming) in plan.submissions.iter_mut().zip(&source_plan.submissions) {
+        if held.animation != incoming.animation {
+            held.animation.clone_from(&incoming.animation);
+        }
+        held.segment_index = incoming.segment_index;
+        held.address = incoming.address;
+    }
+    plan.texture_record_digest = source_plan.texture_record_digest;
+    let mut changed = false;
+    for (index, material) in materials {
+        if let Some(submission) = plan.submissions.get_mut(index) {
+            changed |= submission.material != material;
+            submission.material = material;
+        }
+        if let Some(item) = target.items.get_mut(index) {
+            item.material = material;
+        }
+    }
+    Ok(changed)
 }
 
 /// One placement a rewrite touched, and how.
