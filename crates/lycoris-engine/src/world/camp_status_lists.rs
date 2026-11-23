@@ -118,16 +118,14 @@ impl PersonalList {
         .flatten()
         .count()
     }
-    /// The list's own input gate (its animation must have settled). A detail
-    /// playing its exit is a separate window and does not hold the list.
+    /// The list's own input gate (its animation must have settled). A
+    /// detail is a separate window: its entry or exit does not hold the list,
+    /// so a press can close a detail still entering.
     pub fn accepts_input(self) -> bool {
         self.clock() >= 9.0
             && self.exit_bits.is_none()
             && self.scroll.is_none()
             && self.page_bits.is_none()
-            && self
-                .detail_bits
-                .is_none_or(|clock| f32::from_bits(clock) >= 9.0)
             && f32::from_bits(self.move_bits) <= 0.0
     }
     pub fn tick(&mut self, delta: f32) {
