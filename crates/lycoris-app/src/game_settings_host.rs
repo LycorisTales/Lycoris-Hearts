@@ -1462,19 +1462,19 @@ impl Game {
                 return;
             }
         }
+        // A game drawing from the cache unloads before it is deleted
+        // (`Game::attach_now`).
         if change == C::Remove
             && let Some(cache) = cache
-            && self.upscale_removal.is_none()
         {
-            match crate::upscaled::Removal::start(cache) {
-                Ok(removal) => self.upscale_removal = Some(removal),
-                Err(error) => {
-                    refuse(
-                        self,
-                        format!("The upscaled textures could not be removed: {error}"),
-                    );
-                    return;
-                }
+            if restarts {
+                self.upscale_remove_pending = Some(cache);
+            } else if let Err(error) = self.start_upscale_removal(cache) {
+                refuse(
+                    self,
+                    format!("The upscaled textures could not be removed: {error}"),
+                );
+                return;
             }
         }
         if let Some(session) = self.settings_session.as_mut() {
@@ -1497,6 +1497,9 @@ impl Game {
             || self.settings_finishing.is_some()
             || self.settings_completion.is_some();
         self.upscale_reload = closing;
+        if !closing {
+            self.upscale_remove_pending = None;
+        }
         self.upscale_prepare = closing && matches!(change, C::On | C::Rebuild);
         self.upscale_rebuild = closing && fresh;
     }

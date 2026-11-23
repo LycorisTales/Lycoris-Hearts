@@ -966,13 +966,13 @@ pub(crate) fn option_window(
                     row.disabled(Some("upscaled_textures.unavailable_help"))
                 }
             };
-            // On, with a game loaded that still draws its own textures: its
-            // pictures are not prepared, and the row says so.
+            // On prepares the loaded game, so it needs one. On, with a game
+            // loaded that still draws its own textures: its pictures are not
+            // prepared, and the row says so.
             let mut on = OptionRow::keyed("upscaled_textures.on");
-            if context.source.is_some()
-                && app.upscaled_textures.enabled()
-                && crate::upscaled::active().is_none()
-            {
+            if context.source.is_none() {
+                on = on.disabled(Some("upscaled_textures.unavailable_help"));
+            } else if app.upscaled_textures.enabled() && crate::upscaled::active().is_none() {
                 on.comment = words::screen("upscaled_textures.on_unprepared_help");
             }
             (
@@ -997,7 +997,7 @@ pub(crate) fn option_window(
                     "upscaled_restart.restart",
                     RowAction::ConfirmUpscaled(change),
                 ),
-                OptionRow::keyed_command("upscaled_restart.cancel", RowAction::KeepPlaying),
+                OptionRow::keyed_command("upscaled_restart.keep", RowAction::KeepPlaying),
             ],
             None,
         ),

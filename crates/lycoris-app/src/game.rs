@@ -715,6 +715,8 @@ struct Game {
     upscale_rebuild: bool,
     /// A cache being deleted.
     upscale_removal: Option<crate::upscaled::Removal>,
+    /// A cache to delete once the game drawing from it has unloaded.
+    upscale_remove_pending: Option<PathBuf>,
     /// The setting as last seen with Settings closed.
     upscale_seen: crate::config::UpscaledTextures,
     settings: GameSettings,
@@ -1066,9 +1068,13 @@ impl Game {
             upscale_flow: None,
             upscale_declined: std::collections::BTreeSet::new(),
             upscale_reload: false,
+            upscale_remove_pending: None,
             upscale_prepare: false,
             upscale_rebuild: false,
-            upscale_removal: None,
+            // What an older version prepared is deleted as this one starts.
+            upscale_removal: crate::upscaled::cache_root()
+                .filter(|_| !cfg!(test))
+                .and_then(|root| crate::upscaled::Removal::stale(root).ok()),
             upscale_seen: playback_settings.upscaled_textures,
             controls_editor: ControlsEditor::default(),
             settings_service: Some(settings_service),
@@ -1253,12 +1259,8 @@ impl Game {
     }
 
     /// Draw the next loaded game from `cache`, within what this machine's
-    /// memory allows.
+    /// memory allows (sized as the window was made).
     fn use_upscaled(&mut self, cache: &std::path::Path) {
-        if let Some(state) = &self.window {
-            let render = state.surface.render_state();
-            crate::upscaled::size_budgets(&render.adapter, &render.device);
-        }
         crate::upscaled::set_active(Some(cache));
     }
 
@@ -1306,10 +1308,8 @@ impl Game {
         self.stop_motor_output(true);
         self.reset_source_session();
         self.error = None;
-        // A deletion of this cache still under way ends first.
-        let after = self
-            .upscale_removal
-            .take_if(|removal| removal.cache() == cache);
+        // A deletion still under way ends first.
+        let after = self.upscale_removal.take();
         let bake = self
             .window
             .as_ref()
@@ -1411,10 +1411,23 @@ impl Game {
         }
     }
 
+    /// Start deleting `cache`, after any deletion still under way.
+    pub(crate) fn start_upscale_removal(&mut self, cache: PathBuf) -> std::io::Result<()> {
+        let after = self.upscale_removal.take();
+        self.upscale_removal = Some(crate::upscaled::Removal::start(cache, after)?);
+        Ok(())
+    }
+
     fn attach_now(&mut self, path: PathBuf) {
         self.stop_motor_output(true);
         self.reset_source_session();
         self.error = None;
+        // The game that drew from a removed cache has unloaded.
+        if let Some(cache) = self.upscale_remove_pending.take()
+            && let Err(error) = self.start_upscale_removal(cache)
+        {
+            eprintln!("upscaled textures: the cache could not be removed: {error}");
+        }
         self.source = Some(path.clone());
         // Source setup waits for a later successful splash paint, including
         // when the surface must be retried after a timeout or reconfiguration.
@@ -3122,8 +3135,6 @@ impl Game {
         if !movie_owns_picture && let Some(runtime) = &self.runtime {
             let render = state.surface.render_state();
             runtime.set_upload_device(&render.device);
-            // A game loaded before the window was up had no device to ask.
-            crate::upscaled::size_budgets(&render.adapter, &render.device);
             if probing {
                 crate::playback::gate_miss::clear();
             }
@@ -4332,6 +4343,10 @@ impl ApplicationHandler for Game {
                 {
                     self.controller_error = Some(error.to_string());
                 }
+                // The window's device sizes the upscaled pictures' budgets
+                // before the game it shows is loaded.
+                let render = state.surface.render_state();
+                crate::upscaled::size_budgets(&render.adapter, &render.device);
                 self.window = Some(state);
                 if let Some(path) = self.source.clone() {
                     self.attach(path);

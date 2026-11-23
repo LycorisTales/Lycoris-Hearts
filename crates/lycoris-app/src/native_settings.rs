@@ -3380,7 +3380,7 @@ mod tests {
         );
         assert!(applied.open.is_none());
         assert!(session.draft.app.upscaled_textures.enabled());
-        // Rebuild and Remove need a game.
+        // On, Rebuild and Remove need a game: On prepares the loaded one.
         let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &context);
         assert_eq!(
             window
@@ -3388,19 +3388,17 @@ mod tests {
                 .iter()
                 .map(|row| row.enabled)
                 .collect::<Vec<_>>(),
-            [true, true, false, false]
+            [false, true, false, false]
         );
+        assert_eq!(window.rows[0].comment.english(), "Load a game first.");
         // On says what it does; with a game loaded that still draws its own
         // textures, it also says they are not prepared. Off never does.
-        assert_eq!(
-            window.rows[0].comment.english(),
-            "Sharper textures and text."
-        );
         let loaded = NativeSettingsContext {
             source: Some(std::path::Path::new("game.iso")),
             ..NativeSettingsContext::default()
         };
         let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &loaded);
+        assert!(window.rows.iter().all(|row| row.enabled));
         assert_eq!(
             window.rows[0].comment.english(),
             "Sharper textures and text. Not prepared for this game yet."
@@ -3410,6 +3408,10 @@ mod tests {
         assert_eq!(
             window.rows[0].comment.english(),
             "Sharper textures and text."
+        );
+        assert_eq!(
+            window.rows[1].comment.english(),
+            "Original textures and text."
         );
         let prompt = screens::option_window(
             OptionId::UpscaledRestart(C::Rebuild),
@@ -3430,12 +3432,15 @@ mod tests {
                 },
             ]
         ));
-        assert_eq!(prompt.rows[0].label.english(), "Restart");
+        // Worded as the mods' restart prompt.
+        assert_eq!(prompt.rows[0].label.english(), "Yes");
         assert_eq!(
             prompt.rows[0].comment.english(),
-            "This restarts the game. Unsaved progress is lost."
+            "Restart the game to apply the upscaled textures change. Any unsaved progress will \
+             be lost."
         );
-        assert_eq!(prompt.rows[1].label.english(), "Cancel");
+        assert_eq!(prompt.rows[1].label.english(), "No");
+        assert_eq!(prompt.rows[1].comment.english(), "Undo the change.");
     }
     /// Restore Defaults is Game's last row, game or not, and opens a window
     /// like the others: Yes restores, No goes back, each with its line.

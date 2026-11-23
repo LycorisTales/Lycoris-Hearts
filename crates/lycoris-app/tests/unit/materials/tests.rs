@@ -2,6 +2,47 @@ use super::*;
 use lycoris_formats::tgil::LightRecord;
 
 #[test]
+fn a_scrolled_upscaled_chain_is_the_chain_built_again() -> io::Result<()> {
+    use lycoris_formats::texture_order::ScrollRecord;
+    let mut scroll = lycoris_assets::material_animation::ScrollAnimation::new(
+        ScrollRecord {
+            index: 0,
+            offset: 0,
+            slot: 0,
+            window: [0, 0, 4, 2],
+            far: [0, 0],
+            mode: 0,
+            id: 99,
+            rate_bits: 0,
+        },
+        1,
+    );
+    scroll.write_counter(0, 1);
+    scroll.write_counter(7, -1);
+    // An authored 4x2 image upscaled four times, every texel its own.
+    let pristine = fis::RgbaImage {
+        dimensions: [16, 8],
+        alpha: fis::AlphaScale::GsStored,
+        pixels: (0..128u32)
+            .map(|at| [at as u8, (at * 7) as u8, (at * 13) as u8, 0x80])
+            .collect(),
+    };
+    let mips = decode::box_mip_chain(pristine.dimensions, &pristine.pixels)?;
+    let moved = scroll_chain(&pristine, &mips, std::slice::from_ref(&scroll), 4)?;
+    let mut drawn = pristine.clone();
+    scroll_scaled(&mut drawn, &scroll, 4)?;
+    let mut built = vec![(16, 8, drawn.pixels.clone())];
+    built.extend(
+        decode::box_mip_chain(drawn.dimensions, &drawn.pixels)?
+            .into_iter()
+            .map(|mip| (mip.width, mip.height, mip.pixels)),
+    );
+    assert_ne!(moved[0].2, pristine.pixels, "the scroll moves texels");
+    assert_eq!(moved, built);
+    Ok(())
+}
+
+#[test]
 fn persistence_caps_the_object_manager_product_before_each_vertex_alpha() -> io::Result<()> {
     let mut bindings = LightBindings::empty("native alpha preparation".to_owned());
     bindings.manager_340 = [0.5, 2.0, 0.25, 4.0];

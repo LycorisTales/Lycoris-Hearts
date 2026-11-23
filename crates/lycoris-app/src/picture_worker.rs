@@ -1248,22 +1248,18 @@ impl LoadingService {
                     self.complete_map(key, outcome);
                 }
                 Job::UpscaleMap { key, scene } => {
-                    let materials = self.prepare_materials(
-                        crate::materials::PreparedMaterialSource::Map(Arc::clone(&scene.prepared)),
-                        true,
-                    );
+                    // What the prediction decoded is kept: only the cache is
+                    // read ([`needs_upscaled`]: it has its materials).
+                    let upscaled = scene
+                        .prepared_materials
+                        .as_deref()
+                        .and_then(|materials| self.upscale_prepared(materials));
                     if self.stop.load(Ordering::Acquire) {
                         return;
                     }
-                    // With no room, or no second preparation, it is shown
-                    // with the pictures it had.
-                    let materials = match materials {
-                        Ok(Some(materials)) => {
-                            self.stage(&materials);
-                            Some(materials)
-                        }
-                        _ => scene.prepared_materials.clone(),
-                    };
+                    // With no cache to read, it is shown with the pictures it
+                    // had.
+                    let materials = upscaled.or_else(|| scene.prepared_materials.clone());
                     let held = |materials: &Option<Arc<crate::materials::PreparedMaterials>>| {
                         materials
                             .as_ref()
@@ -1553,14 +1549,7 @@ impl LoadingService {
                 .loader_bytes
                 .saturating_sub(upscaled_held);
             let (replaced, left) = prepared.replace_from(&cache, allowance);
-            if left != 0 {
-                eprintln!(
-                    "upscaled textures: a {kind} keeps {left} of {} picture(s) at original \
-                     size, {} MiB of the allowance being free",
-                    replaced + left,
-                    allowance / (1024 * 1024)
-                );
-            }
+            report_kept(kind, replaced, left, allowance);
             // A model is prepared because something draws it, so it is
             // staged for the GPU here. A map may be prepared on a prediction
             // and never shown: it is staged when a picture asks to show it
@@ -1570,6 +1559,47 @@ impl LoadingService {
             }
         }
         Ok(Some(Arc::new(prepared)))
+    }
+
+    /// A map prepared ahead with the disc's own pictures, given its
+    /// upscaled ones and staged for the GPU: its decoded images are shared,
+    /// so only the cache is read. `None` when there is no cache in use or the
+    /// cache was asked already.
+    fn upscale_prepared(
+        &self,
+        materials: &crate::materials::PreparedMaterials,
+    ) -> Option<Arc<crate::materials::PreparedMaterials>> {
+        let cache = crate::upscaled::active()?;
+        let mut copy = materials.copy_for_upscaling()?;
+        let loader_bytes = crate::upscaled::budgets().loader_bytes;
+        let held = {
+            let mut state = self.state.lock().ok()?;
+            // As for a preparation: sixteen times its texels and their
+            // chain, held twice.
+            let wanted = materials.pixels().saturating_mul(16 * 4 * 8) / 3;
+            state.reclaim_upscaled(loader_bytes, wanted);
+            state
+                .prepared_materials()
+                .map(|prepared| prepared.upscaled_bytes())
+                .sum::<usize>()
+        };
+        let allowance = loader_bytes.saturating_sub(held);
+        let (replaced, left) = copy.replace_from(&cache, allowance);
+        report_kept("map", replaced, left, allowance);
+        self.stage(&copy);
+        Some(Arc::new(copy))
+    }
+}
+
+/// Say, in a playtest, that a source keeps `left` pictures at original size.
+fn report_kept(kind: &str, replaced: usize, left: usize, allowance: usize) {
+    if left != 0 && crate::playtest_log::status().is_some() {
+        eprintln!(
+            "upscaled textures: a {kind} keeps {left} of {} picture(s) at original size, {} MiB \
+             of the allowance being free",
+            replaced + left,
+            allowance / (1024 * 1024)
+        );
     }
 }
 

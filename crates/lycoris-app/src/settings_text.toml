@@ -110,10 +110,10 @@ unavailable_help = "Load a game first."
 # A change to Upscaled Textures that restarts the loaded game.
 [upscaled_restart]
 title = "Restart Game"
-restart = "Restart"
-restart_help = "This restarts the game. Unsaved progress is lost."
-cancel = "Cancel"
-cancel_help = "Go back without changing anything."
+restart = "Yes"
+restart_help = "Restart the game to apply the upscaled textures change. Any unsaved progress will be lost."
+keep = "No"
+keep_help = "Undo the change."
 
 [depth_of_field]
 title = "Depth of Field"

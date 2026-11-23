@@ -1689,6 +1689,7 @@ version = "0.1.0"
 name = "lycoris-platform"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "block2 0.6.2",
  "libc",
  "objc2 0.6.4",

@@ -315,12 +315,15 @@ struct FieldRun {
     request: lycoris_render::font_glyphs::AtlasRequest,
 }
 
-/// The thread that draws field atlases, and what has been asked of it.
+/// The thread that draws field atlases, what has been asked of it and what
+/// it drew: one for the process, so every thread building labels shares the
+/// thread, its loaded glyphs and its atlases.
 #[derive(Default)]
 struct FieldRuns {
     ask: Option<std::sync::mpsc::Sender<FieldRun>>,
     done: Option<std::sync::mpsc::Receiver<(AtlasCacheKey, Option<OverlayImage>)>>,
     asked: std::collections::HashSet<AtlasCacheKey>,
+    drawn: AtlasCache,
     /// Runs that could not be drawn as fields; they stay tiles.
     failed: std::collections::HashSet<AtlasCacheKey>,
     /// The pages asked about, shared with the thread and not copied a run.
@@ -334,10 +337,8 @@ const FIELD_RUN_KEY: u64 = 0xFC00_0000_0000_0000;
 const PENDING_FIELD_RUNS: usize = 256;
 const FIELD_PAGES: usize = 32;
 
-thread_local! {
-    static FIELD_RUNS: std::cell::RefCell<FieldRuns> =
-        std::cell::RefCell::new(FieldRuns::default());
-}
+static FIELD_RUNS: std::sync::LazyLock<std::sync::Mutex<FieldRuns>> =
+    std::sync::LazyLock::new(Default::default);
 
 fn draw_field_runs(
     runs: std::sync::mpsc::Receiver<FieldRun>,
@@ -378,8 +379,11 @@ fn field_run_atlas(
         count,
         AtlasSource::GameRun { fields: true },
     )?;
-    FIELD_RUNS.with(|runs| {
-        let mut runs = runs.borrow_mut();
+    {
+        let Ok(mut runs) = FIELD_RUNS.lock() else {
+            return Ok(None);
+        };
+        let runs = &mut *runs;
         let finished: Vec<_> = runs
             .done
             .as_ref()
@@ -388,15 +392,13 @@ fn field_run_atlas(
         for (key, image) in finished {
             runs.asked.remove(&key);
             match image {
-                Some(image) => retain_atlas(key, &image),
+                Some(image) => runs.drawn.insert(key, &image, FIELD_ATLAS_CACHE_TEXELS),
                 None => {
                     runs.failed.insert(key);
                 }
             }
         }
-        if let Some(image) =
-            ATLAS_CACHE.with(|cache| cache.borrow().entries.get(&retained).cloned())
-        {
+        if let Some(image) = runs.drawn.get(&retained) {
             return Ok(Some(image));
         }
         if runs.failed.contains(&retained)
@@ -448,7 +450,7 @@ fn field_run_atlas(
             runs.asked.insert(retained);
         }
         Ok(None)
-    })
+    }
 }
 
 /// The game's own glyphs in shared runs of [`ATLAS_COLUMNS`] cells keyed by
@@ -627,21 +629,60 @@ enum AtlasSource {
 /// [`MAX_ATLAS_TILES`] tiles, and decoding that span per label per frame held
 /// the camp menus near 30 fps. Pixels are shared, so a hit costs a clone of
 /// the `Arc`; the budget bounds what stays resident.
+#[derive(Default)]
 struct AtlasCache {
-    entries: std::collections::HashMap<AtlasCacheKey, OverlayImage>,
+    /// Each atlas, and when it was last asked for.
+    entries: std::collections::HashMap<AtlasCacheKey, (OverlayImage, u64)>,
     texels: usize,
+    clock: u64,
+}
+
+impl AtlasCache {
+    fn get(&mut self, key: &AtlasCacheKey) -> Option<OverlayImage> {
+        self.clock += 1;
+        let (image, used) = self.entries.get_mut(key)?;
+        *used = self.clock;
+        Some(image.clone())
+    }
+
+    /// Keep `image` under `key`. A full cache drops the atlases asked for
+    /// least recently until a quarter of `budget` is free, so text on the
+    /// screen keeps its atlases and the drop is not paid on every insert.
+    fn insert(&mut self, key: AtlasCacheKey, image: &OverlayImage, budget: usize) {
+        if let Some((old, _)) = self.entries.remove(&key) {
+            self.texels -= old.pixels.len();
+        }
+        let size = image.pixels.len();
+        if self.texels + size > budget {
+            let mut by_age: Vec<_> = self
+                .entries
+                .iter()
+                .map(|(key, (image, used))| (*used, key.clone(), image.pixels.len()))
+                .collect();
+            by_age.sort_unstable_by_key(|(used, ..)| *used);
+            let target = (budget - budget / 4).saturating_sub(size);
+            for (_, key, texels) in by_age {
+                if self.texels <= target {
+                    break;
+                }
+                self.entries.remove(&key);
+                self.texels -= texels;
+            }
+        }
+        self.clock += 1;
+        self.texels += size;
+        self.entries.insert(key, (image.clone(), self.clock));
+    }
 }
 
 const ATLAS_CACHE_TEXELS: usize = 24 * 1024 * 1024;
-/// The budget while glyphs are drawn from fields, whose runs are eight times
-/// the texels: room for some 360 of them.
+/// The budget of the field atlases, whose runs are eight times the texels:
+/// room for some 360 of them.
 const FIELD_ATLAS_CACHE_TEXELS: usize = 48 * 1024 * 1024;
 
 thread_local! {
-    static ATLAS_CACHE: std::cell::RefCell<AtlasCache> = std::cell::RefCell::new(AtlasCache {
-        entries: std::collections::HashMap::new(),
-        texels: 0,
-    });
+    static ATLAS_CACHE: std::cell::RefCell<AtlasCache> =
+        std::cell::RefCell::new(AtlasCache::default());
 }
 
 fn atlas_cache_key(
@@ -673,30 +714,12 @@ fn cached_atlas(
     key: AtlasCacheKey,
     build: impl FnOnce() -> io::Result<OverlayImage>,
 ) -> io::Result<OverlayImage> {
-    if let Some(image) = ATLAS_CACHE.with(|cache| cache.borrow().entries.get(&key).cloned()) {
+    if let Some(image) = ATLAS_CACHE.with(|cache| cache.borrow_mut().get(&key)) {
         return Ok(image);
     }
     let image = build()?;
-    retain_atlas(key, &image);
+    ATLAS_CACHE.with(|cache| cache.borrow_mut().insert(key, &image, ATLAS_CACHE_TEXELS));
     Ok(image)
-}
-
-/// Keep `image` under `key`, emptying the cache first when it is full.
-fn retain_atlas(key: AtlasCacheKey, image: &OverlayImage) {
-    let budget = if crate::upscaled::active().is_some() {
-        FIELD_ATLAS_CACHE_TEXELS
-    } else {
-        ATLAS_CACHE_TEXELS
-    };
-    ATLAS_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.texels.saturating_add(image.pixels.len()) > budget {
-            cache.entries.clear();
-            cache.texels = 0;
-        }
-        cache.texels = cache.texels.saturating_add(image.pixels.len());
-        cache.entries.insert(key, image.clone());
-    });
 }
 
 fn build_shared_outline_atlases(

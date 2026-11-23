@@ -137,8 +137,7 @@ pub fn bytes_on_disk(cache: &Path) -> u64 {
         .sum()
 }
 
-/// The bytes a whole cache was measured to take (8.4 GiB for the one release
-/// measured), rounded up: what a bake is told to have room for.
+/// What a bake is told to have room for: a whole cache, rounded up.
 pub const BAKE_BYTES: u64 = 9 * 1024 * 1024 * 1024;
 
 /// What a bake into `cache` still needs and what the volume has left.
@@ -200,12 +199,16 @@ impl Budgets {
     /// and a machine with `system` bytes of memory. An eighth of the
     /// device's memory goes to scene textures and a thirty-second to the
     /// overlay's; an eighth of the machine's goes to the loader's cache.
+    /// Before a window's device has been asked, the machine's memory alone
+    /// sizes them, the same way.
     /// Each has a ceiling past which more memory buys nothing.
     #[must_use]
     pub fn for_machine(graphics: Option<u64>, system: Option<u64>) -> Self {
         let system = system.unwrap_or(4 * Self::GIB);
-        // A device that does not say is taken to share half the machine's.
-        let graphics = graphics.unwrap_or(system / 2);
+        // A device that does not say is taken to have half the machine's
+        // memory, and never more than a small card's: a discrete card may
+        // have far less than the machine.
+        let graphics = graphics.unwrap_or((system / 2).min(2 * Self::GIB));
         // A scene texel is four bytes, and a third again for its mip chain.
         let scene = (graphics / 8 * 3 / 16).min(512 * 1024 * 1024);
         let overlay = (graphics / 32).min(448 * 1024 * 1024);
@@ -232,19 +235,11 @@ pub fn budgets() -> Budgets {
         .unwrap_or_else(|| Budgets::for_machine(None, lycoris_platform::capacity::system_bytes()))
 }
 
-/// Size the budgets from the window's graphics device and the machine, the
-/// first time this is called.
+/// Size the budgets from the window's graphics device and the machine: as
+/// the window is made, before a game it shows is loaded, and again whenever
+/// a window is made on another device.
 pub fn size_budgets(adapter: &wgpu::Adapter, device: &wgpu::Device) {
-    if BUDGETS.read().is_ok_and(|budgets| budgets.is_some()) {
-        return;
-    }
-    #[cfg(any(target_vendor = "apple", windows))]
     let graphics = lycoris_platform::capacity::graphics_bytes(adapter, device);
-    #[cfg(not(any(target_vendor = "apple", windows)))]
-    let graphics = {
-        let _ = (adapter, device);
-        None
-    };
     let sized = Budgets::for_machine(graphics, lycoris_platform::capacity::system_bytes());
     if let Ok(mut budgets) = BUDGETS.write() {
         *budgets = Some(sized);
@@ -289,26 +284,22 @@ pub struct Bake {
 
 /// A cache being deleted on a thread of its own: it is thousands of files.
 pub struct Removal {
-    cache: PathBuf,
     thread: Option<std::thread::JoinHandle<io::Result<()>>>,
 }
 
 impl Removal {
-    pub fn start(cache: PathBuf) -> io::Result<Self> {
-        let folder = cache.clone();
+    /// Start deleting `cache`, once `after`, a deletion still under way, has
+    /// ended.
+    pub fn start(cache: PathBuf, after: Option<Removal>) -> io::Result<Self> {
         let thread = std::thread::Builder::new()
             .name("upscaled texture removal".into())
-            .spawn(move || remove(&folder))?;
+            .spawn(move || {
+                let earlier = after.map_or(Ok(()), Removal::wait);
+                remove(&cache).and(earlier)
+            })?;
         Ok(Self {
-            cache,
             thread: Some(thread),
         })
-    }
-
-    /// The cache being deleted.
-    #[must_use]
-    pub fn cache(&self) -> &Path {
-        &self.cache
     }
 
     #[must_use]
@@ -316,6 +307,26 @@ impl Removal {
         self.thread
             .as_ref()
             .is_none_or(|thread| thread.is_finished())
+    }
+
+    /// Start deleting every disc's cache under `root` that another version
+    /// wrote: nothing reads it again, and it is gigabytes.
+    pub fn stale(root: PathBuf) -> io::Result<Self> {
+        let thread = std::thread::Builder::new()
+            .name("upscaled texture removal".into())
+            .spawn(move || {
+                let mut result = Ok(());
+                for entry in std::fs::read_dir(&root).into_iter().flatten().flatten() {
+                    let cache = entry.path();
+                    if cache.is_dir() && !is_current(&cache) {
+                        result = result.and(remove(&cache));
+                    }
+                }
+                result
+            })?;
+        Ok(Self {
+            thread: Some(thread),
+        })
     }
 
     /// Wait for the deletion to end and say how it went.

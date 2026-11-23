@@ -14,6 +14,11 @@ wgpu = { version = "30.0.1", default-features = false, features = ["dx12", "vulk
 # `present_hold`: the Vulkan surface's present hold.
 wgpu = { version = "30.0.1", default-features = false, features = ["vulkan"] }
 
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+# `capacity`: Vulkan's memory budget for the graphics device.
+ash = "0.38"
+wgpu = { version = "30.0.1", default-features = false, features = ["vulkan"] }
+
 [target.'cfg(target_vendor = "apple")'.dependencies]
 # `metal::when_drawable_shown`: the block for a drawable's presented handler.
 block2 = "0.6.2"

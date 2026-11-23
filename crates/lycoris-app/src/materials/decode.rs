@@ -313,6 +313,40 @@ impl Picture {
     }
 }
 
+/// An animation frame's upscaled picture, shared with the binds that show
+/// it, and what it holds ready for the GPU (as [`PreparedTexture::staged`]):
+/// a frame shown again binds the texture its first upload made.
+#[derive(Debug)]
+pub(super) struct FramePicture {
+    pub(super) dimensions: [u32; 2],
+    pub(super) pixels: Arc<Vec<[u8; 4]>>,
+    pub(super) mips: Vec<MipLevel>,
+    pub(super) staged: std::sync::Mutex<Option<super::ReadyPicture>>,
+}
+
+impl FramePicture {
+    fn new(picture: Picture) -> Self {
+        Self {
+            dimensions: picture.dimensions,
+            pixels: Arc::new(picture.pixels),
+            mips: picture.mips,
+            staged: std::sync::Mutex::new(None),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        (self.pixels.len() + self.mips.iter().map(|mip| mip.pixels.len()).sum::<usize>())
+            * size_of::<[u8; 4]>()
+    }
+
+    /// Whether this is a whole multiple, at least twice, of an image of
+    /// `dimensions`.
+    pub(super) fn enlarges(&self, dimensions: [u32; 2]) -> bool {
+        let scale = self.dimensions[0] / dimensions[0].max(1);
+        scale >= 2 && self.dimensions == dimensions.map(|side| side * scale)
+    }
+}
+
 /// How a picture no source prepares stands.
 pub(super) enum Loose {
     /// Read: the picture, or `None` when the cache holds none.
@@ -719,7 +753,7 @@ pub struct PreparedMaterials {
     planes: Vec<(Reference, Vec<u8>)>,
     /// The upscaled pictures of the animation frames in this source, by
     /// payload offset and selector ([`animation_frames`]).
-    frames: Vec<((usize, u32), Picture)>,
+    frames: Vec<((usize, u32), FramePicture)>,
     /// The pixels decoded from the disc, whatever took their place since.
     pixels: usize,
     /// The bytes upscaled pictures add to what the disc's own images retain.
@@ -778,6 +812,11 @@ impl PreparedMaterials {
                     PreparedImage::Decoded(texture) => texture.gpu_copy_bytes(),
                     PreparedImage::Unresolved(_) => 0,
                 })
+                .sum::<usize>()
+            + self
+                .frames
+                .iter()
+                .map(|(_, frame)| frame.bytes())
                 .sum::<usize>()
     }
     /// What the disc's own images retain: [`Self::retained_bytes`] less
@@ -900,6 +939,45 @@ impl PreparedMaterials {
             .map(|index| &self.entries[index].1)
     }
 
+    /// A copy of a source prepared without its upscaled pictures, for
+    /// [`Self::replace_from`] to fill: the decoded pixels are shared, not
+    /// decoded again. `None` once the cache has been asked.
+    pub fn copy_for_upscaling(&self) -> Option<Self> {
+        if self.sought_upscaled {
+            return None;
+        }
+        let entries = self
+            .entries
+            .iter()
+            .map(|(reference, image)| {
+                let image = match image {
+                    PreparedImage::Decoded(texture) => PreparedImage::Decoded(PreparedTexture {
+                        dimensions: texture.dimensions,
+                        pixels: Arc::clone(&texture.pixels),
+                        alpha: texture.alpha,
+                        mips: texture.mips.clone(),
+                        original: None,
+                        follows: Follows::new(),
+                        staged: std::sync::Mutex::new(None),
+                    }),
+                    PreparedImage::Unresolved(reason) => PreparedImage::Unresolved(reason.clone()),
+                };
+                (*reference, image)
+            })
+            .collect();
+        Some(Self {
+            source: self.source.clone(),
+            digest: self.digest,
+            entries,
+            planes: self.planes.clone(),
+            frames: Vec::new(),
+            pixels: self.pixels,
+            added_bytes: 0,
+            sought_upscaled: false,
+            stats: self.stats,
+        })
+    }
+
     /// Swap each decoded image for the upscaled picture `cache` holds for
     /// it, found by its pixels, and take in the pictures of the source's
     /// animation frames, while what they add stays within `allowance`
@@ -997,7 +1075,7 @@ impl PreparedMaterials {
             };
             picture
                 .enlarges(frames[at].1.dimensions)
-                .then_some((frames[at].0, picture))
+                .then(|| (frames[at].0, FramePicture::new(picture)))
         })
         .collect();
         frames.sort_unstable_by_key(|(key, _)| *key);
@@ -1008,7 +1086,7 @@ impl PreparedMaterials {
 
     /// The upscaled picture of the animation frame at `payload` under
     /// `selector`, when this source took one in.
-    pub(super) fn frame(&self, payload: usize, selector: u32) -> Option<&Picture> {
+    pub(super) fn frame(&self, payload: usize, selector: u32) -> Option<&FramePicture> {
         self.frames
             .binary_search_by_key(&(payload, selector), |(key, _)| *key)
             .ok()
@@ -1021,23 +1099,38 @@ impl PreparedMaterials {
     /// ready for `device` is left as it is; one that cannot be staged
     /// uploads from its pixels.
     pub fn stage_uploads(&self, device: &wgpu::Device) {
-        let wanted: Vec<&PreparedTexture> = self
-            .entries
-            .iter()
-            .filter_map(|(_, image)| match image {
-                PreparedImage::Decoded(texture) if texture.original.is_some() => Some(texture),
-                _ => None,
-            })
-            .collect();
-        on_workers(&wanted, |texture| {
-            let Ok(mut ready) = texture.staged.lock() else {
+        type Wanted<'a> = (
+            [u32; 2],
+            &'a [[u8; 4]],
+            &'a [MipLevel],
+            &'a std::sync::Mutex<Option<super::ReadyPicture>>,
+        );
+        let images = self.entries.iter().filter_map(|(_, image)| match image {
+            PreparedImage::Decoded(texture) if texture.original.is_some() => Some((
+                texture.dimensions,
+                texture.pixels.as_slice(),
+                texture.mips.as_deref().unwrap_or(&[]),
+                &texture.staged,
+            )),
+            _ => None,
+        });
+        let frames = self.frames.iter().map(|(_, frame)| {
+            (
+                frame.dimensions,
+                frame.pixels.as_slice(),
+                frame.mips.as_slice(),
+                &frame.staged,
+            )
+        });
+        let wanted: Vec<Wanted<'_>> = images.chain(frames).collect();
+        on_workers(&wanted, |(dimensions, pixels, chain, staged)| {
+            let Ok(mut ready) = staged.lock() else {
                 return;
             };
             if ready.as_ref().is_some_and(|held| held.is_for(device)) {
                 return;
             }
-            let chain = texture.mips.as_deref().unwrap_or(&[]);
-            *ready = super::StagedPicture::new(device, texture.dimensions, &texture.pixels, chain)
+            *ready = super::StagedPicture::new(device, *dimensions, pixels, chain)
                 .map(super::ReadyPicture::Staged);
         });
     }

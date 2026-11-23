@@ -20,20 +20,60 @@ pub fn system_bytes() -> Option<u64> {
 }
 
 /// The bytes the system advises this process to keep on the graphics device
-/// at most: Metal's recommended working set, or DXGI's local budget. `None`
-/// on any other backend.
-#[cfg(any(target_vendor = "apple", windows))]
+/// at most: Metal's recommended working set; on Windows, DXGI's local budget
+/// for the adapter wgpu picked, whatever its backend; elsewhere, Vulkan's
+/// device-local heap budget. `None` where none of these says.
 #[must_use]
 pub fn graphics_bytes(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<u64> {
+    let _ = (adapter, device);
     #[cfg(target_vendor = "apple")]
-    {
-        let _ = adapter;
-        apple::graphics_bytes(device)
-    }
+    return apple::graphics_bytes(device);
     #[cfg(windows)]
-    {
-        let _ = device;
-        windows::graphics_bytes(adapter)
+    return windows::graphics_bytes(&adapter.get_info())
+        .or_else(|| vulkan::graphics_bytes(adapter));
+    #[cfg(not(any(target_vendor = "apple", windows)))]
+    vulkan::graphics_bytes(adapter)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+#[allow(unsafe_code)]
+mod vulkan {
+    use ash::vk;
+
+    /// The budget of the device's largest device-local heap, from
+    /// `VK_EXT_memory_budget`; `None` off Vulkan or without the extension.
+    pub(super) fn graphics_bytes(adapter: &wgpu::Adapter) -> Option<u64> {
+        // SAFETY: the adapter is only read through the guard, which destroys
+        // nothing and is dropped here.
+        let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }?;
+        let capabilities = hal.physical_device_capabilities();
+        let instance = hal.shared_instance();
+        // The query is core from Vulkan 1.1, and the extension must be there
+        // for the budget to be filled in.
+        if instance.instance_api_version() < vk::API_VERSION_1_1
+            || capabilities.properties().api_version < vk::API_VERSION_1_1
+            || !capabilities.supports_extension(ash::ext::memory_budget::NAME)
+        {
+            return None;
+        }
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut properties = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+        // SAFETY: the physical device belongs to this instance, both are
+        // Vulkan 1.1 or later, and the chained record is the extension's,
+        // which the device supports.
+        unsafe {
+            instance
+                .raw_instance()
+                .get_physical_device_memory_properties2(hal.raw_physical_device(), &mut properties);
+        }
+        let memory = properties.memory_properties;
+        let heaps = memory.memory_heaps.iter().zip(budget.heap_budget);
+        heaps
+            .take(memory.memory_heap_count as usize)
+            .filter(|(heap, _)| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+            .map(|(_, bytes)| bytes)
+            .max()
+            .filter(|bytes| *bytes != 0)
     }
 }
 
@@ -82,9 +122,15 @@ mod apple {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows {
-    use windows::Win32::{
-        Graphics::Dxgi::DXGI_MEMORY_SEGMENT_GROUP_LOCAL,
-        System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+    use windows::{
+        Win32::{
+            Graphics::Dxgi::{
+                CreateDXGIFactory1, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO,
+                IDXGIAdapter3, IDXGIFactory1,
+            },
+            System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+        },
+        core::Interface,
     };
 
     pub(super) fn system_bytes() -> Option<u64> {
@@ -97,14 +143,27 @@ mod windows {
         (status.ullTotalPhys != 0).then_some(status.ullTotalPhys)
     }
 
-    pub(super) fn graphics_bytes(adapter: &wgpu::Adapter) -> Option<u64> {
-        // SAFETY: the adapter is only read through the guard, which destroys
-        // nothing and is dropped here.
-        let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Dx12>() }?;
-        let info = hal
-            .raw_adapter()
-            .query_video_memory_info(DXGI_MEMORY_SEGMENT_GROUP_LOCAL)
-            .ok()?;
-        (info.Budget != 0).then_some(info.Budget)
+    /// DXGI's local budget for the adapter with `info`'s vendor and device,
+    /// so it is read whether wgpu drives it through DirectX 12 or Vulkan.
+    pub(super) fn graphics_bytes(info: &wgpu::AdapterInfo) -> Option<u64> {
+        // SAFETY: the factory and adapters are owned here and only queried;
+        // each out-record is as large as its call writes.
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+            for index in 0.. {
+                let adapter = factory.EnumAdapters1(index).ok()?;
+                let desc = adapter.GetDesc1().ok()?;
+                if desc.VendorId != info.vendor || desc.DeviceId != info.device {
+                    continue;
+                }
+                let adapter: IDXGIAdapter3 = adapter.cast().ok()?;
+                let mut memory = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+                adapter
+                    .QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut memory)
+                    .ok()?;
+                return (memory.Budget != 0).then_some(memory.Budget);
+            }
+            None
+        }
     }
 }

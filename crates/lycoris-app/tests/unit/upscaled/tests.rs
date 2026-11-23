@@ -84,11 +84,27 @@ fn a_cache_is_removed_on_another_thread() -> std::io::Result<()> {
     let cache = folder("removal");
     std::fs::create_dir_all(&cache)?;
     std::fs::write(cache.join("a.ltx"), [0u8; 16])?;
-    let removal = Removal::start(cache.clone())?;
-    assert_eq!(removal.cache(), cache);
-    removal.wait()?;
+    let first = Removal::start(cache.clone(), None)?;
+    // A second removal waits for the first instead of being skipped.
+    let other = folder("removal-next");
+    std::fs::create_dir_all(&other)?;
+    Removal::start(other.clone(), Some(first))?.wait()?;
     assert!(!cache.exists());
+    assert!(!other.exists());
     Ok(())
+}
+
+#[test]
+fn only_another_versions_caches_are_removed_at_start() -> std::io::Result<()> {
+    let root = folder("stale");
+    let (old, current) = (root.join("old"), root.join("current"));
+    std::fs::create_dir_all(&old)?;
+    std::fs::write(old.join("a.ltx"), [0u8; 8])?;
+    begin(&current, false)?;
+    Removal::stale(root.clone())?.wait()?;
+    assert!(!old.exists());
+    assert!(is_current(&current));
+    remove(&root)
 }
 
 #[test]
@@ -103,9 +119,14 @@ fn budgets_follow_the_machine_and_never_pass_their_ceilings() {
     assert_eq!(large.scene_pixels, 512 * 1024 * 1024);
     assert_eq!(large.loader_bytes as u64, 4 * GIB);
     assert_eq!(large.overlay_bytes, 448 * 1024 * 1024);
-    // A device that does not say is taken to share half the machine's.
+    // A device that does not say is taken to share half the machine's, and
+    // never more than a small card has.
     assert_eq!(
-        Budgets::for_machine(None, Some(8 * GIB)),
-        Budgets::for_machine(Some(4 * GIB), Some(8 * GIB))
+        Budgets::for_machine(None, Some(2 * GIB)),
+        Budgets::for_machine(Some(GIB), Some(2 * GIB))
+    );
+    assert_eq!(
+        Budgets::for_machine(None, Some(32 * GIB)),
+        Budgets::for_machine(Some(2 * GIB), Some(32 * GIB))
     );
 }

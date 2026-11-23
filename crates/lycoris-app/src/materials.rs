@@ -814,6 +814,73 @@ fn scroll_scaled(
     Ok(())
 }
 
+/// The levels an upscaled picture `scale` times its authored size and its
+/// chain `mips` become once `scrolls` have run, as `(width, height, texels)`.
+/// A scroll moves whole blocks of `scale` texels ([`scroll_scaled`]), so each
+/// level whose blocks are still whole texels moves its own blocks the same
+/// way and is what building its chain again would give; only the levels
+/// smaller than the authored image are built again, from the authored-size
+/// level.
+fn scroll_chain(
+    pristine: &fis::RgbaImage,
+    mips: &[decode::MipLevel],
+    scrolls: &[lycoris_assets::material_animation::ScrollAnimation],
+    scale: u32,
+) -> io::Result<Vec<(u32, u32, Vec<[u8; 4]>)>> {
+    let [width, height] = pristine.dimensions.map(|side| side / scale);
+    // Where each authored texel's block comes from, as in `scroll_scaled`.
+    let mut names = fis::RgbaImage {
+        dimensions: [width, height],
+        pixels: (0..width * height).map(u32::to_le_bytes).collect(),
+        alpha: pristine.alpha,
+    };
+    for scroll in scrolls {
+        lycoris_render::map_material::scroll_image(&mut names, scroll)?;
+    }
+    let wide = width as usize;
+    let moved = |pixels: &[[u8; 4]], block: usize| {
+        let mut out = pixels.to_vec();
+        for (target, name) in names.pixels.iter().enumerate() {
+            let source = u32::from_le_bytes(*name) as usize;
+            if source == target {
+                continue;
+            }
+            let (tx, ty) = (target % wide, target / wide);
+            let (sx, sy) = (source % wide, source / wide);
+            for row in 0..block {
+                let from = (sy * block + row) * wide * block + sx * block;
+                let to = (ty * block + row) * wide * block + tx * block;
+                out[to..to + block].copy_from_slice(&pixels[from..from + block]);
+            }
+        }
+        out
+    };
+    let [big_width, big_height] = pristine.dimensions;
+    let mut levels = vec![(
+        big_width,
+        big_height,
+        moved(&pristine.pixels, scale as usize),
+    )];
+    for (index, mip) in mips.iter().enumerate() {
+        let block = (scale as usize) >> (index + 1);
+        let whole = block != 0
+            && [mip.width, mip.height] == [width, height].map(|side| side * block as u32);
+        if !whole {
+            let Some((last_width, last_height, last)) = levels.last() else {
+                break;
+            };
+            let rest = decode::box_mip_chain([*last_width, *last_height], last)?;
+            levels.extend(
+                rest.into_iter()
+                    .map(|mip| (mip.width, mip.height, mip.pixels)),
+            );
+            break;
+        }
+        levels.push((mip.width, mip.height, moved(&mip.pixels, block)));
+    }
+    Ok(levels)
+}
+
 #[derive(Clone)]
 struct CameraScrollSurface {
     /// The picture's size over the size its scrolls were authored for.
@@ -822,6 +889,9 @@ struct CameraScrollSurface {
     /// Read-only once stored; shared so [`MaterialLibrary::transaction`]'s
     /// staged copy does not duplicate the image.
     pristine: Arc<fis::RgbaImage>,
+    /// The unscrolled chain of an upscaled picture with one: the levels its
+    /// scroll moves whole blocks of ([`scroll_chain`]).
+    pristine_mips: Arc<Vec<decode::MipLevel>>,
     scrolls: Vec<lycoris_assets::material_animation::ScrollAnimation>,
     counters: Vec<[i32; 2]>,
 }
@@ -1581,6 +1651,9 @@ impl MaterialLibrary {
                 if picture.enlarges(image.dimensions)
                     && self.upscaled_fits(device, picture.dimensions, image.pixels.len()) =>
             {
+                // It takes the upscaled sampler ([`Self::upload_kind`]): the
+                // GS's own filter over its chain, as it is drawn at about a
+                // quarter of its size and would shimmer without one.
                 let levels = UploadLevels::upscaled(&picture, image.pixels.len());
                 self.upload_kind(device, queue, &levels, address, SamplerKind::Console)
             }
@@ -1772,20 +1845,30 @@ impl MaterialLibrary {
         if counters == surface.counters {
             return Ok(false);
         }
-        let mut image = fis::RgbaImage::clone(&surface.pristine);
-        for scroll in &scrolls {
-            scroll_scaled(&mut image, scroll, surface.scale)?;
-        }
-        let mut levels = vec![(image.dimensions[0], image.dimensions[1], image.pixels)];
         // The texture has a chain under a mipmapped mode, and always when
         // its picture is an upscaled one.
-        if surface.texture.mip_level_count() > 1 {
-            let mips = decode::box_mip_chain(surface.pristine.dimensions, &levels[0].2)?;
-            levels.extend(
-                mips.into_iter()
-                    .map(|mip| (mip.width, mip.height, mip.pixels)),
-            );
-        }
+        let levels = if surface.scale > 1 {
+            scroll_chain(
+                &surface.pristine,
+                &surface.pristine_mips,
+                &scrolls,
+                surface.scale,
+            )?
+        } else {
+            let mut image = fis::RgbaImage::clone(&surface.pristine);
+            for scroll in &scrolls {
+                scroll_scaled(&mut image, scroll, surface.scale)?;
+            }
+            let mut levels = vec![(image.dimensions[0], image.dimensions[1], image.pixels)];
+            if surface.texture.mip_level_count() > 1 {
+                let mips = decode::box_mip_chain(surface.pristine.dimensions, &levels[0].2)?;
+                levels.extend(
+                    mips.into_iter()
+                        .map(|mip| (mip.width, mip.height, mip.pixels)),
+                );
+            }
+            levels
+        };
         for (level, (width, height, pixels)) in levels.into_iter().enumerate() {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -1937,25 +2020,26 @@ impl MaterialLibrary {
         // own image is the prepared picture with this decode's palette
         // carried onto it.
         let native_pixels = image.pixels.len();
-        let mut frame_mips = None;
+        // A frame's picture drawn as it stands is shared, not copied, and
+        // binds the texture its first upload made.
+        let mut shown_frame = None;
         let upscaled = if let Some(payload) = animation.texture {
             let frame = prepared
                 .and_then(|prepared| prepared.frame(payload, request.reference[1]))
-                .filter(|frame| frame.enlarges(image.dimensions));
+                .filter(|frame| frame.enlarges(image.dimensions))
+                .filter(|frame| self.upscaled_fits(device, frame.dimensions, native_pixels));
             match frame {
-                Some(frame) if self.upscaled_fits(device, frame.dimensions, native_pixels) => {
-                    // A scrolled frame's chain is built from what is drawn.
-                    frame_mips = animation
-                        .scrolls
-                        .is_empty()
-                        .then_some(frame.mips.as_slice());
-                    Some(fis::RgbaImage {
-                        dimensions: frame.dimensions,
-                        pixels: frame.pixels.clone(),
-                        alpha: image.alpha,
-                    })
+                Some(frame) if animation.scrolls.is_empty() => {
+                    shown_frame = Some(frame);
+                    None
                 }
-                _ => None,
+                // A scrolled frame's chain is built from what is drawn.
+                Some(frame) => Some(fis::RgbaImage {
+                    dimensions: frame.dimensions,
+                    pixels: frame.pixels.to_vec(),
+                    alpha: image.alpha,
+                }),
+                None => None,
             }
         } else {
             prepared
@@ -1977,6 +2061,14 @@ impl MaterialLibrary {
         for scroll in &animation.scrolls {
             scroll_scaled(&mut image, scroll, scale)?;
         }
+        // The texels drawn.
+        let (dimensions, pixels) = match shown_frame {
+            Some(frame) => {
+                scale = frame.dimensions[0] / image.dimensions[0].max(1);
+                (frame.dimensions, Arc::clone(&frame.pixels))
+            }
+            None => (image.dimensions, Arc::new(image.pixels)),
+        };
 
         if !has_camera_scroll
             && let Some((_, existing)) = replaceable.iter().find(|(_, index)| {
@@ -1984,7 +2076,7 @@ impl MaterialLibrary {
                     && self
                         .palette_pixels
                         .get(index)
-                        .is_some_and(|pixels| **pixels == image.pixels)
+                        .is_some_and(|held| Arc::ptr_eq(held, &pixels) || **held == *pixels)
             })
         {
             let existing = *existing;
@@ -2013,10 +2105,10 @@ impl MaterialLibrary {
         // Allocate before retiring old bindings, so failed upload leaves the
         // selected picture valid. The refund above is charged exactly once.
         let levels = UploadLevels {
-            dimensions: image.dimensions,
-            pixels: &image.pixels,
-            mips: frame_mips,
-            staged: None,
+            dimensions,
+            pixels: &pixels,
+            mips: shown_frame.map(|frame| frame.mips.as_slice()),
+            staged: shown_frame.map(|frame| &frame.staged),
             native_pixels: (scale > 1).then_some(native_pixels),
         };
         let index = self.upload_kind(
@@ -2035,18 +2127,26 @@ impl MaterialLibrary {
             self.camera_scroll.borrow_mut().remove(retired);
         }
         let image_pixels = native_pixels;
-        self.palette_pixels.insert(index, Arc::new(image.pixels));
+        self.palette_pixels.insert(index, pixels);
         if let Some(pristine) = pristine {
             let texture = self
                 .last_uploaded_texture
                 .as_ref()
                 .ok_or_else(|| io::Error::other("camera scroll upload retained no GPU image"))?
                 .clone();
+            // An upscaled picture's chain is moved with it as it scrolls,
+            // so it is built once, here.
+            let pristine_mips = if scale > 1 && texture.mip_level_count() > 1 {
+                decode::box_mip_chain(pristine.dimensions, &pristine.pixels)?
+            } else {
+                Vec::new()
+            };
             self.camera_scroll.borrow_mut().insert(
                 index,
                 CameraScrollSurface {
                     scale,
                     texture,
+                    pristine_mips: Arc::new(pristine_mips),
                     pristine: Arc::new(pristine),
                     scrolls: animation.scrolls.clone(),
                     counters: animation

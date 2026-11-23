@@ -15,7 +15,7 @@ mod apple {
             (libc::statvfs(path.as_ptr(), &mut record) == 0).then_some(record)
         }?;
         // Blocks an unprivileged writer may take, in the fragment size.
-        u64::from(record.f_bavail).checked_mul(u64::from(record.f_frsize))
+        u64::from(record.f_bavail).checked_mul(record.f_frsize)
     }
 }
 
