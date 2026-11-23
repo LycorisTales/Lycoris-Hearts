@@ -764,11 +764,9 @@ impl FeedArt {
                 // Down: HP 0, as the camp draws a knocked-out member.
                 let hp = u32::from(!*down);
                 let mut drawn = self.hp_card(*character, &bytes, hp, 0, false)?;
-                // A monster has no experience to its next level.
-                if record.is_none() {
-                    let left = touch_bar_art::pieces_in(&drawn.items, touch_bar_art::LEFT);
-                    drawn.items.retain(|item| !left.contains(item));
-                }
+                // No Left and EXP to the next level in battle.
+                let left = touch_bar_art::pieces_in(&drawn.items, touch_bar_art::LEFT);
+                drawn.items.retain(|item| !left.contains(item));
                 transparent_in(&drawn.items, &drawn.images, self.layout.card)
             }
             ArtRequest::Gauge(fill) => {

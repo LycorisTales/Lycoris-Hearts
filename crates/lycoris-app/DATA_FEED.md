@@ -150,7 +150,7 @@ they answer only while a stream is connected and a game is loaded.
 | `floor/N.json` | JSON | Map `N`'s floor and walls, see below |
 | `message.png` | PNG | The message box parchment, unscaled |
 | `party.png` | PNG | The frame of the party selector's Current Party window |
-| `card/N/VARIANT/DOWN.png` | PNG | A fighter's camp party card with an empty HP gauge and no number. `N` below 1000 is a character (*record*; `VARIANT` 0), 1000 and up a monster with its enemy variant; `DOWN` 1 draws it defeated |
+| `card/N/VARIANT/DOWN.png` | PNG | A fighter's camp party card with an empty HP gauge, no HP number and no Left/EXP. `N` below 1000 is a character (*record*; `VARIANT` 0), 1000 and up a monster with its enemy variant; `DOWN` 1 draws it defeated |
 | `gauge-base.png` | PNG | The card's HP gauge, empty |
 | `gauge.png` | PNG | The gauge's fill alone |
 | `hp/HP/MAX.png` | PNG | `HP/MAX` in the card's digits. Up to 9999/9999 it fills the `hp.json` area exactly; longer numbers run on to the right at the same height |
