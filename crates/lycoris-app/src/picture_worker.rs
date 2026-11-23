@@ -267,6 +267,17 @@ enum Job {
         keys: Vec<MapKey>,
         controls: EnvironmentControls,
     },
+    /// Stage a ready map's upscaled pictures for the GPU
+    /// ([`LoadingService::stage_map`]).
+    StageMap {
+        key: MapKey,
+    },
+    /// Give a map a picture is about to show its upscaled pictures. It was
+    /// prepared ahead without them and is held back until it has them.
+    UpscaleMap {
+        key: MapKey,
+        scene: Arc<PreparedMapScene>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -320,6 +331,14 @@ struct LoadingState {
     /// least-recently-used order [`LoadingState::reclaim_predecode`] evicts in.
     last_used: BTreeMap<CacheKey, u64>,
     use_clock: u64,
+    /// [`Self::use_clock`] as it stood when the last picture's pass ended,
+    /// and when the one before it did ([`Self::end_pass`]).
+    evict_clock: u64,
+    idle_clock: u64,
+    /// The maps a picture has asked to show or to fade to, whose upscaled
+    /// pictures are therefore staged for the GPU; a map prepared ahead on a
+    /// prediction is not among them until one does.
+    shown_maps: std::collections::BTreeSet<MapKey>,
     closed: bool,
     /// Why the coordinator could not open the game source, when that is what
     /// closed it. It names the source and the check that refused it, and is
@@ -351,7 +370,7 @@ impl LoadingState {
             let length = bytes.len().saturating_add(
                 prepared_materials
                     .as_ref()
-                    .map_or(0, |prepared| prepared.retained_bytes()),
+                    .map_or(0, |prepared| prepared.cache_bytes()),
             );
             self.stats.active_bytes = self.stats.active_bytes.saturating_sub(length);
             self.stats.evicted = self.stats.evicted.saturating_add(1);
@@ -365,6 +384,7 @@ impl LoadingState {
             self.stats.active_bytes = self.stats.active_bytes.saturating_sub(scene.bytes);
             self.stats.maps_evicted = self.stats.maps_evicted.saturating_add(1);
             self.last_used.remove(&CacheKey::Map(key));
+            self.shown_maps.remove(&key);
         }
     }
 
@@ -385,7 +405,7 @@ impl LoadingState {
                 .fold((0usize, 0usize), |(pixels, bytes), prepared| {
                     (
                         pixels.saturating_add(prepared.pixels()),
-                        bytes.saturating_add(prepared.retained_bytes()),
+                        bytes.saturating_add(prepared.native_bytes()),
                     )
                 })
         };
@@ -437,6 +457,87 @@ impl LoadingState {
         (packages, maps)
     }
 
+    /// Evict unreferenced Ready entries down to `budget`, least recently
+    /// used first, sparing any handed out or filed since the last pass: with
+    /// upscaled textures a scene's own entries can pass the budget, and one
+    /// just made ready is not yet referenced by the picture that asked for
+    /// it. A pass ends only when `picture`, so jobs finishing between two
+    /// pictures do not age each other's entries out.
+    fn evict_idle(&mut self, budget: usize, picture: bool) {
+        let asked_since = self.evict_clock;
+        if picture {
+            self.end_pass();
+        }
+        for key in self.idle_unreferenced(asked_since) {
+            if self.stats.active_bytes <= budget {
+                break;
+            }
+            match key {
+                CacheKey::Package(key) => self.remove_package(key),
+                CacheKey::Map(key) => self.remove_map(key),
+            }
+        }
+    }
+
+    /// One picture's pass is over: what no picture has asked for since the
+    /// pass before it ended is idle.
+    fn end_pass(&mut self) {
+        self.idle_clock = self.evict_clock;
+        self.evict_clock = self.use_clock;
+    }
+
+    /// Evict idle unreferenced entries, least recently used first, until
+    /// `need` more bytes of upscaled pictures fit `budget`: a map left
+    /// behind must not hold the room of a model about to be drawn. Returns
+    /// what the entries left still hold.
+    fn reclaim_upscaled(&mut self, budget: usize, need: usize) -> usize {
+        let held = |state: &Self| {
+            state
+                .prepared_materials()
+                .map(crate::materials::PreparedMaterials::upscaled_bytes)
+                .sum::<usize>()
+        };
+        let mut now = held(self);
+        for key in self.idle_unreferenced(self.idle_clock) {
+            if now.saturating_add(need) <= budget {
+                break;
+            }
+            match key {
+                CacheKey::Package(key) => self.remove_package(key),
+                CacheKey::Map(key) => self.remove_map(key),
+            }
+            now = held(self);
+        }
+        now
+    }
+
+    /// The unreferenced Ready entries not handed out or filed after
+    /// `asked_since`, least recently used first.
+    fn idle_unreferenced(&self, asked_since: u64) -> Vec<CacheKey> {
+        let mut candidates: Vec<(u64, CacheKey)> = self
+            .packages
+            .iter()
+            .filter_map(|(key, entry)| match entry {
+                PackageState::Ready {
+                    bytes,
+                    prepared_materials,
+                    ..
+                } if package_unreferenced(bytes, prepared_materials.as_ref()) => {
+                    Some(CacheKey::Package(*key))
+                }
+                _ => None,
+            })
+            .chain(self.maps.iter().filter_map(|(key, entry)| match entry {
+                MapState::Ready(scene) if map_unreferenced(scene) => Some(CacheKey::Map(*key)),
+                _ => None,
+            }))
+            .map(|key| (self.last_used.get(&key).copied().unwrap_or(0), key))
+            .filter(|(used, _)| *used <= asked_since)
+            .collect();
+        candidates.sort_unstable();
+        candidates.into_iter().map(|(_, key)| key).collect()
+    }
+
     fn prepared_materials(&self) -> impl Iterator<Item = &crate::materials::PreparedMaterials> {
         self.packages
             .values()
@@ -466,6 +567,9 @@ pub struct LoadingService {
     /// Whether preparations also build mip chains, as the texture filtering
     /// in use would at upload.
     mip_chains: AtomicBool,
+    /// The device the presenter uploads to, once it has shown one, so
+    /// upscaled pictures are staged for it as they are prepared.
+    upload_device: Mutex<Option<wgpu::Device>>,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -490,12 +594,16 @@ impl LoadingService {
                 traced_known_requests: [0; 5],
                 last_used: BTreeMap::new(),
                 use_clock: 0,
+                evict_clock: 0,
+                idle_clock: 0,
+                shown_maps: std::collections::BTreeSet::new(),
                 closed: false,
                 source_failure: None,
             }),
             signal: Condvar::new(),
             stop: AtomicBool::new(false),
             mip_chains: AtomicBool::new(false),
+            upload_device: Mutex::new(None),
             thread: Mutex::new(None),
         })
     }
@@ -684,6 +792,50 @@ impl LoadingService {
         (key, discovered)
     }
 
+    /// Say that a picture shows this map, or is fading to it: its upscaled
+    /// pictures are staged for the GPU, now if it is ready and as it is
+    /// prepared if not. A map only prepared ahead is not staged, so it holds
+    /// no second copy of its pictures.
+    pub fn stage_map(&self, key: MapKey) {
+        if crate::upscaled::active().is_none() {
+            return;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return;
+        };
+        if state.closed || !state.shown_maps.insert(key) {
+            return;
+        }
+        let Some(MapState::Ready(scene)) = state.maps.get(&key) else {
+            return;
+        };
+        if needs_upscaled(scene) {
+            // Prepared ahead with the disc's own pictures: it waits again,
+            // briefly, for its upscaled ones.
+            let scene = Arc::clone(scene);
+            state.stats.active_bytes = state.stats.active_bytes.saturating_sub(scene.bytes);
+            state.maps.insert(key, MapState::Pending);
+            state.queue.push_front(Job::UpscaleMap { key, scene });
+        } else {
+            state.queue.push_front(Job::StageMap { key });
+        }
+        drop(state);
+        self.signal.notify_all();
+    }
+
+    /// Copy `materials`' upscaled pictures for the GPU, when the presenter
+    /// has shown the device it uploads to.
+    fn stage(&self, materials: &crate::materials::PreparedMaterials) {
+        let device = self
+            .upload_device
+            .lock()
+            .ok()
+            .and_then(|device| device.clone());
+        if let Some(device) = device {
+            materials.stage_uploads(&device);
+        }
+    }
+
     pub fn map(&self, key: MapKey) -> Option<MapState> {
         let mut state = self.state.lock().ok()?;
         let entry = state.maps.get(&key).cloned();
@@ -696,6 +848,12 @@ impl LoadingService {
     /// File one finished map job: the cache entry, the counters and the bytes
     /// it now holds against the one budget.
     fn complete_map(&self, key: MapKey, outcome: io::Result<PreparedMapScene>) {
+        self.file_map(key, outcome, true);
+    }
+
+    /// [`Self::complete_map`]; `hold` keeps back a map a picture is waiting
+    /// to show until it has its upscaled pictures.
+    fn file_map(&self, key: MapKey, outcome: io::Result<PreparedMapScene>, hold: bool) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
@@ -704,9 +862,22 @@ impl LoadingService {
         }
         match outcome {
             Ok(scene) => {
+                let scene = Arc::new(scene);
+                // A picture asked to show it while it was being prepared
+                // without its upscaled pictures: it is held back for them.
+                if hold && state.shown_maps.contains(&key) && needs_upscaled(&scene) {
+                    state.queue.push_front(Job::UpscaleMap { key, scene });
+                    drop(state);
+                    self.signal.notify_all();
+                    return;
+                }
                 let bytes = scene.bytes;
-                state.maps.insert(key, MapState::Ready(Arc::new(scene)));
+                state.maps.insert(key, MapState::Ready(scene));
                 state.touch(CacheKey::Map(key));
+                // A picture asked to show it while it was being prepared.
+                if state.shown_maps.contains(&key) {
+                    state.queue.push_front(Job::StageMap { key });
+                }
                 state.stats.maps_loaded = state.stats.maps_loaded.saturating_add(1);
                 state.stats.active_bytes = state.stats.active_bytes.saturating_add(bytes);
                 state.stats.peak_bytes = state.stats.peak_bytes.max(state.stats.active_bytes);
@@ -763,11 +934,38 @@ impl LoadingService {
             .unwrap_or_default()
     }
 
+    /// Evict down to `budget` as one picture is prepared.
     pub fn evict_unreferenced(&self, budget: usize) {
+        self.evict(budget, true);
+    }
+
+    /// Evict down to `budget`; `picture` when the caller is preparing one,
+    /// which is what ends a pass of [`LoadingState::evict_idle`].
+    fn evict(&self, budget: usize, picture: bool) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
+        let upscaled = crate::upscaled::active().is_some();
+        // Upscaled pictures have room of their own, sized to the machine.
+        let budget = if upscaled {
+            budget.saturating_add(crate::upscaled::budgets().loader_bytes)
+        } else {
+            budget
+        };
         if state.stats.active_bytes <= budget {
+            // A picture ends a pass whether or not anything is evicted, so
+            // what it did not ask for is idle to the next reclaim.
+            if picture {
+                state.end_pass();
+            }
+            return;
+        }
+        if upscaled {
+            // Jobs that finish with no picture between them (a load, a run
+            // of predicted maps) are let past the budget by half of it and
+            // no further: beyond that the loader's call ends a pass too.
+            let picture = picture || state.stats.active_bytes > budget.saturating_add(budget / 2);
+            state.evict_idle(budget, picture);
             return;
         }
         let evictable: Vec<PackageKey> = state
@@ -914,6 +1112,7 @@ impl LoadingService {
                                 crate::materials::PreparedMaterialSource::Entity(Arc::clone(
                                     &bytes,
                                 )),
+                                true,
                             )?;
                             Ok((address, bytes, prepared))
                         });
@@ -931,7 +1130,7 @@ impl LoadingService {
                             let length = bytes.len().saturating_add(
                                 prepared_materials
                                     .as_ref()
-                                    .map_or(0, |prepared| prepared.retained_bytes()),
+                                    .map_or(0, |prepared| prepared.cache_bytes()),
                             );
 
                             let resolved = match (key.selector, entry_of_address(&address)) {
@@ -1013,25 +1212,87 @@ impl LoadingService {
                     {
                         continue;
                     }
+                    // A map only prepared ahead keeps the disc's own
+                    // pictures until a picture asks to show it.
+                    let shown = self
+                        .state
+                        .lock()
+                        .is_ok_and(|state| state.shown_maps.contains(&key));
                     let outcome =
                         prepare_map_scene(source.as_ref(), key, &controls).and_then(|mut scene| {
                             scene.prepared_materials = self.prepare_materials(
                                 crate::materials::PreparedMaterialSource::Map(Arc::clone(
                                     &scene.prepared,
                                 )),
+                                shown,
                             )?;
                             scene.bytes = scene.bytes.saturating_add(
                                 scene
                                     .prepared_materials
                                     .as_ref()
-                                    .map_or(0, |prepared| prepared.retained_bytes()),
+                                    .map_or(0, |prepared| prepared.cache_bytes()),
                             );
                             Ok(scene)
                         });
                     if self.stop.load(Ordering::Acquire) {
                         return;
                     }
+                    // A map a picture is already waiting to show is staged
+                    // before it is filed, so its first upload finds it so.
+                    if shown
+                        && let Ok(scene) = &outcome
+                        && let Some(materials) = &scene.prepared_materials
+                    {
+                        self.stage(materials);
+                    }
                     self.complete_map(key, outcome);
+                }
+                Job::UpscaleMap { key, scene } => {
+                    // What the prediction decoded is kept: only the cache is
+                    // read ([`needs_upscaled`]: it has its materials).
+                    let upscaled = scene
+                        .prepared_materials
+                        .as_deref()
+                        .and_then(|materials| self.upscale_prepared(materials));
+                    if self.stop.load(Ordering::Acquire) {
+                        return;
+                    }
+                    // With no cache to read, it is shown with the pictures it
+                    // had.
+                    let materials = upscaled.or_else(|| scene.prepared_materials.clone());
+                    let held = |materials: &Option<Arc<crate::materials::PreparedMaterials>>| {
+                        materials
+                            .as_ref()
+                            .map_or(0, |materials| materials.cache_bytes())
+                    };
+                    let upscaled = PreparedMapScene {
+                        map: scene.map,
+                        revision: scene.revision,
+                        prepared: Arc::clone(&scene.prepared),
+                        bytes: scene
+                            .bytes
+                            .saturating_sub(held(&scene.prepared_materials))
+                            .saturating_add(held(&materials)),
+                        prepared_materials: materials,
+                        lights: scene.lights.clone(),
+                        hidden_nodes: scene.hidden_nodes.clone(),
+                        notes: scene.notes.clone(),
+                    };
+                    drop(scene);
+                    self.file_map(key, Ok(upscaled), false);
+                }
+                Job::StageMap { key } => {
+                    let materials =
+                        self.state
+                            .lock()
+                            .ok()
+                            .and_then(|state| match state.maps.get(&key) {
+                                Some(MapState::Ready(scene)) => scene.prepared_materials.clone(),
+                                _ => None,
+                            });
+                    if let Some(materials) = materials {
+                        self.stage(&materials);
+                    }
                 }
                 Job::MapBatch { keys, controls } => {
                     // These maps remain private until validation. Charge their
@@ -1058,10 +1319,11 @@ impl LoadingService {
                                 )),
                                 unpublished_bytes,
                                 unpublished_pixels,
+                                false,
                             )?;
                             if let Some(materials) = &scene.prepared_materials {
                                 unpublished_bytes =
-                                    unpublished_bytes.saturating_add(materials.retained_bytes());
+                                    unpublished_bytes.saturating_add(materials.native_bytes());
                                 unpublished_pixels =
                                     unpublished_pixels.saturating_add(materials.pixels());
                             }
@@ -1069,7 +1331,7 @@ impl LoadingService {
                                 scene
                                     .prepared_materials
                                     .as_ref()
-                                    .map_or(0, |materials| materials.retained_bytes()),
+                                    .map_or(0, |materials| materials.cache_bytes()),
                             );
                             Ok(scene)
                         });
@@ -1096,11 +1358,14 @@ impl LoadingService {
         }
     }
 
+    /// Prepare `source`'s pictures: with the upscaled ones in their place
+    /// when `upscale` and a cache is in use.
     fn prepare_materials(
         &self,
         source: crate::materials::PreparedMaterialSource,
+        upscale: bool,
     ) -> io::Result<Option<Arc<crate::materials::PreparedMaterials>>> {
-        self.prepare_materials_with_pending(source, 0, 0)
+        self.prepare_materials_with_pending(source, 0, 0, upscale)
     }
 
     fn prepare_cpu_map(
@@ -1170,6 +1435,7 @@ impl LoadingService {
                                 crate::materials::PreparedMaterialSource::Map(
                                     scene.prepared.clone(),
                                 ),
+                                false,
                             )?;
                             scene.bytes += scene
                                 .prepared_materials
@@ -1196,7 +1462,7 @@ impl LoadingService {
                                 }
                             }
                         }
-                        self.evict_unreferenced(PACKAGE_CACHE_BYTES);
+                        self.evict(PACKAGE_CACHE_BYTES, false);
                     }
                 }
             }
@@ -1211,9 +1477,14 @@ impl LoadingService {
         source: crate::materials::PreparedMaterialSource,
         unpublished_bytes: usize,
         unpublished_pixels: usize,
+        upscale: bool,
     ) -> io::Result<Option<Arc<crate::materials::PreparedMaterials>>> {
         use crate::materials::{PredecodeLimits, PreparedMaterials};
+        // The disc's own images keep their own limits, counted as the disc
+        // has them; upscaled pictures have an allowance beside it.
         let mut limits = PredecodeLimits::default();
+        let replacements = crate::upscaled::active().filter(|_| upscale);
+        let mut upscaled_held = 0usize;
         limits.max_bytes = limits.max_bytes.saturating_sub(unpublished_bytes);
         limits.max_pixels = limits.max_pixels.saturating_sub(unpublished_pixels);
         // Chains built here are what the upload would build; a library whose
@@ -1234,9 +1505,16 @@ impl LoadingService {
                     need.0, need.1
                 );
             }
+            if replacements.is_some() {
+                // What this source's pictures would add at most: sixteen
+                // times its texels and their chain, held twice.
+                let wanted = need.0.saturating_mul(16 * 4 * 8) / 3;
+                state.reclaim_upscaled(crate::upscaled::budgets().loader_bytes, wanted);
+            }
             for prepared in state.prepared_materials() {
-                limits.max_bytes = limits.max_bytes.saturating_sub(prepared.retained_bytes());
+                limits.max_bytes = limits.max_bytes.saturating_sub(prepared.native_bytes());
                 limits.max_pixels = limits.max_pixels.saturating_sub(prepared.pixels());
+                upscaled_held = upscaled_held.saturating_add(prepared.upscaled_bytes());
             }
         }
         if self.stop.load(Ordering::Acquire) {
@@ -1252,7 +1530,7 @@ impl LoadingService {
             crate::materials::PreparedMaterialSource::Map(_) => "map",
             crate::materials::PreparedMaterialSource::Entity(_) => "package",
         };
-        let prepared =
+        let mut prepared =
             PreparedMaterials::prepare(source, limits, || self.stop.load(Ordering::Acquire))?;
         if std::env::var_os("LYCORIS_LAYOUT_PROBE").is_some() {
             // What the shared budget left this preparation, and what it
@@ -1264,7 +1542,64 @@ impl LoadingService {
                 limits.max_bytes
             );
         }
+        // Draw the upscaled picture the cache holds for each image, while
+        // the machine's allowance has room for it.
+        if let Some(cache) = replacements {
+            let allowance = crate::upscaled::budgets()
+                .loader_bytes
+                .saturating_sub(upscaled_held);
+            let (replaced, left) = prepared.replace_from(&cache, allowance);
+            report_kept(kind, replaced, left, allowance);
+            // A model is prepared because something draws it, so it is
+            // staged for the GPU here. A map may be prepared on a prediction
+            // and never shown: it is staged when a picture asks to show it
+            // ([`Self::stage_map`]).
+            if kind == "package" {
+                self.stage(&prepared);
+            }
+        }
         Ok(Some(Arc::new(prepared)))
+    }
+
+    /// A map prepared ahead with the disc's own pictures, given its
+    /// upscaled ones and staged for the GPU: its decoded images are shared,
+    /// so only the cache is read. `None` when there is no cache in use or the
+    /// cache was asked already.
+    fn upscale_prepared(
+        &self,
+        materials: &crate::materials::PreparedMaterials,
+    ) -> Option<Arc<crate::materials::PreparedMaterials>> {
+        let cache = crate::upscaled::active()?;
+        let mut copy = materials.copy_for_upscaling()?;
+        let loader_bytes = crate::upscaled::budgets().loader_bytes;
+        let held = {
+            let mut state = self.state.lock().ok()?;
+            // As for a preparation: sixteen times its texels and their
+            // chain, held twice.
+            let wanted = materials.pixels().saturating_mul(16 * 4 * 8) / 3;
+            state.reclaim_upscaled(loader_bytes, wanted);
+            state
+                .prepared_materials()
+                .map(|prepared| prepared.upscaled_bytes())
+                .sum::<usize>()
+        };
+        let allowance = loader_bytes.saturating_sub(held);
+        let (replaced, left) = copy.replace_from(&cache, allowance);
+        report_kept("map", replaced, left, allowance);
+        self.stage(&copy);
+        Some(Arc::new(copy))
+    }
+}
+
+/// Say, in a playtest, that a source keeps `left` pictures at original size.
+fn report_kept(kind: &str, replaced: usize, left: usize, allowance: usize) {
+    if left != 0 && crate::playtest_log::status().is_some() {
+        eprintln!(
+            "upscaled textures: a {kind} keeps {left} of {} picture(s) at original size, {} MiB \
+             of the allowance being free",
+            replaced + left,
+            allowance / (1024 * 1024)
+        );
     }
 }
 
@@ -1278,6 +1613,16 @@ fn package_unreferenced(
         Some(prepared) => Arc::strong_count(bytes) == 2 && Arc::strong_count(prepared) == 1,
         None => Arc::strong_count(bytes) == 1,
     }
+}
+
+/// Whether a cache is in use and this map's pictures were prepared without
+/// asking it: a map prepared ahead of any picture showing it.
+fn needs_upscaled(scene: &PreparedMapScene) -> bool {
+    crate::upscaled::active().is_some()
+        && scene
+            .prepared_materials
+            .as_ref()
+            .is_some_and(|materials| !materials.sought_upscaled())
 }
 
 fn map_unreferenced(scene: &Arc<PreparedMapScene>) -> bool {
@@ -1792,6 +2137,15 @@ impl PictureWorker {
         self.loading
             .mip_chains
             .store(filtering.generates_mips(), Ordering::Relaxed);
+    }
+    /// The device the presenter uploads textures to. Upscaled pictures
+    /// prepared from here on are staged in its memory.
+    pub fn set_upload_device(&self, device: &wgpu::Device) {
+        if let Ok(mut held) = self.loading.upload_device.lock()
+            && held.as_ref() != Some(device)
+        {
+            *held = Some(device.clone());
+        }
     }
     pub fn preparation_service(
         &self,
@@ -2679,6 +3033,7 @@ impl Picture {
             controls.day_frame = f64::from(snapshot.map.day_frame());
             controls.environment_phases = snapshot.map.environment_phases;
             let (key, _) = self.loading.request_map(map, controls);
+            self.loading.stage_map(key);
             match self.loading.map(key) {
                 Some(MapState::Ready(_) | MapState::Unavailable { .. }) => {}
                 Some(MapState::Pending) | None => {
@@ -2998,9 +3353,11 @@ impl Picture {
         {
             // Stage the incoming scene during the outgoing fade, without
             // admitting it as a visible dependency of this picture.
-            let _ = self.loading.request_map(transition.map, controls);
+            let (incoming, _) = self.loading.request_map(transition.map, controls);
+            self.loading.stage_map(incoming);
         }
         let (key, discovered) = self.loading.request_map(map, controls);
+        self.loading.stage_map(key);
         // The map's own disclosures are the same every tick, so they are stated
         // when the map changes and not once per picture: the tick path
         // allocates a diagnostic only where there is a new fact.

@@ -729,8 +729,15 @@ fn location_place(
         |laid| {
             let slots = page_slots(laid, laid.drawn, PLACE_BANK);
             let local = name.asset.local_tiles.as_deref();
+            // With upscaled textures the runs kept from when the name was
+            // laid may be the tiles drawn while their fields were not ready.
+            let kept = |atlases: &NameAtlases| {
+                atlases.slots == slots
+                    && (crate::upscaled::active().is_none()
+                        || atlases.images.iter().all(|image| image.sdf.is_some()))
+            };
             match (&name.atlases, raster) {
-                (Some(atlases), None) if atlases.slots == slots => {
+                (Some(atlases), None) if kept(atlases) => {
                     Ok((atlases.set.clone(), atlases.images.clone()))
                 }
                 (_, None) => build_chunked_atlases(font, local, &slots),

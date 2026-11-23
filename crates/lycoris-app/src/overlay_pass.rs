@@ -81,6 +81,76 @@ pub struct OverlayTextures {
     budget: usize,
     live_bytes: usize,
     stats: TextureStats,
+    /// The upscaled texture cache the loaded game draws from, as it was at
+    /// the last sync.
+    upscaled_dir: Option<std::sync::Arc<std::path::Path>>,
+    /// What the cache held for each image published last frame, by key:
+    /// the upscaled image, or `None` when it holds none. An image is looked
+    /// up once, when its key first appears.
+    upscaled: BTreeMap<(u64, u64), Option<OverlayImage>>,
+    /// The thread that reads the cache, so reading and decoding an upscaled
+    /// image never hold a frame; `None` until the first image is asked for.
+    lookups: Option<UpscaledLookups>,
+}
+
+/// The most images waiting on the cache reader at once.
+const PENDING_LOOKUPS: usize = 64;
+
+/// One image to look for in the cache, and the answer.
+type LookupKey = (u64, u64);
+type LookupRequest = (std::sync::Arc<std::path::Path>, OverlayImage);
+type LookupReply = (LookupKey, Option<OverlayImage>);
+
+/// The cache reader: images asked for and not yet answered, and the answers
+/// that have come back. Dropping it ends the thread.
+struct UpscaledLookups {
+    ask: std::sync::mpsc::Sender<LookupRequest>,
+    answers: std::sync::mpsc::Receiver<LookupReply>,
+    asked: BTreeSet<LookupKey>,
+    ready: BTreeMap<LookupKey, Option<OverlayImage>>,
+}
+
+impl UpscaledLookups {
+    fn start() -> Option<Self> {
+        let (ask, requests) = std::sync::mpsc::channel::<LookupRequest>();
+        let (reply, answers) = std::sync::mpsc::channel::<LookupReply>();
+        std::thread::Builder::new()
+            .name("upscaled-overlay".to_owned())
+            .spawn(move || {
+                for (cache, image) in requests {
+                    // A read that fails outright answers as an image the
+                    // cache does not hold, so the reader outlives it.
+                    let found = std::panic::catch_unwind(|| {
+                        crate::materials::cached_upscale_pixels(
+                            &cache,
+                            image.dimensions,
+                            &image.pixels,
+                        )
+                    })
+                    .ok()
+                    .flatten()
+                    .map(|(dimensions, pixels)| OverlayImage {
+                        key: image.key,
+                        dimensions,
+                        pixels: pixels.into(),
+                        sdf: None,
+                    });
+                    if reply
+                        .send(((image.key.id, image.key.revision), found))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Self {
+            ask,
+            answers,
+            asked: BTreeSet::new(),
+            ready: BTreeMap::new(),
+        })
+    }
 }
 
 impl OverlayTextures {
@@ -90,7 +160,127 @@ impl OverlayTextures {
             budget,
             live_bytes: 0,
             stats: TextureStats::default(),
+            upscaled_dir: None,
+            upscaled: BTreeMap::new(),
+            lookups: None,
         }
+    }
+
+    /// The live-texture ceiling this sync holds to: the images' own, and
+    /// beside it what upscaled ones may add on this machine.
+    fn budget(&self) -> usize {
+        if self.upscaled_dir.is_some() {
+            self.budget
+                .saturating_add(crate::upscaled::budgets().overlay_bytes)
+        } else {
+            self.budget
+        }
+    }
+
+    /// `images` with the pictures the upscaled cache holds put in their
+    /// place, while what they add fits the machine's allowance and no side
+    /// passes `limit`. The items' texture coordinates are fractions of the
+    /// picture, so a larger one needs nothing else changed. A distance-field
+    /// atlas is left alone: its texels are not colour.
+    ///
+    /// The cache is read on another thread. An image seen for the first time
+    /// is drawn as published until its upscaled image has been read, a frame
+    /// or a few later, so opening a menu never waits on the disk.
+    fn with_upscaled(
+        &mut self,
+        images: &[OverlayImage],
+        used: Option<&BTreeSet<u64>>,
+        limit: u32,
+    ) -> Option<Vec<OverlayImage>> {
+        // Another game, or the setting changed: what was looked up in the
+        // old cache says nothing about the new one.
+        let active = crate::upscaled::active();
+        if self.upscaled_dir != active {
+            self.upscaled.clear();
+            // Answers still on their way are about the old cache.
+            self.lookups = None;
+            self.upscaled_dir = active;
+        }
+        let cache = self.upscaled_dir.clone()?;
+        if self.lookups.is_none() {
+            self.lookups = UpscaledLookups::start();
+        }
+        // Without a reader thread the images are drawn as published.
+        let lookups = self.lookups.as_mut()?;
+        for (key, found) in lookups.answers.try_iter() {
+            lookups.asked.remove(&key);
+            lookups.ready.insert(key, found);
+        }
+        let mut held = std::mem::take(&mut self.upscaled);
+        let mut out = Vec::with_capacity(images.len());
+        let mut published = BTreeSet::new();
+        // The upscaled image when it fits, or the image as published. Field
+        // atlases are drawn whatever else is, so the seven eighths of each
+        // that its tiles would not take come out of the allowance first.
+        let allowance = crate::upscaled::budgets().overlay_bytes;
+        let mut fields = BTreeSet::new();
+        let mut added: usize = images
+            .iter()
+            .filter(|image| image.sdf.is_some() && fields.insert(image.key.id))
+            .map(|image| image.pixels.len() / 2 * 7)
+            .sum();
+        let mut choose = |swapped: &Option<OverlayImage>, image: &OverlayImage| {
+            if let Some(big) = swapped {
+                let more = big.pixels.len().saturating_sub(image.pixels.len()) * 4;
+                if big.dimensions.iter().all(|side| *side <= limit)
+                    && added.saturating_add(more) <= allowance
+                {
+                    added += more;
+                    return big.clone();
+                }
+            }
+            image.clone()
+        };
+        for image in images {
+            let key = (image.key.id, image.key.revision);
+            if image.sdf.is_none() {
+                published.insert(key);
+            }
+            if image.sdf.is_some() || used.is_some_and(|used| !used.contains(&image.key.id)) {
+                out.push(image.clone());
+                continue;
+            }
+            // An image published twice in one frame is swapped the same way
+            // both times.
+            if let Some(swapped) = self.upscaled.get(&key) {
+                out.push(choose(swapped, image));
+                continue;
+            }
+            let swapped = match held.remove(&key).or_else(|| lookups.ready.remove(&key)) {
+                Some(swapped) => swapped,
+                None => {
+                    // A full queue leaves the image to be asked for on a
+                    // later frame: an image that changes every frame cannot
+                    // pile requests up behind the reader.
+                    if lookups.asked.len() < PENDING_LOOKUPS
+                        && lookups.asked.insert(key)
+                        && lookups.ask.send((cache.clone(), image.clone())).is_err()
+                    {
+                        lookups.asked.remove(&key);
+                    }
+                    out.push(image.clone());
+                    continue;
+                }
+            };
+            out.push(choose(&swapped, image));
+            self.upscaled.insert(key, swapped);
+        }
+        // An upscaled image, or a reader's answer, is dropped once the image
+        // it belongs to is no longer published. While that image is still
+        // published but has no item drawing it this frame, both are kept, so
+        // an image whose items come and go is read from the cache once.
+        for (key, swapped) in held {
+            if published.contains(&key) {
+                self.upscaled.entry(key).or_insert(swapped);
+            }
+        }
+        lookups.ready.retain(|key, _| published.contains(key));
+        Some(out)
     }
 
     /// Cumulative counters plus the current live totals.
@@ -116,6 +306,9 @@ impl OverlayTextures {
         images: &[OverlayImage],
         used: Option<&BTreeSet<u64>>,
     ) -> io::Result<()> {
+        let limit = device.limits().max_texture_dimension_2d;
+        let upscaled = self.with_upscaled(images, used, limit);
+        let images = upscaled.as_deref().unwrap_or(images);
         let live = std::mem::take(&mut self.entries);
         let mut fresh = BTreeMap::new();
         let result = self.fill(
@@ -253,11 +446,11 @@ impl OverlayTextures {
                 .map(|held| held.bytes)
                 .sum::<usize>()
                 .saturating_add(bytes);
-            if live_after > self.budget {
+            if live_after > self.budget() {
                 // `entry` and everything still in `live`/`available` drop here.
                 return Err(unsupported(format!(
                     "overlay_texture_budget_exceeded: {live_after} bytes over a {} byte budget; the failed upload released the texture it had claimed",
-                    self.budget
+                    self.budget()
                 )));
             }
             let limit = device.limits().max_texture_dimension_2d;

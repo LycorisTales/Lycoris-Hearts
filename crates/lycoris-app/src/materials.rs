@@ -12,6 +12,7 @@ use std::{
 mod animated_tests;
 mod decode;
 pub use decode::{PredecodeLimits, PreparedMaterialSource, PreparedMaterials};
+pub(crate) use decode::{bake_image, cached_upscale_pixels};
 
 /// The GS texture filter this path uses everywhere, frozen by D004.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -251,6 +252,9 @@ enum SamplerKind {
     Console,
     /// The selected mode's sampling.
     Filtered,
+    /// An upscaled picture's: the selected tap over a mip chain in every
+    /// mode, since it is drawn smaller than itself at almost any distance.
+    Upscaled,
 }
 
 /// Per-image decode ceiling, matching the inspection path's previous budget.
@@ -567,6 +571,13 @@ struct UploadLevels<'a> {
     dimensions: [u32; 2],
     pixels: &'a [[u8; 4]],
     mips: Option<&'a [decode::MipLevel]>,
+    /// Where these same texels may wait already copied for the GPU; the
+    /// upload takes what it finds there.
+    staged: Option<&'a std::sync::Mutex<Option<ReadyPicture>>>,
+    /// For an upscaled picture, the pixels of the image it stands for. It
+    /// is charged as that image, always has its mip chain, and its pixels
+    /// past that count are held against the upscaled allowance.
+    native_pixels: Option<usize>,
 }
 
 impl<'a> UploadLevels<'a> {
@@ -575,16 +586,312 @@ impl<'a> UploadLevels<'a> {
             dimensions: image.dimensions,
             pixels: &image.pixels,
             mips: None,
+            staged: None,
+            native_pixels: None,
+        }
+    }
+
+    /// An upscaled picture standing for an image of `native` pixels.
+    fn upscaled(picture: &'a decode::Picture, native: usize) -> Self {
+        Self {
+            dimensions: picture.dimensions,
+            pixels: &picture.pixels,
+            mips: Some(&picture.mips),
+            staged: None,
+            native_pixels: Some(native),
         }
     }
 }
 
+/// What a prepared upscaled picture holds ready for the GPU.
+#[derive(Debug)]
+enum ReadyPicture {
+    /// Its texels copied where the GPU reads them from, before any upload.
+    Staged(StagedPicture),
+    /// The texture its first upload made. The picture's texels never change
+    /// while it is held, so every later bind of it shares this texture, and
+    /// coming back to a source that is still prepared uploads nothing.
+    Uploaded {
+        device: wgpu::Device,
+        texture: wgpu::Texture,
+    },
+}
+
+impl ReadyPicture {
+    /// Whether this belongs to `device`.
+    fn is_for(&self, device: &wgpu::Device) -> bool {
+        match self {
+            Self::Staged(staged) => staged.is_for(device),
+            Self::Uploaded { device: owner, .. } => owner == device,
+        }
+    }
+}
+
+/// One level of a [`StagedPicture`]: where its rows start in the buffer, the
+/// bytes from one row to the next, and its size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct StagedLevel {
+    offset: u64,
+    stride: u32,
+    width: u32,
+    height: u32,
+}
+
+/// An upscaled picture, and the chain below it when it was staged with one,
+/// copied into a GPU buffer ahead of its upload. Filling a texture from it
+/// is a copy the GPU makes; the thread that draws moves no texels.
+#[derive(Debug)]
+struct StagedPicture {
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    levels: Vec<StagedLevel>,
+}
+
+impl StagedPicture {
+    /// `None` when the levels disagree with their sizes or the device will
+    /// not hold them in one buffer.
+    fn new(
+        device: &wgpu::Device,
+        dimensions: [u32; 2],
+        pixels: &[[u8; 4]],
+        mips: &[decode::MipLevel],
+    ) -> Option<Self> {
+        let sources: Vec<(u32, u32, &[[u8; 4]])> =
+            std::iter::once((dimensions[0], dimensions[1], pixels))
+                .chain(
+                    mips.iter()
+                        .map(|mip| (mip.width, mip.height, mip.pixels.as_slice())),
+                )
+                .collect();
+        let mut levels = Vec::with_capacity(sources.len());
+        let mut size = 0u64;
+        for (width, height, pixels) in &sources {
+            if *width == 0
+                || *height == 0
+                || pixels.len() as u64 != u64::from(*width) * u64::from(*height)
+            {
+                return None;
+            }
+            // A copy into a texture reads rows a whole alignment apart.
+            let stride = width
+                .checked_mul(4)?
+                .checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)?;
+            levels.push(StagedLevel {
+                offset: size,
+                stride,
+                width: *width,
+                height: *height,
+            });
+            size = size.checked_add(u64::from(stride) * u64::from(*height))?;
+        }
+        let size = size.checked_next_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT)?;
+        if size > device.limits().max_buffer_size {
+            return None;
+        }
+        // A buffer the device could not make is a picture not staged, never
+        // a device fault. Error scopes belong to the calling thread, and on
+        // a native device their answer is ready when asked for.
+        let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("staged upscaled picture"),
+            size,
+            usage: wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: true,
+        });
+        let refused = [
+            pollster::block_on(validation.pop()),
+            pollster::block_on(memory.pop()),
+        ];
+        if refused.iter().any(Option::is_some) {
+            return None;
+        }
+        {
+            let mut view = buffer.slice(..).get_mapped_range_mut().ok()?;
+            for ((width, _, pixels), level) in sources.iter().zip(&levels) {
+                let row = *width as usize * 4;
+                let (offset, stride) = (usize::try_from(level.offset).ok()?, level.stride as usize);
+                let bytes = pixels.as_flattened();
+                if stride == row {
+                    view.slice(offset..offset + bytes.len())
+                        .copy_from_slice(bytes);
+                } else {
+                    for (line, texels) in bytes.chunks_exact(row).enumerate() {
+                        let at = offset + line * stride;
+                        view.slice(at..at + row).copy_from_slice(texels);
+                    }
+                }
+            }
+        }
+        buffer.unmap();
+        Some(Self {
+            device: device.clone(),
+            buffer,
+            levels,
+        })
+    }
+
+    /// Whether this was staged in `device`'s memory.
+    fn is_for(&self, device: &wgpu::Device) -> bool {
+        self.device == *device
+    }
+
+    /// Whether this holds a texture of `dimensions` with `mips` levels below
+    /// level 0 (it may hold more), for `device`.
+    fn fits(&self, device: &wgpu::Device, dimensions: [u32; 2], mips: &[decode::MipLevel]) -> bool {
+        self.is_for(device)
+            && self.levels.len() > mips.len()
+            && self.levels.first().map(|level| [level.width, level.height]) == Some(dimensions)
+            && self.levels[1..]
+                .iter()
+                .zip(mips)
+                .all(|(level, mip)| [level.width, level.height] == [mip.width, mip.height])
+    }
+
+    /// Fill level 0 and the next `mips` levels of `texture` from the buffer.
+    fn copy_into(&self, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, mips: usize) {
+        for (index, level) in self.levels.iter().take(mips + 1).enumerate() {
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &self.buffer,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: level.offset,
+                        bytes_per_row: Some(level.stride),
+                        rows_per_image: Some(level.height),
+                    },
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: index as u32,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: level.width,
+                    height: level.height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+}
+
+/// [`lycoris_render::map_material::scroll_image`] for a picture `scale`
+/// times the size its scroll was authored for: each authored texel's move is
+/// made by its whole block of upscaled texels.
+fn scroll_scaled(
+    image: &mut fis::RgbaImage,
+    scroll: &lycoris_assets::material_animation::ScrollAnimation,
+    scale: u32,
+) -> io::Result<()> {
+    if scale <= 1 {
+        return lycoris_render::map_material::scroll_image(image, scroll);
+    }
+    let [width, height] = image.dimensions.map(|side| side / scale);
+    // Scroll a picture of the authored size whose every texel names itself;
+    // what each texel then names is where its block comes from.
+    let mut names = fis::RgbaImage {
+        dimensions: [width, height],
+        pixels: (0..width * height).map(u32::to_le_bytes).collect(),
+        alpha: image.alpha,
+    };
+    lycoris_render::map_material::scroll_image(&mut names, scroll)?;
+    let (scale, wide) = (scale as usize, image.dimensions[0] as usize);
+    let original = image.pixels.clone();
+    for (target, name) in names.pixels.iter().enumerate() {
+        let source = u32::from_le_bytes(*name) as usize;
+        if source == target {
+            continue;
+        }
+        let (tx, ty) = (target % width as usize, target / width as usize);
+        let (sx, sy) = (source % width as usize, source / width as usize);
+        for row in 0..scale {
+            let from = (sy * scale + row) * wide + sx * scale;
+            let to = (ty * scale + row) * wide + tx * scale;
+            image.pixels[to..to + scale].copy_from_slice(&original[from..from + scale]);
+        }
+    }
+    Ok(())
+}
+
+/// The levels an upscaled picture `scale` times its authored size and its
+/// chain `mips` become once `scrolls` have run, as `(width, height, texels)`.
+/// A scroll moves whole blocks of `scale` texels ([`scroll_scaled`]), so each
+/// level whose blocks are still whole texels moves its own blocks the same
+/// way and is what building its chain again would give; only the levels
+/// smaller than the authored image are built again, from the authored-size
+/// level.
+fn scroll_chain(
+    pristine: &fis::RgbaImage,
+    mips: &[decode::MipLevel],
+    scrolls: &[lycoris_assets::material_animation::ScrollAnimation],
+    scale: u32,
+) -> io::Result<Vec<(u32, u32, Vec<[u8; 4]>)>> {
+    let [width, height] = pristine.dimensions.map(|side| side / scale);
+    // Where each authored texel's block comes from, as in `scroll_scaled`.
+    let mut names = fis::RgbaImage {
+        dimensions: [width, height],
+        pixels: (0..width * height).map(u32::to_le_bytes).collect(),
+        alpha: pristine.alpha,
+    };
+    for scroll in scrolls {
+        lycoris_render::map_material::scroll_image(&mut names, scroll)?;
+    }
+    let wide = width as usize;
+    let moved = |pixels: &[[u8; 4]], block: usize| {
+        let mut out = pixels.to_vec();
+        for (target, name) in names.pixels.iter().enumerate() {
+            let source = u32::from_le_bytes(*name) as usize;
+            if source == target {
+                continue;
+            }
+            let (tx, ty) = (target % wide, target / wide);
+            let (sx, sy) = (source % wide, source / wide);
+            for row in 0..block {
+                let from = (sy * block + row) * wide * block + sx * block;
+                let to = (ty * block + row) * wide * block + tx * block;
+                out[to..to + block].copy_from_slice(&pixels[from..from + block]);
+            }
+        }
+        out
+    };
+    let [big_width, big_height] = pristine.dimensions;
+    let mut levels = vec![(
+        big_width,
+        big_height,
+        moved(&pristine.pixels, scale as usize),
+    )];
+    for (index, mip) in mips.iter().enumerate() {
+        let block = (scale as usize) >> (index + 1);
+        let whole = block != 0
+            && [mip.width, mip.height] == [width, height].map(|side| side * block as u32);
+        if !whole {
+            let Some((last_width, last_height, last)) = levels.last() else {
+                break;
+            };
+            let rest = decode::box_mip_chain([*last_width, *last_height], last)?;
+            levels.extend(
+                rest.into_iter()
+                    .map(|mip| (mip.width, mip.height, mip.pixels)),
+            );
+            break;
+        }
+        levels.push((mip.width, mip.height, moved(&mip.pixels, block)));
+    }
+    Ok(levels)
+}
+
 #[derive(Clone)]
 struct CameraScrollSurface {
+    /// The picture's size over the size its scrolls were authored for.
+    scale: u32,
     texture: wgpu::Texture,
     /// Read-only once stored; shared so [`MaterialLibrary::transaction`]'s
     /// staged copy does not duplicate the image.
     pristine: Arc<fis::RgbaImage>,
+    /// The unscrolled chain of an upscaled picture with one: the levels its
+    /// scroll moves whole blocks of ([`scroll_chain`]).
+    pristine_mips: Arc<Vec<decode::MipLevel>>,
     scrolls: Vec<lycoris_assets::material_animation::ScrollAnimation>,
     counters: Vec<[i32; 2]>,
 }
@@ -627,6 +934,15 @@ pub struct MaterialLibrary {
     palette_pixels: BTreeMap<usize, Arc<Vec<[u8; 4]>>>,
     /// Camera-mode texture tags write this binding's texels again for each active view.
     camera_scroll: std::cell::RefCell<BTreeMap<usize, CameraScrollSurface>>,
+    /// The upscaled texture cache the loaded game draws from.
+    upscaled_dir: Option<std::path::PathBuf>,
+    /// The pixels each upscaled bind holds past its image's own, which are
+    /// what [`Self::remaining_pixels`] was charged.
+    upscaled_extra: BTreeMap<usize, usize>,
+    /// Particle and trail binds drawn as the disc has them until the cache
+    /// reader has their upscaled picture: its file name, the bind and its
+    /// address mode.
+    awaiting: Vec<(String, usize, AddressMode)>,
     /// The upload routine returns a bind index; this is its matching GPU image.
     last_uploaded_texture: Option<wgpu::Texture>,
     /// Palette-morph records per package FPS segment, parsed once. Keyed the
@@ -741,6 +1057,20 @@ impl MaterialLibrary {
                     ..Default::default()
                 }),
             );
+            samplers.insert(
+                (mode, SamplerKind::Upscaled),
+                device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("upscaled picture sampler"),
+                    address_mode_u: mode.wgpu(),
+                    address_mode_v: mode.wgpu(),
+                    address_mode_w: mode.wgpu(),
+                    mag_filter: filter.wgpu(),
+                    min_filter: filter.wgpu(),
+                    mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                    anisotropy_clamp: filtering.anisotropy(filter),
+                    ..Default::default()
+                }),
+            );
         }
         let mut library = Self {
             layout,
@@ -758,6 +1088,9 @@ impl MaterialLibrary {
             animated: BTreeMap::new(),
             palette_pixels: BTreeMap::new(),
             camera_scroll: std::cell::RefCell::new(BTreeMap::new()),
+            upscaled_dir: crate::upscaled::active().map(|cache| cache.to_path_buf()),
+            upscaled_extra: BTreeMap::new(),
+            awaiting: Vec::new(),
             last_uploaded_texture: None,
             morph: BTreeMap::new(),
             particle_cache: BTreeMap::new(),
@@ -1273,6 +1606,110 @@ impl MaterialLibrary {
         self.resolve_prepared(device, queue, package, request, None)
     }
 
+    /// Whether an upscaled picture of `dimensions` standing for an image of
+    /// `native` pixels fits the device and the upscaled allowance. One that
+    /// does not is drawn as the disc has it.
+    fn upscaled_fits(
+        &mut self,
+        device: &wgpu::Device,
+        dimensions: [u32; 2],
+        native: usize,
+    ) -> bool {
+        let limit = device.limits().max_texture_dimension_2d;
+        if dimensions[0] > limit || dimensions[1] > limit {
+            return false;
+        }
+        let binds = &self.binds;
+        self.upscaled_extra
+            .retain(|index, _| binds.get(*index).is_some_and(Option::is_some));
+        let held: usize = self.upscaled_extra.values().sum();
+        let extra = (dimensions[0] as usize * dimensions[1] as usize).saturating_sub(native);
+        held.saturating_add(extra) <= crate::upscaled::budgets().scene_pixels
+    }
+
+    /// Upload a particle or trail image as the disc has it, and its upscaled
+    /// picture in its place when the cache reader already has it. Otherwise
+    /// the picture is asked for and takes the bind over once it has been
+    /// read ([`Self::take_loose_pictures`]).
+    fn upload_loose(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: &fis::RgbaImage,
+        address: AddressMode,
+    ) -> io::Result<usize> {
+        let cache = self
+            .upscaled_dir
+            .clone()
+            .filter(|_| image.alpha == fis::AlphaScale::GsStored && !image.pixels.is_empty());
+        let Some(cache) = cache else {
+            return self.upload_console(device, queue, image, address);
+        };
+        let name = decode::cache_name(image.dimensions, &image.pixels);
+        match decode::loose_picture(&cache, &name) {
+            decode::Loose::Ready(Some(picture))
+                if picture.enlarges(image.dimensions)
+                    && self.upscaled_fits(device, picture.dimensions, image.pixels.len()) =>
+            {
+                // It takes the upscaled sampler ([`Self::upload_kind`]): the
+                // GS's own filter over its chain, as it is drawn at about a
+                // quarter of its size and would shimmer without one.
+                let levels = UploadLevels::upscaled(&picture, image.pixels.len());
+                self.upload_kind(device, queue, &levels, address, SamplerKind::Console)
+            }
+            decode::Loose::Ready(_) => self.upload_console(device, queue, image, address),
+            decode::Loose::Pending => {
+                let index = self.upload_console(device, queue, image, address)?;
+                self.awaiting.push((name, index, address));
+                Ok(index)
+            }
+        }
+    }
+
+    /// Give each particle or trail bind whose upscaled picture has been read
+    /// since it was uploaded that picture.
+    fn take_loose_pictures(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.awaiting.is_empty() {
+            return;
+        }
+        let Some(cache) = self.upscaled_dir.clone() else {
+            self.awaiting.clear();
+            return;
+        };
+        for (name, index, address) in std::mem::take(&mut self.awaiting) {
+            let native = self.bind_pixels.get(index).copied().unwrap_or(0);
+            match decode::loose_picture(&cache, &name) {
+                decode::Loose::Pending => self.awaiting.push((name, index, address)),
+                decode::Loose::Ready(Some(picture))
+                    if self.binds.get(index).is_some_and(Option::is_some)
+                        && picture.pixels.len() > native
+                        && self.upscaled_fits(device, picture.dimensions, native) =>
+                {
+                    // The picture is uploaded to a bind of its own, which
+                    // then takes the waiting bind's place.
+                    let levels = UploadLevels::upscaled(&picture, native);
+                    let Ok(fresh) =
+                        self.upload_kind(device, queue, &levels, address, SamplerKind::Console)
+                    else {
+                        continue;
+                    };
+                    self.binds.swap(index, fresh);
+                    self.binds[fresh] = None;
+                    self.bind_pixels[fresh] = 0;
+                    if let Some(extra) = self.upscaled_extra.remove(&fresh) {
+                        self.upscaled_extra.insert(index, extra);
+                    }
+                    let extent = self
+                        .alpha_uploads
+                        .as_mut()
+                        .and_then(|uploads| uploads.remove(&fresh));
+                    self.record_alpha_upload(index, extent);
+                }
+                decode::Loose::Ready(_) => {}
+            }
+        }
+    }
+
     pub fn resolve_particle(
         &mut self,
         device: &wgpu::Device,
@@ -1286,6 +1723,7 @@ impl MaterialLibrary {
             csa,
             address,
         } = request;
+        self.take_loose_pictures(device, queue);
         let key = (digest.to_owned(), fis_offset, csa, self.filtering);
         if let Some(&index) = self.particle_cache.get(&key) {
             if let Some(timing) = &mut self.timing {
@@ -1307,7 +1745,7 @@ impl MaterialLibrary {
                     .ok_or_else(|| io::Error::other("decoded texture pixel budget exceeded"))?;
                 let started = self.timing.map(|_| Instant::now());
                 // Particle images keep the GS-exact sampler in every mode.
-                let index = self.upload_console(device, queue, &image, address)?;
+                let index = self.upload_loose(device, queue, &image, address)?;
                 if let (Some(timing), Some(started)) = (&mut self.timing, started) {
                     timing.upload += started.elapsed();
                 }
@@ -1341,6 +1779,7 @@ impl MaterialLibrary {
         queue: &wgpu::Queue,
         request: ParticleImageRequest<'_>,
     ) -> io::Result<usize> {
+        self.take_loose_pictures(device, queue);
         let key = (
             request.digest.to_owned(),
             request.fis_offset,
@@ -1367,7 +1806,7 @@ impl MaterialLibrary {
             .remaining_pixels
             .checked_sub(image.pixels.len())
             .ok_or_else(|| io::Error::other("decoded tail texture pixel budget exceeded"))?;
-        let index = self.upload_console(device, queue, &image, request.address)?;
+        let index = self.upload_loose(device, queue, &image, request.address)?;
         self.remaining_pixels = remaining;
         self.decoded += 1;
         self.particle_cache.insert(key, index);
@@ -1406,18 +1845,30 @@ impl MaterialLibrary {
         if counters == surface.counters {
             return Ok(false);
         }
-        let mut image = fis::RgbaImage::clone(&surface.pristine);
-        for scroll in &scrolls {
-            lycoris_render::map_material::scroll_image(&mut image, scroll)?;
-        }
-        let mut levels = vec![(image.dimensions[0], image.dimensions[1], image.pixels)];
-        if self.filtering.generates_mips() {
-            let mips = decode::box_mip_chain(surface.pristine.dimensions, &levels[0].2)?;
-            levels.extend(
-                mips.into_iter()
-                    .map(|mip| (mip.width, mip.height, mip.pixels)),
-            );
-        }
+        // The texture has a chain under a mipmapped mode, and always when
+        // its picture is an upscaled one.
+        let levels = if surface.scale > 1 {
+            scroll_chain(
+                &surface.pristine,
+                &surface.pristine_mips,
+                &scrolls,
+                surface.scale,
+            )?
+        } else {
+            let mut image = fis::RgbaImage::clone(&surface.pristine);
+            for scroll in &scrolls {
+                scroll_scaled(&mut image, scroll, surface.scale)?;
+            }
+            let mut levels = vec![(image.dimensions[0], image.dimensions[1], image.pixels)];
+            if surface.texture.mip_level_count() > 1 {
+                let mips = decode::box_mip_chain(surface.pristine.dimensions, &levels[0].2)?;
+                levels.extend(
+                    mips.into_iter()
+                        .map(|mip| (mip.width, mip.height, mip.pixels)),
+                );
+            }
+            levels
+        };
         for (level, (width, height, pixels)) in levels.into_iter().enumerate() {
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -1564,14 +2015,60 @@ impl MaterialLibrary {
             )
             .map_err(io::Error::other)?
         };
+        // The upscaled picture of this image, while it fits: a frame's is
+        // the one its source took in as it was prepared, and the material's
+        // own image is the prepared picture with this decode's palette
+        // carried onto it.
+        let native_pixels = image.pixels.len();
+        // A frame's picture drawn as it stands is shared, not copied, and
+        // binds the texture its first upload made.
+        let mut shown_frame = None;
+        let upscaled = if let Some(payload) = animation.texture {
+            let frame = prepared
+                .and_then(|prepared| prepared.frame(payload, request.reference[1]))
+                .filter(|frame| frame.enlarges(image.dimensions))
+                .filter(|frame| self.upscaled_fits(device, frame.dimensions, native_pixels));
+            match frame {
+                Some(frame) if animation.scrolls.is_empty() => {
+                    shown_frame = Some(frame);
+                    None
+                }
+                // A scrolled frame's chain is built from what is drawn.
+                Some(frame) => Some(fis::RgbaImage {
+                    dimensions: frame.dimensions,
+                    pixels: frame.pixels.to_vec(),
+                    alpha: image.alpha,
+                }),
+                None => None,
+            }
+        } else {
+            prepared
+                .and_then(|prepared| {
+                    prepared.carry(request.segment_index, request.reference, &image)
+                })
+                .filter(|big| self.upscaled_fits(device, big.dimensions, native_pixels))
+        };
+        let mut scale = 1;
+        if let Some(big) = upscaled {
+            scale = big.dimensions[0] / image.dimensions[0].max(1);
+            image = big;
+        }
         let has_camera_scroll = animation
             .scrolls
             .iter()
             .any(|scroll| scroll.record.mode == 2);
         let pristine = has_camera_scroll.then(|| image.clone());
         for scroll in &animation.scrolls {
-            lycoris_render::map_material::scroll_image(&mut image, scroll)?;
+            scroll_scaled(&mut image, scroll, scale)?;
         }
+        // The texels drawn.
+        let (dimensions, pixels) = match shown_frame {
+            Some(frame) => {
+                scale = frame.dimensions[0] / image.dimensions[0].max(1);
+                (frame.dimensions, Arc::clone(&frame.pixels))
+            }
+            None => (image.dimensions, Arc::new(image.pixels)),
+        };
 
         if !has_camera_scroll
             && let Some((_, existing)) = replaceable.iter().find(|(_, index)| {
@@ -1579,7 +2076,7 @@ impl MaterialLibrary {
                     && self
                         .palette_pixels
                         .get(index)
-                        .is_some_and(|pixels| **pixels == image.pixels)
+                        .is_some_and(|held| Arc::ptr_eq(held, &pixels) || **held == *pixels)
             })
         {
             let existing = *existing;
@@ -1607,7 +2104,20 @@ impl MaterialLibrary {
         }
         // Allocate before retiring old bindings, so failed upload leaves the
         // selected picture valid. The refund above is charged exactly once.
-        let index = self.upload(device, queue, &image, request.address)?;
+        let levels = UploadLevels {
+            dimensions,
+            pixels: &pixels,
+            mips: shown_frame.map(|frame| frame.mips.as_slice()),
+            staged: shown_frame.map(|frame| &frame.staged),
+            native_pixels: (scale > 1).then_some(native_pixels),
+        };
+        let index = self.upload_kind(
+            device,
+            queue,
+            &levels,
+            request.address,
+            SamplerKind::Filtered,
+        )?;
         for (held, retired) in &replaceable {
             self.animated.remove(held);
             self.binds[*retired] = None;
@@ -1616,18 +2126,27 @@ impl MaterialLibrary {
             self.palette_pixels.remove(retired);
             self.camera_scroll.borrow_mut().remove(retired);
         }
-        let image_pixels = image.pixels.len();
-        self.palette_pixels.insert(index, Arc::new(image.pixels));
+        let image_pixels = native_pixels;
+        self.palette_pixels.insert(index, pixels);
         if let Some(pristine) = pristine {
             let texture = self
                 .last_uploaded_texture
                 .as_ref()
                 .ok_or_else(|| io::Error::other("camera scroll upload retained no GPU image"))?
                 .clone();
+            // An upscaled picture's chain is moved with it as it scrolls,
+            // so it is built once, here.
+            let pristine_mips = if scale > 1 && texture.mip_level_count() > 1 {
+                decode::box_mip_chain(pristine.dimensions, &pristine.pixels)?
+            } else {
+                Vec::new()
+            };
             self.camera_scroll.borrow_mut().insert(
                 index,
                 CameraScrollSurface {
+                    scale,
                     texture,
+                    pristine_mips: Arc::new(pristine_mips),
                     pristine: Arc::new(pristine),
                     scrolls: animation.scrolls.clone(),
                     counters: animation
@@ -1755,7 +2274,10 @@ impl MaterialLibrary {
         }
         let started = self.timing.map(|_| Instant::now());
         // Share immutable prepared pixels; every live owner still receives its
-        // own texture/bind and is charged its own original GPU pixel allowance.
+        // own bind and is charged its own original GPU pixel allowance. Its
+        // texture is its own too, but for an upscaled picture, whose owners
+        // share the one texture its first upload makes: nothing writes to a
+        // prepared picture's texture after that upload.
         // Loader preparation decodes at the authored morph parameter, which is
         // the right image only while nothing has changed the live one; a live
         // set decodes here instead. `PreparedMaterials` is never re-prepared, so the
@@ -1773,18 +2295,58 @@ impl MaterialLibrary {
                 (owner, segment_index),
             );
         let planes = prepared.and_then(|prepared| prepared.indices(segment_index, reference));
+        // Under a live palette the image is decoded afresh at its own size;
+        // where an upscaled picture took its place, the palette change is
+        // carried onto that picture.
+        let upscaled = prepared.filter(|_| live);
         let prepared = prepared.filter(|_| !live);
         let decoded = match prepared.and_then(|prepared| prepared.get(segment_index, reference)) {
             Some(decode::PreparedImage::Decoded(texture))
-                if texture.pixels.len() <= self.remaining_pixels =>
+                if texture
+                    .native()
+                    .map_or(texture.pixels.len(), |(_, original)| original.len())
+                    <= self.remaining_pixels =>
             {
-                self.remaining_pixels -= texture.pixels.len();
-                Ok((
-                    texture.dimensions,
-                    texture.alpha,
-                    Arc::clone(&texture.pixels),
-                    texture.mips.as_deref(),
-                ))
+                match texture.native() {
+                    // An upscaled picture that fits. It alone is staged and
+                    // shares the texture its first upload makes.
+                    Some((_, original))
+                        if self.upscaled_fits(device, texture.dimensions, original.len()) =>
+                    {
+                        self.remaining_pixels -= original.len();
+                        Ok((
+                            texture.dimensions,
+                            texture.alpha,
+                            Arc::clone(&texture.pixels),
+                            texture.mips.as_deref(),
+                            Some(&texture.staged),
+                            Some(original.len()),
+                        ))
+                    }
+                    // One that does not: the image as the disc has it.
+                    Some((dimensions, original)) => {
+                        self.remaining_pixels -= original.len();
+                        Ok((
+                            dimensions,
+                            texture.alpha,
+                            Arc::clone(original),
+                            None,
+                            None,
+                            None,
+                        ))
+                    }
+                    None => {
+                        self.remaining_pixels -= texture.pixels.len();
+                        Ok((
+                            texture.dimensions,
+                            texture.alpha,
+                            Arc::clone(&texture.pixels),
+                            texture.mips.as_deref(),
+                            None,
+                            None,
+                        ))
+                    }
+                }
             }
             found => {
                 if let Some(timing) = &mut self.timing {
@@ -1809,7 +2371,22 @@ impl MaterialLibrary {
                     &record_morph,
                     planes,
                 )
-                .map(|image| (image.dimensions, image.alpha, Arc::new(image.pixels), None))
+                .map(|image| {
+                    let native = image.pixels.len();
+                    let big = upscaled
+                        .and_then(|prepared| prepared.carry(segment_index, reference, &image))
+                        .filter(|big| self.upscaled_fits(device, big.dimensions, native));
+                    let charged = big.as_ref().map(|_| native);
+                    let image = big.unwrap_or(image);
+                    (
+                        image.dimensions,
+                        image.alpha,
+                        Arc::new(image.pixels),
+                        None,
+                        None,
+                        charged,
+                    )
+                })
             }
         };
         if let (Some(timing), Some(started)) = (&mut self.timing, started) {
@@ -1817,7 +2394,7 @@ impl MaterialLibrary {
             timing.misses += 1;
         }
         let index = match decoded {
-            Ok((dimensions, alpha, pixels, mips)) => {
+            Ok((dimensions, alpha, pixels, mips, staged, native_pixels)) => {
                 if let Some((old_key, old_index)) = &prior_palette
                     && self
                         .palette_pixels
@@ -1834,6 +2411,8 @@ impl MaterialLibrary {
                     dimensions,
                     pixels: &pixels,
                     mips,
+                    staged,
+                    native_pixels,
                 };
                 let index =
                     self.upload_kind(device, queue, &levels, address, SamplerKind::Filtered)?;
@@ -2091,9 +2670,15 @@ impl MaterialLibrary {
 
         // A chain built ahead of time is written as it stands; anything else
         // is built here from level 0.
+        let upscaled = image.native_pixels.is_some();
+        let kind = if upscaled {
+            SamplerKind::Upscaled
+        } else {
+            kind
+        };
         let built;
         let mips: &[decode::MipLevel] =
-            if kind == SamplerKind::Filtered && self.filtering.generates_mips() {
+            if upscaled || (kind == SamplerKind::Filtered && self.filtering.generates_mips()) {
                 match image
                     .mips
                     .filter(|mips| decode::mip_chain_fits(image.dimensions, mips))
@@ -2116,61 +2701,109 @@ impl MaterialLibrary {
             .ok()
             .and_then(|levels| levels.checked_add(1))
             .ok_or_else(|| io::Error::other("mip chain is longer than a texture can hold"))?;
-        let gpu = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("decoded FIS image"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        queue.write_texture(
-            gpu.as_image_copy(),
-            image.pixels.as_flattened(),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(width * 4),
-                rows_per_image: Some(height),
-            },
-            wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.uploaded_texels = self.uploaded_texels.saturating_add(image.pixels.len());
-        for (level, mip) in mips.iter().enumerate() {
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &gpu,
-                    mip_level: u32::try_from(level)
-                        .ok()
-                        .and_then(|level| level.checked_add(1))
-                        .ok_or_else(|| io::Error::other("mip level index overflows"))?,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                mip.pixels.as_flattened(),
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(mip.width * 4),
-                    rows_per_image: Some(mip.height),
-                },
-                wgpu::Extent3d {
-                    width: mip.width,
-                    height: mip.height,
+        // What the picture already has for the GPU: the texture an earlier
+        // upload of these same texels made, which is bound again as it is, or
+        // its texels staged ahead of time, which the GPU copies. Anything
+        // else found there is of no further use.
+        let mut slot = image.staged.and_then(|slot| slot.lock().ok());
+        let create = || {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("decoded FIS image"),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
                     depth_or_array_layers: 1,
                 },
-            );
-            self.uploaded_texels = self.uploaded_texels.saturating_add(mip.pixels.len());
-            self.mip_texels = self.mip_texels.saturating_add(mip.pixels.len());
+                mip_level_count,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let (gpu, sent) = match slot.as_mut().and_then(|slot| slot.take()) {
+            Some(ReadyPicture::Uploaded {
+                device: owner,
+                texture,
+            }) if owner == *device
+                && [texture.width(), texture.height()] == image.dimensions
+                && texture.mip_level_count() == mip_level_count =>
+            {
+                // Its texels are already there.
+                (texture, false)
+            }
+            Some(ReadyPicture::Staged(staged)) if staged.fits(device, image.dimensions, mips) => {
+                let gpu = create();
+                let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("staged upscaled picture"),
+                });
+                staged.copy_into(&mut encoder, &gpu, mips.len());
+                // Submitted here, so the copy precedes every draw of the
+                // texture whichever pass comes to it first.
+                queue.submit([encoder.finish()]);
+                (gpu, true)
+            }
+            _ => {
+                let gpu = create();
+                queue.write_texture(
+                    gpu.as_image_copy(),
+                    image.pixels.as_flattened(),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(width * 4),
+                        rows_per_image: Some(height),
+                    },
+                    wgpu::Extent3d {
+                        width,
+                        height,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                for (level, mip) in mips.iter().enumerate() {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &gpu,
+                            mip_level: u32::try_from(level)
+                                .ok()
+                                .and_then(|level| level.checked_add(1))
+                                .ok_or_else(|| io::Error::other("mip level index overflows"))?,
+                            origin: wgpu::Origin3d::ZERO,
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        mip.pixels.as_flattened(),
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(mip.width * 4),
+                            rows_per_image: Some(mip.height),
+                        },
+                        wgpu::Extent3d {
+                            width: mip.width,
+                            height: mip.height,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                (gpu, true)
+            }
+        };
+        if sent {
+            let mip_texels: usize = mips.iter().map(|mip| mip.pixels.len()).sum();
+            self.uploaded_texels = self
+                .uploaded_texels
+                .saturating_add(image.pixels.len())
+                .saturating_add(mip_texels);
+            self.mip_texels = self.mip_texels.saturating_add(mip_texels);
         }
+        // Kept for the picture's later uploads only now, with every level of
+        // the texture written.
+        if let Some(slot) = slot.as_mut() {
+            **slot = Some(ReadyPicture::Uploaded {
+                device: device.clone(),
+                texture: gpu.clone(),
+            });
+        }
+        drop(slot);
         self.last_uploaded_texture = Some(gpu.clone());
         let sampler = self
             .samplers
@@ -2192,12 +2825,20 @@ impl MaterialLibrary {
                 },
             ],
         });
+        // A bind is charged as the image it stands for; an upscaled
+        // picture's further pixels are held against their own allowance.
+        let charged = image.native_pixels.unwrap_or(image.pixels.len());
+        let extra = image.pixels.len().saturating_sub(charged);
         if let Some(index) = self.binds.iter().position(Option::is_none) {
             if let (Some(slot), Some(pixels)) =
                 (self.binds.get_mut(index), self.bind_pixels.get_mut(index))
             {
                 *slot = Some(bind);
-                *pixels = image.pixels.len();
+                *pixels = charged;
+                self.upscaled_extra.remove(&index);
+                if upscaled {
+                    self.upscaled_extra.insert(index, extra);
+                }
                 self.camera_scroll.borrow_mut().remove(&index);
                 self.record_alpha_upload(index, alpha_extent);
                 return Ok(index);
@@ -2209,8 +2850,11 @@ impl MaterialLibrary {
         self.binds.try_reserve(1).map_err(io::Error::other)?;
         self.bind_pixels.try_reserve(1).map_err(io::Error::other)?;
         self.binds.push(Some(bind));
-        self.bind_pixels.push(image.pixels.len());
+        self.bind_pixels.push(charged);
         let index = self.binds.len() - 1;
+        if upscaled {
+            self.upscaled_extra.insert(index, extra);
+        }
         self.record_alpha_upload(index, alpha_extent);
         Ok(index)
     }

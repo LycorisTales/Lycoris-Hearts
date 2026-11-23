@@ -4,7 +4,9 @@
 
 #[allow(unsafe_code)]
 pub mod audio_session;
+pub mod capacity;
 pub mod console;
+pub mod disk;
 #[cfg(target_os = "ios")]
 pub mod haptics;
 #[cfg(target_os = "ios")]

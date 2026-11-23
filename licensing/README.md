@@ -1,15 +1,16 @@
 # Third-party notice inventory
 
-The Play! adaptation, vendored wgpu-hal, Cargo
-dependencies, bundled dependency fonts, and Rust standard library retain their
-own licenses.
+The Play! adaptation, the Real-ESRGAN upscaling model
+(see [`real-esrgan/README.md`](real-esrgan/README.md)), vendored wgpu-hal,
+Cargo dependencies, bundled dependency fonts, and Rust standard library retain
+their own licenses.
 
 The app icon art (`platform/icons/`, and the `platform/windows/lycoris.ico`
 built from it) and the startup splash image
 (`crates/lycoris-app/assets/startup-splash.jpg`) are CC0 1.0.
 
 [`THIRD_PARTY_LICENSES.md`](../THIRD_PARTY_LICENSES.md) at the project root
-contains the collected full Cargo and Play! license texts with a
+contains the collected full Cargo, Play! and Real-ESRGAN license texts with a
 package-to-text index. Duplicate texts are printed once and referenced by
 SHA-256. [`dependencies.json`](dependencies.json) records the versions,
 declared terms, source notice names, text hashes, and coverage. Keep

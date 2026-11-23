@@ -4,6 +4,37 @@ use lycoris_formats::font::GlyphSlot;
 use lycoris_render::overlay::{PlaneRect, TextureRef};
 
 #[test]
+fn a_full_atlas_cache_drops_the_least_recently_used_runs_only() {
+    let key = |first| AtlasCacheKey {
+        tiles: [0; 32],
+        page: 0,
+        half: 0,
+        bank: 0,
+        first,
+        count: 1,
+        palette: [[0; 4]; font::BANK_ENTRIES],
+        source: AtlasSource::GameRun { fields: true },
+    };
+    let image = OverlayImage {
+        key: TextureKey { id: 1, revision: 1 },
+        dimensions: [10, 10],
+        pixels: vec![[0; 4]; 100].into(),
+        sdf: None,
+    };
+    let mut cache = AtlasCache::default();
+    for first in 0..4 {
+        cache.insert(key(first), &image, 400);
+    }
+    // The first run is asked for again, so the second is the oldest.
+    assert!(cache.get(&key(0)).is_some());
+    cache.insert(key(4), &image, 400);
+    assert!(cache.get(&key(0)).is_some(), "a run in use stays");
+    assert!(cache.get(&key(4)).is_some());
+    assert!(cache.get(&key(1)).is_none(), "the oldest run goes");
+    assert!(cache.texels <= 400);
+}
+
+#[test]
 fn a_synthetic_page_places_glyphs_on_create_sprts_own_boxes() -> io::Result<()> {
     let stream: Vec<u8> = vec![
         0x04, 0x20, 0xb2, 0xff, 0xbe, 0x00, // 04 20 absolute (-78, 190)

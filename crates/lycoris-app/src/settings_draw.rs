@@ -59,6 +59,8 @@ pub(crate) struct SettingsArtwork {
     /// The text atlas being built off the frame: the Smooth font's cells take
     /// longer to draw than a frame lasts.
     text_build: Option<std::thread::JoinHandle<BitmapTextImage>>,
+    /// Whether the text was drawn for upscaled textures.
+    text_sharp: bool,
     /// The disc's character roster, for [`ScreenText::Name`].
     roster: Option<lycoris_session_assets::item_window::CharaNameWords>,
     surface: Option<SaveLoadSurface>,
@@ -140,6 +142,7 @@ impl SettingsArtwork {
             layout,
             text: None,
             text_build: None,
+            text_sharp: false,
             roster,
             surface: None,
             room,
@@ -167,6 +170,15 @@ impl SettingsArtwork {
     /// Starts building the text atlas on a worker unless it exists or is
     /// on its way, so the first page that draws text finds it ready.
     fn prepare_text(&mut self) {
+        // Upscaled textures were turned on or off since the text was drawn:
+        // it is drawn again, from the other kind of glyph.
+        let sharp = crate::upscaled::active().is_some();
+        if sharp != self.text_sharp {
+            self.text_sharp = sharp;
+            self.text = None;
+            self.text_build = None;
+            self.text_images.clear();
+        }
         if self.text.is_some() || self.text_build.is_some() {
             return;
         }
@@ -980,6 +992,12 @@ impl BitmapText {
                 Ok(text) => return text,
                 Err(error) => eprintln!("settings.text-font: Smooth text unavailable: {error}"),
             }
+        } else if !font.fixed_pitch() && crate::upscaled::active().is_some() {
+            // With upscaled textures the disc's own glyphs are redrawn sharp.
+            match Self::build_fields(font) {
+                Ok(text) => return text,
+                Err(error) => eprintln!("settings.text-font: sharp text unavailable: {error}"),
+            }
         }
         let mut pixels = vec![egui::Color32::TRANSPARENT; 512 * 192];
         let mut glyphs = BTreeMap::new();
@@ -1090,12 +1108,82 @@ impl BitmapText {
         raster: &crate::live_message::GlyphRaster<'_>,
     ) -> io::Result<BitmapTextImage> {
         use lycoris_render::font_glyphs::{AtlasRequest, CellFormat, font_page_atlas_scaled};
+        Self::build_cells(
+            font,
+            raster.cell_scale,
+            "native-settings-smooth-latin",
+            |tiles, clut, bank, index| {
+                let request = AtlasRequest {
+                    bank,
+                    first: index,
+                    count: 1,
+                    columns: 1,
+                    key: TextureKey { id: 0, revision: 0 },
+                    cell_scale: raster.cell_scale,
+                    format: CellFormat::Colour,
+                };
+                // Locked per glyph: the game's own text shares this font.
+                let mut outline = raster
+                    .font
+                    .lock()
+                    .map_err(|_| io::Error::other("the Smooth font's lock was poisoned"))?;
+                let (cell, _) = font_page_atlas_scaled(tiles, clut, &request, Some(&mut outline))?;
+                Ok(cell.pixels.to_vec())
+            },
+        )
+    }
+    /// The same layout with the disc's own glyphs redrawn from their
+    /// distance fields, as the game's text is with upscaled textures. A tile
+    /// with no fill keeps its texels, enlarged.
+    fn build_fields(font: &Font) -> io::Result<BitmapTextImage> {
+        use lycoris_render::font_glyphs::{BankPalette, tile_colour_cell};
+        /// Texels per cell unit: the settings text is drawn large.
+        const SCALE: [u32; 2] = [4, 8];
+        Self::build_cells(
+            font,
+            SCALE,
+            "native-settings-sharp-latin",
+            |tiles, clut, bank, index| {
+                let palette = BankPalette::from_clut(clut, bank)?;
+                if let Some(cell) = tiles
+                    .tile(index)
+                    .and_then(|tile| tile_colour_cell(tile, SCALE, palette))
+                {
+                    return Ok(cell);
+                }
+                let tile = tiles.image(
+                    index,
+                    clut,
+                    bank,
+                    lycoris_formats::fis::AlphaScale::GsStored,
+                )?;
+                let (across, down) = (SCALE[0] as usize, SCALE[1] as usize);
+                Ok((0..32 * down)
+                    .flat_map(|y| (0..32 * across).map(move |x| (x / across, y / down)))
+                    .map(|(x, y)| tile.pixels[y * 32 + x])
+                    .collect())
+            },
+        )
+    }
+    /// The English path's layout with one cell a glyph from `cell_of`, which
+    /// is given the glyph's page, the font's colours, its bank and its tile.
+    fn build_cells(
+        font: &Font,
+        cell_scale: [u32; 2],
+        name: &'static str,
+        cell_of: impl Fn(
+            &lycoris_formats::font::TilePage,
+            &lycoris_formats::font::Clut,
+            usize,
+            usize,
+        ) -> io::Result<Vec<[u8; 4]>>,
+    ) -> io::Result<BitmapTextImage> {
         const COLUMNS: usize = 16;
         const ROWS: usize = 6;
         let clut = font
             .clut()
             .ok_or_else(|| io::Error::other("the source font carries no CLUT"))?;
-        let [across, down] = raster.cell_scale;
+        let [across, down] = cell_scale;
         let (cell_w, cell_h) = (32 * across as usize, 32 * down as usize);
         let (width, height) = (COLUMNS * cell_w, ROWS * cell_h);
         let mut pixels = vec![egui::Color32::TRANSPARENT; width * height];
@@ -1110,35 +1198,20 @@ impl BitmapText {
             let Some(tiles) = font.page(slot.page, slot.half) else {
                 continue;
             };
-            let request = AtlasRequest {
-                bank: lycoris_formats::font::glyph_clut_bank(
-                    slot,
-                    crate::item_window_draw::camp_text_bank(),
-                ),
-                first: slot.index,
-                count: 1,
-                columns: 1,
-                key: TextureKey { id: 0, revision: 0 },
-                cell_scale: raster.cell_scale,
-                format: CellFormat::Colour,
-            };
-            // Locked per glyph: the game's own text shares this font.
-            let (cell, _) = {
-                let mut outline = raster
-                    .font
-                    .lock()
-                    .map_err(|_| io::Error::other("the Smooth font's lock was poisoned"))?;
-                font_page_atlas_scaled(tiles, clut, &request, Some(&mut outline))?
-            };
-            if cell.dimensions != [cell_w as u32, cell_h as u32] {
-                return Err(io::Error::other("a Smooth glyph cell has the wrong size"));
+            let bank = lycoris_formats::font::glyph_clut_bank(
+                slot,
+                crate::item_window_draw::camp_text_bank(),
+            );
+            let cell = cell_of(tiles, clut, bank, slot.index)?;
+            if cell.len() != cell_w * cell_h {
+                return Err(io::Error::other("a glyph cell has the wrong size"));
             }
             let mut ink = [cell_w, cell_h, 0, 0];
             let left = index % COLUMNS * cell_w;
             let top = index / COLUMNS * cell_h;
             for y in 0..cell_h {
                 for x in 0..cell_w {
-                    let [r, g, b, a] = cell.pixels[y * cell_w + x];
+                    let [r, g, b, a] = cell[y * cell_w + x];
                     // GS alpha: 0x80 is opaque.
                     let alpha = (u16::from(a) * 255 / 128).min(255) as u8;
                     if alpha != 0 {
@@ -1188,7 +1261,7 @@ impl BitmapText {
             );
         }
         Ok(BitmapTextImage {
-            name: "native-settings-smooth-latin",
+            name,
             size: [width, height],
             pixels,
             glyphs,

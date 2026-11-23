@@ -338,6 +338,29 @@ impl VoiceShortcut {
 /// Rows of the Custom Voices window above the cast: the shortcuts.
 pub(crate) const VOICE_CUSTOM_SHORTCUTS: usize = VoiceShortcut::ALL.len();
 
+/// What an Upscaled Textures row asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpscaledChange {
+    On,
+    Off,
+    Rebuild,
+    Remove,
+}
+
+impl UpscaledChange {
+    /// Whether the change loads the loaded game again: every change to what
+    /// it draws its textures from does, and a rebuild always.
+    pub(crate) fn restarts(self, loaded: bool) -> bool {
+        let drawn = crate::upscaled::active().is_some();
+        loaded
+            && match self {
+                Self::On => !drawn,
+                Self::Off | Self::Remove => drawn,
+                Self::Rebuild => true,
+            }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OptionId {
     Screen,
@@ -347,6 +370,11 @@ pub(crate) enum OptionId {
     Resolution,
     AntiAliasing,
     TextureQuality,
+    /// The textures upscaled for the loaded game: on, off, made again or
+    /// removed.
+    UpscaledTextures,
+    /// A change to them that restarts the loaded game: restart, or cancel.
+    UpscaledRestart(UpscaledChange),
     DepthOfField,
     BlackBars,
     SoundMode,
@@ -396,6 +424,8 @@ impl OptionId {
             Self::Resolution => "resolution.title",
             Self::AntiAliasing => "anti_aliasing.title",
             Self::TextureQuality => "texture_quality.title",
+            Self::UpscaledTextures => "upscaled_textures.title",
+            Self::UpscaledRestart(_) => "upscaled_restart.title",
             Self::DepthOfField => "depth_of_field.title",
             Self::BlackBars => "black_bars.title",
             Self::SoundMode => "sound_mode.title",
@@ -463,6 +493,7 @@ pub(crate) fn category_rows(
             OptionId::Resolution,
             OptionId::AntiAliasing,
             OptionId::TextureQuality,
+            OptionId::UpscaledTextures,
             OptionId::DepthOfField,
             OptionId::BlackBars,
         ]
@@ -929,6 +960,52 @@ pub(crate) fn option_window(
             TEXTURE_QUALITY.iter().position(|(_, filter, filtering)| {
                 *filter == app.texture_filter && *filtering == app.texture_filtering
             }),
+        ),
+        OptionId::UpscaledTextures => {
+            // Making the cache again or removing it needs a loaded game:
+            // the cache is the game's own.
+            let command = |key: &str, action: RowAction| {
+                let row = OptionRow::keyed_command(key, action);
+                if context.source.is_some() {
+                    row
+                } else {
+                    row.disabled(Some("upscaled_textures.unavailable_help"))
+                }
+            };
+            // On prepares the loaded game, so it needs one. On, with a game
+            // loaded that still draws its own textures: its pictures are not
+            // prepared, and the row says so.
+            let mut on = OptionRow::keyed("upscaled_textures.on");
+            if context.source.is_none() {
+                on = on.disabled(Some("upscaled_textures.unavailable_help"));
+            } else if app.upscaled_textures.enabled() && crate::upscaled::active().is_none() {
+                on.comment = words::screen("upscaled_textures.on_unprepared_help");
+            }
+            (
+                vec![
+                    on,
+                    OptionRow::keyed("upscaled_textures.off"),
+                    command(
+                        "upscaled_textures.rebuild",
+                        RowAction::Upscaled(UpscaledChange::Rebuild),
+                    ),
+                    command(
+                        "upscaled_textures.remove",
+                        RowAction::Upscaled(UpscaledChange::Remove),
+                    ),
+                ],
+                on_off(app.upscaled_textures.enabled()),
+            )
+        }
+        OptionId::UpscaledRestart(change) => (
+            vec![
+                OptionRow::keyed_command(
+                    "upscaled_restart.restart",
+                    RowAction::ConfirmUpscaled(change),
+                ),
+                OptionRow::keyed_command("upscaled_restart.keep", RowAction::KeepPlaying),
+            ],
+            None,
         ),
         OptionId::DepthOfField => (
             vec![
@@ -1533,6 +1610,20 @@ pub(crate) fn choose(
                 edit(SettingId::TextureSampling);
             }
         }
+        OptionId::UpscaledTextures => {
+            let (change, value) = if index == 0 {
+                (UpscaledChange::On, crate::config::UpscaledTextures::On)
+            } else {
+                (UpscaledChange::Off, crate::config::UpscaledTextures::Off)
+            };
+            // A change that restarts the loaded game is confirmed first.
+            if change.restarts(context.source.is_some()) {
+                open = Some(OptionId::UpscaledRestart(change));
+            } else {
+                app.upscaled_textures = value;
+                edit(SettingId::UpscaledTextures);
+            }
+        }
         OptionId::DepthOfField => {
             app.depth_of_field = if index == 0 {
                 crate::config::DepthOfFieldSetting::On
@@ -1669,6 +1760,7 @@ pub(crate) fn choose(
         | OptionId::StickDeadzone
         | OptionId::ChangeGame
         | OptionId::RestoreDefaults
+        | OptionId::UpscaledRestart(_)
         | OptionId::Mods
         | OptionId::ModsRestart
         | OptionId::VoiceCustom
