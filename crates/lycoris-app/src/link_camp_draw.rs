@@ -5,13 +5,22 @@ use crate::{
 };
 use lycoris_core::GameBuild;
 use lycoris_engine::message::packet::MessagePacket;
-use lycoris_engine::{message::window_link::LinkStage, world::game_mode::CampMenu};
+use lycoris_engine::{
+    message::window_link::{self, LinkStage},
+    world::game_mode::CampMenu,
+};
 use lycoris_formats::{font::Font, paf, source::AssetSource};
 use lycoris_render::{
     overlay::{OverlayImage, OverlayItem},
     view,
 };
 use std::io;
+
+/// Archive-5 members the Link windows set up and play.
+const MEMBERS: [u16; 30] = [
+    6, 8, 524, 550, 552, 556, 558, 560, 562, 564, 566, 568, 570, 572, 574, 576, 578, 580, 582, 584,
+    586, 588, 590, 592, 594, 596, 614, 616, 618, 620,
+];
 
 pub struct LinkCampPage {
     members: std::collections::BTreeMap<u16, paf::Paf>,
@@ -25,12 +34,9 @@ impl LinkCampPage {
             .ok_or_else(|| io::Error::other("camp Link archive 5 absent"))?;
         let limits = paf::Limits::default();
         let mut members = std::collections::BTreeMap::new();
-        for id in [
-            6, 8, 524, 550, 552, 556, 558, 562, 564, 568, 570, 574, 578, 580, 582, 584, 586, 588,
-            590, 592, 594, 596,
-        ] {
-            if let Some(member) = archive.member(id, &limits)? {
-                members.insert(id as u16, member);
+        for id in MEMBERS {
+            if let Some(member) = archive.member(usize::from(id), &limits)? {
+                members.insert(id, member);
             }
         }
         let rmf = crate::camp_dynamic_draw::read_other_data_member(source, 1, 7)?;
@@ -71,10 +77,7 @@ impl LinkCampPage {
         let labels = labels
             .try_into()
             .map_err(|_| io::Error::other("camp Link requires five labels"))?;
-        for id in [
-            6, 8, 524, 550, 552, 556, 558, 562, 564, 568, 570, 574, 578, 580, 582, 584, 586, 588,
-            590, 592, 594, 596,
-        ] {
+        for id in MEMBERS {
             if !members.contains_key(&id) {
                 return Err(io::Error::other(format!("camp Link member {id} absent")));
             }
@@ -107,39 +110,57 @@ pub fn draw(
     use lycoris_engine::world::game_mode::CampPage;
 
     let working = menu.page == CampPage::Link;
-    if !menu.active
-        || menu.child_owns_screen()
-        || !(working || (menu.page == CampPage::Top && menu.selection == 3))
-    {
+    if !menu.active || menu.child_owns_screen() {
         return Ok(0);
     }
     let Some(link) = menu.link.as_ref() else {
         return Ok(0);
     };
+    // Deleted windows keep drawing their exits over whatever page follows.
+    let closing = link.closing_clock();
+    if !(working || closing.is_some() || (menu.page == CampPage::Top && menu.selection == 3)) {
+        return Ok(0);
+    }
     let before = items.len();
     let mut sequence = 0x19000;
     // The Link windows' messages as the engine's text pool left them
     // (object n is index n - 1 here).
     use lycoris_engine::world::game_mode::CampWindowKey;
     let pooled = |key: CampWindowKey, index: usize| menu.text.message(key, index + 1);
-    let mut plate = page.member(550)?.clone();
-    replay_paf_animation(&mut plate, page.member(552)?, link.base_clock());
-    camp_menu_draw::emit_source_member(
-        items,
-        images,
-        textures,
-        &plate,
-        550,
-        &mut sequence,
-        50,
-        [0, 0],
-        mode,
-        &[],
-        &[],
-        diagnostics,
-    )?;
+    // A window's pose: its entry, then the working PAF it shows, then its exit
+    // from the settled pose once deleted.
+    let entry_clock = if closing.is_some() {
+        f32::MAX
+    } else {
+        link.base_clock()
+    };
+    // The plate window has no exit: deleting it removes it at once.
+    if closing.is_none() {
+        let mut plate = page.member(550)?.clone();
+        replay_paf_animation(&mut plate, page.member(552)?, link.base_clock());
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            &plate,
+            550,
+            &mut sequence,
+            50,
+            [0, 0],
+            mode,
+            &[],
+            &[],
+            diagnostics,
+        )?;
+    }
     let mut navi = page.member(556)?.clone();
-    replay_paf_animation(&mut navi, page.member(558)?, link.base_clock());
+    replay_paf_animation(&mut navi, page.member(558)?, entry_clock);
+    if let Some(work) = link.navi_working_paf() {
+        replay_paf_animation(&mut navi, page.member(work)?, f32::MAX);
+    }
+    if let Some(clock) = closing {
+        replay_paf_animation(&mut navi, page.member(window_link::NAVI_EXIT_PAF)?, clock);
+    }
     let navi_alias = [textures.alias(556, mode), 0];
     camp_menu_draw::emit_source_member(
         items,
@@ -208,7 +229,16 @@ pub fn draw(
             .map(|state| state.window.message(index + 1))
     };
     let mut rank = page.member(562)?.clone();
-    replay_paf_animation(&mut rank, page.member(564)?, link.base_clock());
+    replay_paf_animation(&mut rank, page.member(564)?, entry_clock);
+    if let Some(work) = link.rank_working_paf() {
+        replay_paf_animation(&mut rank, page.member(work)?, f32::MAX);
+    }
+    // The diagram is its own window, placed once from object 4 of the
+    // settled rank window; it does not follow the rank's exit.
+    let diagram_anchor = primitives(&rank).get(3).copied();
+    if let Some(clock) = closing {
+        replay_paf_animation(&mut rank, page.member(window_link::RANK_EXIT_PAF)?, clock);
+    }
     let rank_alias = [textures.alias(562, mode), 0];
     let mut rank_suppressed = vec![2, 24]; // Link name and packet 40
     rank_suppressed.extend(4..8); // four party name anchors
@@ -295,135 +325,88 @@ pub fn draw(
         }
     }
 
-    if let Some(id) = link.diagram_id
-        && let Some(anchor) = primitives(&rank).get(3)
-    {
-        let member_id = 578 + (u16::from(id) - 1) * 2;
-        let mut diagram = page.member(member_id)?.clone();
-        replay_paf_animation(&mut diagram, page.member(574)?, link.diagram_clock());
-        let first = items.len();
-        camp_menu_draw::emit_source_member(
-            items,
-            images,
-            textures,
-            &diagram,
-            member_id,
-            &mut sequence,
-            53,
-            [
-                anchor.position[0].saturating_add(rank_alias[0]),
-                anchor.position[1],
-            ],
-            mode,
-            &[],
-            &[],
-            diagnostics,
-        )?;
-        for item in &mut items[first..] {
-            item.priority = u16::try_from(anchor.depth)
-                .unwrap_or(997)
-                .saturating_sub(item.priority);
+    if let Some(anchor) = diagram_anchor {
+        // A replaced or deleted diagram plays its exit; the current one its
+        // entry.
+        let shown = link
+            .diagram_exit()
+            .map(|(id, clock)| (id, f32::MAX, Some(clock)))
+            .into_iter()
+            .chain(link.diagram_id.map(|id| (id, link.diagram_clock(), None)));
+        for (id, entry, exit) in shown {
+            draw_diagram(
+                items,
+                images,
+                page,
+                textures,
+                id,
+                entry,
+                exit,
+                anchor,
+                rank_alias[0],
+                53,
+                997,
+                mode,
+                &mut sequence,
+                diagnostics,
+            )?;
         }
     }
-    if matches!(link.stage, LinkStage::List | LinkStage::ListResult) {
-        let base = 568;
-        let mut member = page.member(base)?.clone();
-        replay_paf_animation(&mut member, page.member(570)?, link.child_clock());
-        let member_alias = [textures.alias(base, mode), 0];
-        // These PAF primitives are message-object anchors. The update
-        // replaces their source placeholder quads with RMF text.
-        let mut suppressed = vec![3, 25]; // heading and Remove
-        suppressed.extend(15..25); // ten visible/hidden name anchors
-        camp_menu_draw::emit_source_member(
+    // A deleted List plays its exit under an open one; its text has left
+    // the pool with it.
+    if let Some(clock) = link.list_exit_clock() {
+        draw_list(
             items,
             images,
+            page,
             textures,
-            &member,
-            base,
-            &mut sequence,
-            54,
-            [0, 0],
+            menu,
+            link,
+            f32::MAX,
+            Some(clock),
             mode,
-            &[],
-            &suppressed,
-            diagnostics,
-        )?;
-
-        draw_packet(
-            items,
-            images,
             font,
             raster,
-            &member,
-            3,
-            member_alias,
-            &page.labels[1],
-            0x4C49_4E4B_3100_0000,
-            mode,
-            false,
-            pooled(CampWindowKey::LinkList, 3).as_ref(),
             &mut sequence,
             diagnostics,
         )?;
-        let dim_start = items.len();
-        draw_packet(
+    }
+    if closing.is_none() && matches!(link.stage, LinkStage::List | LinkStage::ListResult) {
+        draw_list(
             items,
             images,
+            page,
+            textures,
+            menu,
+            link,
+            link.child_clock(),
+            None,
+            mode,
             font,
             raster,
-            &member,
-            25,
-            member_alias,
-            &page.labels[2],
-            0x4C49_4E4B_3200_0000,
-            mode,
-            false,
-            pooled(CampWindowKey::LinkList, 25).as_ref(),
             &mut sequence,
             diagnostics,
         )?;
-        if link.list_equipped_id == 0 {
-            for item in &mut items[dim_start..] {
-                item.corners = [0x8028_2828; 4];
-            }
-        }
-        for (row, id) in link.list_rows.iter().copied().enumerate() {
-            if let Some(words) = page.name(id) {
-                draw_packet(
-                    items,
-                    images,
-                    font,
-                    raster,
-                    &member,
-                    15 + row,
-                    member_alias,
-                    words,
-                    0x4C49_4E4B_1000_0000 + u64::from(id),
-                    mode,
-                    false,
-                    pooled(CampWindowKey::LinkList, 15 + row).as_ref(),
-                    &mut sequence,
-                    diagnostics,
-                )?;
-            }
-        }
     }
     // Closed detail windows still play their exit (PAF 8) under the open
-    // one; their diagram goes with them.
+    // one; a diagram one had made plays its own exit (576) in place.
     let serials = link.detail_exit_serials();
+    let diagram_exits = link.detail_diagram_exits();
     let mut exits = link
         .detail_exits()
-        .map(|exit| exit.map(|(id, clock)| (id, f32::MAX, Some(clock), true, 0u32)));
-    for (exit, serial) in exits.iter_mut().zip(serials) {
-        if let (Some(exit), Some(serial)) = (exit.as_mut(), serial) {
-            exit.4 = serial;
+        .map(|exit| exit.map(|(id, clock)| (id, f32::MAX, Some(clock), 0u32, None)));
+    for ((exit, serial), diagram) in exits.iter_mut().zip(serials).zip(diagram_exits) {
+        if let Some(exit) = exit.as_mut() {
+            exit.3 = serial.unwrap_or(0);
+            exit.4 = diagram;
         }
     }
     let open = link
         .detail_id
-        .map(|id| (id, link.detail_clock(), None, false, link.detail_serial()));
-    for (id, entry, exit, closing, serial) in exits.into_iter().chain([open]).flatten() {
-        let key = if closing {
+        .map(|id| (id, link.detail_clock(), None, link.detail_serial(), None));
+    for (id, entry, exit, serial, diagram_exit) in exits.into_iter().chain([open]).flatten() {
+        let exiting = exit.is_some();
+        let key = if exiting {
             CampWindowKey::LinkDInfoExit(serial)
         } else {
             CampWindowKey::LinkDInfo(serial)
@@ -436,6 +419,8 @@ pub fn draw(
         };
         let mut detail = page.member(524)?.clone();
         replay_paf_animation(&mut detail, page.member(6)?, entry);
+        // The diagram is placed once from the settled detail's object 7.
+        let diagram_anchor = primitives(&detail).get(6).copied();
         if let Some(clock) = exit {
             replay_paf_animation(&mut detail, page.member(8)?, clock);
         }
@@ -495,39 +480,201 @@ pub fn draw(
         // diagram is drawn. The detail window creates the diagram only after
         // its nine-frame entry animation and window queue settle; the diagram
         // uses the one-based object 7 anchor and PAF 574 as its entry.
-        if !closing && (1..=10).contains(&id) && link.detail_clock() >= 9.0 {
-            if let Some(anchor) = primitives(&detail).get(6) {
-                let member_id = 578 + (u16::from(id) - 1) * 2;
-                let mut diagram = page.member(member_id)?.clone();
-                replay_paf_animation(&mut diagram, page.member(574)?, link.detail_clock() - 9.0);
-                let first = items.len();
-                camp_menu_draw::emit_source_member(
-                    items,
-                    images,
-                    textures,
-                    &diagram,
-                    member_id,
-                    &mut sequence,
-                    55,
-                    [
-                        anchor.position[0].saturating_add(detail_alias[0]),
-                        anchor.position[1],
-                    ],
-                    mode,
-                    &[],
-                    &[],
-                    diagnostics,
-                )?;
-                for item in &mut items[first..] {
-                    item.priority = u16::try_from(anchor.depth)
-                        .unwrap_or(995)
-                        .saturating_sub(item.priority);
-                }
-            }
+        let diagram = if exiting {
+            diagram_exit.map(|clock| (f32::MAX, Some(clock)))
+        } else {
+            (link.detail_clock() >= 9.0).then(|| (link.detail_clock() - 9.0, None))
+        };
+        if (1..=10).contains(&id)
+            && let Some((diagram_entry, diagram_exit)) = diagram
+            && let Some(anchor) = diagram_anchor
+        {
+            draw_diagram(
+                items,
+                images,
+                page,
+                textures,
+                id,
+                diagram_entry,
+                diagram_exit,
+                anchor,
+                detail_alias[0],
+                55,
+                995,
+                mode,
+                &mut sequence,
+                diagnostics,
+            )?;
         }
     }
     diagnostics.push(format!("[overlay.camp-link-source] PAF archive5 550+552, 556+558, child {:?}, detail {:?}; {} source quads", link.stage, link.detail_id, items.len()-before));
     Ok(items.len() - before)
+}
+
+/// One Link diagram window at its owner's anchor: entry PAF 574, then its
+/// exit 576 once deleted.
+#[allow(clippy::too_many_arguments)]
+fn draw_diagram(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &LinkCampPage,
+    textures: &CampMenuPage,
+    id: u8,
+    entry: f32,
+    exit: Option<f32>,
+    anchor: crate::item_window_draw::CardPrimitive,
+    alias: i16,
+    priority: u16,
+    fallback_depth: u16,
+    mode: view::DisplayMode,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    if !(1..=10).contains(&id) {
+        return Ok(());
+    }
+    let member_id = 578 + (u16::from(id) - 1) * 2;
+    let mut diagram = page.member(member_id)?.clone();
+    replay_paf_animation(&mut diagram, page.member(574)?, entry);
+    if let Some(clock) = exit {
+        replay_paf_animation(
+            &mut diagram,
+            page.member(window_link::DIAGRAM_EXIT_PAF)?,
+            clock,
+        );
+    }
+    let first = items.len();
+    camp_menu_draw::emit_source_member(
+        items,
+        images,
+        textures,
+        &diagram,
+        member_id,
+        sequence,
+        priority,
+        [anchor.position[0].saturating_add(alias), anchor.position[1]],
+        mode,
+        &[],
+        &[],
+        diagnostics,
+    )?;
+    for item in &mut items[first..] {
+        item.priority = u16::try_from(anchor.depth)
+            .unwrap_or(fallback_depth)
+            .saturating_sub(item.priority);
+    }
+    Ok(())
+}
+
+/// The Link List window: entry PAF 570, then its exit 572 once deleted. An
+/// exiting List's text is no longer in the pool.
+#[allow(clippy::too_many_arguments)]
+fn draw_list(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &LinkCampPage,
+    textures: &CampMenuPage,
+    menu: &CampMenu,
+    link: &window_link::LinkState,
+    entry: f32,
+    exit: Option<f32>,
+    mode: view::DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    use lycoris_engine::world::game_mode::CampWindowKey;
+    let pooled = |index: usize| {
+        exit.is_none()
+            .then(|| menu.text.message(CampWindowKey::LinkList, index + 1))
+            .flatten()
+    };
+    let base = 568;
+    let mut member = page.member(base)?.clone();
+    replay_paf_animation(&mut member, page.member(570)?, entry);
+    if let Some(clock) = exit {
+        replay_paf_animation(&mut member, page.member(window_link::LIST_EXIT_PAF)?, clock);
+    }
+    let member_alias = [textures.alias(base, mode), 0];
+    // These PAF primitives are message-object anchors. The update
+    // replaces their source placeholder quads with RMF text.
+    let mut suppressed = vec![3, 25]; // heading and Remove
+    suppressed.extend(15..25); // ten visible/hidden name anchors
+    camp_menu_draw::emit_source_member(
+        items,
+        images,
+        textures,
+        &member,
+        base,
+        sequence,
+        54,
+        [0, 0],
+        mode,
+        &[],
+        &suppressed,
+        diagnostics,
+    )?;
+
+    draw_packet(
+        items,
+        images,
+        font,
+        raster,
+        &member,
+        3,
+        member_alias,
+        &page.labels[1],
+        0x4C49_4E4B_3100_0000,
+        mode,
+        false,
+        pooled(3).as_ref(),
+        sequence,
+        diagnostics,
+    )?;
+    let dim_start = items.len();
+    draw_packet(
+        items,
+        images,
+        font,
+        raster,
+        &member,
+        25,
+        member_alias,
+        &page.labels[2],
+        0x4C49_4E4B_3200_0000,
+        mode,
+        false,
+        pooled(25).as_ref(),
+        sequence,
+        diagnostics,
+    )?;
+    if link.list_equipped_id == 0 {
+        for item in &mut items[dim_start..] {
+            item.corners = [0x8028_2828; 4];
+        }
+    }
+    for (row, id) in link.list_rows.iter().copied().enumerate() {
+        if let Some(words) = page.name(id) {
+            draw_packet(
+                items,
+                images,
+                font,
+                raster,
+                &member,
+                15 + row,
+                member_alias,
+                words,
+                0x4C49_4E4B_1000_0000 + u64::from(id),
+                mode,
+                false,
+                pooled(15 + row).as_ref(),
+                sequence,
+                diagnostics,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn draw_packet(

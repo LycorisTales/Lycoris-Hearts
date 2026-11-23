@@ -191,3 +191,30 @@ fn link_list_cross_on_a_high_id_opens_the_rank_window() {
     assert_eq!(read_ranks(&flags, 14), [0; 4]);
     assert_eq!(read_ranks(&flags, 0), [-1; 4]);
 }
+
+// The working PAFs queue behind the windows' entry: the navi gives up working
+// (616) when the List opens and takes it back (614) when the List returns,
+// which deletes the List into its exit; the rank window shows 620 once its
+// entry ends. Deleting the page starts the exits; it closes when they end.
+#[test]
+fn link_working_pafs_queue_and_deleted_windows_exit() {
+    let mut flags = flags();
+    let mut link = LinkState::new();
+    press(&mut link, &mut flags, CROSS); // the List, during the entry
+    assert_eq!(link.navi_working_paf(), None);
+    assert_eq!(link.rank_working_paf(), None);
+    link.tick_animation(10.0);
+    assert_eq!(link.navi_working_paf(), Some(NAVI_IDLE_PAF));
+    assert_eq!(link.rank_working_paf(), Some(RANK_IDLE_PAF));
+    press(&mut link, &mut flags, CIRCLE);
+    assert!(link.advance_parent(&mut flags));
+    assert_eq!(link.navi_working_paf(), Some(NAVI_WORKING_PAF));
+    assert_eq!(link.list_exit_clock(), Some(0.0));
+    link.tick_animation(9.0);
+    assert_eq!(link.list_exit_clock(), None);
+    link.delete_windows();
+    assert_eq!(link.closing_clock(), Some(0.0));
+    assert!(!link.closed());
+    link.tick_animation(9.0);
+    assert!(link.closed());
+}

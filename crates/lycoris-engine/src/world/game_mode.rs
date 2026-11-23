@@ -2395,7 +2395,12 @@ impl CampMenu {
             3 => {
                 self.page = CampPage::Link;
                 self.child_rows_clock_bits = 0.0f32.to_bits();
-                if self.link.is_none() {
+                // A Link page still playing its exits is replaced.
+                if self
+                    .link
+                    .as_ref()
+                    .is_none_or(crate::message::window_link::LinkState::closing)
+                {
                     self.link = Some(crate::message::window_link::LinkState::new());
                 }
             }
@@ -2961,7 +2966,10 @@ impl CampMenu {
         {
             return false;
         }
-        self.link = None;
+        // The page's windows are deleted and play their exits over Top.
+        if let Some(link) = self.link.as_mut() {
+            link.delete_windows();
+        }
         self.page = CampPage::Top;
         self.recreate_party_cards();
         self.entry_clock_bits = 0.0f32.to_bits();
@@ -3158,6 +3166,9 @@ impl CampMenu {
         }
         if let Some(link) = self.link.as_mut() {
             link.tick_animation(sync);
+        }
+        if self.link.as_ref().is_some_and(|link| link.closed()) {
+            self.link = None;
         }
         for window in [self.ctrl_info.as_mut(), self.ctrl_info_exit.as_mut()]
             .into_iter()

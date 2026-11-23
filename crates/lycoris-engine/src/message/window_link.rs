@@ -47,6 +47,82 @@ pub enum LinkGap {
     RankIdOutOfRange(u8),
 }
 
+/// The navi's working PAFs: 616 when the List opens over it, 614 when focus
+/// comes back to it.
+pub const NAVI_IDLE_PAF: u16 = 616;
+pub const NAVI_WORKING_PAF: u16 = 614;
+/// The rank window's working PAFs: 618 when it takes the cursor, 620 when it
+/// gives it up (also once at its init, queued behind its entry).
+pub const RANK_WORKING_PAF: u16 = 618;
+pub const RANK_IDLE_PAF: u16 = 620;
+/// The exits each window plays when deleted.
+pub const NAVI_EXIT_PAF: u16 = 560;
+pub const RANK_EXIT_PAF: u16 = 566;
+pub const LIST_EXIT_PAF: u16 = 572;
+pub const DIAGRAM_EXIT_PAF: u16 = 576;
+/// Entry and exit length of the navi, rank, list and detail windows.
+const WINDOW_ANIM_FRAMES: f32 = 9.0;
+/// Entry and exit length of a diagram window.
+const DIAGRAM_ANIM_FRAMES: f32 = 4.0;
+/// Every working PAF is one frame long.
+const WORK_PAF_FRAMES: f32 = 1.0;
+
+/// A working PAF a Link window played. It is queued: it starts only once the
+/// window's earlier animations have ended, and until then the one before it
+/// stays shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LinkWorkPaf {
+    pub paf: u16,
+    /// The working PAF shown while this one waits.
+    pub previous: Option<u16>,
+    /// Frames since the request, held at the end of the animation.
+    clock_bits: u32,
+    /// Frames from the request until it starts.
+    wait_bits: u32,
+}
+
+impl LinkWorkPaf {
+    fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+    fn wait(&self) -> f32 {
+        f32::from_bits(self.wait_bits)
+    }
+    /// The working PAF the window shows now.
+    #[must_use]
+    pub fn shown(&self) -> Option<u16> {
+        if self.clock() >= self.wait() {
+            Some(self.paf)
+        } else {
+            self.previous
+        }
+    }
+    /// Frames until it has played out.
+    fn busy(&self) -> f32 {
+        (self.wait() + WORK_PAF_FRAMES - self.clock()).max(0.0)
+    }
+    /// Advance one step; returns how long it has been idle within the step
+    /// (negative while it still waits or moves).
+    fn tick(&mut self, delta: f32) -> f32 {
+        let end = self.wait() + WORK_PAF_FRAMES;
+        let reached = self.clock().min(end) + delta;
+        self.clock_bits = reached.min(end).to_bits();
+        reached - end
+    }
+    fn queue(slot: &mut Option<Self>, paf: u16, entry_left: f32) {
+        let (previous, wait) = match slot {
+            Some(work) => (work.shown(), work.busy().max(entry_left)),
+            None => (None, entry_left),
+        };
+        *slot = Some(Self {
+            paf,
+            previous,
+            clock_bits: 0.0f32.to_bits(),
+            wait_bits: wait.to_bits(),
+        });
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LinkState {
     pub stage: LinkStage,
@@ -99,6 +175,33 @@ pub struct LinkState {
     detail_serial: u32,
     #[serde(default)]
     detail_exit_serials: [u32; 2],
+    /// The exiting detail windows' diagrams (exit clock), in `detail_exits`
+    /// order; none when the detail closed before it made one.
+    #[serde(default)]
+    detail_diagram_exits: [Option<u32>; 2],
+    /// The navi's last working PAF.
+    #[serde(default)]
+    navi_work: Option<LinkWorkPaf>,
+    /// The rank window's last working PAF.
+    #[serde(default)]
+    rank_work: Option<LinkWorkPaf>,
+    /// A deleted List still playing its exit (clock).
+    #[serde(default)]
+    list_exit: Option<u32>,
+    /// A deleted rank diagram still playing its exit: (id, clock).
+    #[serde(default)]
+    diagram_exit: Option<(u8, u32)>,
+    /// The windows have been deleted and play their exits (clock); the plate
+    /// goes at once.
+    #[serde(default)]
+    closing_bits: Option<u32>,
+}
+
+/// The rank window's init gives up working, queued behind its nine-frame entry.
+fn rank_init_work() -> Option<LinkWorkPaf> {
+    let mut work = None;
+    LinkWorkPaf::queue(&mut work, RANK_IDLE_PAF, WINDOW_ANIM_FRAMES);
+    work
 }
 
 impl LinkState {
@@ -129,6 +232,12 @@ impl LinkState {
             detail_exits: [None; 2],
             detail_serial: 0,
             detail_exit_serials: [0; 2],
+            detail_diagram_exits: [None; 2],
+            navi_work: None,
+            rank_work: rank_init_work(),
+            list_exit: None,
+            diagram_exit: None,
+            closing_bits: None,
         }
     }
 
@@ -201,9 +310,106 @@ impl LinkState {
             let older_at = self.detail_exits.iter().rposition(Option::is_some);
             let older = older_at.and_then(|at| self.detail_exits[at]);
             let older_serial = older_at.map_or(0, |at| self.detail_exit_serials[at]);
+            let older_diagram = older_at.and_then(|at| self.detail_diagram_exits[at]);
+            // The detail deletes its diagram, which plays its own exit, once
+            // its entry had settled and made one.
+            let diagram = ((1..=10).contains(&id) && self.detail_clock() >= WINDOW_ANIM_FRAMES)
+                .then_some(0.0f32.to_bits());
             self.detail_exits = [older, Some((id, 0.0f32.to_bits()))];
             self.detail_exit_serials = [older_serial, self.detail_serial];
+            self.detail_diagram_exits = [older_diagram, diagram];
         }
+    }
+    /// The exiting detail windows' diagram exit clocks, in `detail_exits`
+    /// order, while they play.
+    #[must_use]
+    pub fn detail_diagram_exits(&self) -> [Option<f32>; 2] {
+        self.detail_diagram_exits.map(|exit| {
+            exit.map(f32::from_bits)
+                .filter(|&clock| clock < DIAGRAM_ANIM_FRAMES)
+        })
+    }
+    /// The working PAF the navi shows.
+    #[must_use]
+    pub fn navi_working_paf(&self) -> Option<u16> {
+        self.navi_work.and_then(|work| work.shown())
+    }
+    /// The working PAF the rank window shows.
+    #[must_use]
+    pub fn rank_working_paf(&self) -> Option<u16> {
+        self.rank_work.and_then(|work| work.shown())
+    }
+    /// A deleted List's exit clock while it plays.
+    #[must_use]
+    pub fn list_exit_clock(&self) -> Option<f32> {
+        self.list_exit.map(f32::from_bits)
+    }
+    /// A deleted rank diagram (id, exit clock) while it plays.
+    #[must_use]
+    pub fn diagram_exit(&self) -> Option<(u8, f32)> {
+        self.diagram_exit
+            .map(|(id, bits)| (id, f32::from_bits(bits)))
+    }
+    /// The windows' exit clock once they have been deleted.
+    #[must_use]
+    pub fn closing_clock(&self) -> Option<f32> {
+        self.closing_bits.map(f32::from_bits)
+    }
+    #[must_use]
+    pub fn closing(&self) -> bool {
+        self.closing_bits.is_some()
+    }
+    /// Deleted and every exit has played out: nothing of the Link page is left.
+    #[must_use]
+    pub fn closed(&self) -> bool {
+        self.closing_clock()
+            .is_some_and(|clock| clock >= WINDOW_ANIM_FRAMES)
+            && self.list_exit.is_none()
+            && self.diagram_exit.is_none()
+            && self.detail_windows() == 0
+    }
+    /// Deleting the Link page: the plate goes at once; the navi, rank, an open
+    /// List, the rank's diagram and an open detail (with its diagram) each
+    /// play their exit.
+    pub fn delete_windows(&mut self) {
+        if self.closing() {
+            return;
+        }
+        self.closing_bits = Some(0.0f32.to_bits());
+        if matches!(self.stage, LinkStage::List | LinkStage::ListResult) {
+            self.list_exit = Some(0.0f32.to_bits());
+        }
+        if let Some(id) = self.diagram_id.take() {
+            self.diagram_exit = Some((id, 0.0f32.to_bits()));
+        }
+        self.rank_refresh_pending = false;
+        // The exit stops every animation and empties the queue: a working PAF
+        // still waiting never plays.
+        for slot in [&mut self.navi_work, &mut self.rank_work] {
+            if let Some(work) = *slot
+                && work.shown() != Some(work.paf)
+            {
+                *slot = work.previous.map(|paf| LinkWorkPaf {
+                    paf,
+                    previous: None,
+                    clock_bits: 0.0f32.to_bits(),
+                    wait_bits: 0.0f32.to_bits(),
+                });
+            }
+        }
+        self.close_detail();
+    }
+    /// Frames until the navi and rank windows' entry ends.
+    fn entry_left(&self) -> f32 {
+        (WINDOW_ANIM_FRAMES - self.base_clock()).max(0.0)
+    }
+    fn play_navi_work(&mut self, paf: u16) {
+        let entry_left = self.entry_left();
+        LinkWorkPaf::queue(&mut self.navi_work, paf, entry_left);
+    }
+    fn play_rank_work(&mut self, paf: u16) {
+        let entry_left = self.entry_left();
+        LinkWorkPaf::queue(&mut self.rank_work, paf, entry_left);
     }
     /// The open DInfo window's serial (see `detail_serial`).
     #[must_use]
@@ -228,25 +434,71 @@ impl LinkState {
         if self.diagram_id.is_some() {
             self.diagram_clock_bits = (self.diagram_clock() + delta).min(13.0).to_bits();
         }
-        // Rank Run rebuilds only after its Init PAF564 (nine frames) settles;
-        // time past that point in the same step belongs to the new diagram.
-        if self.rank_refresh_pending && base_reached >= 9.0 {
+        if let Some(work) = self.navi_work.as_mut() {
+            work.tick(delta);
+        }
+        let rank_work_idle = self
+            .rank_work
+            .as_mut()
+            .map_or(f32::INFINITY, |work| work.tick(delta));
+        if let Some(bits) = self.list_exit.as_mut() {
+            *bits = (f32::from_bits(*bits) + delta).to_bits();
+        }
+        if self
+            .list_exit
+            .is_some_and(|bits| f32::from_bits(bits) >= WINDOW_ANIM_FRAMES)
+        {
+            self.list_exit = None;
+        }
+        if let Some(clock) = self.closing_bits.as_mut() {
+            *clock = (f32::from_bits(*clock) + delta)
+                .min(WINDOW_ANIM_FRAMES)
+                .to_bits();
+        }
+        if let Some((_, bits)) = self.diagram_exit.as_mut() {
+            *bits = (f32::from_bits(*bits) + delta).to_bits();
+        }
+        if self
+            .diagram_exit
+            .is_some_and(|(_, bits)| f32::from_bits(bits) >= DIAGRAM_ANIM_FRAMES)
+        {
+            self.diagram_exit = None;
+        }
+        // Rank Run rebuilds only once nothing moves and its queue is empty:
+        // its Init PAF564 (nine frames) and any working PAF queued behind it
+        // have played out. Time past that point in the same step belongs to
+        // the new diagram; the old one plays its exit from the same point.
+        let idle = (base_reached - 9.0).min(rank_work_idle).min(delta);
+        if self.rank_refresh_pending && !self.closing() && idle >= 0.0 {
             self.rank_refresh_pending = false;
+            if let Some(old) = self.diagram_id {
+                self.diagram_exit = Some((old, idle.min(DIAGRAM_ANIM_FRAMES).to_bits()));
+            }
             self.diagram_id = (1..=10)
                 .contains(&self.rank_view_id)
                 .then_some(self.rank_view_id);
-            self.diagram_clock_bits = (base_reached - base_before.max(9.0)).min(13.0).to_bits();
+            self.diagram_clock_bits = idle.min(13.0).to_bits();
         }
         if self.detail_id.is_some() {
             self.detail_clock_bits = (self.detail_clock() + delta).min(13.0).to_bits();
         }
         // The exit PAF 8 runs nine frames, as for every detail window.
-        for exit in &mut self.detail_exits {
+        for (exit, diagram) in self
+            .detail_exits
+            .iter_mut()
+            .zip(&mut self.detail_diagram_exits)
+        {
             if let Some((_, bits)) = exit.as_mut() {
                 *bits = (f32::from_bits(*bits) + delta).to_bits();
             }
+            if let Some(bits) = diagram.as_mut() {
+                *bits = (f32::from_bits(*bits) + delta)
+                    .min(DIAGRAM_ANIM_FRAMES)
+                    .to_bits();
+            }
             if exit.is_some_and(|(_, bits)| f32::from_bits(bits) >= 9.0) {
                 *exit = None;
+                *diagram = None;
             }
         }
     }
@@ -353,6 +605,7 @@ impl LinkState {
                     0 => {
                         write_bits(flags, SLOT_FIRST_FLAG + u32::from(self.slot) * 8, 8, 0);
                         self.stage = LinkStage::Navi;
+                        self.play_navi_work(NAVI_WORKING_PAF);
                         self.show_navi_slot_rank(flags);
                     }
                     id if id > 0 => {
@@ -362,13 +615,17 @@ impl LinkState {
                         self.rank_cursor = 4;
                         self.selected_rank = None;
                         self.stage = LinkStage::Rank;
+                        self.play_rank_work(RANK_WORKING_PAF);
                         self.child_clock_bits = 0.0f32.to_bits();
                     }
                     _ => {
                         self.stage = LinkStage::Navi;
+                        self.play_navi_work(NAVI_WORKING_PAF);
                         self.show_navi_slot_rank(flags);
                     }
                 }
+                // The navi deletes the List whatever it returned.
+                self.list_exit = Some(0.0f32.to_bits());
                 self.refresh_equipped(flags);
                 true
             }
@@ -382,6 +639,7 @@ impl LinkState {
                     );
                     write_ranks(flags, self.candidate_id, self.ranks);
                     self.stage = LinkStage::Navi;
+                    self.play_navi_work(NAVI_WORKING_PAF);
                     self.show_navi_slot_rank(flags);
                 } else {
                     // Result 1 recreates the list child and refreshes
@@ -415,6 +673,7 @@ impl LinkState {
             self.list_cursor = initial_list_cursor(&self.list_rows, self.list_equipped_id);
             self.stage = LinkStage::List;
             self.child_clock_bits = 0.0f32.to_bits();
+            self.play_navi_work(NAVI_IDLE_PAF);
 
             self.show_rank(flags, self.list_hover_id());
         } else if pressed & CIRCLE != 0 {
@@ -520,6 +779,7 @@ impl LinkState {
             } else if self.rank_cursor == 4 {
                 self.rank_result = 2;
                 self.stage = LinkStage::RankResult;
+                self.play_rank_work(RANK_IDLE_PAF);
             } else {
                 self.selected_rank = Some(self.rank_cursor);
             }
@@ -527,6 +787,7 @@ impl LinkState {
             if self.selected_rank.take().is_none() {
                 self.rank_result = 1;
                 self.stage = LinkStage::RankResult;
+                self.play_rank_work(RANK_IDLE_PAF);
             }
         } else {
             move_rank_cursor(
@@ -587,6 +848,27 @@ impl LinkState {
             fold(id);
             fold(bits);
         }
+        for exit in self.detail_diagram_exits {
+            fold(exit.unwrap_or(u32::MAX));
+        }
+        for work in [self.navi_work, self.rank_work] {
+            match work {
+                Some(work) => {
+                    fold(u32::from(work.paf));
+                    fold(work.previous.map_or(u32::MAX, u32::from));
+                    fold(work.clock_bits);
+                    fold(work.wait_bits);
+                }
+                None => fold(u32::MAX),
+            }
+        }
+        fold(self.list_exit.unwrap_or(u32::MAX));
+        let (id, bits) = self
+            .diagram_exit
+            .map_or((u32::MAX, 0), |(id, bits)| (u32::from(id), bits));
+        fold(id);
+        fold(bits);
+        fold(self.closing_bits.unwrap_or(u32::MAX));
     }
 }
 
