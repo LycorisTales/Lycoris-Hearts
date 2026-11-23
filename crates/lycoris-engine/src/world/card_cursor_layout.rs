@@ -306,7 +306,7 @@ impl CardCursorLayout {
                     use crate::message::event_item_replace::Phase;
                     // The list's cursor is back on its stop while the last
                     // question window plays its exit.
-                    if state.exiting || state.finished || state.panel_clock() < 9. {
+                    if state.exiting || state.finished {
                         return Ok(None);
                     }
                     return match state.phase {
@@ -346,7 +346,8 @@ impl CardCursorLayout {
                                 .float_target(),
                             )))
                         }
-                        Phase::ConfirmLeave if state.confirm_clock() >= 9. => self.target(
+                        // The cursor heads for the ask's point as it slides in.
+                        Phase::ConfirmLeave => self.target(
                             474,
                             476,
                             state.confirm_clock(),
@@ -354,7 +355,6 @@ impl CardCursorLayout {
                             0x30000 | u32::from(!state.leave_yes),
                             wide,
                         ),
-                        _ => Ok(None),
                     };
                 }
                 // All party panels share one owner.

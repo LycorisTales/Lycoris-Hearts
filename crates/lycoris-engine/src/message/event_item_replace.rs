@@ -72,6 +72,12 @@ pub struct Replacement {
     /// `detail_exit`, `detail_exit_older` order.
     #[serde(default = "settled_entry_bits")]
     caution_entry_bits: u32,
+    /// Where the answered final ask's entry, and the lists' and panels'
+    /// shared entry, stood when they were deleted.
+    #[serde(default = "settled_entry_bits")]
+    confirm_entry_bits: u32,
+    #[serde(default = "settled_entry_bits")]
+    panel_entry_bits: u32,
     #[serde(default = "settled_entry_bits")]
     detail_exit_entry_bits: u32,
     #[serde(default = "settled_entry_bits")]
@@ -125,6 +131,8 @@ impl Replacement {
             caution: None,
             caution_exit: None,
             caution_entry_bits: settled_entry_bits(),
+            confirm_entry_bits: settled_entry_bits(),
+            panel_entry_bits: settled_entry_bits(),
             detail_exit_entry_bits: settled_entry_bits(),
             detail_exit_older_entry_bits: settled_entry_bits(),
         };
@@ -238,6 +246,21 @@ impl Replacement {
     pub fn caution_entry(&self) -> f32 {
         f32::from_bits(self.caution_entry_bits)
     }
+    /// Where an answered final ask's entry stood when it was deleted.
+    #[must_use]
+    pub fn confirm_entry(&self) -> f32 {
+        f32::from_bits(self.confirm_entry_bits)
+    }
+    /// The lists' and panels' entry clock, stopped where it stood once they
+    /// are deleted.
+    #[must_use]
+    pub fn panel_entry(&self) -> f32 {
+        if self.exiting {
+            f32::from_bits(self.panel_entry_bits)
+        } else {
+            self.panel_clock()
+        }
+    }
     pub fn panel_clock(&self) -> f32 {
         f32::from_bits(self.panel_clock_bits)
     }
@@ -273,14 +296,7 @@ impl Replacement {
             next += 1;
         };
         if !reset {
-            push(
-                base + 2,
-                if self.exiting {
-                    9.0
-                } else {
-                    self.panel_clock()
-                },
-            );
+            push(base + 2, self.panel_entry());
         }
         let focus_paf = |owned| match (incoming, owned) {
             (false, true) => 442,
@@ -308,13 +324,10 @@ impl Replacement {
         }
         (if reset { 436 } else { base }, tracks)
     }
+    /// The lists and the final ask take their pushes while their entries
+    /// still play; only the cursor's move holds a push back.
     pub fn accepting_input(&self) -> bool {
-        self.pending_swap.is_none()
-            && !self.finished
-            && !self.exiting
-            && self.panel_clock() >= 9.0
-            && self.scroll_from.is_none()
-            && (self.phase != Phase::ConfirmLeave || self.confirm_clock() >= 9.0)
+        self.pending_swap.is_none() && !self.finished && !self.exiting && self.scroll_from.is_none()
     }
     fn keep_owned_visible(&mut self, animate: bool) {
         let old = self.owned_first;
@@ -352,7 +365,8 @@ impl Replacement {
         {
             *bits = (f32::from_bits(*bits) + sync).to_bits();
         }
-        if !self.exiting && self.focus_changed {
+        // A list switch queues behind the lists' entry.
+        if !self.exiting && self.focus_changed && self.panel_clock() >= 9.0 {
             self.focus_clock_bits = (self.focus_clock() + sync).min(5.0).to_bits();
         }
         if self.scroll_from.is_some() {
@@ -391,12 +405,14 @@ impl Replacement {
     /// out beside the list.
     fn close_confirmation(&mut self, leave: bool) {
         self.confirm_closing = true;
+        self.confirm_entry_bits = self.confirm_clock_bits;
         self.confirm_clock_bits = 0;
         self.leave_after_confirm = leave;
         self.phase = Phase::Incoming;
         self.incoming_cursor = self.incoming_len;
         if leave {
             self.exiting = true;
+            self.panel_entry_bits = self.panel_clock_bits;
             self.panel_clock_bits = 0;
         }
     }

@@ -240,3 +240,34 @@ fn closing_details_keep_their_entry_pose() -> io::Result<()> {
     assert_eq!(entries, vec![1.0, 3.0]);
     Ok(())
 }
+/// The lists and the final ask take pushes while their entries play; a list
+/// switch made during the entry waits for it, and the exits start from where
+/// the entries stood.
+#[test]
+fn pushes_during_entries_and_exits_from_their_pose() -> io::Result<()> {
+    let bytes = data();
+    let table = ItemParameters::parse(&bytes, 6)?;
+    let mut inv = inventory();
+    inv.second[0] = ItemInfo([1, 0, 7, 0]);
+    let mut window = Replacement::new(&[(2, 3)], &inv, &table)?;
+    window.advance(2.0);
+    window.input(WindowInput::Confirm);
+    assert_eq!(window.phase, Phase::Owned);
+    window.advance(3.0);
+    assert_eq!(window.focus_clock(), 0.0);
+    window.advance(5.0);
+    assert_eq!(window.focus_clock(), 5.0);
+
+    let mut window = Replacement::new(&[(2, 3)], &inv, &table)?;
+    window.advance(1.0);
+    window.input(WindowInput::Cancel);
+    window.input(WindowInput::Cancel);
+    assert_eq!(window.phase, Phase::ConfirmLeave);
+    window.advance(4.0);
+    window.input(WindowInput::Confirm);
+    assert!(window.exiting && window.confirm_closing);
+    assert_eq!((window.confirm_entry(), window.panel_entry()), (4.0, 5.0));
+    window.advance(2.0);
+    assert_eq!(window.panel_entry(), 5.0);
+    Ok(())
+}
