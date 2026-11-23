@@ -17,9 +17,9 @@ use lycoris_render::{
 use std::io;
 
 /// Archive-5 members the Link windows set up and play.
-const MEMBERS: [u16; 30] = [
+const MEMBERS: [u16; 36] = [
     6, 8, 524, 550, 552, 556, 558, 560, 562, 564, 566, 568, 570, 572, 574, 576, 578, 580, 582, 584,
-    586, 588, 590, 592, 594, 596, 614, 616, 618, 620,
+    586, 588, 590, 592, 594, 596, 600, 602, 604, 608, 610, 612, 614, 616, 618, 620,
 ];
 
 pub struct LinkCampPage {
@@ -232,6 +232,11 @@ pub fn draw(
     replay_paf_animation(&mut rank, page.member(564)?, entry_clock);
     if let Some(work) = link.rank_working_paf() {
         replay_paf_animation(&mut rank, page.member(work)?, f32::MAX);
+    }
+    // Row select and deselect slides add up in play order on the row name
+    // objects.
+    for (paf, clock) in link.rank_row_pafs() {
+        replay_paf_animation(&mut rank, page.member(paf)?, clock);
     }
     // The diagram is its own window, placed once from object 4 of the
     // settled rank window; it does not follow the rank's exit.

@@ -66,6 +66,46 @@ const WINDOW_ANIM_FRAMES: f32 = 9.0;
 const DIAGRAM_ANIM_FRAMES: f32 = 4.0;
 /// Every working PAF is one frame long.
 const WORK_PAF_FRAMES: f32 = 1.0;
+/// A rank row's select PAF (row userdata 1..3 give 600, 602, 604) slides that
+/// row's name object left; its deselect PAF (608, 610, 612) slides it back.
+pub const RANK_ROW_SELECT_PAF: u16 = 598;
+pub const RANK_ROW_DESELECT_PAF: u16 = 606;
+/// Every rank row PAF is seven frames long.
+const ROW_PAF_FRAMES: f32 = 7.0;
+
+/// A rank row PAF in the rank window's play queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LinkRowPaf {
+    pub paf: u16,
+    /// Frames since the request, held at the end of the animation.
+    clock_bits: u32,
+    /// Frames from the request until it starts.
+    wait_bits: u32,
+}
+
+impl LinkRowPaf {
+    fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+    fn wait(&self) -> f32 {
+        f32::from_bits(self.wait_bits)
+    }
+    fn started(&self) -> bool {
+        self.clock() >= self.wait()
+    }
+    fn busy(&self) -> f32 {
+        (self.wait() + ROW_PAF_FRAMES - self.clock()).max(0.0)
+    }
+    fn done(&self) -> bool {
+        self.busy() <= 0.0
+    }
+    fn tick(&mut self, delta: f32) -> f32 {
+        let end = self.wait() + ROW_PAF_FRAMES;
+        let reached = self.clock().min(end) + delta;
+        self.clock_bits = reached.min(end).to_bits();
+        reached - end
+    }
+}
 
 /// A working PAF a Link window played. It is queued: it starts only once the
 /// window's earlier animations have ended, and until then the one before it
@@ -185,6 +225,11 @@ pub struct LinkState {
     /// The rank window's last working PAF.
     #[serde(default)]
     rank_work: Option<LinkWorkPaf>,
+    /// The rank rows' select and deselect PAFs in play order. They share the
+    /// rank window's queue with its working PAFs; a played-out deselect and
+    /// its select cancel and leave.
+    #[serde(default)]
+    rank_rows: Vec<LinkRowPaf>,
     /// A deleted List still playing its exit (clock).
     #[serde(default)]
     list_exit: Option<u32>,
@@ -235,6 +280,7 @@ impl LinkState {
             detail_diagram_exits: [None; 2],
             navi_work: None,
             rank_work: rank_init_work(),
+            rank_rows: Vec::new(),
             list_exit: None,
             diagram_exit: None,
             closing_bits: None,
@@ -339,6 +385,15 @@ impl LinkState {
     pub fn rank_working_paf(&self) -> Option<u16> {
         self.rank_work.and_then(|work| work.shown())
     }
+    /// The rank row PAFs that have started, in play order, with their clocks.
+    #[must_use]
+    pub fn rank_row_pafs(&self) -> Vec<(u16, f32)> {
+        self.rank_rows
+            .iter()
+            .filter(|row| row.started())
+            .map(|row| (row.paf, row.clock() - row.wait()))
+            .collect()
+    }
     /// A deleted List's exit clock while it plays.
     #[must_use]
     pub fn list_exit_clock(&self) -> Option<f32> {
@@ -397,6 +452,8 @@ impl LinkState {
                 });
             }
         }
+        // Row PAFs that have started stop where they are.
+        self.rank_rows.retain(LinkRowPaf::started);
         self.close_detail();
     }
     /// Frames until the navi and rank windows' entry ends.
@@ -407,9 +464,25 @@ impl LinkState {
         let entry_left = self.entry_left();
         LinkWorkPaf::queue(&mut self.navi_work, paf, entry_left);
     }
+    /// Frames until the rank row PAFs played so far have ended.
+    fn rank_rows_busy(&self) -> f32 {
+        self.rank_rows.last().map_or(0.0, LinkRowPaf::busy)
+    }
     fn play_rank_work(&mut self, paf: u16) {
-        let entry_left = self.entry_left();
+        let entry_left = self.entry_left().max(self.rank_rows_busy());
         LinkWorkPaf::queue(&mut self.rank_work, paf, entry_left);
+    }
+    /// Queues a rank row PAF; `row` is the cursor index (userdata less one).
+    fn play_rank_row(&mut self, base: u16, row: u8) {
+        let wait = self
+            .entry_left()
+            .max(self.rank_rows_busy())
+            .max(self.rank_work.map_or(0.0, |work| work.busy()));
+        self.rank_rows.push(LinkRowPaf {
+            paf: base + 2 * (u16::from(row) + 1),
+            clock_bits: 0.0f32.to_bits(),
+            wait_bits: wait.to_bits(),
+        });
     }
     /// The open DInfo window's serial (see `detail_serial`).
     #[must_use]
@@ -441,6 +514,30 @@ impl LinkState {
             .rank_work
             .as_mut()
             .map_or(f32::INFINITY, |work| work.tick(delta));
+        // Deleted, the rank's row PAFs stay stopped where they were.
+        let mut rank_rows_idle = f32::INFINITY;
+        if !self.closing() {
+            // The last row PAF ends last.
+            for row in &mut self.rank_rows {
+                rank_rows_idle = row.tick(delta);
+            }
+        }
+        // A played-out deselect cancels the select of its row before it.
+        while let Some(at) = self
+            .rank_rows
+            .iter()
+            .position(|row| row.done() && row.paf >= RANK_ROW_DESELECT_PAF)
+        {
+            let select =
+                self.rank_rows.remove(at).paf - (RANK_ROW_DESELECT_PAF - RANK_ROW_SELECT_PAF);
+            if let Some(pair) = self.rank_rows[..at]
+                .iter()
+                .rposition(|row| row.paf == select)
+            {
+                self.rank_rows.remove(pair);
+            }
+        }
+        let rank_work_idle = rank_work_idle.min(rank_rows_idle);
         if let Some(bits) = self.list_exit.as_mut() {
             *bits = (f32::from_bits(*bits) + delta).to_bits();
         }
@@ -762,6 +859,8 @@ impl LinkState {
     fn run_rank(&mut self, pressed: u16, repeat: u16, party: u8) -> Result<LinkAction, LinkGap> {
         if pressed & CROSS != 0 {
             if let Some(selected) = self.selected_rank.take() {
+                // The selected row slides back, whichever row was hovered.
+                self.play_rank_row(RANK_ROW_DESELECT_PAF, selected);
                 // The rank window's push swaps the selected and the hovered
                 // userdata, which are cursor + 1: it exchanges the two ranks[]
                 // entries that hold those values and changes nothing when
@@ -782,9 +881,12 @@ impl LinkState {
                 self.play_rank_work(RANK_IDLE_PAF);
             } else {
                 self.selected_rank = Some(self.rank_cursor);
+                self.play_rank_row(RANK_ROW_SELECT_PAF, self.rank_cursor);
             }
         } else if pressed & CIRCLE != 0 {
-            if self.selected_rank.take().is_none() {
+            if let Some(selected) = self.selected_rank.take() {
+                self.play_rank_row(RANK_ROW_DESELECT_PAF, selected);
+            } else {
                 self.rank_result = 1;
                 self.stage = LinkStage::RankResult;
                 self.play_rank_work(RANK_IDLE_PAF);
@@ -802,6 +904,7 @@ impl LinkState {
 
     pub fn retained_bytes(&self) -> usize {
         self.list_rows.capacity() * std::mem::size_of::<u8>()
+            + self.rank_rows.capacity() * std::mem::size_of::<LinkRowPaf>()
     }
 
     pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
@@ -861,6 +964,12 @@ impl LinkState {
                 }
                 None => fold(u32::MAX),
             }
+        }
+        fold(self.rank_rows.len() as u32);
+        for row in &self.rank_rows {
+            fold(u32::from(row.paf));
+            fold(row.clock_bits);
+            fold(row.wait_bits);
         }
         fold(self.list_exit.unwrap_or(u32::MAX));
         let (id, bits) = self

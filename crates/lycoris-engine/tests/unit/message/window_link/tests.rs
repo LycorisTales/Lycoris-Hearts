@@ -218,3 +218,22 @@ fn link_working_pafs_queue_and_deleted_windows_exit() {
     link.tick_animation(9.0);
     assert!(link.closed());
 }
+
+// A rank row's select (600 for userdata 1) and deselect (608) PAFs queue in the
+// rank window; once both have played out they cancel and leave the queue.
+#[test]
+fn link_rank_row_select_and_deselect_queue_then_cancel() {
+    let mut flags = flags();
+    let mut link = LinkState::new();
+    link.tick_animation(10.0); // the entry and the init 620 have played
+    link.stage = LinkStage::Rank;
+    link.rank_cursor = 0;
+    press(&mut link, &mut flags, CROSS);
+    assert_eq!(link.rank_row_pafs(), vec![(600u16, 0.0f32)]);
+    press(&mut link, &mut flags, CIRCLE); // deselect, behind the select
+    assert_eq!(link.rank_row_pafs(), vec![(600u16, 0.0f32)]);
+    link.tick_animation(7.0);
+    assert_eq!(link.rank_row_pafs(), vec![(600u16, 7.0f32), (608, 0.0)]);
+    link.tick_animation(7.0);
+    assert!(link.rank_row_pafs().is_empty());
+}
