@@ -1473,6 +1473,11 @@ pub fn draw(
         )?;
         return Ok(items.len() - closing_before);
     }
+    if menu.items_closing.is_some() {
+        // A new Items page is newer than the old page's exits and the camp's
+        // windows made between them.
+        sequence = sequence.max(camp_menu_draw::CAMP_ITEMS_REOPEN_SEQUENCE);
+    }
     let (Some(child), Some(rows), Some(usage)) = (
         menu.items.as_ref(),
         menu.items_rows.as_deref(),

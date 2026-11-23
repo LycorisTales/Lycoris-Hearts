@@ -322,6 +322,12 @@ pub(crate) fn status_card_object(
         .party_card_object(menu, slot, mode == view::DisplayMode::SixteenNine)
 }
 
+/// Draw order for the windows the camp makes on a return from Items while
+/// that page's windows still play their exits; a new Items page opened in the
+/// meantime follows at [`CAMP_ITEMS_REOPEN_SEQUENCE`].
+pub(crate) const CAMP_RETURN_SEQUENCE: u32 = 0x1B000;
+pub(crate) const CAMP_ITEMS_REOPEN_SEQUENCE: u32 = 0x1B800;
+
 pub(crate) fn emit_source_member(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -939,6 +945,11 @@ fn draw_pages(
         }
     }
 
+    // The status controller and cards made on the return from Items are newer
+    // than that page's exiting windows, so they win where depths tie.
+    if menu.items_closing.is_some() {
+        sequence = sequence.max(CAMP_RETURN_SEQUENCE);
+    }
     if let Some(presentation) = presentation {
         let anchors = page
             .party_positions
