@@ -64,6 +64,12 @@ pub struct MissionSnapshot {
     focus_clock_bits: u32,
     scroll_clock_bits: u32,
     outgoing_clock_bits: u32,
+    #[serde(default = "settled_entry_bits")]
+    exit_entry_bits: u32,
+}
+/// An entry clock past its end: the window stands settled.
+fn settled_entry_bits() -> u32 {
+    f32::MAX.to_bits()
 }
 impl MissionSnapshot {
     #[must_use]
@@ -81,6 +87,12 @@ impl MissionSnapshot {
     #[must_use]
     pub fn outgoing_clock(&self) -> f32 {
         f32::from_bits(self.outgoing_clock_bits)
+    }
+    /// Where the focused window's entry (the list's, else the modal's) stood
+    /// when the windows were deleted.
+    #[must_use]
+    pub fn exit_entry(&self) -> f32 {
+        f32::from_bits(self.exit_entry_bits)
     }
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -112,6 +124,10 @@ pub struct MissionWindow {
     /// step, which runs before the elements.
     #[serde(default)]
     pending_result: Option<i32>,
+    /// The focused window's entry clock when the windows were deleted: its
+    /// exit plays on from that pose.
+    #[serde(default = "settled_entry_bits")]
+    exit_entry_bits: u32,
 }
 impl Default for MissionWindow {
     fn default() -> Self {
@@ -139,6 +155,7 @@ impl Default for MissionWindow {
             outgoing_yes: true,
             pending_sounds: Vec::new(),
             pending_result: None,
+            exit_entry_bits: settled_entry_bits(),
         }
     }
 }
@@ -187,6 +204,14 @@ impl MissionWindow {
     }
     fn begin_exit(&mut self) {
         if matches!(self.phase, MissionPhase::Entering | MissionPhase::Active) {
+            // Deleted mid-entry, the focused window stops where it stands.
+            self.exit_entry_bits = if self.phase == MissionPhase::Entering {
+                self.clock_bits
+            } else if matches!(self.focus, MissionFocus::TakeAsk | MissionFocus::EndAsk) {
+                self.focus_clock_bits
+            } else {
+                settled_entry_bits()
+            };
             self.phase = MissionPhase::Exiting;
             self.clock_bits = 0;
         }
@@ -341,7 +366,10 @@ impl MissionWindow {
                 } else {
                     MODAL_TRANSITION
                 };
-                if f32::from_bits(self.clock_bits) >= duration {
+                // A declined ask was deleted on its own: its exit plays on, and
+                // the windows end once every exit has played.
+                let departing = self.phase == MissionPhase::Exiting && self.tick_outgoing(sync);
+                if f32::from_bits(self.clock_bits) >= duration && !departing {
                     self.phase = if self.phase == MissionPhase::Entering {
                         MissionPhase::Active
                     } else {
@@ -361,13 +389,7 @@ impl MissionWindow {
                 if self.result != 0 {
                     return;
                 }
-                if self.outgoing_focus.is_some() {
-                    self.outgoing_clock_bits =
-                        (f32::from_bits(self.outgoing_clock_bits) + sync).to_bits();
-                    if f32::from_bits(self.outgoing_clock_bits) >= MODAL_TRANSITION {
-                        self.outgoing_focus = None;
-                    }
-                }
+                self.tick_outgoing(sync);
                 if self.scroll_from.is_some() {
                     self.scroll_clock_bits =
                         (f32::from_bits(self.scroll_clock_bits) + sync).to_bits();
@@ -438,6 +460,16 @@ impl MissionWindow {
             _ => {}
         }
     }
+    /// Plays a declined ask's exit on; true while it still plays.
+    fn tick_outgoing(&mut self, sync: f32) -> bool {
+        if self.outgoing_focus.is_some() {
+            self.outgoing_clock_bits = (f32::from_bits(self.outgoing_clock_bits) + sync).to_bits();
+            if f32::from_bits(self.outgoing_clock_bits) >= MODAL_TRANSITION {
+                self.outgoing_focus = None;
+            }
+        }
+        self.outgoing_focus.is_some()
+    }
     pub fn take_mission_change(&mut self) -> Option<u32> {
         self.pending_mission.take()
     }
@@ -484,6 +516,7 @@ impl MissionWindow {
                 outgoing_clock_bits: self.outgoing_clock_bits,
                 outgoing_mission: self.outgoing_mission,
                 outgoing_yes: self.outgoing_yes,
+                exit_entry_bits: self.exit_entry_bits,
             })
     }
 }

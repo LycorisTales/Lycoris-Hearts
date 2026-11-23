@@ -537,3 +537,85 @@ fn bound_list_scroll_holds_the_cursor_until_its_paf_and_settle_end() {
     window.run_with_pads(1.0, Some(WindowInput::Down), 0, DOWN);
     assert_eq!((window.first, window.cursor), (2, 9));
 }
+
+fn shop_window(rows: &[ItemSelectRow]) -> ItemSelectWindow {
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    window.set_session(rows, 100);
+    window.send(11);
+    window
+}
+
+/// A frame-out during the list's entry stops it where it stood, and a live
+/// panel's entry stops with it: their exits play on from there.
+#[test]
+fn frame_out_keeps_the_entry_pose_it_cut() {
+    let mut window = shop_window(&[row(11, 3)]);
+    window.run(4.0, None);
+    window.send(12);
+    assert_eq!(window.phase, ItemSelectPhase::Exiting);
+    assert_eq!(window.publish().exit_entry(), 4.0);
+    window.run(3.0, None);
+    assert_eq!(window.publish().exit_entry(), 4.0);
+
+    let mut window = shop_window(&[row(11, 3)]);
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    window.run_with_pads(1.0, None, crate::pad::R1, crate::pad::R1);
+    window.run(2.0, None);
+    window.send(12);
+    assert_eq!(window.publish().exit_entry(), f32::MAX);
+    window.run(3.0, None);
+    assert_eq!(window.panel.map(ShopPanel::clock), Some(2.0));
+}
+
+/// The count card's entry runs on under the price ask; each deleted window's
+/// exit starts from where its own entry stood.
+#[test]
+fn count_card_and_ask_exits_start_from_their_entry_pose() {
+    let mut window = shop_window(&[row(11, 3)]);
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    window.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(window.focus, ItemSelectFocus::Quantity);
+    window.run(2.0, None);
+    window.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(window.focus, ItemSelectFocus::Confirm);
+    window.run(2.0, None);
+    window.run(1.0, Some(WindowInput::Cancel));
+    let values = window.outgoing_values.unwrap();
+    assert_eq!(window.outgoing_focus, Some(ItemSelectFocus::Confirm));
+    assert_eq!(values.entry(), 3.0);
+    assert_eq!(window.quantity_clock(), 6.0);
+    window.run(1.0, Some(WindowInput::Cancel));
+    let values = window.outgoing_values.unwrap();
+    assert!(values.closing_quantity);
+    assert_eq!((values.entry(), values.quantity_entry()), (7.0, 7.0));
+}
+
+/// A warning window or a detail closed mid-entry keeps where its entry stood
+/// for its exit.
+#[test]
+fn warning_and_detail_exits_start_from_their_entry_pose() {
+    let poor = ItemSelectRow {
+        enabled: false,
+        purchasable: false,
+        ..row(42, 2)
+    };
+    let mut window = shop_window(&[poor]);
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    window.run_with_pads(1.0, Some(WindowInput::Confirm), CROSS, CROSS);
+    window.run_with_pads(2.0, None, 0, 0);
+    window.run_with_pads(1.0, Some(WindowInput::Confirm), CROSS, CROSS);
+    let snapshot = window.publish();
+    assert_eq!(snapshot.warning(), Some((43, 0.0, true)));
+    assert_eq!(snapshot.warning_entry(), 3.0);
+
+    window.run_with_pads(1.0, None, SQUARE, SQUARE);
+    window.run_with_pads(2.0, None, 0, 0);
+    window.run_with_pads(1.0, None, CROSS, CROSS);
+    assert_eq!(window.detail_exit.map(ItemSelectDetail::entry), Some(3.0));
+}

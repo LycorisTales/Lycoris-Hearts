@@ -76,19 +76,13 @@ pub fn draw_training_pooled(
     let Some(base) = page.member(revise(320)) else {
         return Ok(());
     };
-    let clock = if state.phase == TrainingPhase::Active {
-        f32::MAX
-    } else {
-        state.phase_clock()
+    // Deleted, the list's exit plays on from where its entry stood.
+    let entry = match state.phase {
+        TrainingPhase::Active => f32::MAX,
+        TrainingPhase::Exiting => state.exit_entry(),
+        _ => state.phase_clock(),
     };
-    let mut setup = animated_setup(
-        page,
-        base,
-        revise(322),
-        revise(324),
-        clock,
-        state.phase == TrainingPhase::Exiting,
-    );
+    let mut setup = animated_setup(page, base, revise(322), revise(324), entry, false);
     if let Some(old_first) = state.scroll_from {
         if let Some(reset) = page.member(revise(326)) {
             setup = reset.clone();
@@ -97,6 +91,12 @@ pub fn draw_training_pooled(
         if let Some(animation) = page.member(revise(animation)) {
             replay_paf_animation(&mut setup, animation, state.scroll_clock());
         }
+    }
+    // Deleted mid-scroll, the exit plays on from the scrolled pose.
+    if state.phase == TrainingPhase::Exiting
+        && let Some(exit) = page.member(revise(324))
+    {
+        replay_paf_animation(&mut setup, exit, state.phase_clock());
     }
     let prims = primitives(&setup);
     let shift = page.setup_offset(revise(320), widescreen);

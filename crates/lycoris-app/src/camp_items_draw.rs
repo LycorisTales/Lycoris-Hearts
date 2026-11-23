@@ -1296,11 +1296,12 @@ pub fn draw(
     }
 
     // Every detail window in the list draws: the exiting ones (older first; a
-    // new one may open while one leaves), then the open one.
-    let exits = menu
-        .items_view
-        .detail_exits()
-        .map(|exit| exit.map(|(item, clock)| (item, f32::MAX, Some(clock))));
+    // new one may open while one leaves), then the open one. An exit plays on
+    // from where its entry stood when the detail was deleted.
+    let [older_entry, exit_entry] = menu.items_view.detail_exit_entries();
+    let [older_exit, newer_exit] = menu.items_view.detail_exits();
+    let exits = [(older_exit, older_entry), (newer_exit, exit_entry)]
+        .map(|(exit, entry)| exit.map(|(item, clock)| (item, entry, Some(clock))));
     let open = menu
         .items_detail
         .as_ref()
@@ -2349,13 +2350,15 @@ fn draw_equipment_info(
             diagnostics,
         )?;
         // Exiting details (older first) under the open one, each with the
-        // item it was opened for.
+        // item it was opened for, from where its entry stood when it was
+        // deleted.
         let [open_item, exit_item, older_item] = list.detail_items;
+        let [older_entry, exit_entry] = list.detail_exit_entries();
         let exits = [
-            (list.detail_exit_older_bits, older_item),
-            (list.detail_exit_bits, exit_item),
+            (list.detail_exit_older_bits, older_item, older_entry),
+            (list.detail_exit_bits, exit_item, exit_entry),
         ]
-        .map(|(exit, item)| exit.map(|clock| (item, f32::MAX, Some(f32::from_bits(clock)))));
+        .map(|(exit, item, entry)| exit.map(|clock| (item, entry, Some(f32::from_bits(clock)))));
         let open = list
             .detail_bits
             .map(|clock| (open_item, f32::from_bits(clock), None));

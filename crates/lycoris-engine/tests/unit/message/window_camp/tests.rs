@@ -1212,3 +1212,24 @@ fn the_friends_list_plays_select_and_deselect_pafs() {
     assert_eq!(window.party_focus, PartyFocus::CurrentParty);
     assert_eq!(started(&window), Some((FRIENDS_DESELECT_PAF, 0.0)));
 }
+
+/// A frame-out during a card's entry stops the entry where it stood; the exit
+/// plays on from there.
+#[test]
+fn a_card_cut_mid_entry_exits_from_its_entry_pose() {
+    let mut window = CampStyleWindow::for_window(23);
+    window.paf_durations[0] = Some(CampPafDuration { entry: 9, exit: 5 });
+    window.send(11);
+    let mut sounds = Vec::new();
+    for _ in 0..3 {
+        window.run_input(1.0, None, &mut sounds);
+    }
+    let entry = window.camp_card().unwrap().clock();
+    assert!(entry < 9.0);
+    window.send(12);
+    window.run_input(1.0, None, &mut sounds);
+    let card = window.camp_card().expect("the exit still draws");
+    assert!(card.exiting);
+    assert_eq!(card.entry_clock(), entry);
+    assert_eq!(card.clock(), 1.0);
+}

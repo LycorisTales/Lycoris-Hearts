@@ -36,6 +36,14 @@ pub struct TrainingWindow {
     pub result: i32,
     pub idle_runs: u32,
     pending_open_sound: bool,
+    /// The list's entry clock when it was deleted: its exit plays on from
+    /// that pose.
+    #[serde(default = "settled_entry_bits")]
+    exit_entry_bits: u32,
+}
+/// An entry clock past its end: the list stands settled.
+fn settled_entry_bits() -> u32 {
+    f32::MAX.to_bits()
 }
 pub type TrainingSnapshot = TrainingWindow;
 
@@ -60,6 +68,7 @@ impl TrainingWindow {
             result: -1,
             idle_runs: 0,
             pending_open_sound: false,
+            exit_entry_bits: settled_entry_bits(),
         };
         window.set_session(weapon, states);
         window
@@ -85,6 +94,21 @@ impl TrainingWindow {
     }
     pub fn phase_clock(&self) -> f32 {
         f32::from_bits(self.clock_bits)
+    }
+    /// Where the list's entry stood when it was deleted.
+    #[must_use]
+    pub fn exit_entry(&self) -> f32 {
+        f32::from_bits(self.exit_entry_bits)
+    }
+    /// Deleted mid-entry, the list stops where it stands.
+    fn begin_exit(&mut self) {
+        self.exit_entry_bits = if self.phase == TrainingPhase::Entering {
+            self.clock_bits
+        } else {
+            settled_entry_bits()
+        };
+        self.phase = TrainingPhase::Exiting;
+        self.clock_bits = 0f32.to_bits();
     }
     pub fn snapshot(&self) -> TrainingSnapshot {
         self.clone()
@@ -118,8 +142,7 @@ impl TrainingWindow {
                 TrainingPhase::Waiting | TrainingPhase::Exiting | TrainingPhase::Finished
             ) =>
             {
-                self.phase = TrainingPhase::Exiting;
-                self.clock_bits = 0f32.to_bits();
+                self.begin_exit();
             }
             1 | 2 | 5 | 6 | 7 | 10 | 11 | 12 | 13 | 1000 | 1001 => {}
             _ => return false,
@@ -247,8 +270,7 @@ impl TrainingWindow {
                     Some(WindowInput::Confirm) => {
                         if self.states[self.cursor] >= 2 {
                             self.result = self.cursor as i32 + 2;
-                            self.phase = TrainingPhase::Exiting;
-                            self.clock_bits = 0f32.to_bits();
+                            self.begin_exit();
                             return vec![TrainingSound::Decide];
                         }
                         sounds.push(TrainingSound::Error);
@@ -256,8 +278,7 @@ impl TrainingWindow {
                     }
                     Some(WindowInput::Cancel) => {
                         self.result = 1;
-                        self.phase = TrainingPhase::Exiting;
-                        self.clock_bits = 0f32.to_bits();
+                        self.begin_exit();
                         return vec![TrainingSound::Cancel];
                     }
                     _ => (false, true),

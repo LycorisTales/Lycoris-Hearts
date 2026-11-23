@@ -898,6 +898,9 @@ pub struct CampItemsView {
     detail_exit_older: Option<(u16, u32)>,
     /// The exiting details' serials: [older, newer].
     detail_exit_serials: [u32; 2],
+    /// Where each exiting detail's entry stood when it was deleted: its exit
+    /// plays on from that pose. [older, newer].
+    detail_exit_entries: [u32; 2],
 }
 
 impl CampItemsView {
@@ -927,6 +930,11 @@ impl CampItemsView {
     pub fn detail_exits(&self) -> [Option<(u16, f32)>; 2] {
         [self.detail_exit_older, self.detail_exit]
             .map(|exit| exit.map(|(item, bits)| (item, f32::from_bits(bits))))
+    }
+    /// Where each closing detail's entry stood, in `detail_exits` order.
+    #[must_use]
+    pub fn detail_exit_entries(&self) -> [f32; 2] {
+        self.detail_exit_entries.map(f32::from_bits)
     }
 
     pub fn delete_icons(&mut self) {
@@ -965,6 +973,9 @@ impl CampItemsView {
         }
         for word in pair(self.detail_exit_older) {
             fold(word);
+        }
+        for bits in self.detail_exit_entries {
+            fold(bits);
         }
     }
     fn tick(&mut self, delta: f32, list_settled: bool) {
@@ -2851,6 +2862,11 @@ impl CampMenu {
         self.items_view.detail_exit = Some((detail.item, 0.0f32.to_bits()));
         self.items_view.detail_exit_serials =
             [self.items_view.detail_exit_serials[1], detail.serial];
+        // Deleted, the detail's entry stops where it stands.
+        self.items_view.detail_exit_entries = [
+            self.items_view.detail_exit_entries[1],
+            detail.entry_clock_bits,
+        ];
         self.items_view.icons_armed = true;
         true
     }

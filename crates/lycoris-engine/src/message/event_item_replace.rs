@@ -67,6 +67,19 @@ pub struct Replacement {
     /// A closed caution playing its exit 472, with its exit clock.
     #[serde(default)]
     caution_exit: Option<u32>,
+    /// Where each deleted window's entry stood when it was deleted: its exit
+    /// plays on from that pose. The caution, then the two closing details in
+    /// `detail_exit`, `detail_exit_older` order.
+    #[serde(default = "settled_entry_bits")]
+    caution_entry_bits: u32,
+    #[serde(default = "settled_entry_bits")]
+    detail_exit_entry_bits: u32,
+    #[serde(default = "settled_entry_bits")]
+    detail_exit_older_entry_bits: u32,
+}
+
+fn settled_entry_bits() -> u32 {
+    f32::MAX.to_bits()
 }
 /// The caution window's init, entry and exit PAF ids.
 pub const CAUTION_PAFS: [u16; 3] = [468, 470, 472];
@@ -111,6 +124,9 @@ impl Replacement {
             detail_exit_older: None,
             caution: None,
             caution_exit: None,
+            caution_entry_bits: settled_entry_bits(),
+            detail_exit_entry_bits: settled_entry_bits(),
+            detail_exit_older_entry_bits: settled_entry_bits(),
         };
         this.incoming[..usize::from(this.incoming_len)]
             .copy_from_slice(&incoming[..usize::from(this.incoming_len)]);
@@ -150,17 +166,24 @@ impl Replacement {
         Ok(())
     }
     /// Every live item detail window: the open one (item, entry clock)
-    /// and the closing ones (item, `f32::MAX`, exit clock), oldest last.
+    /// and the closing ones (item, where the entry stood when it was
+    /// deleted, exit clock), oldest last.
     #[must_use]
     pub fn details(&self) -> Vec<(u16, f32, Option<f32>)> {
         self.detail
             .map(|(item, bits)| (item, f32::from_bits(bits), None))
             .into_iter()
             .chain(
-                [self.detail_exit, self.detail_exit_older]
-                    .into_iter()
-                    .flatten()
-                    .map(|(item, bits)| (item, f32::MAX, Some(f32::from_bits(bits)))),
+                [
+                    (self.detail_exit, self.detail_exit_entry_bits),
+                    (self.detail_exit_older, self.detail_exit_older_entry_bits),
+                ]
+                .into_iter()
+                .filter_map(|(exit, entry)| {
+                    exit.map(|(item, bits)| {
+                        (item, f32::from_bits(entry), Some(f32::from_bits(bits)))
+                    })
+                }),
             )
             .collect()
     }
@@ -176,22 +199,30 @@ impl Replacement {
     /// Close the open detail (deleting it plays its exit); an earlier closing
     /// one keeps playing beside it.
     fn close_detail(&mut self) {
-        if let Some((item, _)) = self.detail.take() {
+        if let Some((item, entry)) = self.detail.take() {
             if self.detail_exit.is_some() {
                 self.detail_exit_older = self.detail_exit;
+                self.detail_exit_older_entry_bits = self.detail_exit_entry_bits;
             }
             self.detail_exit = Some((item, 0f32.to_bits()));
+            self.detail_exit_entry_bits = entry;
         }
     }
     /// The open detail (item, entry clock), else the closing one (item,
-    /// `f32::MAX`, exit clock), for the shared detail card.
+    /// where its entry stood when it was deleted, exit clock), for the
+    /// shared detail card.
     #[must_use]
     pub fn detail(&self) -> Option<(u16, f32, Option<f32>)> {
         self.detail
             .map(|(item, bits)| (item, f32::from_bits(bits), None))
             .or_else(|| {
-                self.detail_exit
-                    .map(|(item, bits)| (item, f32::MAX, Some(f32::from_bits(bits))))
+                self.detail_exit.map(|(item, bits)| {
+                    (
+                        item,
+                        f32::from_bits(self.detail_exit_entry_bits),
+                        Some(f32::from_bits(bits)),
+                    )
+                })
             })
     }
     /// The caution card: `(clock, exiting)`, the entry clock while open or
@@ -201,6 +232,11 @@ impl Replacement {
         self.caution
             .map(|bits| (f32::from_bits(bits), false))
             .or_else(|| self.caution_exit.map(|bits| (f32::from_bits(bits), true)))
+    }
+    /// Where a closed caution's entry stood when it closed.
+    #[must_use]
+    pub fn caution_entry(&self) -> f32 {
+        f32::from_bits(self.caution_entry_bits)
     }
     pub fn panel_clock(&self) -> f32 {
         f32::from_bits(self.panel_clock_bits)
@@ -412,9 +448,10 @@ impl Replacement {
             }
             // An open caution closes on Cross or Circle, releases the cursor
             // and plays OK.
-            if self.caution.is_some() {
+            if let Some(entry) = self.caution {
                 if pressed & (crate::pad::CROSS | crate::pad::CIRCLE) != 0 {
                     self.caution = None;
+                    self.caution_entry_bits = entry;
                     self.caution_exit = Some(0f32.to_bits());
                     return vec![1];
                 }

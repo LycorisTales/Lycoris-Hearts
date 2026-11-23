@@ -304,6 +304,26 @@ pub struct ItemSelectModalValues {
     pub quantity: u8,
     pub unit_price: u32,
     pub money: i64,
+    /// Where the closing window's entry stood when it was deleted.
+    #[serde(default = "settled_entry_bits")]
+    entry_bits: u32,
+    /// Where the closing count card's entry stood when it was deleted.
+    #[serde(default = "settled_entry_bits")]
+    quantity_entry_bits: u32,
+}
+
+impl ItemSelectModalValues {
+    /// The closing window's entry pose: its exit plays on from there.
+    #[must_use]
+    pub fn entry(self) -> f32 {
+        f32::from_bits(self.entry_bits)
+    }
+
+    /// The closing count card's (and subtotal's) entry pose.
+    #[must_use]
+    pub fn quantity_entry(self) -> f32 {
+        f32::from_bits(self.quantity_entry_bits)
+    }
 }
 
 /// The read-only detail child (the shop's, or the present's for every present list kind)
@@ -317,12 +337,22 @@ pub struct ItemSelectDetail {
     /// the closing ones.
     #[serde(default)]
     pub serial: u32,
+    /// A closing detail's entry clock when it was deleted.
+    #[serde(default = "settled_entry_bits")]
+    entry_bits: u32,
 }
 
 impl ItemSelectDetail {
     #[must_use]
     pub fn clock(self) -> f32 {
         f32::from_bits(self.clock_bits)
+    }
+
+    /// Where a closing detail's entry stood when it was deleted: its exit
+    /// plays on from that pose.
+    #[must_use]
+    pub fn entry(self) -> f32 {
+        f32::from_bits(self.entry_bits)
     }
 }
 
@@ -393,9 +423,36 @@ pub struct ItemSelectSnapshot {
     /// The settle PAF's clock since the last scroll end.
     #[serde(default)]
     scroll_settle_bits: Option<u32>,
+    /// Where the list's entry (with its panels', bag count's and money's)
+    /// stood when the frame-out deleted them.
+    #[serde(default = "settled_entry_bits")]
+    exit_entry_bits: u32,
+    /// The count card's (and subtotal's) entry clock.
+    #[serde(default = "settled_entry_bits")]
+    quantity_clock_bits: u32,
+    /// Where a closed warning window's entry stood when it closed.
+    #[serde(default = "settled_entry_bits")]
+    warning_entry_bits: u32,
 }
 
 impl ItemSelectSnapshot {
+    /// The exiting list's entry pose: its exit plays on from there.
+    #[must_use]
+    pub fn exit_entry(&self) -> f32 {
+        f32::from_bits(self.exit_entry_bits)
+    }
+
+    #[must_use]
+    pub fn quantity_clock(&self) -> f32 {
+        f32::from_bits(self.quantity_clock_bits)
+    }
+
+    /// The closed warning window's entry pose.
+    #[must_use]
+    pub fn warning_entry(&self) -> f32 {
+        f32::from_bits(self.warning_entry_bits)
+    }
+
     /// The list's `[down, up, settle]` scroll PAFs.
     #[must_use]
     pub const fn scroll_pafs(&self) -> Option<[u16; 3]> {
@@ -581,6 +638,16 @@ pub struct ItemSelectWindow {
     /// The lengths of [`SCROLL_PAF_IDS`], read from the camp PAF archive.
     #[serde(default)]
     scroll_paf_frames: [Option<u16>; 8],
+    /// Where the list's entry stood when the frame-out deleted it.
+    #[serde(default = "settled_entry_bits")]
+    exit_entry_bits: u32,
+    /// The count card's entry clock: from its opening, through the price
+    /// ask over it, until it is deleted.
+    #[serde(default = "settled_entry_bits")]
+    quantity_clock_bits: u32,
+    /// Where a closed warning window's entry stood when it closed.
+    #[serde(default = "settled_entry_bits")]
+    warning_exit_entry_bits: u32,
 }
 
 /// The warning window's setup, entry and exit PAFs.
@@ -655,6 +722,9 @@ impl Default for ItemSelectWindow {
             scroll_clock_bits: 0.0f32.to_bits(),
             scroll_settle_bits: None,
             scroll_paf_frames: [None; 8],
+            exit_entry_bits: settled_entry_bits(),
+            quantity_clock_bits: settled_entry_bits(),
+            warning_exit_entry_bits: settled_entry_bits(),
         }
     }
 }
@@ -943,6 +1013,7 @@ impl ItemSelectWindow {
                     item: detail.item,
                     clock_bits: 0.0f32.to_bits(),
                     serial: detail.serial,
+                    entry_bits: detail.clock_bits,
                 });
                 if self.kind() == ItemSelectKind::Shop && pressed & 0xff0f != 0 {
                     self.pending_sounds.push(ItemSelectSound::Decide);
@@ -959,7 +1030,12 @@ impl ItemSelectWindow {
             } else {
                 pressed & 0xfffb != 0
             };
-            if admitted && warning_closes && self.warning_bits.take().is_some() {
+            if admitted
+                && warning_closes
+                && let Some(entry) = self.warning_bits.take()
+            {
+                // Its exit plays on from where its entry stood.
+                self.warning_exit_entry_bits = entry;
                 self.warning_exit_bits = Some(0.0f32.to_bits());
                 // Show the simple-info icon again.
                 self.show_sinfo();
@@ -996,6 +1072,7 @@ impl ItemSelectWindow {
                 item,
                 clock_bits: 0.0f32.to_bits(),
                 serial: self.detail_serial,
+                entry_bits: settled_entry_bits(),
             });
             self.pending_sounds.push(ItemSelectSound::Decide);
             // Hide the simple-info icon.
@@ -1165,7 +1242,10 @@ impl ItemSelectWindow {
             return;
         }
         let step = sync.max(0.0);
-        if let Some(panel) = &mut self.panel {
+        // Deleted by the frame-out, the live panel's entry stops where it is.
+        if self.phase != ItemSelectPhase::Exiting
+            && let Some(panel) = &mut self.panel
+        {
             panel.clock_bits = (panel.clock() + step).to_bits();
         }
         if let Some(panel) = &mut self.panel_exit {
@@ -1217,6 +1297,12 @@ impl ItemSelectWindow {
                 self.idle_runs = self.idle_runs.saturating_add(1);
                 self.focus_clock_bits =
                     (f32::from_bits(self.focus_clock_bits) + sync.max(0.0)).to_bits();
+                if matches!(
+                    self.focus,
+                    ItemSelectFocus::Quantity | ItemSelectFocus::Confirm
+                ) {
+                    self.quantity_clock_bits = (self.quantity_clock() + step).to_bits();
+                }
                 if self.count_paf != 0 {
                     self.count_clock_bits = (f32::from_bits(self.count_clock_bits) + sync.max(0.0))
                         .min(COUNT_ANIM_FRAMES)
@@ -1712,6 +1798,7 @@ impl ItemSelectWindow {
                 || (previous == ItemSelectFocus::Quantity && focus == ItemSelectFocus::List))
         {
             self.outgoing_focus = Some(previous);
+            // Each deleted window's exit plays on from where its entry stood.
             self.outgoing_values = Some(ItemSelectModalValues {
                 closing_quantity: self.kind() == ItemSelectKind::Shop
                     && focus == ItemSelectFocus::List
@@ -1721,8 +1808,17 @@ impl ItemSelectWindow {
                 tens: self.quantity_tens,
                 unit_price: self.rows.get(self.cursor).map_or(0, |row| row.price),
                 money: self.money,
+                entry_bits: if previous == ItemSelectFocus::Quantity {
+                    self.quantity_clock_bits
+                } else {
+                    self.focus_clock_bits
+                },
+                quantity_entry_bits: self.quantity_clock_bits,
             });
             self.outgoing_focus_clock_bits = 0.0f32.to_bits();
+        }
+        if previous == ItemSelectFocus::List && focus == ItemSelectFocus::Quantity {
+            self.quantity_clock_bits = 0.0f32.to_bits();
         }
         self.focus = focus;
         self.focus_clock_bits =
@@ -1754,8 +1850,14 @@ impl ItemSelectWindow {
     }
 
     fn begin_exit(&mut self) {
-        // Frame-out deletes the shop windows.
+        // Frame-out deletes the shop windows; a list still entering stops
+        // where it stands.
         self.hide_sinfo();
+        self.exit_entry_bits = if self.phase == ItemSelectPhase::Entering {
+            self.phase_clock_bits
+        } else {
+            settled_entry_bits()
+        };
         self.phase = ItemSelectPhase::Exiting;
         self.phase_clock_bits = 0.0f32.to_bits();
         if self.result == RESULT_IDLE {
@@ -1774,6 +1876,11 @@ impl ItemSelectWindow {
     #[must_use]
     pub fn outgoing_focus_clock(&self) -> f32 {
         f32::from_bits(self.outgoing_focus_clock_bits)
+    }
+
+    #[must_use]
+    pub fn quantity_clock(&self) -> f32 {
+        f32::from_bits(self.quantity_clock_bits)
     }
 
     fn keep_cursor_visible(&mut self) {
@@ -1854,6 +1961,9 @@ impl ItemSelectWindow {
             scroll_paf: self.scroll_paf,
             scroll_clock_bits: self.scroll_clock_bits,
             scroll_settle_bits: self.scroll_settle_bits,
+            exit_entry_bits: self.exit_entry_bits,
+            quantity_clock_bits: self.quantity_clock_bits,
+            warning_entry_bits: self.warning_exit_entry_bits,
         }
     }
 }

@@ -31,6 +31,10 @@ pub struct PersonalList {
     /// order), kept through its exit, so its Camp text stays its own.
     #[serde(default)]
     pub detail_serials: [u32; 3],
+    /// Where each exiting detail's entry stood when it was deleted (older,
+    /// newer): its exit plays on from that pose.
+    #[serde(default)]
+    detail_exit_entries: [u32; 2],
     pub page_bits: Option<u32>,
     pub scroll: Option<(u8, bool, u32)>,
     pub hand: super::camp_equipment::EquipmentScrollHand,
@@ -69,6 +73,7 @@ impl PersonalList {
             detail_exit_bits: None,
             detail_exit_older_bits: None,
             detail_serials: [0; 3],
+            detail_exit_entries: [0; 2],
             page_bits: None,
             scroll: None,
             hand: Default::default(),
@@ -105,6 +110,22 @@ impl PersonalList {
     }
     pub fn exit_clock(self) -> Option<f32> {
         self.exit_bits.map(f32::from_bits)
+    }
+    /// Where each exiting detail's entry stood when it was deleted: older,
+    /// then newer (`detail_exit_older_bits`, `detail_exit_bits`).
+    #[must_use]
+    pub fn detail_exit_entries(self) -> [f32; 2] {
+        self.detail_exit_entries.map(f32::from_bits)
+    }
+    /// Closes the open detail: it plays its exit from where its entry stood.
+    pub fn close_detail(&mut self) {
+        let Some(entry) = self.detail_bits.take() else {
+            return;
+        };
+        self.detail_exit_older_bits = self.detail_exit_bits.take();
+        self.detail_exit_bits = Some(0);
+        self.detail_exit_entries = [self.detail_exit_entries[1], entry];
+        self.detail_serials = [0, self.detail_serials[0], self.detail_serials[1]];
     }
     /// Detail windows this list holds in the window list (open or exiting).
     #[must_use]
@@ -187,6 +208,8 @@ impl PersonalList {
             self.detail_exit_bits.unwrap_or(u32::MAX),
             self.detail_exit_older_bits.unwrap_or(u32::MAX),
             self.page_bits.unwrap_or(u32::MAX),
+            self.detail_exit_entries[0],
+            self.detail_exit_entries[1],
         ] {
             fold(value);
         }
@@ -544,10 +567,7 @@ impl World {
             // it plays OK unless only directions or Triangle were pressed
             // (& 0xEF0F).
             if pressed & !pad::R3 != 0 {
-                list.detail_bits = None;
-                list.detail_exit_older_bits = list.detail_exit_bits.take();
-                list.detail_exit_bits = Some(0);
-                list.detail_serials = [0, list.detail_serials[0], list.detail_serials[1]];
+                list.close_detail();
                 if pressed & 0xef0f != 0 {
                     sounds.push(CampSound::Ok);
                 }

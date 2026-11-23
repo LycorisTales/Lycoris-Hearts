@@ -2558,12 +2558,14 @@ pub fn draw(
         && let Some(id) = list.id()
     {
         // Every detail window in the list (see the Square guard): exiting ones,
-        // older first, under the open one.
+        // older first, under the open one. An exit plays on from where its
+        // entry stood when the detail was deleted.
+        let [older_entry, exit_entry] = list.detail_exit_entries();
         let states = [
             list.detail_exit_older_bits
-                .map(|clock| (9.0, Some(f32::from_bits(clock)))),
+                .map(|clock| (older_entry, Some(f32::from_bits(clock)))),
             list.detail_exit_bits
-                .map(|clock| (9.0, Some(f32::from_bits(clock)))),
+                .map(|clock| (exit_entry, Some(f32::from_bits(clock)))),
             list.detail_bits.map(|clock| (f32::from_bits(clock), None)),
         ];
         use lycoris_engine::world::game_mode::CampWindowKey;

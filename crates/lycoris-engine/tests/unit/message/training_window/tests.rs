@@ -110,3 +110,44 @@ fn training_reads_the_pad_words_as_ccamp_cursor_does() {
     window.run_with_pad(1.0, None, (UP, UP));
     assert_eq!(window.cursor, 2);
 }
+
+/// Deleted mid-entry, the list's exit plays on from where its entry stood; a
+/// settled list exits from its end.
+#[test]
+fn a_deleted_list_exits_from_where_its_entry_stood() {
+    let mut window = TrainingWindow::new(1, [0; LESSONS]);
+    window.send(11);
+    window.run(4.0, None);
+    window.send(12);
+    assert_eq!(
+        (window.phase, window.phase_clock(), window.exit_entry()),
+        (TrainingPhase::Exiting, 0.0, 4.0)
+    );
+    let mut settled = TrainingWindow::new(1, [0; LESSONS]);
+    settled.send(11);
+    settled.run(TRANSITION_FRAMES, None);
+    settled.run(1.0, Some(WindowInput::Cancel));
+    assert_eq!(
+        (settled.phase, settled.exit_entry()),
+        (TrainingPhase::Exiting, f32::MAX)
+    );
+}
+
+/// Deleted mid-scroll, the list keeps its scrolled rows and pose for its exit.
+#[test]
+fn a_list_deleted_mid_scroll_keeps_the_scrolled_pose() {
+    let mut window = TrainingWindow::new(1, [0; LESSONS]);
+    window.send(11);
+    window.run(TRANSITION_FRAMES, None);
+    for _ in 0..10 {
+        window.run(1.0, Some(WindowInput::Down));
+    }
+    assert_eq!(window.scroll_from, Some(0));
+    window.run(3.0, None);
+    window.send(12);
+    window.run(2.0, None);
+    assert_eq!(
+        (window.phase, window.scroll_from, window.scroll_clock()),
+        (TrainingPhase::Exiting, Some(0), 3.0)
+    );
+}

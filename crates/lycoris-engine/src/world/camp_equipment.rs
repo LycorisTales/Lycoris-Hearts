@@ -164,6 +164,10 @@ pub struct PersonalEquipment {
     /// kept through its exit, so its Camp text stays its own.
     #[serde(default)]
     pub detail_serials: [u32; 3],
+    /// Where each exiting detail's entry stood when it was deleted (older,
+    /// newer): its exit plays on from that pose.
+    #[serde(default)]
+    detail_exit_entries: [u32; 2],
     pub scroll: Option<(u8, bool, u32)>,
     pub hand: EquipmentScrollHand,
 }
@@ -189,6 +193,7 @@ impl PersonalEquipment {
             detail_exit_older_bits: None,
             detail_items: [0; 3],
             detail_serials: [0; 3],
+            detail_exit_entries: [0; 2],
             scroll: None,
             hand: EquipmentScrollHand::default(),
         }
@@ -224,6 +229,7 @@ impl PersonalEquipment {
             detail_exit_older_bits: None,
             detail_items: [0; 3],
             detail_serials: [0; 3],
+            detail_exit_entries: [0; 2],
             scroll: None,
             hand: EquipmentScrollHand::default(),
         };
@@ -261,6 +267,23 @@ impl PersonalEquipment {
     pub fn exit_clock(&self) -> Option<f32> {
         self.exit_bits.map(f32::from_bits)
     }
+    /// Where each exiting detail's entry stood when it was deleted: older,
+    /// then newer (`detail_exit_older_bits`, `detail_exit_bits`).
+    #[must_use]
+    pub fn detail_exit_entries(&self) -> [f32; 2] {
+        self.detail_exit_entries.map(f32::from_bits)
+    }
+    /// Closes the open detail: it plays its exit from where its entry stood.
+    pub fn close_detail(&mut self) {
+        let Some(entry) = self.detail_bits.take() else {
+            return;
+        };
+        self.detail_exit_older_bits = self.detail_exit_bits.take();
+        self.detail_exit_bits = Some(0);
+        self.detail_exit_entries = [self.detail_exit_entries[1], entry];
+        self.detail_items = [0, self.detail_items[0], self.detail_items[1]];
+        self.detail_serials = [0, self.detail_serials[0], self.detail_serials[1]];
+    }
     /// Detail windows this list holds in the window list (open or exiting).
     #[must_use]
     pub fn detail_windows(&self) -> usize {
@@ -287,7 +310,10 @@ impl PersonalEquipment {
             self.working,
             delta,
         );
-        self.clock_bits = (self.clock() + delta).to_bits();
+        // Deleted, the list's and info window's entries stop where they are.
+        if self.exit_bits.is_none() {
+            self.clock_bits = (self.clock() + delta).to_bits();
+        }
         self.move_bits = (f32::from_bits(self.move_bits) - delta).max(0.0).to_bits();
         if let Some((top, down, clock)) = self.scroll {
             let clock = f32::from_bits(clock) + delta;
@@ -375,6 +401,8 @@ impl PersonalEquipment {
             u32::from(self.detail_items[0]),
             u32::from(self.detail_items[1]),
             u32::from(self.detail_items[2]),
+            self.detail_exit_entries[0],
+            self.detail_exit_entries[1],
         ] {
             fold(value);
         }
@@ -837,11 +865,7 @@ impl World {
         let mut sounds = Vec::new();
         if list.detail_bits.is_some() {
             if pressed & !4 != 0 {
-                list.detail_bits = None;
-                list.detail_exit_older_bits = list.detail_exit_bits.take();
-                list.detail_exit_bits = Some(0);
-                list.detail_items = [0, list.detail_items[0], list.detail_items[1]];
-                list.detail_serials = [0, list.detail_serials[0], list.detail_serials[1]];
+                list.close_detail();
                 if pressed & 0xef0f != 0 {
                     sounds.push(CampSound::Ok);
                 }

@@ -1360,6 +1360,13 @@ pub struct PartySortTypeSnapshot {
     /// Playing its exit 0x188.
     pub exiting: bool,
     icon_clock_bits: Option<u32>,
+    /// Where its entry stood when it was deleted.
+    #[serde(default = "settled_entry_bits")]
+    entry_bits: u32,
+}
+
+fn settled_entry_bits() -> u32 {
+    f32::MAX.to_bits()
 }
 
 impl PartySortTypeSnapshot {
@@ -1370,13 +1377,27 @@ impl PartySortTypeSnapshot {
             clock_bits: clock.to_bits(),
             exiting,
             icon_clock_bits: icon_clock.map(f32::to_bits),
+            entry_bits: settled_entry_bits(),
         }
+    }
+
+    /// The exiting window's entry pose: its exit plays on from there.
+    #[must_use]
+    pub fn with_entry(mut self, entry: f32) -> Self {
+        self.entry_bits = entry.to_bits();
+        self
     }
 
     /// The window's entry (or exit, while exiting) clock.
     #[must_use]
     pub fn clock(&self) -> f32 {
         f32::from_bits(self.clock_bits)
+    }
+
+    /// Where an exiting window's entry stood when it was deleted.
+    #[must_use]
+    pub fn entry_clock(&self) -> f32 {
+        f32::from_bits(self.entry_bits)
     }
 
     /// Frames since its change icons were created; `None` while deleted.
@@ -1555,6 +1576,9 @@ pub struct CampCardState {
     /// with its clock as bits; `None` before either starts.
     #[serde(default)]
     select_paf: Option<(u16, u32)>,
+    /// Where an exiting card's entry stood when it was deleted.
+    #[serde(default = "settled_entry_bits")]
+    entry_bits: u32,
 }
 
 impl CampCardState {
@@ -1569,9 +1593,21 @@ impl CampCardState {
         self.select_paf = started.map(|(id, clock)| (id, clock.to_bits()));
     }
 
+    /// The card's entry clock, or its exit clock while exiting.
     #[must_use]
     pub fn clock(&self) -> f32 {
         f32::from_bits(self.clock_bits)
+    }
+
+    /// Where an exiting card's entry stood when it was deleted: its exit
+    /// plays on from that pose.
+    #[must_use]
+    pub fn entry_clock(&self) -> f32 {
+        f32::from_bits(self.entry_bits)
+    }
+
+    pub(crate) fn set_entry_clock(&mut self, clock: f32) {
+        self.entry_bits = clock.to_bits();
     }
 
     /// The live four-slot party.
@@ -1671,6 +1707,7 @@ impl CampCardState {
             face_from_sheet: false,
             face: None,
             select_paf: None,
+            entry_bits: settled_entry_bits(),
         }
     }
 }

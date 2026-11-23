@@ -1098,7 +1098,7 @@ impl CampStyleWindow {
         } else {
             card.clock()
         };
-        Some(super::camp_windows::PartySortTypeSnapshot::new(
+        let sort = super::camp_windows::PartySortTypeSnapshot::new(
             self.party_sort_mode,
             clock,
             self.card_exiting,
@@ -1107,7 +1107,13 @@ impl CampStyleWindow {
             } else {
                 self.party_sort_icon_bits.map(f32::from_bits)
             },
-        ))
+        );
+        // Deleted, its exit plays on from where its entry stood.
+        Some(if self.card_exiting {
+            sort.with_entry(card.clock())
+        } else {
+            sort
+        })
     }
 
     /// While the drop prompt is live the sort window's change icons are
@@ -3272,6 +3278,15 @@ impl CampStyleWindow {
         state.exiting = self.card_exiting
             || (panel == Some(super::camp_windows::PartyPanel::Confirm)
                 && self.party_confirm_exiting);
+        // A deleted card's entry clock stops where it stood; its exit plays
+        // on from there.
+        if state.exiting {
+            state.set_entry_clock(match panel {
+                Some(super::camp_windows::PartyPanel::Info) => self.party_info_clock(),
+                Some(super::camp_windows::PartyPanel::Confirm) => self.party_confirm_clock(),
+                _ => card.clock(),
+            });
+        }
         if row.window == 13 || row.window == 20 {
             let (page, first) = self.selector_page();
             state.selector_candidate_len = u8::try_from(
@@ -3454,10 +3469,25 @@ impl CampStyleWindow {
                 })
                 .flatten(),
         ];
+        // Deleted, each child's exit plays on from where its entry stood.
+        let entered = |card: Option<super::camp_windows::CampCardState>, own: f32| {
+            card.map(|mut card| {
+                if card.exiting {
+                    card.set_entry_clock(own);
+                }
+                card
+            })
+        };
         [
-            prompt,
-            from_sheet(member, children.member_face),
-            from_sheet(joiner, children.joiner_face),
+            entered(prompt, children.prompt_clock()),
+            entered(
+                from_sheet(member, children.member_face),
+                children.member_clock(),
+            ),
+            entered(
+                from_sheet(joiner, children.joiner_face),
+                children.joiner_clock(),
+            ),
             arrow,
         ]
     }

@@ -10,7 +10,7 @@ use lycoris_engine::message::{
     mission_window::{MissionFocus, MissionPhase, MissionSnapshot},
     window::translate_page,
 };
-use lycoris_formats::font::Font;
+use lycoris_formats::{font::Font, paf};
 use lycoris_render::{
     overlay::{OverlayImage, OverlayItem},
     sprites,
@@ -80,12 +80,15 @@ pub fn draw_mission_pooled(
     let exiting = state.phase == MissionPhase::Exiting;
     if state.focus != MissionFocus::CurrentDetail {
         if let Some(base) = page.member(revise(270)) {
-            let clock = if matches!(state.phase, MissionPhase::Entering | MissionPhase::Exiting) {
-                state.clock()
-            } else {
-                f32::MAX
+            let (entry, exit) = match state.phase {
+                MissionPhase::Entering => (state.clock(), None),
+                MissionPhase::Exiting if state.focus == MissionFocus::List => {
+                    (state.exit_entry(), Some(state.clock()))
+                }
+                MissionPhase::Exiting => (f32::MAX, Some(state.clock())),
+                _ => (f32::MAX, None),
             };
-            let mut setup = animated_setup(page, base, revise(272), revise(274), clock, exiting);
+            let mut setup = posed_setup(page, base, revise(272), revise(274), entry, None);
             if let Some(first) = state.scroll_from {
                 if let Some(reset) = page.member(revise(276)) {
                     setup = reset.clone();
@@ -94,6 +97,12 @@ pub fn draw_mission_pooled(
                 if let Some(animation) = page.member(revise(id)) {
                     replay_paf_animation(&mut setup, animation, state.scroll_clock());
                 }
+            }
+            // Deleted mid-scroll, the exit plays on from the scrolled pose.
+            if let Some(clock) = exit
+                && let Some(animation) = page.member(revise(274))
+            {
+                replay_paf_animation(&mut setup, animation, clock);
             }
             let prims = primitives(&setup);
             let shift = page.setup_offset(revise(270), widescreen);
@@ -164,16 +173,17 @@ pub fn draw_mission_pooled(
     };
     let outgoing = state.outgoing_focus.map(|focus| (focus, true));
     for (focus, departing) in current.into_iter().chain(outgoing) {
-        let modal_clock = if departing {
-            state.outgoing_clock()
-        } else if matches!(state.phase, MissionPhase::Entering | MissionPhase::Exiting) {
-            state.clock()
+        let (modal_entry, modal_exit) = if departing {
+            (f32::MAX, Some(state.outgoing_clock()))
+        } else if exiting {
+            (state.exit_entry(), Some(state.clock()))
+        } else if state.phase == MissionPhase::Entering {
+            (state.clock(), None)
         } else if focus == MissionFocus::CurrentDetail {
-            f32::MAX
+            (f32::MAX, None)
         } else {
-            state.focus_clock()
+            (state.focus_clock(), None)
         };
-        let modal_exit = departing || exiting;
         if matches!(focus, MissionFocus::TakeAsk | MissionFocus::CurrentDetail) {
             let mission = if departing {
                 state.outgoing_mission
@@ -184,12 +194,12 @@ pub fn draw_mission_pooled(
             };
             if let Some(mission) = mission.filter(|id| (1..=50).contains(id)) {
                 if let Some(base) = page.member(revise(282)) {
-                    let setup = animated_setup(
+                    let setup = posed_setup(
                         page,
                         base,
                         revise(284),
                         revise(286),
-                        modal_clock,
+                        modal_entry,
                         modal_exit,
                     );
                     let prims = primitives(&setup);
@@ -239,12 +249,12 @@ pub fn draw_mission_pooled(
                 294
             };
             if let Some(base) = page.member(revise(base_id)) {
-                let setup = animated_setup(
+                let setup = posed_setup(
                     page,
                     base,
                     revise(base_id + 2),
                     revise(base_id + 4),
-                    modal_clock,
+                    modal_entry,
                     modal_exit,
                 );
                 let prims = primitives(&setup);
@@ -274,7 +284,7 @@ pub fn draw_mission_pooled(
                         pool(key, object),
                     )?;
                 }
-                if !modal_exit && state.phase == MissionPhase::Active {
+                if modal_exit.is_none() && state.phase == MissionPhase::Active {
                     if let Some(target) = prims.get(if state.yes { 6 } else { 7 }) {
                         draw_select_cursor(
                             items, images, page, target, shift, &mut seq, cursor, true,
@@ -302,6 +312,25 @@ pub fn draw_mission_pooled(
         state.phase
     ));
     Ok(())
+}
+
+/// A window's setup posed by its entry at `entry`, then, once deleted, by its
+/// exit at `exit`: an exit plays on from wherever the entry stood.
+fn posed_setup(
+    page: &CampCardPage,
+    base: &paf::Paf,
+    entry_id: u16,
+    exit_id: u16,
+    entry: f32,
+    exit: Option<f32>,
+) -> paf::Paf {
+    let mut setup = animated_setup(page, base, entry_id, exit_id, entry, false);
+    if let Some(clock) = exit
+        && let Some(animation) = page.member(exit_id)
+    {
+        replay_paf_animation(&mut setup, animation, clock);
+    }
+    setup
 }
 
 /// Right alignment uses the last glyph's physical right edge, not its advance.

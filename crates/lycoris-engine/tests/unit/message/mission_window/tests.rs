@@ -165,3 +165,101 @@ fn up_on_the_first_of_five_rows_wraps_to_the_last() {
     assert_eq!(mission(&manager).cursor, 4);
     assert_eq!(cursor_sounds(&mut manager, MISSION), 1);
 }
+
+/// Deleted mid-entry, the focused window's exit plays on from where its entry
+/// stood (the list's, else an ask's); a settled list exits from its end.
+#[test]
+fn deleted_windows_exit_from_where_their_entry_stood() {
+    let rows: Vec<_> = (1..=3)
+        .map(|mission| MissionRow { mission, status: 1 })
+        .collect();
+    let mut list = MissionWindow::default();
+    list.set_session(&rows, 0);
+    list.send(11);
+    list.run(4.0, None);
+    list.send(12);
+    let snapshot = list.snapshot().expect("the exiting list");
+    assert_eq!(
+        (snapshot.phase, snapshot.clock(), snapshot.exit_entry()),
+        (MissionPhase::Exiting, 0.0, 4.0)
+    );
+
+    let mut ask = MissionWindow::default();
+    ask.set_session(&rows, 0);
+    ask.send(11);
+    ask.run(LIST_TRANSITION, None);
+    ask.run(1.0, Some(WindowInput::Confirm));
+    assert_eq!(ask.focus, MissionFocus::TakeAsk);
+    ask.run(3.0, None);
+    ask.send(12);
+    let snapshot = ask.snapshot().expect("the exiting ask");
+    assert_eq!(
+        (snapshot.focus, snapshot.exit_entry()),
+        (MissionFocus::TakeAsk, 3.0)
+    );
+
+    let mut settled = MissionWindow::default();
+    settled.set_session(&rows, 0);
+    settled.send(11);
+    settled.run(LIST_TRANSITION, None);
+    settled.send(12);
+    let snapshot = settled.snapshot().expect("the exiting list");
+    assert_eq!(snapshot.exit_entry(), f32::MAX);
+}
+
+/// A declined ask was deleted on its own: a later delete of the windows leaves
+/// its exit playing, and the windows end once it has played.
+#[test]
+fn a_declined_ask_keeps_its_exit_after_the_windows_are_deleted() {
+    let rows: Vec<_> = (1..=3)
+        .map(|mission| MissionRow { mission, status: 1 })
+        .collect();
+    let mut window = MissionWindow::default();
+    window.set_session(&rows, 0);
+    window.send(11);
+    window.run(LIST_TRANSITION, None);
+    window.run(1.0, Some(WindowInput::Confirm));
+    window.run(MODAL_TRANSITION, None);
+    window.run(1.0, Some(WindowInput::Cancel));
+    assert_eq!(
+        window.snapshot().and_then(|s| s.outgoing_focus),
+        Some(MissionFocus::TakeAsk)
+    );
+    window.send(12);
+    window.run(LIST_TRANSITION, None);
+    let snapshot = window.snapshot().expect("the ask's exit still plays");
+    assert_eq!(
+        (snapshot.phase, snapshot.outgoing_clock()),
+        (MissionPhase::Exiting, LIST_TRANSITION)
+    );
+    window.run(MODAL_TRANSITION - LIST_TRANSITION, None);
+    assert_eq!(window.phase, MissionPhase::Finished);
+}
+
+/// Deleted mid-scroll, the list keeps its scrolled rows and pose for its exit.
+#[test]
+fn a_list_deleted_mid_scroll_keeps_the_scrolled_pose() {
+    let rows: Vec<_> = (1..=12)
+        .map(|mission| MissionRow { mission, status: 1 })
+        .collect();
+    let mut window = MissionWindow::default();
+    window.set_session(&rows, 0);
+    window.send(11);
+    window.run(LIST_TRANSITION, None);
+    for _ in 0..10 {
+        window.run(1.0, Some(WindowInput::Down));
+    }
+    assert_eq!(window.snapshot().and_then(|s| s.scroll_from), Some(0));
+    window.run(3.0, None);
+    window.send(12);
+    window.run(2.0, None);
+    let snapshot = window.snapshot().expect("the exiting list");
+    assert_eq!(
+        (
+            snapshot.phase,
+            snapshot.scroll_from,
+            snapshot.scroll_clock()
+        ),
+        (MissionPhase::Exiting, Some(0), 3.0)
+    );
+}

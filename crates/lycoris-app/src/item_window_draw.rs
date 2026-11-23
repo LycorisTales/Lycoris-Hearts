@@ -458,13 +458,14 @@ pub fn lay_camp_card_for_display_pooled(
     let setup = page
         .member(art.setup_paf)
         .ok_or_else(|| other(format!("camp PAF member {} is absent", art.setup_paf)))?;
-    let setup = animated_setup(
+    let (entry_clock, exit_clock) = card_clocks(card);
+    let setup = animated_setup_from(
         page,
         setup,
         art.entry_paf,
         art.exit_paf,
-        card.clock(),
-        card.exiting,
+        entry_clock,
+        exit_clock,
     );
     let setup = &setup;
     let prims = primitives(setup);
@@ -818,6 +819,38 @@ pub(crate) fn animated_setup(
     composed
 }
 
+/// [`animated_setup`] for a window that can be deleted mid-entry: its entry
+/// replays to `entry_clock` (where it stood when deleted) and its exit, once
+/// it plays, from that pose.
+pub(crate) fn animated_setup_from(
+    page: &CampCardPage,
+    setup: &paf::Paf,
+    entry: u16,
+    exit: u16,
+    entry_clock: f32,
+    exit_clock: Option<f32>,
+) -> paf::Paf {
+    let mut composed = setup.clone();
+    if let Some(animation) = page.member(entry) {
+        replay_paf_animation(&mut composed, animation, entry_clock);
+    }
+    if let Some(clock) = exit_clock
+        && let Some(animation) = page.member(exit)
+    {
+        replay_paf_animation(&mut composed, animation, clock);
+    }
+    composed
+}
+
+/// A card's `(entry, exit)` clocks for [`animated_setup_from`].
+fn card_clocks(card: &lycoris_engine::message::camp_windows::CampCardState) -> (f32, Option<f32>) {
+    if card.exiting {
+        (card.entry_clock(), Some(card.clock()))
+    } else {
+        (card.clock(), None)
+    }
+}
+
 /// Replay reached commands over an existing PAF pool, retaining each object's
 /// authored movement/colour rather than treating the animation as a new setup.
 pub(crate) fn replay_paf_animation(composed: &mut paf::Paf, animation: &paf::Paf, clock: f32) {
@@ -859,13 +892,14 @@ pub fn draw_camp_card(
     let Some(setup) = page.member(art.setup_paf) else {
         return Ok(CampCardQuads::default());
     };
-    let mut setup = animated_setup(
+    let (entry_clock, exit_clock) = card_clocks(card);
+    let mut setup = animated_setup_from(
         page,
         setup,
         art.entry_paf,
         art.exit_paf,
-        card.clock(),
-        card.exiting,
+        entry_clock,
+        exit_clock,
     );
     crate::party_window_decor::compose_list_select(page, &mut setup, card, layout.widescreen);
     let setup = &setup;
@@ -1866,6 +1900,13 @@ pub fn draw_item_select_pooled(
         state.phase_clock()
     };
     let exiting = state.phase == ItemSelectPhase::Exiting;
+    // The list's windows (its panels, bag count and money too): a frame-out
+    // stops each entry where it stood and the exit plays on from there.
+    let (entry_clock, exit_clock) = if exiting {
+        (state.exit_entry(), Some(clock))
+    } else {
+        (clock, None)
+    };
     let revise = |id: u16| {
         if widescreen && page.member(id + 1).is_some_and(|p| p.duration != u16::MAX) {
             id + 1
@@ -1884,7 +1925,7 @@ pub fn draw_item_select_pooled(
             replay_paf_animation(&mut setup, animation, at);
         }
     };
-    replay(entry_id, if exiting { f32::MAX } else { clock });
+    replay(entry_id, entry_clock);
     if let Some([_, _, settle]) = state.scroll_pafs() {
         if let Some(at) = state.scroll_settle_clock() {
             replay(settle, at);
@@ -2085,7 +2126,14 @@ pub fn draw_item_select_pooled(
                      leaving: bool| {
         let base = page.member(revise(setup))?;
         Some(match panel {
-            None => animated_setup(page, base, revise(entry), revise(exit), clock, exiting),
+            None => animated_setup_from(
+                page,
+                base,
+                revise(entry),
+                revise(exit),
+                entry_clock,
+                exit_clock,
+            ),
             Some(panel) if leaving => {
                 let mut composed = base.clone();
                 if let Some(animation) = page.member(revise(entry)) {
@@ -2195,13 +2243,13 @@ pub fn draw_item_select_pooled(
     // The bag count window: objects 1..3 are artwork, object 4 shows the
     // current character's possession slots out of 100.
     if shop && let Some(bag) = page.member(revise(item_select::SHOP_BAG_COUNT_SETUP)) {
-        let bag = animated_setup(
+        let bag = animated_setup_from(
             page,
             bag,
             revise(item_select::SHOP_BAG_COUNT_ENTRY),
             revise(item_select::SHOP_BAG_COUNT_EXIT),
-            clock,
-            exiting,
+            entry_clock,
+            exit_clock,
         );
         let bag_shift = page.setup_offset(revise(item_select::SHOP_BAG_COUNT_SETUP), widescreen);
         for object in [1, 2, 3] {
@@ -2222,7 +2270,14 @@ pub fn draw_item_select_pooled(
         }
     }
     if shop && let Some(money) = page.member(revise(130)) {
-        let money = animated_setup(page, money, revise(132), revise(134), clock, exiting);
+        let money = animated_setup_from(
+            page,
+            money,
+            revise(132),
+            revise(134),
+            entry_clock,
+            exit_clock,
+        );
         let money_shift = page.setup_offset(revise(130), widescreen);
         for object in [1, 2, 4] {
             draw_select_primitive(items, images, page, &money, object, money_shift, &mut seq)?;
@@ -2241,6 +2296,19 @@ pub fn draw_item_select_pooled(
         }
     }
     let modal_clock = state.focus_clock();
+    // A live ask's entry clock, or a deleted one's stopped entry and its exit.
+    let modal_clocks = |departing: bool| {
+        if departing {
+            (
+                state
+                    .outgoing_values
+                    .map_or(f32::MAX, |values| values.entry()),
+                Some(state.outgoing_focus_clock()),
+            )
+        } else {
+            (modal_clock, None)
+        }
+    };
     // Opening copies the selected price object's anchor once. The count card
     // does not inherit later movement of the list during a window exit.
     let quantity_targets = if shop {
@@ -2272,12 +2340,15 @@ pub fn draw_item_select_pooled(
         if !quantity_visible {
             continue;
         }
-        let quantity_clock = if departing {
-            state.outgoing_focus_clock()
-        } else if state.focus == ItemSelectFocus::Confirm {
-            f32::MAX
+        // The count card's entry runs on under the price ask; deleted, its
+        // exit plays on from where the entry stood.
+        let (quantity_entry, quantity_exit) = if departing {
+            (
+                outgoing.map_or(f32::MAX, |values| values.quantity_entry()),
+                Some(state.outgoing_focus_clock()),
+            )
         } else {
-            modal_clock
+            (state.quantity_clock(), None)
         };
         let (visible_row, quantity_value, unit_price, money_value, tens) = if departing {
             let values = outgoing.expect("departing quantity has retained values");
@@ -2301,13 +2372,13 @@ pub fn draw_item_select_pooled(
         let count =
             (!departing && state.count_paf != 0).then(|| (state.count_paf, state.count_clock()));
         if let Some(quantity) = page.member(revise(110)) {
-            let mut quantity = animated_setup(
+            let mut quantity = animated_setup_from(
                 page,
                 quantity,
                 revise(112),
                 revise(116),
-                quantity_clock,
-                departing,
+                quantity_entry,
+                quantity_exit,
             );
             // The PAF animations move the live objects: the Left PAF's offset
             // stays while the cursor is on the tens point, Right undoes it,
@@ -2361,13 +2432,13 @@ pub fn draw_item_select_pooled(
             }
         }
         if let Some(subtotal) = page.member(revise(150)) {
-            let subtotal = animated_setup(
+            let subtotal = animated_setup_from(
                 page,
                 subtotal,
                 revise(152),
                 revise(154),
-                quantity_clock,
-                departing,
+                quantity_entry,
+                quantity_exit,
             );
             let subtotal_prims = primitives(&subtotal);
             let offset = page.setup_offset(revise(150), widescreen);
@@ -2420,17 +2491,14 @@ pub fn draw_item_select_pooled(
             42
         };
         if let Some(confirm) = page.member(revise(id)) {
-            let confirm = animated_setup(
+            let (entry_clock, exit_clock) = modal_clocks(departing);
+            let confirm = animated_setup_from(
                 page,
                 confirm,
                 revise(id + 2),
                 revise(id + 4),
-                if departing {
-                    state.outgoing_focus_clock()
-                } else {
-                    modal_clock
-                },
-                departing,
+                entry_clock,
+                exit_clock,
             );
             let confirm_prims = primitives(&confirm);
             let offset = page.setup_offset(revise(id), widescreen);
@@ -2480,17 +2548,14 @@ pub fn draw_item_select_pooled(
         }
 
         if let Some(equip) = page.member(revise(410)) {
-            let equip = animated_setup(
+            let (entry_clock, exit_clock) = modal_clocks(departing);
+            let equip = animated_setup_from(
                 page,
                 equip,
                 revise(412),
                 revise(414),
-                if departing {
-                    state.outgoing_focus_clock()
-                } else {
-                    modal_clock
-                },
-                departing,
+                entry_clock,
+                exit_clock,
             );
             let equip_prims = primitives(&equip);
             let offset = page.setup_offset(revise(410), widescreen);
@@ -2526,13 +2591,18 @@ pub fn draw_item_select_pooled(
                 .member(revise(exit_id))
                 .is_some_and(|member| clock >= f32::from(member.duration));
         if !exit_done && let Some(base) = page.member(revise(setup_id)) {
-            let setup = animated_setup(
+            // Closed, its exit plays on from where its entry stood.
+            let setup = animated_setup_from(
                 page,
                 base,
                 revise(entry_id),
                 revise(exit_id),
-                clock,
-                exiting,
+                if exiting {
+                    state.warning_entry()
+                } else {
+                    clock
+                },
+                exiting.then_some(clock),
             );
             let prims = primitives(&setup);
             let offset = page.setup_offset(revise(setup_id), widescreen);
@@ -2952,13 +3022,18 @@ pub fn draw_event_item_replacement_pooled(
                 .member(revise(exit_id))
                 .is_some_and(|member| clock >= f32::from(member.duration));
         if !exit_done && let Some(base) = page.member(revise(setup_id)) {
-            let setup = animated_setup(
+            // Closed, its exit plays on from where its entry stood.
+            let setup = animated_setup_from(
                 page,
                 base,
                 revise(entry_id),
                 revise(exit_id),
-                clock,
-                exiting,
+                if exiting {
+                    state.caution_entry()
+                } else {
+                    clock
+                },
+                exiting.then_some(clock),
             );
             let prims = primitives(&setup);
             let shift = page.setup_offset(revise(setup_id), widescreen);
@@ -3027,13 +3102,18 @@ pub fn draw_party_sort_type(
     let Some(base) = page.member(revise(setup_id)) else {
         return Ok(());
     };
-    let setup = animated_setup(
+    // Deleted, its exit plays on from where its entry stood.
+    let setup = animated_setup_from(
         page,
         base,
         revise(entry_id),
         revise(exit_id),
-        state.clock(),
-        state.exiting,
+        if state.exiting {
+            state.entry_clock()
+        } else {
+            state.clock()
+        },
+        state.exiting.then(|| state.clock()),
     );
     let prims = primitives(&setup);
     let offset = page.setup_offset(revise(setup_id), widescreen);
