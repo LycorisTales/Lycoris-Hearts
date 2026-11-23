@@ -5355,27 +5355,15 @@ pub fn compose_presented_with_name_asset(
         )?;
         out.item_card_quads += out.items.len() - before;
     }
-    // A camp-style manager's cursor outlives the windows that held its
-    // point: once they are destroyed only the hand is left, where it stood.
+    // A field window manager's cursor outlives the windows that held its
+    // point: once they are destroyed only the hand is left, where it stood,
+    // until the window itself is deleted.
     if let Some(page) = assets.item_card.as_ref() {
         let before = out.items.len();
         let mut sequence = crate::item_window_draw::CARD_FIRST_SEQUENCE + 0x60000;
         for owner in &snapshot.windows.card_cursors {
             let cursor = &owner.cursor;
-            let alone = match owner.window {
-                24 => {
-                    snapshot.windows.event_item_replacement.is_none()
-                        && cursor.hand.taken().made != 0
-                }
-                13 | 20 => {
-                    cursor.hand.deleted()
-                        && !snapshot.windows.camp_cards.iter().any(|card| {
-                            card.window == owner.window && card.visible && card.cursor_only
-                        })
-                }
-                _ => false,
-            };
-            if alone && !cursor.has_stop() {
+            if cursor.hand.alone() {
                 crate::camp_cursor_draw::draw_card_hand_alone(
                     &mut out.items,
                     &mut out.images,

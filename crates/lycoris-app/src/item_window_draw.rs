@@ -1017,7 +1017,7 @@ pub fn draw_camp_card(
         _ => None,
     };
     // A deleted panel keeps the cursor's point until its exit ends.
-    if (!card.exiting || cursor.is_some_and(|c| c.has_stop()))
+    if !cursor.is_some_and(|c| c.hand.alone())
         && let Some(target) = cursor_target.and_then(|object| prims.get(usize::from(object) - 1))
     {
         let before = items.len();
@@ -1961,8 +1961,12 @@ pub fn draw_item_select_pooled(
         None => (entry_clock, exit_clock),
     };
     replay(entry_id, list_entry);
+    let exit_settle = state.exit_settle_clock();
     if let Some([_, _, settle]) = state.scroll_pafs() {
-        if let Some(at) = state.scroll_settle_clock() {
+        if let Some(at) = state
+            .scroll_settle_clock()
+            .filter(|_| exit_settle.is_none())
+        {
             replay(settle, at);
         }
         if state.scroll_paf != 0 {
@@ -1971,6 +1975,10 @@ pub fn draw_item_select_pooled(
     }
     if let Some(at) = list_exit {
         replay(exit_id, at);
+    }
+    // A held scroll's settle plays once the exit has ended.
+    if let (Some([_, _, settle]), Some(at)) = (state.scroll_pafs(), exit_settle) {
+        replay(settle, at);
     }
     let prims = primitives(&setup);
     let shift = page.setup_offset(revise(setup_id), widescreen);
@@ -2145,7 +2153,7 @@ pub fn draw_item_select_pooled(
     }
     // A deleted list keeps the cursor's point through its exit, until it is
     // destroyed; then only the hand is left.
-    let point_kept = !(exiting || state.list_deleted) || cursor.is_some_and(|c| c.has_stop());
+    let point_kept = !cursor.is_some_and(|c| c.hand.alone());
     if list_shown
         && point_kept
         && !state.rows.is_empty()
@@ -2727,9 +2735,6 @@ pub fn draw_item_select_pooled(
             }
         }
     }
-    if !point_kept && let Some(cursor) = cursor {
-        crate::camp_cursor_draw::draw_card_hand_alone(items, images, page, cursor, &mut seq)?;
-    }
     draw_card_runs(
         items,
         images,
@@ -2964,13 +2969,9 @@ pub fn draw_event_item_replacement_pooled(
         };
         // The deleted lists keep the cursor's point until their exits end;
         // then only the hand is left.
-        if state.exiting && !cursor.is_some_and(|c| c.has_stop()) {
-            if incoming && let Some(cursor) = cursor {
-                crate::camp_cursor_draw::draw_card_hand_alone(
-                    items, images, page, cursor, &mut seq,
-                )?;
-            }
-        } else if let Some(p) = cursor_object.and_then(|o| prims.get(o - 1)) {
+        if !cursor.is_some_and(|c| c.hand.alone())
+            && let Some(p) = cursor_object.and_then(|o| prims.get(o - 1))
+        {
             draw_select_cursor(items, images, page, p, shift, &mut seq, cursor, true)?;
         }
         if incoming

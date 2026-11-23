@@ -263,3 +263,27 @@ fn a_list_deleted_mid_scroll_keeps_the_scrolled_pose() {
         (MissionPhase::Exiting, Some(0), 3.0)
     );
 }
+
+/// The detail's Cross deletes the detail only; the cursor waits for the
+/// frame-out, which deletes it once.
+#[test]
+fn the_detail_cross_leaves_the_cursor_to_the_frame_out() {
+    let mut window = MissionWindow::default();
+    window.set_session(
+        &[MissionRow {
+            mission: 1,
+            status: 2,
+        }],
+        1,
+    );
+    window.send(11);
+    window.run_with_pad(MODAL_TRANSITION, None, (0, 0));
+    assert_eq!(window.focus, MissionFocus::CurrentDetail);
+    window.run_with_pad(61.0, None, (0, 0));
+    window.run_with_pad(1.0, Some(WindowInput::Confirm), (0, 0));
+    assert_eq!(window.phase, MissionPhase::Exiting);
+    assert_eq!(window.cursor_calls.deletes, 0);
+    window.send(12);
+    window.send(12);
+    assert_eq!(window.cursor_calls.deletes, 1);
+}

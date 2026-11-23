@@ -684,3 +684,24 @@ fn count_card_waits_for_its_entry_before_up_and_down() {
     window.run(6.0, Some(WindowInput::Up));
     assert_eq!(window.quantity, 2);
 }
+
+/// The frame-out ends the window only once every exit it started has
+/// played: the shop's switch window runs two frames past the list.
+#[test]
+fn frame_out_waits_for_the_longest_exit() {
+    let mut window = shop_window(&[row(11, 3)]);
+    let length = |id: u16| EXIT_PAF_IDS.iter().position(|exit| *exit == id).unwrap();
+    window.exit_paf_frames[length(0x4A)] = Some(9);
+    window.exit_paf_frames[length(SHOP_SINFO_SWITCH_EXIT_PAF)] = Some(11);
+    window.run(SHOP_TRANSITION_FRAMES, None);
+    assert!(window.publish().sinfo_switch().is_some_and(|(_, e)| !e));
+    window.send(12);
+    window.run(9.0, None);
+    assert_eq!(window.phase, ItemSelectPhase::Exiting);
+    assert!(
+        window.publish().list_gone,
+        "the list is gone after its own exit"
+    );
+    window.run(2.0, None);
+    assert_eq!(window.phase, ItemSelectPhase::Finished);
+}

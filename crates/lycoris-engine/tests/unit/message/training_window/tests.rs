@@ -37,7 +37,13 @@ fn training_uses_progress_flags_locks_and_result_indices() {
     assert_eq!(window.first, 2);
     assert_eq!(window.lesson_packet(11), Some(76));
     window.run(1.0, Some(WindowInput::Confirm));
-    assert_eq!(window.result, 13);
+    assert_eq!(window.result, 0, "the manager answers on its next Run");
+    window.run(1.0, None);
+    assert_eq!((window.result, window.phase), (13, TrainingPhase::Exiting));
+    assert_eq!(
+        window.cursor_calls.deletes, 0,
+        "the cursor waits for the frame-out"
+    );
     window.run(4.0, None);
     window.send(12);
     assert_eq!(
@@ -45,6 +51,12 @@ fn training_uses_progress_flags_locks_and_result_indices() {
         4.,
         "frame-out must not restart an exiting list"
     );
+    assert_eq!(
+        window.cursor_calls.deletes, 1,
+        "the frame-out deletes the cursor"
+    );
+    window.send(12);
+    assert_eq!(window.cursor_calls.deletes, 1);
     window.run(5.0, None);
     assert_eq!(window.phase, TrainingPhase::Finished);
     assert_eq!(window.result, 13, "choice survives the last child Run");
@@ -127,6 +139,7 @@ fn a_deleted_list_exits_from_where_its_entry_stood() {
     settled.send(11);
     settled.run(TRANSITION_FRAMES, None);
     settled.run(1.0, Some(WindowInput::Cancel));
+    settled.run(0.0, None);
     assert_eq!(
         (settled.phase, settled.exit_entry()),
         (TrainingPhase::Exiting, f32::MAX)
@@ -150,4 +163,25 @@ fn a_list_deleted_mid_scroll_keeps_the_scrolled_pose() {
         (window.phase, window.scroll_from, window.scroll_clock()),
         (TrainingPhase::Exiting, Some(0), 3.0)
     );
+}
+
+/// Deleted while the cursor held its scroll, the list ends the scroll once
+/// its exit has played and plays its one-frame end PAF before it goes.
+#[test]
+fn a_held_scroll_ends_after_the_exit() {
+    let mut window = TrainingWindow::new(1, [0; LESSONS]);
+    window.send(11);
+    window.run(TRANSITION_FRAMES, None);
+    for _ in 0..10 {
+        window.run(1.0, Some(WindowInput::Down));
+    }
+    assert!(window.cursor_scroll_held());
+    window.send(12);
+    window.run(TRANSITION_FRAMES, None);
+    assert_eq!(window.phase, TrainingPhase::Exiting);
+    assert_eq!(window.exit_scroll_end(), Some(0.0));
+    assert!(window.scroll_from.is_none() && window.cursor_scroll_held());
+    window.run(1.0, None);
+    assert_eq!(window.phase, TrainingPhase::Finished);
+    assert!(!window.cursor_scroll_held());
 }

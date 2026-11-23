@@ -88,26 +88,81 @@ impl CardCursorLayout {
             .get(&self.revise(id, wide))
             .map(|paf| paf.duration)
     }
-    /// Whether a frame-out has deleted the item list and its exit still
-    /// plays.
+    /// Whether the window holding the cursor's point is destroyed this Run:
+    /// the cursor follows it once more, then has no point.
     #[must_use]
-    pub fn item_list_exiting(
-        &self,
-        window: &crate::message::item_select_window::ItemSelectWindow,
-        wide: bool,
-    ) -> bool {
-        use crate::message::item_select_window::{ItemSelectKind, ItemSelectPhase};
-        window.phase == ItemSelectPhase::Exiting
-            && !window.list_deleted()
-            && self.alive(
-                if window.kind() == ItemSelectKind::Shop {
-                    74
-                } else {
-                    14
-                },
-                window.phase_clock(),
-                wide,
-            )
+    pub fn point_cleared(&self, state: &WindowProcessState, wide: bool, sync: f32) -> bool {
+        // The exit has just ended: it moved last Run, not this one.
+        let ended = |frames: Option<f32>, clock: f32| {
+            frames.is_some_and(|frames| clock >= frames && self.held_end(clock, frames, sync))
+        };
+        let exit = |id: u16, clock: f32| ended(self.hand_duration(id, wide).map(f32::from), clock);
+        match state {
+            WindowProcessState::ItemSelect(window) => {
+                use crate::message::item_select_window::{
+                    ItemSelectFocus as Focus, ItemSelectKind, ItemSelectPhase as Phase,
+                };
+                if !matches!(window.phase, Phase::Exiting | Phase::Finished) {
+                    return false;
+                }
+                let clock = window.phase_clock();
+                match window.focus {
+                    Focus::List => window.list_cleared_in_exit(sync),
+                    Focus::Quantity => exit(116, clock),
+                    Focus::Equip => exit(414, clock),
+                    Focus::Leave => exit(52, clock),
+                    Focus::Confirm => exit(
+                        if window.kind() == ItemSelectKind::Shop {
+                            98
+                        } else {
+                            46
+                        },
+                        clock,
+                    ),
+                }
+            }
+            WindowProcessState::Mission(window) => {
+                use crate::message::mission_window::{
+                    MissionFocus as Focus, MissionPhase as Phase, SCROLL_END_FRAMES,
+                };
+                let state = window.state_snapshot();
+                if !matches!(state.phase, Phase::Exiting | Phase::Finished) {
+                    return false;
+                }
+                match state.focus {
+                    Focus::List => match state.exit_scroll_end() {
+                        Some(clock) => ended(Some(SCROLL_END_FRAMES), clock),
+                        None => exit(274, state.clock()),
+                    },
+                    Focus::TakeAsk => exit(292, state.clock()),
+                    Focus::EndAsk => exit(298, state.clock()),
+                    Focus::CurrentDetail => false,
+                }
+            }
+            WindowProcessState::Training(window) => {
+                use crate::message::training_window::{SCROLL_END_FRAMES, TrainingPhase};
+                if !matches!(
+                    window.phase,
+                    TrainingPhase::Exiting | TrainingPhase::Finished
+                ) {
+                    return false;
+                }
+                match window.exit_scroll_end() {
+                    Some(clock) => ended(Some(SCROLL_END_FRAMES), clock),
+                    None => exit(324, window.phase_clock()),
+                }
+            }
+            _ => false,
+        }
+    }
+    /// Whether a window playing exit `id` at `clock` keeps the cursor's
+    /// point: it lives, or it is destroyed this Run.
+    fn held(&self, id: u16, clock: f32, sync: f32, wide: bool) -> bool {
+        self.hand_duration(id, wide)
+            .is_some_and(|frames| self.held_end(clock, f32::from(frames), sync))
+    }
+    fn held_end(&self, clock: f32, frames: f32, sync: f32) -> bool {
+        clock - sync.max(0.0) < frames
     }
     /// Whether a window playing exit `id` at `clock` still lives: it is
     /// destroyed once its exit stops moving.
@@ -192,20 +247,30 @@ impl CardCursorLayout {
         ) || matches!(state, WindowProcessState::CampStyle(w)
                 if w.program.is_some_and(|p| matches!(p.window, 13 | 20 | 24)))
     }
+    /// The cursor's current point. A window deleted with the point keeps it
+    /// while its exit plays, and the Run it is destroyed the cursor follows
+    /// its end pose once more; `sync` is that Run's step.
     pub fn stop(
         &self,
         state: &WindowProcessState,
         wide: bool,
+        sync: f32,
     ) -> io::Result<Option<(u32, [f32; 2])>> {
         match state {
             WindowProcessState::ItemSelect(window) => {
                 use crate::message::item_select_window::{
                     ItemSelectFocus as Focus, ItemSelectKind, ItemSelectPhase as Phase,
+                    list_scroll_pafs,
                 };
                 let state = window.publish();
-                let exiting = state.phase == Phase::Exiting;
+                // The frame-out deleted the windows; their exits run on.
+                let exiting = matches!(state.phase, Phase::Exiting | Phase::Finished);
                 if state.detail.is_some()
-                    || !(exiting || matches!(state.phase, Phase::Entering | Phase::Active))
+                    || !(exiting
+                        || matches!(
+                            state.phase,
+                            Phase::Entering | Phase::Active | Phase::Decided
+                        ))
                 {
                     return Ok(None);
                 }
@@ -219,40 +284,57 @@ impl CardCursorLayout {
                 };
                 let entry = if shop { 72 } else { 12 };
                 let exit = if shop { 74 } else { 14 };
-                // The list keeps its point through its own exit, until it is
-                // destroyed; a deleted list's entry stops where it stood.
-                let list_pose = match state.list_exit() {
-                    Some((exit_clock, entry_pose)) => Some((entry_pose, Some(exit_clock))),
-                    None if state.list_deleted => None,
-                    None if exiting => Some((state.exit_entry(), Some(state.phase_clock()))),
-                    None if state.phase == Phase::Entering => Some((state.phase_clock(), None)),
-                    None => Some((f32::MAX, None)),
-                };
-                // A modal deleted by the frame-out keeps its point while its
-                // exit plays from where its entry stood.
+                // A modal the frame-out deleted keeps its point while its exit
+                // plays from where its entry stood; the Run it is destroyed
+                // the cursor follows its end pose once more.
                 let modal = |base: u16, exit: u16| -> io::Result<Option<Paf>> {
-                    if exiting && !self.alive(exit, state.phase_clock(), wide) {
+                    let clock = state.phase_clock();
+                    if exiting && !self.held(exit, clock, sync, wide) {
                         return Ok(None);
                     }
                     let mut plate = self.plate(base, base + 2, state.focus_clock(), wide)?;
                     if exiting {
-                        self.replay(&mut plate, self.revise(exit, wide), state.phase_clock())?;
+                        self.replay(&mut plate, self.revise(exit, wide), clock)?;
                     }
                     Ok(Some(plate))
                 };
                 match state.focus {
                     // The shop and present lists register objects 21..28.
                     Focus::List if !state.rows.is_empty() => {
-                        let Some((entry_clock, exit_clock)) = list_pose else {
+                        let plate = if let Some((exit_clock, entry_pose)) = state.list_exit() {
+                            // The list the shop's Circle deleted, while its
+                            // exit plays.
+                            if !self.alive(exit, exit_clock, wide) {
+                                return Ok(None);
+                            }
+                            let mut plate = self.plate(base, entry, entry_pose, wide)?;
+                            self.replay(&mut plate, self.revise(exit, wide), exit_clock)?;
+                            plate
+                        } else if state.list_deleted {
                             return Ok(None);
+                        } else if exiting {
+                            if !window.list_alive_in_exit() && !window.list_cleared_in_exit(sync) {
+                                return Ok(None);
+                            }
+                            let mut plate = self.plate(base, entry, state.exit_entry(), wide)?;
+                            self.replay(&mut plate, self.revise(exit, wide), state.phase_clock())?;
+                            // After a held scroll the list's settle sets its
+                            // pose again.
+                            if let Some([_, _, settle]) =
+                                list_scroll_pafs(state.kind, state.subtype)
+                                && let Some(clock) = window.exit_scroll_end()
+                            {
+                                self.replay(&mut plate, self.revise(settle, wide), clock)?;
+                            }
+                            plate
+                        } else {
+                            let clock = if state.phase == Phase::Entering {
+                                state.phase_clock()
+                            } else {
+                                f32::MAX
+                            };
+                            self.plate(base, entry, clock, wide)?
                         };
-                        if exit_clock.is_some_and(|clock| !self.alive(exit, clock, wide)) {
-                            return Ok(None);
-                        }
-                        let mut plate = self.plate(base, entry, entry_clock, wide)?;
-                        if let Some(clock) = exit_clock {
-                            self.replay(&mut plate, self.revise(exit, wide), clock)?;
-                        }
                         Ok(Some((
                             state.cursor as u32,
                             self.object(
@@ -317,18 +399,32 @@ impl CardCursorLayout {
             }
             WindowProcessState::Mission(window) => {
                 use crate::message::mission_window::{
-                    MissionFocus as Focus, MissionPhase as Phase,
+                    MissionFocus as Focus, MissionPhase as Phase, SCROLL_END_FRAMES,
                 };
-                let Some(state) = window.snapshot() else {
+                if !window.visible() {
                     return Ok(None);
-                };
-                let exiting = state.phase == Phase::Exiting;
+                }
+                let state = window.state_snapshot();
+                let exiting = matches!(state.phase, Phase::Exiting | Phase::Finished);
                 if state.phase != Phase::Active && !exiting {
                     return Ok(None);
                 }
                 if state.focus == Focus::List && !state.rows.is_empty() {
+                    let row = state.cursor.saturating_sub(state.first);
+                    // After a held scroll the list's end PAF sets its pose.
+                    if let Some(clock) = state.exit_scroll_end() {
+                        if !self.held_end(clock, SCROLL_END_FRAMES, sync) {
+                            return Ok(None);
+                        }
+                        let plate = self.get(self.revise(276, wide))?.clone();
+                        return Ok(Some((
+                            state.cursor as u32,
+                            self.object(&plate, 270, 13 + row, wide, None)?
+                                .float_target(),
+                        )));
+                    }
                     // Deleted, the list keeps its point while its exit plays.
-                    if exiting && !self.alive(274, state.clock(), wide) {
+                    if exiting && !self.held(274, state.clock(), sync, wide) {
                         return Ok(None);
                     }
                     let entry = if exiting {
@@ -346,7 +442,7 @@ impl CardCursorLayout {
                         )?;
                         if state.first > first { 9 } else { 0 }
                     } else {
-                        state.cursor.saturating_sub(state.first)
+                        row
                     };
                     if exiting {
                         self.replay(&mut plate, self.revise(274, wide), state.clock())?;
@@ -365,7 +461,7 @@ impl CardCursorLayout {
                     } else {
                         294
                     };
-                    if exiting && !self.alive(base + 4, state.clock(), wide) {
+                    if exiting && !self.held(base + 4, state.clock(), sync, wide) {
                         return Ok(None);
                     }
                     let entry = if exiting {
@@ -386,14 +482,35 @@ impl CardCursorLayout {
                 Ok(None)
             }
             WindowProcessState::Training(window) => {
-                use crate::message::training_window::TrainingPhase;
+                use crate::message::training_window::{SCROLL_END_FRAMES, TrainingPhase};
                 let state = window.snapshot();
-                let exiting = state.phase == TrainingPhase::Exiting;
+                let exiting = matches!(
+                    state.phase,
+                    TrainingPhase::Exiting | TrainingPhase::Finished
+                );
                 if state.phase != TrainingPhase::Active && !exiting {
                     return Ok(None);
                 }
+                // After a held scroll the list's end PAF sets its pose.
+                if let Some(clock) = state.exit_scroll_end() {
+                    if !self.held_end(clock, SCROLL_END_FRAMES, sync) {
+                        return Ok(None);
+                    }
+                    let plate = self.get(self.revise(326, wide))?.clone();
+                    return Ok(Some((
+                        state.cursor as u32,
+                        self.object(
+                            &plate,
+                            320,
+                            40 + state.cursor.saturating_sub(state.first),
+                            wide,
+                            None,
+                        )?
+                        .float_target(),
+                    )));
+                }
                 // Deleted, the list keeps its point while its exit plays.
-                if exiting && !self.alive(324, state.phase_clock(), wide) {
+                if exiting && !self.held(324, state.phase_clock(), sync, wide) {
                     return Ok(None);
                 }
                 let entry = if exiting {

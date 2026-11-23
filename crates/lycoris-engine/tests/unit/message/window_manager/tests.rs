@@ -150,11 +150,9 @@ fn shop_and_gramophone_close_poll_reaches_minus_one_before_script_stop() {
         manager.send(0, 7, 11, None);
         step(&mut manager, 1, 20.0, None);
         manager.run(2, 1.0, Some(WindowInput::Cancel), None);
-        if matches!(subtype, 8 | 9) {
-            // The shop's manager runs before its list, so it deletes the
-            // list a Run after the Circle.
-            step(&mut manager, 2, 1.0, None);
-        }
+        // The manager runs before its list, so it answers the list's
+        // Circle a Run later.
+        step(&mut manager, 2, 1.0, None);
         manager.send(2, 7, message::PUBLISH_RESULT, None);
         assert_eq!(manager.result, 1, "cancel requests close");
         manager.send(3, 7, 12, None);

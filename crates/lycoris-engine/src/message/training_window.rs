@@ -3,6 +3,8 @@ use super::window::WindowInput;
 pub const LESSONS: usize = 20;
 pub const VISIBLE_ROWS: usize = 10;
 pub const TRANSITION_FRAMES: f32 = 9.0; // archive 8 members 322/324
+/// The list's scroll end PAF 326: one frame.
+pub const SCROLL_END_FRAMES: f32 = 1.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TrainingPhase {
@@ -43,6 +45,15 @@ pub struct TrainingWindow {
     /// The manager's calls on its cursor.
     #[serde(default)]
     pub cursor_calls: crate::cursor_orbit::CursorCalls,
+    /// The frame-out has run since the frame-in.
+    #[serde(default)]
+    framed_out: bool,
+    /// The list's push, which the manager answers on its next Run.
+    #[serde(default)]
+    decision: Option<i32>,
+    /// A held scroll's end PAF clock after the list was deleted, as bits.
+    #[serde(default)]
+    exit_scroll_end_bits: Option<u32>,
 }
 /// An entry clock past its end: the list stands settled.
 fn settled_entry_bits() -> u32 {
@@ -73,6 +84,9 @@ impl TrainingWindow {
             pending_open_sound: false,
             exit_entry_bits: settled_entry_bits(),
             cursor_calls: crate::cursor_orbit::CursorCalls::default(),
+            framed_out: false,
+            decision: None,
+            exit_scroll_end_bits: None,
         };
         window.set_session(weapon, states);
         window
@@ -113,7 +127,29 @@ impl TrainingWindow {
         };
         self.phase = TrainingPhase::Exiting;
         self.clock_bits = 0f32.to_bits();
+    }
+    /// The frame-out deletes the live list and the cursor, once.
+    fn frame_out(&mut self) {
+        if std::mem::replace(&mut self.framed_out, true) {
+            return;
+        }
+        if matches!(self.phase, TrainingPhase::Entering | TrainingPhase::Active) {
+            self.begin_exit();
+        }
         self.cursor_calls.delete();
+    }
+    /// The held scroll's end PAF clock after a frame-out.
+    #[must_use]
+    pub fn exit_scroll_end(&self) -> Option<f32> {
+        self.exit_scroll_end_bits.map(f32::from_bits)
+    }
+    /// The cursor still holds the list's scroll.
+    #[must_use]
+    pub fn cursor_scroll_held(&self) -> bool {
+        self.scroll_from.is_some()
+            || self
+                .exit_scroll_end()
+                .is_some_and(|clock| clock < SCROLL_END_FRAMES)
     }
     pub fn snapshot(&self) -> TrainingSnapshot {
         self.clone()
@@ -142,14 +178,11 @@ impl TrainingWindow {
                 self.clock_bits = 0f32.to_bits();
                 self.pending_open_sound = true;
                 self.cursor_calls.create();
+                self.framed_out = false;
+                self.decision = None;
+                self.exit_scroll_end_bits = None;
             }
-            12 if !matches!(
-                self.phase,
-                TrainingPhase::Waiting | TrainingPhase::Exiting | TrainingPhase::Finished
-            ) =>
-            {
-                self.begin_exit();
-            }
+            12 if self.phase != TrainingPhase::Waiting => self.frame_out(),
             1 | 2 | 5 | 6 | 7 | 10 | 11 | 12 | 13 | 1000 | 1001 => {}
             _ => return false,
         }
@@ -218,16 +251,40 @@ impl TrainingWindow {
             TrainingPhase::Waiting => {}
             TrainingPhase::Entering | TrainingPhase::Exiting => {
                 self.clock_bits = (self.phase_clock() + sync).to_bits();
-                if self.phase_clock() >= TRANSITION_FRAMES {
+                if let Some(bits) = &mut self.exit_scroll_end_bits {
+                    *bits = (f32::from_bits(*bits) + sync).to_bits();
+                }
+                // Deleted while the cursor held its scroll, the list ends the
+                // scroll once its exit has played and plays its end PAF.
+                if self.phase == TrainingPhase::Exiting
+                    && self.phase_clock() >= TRANSITION_FRAMES
+                    && self.scroll_from.take().is_some()
+                {
+                    self.exit_scroll_end_bits = Some(0f32.to_bits());
+                }
+                let scroll_end = self
+                    .exit_scroll_end()
+                    .is_some_and(|clock| clock < SCROLL_END_FRAMES);
+                if self.phase_clock() >= TRANSITION_FRAMES && !scroll_end {
                     self.phase = if self.phase == TrainingPhase::Entering {
                         TrainingPhase::Active
                     } else {
                         TrainingPhase::Finished
                     };
-                    self.clock_bits = 0f32.to_bits();
+                    // The exit clock runs on past the end.
+                    if self.phase == TrainingPhase::Active {
+                        self.clock_bits = 0f32.to_bits();
+                    }
                 }
             }
             TrainingPhase::Active => {
+                // The manager answers the list's push and deletes it; the
+                // cursor stays until the frame-out.
+                if let Some(result) = self.decision.take() {
+                    self.result = result;
+                    self.begin_exit();
+                    return open();
+                }
                 if self.scroll_from.is_some() {
                     self.scroll_clock_bits = (self.scroll_clock() + sync).to_bits();
                     if self.scroll_clock() >= TRANSITION_FRAMES {
@@ -275,16 +332,14 @@ impl TrainingWindow {
                     }
                     Some(WindowInput::Confirm) => {
                         if self.states[self.cursor] >= 2 {
-                            self.result = self.cursor as i32 + 2;
-                            self.begin_exit();
+                            self.decision = Some(self.cursor as i32 + 2);
                             return vec![TrainingSound::Decide];
                         }
                         sounds.push(TrainingSound::Error);
                         (true, true)
                     }
                     Some(WindowInput::Cancel) => {
-                        self.result = 1;
-                        self.begin_exit();
+                        self.decision = Some(1);
                         return vec![TrainingSound::Cancel];
                     }
                     _ => (false, true),
@@ -327,7 +382,11 @@ impl TrainingWindow {
                 }
             }
 
-            TrainingPhase::Finished => self.result = -1,
+            // Counted on so a cursor sees the Run its list was destroyed.
+            TrainingPhase::Finished => {
+                self.result = -1;
+                self.clock_bits = (self.phase_clock() + sync).to_bits();
+            }
         }
         open()
     }

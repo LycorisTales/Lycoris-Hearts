@@ -1506,7 +1506,8 @@ impl WindowRuntime {
                         window.phase,
                         item_select_window::ItemSelectPhase::Entering
                             | item_select_window::ItemSelectPhase::Active
-                    ) || layout.item_list_exiting(window, self.session_widescreen))
+                    ) || (window.phase == item_select_window::ItemSelectPhase::Exiting
+                        && window.list_alive_in_exit()))
                         && matches!(
                             window.focus,
                             item_select_window::ItemSelectFocus::Quantity
@@ -1532,21 +1533,26 @@ impl WindowRuntime {
             };
             self.card_cursors[index].hold_list_line(held_row, sync);
             let scrolling = match &process.state {
-                WindowProcessState::Mission(window) => {
-                    window.snapshot().is_some_and(|s| s.scroll_from.is_some())
-                }
-                WindowProcessState::Training(window) => window.snapshot().scroll_from.is_some(),
-                WindowProcessState::ItemSelect(window) => window.scroll_paf != 0,
+                WindowProcessState::Mission(window) => window.cursor_scroll_held(),
+                WindowProcessState::Training(window) => window.cursor_scroll_held(),
+                WindowProcessState::ItemSelect(window) => window.cursor_scroll_held(),
                 WindowProcessState::CampStyle(window) => window
                     .event_item_replacement
                     .as_ref()
                     .is_some_and(|s| s.scroll_from.is_some()),
                 _ => false,
             };
-            match layout.stop(&process.state, self.session_widescreen) {
+            match layout.stop(&process.state, self.session_widescreen, sync) {
                 Ok(stop) => {
                     let owner = &mut self.card_cursors[index];
                     owner.cursor.run_scrolling(stop, sync, scrolling);
+                    let cleared =
+                        layout.point_cleared(&process.state, self.session_widescreen, sync);
+                    let alone = owner.cursor.hand.taken().made != 0
+                        && owner.cursor.position().is_some()
+                        && (stop.is_none() || cleared)
+                        && card_cursor_points_gone(&process.state, &owner.cursor);
+                    owner.cursor.hand.set_alone(alone);
                     // With no current point the cursor reads no words at
                     // all; with one, its position decides the next Run's
                     // Cross. The position only changes while the cursor
@@ -2958,6 +2964,56 @@ fn card_cursor_calls(state: &WindowProcessState) -> crate::cursor_orbit::CursorC
         WindowProcessState::Training(window) => window.cursor_calls,
         WindowProcessState::CampStyle(window) => window.cursor_calls,
         _ => crate::cursor_orbit::CursorCalls::default(),
+    }
+}
+
+/// Whether the windows that held a shown cursor's point have been deleted:
+/// the hand then stays, alone, until the window itself is deleted.
+fn card_cursor_points_gone(
+    state: &WindowProcessState,
+    cursor: &crate::cursor_orbit::CampCursor,
+) -> bool {
+    use super::item_select_window::ItemSelectPhase;
+    use super::mission_window::MissionPhase;
+    use super::training_window::TrainingPhase;
+    match state {
+        WindowProcessState::ItemSelect(window) => {
+            window.shown
+                && (matches!(
+                    window.phase,
+                    ItemSelectPhase::Exiting | ItemSelectPhase::Finished
+                ) || window.list_deleted())
+        }
+        WindowProcessState::Mission(window) => {
+            window.visible()
+                && matches!(window.phase, MissionPhase::Exiting | MissionPhase::Finished)
+        }
+        WindowProcessState::Training(window) => {
+            window.shown
+                && matches!(
+                    window.phase,
+                    TrainingPhase::Exiting | TrainingPhase::Finished
+                )
+        }
+        WindowProcessState::CampStyle(window) => {
+            window.show == super::window_camp::camp_state::ON
+                && match window.program.map(|row| row.window) {
+                    Some(24) => window
+                        .event_item_replacement
+                        .as_ref()
+                        .is_none_or(|list| list.exiting || list.finished),
+                    Some(13 | 20) => {
+                        cursor.hand.deleted()
+                            && !window
+                                .camp_cards()
+                                .into_iter()
+                                .flatten()
+                                .any(|card| card.visible && card.cursor_only)
+                    }
+                    _ => false,
+                }
+        }
+        _ => false,
     }
 }
 

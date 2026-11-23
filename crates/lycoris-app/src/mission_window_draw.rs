@@ -80,8 +80,14 @@ pub fn draw_mission_pooled(
     let exiting = state.phase == MissionPhase::Exiting;
     // Deleted by the frame-out, the focused window keeps the cursor's point
     // through its exit, until it is destroyed; then only the hand is left.
-    let point_kept = exiting && cursor.is_some_and(|c| c.has_stop());
-    if state.focus != MissionFocus::CurrentDetail {
+    let point_kept = exiting && !cursor.is_some_and(|c| c.hand.alone());
+    // The list is destroyed once its own exit has played.
+    let list_gone = exiting
+        && state.exit_scroll_end().is_none()
+        && page
+            .member(revise(274))
+            .is_some_and(|exit| state.clock() >= f32::from(exit.duration));
+    if state.focus != MissionFocus::CurrentDetail && !list_gone {
         if let Some(base) = page.member(revise(270)) {
             let (entry, exit) = match state.phase {
                 MissionPhase::Entering => (state.clock(), None),
@@ -106,6 +112,13 @@ pub fn draw_mission_pooled(
                 && let Some(animation) = page.member(revise(274))
             {
                 replay_paf_animation(&mut setup, animation, clock);
+            }
+            // After a held scroll the list's end PAF sets its whole pose
+            // again.
+            if state.exit_scroll_end().is_some()
+                && let Some(end) = page.member(revise(276))
+            {
+                setup = end.clone();
             }
             let prims = primitives(&setup);
             let shift = page.setup_offset(revise(270), widescreen);
@@ -298,12 +311,6 @@ pub fn draw_mission_pooled(
                 }
             }
         }
-    }
-    if exiting
-        && !point_kept
-        && let Some(cursor) = cursor
-    {
-        crate::camp_cursor_draw::draw_card_hand_alone(items, images, page, cursor, &mut seq)?;
     }
     draw_card_runs(
         items,

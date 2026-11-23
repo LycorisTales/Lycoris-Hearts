@@ -98,6 +98,12 @@ pub fn draw_training_pooled(
     {
         replay_paf_animation(&mut setup, exit, state.phase_clock());
     }
+    // After a held scroll the list's end PAF sets its whole pose again.
+    if state.exit_scroll_end().is_some()
+        && let Some(end) = page.member(revise(326))
+    {
+        setup = end.clone();
+    }
     let prims = primitives(&setup);
     let shift = page.setup_offset(revise(320), widescreen);
     let mut seq = CARD_FIRST_SEQUENCE + 0x20000;
@@ -205,7 +211,7 @@ pub fn draw_training_pooled(
     // Deleted by the frame-out, the list keeps the cursor's point through its
     // exit, until it is destroyed; then only the hand is left.
     let exiting = state.phase == TrainingPhase::Exiting;
-    let point_kept = exiting && cursor.is_some_and(|c| c.has_stop());
+    let point_kept = exiting && !cursor.is_some_and(|c| c.hand.alone());
     if state.phase == TrainingPhase::Active || point_kept {
         let cursor_row = if let Some(old_first) = state.scroll_from {
             if state.first > old_first { 9 } else { 0 }
@@ -215,8 +221,6 @@ pub fn draw_training_pooled(
         if let Some(target) = prims.get(40 + cursor_row) {
             draw_select_cursor(items, images, page, target, shift, &mut seq, cursor, true)?;
         }
-    } else if exiting && let Some(cursor) = cursor {
-        crate::camp_cursor_draw::draw_card_hand_alone(items, images, page, cursor, &mut seq)?;
     }
     let bank = camp_text_bank();
     let slots: Vec<_> = runs

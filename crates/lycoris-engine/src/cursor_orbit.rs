@@ -194,6 +194,9 @@ pub struct CursorHand {
     fades: u8,
     /// The manager's calls this hand has taken.
     taken: CursorCalls,
+    /// The windows that held the cursor's point are gone: only the hand is
+    /// drawn, where it stands.
+    alone: bool,
 }
 
 /// A field window manager's calls on its cursor: how many cursors it has
@@ -295,6 +298,15 @@ impl CursorHand {
         self.taken
     }
 
+    #[must_use]
+    pub fn alone(&self) -> bool {
+        self.alone
+    }
+
+    pub fn set_alone(&mut self, alone: bool) {
+        self.alone = alone;
+    }
+
     /// One Run: the manager's new deletions of this cursor, then the cursor
     /// window's own Run.
     pub fn run_calls(
@@ -323,6 +335,7 @@ impl CursorHand {
         fold(u32::from(self.fades));
         fold(u32::from(self.taken.made));
         fold(u32::from(self.taken.deletes));
+        fold(u32::from(self.alone));
     }
 }
 
