@@ -113,11 +113,17 @@ fn between(at: usize, length: usize, edge: Edge) -> (usize, usize, f32) {
 
 /// Mix the upscaled alpha `big` (one value per upscaled texel) with the
 /// bilinear enlargement of `alpha`, the original, by how sharply the original
-/// steps around each upscaled texel (see [`SOFT_STEP`]).
-fn keep_soft_alpha(dimensions: [u32; 2], alpha: &[f32], edges: [Edge; 2], big: &mut [f32]) {
+/// steps around each upscaled texel (see [`SOFT_STEP`]); a step is measured
+/// against `highest`, the whole image's highest alpha.
+fn keep_soft_alpha(
+    dimensions: [u32; 2],
+    alpha: &[f32],
+    highest: f32,
+    edges: [Edge; 2],
+    big: &mut [f32],
+) {
     let (width, height) = (dimensions[0] as usize, dimensions[1] as usize);
     let scale = SCALE as usize;
-    let highest = alpha.iter().copied().fold(0.0, f32::max);
     if highest <= 0.0 {
         return;
     }
@@ -162,71 +168,361 @@ impl Baker {
     /// The 4x image of `pixels`, whose alpha is on the stored scale (0x80
     /// opaque), with its alpha on that scale too.
     pub fn bake(&self, dimensions: [u32; 2], pixels: &[[u8; 4]]) -> io::Result<Vec<[u8; 4]>> {
+        self.bake_regions(dimensions, pixels, None)
+    }
+
+    /// [`Self::bake`], with each of `regions` (the texels one set of the
+    /// meshes' UV islands draws) upscaled from its own texels only. A region
+    /// is upscaled from a crop of the image in which every texel outside it
+    /// takes its nearest region texel, so nothing packed beside it is drawn
+    /// into its edge. Texels in no region are the whole image's upscale.
+    pub fn bake_regions(
+        &self,
+        dimensions: [u32; 2],
+        pixels: &[[u8; 4]],
+        regions: Option<&Regions>,
+    ) -> io::Result<Vec<[u8; 4]>> {
         let [width, height] = dimensions;
         if width as usize * height as usize != pixels.len() || pixels.is_empty() {
             return Err(io::Error::other("bake: the size disagrees with the pixels"));
         }
-        let scale = SCALE as usize;
-        let solid = pixels.iter().all(|pixel| pixel[3] >= OPAQUE);
-        if solid {
+        let class = Class::of(pixels);
+        let edges = if class.solid {
             let rgb: Vec<[u8; 3]> = pixels.iter().map(|p| [p[0], p[1], p[2]]).collect();
-            let edges = tiling(dimensions, &rgb);
+            tiling(dimensions, &rgb)
+        } else {
+            tiling(dimensions, &fill_hidden(dimensions, pixels))
+        };
+        let mut out = self.bake_part(dimensions, pixels, edges, &class)?;
+        let (width, height) = (width as usize, height as usize);
+        let scale = SCALE as usize;
+        let regions = regions.filter(|regions| regions.labels.len() == pixels.len());
+        let boxes = regions.map_or_else(Vec::new, |regions| regions.boxes(width, height));
+        for (index, &(x0, y0, x1, y1)) in boxes.iter().enumerate() {
+            let Some(regions) = regions else { break };
+            let label = index as u32 + 1;
+            let (crop_width, crop_height) = (x1 - x0, y1 - y0);
+            let inside = |x: usize, y: usize| regions.labels[(y0 + y) * width + x0 + x] == label;
+            let mut crop: Vec<[u8; 4]> = (0..crop_width * crop_height)
+                .map(|at| pixels[(y0 + at / crop_width) * width + x0 + at % crop_width])
+                .collect();
+            nearest_fill(crop_width, crop_height, &mut crop, inside);
+            let big = self.bake_part(
+                [crop_width as u32, crop_height as u32],
+                &crop,
+                [Edge::Clamp; 2],
+                &class,
+            )?;
+            for y in 0..crop_height * scale {
+                for x in 0..crop_width * scale {
+                    if inside(x / scale, y / scale) {
+                        out[((y0 * scale) + y) * width * scale + x0 * scale + x] =
+                            big[y * crop_width * scale + x];
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Upscale `pixels` under the whole image's `class`.
+    fn bake_part(
+        &self,
+        dimensions: [u32; 2],
+        pixels: &[[u8; 4]],
+        edges: [Edge; 2],
+        class: &Class,
+    ) -> io::Result<Vec<[u8; 4]>> {
+        let scale = SCALE as usize;
+        let width = dimensions[0] as usize;
+        if class.solid {
+            let rgb: Vec<[u8; 3]> = pixels.iter().map(|p| [p[0], p[1], p[2]]).collect();
             let big = self.upscaler.upscale_edged(dimensions, &rgb, edges)?;
             // A solid image keeps its stored alpha exactly, texel for texel.
-            let wide = width as usize * scale;
+            let wide = width * scale;
             return Ok(big
                 .into_iter()
                 .enumerate()
                 .map(|(at, [r, g, b])| {
-                    let source = (at / wide / scale) * width as usize + (at % wide) / scale;
+                    let source = (at / wide / scale) * width + (at % wide) / scale;
                     [r, g, b, pixels[source][3]]
                 })
                 .collect());
         }
         let rgb = fill_hidden(dimensions, pixels);
-        let mut seen = [false; 256];
-        for pixel in pixels {
-            seen[usize::from(pixel[3])] = true;
-        }
-        let top = seen.iter().rposition(|seen| *seen).unwrap_or(0) as u8;
-        // Alpha as a grey picture. Up to opaque it is doubled to fill the
-        // range; an image with alpha above opaque is carried as stored.
-        let doubled = top <= OPAQUE;
-        let grey = |stored: u8| {
-            if doubled {
-                (u16::from(stored) * 2).min(255) as u8
-            } else {
-                stored
-            }
-        };
-        let alpha: Vec<[u8; 3]> = pixels.iter().map(|pixel| [grey(pixel[3]); 3]).collect();
-        let edges = tiling(dimensions, &rgb);
+        let alpha: Vec<[u8; 3]> = pixels
+            .iter()
+            .map(|pixel| [class.grey(pixel[3]); 3])
+            .collect();
         let big = self.upscaler.upscale_edged(dimensions, &rgb, edges)?;
         let big_alpha = self.upscaler.upscale_edged(dimensions, &alpha, edges)?;
-        // A cut-out has two alpha values: its upscaled edge is steepened
-        // about their middle so it stays a line.
-        let cut_out = seen.iter().filter(|seen| **seen).count() <= 2;
-        let low = f32::from(grey(seen.iter().position(|seen| *seen).unwrap_or(0) as u8));
-        let high = f32::from(grey(top));
         let mut big_alpha: Vec<f32> = big_alpha.iter().map(|grey| f32::from(grey[1])).collect();
-        if cut_out {
+        if class.cut_out {
+            // A cut-out's upscaled edge is steepened about the middle of its
+            // two values so it stays a line.
+            let (low, high) = (class.low, class.high);
             let middle = (low + high) / 2.0;
             for alpha in &mut big_alpha {
                 *alpha = ((*alpha - middle) * 4.0 + middle).clamp(low, high);
             }
         } else {
             let original: Vec<f32> = alpha.iter().map(|grey| f32::from(grey[0])).collect();
-            keep_soft_alpha(dimensions, &original, edges, &mut big_alpha);
+            keep_soft_alpha(dimensions, &original, class.high, edges, &mut big_alpha);
         }
         Ok(big
             .into_iter()
             .zip(big_alpha)
             .map(|([r, g, b], alpha)| {
                 let host = (alpha + 0.5) as u16;
-                let stored = if doubled { host.div_ceil(2) } else { host };
+                let stored = if class.doubled {
+                    host.div_ceil(2)
+                } else {
+                    host
+                };
                 [r, g, b, stored as u8]
             })
             .collect())
+    }
+}
+
+/// How an image's alpha is treated, decided once from the whole image so a
+/// region of it is upscaled the same way.
+struct Class {
+    solid: bool,
+    /// Alpha up to opaque is doubled to fill the grey range; an image with
+    /// alpha above opaque is carried as stored.
+    doubled: bool,
+    /// Two alpha values only.
+    cut_out: bool,
+    /// The lowest and highest alpha, on the grey scale.
+    low: f32,
+    high: f32,
+}
+
+impl Class {
+    fn of(pixels: &[[u8; 4]]) -> Self {
+        let mut seen = [false; 256];
+        for pixel in pixels {
+            seen[usize::from(pixel[3])] = true;
+        }
+        let top = seen.iter().rposition(|seen| *seen).unwrap_or(0) as u8;
+        let bottom = seen.iter().position(|seen| *seen).unwrap_or(0) as u8;
+        let mut class = Self {
+            solid: pixels.iter().all(|pixel| pixel[3] >= OPAQUE),
+            doubled: top <= OPAQUE,
+            cut_out: seen.iter().filter(|seen| **seen).count() <= 2,
+            low: 0.0,
+            high: 0.0,
+        };
+        class.low = f32::from(class.grey(bottom));
+        class.high = f32::from(class.grey(top));
+        class
+    }
+
+    fn grey(&self, stored: u8) -> u8 {
+        if self.doubled {
+            (u16::from(stored) * 2).min(255) as u8
+        } else {
+            stored
+        }
+    }
+}
+
+/// The texels a region crop takes past the region on each side, so the
+/// network upscales its edge from filled surround rather than the crop's end.
+const REGION_MARGIN: usize = 16;
+
+/// The box, grown by [`REGION_MARGIN`] and kept inside the image, holding a
+/// region's texels: `(x0, y0, x1, y1)`, ends exclusive.
+fn grow(
+    bounds: (usize, usize, usize, usize),
+    width: usize,
+    height: usize,
+) -> (usize, usize, usize, usize) {
+    let (x0, y0, x1, y1) = bounds;
+    (
+        x0.saturating_sub(REGION_MARGIN),
+        y0.saturating_sub(REGION_MARGIN),
+        (x1 + 1 + REGION_MARGIN).min(width),
+        (y1 + 1 + REGION_MARGIN).min(height),
+    )
+}
+
+/// The regions of a texture: each texel's region, numbered from 1, or 0
+/// for a texel no island draws.
+pub struct Regions {
+    labels: Vec<u32>,
+    count: usize,
+}
+
+impl Regions {
+    /// How many regions there are.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// Whether texel `at` is in region `region` (from 0).
+    #[must_use]
+    pub fn contains(&self, region: usize, at: usize) -> bool {
+        self.labels.get(at) == Some(&(region as u32 + 1))
+    }
+
+    /// Each region's box (see [`REGION_MARGIN`]), in one pass.
+    fn boxes(&self, width: usize, height: usize) -> Vec<(usize, usize, usize, usize)> {
+        let mut bounds = vec![(usize::MAX, usize::MAX, 0, 0); self.count];
+        for (at, &label) in self.labels.iter().enumerate() {
+            if label == 0 {
+                continue;
+            }
+            let (x, y) = (at % width, at / width);
+            let b = &mut bounds[label as usize - 1];
+            *b = (b.0.min(x), b.1.min(y), b.2.max(x), b.3.max(y));
+        }
+        bounds.into_iter().map(|b| grow(b, width, height)).collect()
+    }
+}
+
+/// Give every texel outside `inside` the texel of the nearest one inside,
+/// spreading outward a texel at a time.
+fn nearest_fill(
+    width: usize,
+    height: usize,
+    pixels: &mut [[u8; 4]],
+    inside: impl Fn(usize, usize) -> bool,
+) {
+    let mut done: Vec<bool> = (0..width * height)
+        .map(|at| inside(at % width, at / width))
+        .collect();
+    let mut queue: std::collections::VecDeque<usize> =
+        (0..width * height).filter(|at| done[*at]).collect();
+    while let Some(at) = queue.pop_front() {
+        let (x, y) = (at % width, at / width);
+        let near = [
+            (x > 0).then(|| at - 1),
+            (x + 1 < width).then(|| at + 1),
+            (y > 0).then(|| at - width),
+            (y + 1 < height).then(|| at + width),
+        ];
+        for next in near.into_iter().flatten() {
+            if !done[next] {
+                done[next] = true;
+                pixels[next] = pixels[at];
+                queue.push_back(next);
+            }
+        }
+    }
+}
+
+/// A texture's UV triangles (texture space, 0 to 1), grouped into islands.
+pub(crate) type Islands = Vec<Vec<[[f32; 2]; 3]>>;
+
+/// The regions of a `dimensions` texture its `islands` draw, for
+/// [`Baker::bake_regions`]: each island's texels (those whose centre a
+/// triangle covers, grown by one so a filtered tap at the edge reads its own
+/// island), with islands whose grown texels meet merged. `None` when the
+/// islands leave nothing to keep apart: no island, or one covering nearly
+/// all.
+pub(crate) fn regions(dimensions: [u32; 2], islands: &Islands) -> Option<Regions> {
+    let (width, height) = (dimensions[0] as usize, dimensions[1] as usize);
+    if width == 0 || height == 0 || islands.is_empty() {
+        return None;
+    }
+    let mut parent: Vec<u32> = (0..islands.len() as u32).collect();
+    fn root(parent: &mut [u32], mut at: u32) -> u32 {
+        while parent[at as usize] != at {
+            parent[at as usize] = parent[parent[at as usize] as usize];
+            at = parent[at as usize];
+        }
+        at
+    }
+    fn join(parent: &mut [u32], a: u32, b: u32) {
+        let (a, b) = (root(parent, a), root(parent, b));
+        if a != b {
+            parent[b as usize] = a;
+        }
+    }
+    // Each covered texel's island, plus one; a texel two islands cover
+    // joins them.
+    let mut cover = vec![0u32; width * height];
+    for (index, island) in islands.iter().enumerate() {
+        let index = index as u32;
+        for triangle in island {
+            let t = triangle.map(|uv| [uv[0] * width as f32, uv[1] * height as f32]);
+            let side = |a: [f32; 2], b: [f32; 2], p: [f32; 2]| {
+                (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+            };
+            let lowest = |axis: usize| t.iter().map(|p| p[axis]).fold(f32::MAX, f32::min);
+            let highest = |axis: usize| t.iter().map(|p| p[axis]).fold(f32::MIN, f32::max);
+            let span = |axis: usize, length: usize| {
+                (lowest(axis).floor().max(0.0) as usize)
+                    ..=(highest(axis).ceil().max(0.0) as usize).min(length - 1)
+            };
+            for y in span(1, height) {
+                for x in span(0, width) {
+                    let p = [x as f32 + 0.5, y as f32 + 0.5];
+                    let d = [
+                        side(t[0], t[1], p),
+                        side(t[1], t[2], p),
+                        side(t[2], t[0], p),
+                    ];
+                    if !(d.iter().all(|v| *v >= 0.0) || d.iter().all(|v| *v <= 0.0)) {
+                        continue;
+                    }
+                    let at = y * width + x;
+                    match cover[at] {
+                        0 => cover[at] = index + 1,
+                        other => join(&mut parent, other - 1, index),
+                    }
+                }
+            }
+        }
+    }
+    // Grown by one: a texel takes the island of a covered neighbour, and the
+    // islands of every covered texel around it are one region.
+    let mut grown = vec![0u32; width * height];
+    for y in 0..height {
+        for x in 0..width {
+            let mut first = 0u32;
+            for ny in y.saturating_sub(1)..=(y + 1).min(height - 1) {
+                for nx in x.saturating_sub(1)..=(x + 1).min(width - 1) {
+                    let near = cover[ny * width + nx];
+                    if near == 0 {
+                        continue;
+                    }
+                    if first == 0 {
+                        first = near;
+                    } else if near != first {
+                        join(&mut parent, first - 1, near - 1);
+                    }
+                }
+            }
+            grown[y * width + x] = first;
+        }
+    }
+    // Number the regions from 1.
+    let mut number = vec![0u32; islands.len()];
+    let mut count = 0u32;
+    let mut covered = 0usize;
+    for label in &mut grown {
+        if *label == 0 {
+            continue;
+        }
+        covered += 1;
+        let top = root(&mut parent, *label - 1) as usize;
+        if number[top] == 0 {
+            count += 1;
+            number[top] = count;
+        }
+        *label = number[top];
+    }
+    match count {
+        0 => None,
+        1 if covered * 50 >= width * height * 49 => None,
+        _ => Some(Regions {
+            labels: grown,
+            count: count as usize,
+        }),
     }
 }
 

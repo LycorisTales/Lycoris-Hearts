@@ -254,6 +254,122 @@ pub(crate) fn bake_image(
     dimensions: [u32; 2],
     pixels: &[[u8; 4]],
 ) -> io::Result<Option<bool>> {
+    bake_image_in(baker, cache, dimensions, pixels, || None)
+}
+
+/// The UV islands each texture of `bytes` is drawn with, by cache name: the
+/// triangles of every mesh drawing it, grouped by shared vertex. A texture
+/// some mesh draws with UVs past its edges tiles, and has no islands; so has
+/// one no mesh draws. A package the model reader refuses gives none.
+fn texture_islands(bytes: &[u8]) -> BTreeMap<String, crate::texture_bake::Islands> {
+    let mut found: BTreeMap<String, Option<crate::texture_bake::Islands>> = BTreeMap::new();
+    let Ok(segments) = chain::segments(bytes, 65536) else {
+        return BTreeMap::new();
+    };
+    for segment in segments.iter().filter(|segment| segment.magic == *b"FPS\0") {
+        let Ok(model) = lycoris_formats::model::prepare(
+            segment,
+            fps::POSITION_DIVISOR,
+            fps::Record::polygon_vif_profile(),
+            lycoris_formats::model::Limits {
+                records: 65536,
+                vertices: 4 << 20,
+                triangles: 4 << 20,
+            },
+        ) else {
+            continue;
+        };
+        let Ok(entries) = texture::entries(bytes, segment, 65536) else {
+            continue;
+        };
+        let limits = lycoris_formats::model::TextureLimits {
+            image_bytes: MAX_IMAGE_BYTES,
+            total_pixels: 16 << 20,
+            vram_bytes: MAX_VRAM_BYTES,
+        };
+        let Ok(textures) = model.decode_textures(bytes, &entries, limits) else {
+            continue;
+        };
+        let names: Vec<Option<String>> = textures
+            .assets
+            .iter()
+            .map(|asset| {
+                asset
+                    .decoded
+                    .as_ref()
+                    .ok()
+                    .map(|image| cache_name(image.dimensions, &image.pixels))
+            })
+            .collect();
+        for mesh in &model.meshes {
+            let (Some(material), Some(uvs)) = (mesh.material, mesh.geometry.uvs.as_ref()) else {
+                continue;
+            };
+            let Some(name) = textures
+                .materials
+                .get(material)
+                .and_then(|slots| slots[0])
+                .and_then(|slot| names.get(slot).cloned().flatten())
+            else {
+                continue;
+            };
+            let entry = found.entry(name).or_insert_with(|| Some(Vec::new()));
+            let Some(islands) = entry else {
+                continue;
+            };
+            let tiles = uvs
+                .iter()
+                .any(|uv| uv.iter().any(|v| !(-0.001..=1.001).contains(v)));
+            if tiles {
+                *entry = None;
+                continue;
+            }
+            // Triangles sharing a vertex are one island.
+            let mut parent: Vec<usize> = (0..uvs.len()).collect();
+            fn root(parent: &mut [usize], mut at: usize) -> usize {
+                while parent[at] != at {
+                    parent[at] = parent[parent[at]];
+                    at = parent[at];
+                }
+                at
+            }
+            let triangles: Vec<[usize; 3]> = mesh
+                .geometry
+                .triangles
+                .iter()
+                .map(|t| t.map(|v| v as usize))
+                .filter(|t| t.iter().all(|v| *v < uvs.len()))
+                .collect();
+            for t in &triangles {
+                let first = root(&mut parent, t[0]);
+                for &v in &t[1..] {
+                    let other = root(&mut parent, v);
+                    parent[other] = first;
+                }
+            }
+            let mut groups: BTreeMap<usize, Vec<[[f32; 2]; 3]>> = BTreeMap::new();
+            for t in &triangles {
+                let key = root(&mut parent, t[0]);
+                groups.entry(key).or_default().push(t.map(|v| uvs[v]));
+            }
+            islands.extend(groups.into_values());
+        }
+    }
+    found
+        .into_iter()
+        .filter_map(|(name, islands)| Some((name, islands?)))
+        .collect()
+}
+
+/// [`bake_image`], each of `regions` upscaled on its own
+/// ([`crate::texture_bake::Baker::bake_regions`]).
+fn bake_image_in(
+    baker: &crate::texture_bake::Baker,
+    cache: &std::path::Path,
+    dimensions: [u32; 2],
+    pixels: &[[u8; 4]],
+    regions: impl FnOnce() -> Option<crate::texture_bake::Regions>,
+) -> io::Result<Option<bool>> {
     let [width, height] = dimensions;
     if width == 0 || height == 0 {
         return Ok(None);
@@ -263,7 +379,9 @@ pub(crate) fn bake_image(
     if target.exists() {
         return Ok(Some(false));
     }
-    let big = match baker.bake(dimensions, pixels) {
+    // Worked out only for an image about to be upscaled.
+    let regions = regions();
+    let big = match baker.bake_regions(dimensions, pixels, regions.as_ref()) {
         Ok(big) => big,
         // Too large for this device's buffers: it stays as the disc has it.
         Err(error) if error.kind() == io::ErrorKind::Unsupported => return Ok(None),
@@ -1186,6 +1304,9 @@ impl PreparedMaterials {
             .map(|(_, frame)| frame)
             .collect();
         frames.extend(particle_images(self.source.bytes()));
+        // The UV islands the source's meshes draw on each texture; an image
+        // no mesh draws (a frame, a particle's) is upscaled whole.
+        let islands = texture_islands(self.source.bytes());
         let images = self
             .entries
             .iter()
@@ -1204,7 +1325,12 @@ impl PreparedMaterials {
             if alpha != fis::AlphaScale::GsStored {
                 continue;
             }
-            match bake_image(baker, cache, dimensions, pixels)? {
+            let regions = || {
+                islands
+                    .get(&cache_name(dimensions, pixels))
+                    .and_then(|islands| crate::texture_bake::regions(dimensions, islands))
+            };
+            match bake_image_in(baker, cache, dimensions, pixels, regions)? {
                 Some(true) => baked += 1,
                 Some(false) => kept += 1,
                 None => {}

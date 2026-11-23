@@ -21,7 +21,7 @@ const CACHE_FOLDER: &str = "upscaled";
 /// The cache's version: written to its version file as a bake starts and to
 /// its stamp once the bake has reached the end. A folder of another version
 /// is emptied before a bake writes into it.
-const VERSION: &str = "4\n";
+const VERSION: &str = "5\n";
 const VERSION_FILE: &str = "version";
 const STAMP_FILE: &str = "complete";
 

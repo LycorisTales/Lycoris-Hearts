@@ -1,5 +1,88 @@
-use super::{Baker, OPAQUE, fill_hidden, keep_soft_alpha};
+use super::{Baker, OPAQUE, fill_hidden, keep_soft_alpha, regions};
 use crate::upscale::{Edge, SCALE, tiling};
+
+/// Two triangles covering the UV rectangle from `low` to `high`.
+fn quad(low: [f32; 2], high: [f32; 2]) -> Vec<[[f32; 2]; 3]> {
+    vec![
+        [low, [high[0], low[1]], high],
+        [low, high, [low[0], high[1]]],
+    ]
+}
+
+#[test]
+fn islands_become_their_texels_grown_by_one_and_touching_ones_merge() {
+    // Two islands on an 8x8 texture, the left and right quarters.
+    let islands = vec![quad([0.0, 0.0], [0.25, 1.0]), quad([0.75, 0.0], [1.0, 1.0])];
+    let found = regions([8, 8], &islands).expect("two separate regions");
+    assert_eq!(found.count(), 2);
+    // Columns 0 and 1 are covered; column 2 is the one-texel growth.
+    let columns =
+        |region: usize| -> Vec<usize> { (0..8).filter(|x| found.contains(region, *x)).collect() };
+    assert_eq!(columns(0), [0, 1, 2]);
+    assert_eq!(columns(1), [5, 6, 7]);
+    // Every row is the same.
+    assert!((0..64).all(|at| found.contains(0, at) == found.contains(0, at % 8)));
+    // Islands whose texels meet are one region.
+    let touching = vec![quad([0.0, 0.0], [0.5, 1.0]), quad([0.5, 0.0], [0.75, 1.0])];
+    let one = regions([8, 8], &touching).expect("one region");
+    assert_eq!(one.count(), 1);
+    // Two islands that cover the same texels are one region too.
+    let shared = vec![quad([0.0, 0.0], [0.5, 1.0]), quad([0.25, 0.0], [0.5, 1.0])];
+    assert_eq!(regions([8, 8], &shared).expect("one region").count(), 1);
+    // One island over the whole texture leaves nothing to keep apart, and
+    // so does none.
+    assert!(regions([8, 8], &vec![quad([0.0, 0.0], [1.0, 1.0])]).is_none());
+    assert!(regions([8, 8], &Vec::new()).is_none());
+}
+
+#[test]
+fn a_region_is_upscaled_from_its_own_texels_not_its_neighbours() -> std::io::Result<()> {
+    let Some(baker) = baker()? else {
+        return Ok(());
+    };
+    // Skin on the left half of a 64x32 sheet; on the right, either a dark
+    // drawing or bright noise, packed beside it as an atlas does.
+    let sheet = |right: &dyn Fn(usize, usize) -> [u8; 4]| -> Vec<[u8; 4]> {
+        (0..64 * 32)
+            .map(|at| {
+                let (x, y) = (at % 64, at / 64);
+                if x < 32 {
+                    [220, 180 + (y % 4) as u8 * 5, 160, OPAQUE]
+                } else {
+                    right(x, y)
+                }
+            })
+            .collect()
+    };
+    let dark = sheet(&|_, _| [20, 10, 30, OPAQUE]);
+    let bright = sheet(&|x, y| {
+        [
+            ((x * 37 + y * 11) % 256) as u8,
+            250,
+            ((x * y) % 256) as u8,
+            OPAQUE,
+        ]
+    });
+    let islands = vec![quad([0.0, 0.0], [0.45, 1.0]), quad([0.55, 0.0], [1.0, 1.0])];
+    let found = regions([64, 32], &islands).expect("two regions");
+    let left = baker.bake_regions([64, 32], &dark, Some(&found))?;
+    let other = baker.bake_regions([64, 32], &bright, Some(&found))?;
+    // Every upscaled texel of the left region, right up to its edge, is the
+    // same whatever the right half holds.
+    for y in 0..32 * 4 {
+        for x in 0..64 * 4 {
+            if found.contains(0, (y / 4) * 64 + x / 4) {
+                assert_eq!(left[y * 256 + x], other[y * 256 + x], "texel ({x}, {y})");
+            }
+        }
+    }
+    // Without regions the right half reaches into the left's edge.
+    let whole_dark = baker.bake([64, 32], &dark)?;
+    let whole_bright = baker.bake([64, 32], &bright)?;
+    let edge = 28 * 4;
+    assert!((0..32 * 4).any(|y| whole_dark[y * 256 + edge] != whole_bright[y * 256 + edge]));
+    Ok(())
+}
 
 /// The bilinear enlargement of `alpha`, clamped at the ends.
 fn enlarged(dimensions: [u32; 2], alpha: &[f32]) -> Vec<f32> {
@@ -32,7 +115,7 @@ fn a_gentle_fade_is_enlarged_as_the_disc_has_it_whatever_the_upscaler_drew() {
     let dimensions = [16, 4];
     let alpha: Vec<f32> = (0..64).map(|at| (240 - (at % 16) * 16) as f32).collect();
     let mut big = vec![255.0; 64 * 16];
-    keep_soft_alpha(dimensions, &alpha, [Edge::Clamp; 2], &mut big);
+    keep_soft_alpha(dimensions, &alpha, 240.0, [Edge::Clamp; 2], &mut big);
     let expected = enlarged(dimensions, &alpha);
     for (at, (got, want)) in big.iter().zip(&expected).enumerate() {
         assert!(
@@ -55,7 +138,7 @@ fn a_hard_step_keeps_the_upscalers_edge_and_a_middling_one_mixes() {
     alpha[63] = 100.0;
     let drawn: Vec<f32> = (0..64 * 16).map(|at| (at % 7) as f32 * 30.0).collect();
     let mut big = drawn.clone();
-    keep_soft_alpha(dimensions, &alpha, [Edge::Clamp; 2], &mut big);
+    keep_soft_alpha(dimensions, &alpha, 200.0, [Edge::Clamp; 2], &mut big);
     // Across the step (columns 3 to 4 of the original, 14 to 17 upscaled)
     // the four texels around each upscaled one span the whole range: kept.
     for y in 0..20 {
