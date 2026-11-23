@@ -2158,6 +2158,35 @@ pub fn draw_item_select_pooled(
         }
     }
 
+    // The bag count window: objects 1..3 are artwork, object 4 shows the
+    // current character's possession slots out of 100.
+    if shop && let Some(bag) = page.member(revise(item_select::SHOP_BAG_COUNT_SETUP)) {
+        let bag = animated_setup(
+            page,
+            bag,
+            revise(item_select::SHOP_BAG_COUNT_ENTRY),
+            revise(item_select::SHOP_BAG_COUNT_EXIT),
+            clock,
+            exiting,
+        );
+        let bag_shift = page.setup_offset(revise(item_select::SHOP_BAG_COUNT_SETUP), widescreen);
+        for object in [1, 2, 3] {
+            draw_select_primitive(items, images, page, &bag, object, bag_shift, &mut seq)?;
+        }
+        if let (Some(count), Some(primitive)) = (state.carried_count, primitives(&bag).get(3)) {
+            draw_select_number_with(
+                items,
+                images,
+                page,
+                primitive,
+                i64::from(count),
+                3,
+                Some(100),
+                bag_shift,
+                &mut seq,
+            )?;
+        }
+    }
     if shop && let Some(money) = page.member(revise(130)) {
         let money = animated_setup(page, money, revise(132), revise(134), clock, exiting);
         let money_shift = page.setup_offset(revise(130), widescreen);

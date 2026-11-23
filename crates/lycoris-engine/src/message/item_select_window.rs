@@ -169,6 +169,10 @@ pub const SHOP_SINFO_ICON_PAFS: (u16, u16) = (0x18C, 0x190);
 
 /// The panels' entry and exit PAFs each last 9 frames.
 pub const SHOP_PANEL_FRAMES: f32 = 9.0;
+/// The shop's bag count window: setup, entry and exit PAFs.
+pub const SHOP_BAG_COUNT_SETUP: u16 = 0x136;
+pub const SHOP_BAG_COUNT_ENTRY: u16 = 0x138;
+pub const SHOP_BAG_COUNT_EXIT: u16 = 0x13A;
 pub const SHOP_PARAM_SETUP: u16 = 0x8C;
 pub const SHOP_PARAM_ENTRY: u16 = 0x8E;
 pub const SHOP_PARAM_EXIT: u16 = 0x90;
@@ -336,6 +340,10 @@ pub struct ItemSelectSnapshot {
     /// playing its exit 0xA4.
     #[serde(default)]
     pub sinfo_switch: Option<(u32, bool)>,
+    /// The shop's bag count window's number: the current character's
+    /// possession slots out of 100.
+    #[serde(default)]
+    pub carried_count: Option<u32>,
 }
 
 impl ItemSelectSnapshot {
@@ -472,6 +480,10 @@ pub struct ItemSelectWindow {
     /// The camp PAF archive has been read for [`Self::warning_exit_frames`].
     #[serde(default)]
     pub paf_checked: bool,
+    /// The shop's bag count: the current character's possession slots, or
+    /// `None` when that character has no personal data.
+    #[serde(default)]
+    pub carried_count: Option<u32>,
 }
 
 /// The warning window's setup, entry and exit PAFs.
@@ -539,6 +551,7 @@ impl Default for ItemSelectWindow {
             detail_serial: 0,
             warning_exit_frames: None,
             paf_checked: false,
+            carried_count: None,
         }
     }
 }
@@ -921,6 +934,10 @@ impl ItemSelectWindow {
 
     pub fn set_param_facts(&mut self, facts: Option<ShopParamFacts>) {
         self.param_facts = facts;
+    }
+
+    pub fn set_carried_count(&mut self, count: Option<u32>) {
+        self.carried_count = count;
     }
 
     /// `money_cross` is the Run's raw new-press Cross the money window reads;
@@ -1598,6 +1615,7 @@ impl ItemSelectWindow {
                 .sinfo_switch_bits
                 .map(|bits| (bits, false))
                 .or_else(|| self.sinfo_switch_exit_bits.map(|bits| (bits, true))),
+            carried_count: self.carried_count,
         }
     }
 }

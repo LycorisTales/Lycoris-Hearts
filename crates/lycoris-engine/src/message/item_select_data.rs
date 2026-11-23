@@ -34,6 +34,18 @@ pub fn can_receive(
     Ok(owned != 99 && (!(individual || owned == 0) || person.inventory.normal_count() != 100))
 }
 
+/// The possession slots that count against the 100-slot bag: every entry
+/// whose item is not in the special bank.
+pub fn carried_count(table: &ItemParameters<'_>, person: &PersonalData) -> io::Result<u32> {
+    let mut count = 0u32;
+    for entry in person.inventory.entries() {
+        if table.record(u32::from(entry.item()))?.bytes()[0x15] & 1 == 0 {
+            count += 1;
+        }
+    }
+    Ok(count)
+}
+
 pub fn purchase_maximum(
     table: &ItemParameters<'_>,
     buyer: &PersonalData,
@@ -42,13 +54,7 @@ pub fn purchase_maximum(
 ) -> io::Result<u8> {
     let individual = table.record(u32::from(item))?.bytes()[0x16] & 0x10 != 0;
     let capacity = if individual {
-        let mut normal_slots = 0u32;
-        for entry in buyer.inventory.entries() {
-            if table.record(u32::from(entry.item()))?.bytes()[0x15] & 1 == 0 {
-                normal_slots += 1;
-            }
-        }
-        100u32.saturating_sub(normal_slots).min(99)
+        100u32.saturating_sub(carried_count(table, buyer)?).min(99)
     } else {
         99u32.saturating_sub(
             buyer

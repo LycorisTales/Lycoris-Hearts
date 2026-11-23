@@ -683,6 +683,14 @@ impl WindowRuntime {
             }
         }
     }
+    /// The current character's bag count for the shop's count window.
+    pub fn set_shop_carried_count(&mut self, count: Option<u32>) {
+        for process in &mut self.processes {
+            if let WindowProcessState::ItemSelect(window) = &mut process.state {
+                window.set_carried_count(count);
+            }
+        }
+    }
     /// Supply current-character possession rows for all id-7 manager families.
     pub fn set_item_select_rows(&mut self, rows: &[item_select_window::ItemSelectRow], money: i64) {
         self.session_item_money = Some(money);

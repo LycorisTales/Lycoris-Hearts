@@ -13267,6 +13267,7 @@ impl World {
             None => ([0; 5], 0, Vec::new(), Vec::new(), 0),
         };
         let mut param_facts = None;
+        let mut carried_count = None;
         let (item_select_rows, item_select_money) = if let (
             Some((subtype, variant, characters)),
             Some(seed),
@@ -13317,6 +13318,12 @@ impl World {
                     .people
                     .get(customer)
                     .map(|person| shop_param_facts(person, &table, &rows))
+                    .transpose()?;
+                carried_count = seed
+                    .state
+                    .people
+                    .get(u32::from(seed.state.config.current_character()))
+                    .map(|person| crate::message::item_select_data::carried_count(&table, person))
                     .transpose()?;
                 crate::message::item_select_data::set_collection_markers(
                     &mut rows,
@@ -13404,6 +13411,7 @@ impl World {
             .windows
             .set_item_select_rows(&item_select_rows, item_select_money);
         self.messages.windows.set_shop_param_facts(param_facts);
+        self.messages.windows.set_shop_carried_count(carried_count);
         self.messages
             .windows
             .set_friend_dictionary_rows(&dictionary_rows);
