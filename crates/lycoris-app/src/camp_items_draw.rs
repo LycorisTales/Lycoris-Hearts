@@ -4,8 +4,18 @@ use std::{collections::BTreeMap, io};
 
 use lycoris_core::GameBuild;
 use lycoris_engine::{
-    message::{MessagePacket, layout::SpacingTable},
-    world::game_mode::{CampItemsFocus, CampMenu, CampPage},
+    message::{
+        MessagePacket,
+        layout::SpacingTable,
+        window_items::{CampItemRow, CampItemsChild},
+    },
+    world::{
+        camp_items_parent::CampItemsParent,
+        game_mode::{
+            CampItemsFocus, CampItemsView, CampMenu, CampPage, ITEMS_BACK_EXIT_FRAMES,
+            ITEMS_INFO_EXIT_FRAMES, ITEMS_LIST_EXIT_FRAMES, ITEMS_TAB_EXIT_FRAMES,
+        },
+    },
 };
 use lycoris_formats::{font::Font, paf, source::AssetSource};
 use lycoris_render::{
@@ -99,8 +109,9 @@ impl CampItemsPage {
             }
         }
         for required in [
-            4, 6, 8, 70, 350, 352, 72, 82, 84, 86, 88, 92, 104, 106, 108, 110, 112, 116, 118, 120,
-            122, 124, 126, 128, 132, 134, 136, 370, 516, 518, 520, 522, 524, 758, 760,
+            4, 6, 8, 70, 350, 352, 72, 74, 82, 84, 86, 88, 92, 102, 104, 106, 108, 110, 112, 114,
+            116, 118, 120, 122, 124, 126, 128, 130, 132, 134, 136, 370, 516, 518, 520, 522, 524,
+            758, 760,
         ] {
             if !members.contains_key(&required) {
                 return Err(io::Error::other(format!(
@@ -843,46 +854,73 @@ fn draw_detail_picture(
     Ok(())
 }
 
-/// Draw the source plates and the current eight-row viewport. Row names come
-/// from parameter kind 6, quantities from the live personal inventory, and a
-/// conditionally admitted detail child from other-data 3's item-description RMF.
-#[allow(clippy::too_many_arguments)]
+/// What the Items windows draw from: the live page, or a deleted page whose
+/// windows play their exits from the poses they stood in.
+struct ItemsWindows<'a> {
+    child: &'a CampItemsChild,
+    rows: &'a [CampItemRow],
+    usage: (u16, u16),
+    parent: Option<&'a CampItemsParent>,
+    /// Where the windows' entries stand.
+    entry: f32,
+    view: &'a CampItemsView,
+    focus: Option<CampItemsFocus>,
+    /// The change icons' clock; deleting the list deletes them.
+    icons: Option<f32>,
+    /// The exits' clock once deleted.
+    exit: Option<f32>,
+    /// The back window's, list's and simple info's text windows.
+    keys: [CampWindowKey; 3],
+}
 
-fn list_plate(source: &CampItemsPage, menu: &CampMenu, mode: DisplayMode) -> io::Result<paf::Paf> {
+impl ItemsWindows<'_> {
+    /// The exit clock while a window plays an exit of `frames`, or `None`
+    /// before it was deleted; a played-out window is gone.
+    fn exit_within(&self, frames: f32) -> Option<Option<f32>> {
+        match self.exit {
+            None => Some(None),
+            Some(clock) if clock < frames => Some(Some(clock)),
+            Some(_) => None,
+        }
+    }
+}
+
+fn list_plate(
+    source: &CampItemsPage,
+    windows: &ItemsWindows<'_>,
+    exit: Option<f32>,
+    mode: DisplayMode,
+) -> io::Result<paf::Paf> {
     let mut list = source.member_for(70, mode)?.1.clone();
-    item_window_draw::replay_paf_animation(&mut list, source.member(72)?, menu.items_list_clock());
+    item_window_draw::replay_paf_animation(&mut list, source.member(72)?, windows.entry);
     // Both are additive: PAF84 undoes PAF82, so its own replay needs the
     // special bank's end state beneath it.
-    if let Some((id, clock)) = menu.items_view.list_anim() {
+    if let Some((id, clock)) = windows.view.list_anim() {
         if id == 84 {
             item_window_draw::replay_paf_animation(&mut list, source.member(82)?, f32::MAX);
         }
         item_window_draw::replay_paf_animation(&mut list, source.member(id)?, clock);
+    }
+    if let Some(clock) = exit {
+        item_window_draw::replay_paf_animation(&mut list, source.member(74)?, clock);
     }
     Ok(list)
 }
 
 fn tab_plate(
     source: &CampItemsPage,
-    menu: &CampMenu,
+    windows: &ItemsWindows<'_>,
     tab: u8,
+    exit: Option<f32>,
     mode: DisplayMode,
 ) -> io::Result<(u16, paf::Paf)> {
     let base = 104 + 2 * u16::from(tab);
     let mut plate = source.member_for(base, mode)?.1.clone();
-    item_window_draw::replay_paf_animation(
-        &mut plate,
-        source.member(112)?,
-        menu.items_list_clock(),
-    );
-    if menu
-        .items
-        .as_ref()
-        .is_some_and(|items| items.tab.index() == tab)
-    {
+    item_window_draw::replay_paf_animation(&mut plate, source.member(112)?, windows.entry);
+    if windows.child.tab.index() == tab {
         item_window_draw::replay_paf_animation(&mut plate, source.member(126)?, f32::MAX);
     }
-    let view = menu.items_view.tabs[usize::from(tab)];
+    let view = windows.view.tabs[usize::from(tab)];
     if view.hidden {
         item_window_draw::replay_paf_animation(&mut plate, source.member(118)?, f32::MAX);
     }
@@ -891,6 +929,9 @@ fn tab_plate(
     }
     if let Some((id, clock)) = view.anim() {
         item_window_draw::replay_paf_animation(&mut plate, source.member(id)?, clock);
+    }
+    if let Some(clock) = exit {
+        item_window_draw::replay_paf_animation(&mut plate, source.member(114)?, clock);
     }
     Ok((base, plate))
 }
@@ -951,6 +992,374 @@ fn draw_change_icons(
     Ok(())
 }
 
+/// The back window, the list with its rows, the tabs and the simple info,
+/// each while it lives.
+#[allow(clippy::too_many_arguments)]
+fn draw_windows(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    menu: &CampMenu,
+    windows: &ItemsWindows<'_>,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    let member = |id| source.member_for(id, mode).map(|(_, plate)| plate);
+    let (child, rows, usage) = (windows.child, windows.rows, windows.usage);
+    let [back_key, list_key, info_key] = windows.keys;
+    // The Items windows' messages (back, list and simple info) as the
+    // engine's text pool left them, by object number.
+    let pooled = |key, object: usize| menu.text.message(key, object);
+    let special = child.special_bank;
+    if let Some(exit) = windows.exit_within(ITEMS_BACK_EXIT_FRAMES) {
+        let mut parent = if let Some(parent) = windows.parent {
+            parent.pose().clone()
+        } else {
+            let mut parent = member(134)?.clone();
+            item_window_draw::replay_paf_animation(&mut parent, member(128)?, windows.entry);
+            parent
+        };
+        if let Some(clock) = exit {
+            item_window_draw::replay_paf_animation(&mut parent, member(130)?, clock);
+        }
+        let parent_shift = source.offset(134, mode);
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            &parent,
+            134,
+            sequence,
+            51,
+            [0, 0],
+            mode,
+            &[],
+            if special { &[0, 1, 2] } else { &[0, 1] },
+            diagnostics,
+        )?;
+        if !special {
+            draw_packet_pooled(
+                items,
+                images,
+                font,
+                raster,
+                &parent,
+                1,
+                source.label(20),
+                source.label_tiles(),
+                parent_shift,
+                0xC51A_0020,
+                mode,
+                None,
+                None,
+                pooled(back_key, 1).as_ref(),
+                sequence,
+                diagnostics,
+            )
+            .map_err(|error| io::Error::other(format!("Items packet20 label: {error}")))?;
+            if let Some(page11) = textures.page(11) {
+                let prims = item_window_draw::primitives(&parent);
+                if let Some(number) = prims.get(1) {
+                    let start = items.len();
+                    camp_dynamic_draw::draw_number(
+                        items,
+                        images,
+                        page11,
+                        number,
+                        parent_shift,
+                        i64::from(usage.0),
+                        3,
+                        Some(i64::from(usage.1)),
+                        sequence,
+                    )?;
+                    camp_dynamic_draw::widen_native_primitive(
+                        &mut items[start..],
+                        mode,
+                        &parent,
+                        1,
+                    );
+                }
+            }
+        }
+    }
+
+    if let Some(exit) = windows.exit_within(ITEMS_LIST_EXIT_FRAMES) {
+        let list = list_plate(source, windows, exit, mode)?;
+        let list_shift = source.offset(70, mode);
+        let window = child.visible_window(rows.len());
+
+        let suppressed: Vec<usize> = (2..47)
+            .filter(|&index| {
+                !(38..47).contains(&index)
+                    || rows[window.clone()]
+                        .get(index - 38)
+                        .is_none_or(|row| !row.equipped)
+            })
+            .chain(std::iter::once(48))
+            // Objects 50/51 are the change icons' anchors, created hidden.
+            .chain([49, 50])
+            .chain(child.special_bank.then_some(51))
+            .collect();
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            &list,
+            70,
+            sequence,
+            52,
+            [0, 0],
+            mode,
+            &[],
+            &suppressed,
+            diagnostics,
+        )?;
+        draw_packet_pooled(
+            items,
+            images,
+            font,
+            raster,
+            &list,
+            49,
+            source.label(if child.special_bank { 45 } else { 44 }),
+            source.label_tiles(),
+            list_shift,
+            0xC51A_0044,
+            mode,
+            None,
+            None,
+            pooled(list_key, 0x31).as_ref(),
+            sequence,
+            diagnostics,
+        )
+        .map_err(|error| io::Error::other(format!("Items bank title: {error}")))?;
+        // The rows' names, icons and quantities are the list's own objects
+        // and stay with it through its exit.
+        let prims = item_window_draw::primitives(&list);
+        for (slot, row) in rows[window.clone()].iter().enumerate() {
+            let dimmed = row.equipped || !(row.can_use || row.can_discard);
+            let start = items.len();
+            camp_dynamic_draw::draw_pool_words(
+                items,
+                images,
+                font,
+                raster,
+                &list,
+                slot + 2,
+                list_shift,
+                &source.names.words(row.item),
+                pooled(list_key, slot + 3).as_ref(),
+                0xC51A_1000 + u64::from(row.item),
+                sequence,
+                diagnostics,
+            )
+            .map_err(|error| io::Error::other(format!("Items item {} name: {error}", row.item)))?;
+            camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &list, slot + 2);
+            if dimmed {
+                for glyph in &mut items[start..] {
+                    glyph.corners = [DIMMED_TEXT; 4];
+                }
+            }
+            if let (Some(icon), Some(sheet)) = (prims.get(slot + 20), textures.page(12)) {
+                let start = items.len();
+                draw_icon(
+                    items, images, sheet, source, icon, list_shift, row.item, sequence,
+                )?;
+                camp_dynamic_draw::widen_native_primitive(
+                    &mut items[start..],
+                    mode,
+                    &list,
+                    slot + 20,
+                );
+            }
+            if let (Some(number), Some(page11)) = (prims.get(slot + 11), textures.page(11)) {
+                let start = items.len();
+                camp_dynamic_draw::draw_number(
+                    items,
+                    images,
+                    page11,
+                    number,
+                    list_shift,
+                    i64::from(row.quantity),
+                    2,
+                    None,
+                    sequence,
+                )?;
+                camp_dynamic_draw::widen_native_primitive(
+                    &mut items[start..],
+                    mode,
+                    &list,
+                    slot + 11,
+                );
+                if dimmed {
+                    for digit in &mut items[start..] {
+                        digit.corners = [DIMMED_TEXT; 4];
+                    }
+                }
+            }
+        }
+        if let Some(clock) = windows.icons {
+            draw_change_icons(
+                items,
+                images,
+                source,
+                textures,
+                &list,
+                list_shift,
+                clock,
+                mode,
+                sequence,
+                diagnostics,
+            )?;
+        }
+    }
+    if let Some(exit) = windows.exit_within(ITEMS_TAB_EXIT_FRAMES) {
+        for index in 0..4u8 {
+            let (base, tab) = tab_plate(source, windows, index, exit, mode)?;
+            camp_menu_draw::emit_source_member(
+                items,
+                images,
+                textures,
+                &tab,
+                base,
+                sequence,
+                53,
+                [0, 0],
+                mode,
+                &[],
+                &[],
+                diagnostics,
+            )?;
+        }
+    }
+
+    if let Some(exit) = windows.exit_within(ITEMS_INFO_EXIT_FRAMES) {
+        let mut info = member(132)?.clone();
+        let info_shift = source.offset(132, mode);
+        item_window_draw::replay_paf_animation(&mut info, member(100)?, windows.entry);
+        if let Some(clock) = exit {
+            item_window_draw::replay_paf_animation(&mut info, member(102)?, clock);
+        }
+        camp_menu_draw::emit_source_member(
+            items,
+            images,
+            textures,
+            &info,
+            132,
+            sequence,
+            53,
+            [0, 0],
+            mode,
+            &[],
+            &[1, 2],
+            diagnostics,
+        )?;
+        if windows.focus == Some(CampItemsFocus::Tabs) {
+            let packet = 28 + u16::from(child.tab.index());
+            draw_packet_pooled(
+                items,
+                images,
+                font,
+                raster,
+                &info,
+                3,
+                source.label(packet),
+                source.label_tiles(),
+                info_shift,
+                0xC51A_0900 + u64::from(packet),
+                mode,
+                Some(28),
+                None,
+                pooled(info_key, 3).as_ref(),
+                sequence,
+                diagnostics,
+            )?;
+        } else if let Some(row) = rows.get(child.selected_row)
+            && row.item != 0
+        {
+            draw_packet_pooled(
+                items,
+                images,
+                font,
+                raster,
+                &info,
+                3,
+                source.descriptions.packet(row.item),
+                source.descriptions.local_tiles(),
+                info_shift,
+                0xC51A_5000 + u64::from(row.item),
+                mode,
+                Some(28),
+                None,
+                pooled(info_key, 3).as_ref(),
+                sequence,
+                diagnostics,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Every item detail window in the list: the exiting ones (older first; a new
+/// one may open while one leaves), then the open one. An exit plays on from
+/// where its entry stood when the detail was deleted.
+#[allow(clippy::too_many_arguments)]
+fn draw_details(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    source: &CampItemsPage,
+    textures: &CampMenuPage,
+    menu: &CampMenu,
+    mode: DisplayMode,
+    font: &Font,
+    raster: Option<&GlyphRaster<'_>>,
+    sequence: &mut u32,
+    diagnostics: &mut Vec<String>,
+) -> io::Result<()> {
+    let [older_entry, exit_entry] = menu.items_view.detail_exit_entries();
+    let [older_exit, newer_exit] = menu.items_view.detail_exits();
+    let exits = [(older_exit, older_entry), (newer_exit, exit_entry)]
+        .map(|(exit, entry)| exit.map(|(item, clock)| (item, entry, Some(clock))));
+    let open = menu
+        .items_detail
+        .as_ref()
+        .map(|detail| (detail.item, detail.entry_clock(), None));
+    let [older_serial, exit_serial] = menu.items_view.detail_exit_serials();
+    let keys = [
+        CampWindowKey::ItemDetailExit(older_serial.unwrap_or(0)),
+        CampWindowKey::ItemDetailExit(exit_serial.unwrap_or(0)),
+        CampWindowKey::ItemDetail(menu.items_detail.as_ref().map_or(0, |detail| detail.serial)),
+    ];
+    for (detail_state, key) in exits.into_iter().chain([open]).zip(keys) {
+        let Some(detail_state) = detail_state else {
+            continue;
+        };
+        draw_item_detail_pooled(
+            items,
+            images,
+            source,
+            textures,
+            Some(detail_state),
+            menu.text.window(key),
+            mode,
+            font,
+            raster,
+            32,
+            sequence,
+            diagnostics,
+        )?;
+    }
+    Ok(())
+}
+
+/// Draw the source plates and the current eight-row viewport. Row names come
+/// from parameter kind 6, quantities from the live personal inventory, and a
+/// conditionally admitted detail child from other-data 3's item-description RMF.
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -1011,8 +1420,58 @@ pub fn draw(
         }
     }
 
-    if !menu.active || menu.page != CampPage::Items {
+    if !menu.active {
         return Ok(0);
+    }
+    let mut sequence = 0x1A000;
+    let closing_before = items.len();
+    // A deleted Items page's windows play their exits over what follows,
+    // under a new Items page too.
+    if let Some(closing) = menu.items_closing.as_ref() {
+        let windows = ItemsWindows {
+            child: &closing.child,
+            rows: &closing.rows,
+            usage: closing.usage,
+            parent: closing.parent.as_ref(),
+            entry: closing.entry_clock(),
+            view: &closing.view,
+            focus: closing.focus,
+            icons: None,
+            exit: Some(closing.clock()),
+            keys: [
+                CampWindowKey::ItemBackExit,
+                CampWindowKey::ItemListExit,
+                CampWindowKey::ItemSimpleInfoExit,
+            ],
+        };
+        draw_windows(
+            items,
+            images,
+            source,
+            textures,
+            menu,
+            &windows,
+            mode,
+            font,
+            raster,
+            &mut sequence,
+            diagnostics,
+        )?;
+    }
+    if menu.page != CampPage::Items {
+        draw_details(
+            items,
+            images,
+            source,
+            textures,
+            menu,
+            mode,
+            font,
+            raster,
+            &mut sequence,
+            diagnostics,
+        )?;
+        return Ok(items.len() - closing_before);
     }
     let (Some(child), Some(rows), Some(usage)) = (
         menu.items.as_ref(),
@@ -1025,312 +1484,53 @@ pub fn draw(
         return Ok(0);
     };
     let before = items.len();
-    let mut sequence = 0x1A000;
     let member = |id| source.member_for(id, mode).map(|(_, plate)| plate);
-    let parent = if let Some(parent) = &menu.items_parent {
-        parent.pose().clone()
-    } else {
-        let mut parent = member(134)?.clone();
-        item_window_draw::replay_paf_animation(&mut parent, member(128)?, menu.items_list_clock());
-        parent
+    let windows = ItemsWindows {
+        child,
+        rows,
+        usage,
+        parent: menu.items_parent.as_ref(),
+        entry: menu.items_list_clock(),
+        view: &menu.items_view,
+        focus: menu.items_focus,
+        icons: menu.items_view.icons_clock(),
+        exit: None,
+        keys: [
+            CampWindowKey::ItemBack,
+            CampWindowKey::ItemList,
+            CampWindowKey::ItemSimpleInfo,
+        ],
     };
-    let parent_shift = source.offset(134, mode);
-
-    let special = child.special_bank;
-    camp_menu_draw::emit_source_member(
+    draw_windows(
         items,
         images,
+        source,
         textures,
-        &parent,
-        134,
-        &mut sequence,
-        51,
-        [0, 0],
+        menu,
+        &windows,
         mode,
-        &[],
-        if special { &[0, 1, 2] } else { &[0, 1] },
-        diagnostics,
-    )?;
-    // The Items windows' messages (back, list, simple info and action
-    // windows) as the engine's text pool left them, by object number.
-    let pooled = |key, object: usize| menu.text.message(key, object);
-    if !special {
-        draw_packet_pooled(
-            items,
-            images,
-            font,
-            raster,
-            &parent,
-            1,
-            source.label(20),
-            source.label_tiles(),
-            parent_shift,
-            0xC51A_0020,
-            mode,
-            None,
-            None,
-            pooled(CampWindowKey::ItemBack, 1).as_ref(),
-            &mut sequence,
-            diagnostics,
-        )
-        .map_err(|error| io::Error::other(format!("Items packet20 label: {error}")))?;
-        if let Some(page11) = textures.page(11) {
-            let prims = item_window_draw::primitives(&parent);
-            if let Some(number) = prims.get(1) {
-                let start = items.len();
-                camp_dynamic_draw::draw_number(
-                    items,
-                    images,
-                    page11,
-                    number,
-                    parent_shift,
-                    i64::from(usage.0),
-                    3,
-                    Some(i64::from(usage.1)),
-                    &mut sequence,
-                )?;
-                camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &parent, 1);
-            }
-        }
-    }
-
-    let list = list_plate(source, menu, mode)?;
-    let list_shift = source.offset(70, mode);
-    let window = child.visible_window(rows.len());
-
-    let suppressed: Vec<usize> = (2..47)
-        .filter(|&index| {
-            !(38..47).contains(&index)
-                || rows[window.clone()]
-                    .get(index - 38)
-                    .is_none_or(|row| !row.equipped)
-        })
-        .chain(std::iter::once(48))
-        // Objects 50/51 are the change icons' anchors, created hidden.
-        .chain([49, 50])
-        .chain(child.special_bank.then_some(51))
-        .collect();
-    camp_menu_draw::emit_source_member(
-        items,
-        images,
-        textures,
-        &list,
-        70,
-        &mut sequence,
-        52,
-        [0, 0],
-        mode,
-        &[],
-        &suppressed,
-        diagnostics,
-    )?;
-    draw_packet_pooled(
-        items,
-        images,
         font,
         raster,
-        &list,
-        49,
-        source.label(if child.special_bank { 45 } else { 44 }),
-        source.label_tiles(),
-        list_shift,
-        0xC51A_0044,
-        mode,
-        None,
-        None,
-        pooled(CampWindowKey::ItemList, 0x31).as_ref(),
         &mut sequence,
-        diagnostics,
-    )
-    .map_err(|error| io::Error::other(format!("Items bank title: {error}")))?;
-    let prims = item_window_draw::primitives(&list);
-    for (slot, row) in rows[window.clone()].iter().enumerate() {
-        let dimmed = row.equipped || !(row.can_use || row.can_discard);
-        let start = items.len();
-        camp_dynamic_draw::draw_pool_words(
-            items,
-            images,
-            font,
-            raster,
-            &list,
-            slot + 2,
-            list_shift,
-            &source.names.words(row.item),
-            pooled(CampWindowKey::ItemList, slot + 3).as_ref(),
-            0xC51A_1000 + u64::from(row.item),
-            &mut sequence,
-            diagnostics,
-        )
-        .map_err(|error| io::Error::other(format!("Items item {} name: {error}", row.item)))?;
-        camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &list, slot + 2);
-        if dimmed {
-            for glyph in &mut items[start..] {
-                glyph.corners = [DIMMED_TEXT; 4];
-            }
-        }
-        if let (Some(icon), Some(sheet)) = (prims.get(slot + 20), textures.page(12)) {
-            let start = items.len();
-            draw_icon(
-                items,
-                images,
-                sheet,
-                source,
-                icon,
-                list_shift,
-                row.item,
-                &mut sequence,
-            )?;
-            camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &list, slot + 20);
-        }
-        if let (Some(number), Some(page11)) = (prims.get(slot + 11), textures.page(11)) {
-            let start = items.len();
-            camp_dynamic_draw::draw_number(
-                items,
-                images,
-                page11,
-                number,
-                list_shift,
-                i64::from(row.quantity),
-                2,
-                None,
-                &mut sequence,
-            )?;
-            camp_dynamic_draw::widen_native_primitive(&mut items[start..], mode, &list, slot + 11);
-            if dimmed {
-                for digit in &mut items[start..] {
-                    digit.corners = [DIMMED_TEXT; 4];
-                }
-            }
-        }
-    }
-    if let Some(clock) = menu.items_view.icons_clock() {
-        draw_change_icons(
-            items,
-            images,
-            source,
-            textures,
-            &list,
-            list_shift,
-            clock,
-            mode,
-            &mut sequence,
-            diagnostics,
-        )?;
-    }
-    for index in 0..4usize {
-        let (base, tab) = tab_plate(source, menu, index as u8, mode)?;
-        camp_menu_draw::emit_source_member(
-            items,
-            images,
-            textures,
-            &tab,
-            base,
-            &mut sequence,
-            53,
-            [0, 0],
-            mode,
-            &[],
-            &[],
-            diagnostics,
-        )?;
-    }
-
-    let mut info = member(132)?.clone();
-    let info_shift = source.offset(132, mode);
-    item_window_draw::replay_paf_animation(&mut info, member(100)?, menu.items_list_clock());
-    camp_menu_draw::emit_source_member(
-        items,
-        images,
-        textures,
-        &info,
-        132,
-        &mut sequence,
-        53,
-        [0, 0],
-        mode,
-        &[],
-        &[1, 2],
         diagnostics,
     )?;
-    if menu.items_focus == Some(CampItemsFocus::Tabs) {
-        let packet = 28 + u16::from(child.tab.index());
-        draw_packet_pooled(
-            items,
-            images,
-            font,
-            raster,
-            &info,
-            3,
-            source.label(packet),
-            source.label_tiles(),
-            info_shift,
-            0xC51A_0900 + u64::from(packet),
-            mode,
-            Some(28),
-            None,
-            pooled(CampWindowKey::ItemSimpleInfo, 3).as_ref(),
-            &mut sequence,
-            diagnostics,
-        )?;
-    } else if let Some(row) = rows.get(child.selected_row)
-        && row.item != 0
-    {
-        draw_packet_pooled(
-            items,
-            images,
-            font,
-            raster,
-            &info,
-            3,
-            source.descriptions.packet(row.item),
-            source.descriptions.local_tiles(),
-            info_shift,
-            0xC51A_5000 + u64::from(row.item),
-            mode,
-            Some(28),
-            None,
-            pooled(CampWindowKey::ItemSimpleInfo, 3).as_ref(),
-            &mut sequence,
-            diagnostics,
-        )?;
-    }
-
-    // Every detail window in the list draws: the exiting ones (older first; a
-    // new one may open while one leaves), then the open one. An exit plays on
-    // from where its entry stood when the detail was deleted.
-    let [older_entry, exit_entry] = menu.items_view.detail_exit_entries();
-    let [older_exit, newer_exit] = menu.items_view.detail_exits();
-    let exits = [(older_exit, older_entry), (newer_exit, exit_entry)]
-        .map(|(exit, entry)| exit.map(|(item, clock)| (item, entry, Some(clock))));
-    let open = menu
-        .items_detail
-        .as_ref()
-        .map(|detail| (detail.item, detail.entry_clock(), None));
-    let [older_serial, exit_serial] = menu.items_view.detail_exit_serials();
-    let keys = [
-        CampWindowKey::ItemDetailExit(older_serial.unwrap_or(0)),
-        CampWindowKey::ItemDetailExit(exit_serial.unwrap_or(0)),
-        CampWindowKey::ItemDetail(menu.items_detail.as_ref().map_or(0, |detail| detail.serial)),
-    ];
-    for (detail_state, key) in exits.into_iter().chain([open]).zip(keys) {
-        let Some(detail_state) = detail_state else {
-            continue;
-        };
-        draw_item_detail_pooled(
-            items,
-            images,
-            source,
-            textures,
-            Some(detail_state),
-            menu.text.window(key),
-            mode,
-            font,
-            raster,
-            32,
-            &mut sequence,
-            diagnostics,
-        )?;
-    }
+    draw_details(
+        items,
+        images,
+        source,
+        textures,
+        menu,
+        mode,
+        font,
+        raster,
+        &mut sequence,
+        diagnostics,
+    )?;
+    let pooled = |key, object: usize| menu.text.message(key, object);
+    let list = list_plate(source, &windows, None, mode)?;
+    let list_shift = source.offset(70, mode);
+    let window = child.visible_window(rows.len());
+    let prims = item_window_draw::primitives(&list);
     // The action and its nested children are separate camp windows.
     // Keep the parent browse surface visible beneath their source PAF plates.
     if let (Some(focus), Some(action), Some(_card)) = (menu.items_focus, menu.items_action, card)

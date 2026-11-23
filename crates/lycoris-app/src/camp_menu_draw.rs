@@ -87,6 +87,7 @@ pub struct CampMenuPage {
     card_entry: paf::Paf,
     status_ctrl: paf::Paf,
     status_enter: paf::Paf,
+    status_exit: paf::Paf,
     personal: Option<crate::camp_personal_draw::CampPersonalPage>,
     personal_error: Option<String>,
     pages: [(u16, paf::TexturePageImage); 7],
@@ -243,6 +244,9 @@ impl CampMenuPage {
         let status_enter = archive.member(284, &limits)?.ok_or_else(|| {
             io::Error::other("camp Status controller entry PAF member 284 absent")
         })?;
+        let status_exit = archive
+            .member(286, &limits)?
+            .ok_or_else(|| io::Error::other("camp Status controller exit PAF member 286 absent"))?;
         let pages = [
             (1, read_texture_page(source, 1, 1)?),
             (10, read_texture_page(source, 0, 31)?),
@@ -263,7 +267,7 @@ impl CampMenuPage {
                 Ok(page) => (Some(page), None),
                 Err(error) => (None, Some(error.to_string())),
             };
-        Ok(Self { cursor_layout, rows, row_set, row_focus, back, cursor_feather, cursor_line, cursor_line_anim, money_plate, money_entry, clock_plate, clock_entry, vp_gauge, vp_entry, vp_exit, money_exit, party_positions, card_setup, card_entry, status_ctrl, status_enter, personal, personal_error, pages, texture_cache: CampTextureCache::default(), aliases, dynamic, dynamic_error, summary: "camp menu archive 5: back18, feather2, clock12+14, VP502+504, money10+508, retained rows20..30 with queued32/34/36/38/40, retained cards252 with queued254/260/262 and exit258, Status controller514+284 and personal child512+280; texture slot1 disc190/1 and slots10/11/12 disc189/31/35/36".to_owned() })
+        Ok(Self { cursor_layout, rows, row_set, row_focus, back, cursor_feather, cursor_line, cursor_line_anim, money_plate, money_entry, clock_plate, clock_entry, vp_gauge, vp_entry, vp_exit, money_exit, party_positions, card_setup, card_entry, status_ctrl, status_enter, status_exit, personal, personal_error, pages, texture_cache: CampTextureCache::default(), aliases, dynamic, dynamic_error, summary: "camp menu archive 5: back18, feather2, clock12+14, VP502+504, money10+508, retained rows20..30 with queued32/34/36/38/40, retained cards252 with queued254/260/262 and exit258, Status controller514+284/286 and personal child512+280; texture slot1 disc190/1 and slots10/11/12 disc189/31/35/36".to_owned() })
     }
 
     pub(crate) fn page(&self, slot: u16) -> Option<&paf::TexturePageImage> {
@@ -1030,6 +1034,27 @@ fn draw_pages(
         // Dictionary fade until the wrapper's post-fade clear.
         let mut controller = page.status_ctrl.clone();
         replay_paf_animation(&mut controller, &page.status_enter, menu.party_back_clock());
+        emit_source_member(
+            items,
+            images,
+            page,
+            &controller,
+            514,
+            &mut sequence,
+            900,
+            [0, 0],
+            mode,
+            &[],
+            &[],
+            diagnostics,
+        )?;
+    }
+    if let Some(exit) = menu.party_back_exit_clock() {
+        // Deleted by a Cross into Items or Link, the controller plays its
+        // exit from where its entry stood.
+        let mut controller = page.status_ctrl.clone();
+        replay_paf_animation(&mut controller, &page.status_enter, menu.party_back_clock());
+        replay_paf_animation(&mut controller, &page.status_exit, exit);
         emit_source_member(
             items,
             images,

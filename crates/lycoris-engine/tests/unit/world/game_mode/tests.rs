@@ -512,3 +512,54 @@ fn command_detail_closes_mid_entry_from_its_pose() {
     assert_eq!(list.detail_exit_bits, Some(0));
     assert_eq!(list.detail_exit_entries(), [0.0, 2.0]);
 }
+
+// Returning to Top deletes the Items windows: they keep the pose their entry
+// reached and play their exits, and go once the longest exit ends.
+#[test]
+fn items_return_plays_the_page_exits_over_top() {
+    use crate::message::window_items::{CampItemsChild, ItemTab, ItemsPhase};
+    let mut menu = CampMenu::default();
+    assert!(menu.start(3));
+    menu.page = CampPage::Items;
+    menu.items = Some(CampItemsChild {
+        tab: ItemTab::All,
+        selected_row: 0,
+        first_visible_row: 0,
+        special_bank: false,
+        phase: ItemsPhase::Returning,
+    });
+    menu.items_rows = Some(Vec::new());
+    menu.items_normal_usage = Some((0, 40));
+    menu.tick_animation(4.0);
+    assert!(menu.finish_items_return());
+    assert_eq!(menu.page, CampPage::Top);
+    assert!(menu.items.is_none());
+    let closing = menu.items_closing.as_ref().unwrap();
+    assert_eq!((closing.entry_clock(), closing.clock()), (4.0, 0.0));
+    menu.tick_animation(ITEMS_BACK_EXIT_FRAMES);
+    let closing = menu.items_closing.as_ref().unwrap();
+    assert_eq!((closing.entry_clock(), closing.clock()), (4.0, 4.0));
+    assert!(!closing.back_live() && closing.list_live() && closing.tabs_live());
+    menu.tick_animation(ITEMS_LIST_EXIT_FRAMES - ITEMS_BACK_EXIT_FRAMES - 1.0);
+    assert!(menu.items_closing.is_some());
+    menu.tick_animation(1.0);
+    assert!(menu.items_closing.is_none());
+}
+
+// A Cross into Items deletes the status controller: its exit runs from where
+// its entry stood and ends after four frames; the return clears it.
+#[test]
+fn status_controller_exits_on_the_cross_into_items() {
+    let mut menu = CampMenu::default();
+    assert!(menu.start(3));
+    menu.tick_animation(2.0);
+    menu.selection = 2;
+    assert!(menu.confirm());
+    assert_eq!(menu.page, CampPage::Items);
+    assert_eq!(menu.party_back_exit_clock(), Some(0.0));
+    menu.tick_animation(3.0);
+    assert_eq!(menu.party_back_clock(), 2.0);
+    assert_eq!(menu.party_back_exit_clock(), Some(3.0));
+    menu.tick_animation(1.0);
+    assert_eq!(menu.party_back_exit_clock(), None);
+}
