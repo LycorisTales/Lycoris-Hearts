@@ -117,14 +117,14 @@ impl CampCardPage {
             132, 133, 134, 135, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 94, 95, 96, 97, 98,
             99, 110, 111, 112, 113, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 150, 151,
             152, 153, 154, 155, 10, 11, 12, 13, 14, 15, 22, 23, 70, 71, 72, 73, 74, 75, 106, 107,
-            170, 171, 172, 173, 174, 175, 234, 236, 240, 242, 244, 246, 248, 250, 252, 362, 364, 365, 388, 390, 394,
-            396, 398, 400, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203,
-            204, 205, 206, 207, 208, 209, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330,
-            331, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285,
-            286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298, 299, 410, 411, 412,
-            413, 414, 415, 462, 463, 464, 465, 466, 467, 456, 457, 458, 459, 460, 461, 474, 475,
-            476, 477, 478, 479, 430, 431, 432, 433, 434, 435, 436, 437, 438, 439, 440, 441, 442,
-            443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455,
+            170, 171, 172, 173, 174, 175, 234, 236, 240, 242, 244, 246, 248, 250, 252, 362, 364,
+            365, 388, 390, 394, 396, 398, 400, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199,
+            200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 320, 321, 322, 323, 324, 325, 326,
+            327, 328, 329, 330, 331, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281,
+            282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298,
+            299, 410, 411, 412, 413, 414, 415, 462, 463, 464, 465, 466, 467, 456, 457, 458, 459,
+            460, 461, 474, 475, 476, 477, 478, 479, 430, 431, 432, 433, 434, 435, 436, 437, 438,
+            439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455,
             // The gift warning and the event item caution, with their wide
             // members.
             350, 351, 352, 353, 354, 355, 468, 469, 470, 471, 472, 473,
@@ -1873,17 +1873,29 @@ pub fn draw_item_select_pooled(
             id
         }
     };
-    let Some(setup) = page.member(revise(setup_id)) else {
+    let Some(base) = page.member(revise(setup_id)) else {
         return Ok(());
     };
-    let setup = animated_setup(
-        page,
-        setup,
-        revise(entry_id),
-        revise(exit_id),
-        clock,
-        exiting,
-    );
+    // The list's pool: its entry, then the last scroll end's settle and a
+    // playing row scroll, then its exit.
+    let mut setup = base.clone();
+    let mut replay = |id: u16, at: f32| {
+        if let Some(animation) = page.member(revise(id)) {
+            replay_paf_animation(&mut setup, animation, at);
+        }
+    };
+    replay(entry_id, if exiting { f32::MAX } else { clock });
+    if let Some([_, _, settle]) = state.scroll_pafs() {
+        if let Some(at) = state.scroll_settle_clock() {
+            replay(settle, at);
+        }
+        if state.scroll_paf != 0 {
+            replay(state.scroll_paf, state.scroll_clock());
+        }
+    }
+    if exiting {
+        replay(exit_id, clock);
+    }
     let prims = primitives(&setup);
     let shift = page.setup_offset(revise(setup_id), widescreen);
     let mut seq = CARD_FIRST_SEQUENCE + 0x10000;
@@ -1920,9 +1932,28 @@ pub fn draw_item_select_pooled(
             pool(FieldWindowKey::ItemList, object),
         )?;
     }
-    for (row, item) in state.rows.iter().skip(state.first).take(8).enumerate() {
+    // While a scroll waits the rows keep the old top; a row scroll's arriving
+    // row is a ninth row on objects 20 (name), 11 (icon), 38 and 47 (numbers)
+    // and 65 (marker).
+    let top = state.scroll_from.unwrap_or(state.first);
+    let incoming = state
+        .scroll_row()
+        .and_then(|index| state.rows.get(index))
+        .filter(|item| item.item != 0)
+        .map(|item| (8usize, item));
+    for (row, item) in state
+        .rows
+        .iter()
+        .skip(top)
+        .take(8)
+        .enumerate()
+        .chain(incoming)
+    {
         let object = 12 + row;
         let name_pool = pool(FieldWindowKey::ItemList, object);
+        // The present's arriving count keeps its template colour and hides
+        // a zero for the gramophone.
+        let arriving = row == 8;
         if item.item == 0 {
             // The label is the screen row's label word (0x19 for type 6's
             // stop entry).
@@ -1976,11 +2007,13 @@ pub fn draw_item_select_pooled(
             {
                 draw_select_icon(items, images, page, primitive, icon, shift, &mut seq)?;
             }
-            if let Some(primitive) = prims.get(29 + row) {
+            if let Some(primitive) = prims.get(29 + row).filter(|_| {
+                !(arriving && !shop && item.count == 0 && state.kind == ItemSelectKind::Gramophone)
+            }) {
                 // The count's colour is 0x80000000, or 0x80282828 for a row
                 // that cannot be received.
                 let mut primitive = *primitive;
-                if !shop {
+                if !shop && !arriving {
                     primitive.colour = number_colour(
                         primitive.colour,
                         if item.enabled {

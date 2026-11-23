@@ -488,3 +488,52 @@ fn shop_square_opens_item_zero_and_stops_at_two_live_details() {
     window.run_with_pads(1.0, None, SQUARE, SQUARE);
     assert!(window.detail.is_some());
 }
+
+/// Down at a bound list's bottom point scrolls one row with the down PAF: the
+/// rows keep the old top and no push reaches the list until the PAF ends; the
+/// end plays the settle, during which the next edge scroll is refused.
+#[test]
+fn bound_list_scroll_holds_the_cursor_until_its_paf_and_settle_end() {
+    let mut window = ItemSelectWindow::default();
+    window.set_parameter(Some(&WindowParam::ItemSelect {
+        character_a: 264,
+        character_b: 1,
+        field_08: 8,
+        field_09: 0,
+    }));
+    let rows: Vec<_> = (0..20).map(|item| row(100 + item, 2)).collect();
+    window.set_session(&rows, 100_000);
+    window.send(11);
+    window.run(COMMON_TRANSITION_FRAMES, None);
+    // The down scroll lasts four frames, the purchase settle two.
+    window.scroll_paf_frames = [Some(4), Some(4), Some(2), Some(2), None, None, None, None];
+    window.cursor = 7;
+    window.take_sounds();
+    window.run_with_pads(1.0, Some(WindowInput::Down), DOWN, DOWN);
+    assert_eq!((window.first, window.cursor), (1, 8));
+    let snapshot = window.publish();
+    assert_eq!(
+        (
+            snapshot.scroll_from,
+            snapshot.scroll_paf,
+            snapshot.scroll_row()
+        ),
+        (Some(0), 0x4E, Some(8))
+    );
+    assert_eq!(window.take_sounds(), vec![ItemSelectSound::Cursor]);
+    for _ in 0..3 {
+        window.run_with_pads(1.0, Some(WindowInput::Down), 0, DOWN);
+        assert!(!window.accepting_input());
+    }
+    assert_eq!((window.first, window.cursor), (1, 8));
+    // The fourth frame ends the scroll; the same Run's Down meets the settle.
+    window.run_with_pads(1.0, Some(WindowInput::Down), 0, DOWN);
+    let snapshot = window.publish();
+    assert_eq!((snapshot.scroll_from, snapshot.scroll_paf), (None, 0));
+    assert_eq!(snapshot.scroll_settle_clock(), Some(0.0));
+    assert_eq!((window.first, window.cursor), (1, 8));
+    assert!(window.take_sounds().is_empty());
+    window.run_with_pads(1.0, None, 0, 0);
+    window.run_with_pads(1.0, Some(WindowInput::Down), 0, DOWN);
+    assert_eq!((window.first, window.cursor), (2, 9));
+}

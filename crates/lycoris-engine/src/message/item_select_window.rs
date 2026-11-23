@@ -14,6 +14,29 @@ pub const COUNT_RIGHT_PAF: u16 = 124;
 pub const COUNT_ANIM_FRAMES: f32 = 7.0;
 pub const RESULT_IDLE: i32 = 0;
 pub const RESULT_END: i32 = 1;
+/// Every list scroll PAF whose length the window reads: the shop's down and
+/// up row scrolls and its purchase and sale settles, then the present list's
+/// down and up row scrolls and its settles for setups 0x0A and 0x16.
+pub const SCROLL_PAF_IDS: [u16; 8] = [0x4E, 0x50, 0x4C, 0x6C, 0x12, 0x14, 0x10, 0x18];
+
+/// A list's `[down, up, settle]` scroll PAFs: Down at the bottom point plays
+/// the first, Up at the top point the second, and a scroll's end the settle.
+#[must_use]
+pub const fn list_scroll_pafs(kind: ItemSelectKind, subtype: u8) -> Option<[u16; 3]> {
+    match kind {
+        ItemSelectKind::Invalid => None,
+        ItemSelectKind::Shop => Some([0x4E, 0x50, if subtype == 8 { 0x4C } else { 0x6C }]),
+        _ => Some([
+            0x12,
+            0x14,
+            if matches!(subtype, 1 | 3 | 5) {
+                0x18
+            } else {
+                0x10
+            },
+        ]),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ItemSelectKind {
@@ -344,9 +367,50 @@ pub struct ItemSelectSnapshot {
     /// possession slots out of 100.
     #[serde(default)]
     pub carried_count: Option<u32>,
+    /// The top row the list's rows still show while a scroll waits for its
+    /// end.
+    #[serde(default)]
+    pub scroll_from: Option<usize>,
+    /// The one-row scroll PAF playing (`0` when none).
+    #[serde(default)]
+    pub scroll_paf: u16,
+    #[serde(default)]
+    scroll_clock_bits: u32,
+    /// The settle PAF's clock since the last scroll end.
+    #[serde(default)]
+    scroll_settle_bits: Option<u32>,
 }
 
 impl ItemSelectSnapshot {
+    /// The list's `[down, up, settle]` scroll PAFs.
+    #[must_use]
+    pub const fn scroll_pafs(&self) -> Option<[u16; 3]> {
+        list_scroll_pafs(self.kind, self.subtype)
+    }
+
+    #[must_use]
+    pub fn scroll_clock(&self) -> f32 {
+        f32::from_bits(self.scroll_clock_bits)
+    }
+
+    /// The settle PAF's clock; `None` before the first scroll end.
+    #[must_use]
+    pub fn scroll_settle_clock(&self) -> Option<f32> {
+        self.scroll_settle_bits.map(f32::from_bits)
+    }
+
+    /// The row a one-row scroll brings in, drawn on the list's ninth row
+    /// objects while its PAF plays.
+    #[must_use]
+    pub fn scroll_row(&self) -> Option<usize> {
+        let from = self.scroll_from?;
+        (self.scroll_paf != 0).then_some(if self.first > from {
+            from + VISIBLE_ROWS
+        } else {
+            self.first
+        })
+    }
+
     /// The shop's switch window `(clock, exiting)`. While it is live its
     /// change icon (pair 0x18C/0x190) loops on the same clock.
     #[must_use]
@@ -484,6 +548,25 @@ pub struct ItemSelectWindow {
     /// `None` when that character has no personal data.
     #[serde(default)]
     pub carried_count: Option<u32>,
+    /// The cursor waits on a list scroll (a one-row scroll, a wrap or a bound
+    /// page): no push reaches the list until the list's PAFs stop, when the
+    /// rows update and the settle PAF plays.
+    #[serde(default)]
+    pub scroll_pending: bool,
+    /// The top row the list's rows still show while a scroll waits.
+    #[serde(default)]
+    pub scroll_from: Option<usize>,
+    /// The one-row scroll PAF playing (`0` when none), with its clock.
+    #[serde(default)]
+    pub scroll_paf: u16,
+    #[serde(default)]
+    scroll_clock_bits: u32,
+    /// The settle PAF's clock since the last scroll end.
+    #[serde(default)]
+    scroll_settle_bits: Option<u32>,
+    /// The lengths of [`SCROLL_PAF_IDS`], read from the camp PAF archive.
+    #[serde(default)]
+    scroll_paf_frames: [Option<u16>; 8],
 }
 
 /// The warning window's setup, entry and exit PAFs.
@@ -552,6 +635,12 @@ impl Default for ItemSelectWindow {
             warning_exit_frames: None,
             paf_checked: false,
             carried_count: None,
+            scroll_pending: false,
+            scroll_from: None,
+            scroll_paf: 0,
+            scroll_clock_bits: 0.0f32.to_bits(),
+            scroll_settle_bits: None,
+            scroll_paf_frames: [None; 8],
         }
     }
 }
@@ -626,6 +715,11 @@ impl ItemSelectWindow {
         self.pending_sounds.clear();
         self.settle = None;
         self.sinfo_after_equip = false;
+        self.scroll_pending = false;
+        self.scroll_from = None;
+        self.scroll_paf = 0;
+        self.scroll_clock_bits = 0.0f32.to_bits();
+        self.scroll_settle_bits = None;
         if self.phase == ItemSelectPhase::Entering {
             self.frame_in_sinfo();
         }
@@ -806,6 +900,12 @@ impl ItemSelectWindow {
         {
             self.warning_exit_bits = None;
         }
+        self.advance_scroll(sync);
+        // The cursor ends a waiting scroll once the list's PAFs stop, then
+        // takes this Run's push.
+        if self.scroll_pending && !self.list_animating() {
+            self.end_scroll();
+        }
         let admitted = self.accepting_input();
         if self.detail.is_some() || self.warning_bits.is_some() {
             self.run_base(sync, None, money_cross);
@@ -909,8 +1009,9 @@ impl ItemSelectWindow {
         self.pending_sounds.push(ItemSelectSound::WinMove);
     }
 
-    /// Reads the warning window's exit 354 length (its widescreen member
-    /// when one exists) from the camp PAF archive.
+    /// Reads the warning window's exit 354 length and the list's scroll PAF
+    /// lengths (each one's widescreen member when it exists) from the camp
+    /// PAF archive.
     pub fn install_paf_archive(
         &mut self,
         archive: &lycoris_formats::paf::PafArchive,
@@ -918,18 +1019,115 @@ impl ItemSelectWindow {
     ) -> std::io::Result<()> {
         self.paf_checked = true;
         let limits = lycoris_formats::paf::Limits::default();
-        let base = PRESENT_WARNING_PAFS[2];
-        let mut member = archive.member(usize::from(base), &limits)?;
-        if widescreen
-            && let Some(wide) = archive.member(usize::from(base + 1), &limits)?
-            && wide.duration != u16::MAX
-        {
-            member = Some(wide);
+        let frames = |base: u16| -> std::io::Result<Option<u16>> {
+            let mut member = archive.member(usize::from(base), &limits)?;
+            if widescreen
+                && let Some(wide) = archive.member(usize::from(base + 1), &limits)?
+                && wide.duration != u16::MAX
+            {
+                member = Some(wide);
+            }
+            Ok(member
+                .map(|paf| paf.duration)
+                .filter(|duration| *duration != u16::MAX))
+        };
+        self.warning_exit_frames = frames(PRESENT_WARNING_PAFS[2])?;
+        for (slot, id) in self.scroll_paf_frames.iter_mut().zip(SCROLL_PAF_IDS) {
+            *slot = frames(id)?;
         }
-        self.warning_exit_frames = member
-            .map(|paf| paf.duration)
-            .filter(|duration| *duration != u16::MAX);
         Ok(())
+    }
+
+    /// A scroll PAF's length; one the archive lacks never moves.
+    fn scroll_paf_length(&self, paf: u16) -> f32 {
+        SCROLL_PAF_IDS
+            .iter()
+            .position(|id| *id == paf)
+            .and_then(|slot| self.scroll_paf_frames[slot])
+            .map_or(0.0, f32::from)
+    }
+
+    /// The list window's own PAFs move: a one-row scroll or the settle.
+    fn list_animating(&self) -> bool {
+        let scrolling = self.scroll_paf != 0
+            && f32::from_bits(self.scroll_clock_bits) < self.scroll_paf_length(self.scroll_paf);
+        let settling = self.scroll_settle_bits.is_some_and(|bits| {
+            list_scroll_pafs(self.kind(), self.subtype)
+                .is_some_and(|[_, _, settle]| f32::from_bits(bits) < self.scroll_paf_length(settle))
+        });
+        scrolling || settling
+    }
+
+    fn advance_scroll(&mut self, sync: f32) {
+        let step = sync.max(0.0);
+        if self.scroll_paf != 0 {
+            self.scroll_clock_bits = (f32::from_bits(self.scroll_clock_bits) + step).to_bits();
+        }
+        if let Some(bits) = &mut self.scroll_settle_bits {
+            *bits = (f32::from_bits(*bits) + step).to_bits();
+        }
+    }
+
+    /// The scroll's end: the rows update to the new top and the settle PAF
+    /// plays.
+    fn end_scroll(&mut self) {
+        self.scroll_pending = false;
+        self.scroll_from = None;
+        self.scroll_paf = 0;
+        self.scroll_clock_bits = 0.0f32.to_bits();
+        self.scroll_settle_bits = Some(0.0f32.to_bits());
+    }
+
+    /// Down at the bottom point of a bound list: below the last page the rows
+    /// scroll one down with the down PAF and the cursor takes the arriving
+    /// row; on the last page only a fresh Down wraps to the top, and a held
+    /// one stops. Refused while the list's PAFs move.
+    fn scroll_rows_down(&mut self) {
+        let Some([down, _, _]) = list_scroll_pafs(self.kind(), self.subtype) else {
+            return;
+        };
+        if self.list_animating() {
+            return;
+        }
+        if self.first + VISIBLE_ROWS < self.rows.len() {
+            self.begin_scroll(down);
+            self.first += 1;
+            self.cursor = self.first + VISIBLE_ROWS - 1;
+        } else if self.fresh_pad & DOWN != 0 {
+            self.begin_scroll(0);
+            self.first = 0;
+            self.cursor = 0;
+        }
+    }
+
+    /// Up at the top point of a bound list: above the first page the rows
+    /// scroll one up with the up PAF; on the first page only a fresh Up wraps
+    /// to the last row.
+    fn scroll_rows_up(&mut self) {
+        let Some([_, up, _]) = list_scroll_pafs(self.kind(), self.subtype) else {
+            return;
+        };
+        if self.list_animating() {
+            return;
+        }
+        if self.first > 0 {
+            self.begin_scroll(up);
+            self.first -= 1;
+            self.cursor = self.first;
+        } else if self.fresh_pad & UP != 0 {
+            self.begin_scroll(0);
+            self.first = self.rows.len().saturating_sub(VISIBLE_ROWS);
+            self.cursor = self.rows.len() - 1;
+        }
+    }
+
+    /// A row scroll (`paf`) or a wrap (`0`, no PAF) keeps the old rows until
+    /// its end.
+    fn begin_scroll(&mut self, paf: u16) {
+        self.scroll_pending = true;
+        self.scroll_from = Some(self.first);
+        self.scroll_paf = paf;
+        self.scroll_clock_bits = 0.0f32.to_bits();
     }
 
     pub fn set_param_facts(&mut self, facts: Option<ShopParamFacts>) {
@@ -1036,7 +1234,7 @@ impl ItemSelectWindow {
                     self.sinfo_after_equip = false;
                     self.show_sinfo();
                 }
-                if !self.equipment_pending {
+                if !self.equipment_pending && !self.scroll_pending {
                     self.run_active(input);
                 }
             }
@@ -1087,10 +1285,16 @@ impl ItemSelectWindow {
         let (pushed, kept) = match input {
             // A page takes the Run's directions.
             Some(WindowInput::Up | WindowInput::Down) if page.is_some() => (false, true),
+            // On a bound list Up at the top point and Down at the bottom
+            // point scroll the rows; the cursor sound answers a taken scroll.
             Some(WindowInput::Up) if !self.rows.is_empty() => {
                 let previous = self.cursor;
-                self.cursor = self.cursor.checked_sub(1).unwrap_or(self.rows.len() - 1);
-                self.keep_cursor_visible();
+                if bound && slot == 0 {
+                    self.scroll_rows_up();
+                } else {
+                    self.cursor = self.cursor.checked_sub(1).unwrap_or(self.rows.len() - 1);
+                    self.keep_cursor_visible();
+                }
                 if self.cursor != previous {
                     self.pending_sounds.push(ItemSelectSound::Cursor);
                 }
@@ -1098,8 +1302,12 @@ impl ItemSelectWindow {
             }
             Some(WindowInput::Down) if !self.rows.is_empty() => {
                 let previous = self.cursor;
-                self.cursor = (self.cursor + 1) % self.rows.len();
-                self.keep_cursor_visible();
+                if bound && slot + 1 == VISIBLE_ROWS {
+                    self.scroll_rows_down();
+                } else {
+                    self.cursor = (self.cursor + 1) % self.rows.len();
+                    self.keep_cursor_visible();
+                }
                 if self.cursor != previous {
                     self.pending_sounds.push(ItemSelectSound::Cursor);
                 }
@@ -1135,8 +1343,10 @@ impl ItemSelectWindow {
             }
             _ => (false, true),
         };
+        // A bound list's page is refused while the list's PAFs move.
         if let Some((next, fresh)) = page
             && page_survives(bound, pushed, kept)
+            && !(bound && self.list_animating())
             && let Some((first, cursor)) = super::list_navigation::scroll_page(
                 self.first,
                 self.cursor,
@@ -1146,10 +1356,13 @@ impl ItemSelectWindow {
                 fresh,
             )
         {
-            // A page turn plays the cursor sound.
+            // A page turn plays the cursor sound and redraws the rows at
+            // once; a bound page then waits for the scroll's end like a row
+            // scroll.
             self.first = first;
             self.cursor = cursor;
             self.pending_sounds.push(ItemSelectSound::Cursor);
+            self.scroll_pending |= bound;
         }
     }
 
@@ -1564,6 +1777,7 @@ impl ItemSelectWindow {
             && self.result_pending.is_none()
             && !self.equipment_pending
             && self.settle.is_none()
+            && !self.scroll_pending
     }
 
     #[must_use]
@@ -1616,6 +1830,10 @@ impl ItemSelectWindow {
                 .map(|bits| (bits, false))
                 .or_else(|| self.sinfo_switch_exit_bits.map(|bits| (bits, true))),
             carried_count: self.carried_count,
+            scroll_from: self.scroll_from,
+            scroll_paf: self.scroll_paf,
+            scroll_clock_bits: self.scroll_clock_bits,
+            scroll_settle_bits: self.scroll_settle_bits,
         }
     }
 }

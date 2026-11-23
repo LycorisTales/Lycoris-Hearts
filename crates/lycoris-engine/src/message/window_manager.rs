@@ -1523,6 +1523,7 @@ impl WindowRuntime {
                     window.snapshot().is_some_and(|s| s.scroll_from.is_some())
                 }
                 WindowProcessState::Training(window) => window.snapshot().scroll_from.is_some(),
+                WindowProcessState::ItemSelect(window) => window.scroll_paf != 0,
                 WindowProcessState::CampStyle(window) => window
                     .event_item_replacement
                     .as_ref()
