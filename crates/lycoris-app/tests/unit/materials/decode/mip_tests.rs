@@ -157,9 +157,9 @@ fn carry_in_one_loop(
     let between = |at: usize, length: usize| {
         let twice = 2 * at as isize + 1 - scale as isize;
         let first = twice.div_euclid(2 * scale as isize);
-        let second_nearer = twice.rem_euclid(2 * scale as isize) >= scale as isize;
+        let second = twice.rem_euclid(2 * scale as isize) as f32 / (2 * scale) as f32;
         let clamp = |value: isize| value.clamp(0, length as isize - 1) as usize;
-        (clamp(first), clamp(first + 1), second_nearer)
+        (clamp(first), clamp(first + 1), second)
     };
     let mut out = Vec::with_capacity(big.len());
     for y in 0..height * scale {
@@ -168,33 +168,86 @@ fn carry_in_one_loop(
             let (x0, x1, right) = between(x, width);
             let texel = big[y * width * scale + x];
             let candidates = [
-                (y0 * width + x0, u32::from(right) + u32::from(down)),
-                (y0 * width + x1, u32::from(!right) + u32::from(down)),
-                (y1 * width + x0, u32::from(right) + u32::from(!down)),
-                (y1 * width + x1, u32::from(!right) + u32::from(!down)),
+                (y0 * width + x0, (1.0 - right) * (1.0 - down)),
+                (y0 * width + x1, right * (1.0 - down)),
+                (y1 * width + x0, (1.0 - right) * down),
+                (y1 * width + x1, right * down),
             ];
-            let mut chosen = (candidates[0].0, u32::MAX);
-            for (source, far) in candidates {
+            let weights = candidates.map(|(source, place)| {
                 let apart: u32 = texel
                     .iter()
                     .zip(default[source])
                     .map(|(a, b)| u32::from(a.abs_diff(b)))
                     .sum();
-                let cost = apart * 4 + far;
-                if cost < chosen.1 {
-                    chosen = (source, cost);
+                place * (-(apart as f32) / 16.0).exp()
+            });
+            // Shares out of 255 adding to 255; the largest takes the rest.
+            let total: f32 = weights.iter().sum();
+            let largest = (0..4)
+                .max_by(|a, b| weights[*a].total_cmp(&weights[*b]))
+                .unwrap_or(0);
+            let mut shares = [0i32; 4];
+            if total > f32::MIN_POSITIVE {
+                for (share, weight) in shares.iter_mut().zip(weights) {
+                    *share = (weight / total * 255.0).round() as i32;
                 }
             }
-            let (from, to) = (default[chosen.0], live[chosen.0]);
+            shares[largest] += 255 - shares.iter().sum::<i32>();
             let mut carried = texel;
-            for lane in 0..4 {
-                let value = i16::from(texel[lane]) + i16::from(to[lane]) - i16::from(from[lane]);
-                carried[lane] = value.clamp(0, 255) as u8;
+            if candidates
+                .iter()
+                .any(|(source, _)| default[*source] != live[*source])
+            {
+                for lane in 0..4 {
+                    let change: i32 = candidates
+                        .iter()
+                        .zip(shares)
+                        .map(|((source, _), share)| {
+                            share
+                                * (i32::from(live[*source][lane])
+                                    - i32::from(default[*source][lane]))
+                        })
+                        .sum();
+                    let change = (2 * change + change.signum() * 255) / 510;
+                    carried[lane] = (i32::from(texel[lane]) + change).clamp(0, 255) as u8;
+                }
             }
             out.push(carried);
         }
     }
     out
+}
+
+#[test]
+fn a_palette_change_on_even_skin_fades_across_one_texel_as_the_gs_draws_it() {
+    use super::{Follows, carry_palette};
+    // A cheek: one texel of a row of even skin turns red under the live
+    // palette. The authored picture has no outline there.
+    let skin = [220, 180, 160, 128];
+    let red = [240, 100, 100, 128];
+    let small = vec![skin; 4];
+    let mut live = small.clone();
+    live[1] = red;
+    let big = vec![skin; 16 * 4];
+    let carried = carry_palette([16, 4], &big, [4, 1], &small, &live, &Follows::new());
+    // Every row of the picture is the same; read the first.
+    let reds: Vec<u8> = carried[..16].iter().map(|texel| texel[0]).collect();
+    assert!(carried.chunks(16).all(|row| row == &carried[..16]));
+    // Texel 1's own span is fully red at its centre; the change falls off
+    // linearly over one original texel on each side, as bilinear sampling
+    // of the disc's image does, and is gone two texels away.
+    let expected: Vec<u8> = (0..16)
+        .map(|at| {
+            let position = (at as f32 + 0.5) / 4.0 - 0.5;
+            let weight = (1.0 - (position - 1.0).abs()).max(0.0);
+            (220.0 + 20.0 * weight).round() as u8
+        })
+        .collect();
+    for (at, (got, want)) in reds.iter().zip(&expected).enumerate() {
+        assert!(got.abs_diff(*want) <= 1, "texel {at}: {got} against {want}");
+    }
+    assert!(reds[0] == 220 && reds[15] == 220, "{reds:?}");
+    assert!(reds[3] > 220 && reds[8] > 220 && reds[3] < 240, "{reds:?}");
 }
 
 #[test]

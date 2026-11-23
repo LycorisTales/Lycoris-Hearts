@@ -474,9 +474,9 @@ pub(super) struct PreparedTexture {
     pub(super) staged: std::sync::Mutex<Option<super::ReadyPicture>>,
 }
 
-/// The texel choices of one picture, once a palette change has needed them;
+/// The texel shares of one picture, once a palette change has needed them;
 /// `None` inside when the picture is not a whole multiple of its image.
-pub(super) type Follows = std::sync::OnceLock<Option<Vec<u8>>>;
+pub(super) type Follows = std::sync::OnceLock<Option<Vec<[u8; 4]>>>;
 
 /// The Arc counts and the vector header a shared pixel buffer adds.
 const SHARED_PIXELS_HEADER: usize = 2 * size_of::<usize>() + size_of::<Vec<[u8; 4]>>();
@@ -487,10 +487,13 @@ const PICTURE_WORKERS: usize = 8;
 
 /// Carry a palette change onto `big`, the upscaled picture of `default`
 /// (the image under its authored palette); `live` is the image under the
-/// palette an actor carries now. Each upscaled texel takes the colour change
-/// of the original texel it belongs to: of the four around it, the one whose
-/// authored colour is nearest its own, so a change follows the upscaled
-/// outline. That choice does not depend on `live` and is kept in `follows`.
+/// palette an actor carries now. Each upscaled texel takes the colour changes
+/// of the four original texels around it, weighted as the GS's bilinear tap
+/// weighs them and by how near each one's authored colour is to its own.
+/// Where the authored picture has an outline, the change follows it; where
+/// it has none (a blush on even skin), the change fades across one original
+/// texel, as the disc's image does when drawn large. The shares do not
+/// depend on `live` and are kept in `follows`.
 pub(super) fn carry_palette(
     big_dimensions: [u32; 2],
     big: &[[u8; 4]],
@@ -509,18 +512,23 @@ pub(super) fn carry_palette(
 }
 
 /// The two original texels each upscaled one lies between on one axis, and
-/// whether the second is the nearer.
-fn between(length: usize, scale: usize) -> Vec<(usize, usize, bool)> {
+/// the second's bilinear weight.
+fn between(length: usize, scale: usize) -> Vec<(usize, usize, f32)> {
     (0..length * scale)
         .map(|at| {
             let twice = 2 * at as isize + 1 - scale as isize;
             let first = twice.div_euclid(2 * scale as isize);
-            let second_nearer = twice.rem_euclid(2 * scale as isize) >= scale as isize;
+            let second = twice.rem_euclid(2 * scale as isize) as f32 / (2 * scale) as f32;
             let clamp = |value: isize| value.clamp(0, length as isize - 1) as usize;
-            (clamp(first), clamp(first + 1), second_nearer)
+            (clamp(first), clamp(first + 1), second)
         })
         .collect()
 }
+
+/// How sharply a texel's share falls off with the distance between its
+/// colour and an original texel's (the sum over the four lanes): equal
+/// colours share by position alone, an outline's two sides barely mix.
+const FOLLOW_FALLOFF: f32 = 16.0;
 
 /// Run `fill` over `out` a band of whole rows at a time, on several threads
 /// when the image is large enough to repay starting them. `fill` takes the
@@ -548,64 +556,77 @@ fn fill_rows<T: Send>(out: &mut [T], row: usize, fill: impl Fn(usize, &mut [T]) 
     });
 }
 
-/// Which of the four original texels around it each upscaled texel follows
-/// when the palette changes (0 to 3: upper left, upper right, lower left,
-/// lower right). It depends only on the picture and the image as authored,
-/// so it is worked out once and serves every palette after. `None` when the
-/// picture is not a whole multiple of the image.
+/// Each upscaled texel's share, out of 255, of the four original texels
+/// around it (upper left, upper right, lower left, lower right) when the
+/// palette changes. It depends only on the picture and the image as
+/// authored, so it is worked out once and serves every palette after.
+/// `None` when the picture is not a whole multiple of the image.
 pub(super) fn palette_follows(
     big_dimensions: [u32; 2],
     big: &[[u8; 4]],
     dimensions: [u32; 2],
     default: &[[u8; 4]],
-) -> Option<Vec<u8>> {
+) -> Option<Vec<[u8; 4]>> {
     let (width, height) = (dimensions[0] as usize, dimensions[1] as usize);
     let scale = (big_dimensions[0] / dimensions[0].max(1)) as usize;
     if scale == 0 || default.len() != width * height || big.len() != default.len() * scale * scale {
         return None;
     }
     let (across, down) = (between(width, scale), between(height, scale));
-    let mut follows = vec![0u8; big.len()];
+    let mut follows = vec![[0u8; 4]; big.len()];
     fill_rows(&mut follows, width * scale, |first, part| {
         for (line, row) in part.chunks_mut(width * scale).enumerate() {
             let y = first + line;
             let (y0, y1, lower) = down[y];
-            for (x, choice) in row.iter_mut().enumerate() {
+            for (x, shares) in row.iter_mut().enumerate() {
                 let (x0, x1, right) = across[x];
                 let texel = big[y * width * scale + x];
-                // The nearest of the four wins a tie.
                 let candidates = [
-                    (y0 * width + x0, u32::from(right) + u32::from(lower)),
-                    (y0 * width + x1, u32::from(!right) + u32::from(lower)),
-                    (y1 * width + x0, u32::from(right) + u32::from(!lower)),
-                    (y1 * width + x1, u32::from(!right) + u32::from(!lower)),
+                    (y0 * width + x0, (1.0 - right) * (1.0 - lower)),
+                    (y0 * width + x1, right * (1.0 - lower)),
+                    (y1 * width + x0, (1.0 - right) * lower),
+                    (y1 * width + x1, right * lower),
                 ];
-                let mut chosen = (0u8, u32::MAX);
-                for (which, (source, far)) in candidates.into_iter().enumerate() {
+                let weights = candidates.map(|(source, place)| {
                     let apart: u32 = texel
                         .iter()
                         .zip(default[source])
                         .map(|(a, b)| u32::from(a.abs_diff(b)))
                         .sum();
-                    let cost = apart * 4 + far;
-                    if cost < chosen.1 {
-                        chosen = (which as u8, cost);
-                    }
-                }
-                *choice = chosen.0;
+                    place * (-(apart as f32) / FOLLOW_FALLOFF).exp()
+                });
+                *shares = shares_of(weights);
             }
         }
     });
     Some(follows)
 }
 
-/// [`carry_palette`] with the texel each upscaled one follows already known
+/// Four weights as shares out of 255 that add up to exactly 255; when every
+/// weight is negligible, the largest takes it all.
+fn shares_of(weights: [f32; 4]) -> [u8; 4] {
+    let total: f32 = weights.iter().sum();
+    let largest = (0..4)
+        .max_by(|a, b| weights[*a].total_cmp(&weights[*b]))
+        .unwrap_or(0);
+    if !(total > f32::MIN_POSITIVE) {
+        let mut shares = [0u8; 4];
+        shares[largest] = 255;
+        return shares;
+    }
+    let mut shares = weights.map(|weight| (weight / total * 255.0).round() as u8);
+    let sum: i32 = shares.iter().map(|share| i32::from(*share)).sum();
+    shares[largest] = (i32::from(shares[largest]) + 255 - sum).clamp(0, 255) as u8;
+    shares
+}
+
+/// [`carry_palette`] with each upscaled texel's shares already known
 /// ([`palette_follows`]): what a palette change costs each frame it moves.
 pub(super) fn carry_along(
     big_dimensions: [u32; 2],
     big: &[[u8; 4]],
     dimensions: [u32; 2],
-    follows: &[u8],
+    follows: &[[u8; 4]],
     default: &[[u8; 4]],
     live: &[[u8; 4]],
 ) -> Vec<[u8; 4]> {
@@ -627,17 +648,32 @@ pub(super) fn carry_along(
             let (y0, y1, _) = down[y];
             for (x, texel) in row.iter_mut().enumerate() {
                 let (x0, x1, _) = across[x];
-                let choice = follows[y * width * scale + x];
-                let source = if choice & 2 == 0 { y0 } else { y1 } * width
-                    + if choice & 1 == 0 { x0 } else { x1 };
-                let (from, to) = (default[source], live[source]);
-                if from == to {
+                let shares = follows[y * width * scale + x];
+                let sources = [
+                    y0 * width + x0,
+                    y0 * width + x1,
+                    y1 * width + x0,
+                    y1 * width + x1,
+                ];
+                if sources
+                    .iter()
+                    .all(|source| default[*source] == live[*source])
+                {
                     continue;
                 }
                 for lane in 0..4 {
-                    let value =
-                        i16::from(texel[lane]) + i16::from(to[lane]) - i16::from(from[lane]);
-                    texel[lane] = value.clamp(0, 255) as u8;
+                    // The shares' changes, added and rounded to the nearest.
+                    let change: i32 = sources
+                        .iter()
+                        .zip(shares)
+                        .map(|(source, share)| {
+                            i32::from(share)
+                                * (i32::from(live[*source][lane])
+                                    - i32::from(default[*source][lane]))
+                        })
+                        .sum();
+                    let change = (2 * change + change.signum() * 255) / 510;
+                    texel[lane] = (i32::from(texel[lane]) + change).clamp(0, 255) as u8;
                 }
             }
         }
