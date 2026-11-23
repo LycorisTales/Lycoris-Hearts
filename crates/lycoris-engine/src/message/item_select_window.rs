@@ -173,12 +173,26 @@ pub enum ItemSelectSound {
 pub struct ShopPanel {
     pub param: bool,
     clock_bits: u32,
+    /// A deleted panel's entry clock when it was deleted: its exit plays on
+    /// from that pose.
+    #[serde(default = "settled_entry_bits")]
+    entry_bits: u32,
+}
+
+fn settled_entry_bits() -> u32 {
+    f32::MAX.to_bits()
 }
 
 impl ShopPanel {
     #[must_use]
     pub fn clock(self) -> f32 {
         f32::from_bits(self.clock_bits)
+    }
+
+    /// Where a deleted panel's entry stood when it was deleted.
+    #[must_use]
+    pub fn entry(self) -> f32 {
+        f32::from_bits(self.entry_bits)
     }
 }
 
@@ -998,13 +1012,19 @@ impl ItemSelectWindow {
     /// Swap the shop's right-hand panel.
     fn switch_panel(&mut self) {
         let param = self.panel.is_some_and(|panel| panel.param);
+        // The first panel's entry ran with the list's and has settled.
+        let entry_bits = self
+            .panel
+            .map_or(settled_entry_bits(), |panel| panel.clock_bits);
         self.panel_exit = Some(ShopPanel {
             param,
             clock_bits: 0.0f32.to_bits(),
+            entry_bits,
         });
         self.panel = Some(ShopPanel {
             param: !param,
             clock_bits: 0.0f32.to_bits(),
+            entry_bits: settled_entry_bits(),
         });
         self.pending_sounds.push(ItemSelectSound::WinMove);
     }

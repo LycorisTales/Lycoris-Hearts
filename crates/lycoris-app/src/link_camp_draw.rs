@@ -127,13 +127,9 @@ pub fn draw(
     // (object n is index n - 1 here).
     use lycoris_engine::world::game_mode::CampWindowKey;
     let pooled = |key: CampWindowKey, index: usize| menu.text.message(key, index + 1);
-    // A window's pose: its entry, then the working PAF it shows, then its exit
-    // from the settled pose once deleted.
-    let entry_clock = if closing.is_some() {
-        f32::MAX
-    } else {
-        link.base_clock()
-    };
+    // A window's pose: its entry (stopped where it stood once deleted), then
+    // the working PAF it shows, then its exit.
+    let entry_clock = link.base_clock();
     // The plate window has no exit: deleting it removes it at once.
     if closing.is_none() {
         let mut plate = page.member(550)?.clone();
@@ -335,7 +331,7 @@ pub fn draw(
         // entry.
         let shown = link
             .diagram_exit()
-            .map(|(id, clock)| (id, f32::MAX, Some(clock)))
+            .map(|(id, clock)| (id, link.diagram_exit_entry(), Some(clock)))
             .into_iter()
             .chain(link.diagram_id.map(|id| (id, link.diagram_clock(), None)));
         for (id, entry, exit) in shown {
@@ -367,7 +363,7 @@ pub fn draw(
             textures,
             menu,
             link,
-            f32::MAX,
+            link.list_exit_entry(),
             Some(clock),
             mode,
             font,
@@ -397,13 +393,20 @@ pub fn draw(
     // one; a diagram one had made plays its own exit (576) in place.
     let serials = link.detail_exit_serials();
     let diagram_exits = link.detail_diagram_exits();
+    let entries = link.detail_exit_entries();
     let mut exits = link
         .detail_exits()
-        .map(|exit| exit.map(|(id, clock)| (id, f32::MAX, Some(clock), 0u32, None)));
-    for ((exit, serial), diagram) in exits.iter_mut().zip(serials).zip(diagram_exits) {
+        .map(|exit| exit.map(|(id, clock)| (id, 0.0, Some(clock), 0u32, None)));
+    for (((exit, serial), diagram), (entry, diagram_entry)) in exits
+        .iter_mut()
+        .zip(serials)
+        .zip(diagram_exits)
+        .zip(entries)
+    {
         if let Some(exit) = exit.as_mut() {
+            exit.1 = entry;
             exit.3 = serial.unwrap_or(0);
-            exit.4 = diagram;
+            exit.4 = diagram.map(|clock| (diagram_entry, clock));
         }
     }
     let open = link
@@ -486,7 +489,7 @@ pub fn draw(
         // its nine-frame entry animation and window queue settle; the diagram
         // uses the one-based object 7 anchor and PAF 574 as its entry.
         let diagram = if exiting {
-            diagram_exit.map(|clock| (f32::MAX, Some(clock)))
+            diagram_exit.map(|(entry, clock)| (entry, Some(clock)))
         } else {
             (link.detail_clock() >= 9.0).then(|| (link.detail_clock() - 9.0, None))
         };

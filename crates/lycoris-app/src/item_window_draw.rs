@@ -2089,7 +2089,7 @@ pub fn draw_item_select_pooled(
             Some(panel) if leaving => {
                 let mut composed = base.clone();
                 if let Some(animation) = page.member(revise(entry)) {
-                    replay_paf_animation(&mut composed, animation, f32::MAX);
+                    replay_paf_animation(&mut composed, animation, panel.entry());
                 }
                 if let Some(animation) = page.member(revise(exit)) {
                     replay_paf_animation(&mut composed, animation, panel.clock());

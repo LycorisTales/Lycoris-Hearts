@@ -219,6 +219,24 @@ fn link_working_pafs_queue_and_deleted_windows_exit() {
     assert!(link.closed());
 }
 
+// Deleting the page mid-entry stops each entry where it stood; the exits play
+// on from there.
+#[test]
+fn link_exits_start_from_the_entry_pose_they_cut() {
+    let mut flags = flags();
+    let mut link = LinkState::new();
+    link.tick_animation(4.0);
+    press(&mut link, &mut flags, CROSS); // the List opens
+    link.tick_animation(3.0);
+    let list_entry = link.child_clock();
+    link.delete_windows();
+    assert_eq!(link.list_exit_entry(), list_entry);
+    link.tick_animation(5.0);
+    assert_eq!(link.base_clock(), 7.0);
+    assert_eq!(link.child_clock(), list_entry);
+    assert_eq!(link.closing_clock(), Some(5.0));
+}
+
 // A rank row's select (600 for userdata 1) and deselect (608) PAFs queue in the
 // rank window; once both have played out they cancel and leave the queue.
 #[test]
