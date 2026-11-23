@@ -10192,60 +10192,9 @@ fn build_plan(
                 }
             })
         });
-        let mut live_texture =
-            mesh_texture_records(package.texture_modifiers, mesh, segment.offset);
-        // The texture tag runs for attached camera scrolls even when no SAF or script
-        // has written their constructor-zero counters. Retain their exact FPS
-        // record address so duplicate slots still bind independently.
-        if let Some(binding) = item.texture {
-            for record in texture_order::scroll_records(segment, 65536)?
-                .into_iter()
-                .filter(|record| record.mode == 2 && record.slot as u32 == binding.reference[0])
-            {
-                if !live_texture.iter().any(|row| row.offset == record.offset) {
-                    live_texture.push(lycoris_render::map_material::LiveTextureRecord {
-                        offset: record.offset,
-                        value: lycoris_render::map_material::LiveTextureValue::Scroll([0; 2]),
-                    });
-                }
-            }
-            live_texture.sort_by_key(|row| row.offset);
-        }
-        let animation = if package.static_texture_comparison {
-            None
-        } else if let Some(binding) = item.texture {
-            if !live_texture.is_empty() {
-                lycoris_render::map_material::binding_live(
-                    bytes,
-                    segment,
-                    entries,
-                    binding.reference[0],
-                    &live_texture,
-                )?
-            } else {
-                match placement {
-                    Some(placement)
-                        if instance.attachment.is_some_and(|attachment| {
-                            segments
-                                .get(attachment.tree_segment)
-                                .is_some_and(|tree| placement.pose.applies_to(tree.offset))
-                        }) =>
-                    {
-                        lycoris_render::map_material::binding(
-                            bytes,
-                            segment,
-                            entries,
-                            item.node_index as usize,
-                            binding.reference[0],
-                            placement.pose.texture_writes(),
-                        )?
-                    }
-                    _ => None,
-                }
-            }
-        } else {
-            None
-        };
+        let animation = submission_animation(
+            package, segments, segment, entries, instance, item, mesh, placement,
+        )?;
         let mut palette_records =
             mesh_palette_records(package.node_palette_morphs, mesh, segment.offset);
         if let Some(placement) = placement
@@ -10399,6 +10348,152 @@ fn build_plan(
     Ok(plan)
 }
 
+/// The texture animation one planned record draws with: its live texture
+/// rows and attached camera scrolls, else the pose's own texture writes.
+#[allow(clippy::too_many_arguments)]
+fn submission_animation(
+    package: &ScenePackage<'_>,
+    segments: &[lycoris_formats::chain::Segment<'_>],
+    segment: &lycoris_formats::chain::Segment<'_>,
+    entries: &[texture::Entry<'_>],
+    instance: &lycoris_assets::assembly::Instance<'_>,
+    item: &DrawItem,
+    mesh: Option<lycoris_engine::animation_colour::ColourObjectId>,
+    placement: Option<&LivePlacement<'_>>,
+) -> io::Result<Option<lycoris_render::map_material::AnimatedBinding>> {
+    if package.static_texture_comparison {
+        return Ok(None);
+    }
+    let Some(binding) = item.texture else {
+        return Ok(None);
+    };
+    let mut live_texture = mesh_texture_records(package.texture_modifiers, mesh, segment.offset);
+    // The texture tag runs for attached camera scrolls even when no SAF or script
+    // has written their constructor-zero counters. Retain their exact FPS
+    // record address so duplicate slots still bind independently.
+    for record in texture_order::scroll_records(segment, 65536)?
+        .into_iter()
+        .filter(|record| record.mode == 2 && record.slot as u32 == binding.reference[0])
+    {
+        if !live_texture.iter().any(|row| row.offset == record.offset) {
+            live_texture.push(lycoris_render::map_material::LiveTextureRecord {
+                offset: record.offset,
+                value: lycoris_render::map_material::LiveTextureValue::Scroll([0; 2]),
+            });
+        }
+    }
+    live_texture.sort_by_key(|row| row.offset);
+    if !live_texture.is_empty() {
+        return lycoris_render::map_material::binding_live(
+            package.bytes,
+            segment,
+            entries,
+            binding.reference[0],
+            &live_texture,
+        );
+    }
+    match placement {
+        Some(placement)
+            if instance.attachment.is_some_and(|attachment| {
+                segments
+                    .get(attachment.tree_segment)
+                    .is_some_and(|tree| placement.pose.applies_to(tree.offset))
+            }) =>
+        {
+            lycoris_render::map_material::binding(
+                package.bytes,
+                segment,
+                entries,
+                item.node_index as usize,
+                binding.reference[0],
+                placement.pose.texture_writes(),
+            )
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Bring a plan up to new texture rows when nothing else in its key moved:
+/// only each submission's animation, and with a GPU its material, follow the
+/// rows, so the paint list and its pipeline states are kept.
+fn rebind_plan_textures<'data>(
+    gpu: Option<(&wgpu::Device, &wgpu::Queue, &mut MaterialLibrary)>,
+    package_id: Option<materials::PackageId>,
+    package: &ScenePackage<'data>,
+    segments: &[chain::Segment<'data>],
+    instances: &[lycoris_assets::assembly::Instance<'_>],
+    placement: Option<&LivePlacement<'_>>,
+    plan: &mut PackagePlan,
+) -> io::Result<()> {
+    let mut entries: BTreeMap<usize, Vec<texture::Entry<'data>>> = BTreeMap::new();
+    let mut animations = Vec::new();
+    animations
+        .try_reserve_exact(plan.submissions.len())
+        .map_err(other)?;
+    for ((item, &(instance_index, _)), submission) in
+        plan.items.iter().zip(&plan.sources).zip(&plan.submissions)
+    {
+        let instance = instances
+            .get(instance_index)
+            .ok_or_else(|| other("paint item names no assembled instance"))?;
+        let segment = segments
+            .get(submission.segment_index)
+            .ok_or_else(|| other("assembled instance names no segment"))?;
+        let entries = match entries.entry(submission.segment_index) {
+            std::collections::btree_map::Entry::Occupied(slot) => slot.into_mut(),
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert(texture::entries(package.bytes, segment, 65536)?)
+            }
+        };
+        animations.push(submission_animation(
+            package,
+            segments,
+            segment,
+            entries,
+            instance,
+            item,
+            submission.mesh,
+            placement,
+        )?);
+    }
+    let mut submissions = plan.submissions.clone();
+    for (submission, animation) in submissions.iter_mut().zip(animations) {
+        submission.animation = animation;
+    }
+    if let Some((device, queue, library)) = gpu {
+        let owner = package_id.ok_or_else(|| other("GPU content has no material identity"))?;
+        let animated = submissions
+            .iter()
+            .any(|submission| submission.animation.is_some());
+        let mut resolve = |library: &mut MaterialLibrary| {
+            for (index, (item, submission)) in plan.items.iter().zip(&mut submissions).enumerate() {
+                submission.material = resolve_submission_material(
+                    device,
+                    queue,
+                    library,
+                    package,
+                    owner,
+                    segments,
+                    &mut entries,
+                    item,
+                    index,
+                    submission,
+                    submission.address,
+                )?;
+            }
+            Ok(())
+        };
+        if animated {
+            library.transaction(resolve)?;
+        } else {
+            resolve(library)?;
+        }
+    }
+    plan.submissions = submissions;
+    plan.texture_record_digest = texture_record_digest(package.texture_modifiers);
+    Ok(())
+}
+
 #[must_use]
 fn clone_light_mask(bustup: bool, authored: u32) -> u32 {
     if bustup { 0 } else { authored }
@@ -10465,7 +10560,7 @@ fn prepare_package_content(
 
 #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn prepare_package_content_inner(
-    gpu: Option<(&wgpu::Device, &wgpu::Queue, &mut MaterialLibrary)>,
+    mut gpu: Option<(&wgpu::Device, &wgpu::Queue, &mut MaterialLibrary)>,
     package: &ScenePackage<'_>,
     placement: Option<&LivePlacement<'_>>,
     context: &mut ContentContext<'_>,
@@ -10685,30 +10780,53 @@ fn prepare_package_content_inner(
         .unwrap_or(0);
     let planned = std::time::Instant::now();
 
-    let replanned = !build.plan.as_ref().is_some_and(|plan| {
-        plan.model_camera_binding == package.model_camera_binding
+    let texture_digest = texture_record_digest(package.texture_modifiers);
+    let (kept, texture_kept) = build.plan.as_ref().map_or((false, false), |plan| {
+        let kept = plan.model_camera_binding == package.model_camera_binding
             && plan.paint == paint
             && plan.renderer_constructor_flags_59d == package.renderer_constructor_flags_59d
             && plan.morph == package.palette_morph
             && plan.morph_record_digest == palette_record_digest(package.node_palette_morphs)
-            && plan.texture_record_digest == texture_record_digest(package.texture_modifiers)
             && plan.static_texture_comparison == package.static_texture_comparison
-            && plan.bustup_slot == package.bustup.map(|bustup| bustup.slot)
+            && plan.bustup_slot == package.bustup.map(|bustup| bustup.slot);
+        (kept, plan.texture_record_digest == texture_digest)
     });
+    let replanned = !(kept && texture_kept);
     if replanned {
         build.items.clear();
-        build.plan = Some(build_plan(
-            gpu,
-            build.package_id,
-            package,
-            &segments,
-            &instances,
-            placement,
-            options,
-            package_fogged,
-            paint,
-            diagnostics,
-        )?);
+        // New texture rows alone move only the submissions' animations and
+        // materials; the rest of the plan is a function of the other keys.
+        // The submissions still changed, so everything after this treats the
+        // package as replanned.
+        let rebound = match build.plan.as_mut() {
+            Some(plan) if kept => {
+                rebind_plan_textures(
+                    gpu.take(),
+                    build.package_id,
+                    package,
+                    &segments,
+                    &instances,
+                    placement,
+                    plan,
+                )?;
+                true
+            }
+            _ => false,
+        };
+        if !rebound {
+            build.plan = Some(build_plan(
+                gpu.take(),
+                build.package_id,
+                package,
+                &segments,
+                &instances,
+                placement,
+                options,
+                package_fogged,
+                paint,
+                diagnostics,
+            )?);
+        }
     }
     // The plan and the retained stored colours are moved out of the build for
     // the shading stage, which borrows the rest of it mutably, and are put back
