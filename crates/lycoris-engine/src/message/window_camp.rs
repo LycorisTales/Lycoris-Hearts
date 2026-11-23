@@ -588,6 +588,40 @@ pub struct CampStyleWindow {
     pub party_info_face: FaceSprite,
     #[serde(default)]
     pub party_info_face_delay: u16,
+    /// The current-party list's select and deselect PAF plays.
+    #[serde(default)]
+    pub now_list_select: super::camp_windows::CampPafQueue,
+    /// The select and deselect PAFs' durations.
+    #[serde(default)]
+    pub now_list_select_durations: [Option<u16>; 2],
+    /// Window 13's friends list's select and deselect PAF plays.
+    #[serde(default)]
+    pub friends_select: super::camp_windows::CampPafQueue,
+    /// Their durations.
+    #[serde(default)]
+    pub friends_select_durations: [Option<u16>; 2],
+}
+
+/// One of the party-select managers' two lists that take the cursor in turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelectList {
+    /// The current-party list (windows 13 and 20).
+    Now,
+    /// Window 13's friends list.
+    Friends,
+}
+
+impl SelectList {
+    /// Its select and deselect PAFs.
+    const fn pafs(self) -> [u16; 2] {
+        use super::camp_windows::{
+            FRIENDS_DESELECT_PAF, FRIENDS_SELECT_PAF, NOW_LIST_DESELECT_PAF, NOW_LIST_SELECT_PAF,
+        };
+        match self {
+            Self::Now => [NOW_LIST_SELECT_PAF, NOW_LIST_DESELECT_PAF],
+            Self::Friends => [FRIENDS_SELECT_PAF, FRIENDS_DESELECT_PAF],
+        }
+    }
 }
 
 /// The event character in/out select arm's children beside the list and the
@@ -833,6 +867,10 @@ impl CampStyleWindow {
             face_sheet: FaceIconSheet::EMPTY,
             party_info_face: FaceSprite { cell: None },
             party_info_face_delay: 0,
+            now_list_select: super::camp_windows::CampPafQueue::EMPTY,
+            now_list_select_durations: [None; 2],
+            friends_select: super::camp_windows::CampPafQueue::EMPTY,
+            friends_select_durations: [None; 2],
         }
     }
 
@@ -926,7 +964,119 @@ impl CampStyleWindow {
                 self.party_sort_type_paf = Some(CampPafDuration { entry, exit });
             }
         }
+        // Both party-select managers' current-party lists, and window 13's
+        // friends list, play select and deselect PAFs.
+        if matches!(program.window, 13 | 20) {
+            let limits = lycoris_formats::paf::Limits::default();
+            let read_duration = |base: u16| -> std::io::Result<Option<u16>> {
+                let mut member = archive.member(usize::from(base), &limits)?;
+                if widescreen
+                    && let Some(wide) =
+                        archive.member(usize::from(base.saturating_add(1)), &limits)?
+                    && wide.duration != u16::MAX
+                {
+                    member = Some(wide);
+                }
+                Ok(member
+                    .map(|paf| paf.duration)
+                    .filter(|duration| *duration > 0 && *duration != u16::MAX))
+            };
+            let [select, deselect] = SelectList::Now.pafs();
+            self.now_list_select_durations = [read_duration(select)?, read_duration(deselect)?];
+            if program.window == 13 {
+                let [select, deselect] = SelectList::Friends.pafs();
+                self.friends_select_durations = [read_duration(select)?, read_duration(deselect)?];
+            }
+        }
         Ok(())
+    }
+
+    /// The card variant of one of this window's two cursor lists while it
+    /// has it.
+    fn select_list_variant(&self, list: SelectList) -> Option<u8> {
+        use super::camp_windows::{
+            PARTY_LIST_VARIANT, PARTY_SELECT_CURRENT_PARTY_VARIANT, PARTY_SELECT_FRIENDS_VARIANT,
+        };
+        self.card?;
+        match (list, self.program?.window) {
+            (SelectList::Now, 13) => Some(PARTY_SELECT_CURRENT_PARTY_VARIANT),
+            (SelectList::Now, 20) if self.variant == PARTY_LIST_VARIANT => Some(PARTY_LIST_VARIANT),
+            (SelectList::Friends, 13) => Some(PARTY_SELECT_FRIENDS_VARIANT),
+            _ => None,
+        }
+    }
+
+    fn select_queue(&self, list: SelectList) -> &super::camp_windows::CampPafQueue {
+        match list {
+            SelectList::Now => &self.now_list_select,
+            SelectList::Friends => &self.friends_select,
+        }
+    }
+
+    fn select_queue_mut(&mut self, list: SelectList) -> &mut super::camp_windows::CampPafQueue {
+        match list {
+            SelectList::Now => &mut self.now_list_select,
+            SelectList::Friends => &mut self.friends_select,
+        }
+    }
+
+    fn select_duration(&self, list: SelectList, id: u16) -> Option<u16> {
+        let durations = match list {
+            SelectList::Now => self.now_list_select_durations,
+            SelectList::Friends => self.friends_select_durations,
+        };
+        let [select, deselect] = list.pafs();
+        if id == select {
+            durations[0]
+        } else if id == deselect {
+            durations[1]
+        } else {
+            None
+        }
+    }
+
+    /// Whether any of a list's animations moves: its entry, its exit or the
+    /// select PAF last started.
+    fn select_list_moving(&self, list: SelectList, variant: u8) -> bool {
+        let durations = self
+            .paf_durations
+            .get(usize::from(variant))
+            .copied()
+            .flatten();
+        let entry = self
+            .card
+            .is_some_and(|card| durations.is_some_and(|paf| card.clock() < f32::from(paf.entry)));
+        let exit = self.card_exiting
+            && durations
+                .is_some_and(|paf| f32::from_bits(self.card_exit_clock_bits) < f32::from(paf.exit));
+        entry
+            || exit
+            || self
+                .select_queue(list)
+                .moving(|id| self.select_duration(list, id))
+    }
+
+    /// Selecting a list plays its select PAF, deselecting it the deselect
+    /// PAF; either waits behind whatever of the list still moves. Selecting
+    /// also sets the list working, which the focus change itself stands for.
+    fn set_list_select(&mut self, list: SelectList, select: bool) {
+        let Some(variant) = self.select_list_variant(list) else {
+            return;
+        };
+        let moving = self.select_list_moving(list, variant);
+        let [on, off] = list.pafs();
+        self.select_queue_mut(list)
+            .play(if select { on } else { off }, true, moving);
+    }
+
+    /// A list's Run: with nothing of it moving, its oldest waiting PAF
+    /// starts.
+    fn run_select_list(&mut self, list: SelectList) {
+        let Some(variant) = self.select_list_variant(list) else {
+            return;
+        };
+        let moving = self.select_list_moving(list, variant);
+        self.select_queue_mut(list).run(moving);
     }
 
     /// Window 13's sort-type window: made by the frame-in with the current
@@ -1602,6 +1752,14 @@ impl CampStyleWindow {
 
             self.manager_elements = self.manager_elements.saturating_add(1);
         }
+        if self.select_list_variant(SelectList::Now).is_some() {
+            // The current-party list's Init plays its entry; the manager then
+            // selects it, so its select PAF waits behind that entry. The
+            // friends list is not selected here.
+            self.now_list_select = super::camp_windows::CampPafQueue::EMPTY;
+            self.friends_select = super::camp_windows::CampPafQueue::EMPTY;
+            self.set_list_select(SelectList::Now, true);
+        }
     }
 
     #[must_use]
@@ -1857,6 +2015,8 @@ impl CampStyleWindow {
             }
             card.accumulate(sync);
         }
+        self.now_list_select.advance(sync);
+        self.run_select_list(SelectList::Now);
         let mut sound = None;
         match self.event_party.phase {
             Phase::Select => match input {
@@ -2749,6 +2909,8 @@ impl CampStyleWindow {
         if self.party_sort_press != 0 {
             self.party_sort_press_clock_bits = (self.party_sort_press_clock() + sync).to_bits();
         }
+        self.now_list_select.advance(sync);
+        self.friends_select.advance(sync);
         let previous_info = self.selected_info_character();
         let previous_focus = self.party_focus;
 
@@ -2972,6 +3134,19 @@ impl CampStyleWindow {
         if self.party_focus == PartyFocus::Confirm && previous_focus != PartyFocus::Confirm {
             self.party_confirm_clock_bits = 0.0f32.to_bits();
         }
+        // Handing the cursor between the two lists changes the current-party
+        // list's selection first, then the friends list's.
+        match (previous_focus, self.party_focus) {
+            (PartyFocus::CurrentParty, PartyFocus::Friends) => {
+                self.set_list_select(SelectList::Now, false);
+                self.set_list_select(SelectList::Friends, true);
+            }
+            (PartyFocus::Friends, PartyFocus::CurrentParty) => {
+                self.set_list_select(SelectList::Now, true);
+                self.set_list_select(SelectList::Friends, false);
+            }
+            _ => {}
+        }
         let (_, first_visible) = self.selector_page();
         self.cursor_row = match self.party_focus {
             PartyFocus::CurrentParty => self.party_cursor,
@@ -2991,6 +3166,8 @@ impl CampStyleWindow {
             }
             card.accumulate(sync);
         }
+        self.run_select_list(SelectList::Now);
+        self.run_select_list(SelectList::Friends);
     }
 
     pub fn set_parameter(&mut self, param: Option<&super::window::WindowParam>) {
@@ -3121,6 +3298,11 @@ impl CampStyleWindow {
                 self.party_sort_press_clock(),
             );
             state.set_party_cursor_clock(self.party_cursor_clock());
+            if super::camp_windows::now_list_card(row.window, variant) {
+                state.set_select_paf(self.now_list_select.started());
+            } else if super::camp_windows::friends_list_card(row.window, variant) {
+                state.set_select_paf(self.friends_select.started());
+            }
             state.info = self.party_character_info(self.selected_info_character());
             if panel == Some(super::camp_windows::PartyPanel::Confirm) {
                 state.visible &= self.party_focus == super::camp_windows::PartyFocus::Confirm;

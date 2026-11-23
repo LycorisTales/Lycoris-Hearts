@@ -1247,6 +1247,110 @@ pub const PARTY_SORT_TYPE_FIRST_PACKET: u16 = 0x2F;
 /// (0x18C, 0x190).
 pub const PARTY_SORT_TYPE_ICONS: [(u8, u16, u16); 2] = [(2, 0x18A, 0x18E), (3, 0x18C, 0x190)];
 
+/// The current-party list's select PAF, played when the list takes the
+/// cursor. It sets its plate's second primitive's texture word outright (the
+/// selected palette).
+pub const NOW_LIST_SELECT_PAF: u16 = 0xF6;
+/// The deselect PAF, played when the friends list takes the cursor. It sets
+/// the same word back to the setup's.
+pub const NOW_LIST_DESELECT_PAF: u16 = 0xF8;
+
+/// Window 13's friends list's select PAF, played when the list takes the
+/// cursor; like the current-party list's, it sets its plate's second
+/// primitive's texture word to the selected palette.
+pub const FRIENDS_SELECT_PAF: u16 = 0xFA;
+/// Its deselect PAF, setting that word back to the setup's.
+pub const FRIENDS_DESELECT_PAF: u16 = 0xFC;
+
+/// Whether a window's card variant is its current-party list: window 13's
+/// middle list or window 20's select-arm list.
+#[must_use]
+pub const fn now_list_card(window: u32, variant: u8) -> bool {
+    (window == 13 && variant == PARTY_SELECT_CURRENT_PARTY_VARIANT)
+        || (window == 20 && variant == PARTY_LIST_VARIANT)
+}
+
+/// Whether a window's card variant is window 13's friends list.
+#[must_use]
+pub const fn friends_list_card(window: u32, variant: u8) -> bool {
+    window == 13 && variant == PARTY_SELECT_FRIENDS_VARIANT
+}
+
+pub const CAMP_PAF_QUEUE_LEN: u8 = 8;
+
+/// A camp window's PAF play queue. A play allowed to wait waits while any of
+/// the window's animations moves or an earlier play still waits, unless the
+/// eight-entry ring is full, when it starts at once. The window's Run starts
+/// the oldest waiting play once nothing moves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CampPafQueue {
+    ring: [u16; CAMP_PAF_QUEUE_LEN as usize],
+    head: u8,
+    tail: u8,
+    /// The play last started and its clock since then, as bits.
+    started: Option<(u16, u32)>,
+}
+
+impl CampPafQueue {
+    pub const EMPTY: Self = Self {
+        ring: [0; CAMP_PAF_QUEUE_LEN as usize],
+        head: 0,
+        tail: 0,
+        started: None,
+    };
+
+    #[must_use]
+    pub const fn waiting(&self) -> bool {
+        self.head != self.tail
+    }
+
+    /// The play last started, with its clock.
+    #[must_use]
+    pub fn started(&self) -> Option<(u16, f32)> {
+        self.started.map(|(id, bits)| (id, f32::from_bits(bits)))
+    }
+
+    /// Whether the play last started still moves. An unknown duration counts
+    /// as ended.
+    #[must_use]
+    pub fn moving(&self, duration: impl Fn(u16) -> Option<u16>) -> bool {
+        self.started.is_some_and(|(id, bits)| {
+            duration(id).is_some_and(|frames| f32::from_bits(bits) < f32::from(frames))
+        })
+    }
+
+    /// The play call. `moving` is whether any of the window's animations,
+    /// this queue's started play included, still moves.
+    pub fn play(&mut self, id: u16, wait: bool, moving: bool) {
+        let next = (self.tail + 1) % CAMP_PAF_QUEUE_LEN;
+        if wait && (moving || self.waiting()) && next != self.head {
+            self.ring[usize::from(self.tail)] = id;
+            self.tail = next;
+            return;
+        }
+        self.started = Some((id, 0.0f32.to_bits()));
+    }
+
+    /// The started play's clock runs on.
+    pub fn advance(&mut self, sync: f32) {
+        if let Some((_, bits)) = self.started.as_mut() {
+            *bits = (f32::from_bits(*bits) + sync).to_bits();
+        }
+    }
+
+    /// The window Run's step: with nothing moving, the oldest waiting play
+    /// starts.
+    pub fn run(&mut self, moving: bool) {
+        if moving || !self.waiting() {
+            return;
+        }
+        let id = self.ring[usize::from(self.head)];
+        self.play(id, false, false);
+        self.head = (self.head + 1) % CAMP_PAF_QUEUE_LEN;
+    }
+}
+
 /// The live sort-type window as the overlay draws it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PartySortTypeSnapshot {
@@ -1447,9 +1551,24 @@ pub struct CampCardState {
     /// sprite shows this Run; `None` while it shows no whole face.
     #[serde(default)]
     pub face: Option<(u16, u8)>,
+    /// A party-select list's select or deselect PAF last started on it,
+    /// with its clock as bits; `None` before either starts.
+    #[serde(default)]
+    select_paf: Option<(u16, u32)>,
 }
 
 impl CampCardState {
+    /// A party-select list's select or deselect PAF last started on it,
+    /// with its clock.
+    #[must_use]
+    pub fn select_paf(&self) -> Option<(u16, f32)> {
+        self.select_paf.map(|(id, bits)| (id, f32::from_bits(bits)))
+    }
+
+    pub(crate) fn set_select_paf(&mut self, started: Option<(u16, f32)>) {
+        self.select_paf = started.map(|(id, clock)| (id, clock.to_bits()));
+    }
+
     #[must_use]
     pub fn clock(&self) -> f32 {
         f32::from_bits(self.clock_bits)
@@ -1551,6 +1670,7 @@ impl CampCardState {
             breakup_packet: CHR_BREAKUP_PACKET,
             face_from_sheet: false,
             face: None,
+            select_paf: None,
         }
     }
 }

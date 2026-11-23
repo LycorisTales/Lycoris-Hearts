@@ -1,9 +1,10 @@
 use crate::item_window_draw::{
     CARD_CONTENT_PRIORITY, CampCardPage, camp_page_reference, camp_priority, primitives,
+    replay_paf_animation,
 };
 use crate::live_message::GlyphRaster;
-use lycoris_engine::message::camp_windows::{CampCardState, PartyFocus, PartyPanel};
-use lycoris_formats::font::Font;
+use lycoris_engine::message::camp_windows::{CampCardState, PartyFocus, PartyPanel, revise_paf_id};
+use lycoris_formats::{font::Font, paf};
 use lycoris_render::{
     blend::BlendMode,
     overlay::{self, OverlayImage, OverlayItem, PlaneRect, TextureRef},
@@ -17,6 +18,26 @@ const ARROW_FADE_STEP: u8 = 7;
 const ARROW_FADE_FRAMES: u8 = 10;
 const ARROW_LOOP_FRAMES: u8 = 33;
 const ARROW_RGB: u32 = 0x00c8_c8c8;
+
+/// A party-select list's (current party or friends) select or deselect PAF
+/// over its posed setup. Each pair sets one primitive's texture word
+/// outright, so the one last started is the whole of their pose.
+pub(crate) fn compose_list_select(
+    page: &CampCardPage,
+    composed: &mut paf::Paf,
+    card: &CampCardState,
+    widescreen: bool,
+) {
+    let Some((id, clock)) = card.select_paf() else {
+        return;
+    };
+    let wide = page
+        .member(id.saturating_add(1))
+        .is_some_and(|member| member.duration != u16::MAX);
+    if let Some(animation) = page.member(revise_paf_id(id, widescreen, wide)) {
+        replay_paf_animation(composed, animation, clock);
+    }
+}
 
 /// Draw the manager-owned decorations once, alongside the Friends card.
 #[allow(clippy::too_many_arguments)]

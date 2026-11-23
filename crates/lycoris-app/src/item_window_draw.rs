@@ -117,7 +117,7 @@ impl CampCardPage {
             132, 133, 134, 135, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 94, 95, 96, 97, 98,
             99, 110, 111, 112, 113, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 150, 151,
             152, 153, 154, 155, 10, 11, 12, 13, 14, 15, 22, 23, 70, 71, 72, 73, 74, 75, 106, 107,
-            170, 171, 172, 173, 174, 175, 234, 236, 240, 242, 244, 362, 364, 365, 388, 390, 394,
+            170, 171, 172, 173, 174, 175, 234, 236, 240, 242, 244, 246, 248, 250, 252, 362, 364, 365, 388, 390, 394,
             396, 398, 400, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203,
             204, 205, 206, 207, 208, 209, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330,
             331, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285,
@@ -859,7 +859,7 @@ pub fn draw_camp_card(
     let Some(setup) = page.member(art.setup_paf) else {
         return Ok(CampCardQuads::default());
     };
-    let setup = animated_setup(
+    let mut setup = animated_setup(
         page,
         setup,
         art.entry_paf,
@@ -867,6 +867,7 @@ pub fn draw_camp_card(
         card.clock(),
         card.exiting,
     );
+    crate::party_window_decor::compose_list_select(page, &mut setup, card, layout.widescreen);
     let setup = &setup;
     let prims = primitives(setup);
     let mut quads = CampCardQuads::default();

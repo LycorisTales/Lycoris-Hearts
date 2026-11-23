@@ -1137,3 +1137,78 @@ fn the_party_info_card_shows_a_new_face_from_the_run_after_its_update() {
     window.run_input(1.0, None, &mut se);
     assert_eq!(shown(&window), Some((3, 0)), "1 -> 0 shows it");
 }
+
+/// The current-party list's select PAF waits behind its entry; handing the
+/// cursor to the friends list starts the deselect PAF, and taking it back the
+/// select PAF.
+#[test]
+fn the_current_party_list_plays_select_and_deselect_pafs() {
+    use super::super::camp_windows::{
+        NOW_LIST_DESELECT_PAF, NOW_LIST_SELECT_PAF, PARTY_SELECT_CURRENT_PARTY_VARIANT, PartyFocus,
+    };
+    let mut window = CampStyleWindow::for_window(13);
+    window.set_session(&[1, 2, 0, 0, 0], 0);
+    window.paf_durations[usize::from(PARTY_SELECT_CURRENT_PARTY_VARIANT)] =
+        Some(CampPafDuration { entry: 9, exit: 9 });
+    window.now_list_select_durations = [Some(1), Some(1)];
+    window.flags = 1;
+    window.send(11);
+    let started =
+        |window: &CampStyleWindow| window.camp_cards()[0].and_then(|card| card.select_paf());
+    assert_eq!(started(&window), None, "waits behind the entry");
+
+    window.state = BaseState::Run;
+    window.frame = camp_state::ON;
+    let mut se = Vec::new();
+    window.run_input(1.0, None, &mut se);
+    assert_eq!(started(&window), None, "the entry still moves");
+    for _ in 0..12 {
+        window.run_input(1.0, None, &mut se);
+    }
+    assert_eq!(
+        started(&window).map(|(id, _)| id),
+        Some(NOW_LIST_SELECT_PAF)
+    );
+
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::Friends);
+    assert_eq!(started(&window), Some((NOW_LIST_DESELECT_PAF, 0.0)));
+
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::CurrentParty);
+    assert_eq!(started(&window), Some((NOW_LIST_SELECT_PAF, 0.0)));
+}
+
+/// The friends list is not selected at the frame-in; taking the cursor
+/// starts its select PAF and handing it back its deselect PAF.
+#[test]
+fn the_friends_list_plays_select_and_deselect_pafs() {
+    use super::super::camp_windows::{
+        FRIENDS_DESELECT_PAF, FRIENDS_SELECT_PAF, PARTY_SELECT_FRIENDS_VARIANT, PartyFocus,
+    };
+    let mut window = CampStyleWindow::for_window(13);
+    window.set_session(&[1, 2, 0, 0, 0], 0);
+    window.paf_durations[usize::from(PARTY_SELECT_FRIENDS_VARIANT)] =
+        Some(CampPafDuration { entry: 9, exit: 9 });
+    window.friends_select_durations = [Some(1), Some(1)];
+    window.flags = 1;
+    window.send(11);
+    let started =
+        |window: &CampStyleWindow| window.camp_cards()[1].and_then(|card| card.select_paf());
+
+    window.state = BaseState::Run;
+    window.frame = camp_state::ON;
+    let mut se = Vec::new();
+    for _ in 0..12 {
+        window.run_input(1.0, None, &mut se);
+    }
+    assert_eq!(started(&window), None, "not selected by the frame-in");
+
+    window.run_input(1.0, Some(WindowInput::Confirm), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::Friends);
+    assert_eq!(started(&window), Some((FRIENDS_SELECT_PAF, 0.0)));
+
+    window.run_input(1.0, Some(WindowInput::Cancel), &mut se);
+    assert_eq!(window.party_focus, PartyFocus::CurrentParty);
+    assert_eq!(started(&window), Some((FRIENDS_DESELECT_PAF, 0.0)));
+}
