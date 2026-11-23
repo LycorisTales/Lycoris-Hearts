@@ -327,12 +327,12 @@ pub fn draw(
     }
 
     if let Some(anchor) = diagram_anchor {
-        // A replaced or deleted diagram plays its exit; the current one its
-        // entry.
+        // Replaced or deleted diagrams play their exits, oldest first; the
+        // current one its entry.
         let shown = link
-            .diagram_exit()
-            .map(|(id, clock)| (id, link.diagram_exit_entry(), Some(clock)))
-            .into_iter()
+            .diagram_exits()
+            .iter()
+            .map(|exit| (exit.id, exit.entry(), Some(exit.clock())))
             .chain(link.diagram_id.map(|id| (id, link.diagram_clock(), None)));
         for (id, entry, exit) in shown {
             draw_diagram(

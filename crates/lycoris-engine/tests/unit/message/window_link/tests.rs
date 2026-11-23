@@ -255,3 +255,37 @@ fn link_rank_row_select_and_deselect_queue_then_cancel() {
     link.tick_animation(7.0);
     assert!(link.rank_row_pafs().is_empty());
 }
+
+// Each replaced rank diagram plays its own four-frame exit: two refreshes a
+// frame apart keep both exits, and deleting the page adds the current one.
+#[test]
+fn link_rank_diagram_exits_overlap_until_each_ends() {
+    let mut flags = flags();
+    write_bits(&mut flags, SLOT_FIRST_FLAG, 8, 1);
+    write_bits(&mut flags, SLOT_FIRST_FLAG + 8, 8, 2);
+    let mut link = LinkState::from_flags(&flags);
+    link.tick_animation(10.0); // the entry and the init 620 have played
+    assert_eq!(link.diagram_id, Some(1));
+    let exits = |link: &LinkState| {
+        link.diagram_exits()
+            .iter()
+            .map(|exit| (exit.id, exit.clock(), exit.entry()))
+            .collect::<Vec<_>>()
+    };
+    link.run_input(0, UP, 4, &mut flags).unwrap(); // slot 1
+    link.tick_animation(1.0);
+    assert_eq!(link.diagram_id, Some(2));
+    link.run_input(0, LEFT, 4, &mut flags).unwrap(); // back to slot 0
+    link.tick_animation(1.0);
+    assert_eq!(link.diagram_id, Some(1));
+    assert_eq!(exits(&link), vec![(1, 2.0, 1.0), (2, 1.0, 2.0)]);
+    link.delete_windows();
+    assert_eq!(
+        exits(&link),
+        vec![(1, 2.0, 1.0), (2, 1.0, 2.0), (1, 0.0, 1.0)]
+    );
+    link.tick_animation(2.0);
+    assert_eq!(exits(&link), vec![(2, 3.0, 2.0), (1, 2.0, 1.0)]);
+    link.tick_animation(2.0);
+    assert!(exits(&link).is_empty());
+}
