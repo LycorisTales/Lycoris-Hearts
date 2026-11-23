@@ -74,3 +74,53 @@ fn new_press_cross_reveals_a_settled_card() {
     );
     assert_eq!(window.revealed, 1);
 }
+
+/// A card deleted before its outcome plays on (entry, reveals) and, once
+/// settled, goes without its exit; a hit card still plays its own. A delete
+/// during the card's own exit changes nothing.
+#[test]
+fn a_deleted_card_plays_on_and_leaves_without_its_exit() {
+    let open = |faces: [u32; 3]| {
+        let mut table = [0; 56];
+        table[2..5].copy_from_slice(&faces);
+        let mut random = EngineRandom::from_state(table, 1).expect("native RNG state");
+        let mut window = LotteryWindow::default();
+        assert!(window.send(11));
+        assert!(window.start(false, &mut random).played);
+        (window, random)
+    };
+    let reveal_all = |window: &mut LotteryWindow, random: &mut EngineRandom| {
+        for _ in 0..4 {
+            window.run(1.0, Some(WindowInput::Confirm), random);
+            window.run(21.0, None, random);
+        }
+        window.run(1.0, Some(WindowInput::Confirm), random);
+    };
+    for hit in [true, false] {
+        let (mut window, mut random) = open(if hit { [2, 2, 2] } else { [0, 1, 0] });
+        window.run(4.0, None, &mut random);
+        assert!(window.send(12));
+        assert_eq!(window.phase, LotteryPhase::Entering, "the entry plays on");
+        window.run(7.0, None, &mut random);
+        assert_eq!(window.phase, LotteryPhase::Active);
+        reveal_all(&mut window, &mut random);
+        if hit {
+            assert_eq!(window.phase, LotteryPhase::Hit);
+            window.run(36.0, None, &mut random);
+            assert!(window.card_left(), "only the hit card plays its exit");
+            assert_eq!(window.result, -1);
+            window.run(11.0, None, &mut random);
+        }
+        assert_eq!((window.phase, window.result), (LotteryPhase::Finished, -1));
+    }
+    let (mut window, mut random) = open([0, 1, 0]);
+    window.run(11.0, None, &mut random);
+    reveal_all(&mut window, &mut random);
+    assert_eq!((window.phase, window.result), (LotteryPhase::Exiting, 1));
+    window.run(4.0, None, &mut random);
+    assert!(window.send(12));
+    assert_eq!(
+        (window.phase, window.phase_clock(), window.card_left()),
+        (LotteryPhase::Exiting, 4.0, false)
+    );
+}
