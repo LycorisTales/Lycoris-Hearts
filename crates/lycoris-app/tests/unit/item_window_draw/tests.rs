@@ -254,3 +254,27 @@ fn number_colour_replaces_rgb_and_keeps_alpha() {
     assert_eq!(number_colour(0x8080_8080, 0), 0x8080_8080);
     assert_eq!(number_colour(0x8080_8080, u32::MAX), 0x8080_8080);
 }
+
+/// Only a sale row whose item is equipped shows the equipped badge, and a
+/// disabled shop row greys its numbers.
+#[test]
+fn shop_rows_badge_equipped_sales_and_grey_their_numbers() {
+    use lycoris_engine::message::item_select_window::ItemSelectRow;
+    let row = |enabled| ItemSelectRow {
+        item: 10,
+        count: 1,
+        maximum_quantity: 1,
+        source_slot: 0,
+        kind: 1,
+        price: 100,
+        owned: 0,
+        owned_marker: false,
+        enabled,
+        purchasable: true,
+    };
+    assert!(shop_equipped_badge(9, &row(false)));
+    assert!(!shop_equipped_badge(9, &row(true)));
+    assert!(!shop_equipped_badge(8, &row(false)));
+    assert_eq!(row_number_colour(&row(true)), 0x8000_0000);
+    assert_eq!(row_number_colour(&row(false)), 0x8028_2828);
+}

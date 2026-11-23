@@ -1986,8 +1986,9 @@ pub fn draw_item_select_pooled(
         )?;
     }
     // While a scroll waits the rows keep the old top; a row scroll's arriving
-    // row is a ninth row on objects 20 (name), 11 (icon), 38 and 47 (numbers)
-    // and 65 (marker).
+    // row is a ninth row on objects 20 (name), 11 (icon), 38 and 47 (numbers),
+    // 56 (equipped badge) and 65 (marker). Only the scroll fades those in: the
+    // setup and the settle leave them transparent, so at rest none is drawn.
     let top = state.scroll_from.unwrap_or(state.first);
     let incoming = state
         .scroll_row()
@@ -2066,15 +2067,8 @@ pub fn draw_item_select_pooled(
                 // The count's colour is 0x80000000, or 0x80282828 for a row
                 // that cannot be received.
                 let mut primitive = *primitive;
-                if !shop && !arriving {
-                    primitive.colour = number_colour(
-                        primitive.colour,
-                        if item.enabled {
-                            0x8000_0000
-                        } else {
-                            0x8028_2828
-                        },
-                    );
+                if shop || !arriving {
+                    primitive.colour = number_colour(primitive.colour, row_number_colour(item));
                 }
                 let primitive = &primitive;
                 draw_select_number(
@@ -2093,6 +2087,10 @@ pub fn draw_item_select_pooled(
                 )?;
             }
             if shop && let Some(primitive) = prims.get(38 + row) {
+                let primitive = &CardPrimitive {
+                    colour: number_colour(primitive.colour, row_number_colour(item)),
+                    ..*primitive
+                };
                 draw_select_number(
                     items,
                     images,
@@ -2109,6 +2107,9 @@ pub fn draw_item_select_pooled(
                 )?;
             }
 
+            if shop && shop_equipped_badge(state.subtype, item) {
+                draw_select_primitive(items, images, page, &setup, 48 + row, shift, &mut seq)?;
+            }
             if shop && item.owned_marker {
                 draw_select_primitive(items, images, page, &setup, 57 + row, shift, &mut seq)?;
             }
@@ -3802,6 +3803,25 @@ pub(crate) fn number_colour(template: u32, colour: u32) -> u32 {
     } else {
         (template & 0xFF00_0000) | (colour & 0x00FF_FFFF)
     }
+}
+
+/// The colour a list row writes to its numbers: grey for a row that cannot
+/// be taken.
+#[must_use]
+pub(crate) const fn row_number_colour(row: &item_select::ItemSelectRow) -> u32 {
+    if row.enabled {
+        0x8000_0000
+    } else {
+        0x8028_2828
+    }
+}
+
+/// Whether a shop row shows its equipped badge (objects 48 to 56, over the
+/// icon). Only the sale list shows it, and a sale row is disabled exactly
+/// when its item is equipped.
+#[must_use]
+pub(crate) const fn shop_equipped_badge(subtype: u8, row: &item_select::ItemSelectRow) -> bool {
+    subtype == 9 && !row.enabled
 }
 
 /// A number, or a `value/maximum` pair with `fraction_max`.
