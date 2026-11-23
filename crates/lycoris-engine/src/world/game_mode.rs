@@ -991,7 +991,7 @@ impl CampItemsView {
         // List Work creates the icons once no list animation moves.
         let bank_moving = self
             .list_anim()
-            .is_some_and(|(_, clock)| clock < ITEMS_LIST_ANIM_FRAMES);
+            .is_some_and(|(_, clock)| clock < ITEMS_BANK_ANIM_FRAMES);
         if self.icons_armed && self.icons_bits.is_none() && list_settled && !bank_moving {
             self.icons_bits = Some(0.0f32.to_bits());
         }
@@ -999,8 +999,11 @@ impl CampItemsView {
 }
 
 pub const ITEMS_DETAIL_EXIT_FRAMES: f32 = 9.0;
-/// PAF72 and the bank PAF82/84 on the Items list run nine frames.
+/// The Items list's entry, PAF72, runs nine frames.
 pub const ITEMS_LIST_ANIM_FRAMES: f32 = 9.0;
+/// The list's bank switch, PAF82 or 84, runs seven frames; the list takes no
+/// push while it moves.
+pub const ITEMS_BANK_ANIM_FRAMES: f32 = 7.0;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CampRowPhase {

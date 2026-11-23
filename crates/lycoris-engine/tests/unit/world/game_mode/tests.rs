@@ -463,3 +463,17 @@ fn camp_save_choice_opens_from_load_only_when_switched_on() {
     assert!(cancelled.save_load_choice.is_none());
     assert_eq!(cancelled.request, Some(CampRequest::Exit));
 }
+
+// The bank switch holds the list for its seven frames, not the entry's nine.
+#[test]
+fn items_bank_switch_moves_for_seven_frames() {
+    let mut view = CampItemsView {
+        icons_armed: true,
+        ..CampItemsView::default()
+    };
+    view.switch_bank(true);
+    view.tick(6.0, true);
+    assert_eq!(view.icons_clock(), None);
+    view.tick(1.0, true);
+    assert_eq!(view.icons_clock(), Some(0.0));
+}

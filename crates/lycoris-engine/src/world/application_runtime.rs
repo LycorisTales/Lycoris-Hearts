@@ -273,7 +273,7 @@ impl World {
                         .menu
                         .items_view
                         .list_anim()
-                        .is_some_and(|(_, clock)| clock < super::game_mode::ITEMS_LIST_ANIM_FRAMES)
+                        .is_some_and(|(_, clock)| clock < super::game_mode::ITEMS_BANK_ANIM_FRAMES)
                 {
                     return Ok(());
                 }
