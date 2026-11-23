@@ -117,14 +117,15 @@ impl CampCardPage {
             132, 133, 134, 135, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 94, 95, 96, 97, 98,
             99, 110, 111, 112, 113, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 150, 151,
             152, 153, 154, 155, 10, 11, 12, 13, 14, 15, 22, 23, 70, 71, 72, 73, 74, 75, 106, 107,
-            170, 171, 172, 173, 174, 175, 234, 236, 240, 242, 244, 246, 248, 250, 252, 362, 364,
-            365, 388, 390, 394, 396, 398, 400, 190, 191, 192, 193, 194, 195, 196, 197, 198, 199,
-            200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 320, 321, 322, 323, 324, 325, 326,
-            327, 328, 329, 330, 331, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281,
-            282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297, 298,
-            299, 410, 411, 412, 413, 414, 415, 462, 463, 464, 465, 466, 467, 456, 457, 458, 459,
-            460, 461, 474, 475, 476, 477, 478, 479, 430, 431, 432, 433, 434, 435, 436, 437, 438,
-            439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454, 455,
+            170, 171, 172, 173, 174, 175, 234, 236, 240, 242, 244, 246, 248, 250, 252, 360, 362,
+            364, 365, 388, 390, 394, 396, 398, 400, 190, 191, 192, 193, 194, 195, 196, 197, 198,
+            199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 320, 321, 322, 323, 324, 325,
+            326, 327, 328, 329, 330, 331, 270, 271, 272, 273, 274, 275, 276, 277, 278, 279, 280,
+            281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293, 294, 295, 296, 297,
+            298, 299, 410, 411, 412, 413, 414, 415, 462, 463, 464, 465, 466, 467, 456, 457, 458,
+            459, 460, 461, 474, 475, 476, 477, 478, 479, 430, 431, 432, 433, 434, 435, 436, 437,
+            438, 439, 440, 441, 442, 443, 444, 445, 446, 447, 448, 449, 450, 451, 452, 453, 454,
+            455,
             // The gift warning and the event item caution, with their wide
             // members.
             350, 351, 352, 353, 354, 355, 468, 469, 470, 471, 472, 473,
@@ -1015,7 +1016,10 @@ pub fn draw_camp_card(
         }
         _ => None,
     };
-    if let Some(target) = cursor_target.and_then(|object| prims.get(usize::from(object) - 1)) {
+    // A deleted panel keeps the cursor's point until its exit ends.
+    if (!card.exiting || cursor.is_some_and(|c| c.has_stop()))
+        && let Some(target) = cursor_target.and_then(|object| prims.get(usize::from(object) - 1))
+    {
         let before = items.len();
         draw_select_cursor(
             items,
@@ -2139,7 +2143,11 @@ pub fn draw_item_select_pooled(
             }
         }
     }
-    if !state.list_deleted
+    // A deleted list keeps the cursor's point through its exit, until it is
+    // destroyed; then only the hand is left.
+    let point_kept = !(exiting || state.list_deleted) || cursor.is_some_and(|c| c.has_stop());
+    if list_shown
+        && point_kept
         && !state.rows.is_empty()
         && state.focus == ItemSelectFocus::List
         && state.detail.is_none()
@@ -2347,7 +2355,8 @@ pub fn draw_item_select_pooled(
                 Some(state.outgoing_focus_clock()),
             )
         } else {
-            (modal_clock, None)
+            // The frame-out deletes the live ask too.
+            (modal_clock, exiting.then_some(clock))
         }
     };
     // Opening copies the selected price object's anchor once. The count card
@@ -2389,7 +2398,8 @@ pub fn draw_item_select_pooled(
                 Some(state.outgoing_focus_clock()),
             )
         } else {
-            (state.quantity_clock(), None)
+            // The frame-out deletes the live count card too.
+            (state.quantity_clock(), exiting.then_some(clock))
         };
         let (visible_row, quantity_value, unit_price, money_value, tens) = if departing {
             let values = outgoing.expect("departing quantity has retained values");
@@ -2463,6 +2473,7 @@ pub fn draw_item_select_pooled(
                 }
 
                 if !departing
+                    && point_kept
                     && state.focus == ItemSelectFocus::Quantity
                     && let Some(target) = primitives(&quantity).get(3)
                 {
@@ -2573,7 +2584,10 @@ pub fn draw_item_select_pooled(
                 )?;
             }
             let object = if state.confirm_yes { 7 } else { 8 };
-            if !departing && let Some(target) = confirm_prims.get(object - 1) {
+            if !departing
+                && point_kept
+                && let Some(target) = confirm_prims.get(object - 1)
+            {
                 draw_select_cursor(items, images, page, target, offset, &mut seq, cursor, true)?;
             }
         }
@@ -2616,7 +2630,10 @@ pub fn draw_item_select_pooled(
                 )?;
             }
             let object = if state.confirm_yes { 7 } else { 8 };
-            if !departing && let Some(target) = equip_prims.get(object - 1) {
+            if !departing
+                && point_kept
+                && let Some(target) = equip_prims.get(object - 1)
+            {
                 draw_select_cursor(items, images, page, target, offset, &mut seq, cursor, true)?;
             }
         }
@@ -2709,6 +2726,9 @@ pub fn draw_item_select_pooled(
                 }
             }
         }
+    }
+    if !point_kept && let Some(cursor) = cursor {
+        crate::camp_cursor_draw::draw_card_hand_alone(items, images, page, cursor, &mut seq)?;
     }
     draw_card_runs(
         items,
@@ -2942,7 +2962,15 @@ pub fn draw_event_item_replacement_pooled(
             Phase::Owned if !incoming => Some(21 + usize::from(state.owned_cursor) - first),
             _ => None,
         };
-        if let Some(p) = cursor_object.and_then(|o| prims.get(o - 1)) {
+        // The deleted lists keep the cursor's point until their exits end;
+        // then only the hand is left.
+        if state.exiting && !cursor.is_some_and(|c| c.has_stop()) {
+            if incoming && let Some(cursor) = cursor {
+                crate::camp_cursor_draw::draw_card_hand_alone(
+                    items, images, page, cursor, &mut seq,
+                )?;
+            }
+        } else if let Some(p) = cursor_object.and_then(|o| prims.get(o - 1)) {
             draw_select_cursor(items, images, page, p, shift, &mut seq, cursor, true)?;
         }
         if incoming
@@ -3975,20 +4003,26 @@ pub(crate) fn draw_select_cursor(
     if show_line && !cursor.moving() {
         draw_select_line(items, images, page, target, shift, seq, cursor.line_clock())?;
     }
-    if let Some(hand) = page.member(2)
-        && let Some(p) = primitives(hand).first()
-    {
+    if let Some(setup) = page.member(lycoris_engine::cursor_orbit::CARD_CURSOR_SETUP_PAF) {
+        let hand = crate::camp_cursor_draw::card_hand(
+            setup,
+            page.member(lycoris_engine::cursor_orbit::CARD_CURSOR_DELETE_PAF),
+            cursor,
+        );
+        let Some(p) = primitives(&hand).into_iter().next() else {
+            return Ok(());
+        };
         let hand_shift = [
             position[0].wrapping_sub(p.position[0]),
             position[1].wrapping_sub(p.position[1]),
         ];
-        draw_select_primitive(items, images, page, hand, 1, hand_shift, seq)?;
+        draw_select_primitive(items, images, page, &hand, 1, hand_shift, seq)?;
         // The caller applies the family's widescreen conversion once to all
         // composed quads. The orbit sits one depth behind the hand.
         crate::cursor_orbit_draw::draw(
             items,
             &cursor.orbit.orbit,
-            select_priority(p).saturating_add(1),
+            select_priority(&p).saturating_add(1),
             lycoris_render::view::DisplayMode::FourThree,
             seq,
         );

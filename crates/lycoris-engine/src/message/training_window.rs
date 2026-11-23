@@ -40,6 +40,9 @@ pub struct TrainingWindow {
     /// that pose.
     #[serde(default = "settled_entry_bits")]
     exit_entry_bits: u32,
+    /// The manager's calls on its cursor.
+    #[serde(default)]
+    pub cursor_calls: crate::cursor_orbit::CursorCalls,
 }
 /// An entry clock past its end: the list stands settled.
 fn settled_entry_bits() -> u32 {
@@ -69,6 +72,7 @@ impl TrainingWindow {
             idle_runs: 0,
             pending_open_sound: false,
             exit_entry_bits: settled_entry_bits(),
+            cursor_calls: crate::cursor_orbit::CursorCalls::default(),
         };
         window.set_session(weapon, states);
         window
@@ -109,6 +113,7 @@ impl TrainingWindow {
         };
         self.phase = TrainingPhase::Exiting;
         self.clock_bits = 0f32.to_bits();
+        self.cursor_calls.delete();
     }
     pub fn snapshot(&self) -> TrainingSnapshot {
         self.clone()
@@ -136,6 +141,7 @@ impl TrainingWindow {
                 self.phase = TrainingPhase::Entering;
                 self.clock_bits = 0f32.to_bits();
                 self.pending_open_sound = true;
+                self.cursor_calls.create();
             }
             12 if !matches!(
                 self.phase,

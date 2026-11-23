@@ -241,6 +241,8 @@ impl World {
                     &person.inventory,
                     &table,
                 )?);
+            // The replacement list comes with a new cursor.
+            window.cursor_calls.create();
         }
         let replacement = window.event_item_replacement.as_mut().unwrap();
         replacement.apply_pending(&mut person.inventory, &table)?;

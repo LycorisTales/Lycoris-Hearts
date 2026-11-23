@@ -78,6 +78,9 @@ pub fn draw_mission_pooled(
     let mut seq = CARD_FIRST_SEQUENCE + 0x40000;
     let mut runs = Vec::<CardRun>::new();
     let exiting = state.phase == MissionPhase::Exiting;
+    // Deleted by the frame-out, the focused window keeps the cursor's point
+    // through its exit, until it is destroyed; then only the hand is left.
+    let point_kept = exiting && cursor.is_some_and(|c| c.has_stop());
     if state.focus != MissionFocus::CurrentDetail {
         if let Some(base) = page.member(revise(270)) {
             let (entry, exit) = match state.phase {
@@ -150,7 +153,7 @@ pub fn draw_mission_pooled(
                     draw_select_primitive(items, images, page, &setup, 25 + row, shift, &mut seq)?;
                 }
             }
-            if state.phase == MissionPhase::Active
+            if (state.phase == MissionPhase::Active || point_kept)
                 && state.focus == MissionFocus::List
                 && !state.rows.is_empty()
             {
@@ -284,7 +287,9 @@ pub fn draw_mission_pooled(
                         pool(key, object),
                     )?;
                 }
-                if modal_exit.is_none() && state.phase == MissionPhase::Active {
+                if !departing
+                    && ((state.phase == MissionPhase::Active && modal_exit.is_none()) || point_kept)
+                {
                     if let Some(target) = prims.get(if state.yes { 6 } else { 7 }) {
                         draw_select_cursor(
                             items, images, page, target, shift, &mut seq, cursor, true,
@@ -293,6 +298,12 @@ pub fn draw_mission_pooled(
                 }
             }
         }
+    }
+    if exiting
+        && !point_kept
+        && let Some(cursor) = cursor
+    {
+        crate::camp_cursor_draw::draw_card_hand_alone(items, images, page, cursor, &mut seq)?;
     }
     draw_card_runs(
         items,

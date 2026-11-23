@@ -176,6 +176,156 @@ impl CampOrbit {
     }
 }
 
+/// The PAF a field window's cursor plays on its hand when it is made.
+pub const CARD_CURSOR_SETUP_PAF: u16 = 2;
+/// The PAF it plays on its hand each time its manager deletes it.
+pub const CARD_CURSOR_DELETE_PAF: u16 = 0x168;
+
+/// A field window cursor's own animations on its hand. Deleting the cursor
+/// does not remove it: it plays the delete PAF, which waits behind anything
+/// of the cursor still moving, and the cursor lives on until its manager ends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CursorHand {
+    plays: crate::message::camp_windows::CampPafQueue,
+    /// Delete plays waiting in the play ring.
+    waiting: u8,
+    /// Delete plays started, the current one included.
+    fades: u8,
+    /// The manager's calls this hand has taken.
+    taken: CursorCalls,
+}
+
+/// A field window manager's calls on its cursor: how many cursors it has
+/// made, and how many times it has deleted the current one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CursorCalls {
+    pub made: u16,
+    pub deletes: u8,
+}
+
+impl CursorCalls {
+    /// No cursor made yet.
+    pub const NONE: Self = Self {
+        made: 0,
+        deletes: 0,
+    };
+
+    /// A new cursor replaces the old one.
+    pub fn create(&mut self) {
+        self.made = self.made.wrapping_add(1);
+        self.deletes = 0;
+    }
+
+    /// Deleting does nothing while there is no cursor.
+    pub fn delete(&mut self) {
+        if self.made != 0 {
+            self.deletes = self.deletes.saturating_add(1);
+        }
+    }
+}
+
+impl CursorHand {
+    /// The `made`th cursor: its setup plays at once.
+    #[must_use]
+    pub fn created(made: u16) -> Self {
+        let mut hand = Self {
+            taken: CursorCalls { made, deletes: 0 },
+            ..Self::default()
+        };
+        hand.plays.play(CARD_CURSOR_SETUP_PAF, false, false);
+        hand
+    }
+
+    pub fn advance(&mut self, sync: f32) {
+        self.plays.advance(sync.max(0.0));
+    }
+
+    /// Whether the play last started still moves.
+    #[must_use]
+    pub fn moving(&self, duration: impl Fn(u16) -> Option<u16>) -> bool {
+        self.plays.moving(duration)
+    }
+
+    /// The manager's delete: the delete PAF, allowed to wait.
+    pub fn delete(&mut self, duration: impl Fn(u16) -> Option<u16>) {
+        let moving = self.moving(duration);
+        let ring = crate::message::camp_windows::CAMP_PAF_QUEUE_LEN - 1;
+        if (moving || self.waiting > 0) && self.waiting < ring {
+            self.waiting += 1;
+        } else {
+            self.fades = self.fades.saturating_add(1);
+        }
+        self.plays.play(CARD_CURSOR_DELETE_PAF, true, moving);
+    }
+
+    /// The cursor window's Run: with nothing moving, the oldest waiting
+    /// delete starts.
+    pub fn run(&mut self, duration: impl Fn(u16) -> Option<u16>) {
+        let moving = self.moving(duration);
+        if !moving && self.waiting > 0 {
+            self.waiting -= 1;
+            self.fades = self.fades.saturating_add(1);
+        }
+        self.plays.run(moving);
+    }
+
+    /// The delete plays on the hand: how many ran to their end before the
+    /// current one, and the current one's clock.
+    #[must_use]
+    pub fn fade(&self) -> Option<(u8, f32)> {
+        match self.plays.started() {
+            Some((CARD_CURSOR_DELETE_PAF, clock)) if self.fades > 0 => {
+                Some((self.fades - 1, clock))
+            }
+            _ => None,
+        }
+    }
+
+    /// The manager has deleted the cursor at least once.
+    #[must_use]
+    pub fn deleted(&self) -> bool {
+        self.fades > 0 || self.waiting > 0
+    }
+
+    /// The manager's calls already taken.
+    #[must_use]
+    pub fn taken(&self) -> CursorCalls {
+        self.taken
+    }
+
+    /// One Run: the manager's new deletions of this cursor, then the cursor
+    /// window's own Run.
+    pub fn run_calls(
+        &mut self,
+        calls: CursorCalls,
+        sync: f32,
+        duration: impl Fn(u16) -> Option<u16> + Copy,
+    ) {
+        self.advance(sync);
+        while self.taken.deletes < calls.deletes {
+            self.taken.deletes += 1;
+            self.delete(duration);
+        }
+        self.run(duration);
+    }
+
+    pub fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        match self.plays.started() {
+            Some((id, clock)) => {
+                fold(u32::from(id));
+                fold(clock.to_bits());
+            }
+            None => fold(u32::MAX),
+        }
+        fold(u32::from(self.waiting));
+        fold(u32::from(self.fades));
+        fold(u32::from(self.taken.made));
+        fold(u32::from(self.taken.deletes));
+    }
+}
+
 /// Retained float coordinates and controllers shared by ordinary camp cursors.
 /// The target is keyed at time zero and the current position at the remaining
 /// duration. Each frame retargets a moving stop before decrementing that
@@ -189,6 +339,8 @@ pub struct CampCursor {
     remaining_bits: u32,
     line_clock_bits: u32,
     scrolling: bool,
+    /// A field window cursor's own hand animations; untouched elsewhere.
+    pub hand: CursorHand,
 }
 
 impl CampCursor {
@@ -201,6 +353,11 @@ impl CampCursor {
     }
     pub fn moving(&self) -> bool {
         f32::from_bits(self.remaining_bits) > 0.0
+    }
+    /// The cursor has a current point.
+    #[must_use]
+    pub fn has_stop(&self) -> bool {
+        self.stop.is_some()
     }
     pub fn line_clock(&self) -> f32 {
         f32::from_bits(self.line_clock_bits)
@@ -288,6 +445,9 @@ impl CampCursor {
         fold(self.line_clock_bits);
         fold(u32::from(self.scrolling));
         self.orbit.fold_digest(fold);
+        if self.hand != CursorHand::default() {
+            self.hand.fold_digest(fold);
+        }
     }
 }
 

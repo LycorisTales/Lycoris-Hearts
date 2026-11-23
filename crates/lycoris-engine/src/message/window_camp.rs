@@ -611,6 +611,9 @@ pub struct CampStyleWindow {
     /// play; after Yes the last one stays the camp cursor's point.
     #[serde(default)]
     party_prompt_exits: [Option<PromptExit>; PROMPT_EXITS],
+    /// The manager's calls on its field window cursor (windows 13, 20, 24).
+    #[serde(default)]
+    pub cursor_calls: crate::cursor_orbit::CursorCalls,
 }
 
 const PROMPT_EXITS: usize = 8;
@@ -917,6 +920,7 @@ impl CampStyleWindow {
             party_handoff: None,
             party_lists_exit: None,
             party_prompt_exits: [None; PROMPT_EXITS],
+            cursor_calls: crate::cursor_orbit::CursorCalls::NONE,
         }
     }
 
@@ -1750,6 +1754,13 @@ impl CampStyleWindow {
         }
 
         self.frame = camp_state::ON;
+        // The party select and character in/out frame-ins make the cursor.
+        if self
+            .program
+            .is_some_and(|row| matches!(row.window, 13 | 20))
+        {
+            self.cursor_calls.create();
+        }
         self.card_exiting = false;
         self.card_exit_clock_bits = 0.0f32.to_bits();
         self.party_confirm_exiting = false;
@@ -2274,10 +2285,11 @@ impl CampStyleWindow {
                             self.event_party.outgoing =
                                 self.selected_party[usize::from(self.party_edit_slot)];
                             // The select state deletes the prompt and the
-                            // select windows.
+                            // select windows, and with them the cursor.
                             if let Some(children) = &mut self.chr_select_children {
                                 children.delete();
                             }
+                            self.cursor_calls.delete();
                             self.event_party.phase = Phase::Out;
                             self.event_party.settled = None;
                             self.variant = 1;
@@ -2389,6 +2401,7 @@ impl CampStyleWindow {
             return;
         }
         self.frame = camp_state::OFF;
+        self.cursor_calls.delete();
         if self.program.is_some_and(|row| row.window == 2) {
             // The money window's frame-out sets its latch.
             self.money_frame_out = true;

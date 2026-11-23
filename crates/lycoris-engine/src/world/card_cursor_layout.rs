@@ -1,6 +1,7 @@
 use super::camp_cursor_layout::{
     CursorObject, cursor_layout_source_digest, cursor_member_map_bytes, cursor_paf_heap_bytes,
 };
+use crate::cursor_orbit::{CARD_CURSOR_DELETE_PAF, CARD_CURSOR_SETUP_PAF};
 use crate::message::{camp_windows as law, window::WindowProcessState};
 use lycoris_formats::paf::{self, Paf, PafArchive};
 use std::{collections::BTreeMap, io};
@@ -23,6 +24,7 @@ impl CardCursorLayout {
         for art in law::CAMP_CARDS {
             ids.extend([art.setup_paf, art.entry_paf, art.exit_paf]);
         }
+        ids.extend([CARD_CURSOR_SETUP_PAF, CARD_CURSOR_DELETE_PAF]);
         let mut members = BTreeMap::new();
         for id in ids.into_iter().flat_map(|id| [id, id + 1]) {
             if members.contains_key(&id) {
@@ -77,6 +79,41 @@ impl CardCursorLayout {
         } else {
             id
         }
+    }
+    /// How long one of the cursor's own hand PAFs runs; `None` when the
+    /// archive has no such member.
+    #[must_use]
+    pub fn hand_duration(&self, id: u16, wide: bool) -> Option<u16> {
+        self.members
+            .get(&self.revise(id, wide))
+            .map(|paf| paf.duration)
+    }
+    /// Whether a frame-out has deleted the item list and its exit still
+    /// plays.
+    #[must_use]
+    pub fn item_list_exiting(
+        &self,
+        window: &crate::message::item_select_window::ItemSelectWindow,
+        wide: bool,
+    ) -> bool {
+        use crate::message::item_select_window::{ItemSelectKind, ItemSelectPhase};
+        window.phase == ItemSelectPhase::Exiting
+            && !window.list_deleted()
+            && self.alive(
+                if window.kind() == ItemSelectKind::Shop {
+                    74
+                } else {
+                    14
+                },
+                window.phase_clock(),
+                wide,
+            )
+    }
+    /// Whether a window playing exit `id` at `clock` still lives: it is
+    /// destroyed once its exit stops moving.
+    fn alive(&self, id: u16, clock: f32, wide: bool) -> bool {
+        self.hand_duration(id, wide)
+            .is_some_and(|frames| clock < f32::from(frames))
     }
     fn get(&self, id: u16) -> io::Result<&Paf> {
         self.members.get(&id).ok_or_else(|| {
@@ -166,19 +203,12 @@ impl CardCursorLayout {
                     ItemSelectFocus as Focus, ItemSelectKind, ItemSelectPhase as Phase,
                 };
                 let state = window.publish();
-                // The list's point is live from its frame-in and follows the
-                // list as it enters; a deleted list has none.
-                if !matches!(state.phase, Phase::Entering | Phase::Active)
-                    || state.detail.is_some()
-                    || state.list_deleted
+                let exiting = state.phase == Phase::Exiting;
+                if state.detail.is_some()
+                    || !(exiting || matches!(state.phase, Phase::Entering | Phase::Active))
                 {
                     return Ok(None);
                 }
-                let list_clock = if state.phase == Phase::Entering {
-                    state.phase_clock()
-                } else {
-                    f32::MAX
-                };
                 let shop = state.kind == ItemSelectKind::Shop;
                 let base = if shop {
                     if state.subtype == 9 { 106 } else { 70 }
@@ -188,16 +218,53 @@ impl CardCursorLayout {
                     10
                 };
                 let entry = if shop { 72 } else { 12 };
+                let exit = if shop { 74 } else { 14 };
+                // The list keeps its point through its own exit, until it is
+                // destroyed; a deleted list's entry stops where it stood.
+                let list_pose = match state.list_exit() {
+                    Some((exit_clock, entry_pose)) => Some((entry_pose, Some(exit_clock))),
+                    None if state.list_deleted => None,
+                    None if exiting => Some((state.exit_entry(), Some(state.phase_clock()))),
+                    None if state.phase == Phase::Entering => Some((state.phase_clock(), None)),
+                    None => Some((f32::MAX, None)),
+                };
+                // A modal deleted by the frame-out keeps its point while its
+                // exit plays from where its entry stood.
+                let modal = |base: u16, exit: u16| -> io::Result<Option<Paf>> {
+                    if exiting && !self.alive(exit, state.phase_clock(), wide) {
+                        return Ok(None);
+                    }
+                    let mut plate = self.plate(base, base + 2, state.focus_clock(), wide)?;
+                    if exiting {
+                        self.replay(&mut plate, self.revise(exit, wide), state.phase_clock())?;
+                    }
+                    Ok(Some(plate))
+                };
                 match state.focus {
                     // The shop and present lists register objects 21..28.
-                    Focus::List if !state.rows.is_empty() => self.target(
-                        base,
-                        entry,
-                        list_clock,
-                        20 + state.cursor.saturating_sub(state.first).min(7),
-                        state.cursor as u32,
-                        wide,
-                    ),
+                    Focus::List if !state.rows.is_empty() => {
+                        let Some((entry_clock, exit_clock)) = list_pose else {
+                            return Ok(None);
+                        };
+                        if exit_clock.is_some_and(|clock| !self.alive(exit, clock, wide)) {
+                            return Ok(None);
+                        }
+                        let mut plate = self.plate(base, entry, entry_clock, wide)?;
+                        if let Some(clock) = exit_clock {
+                            self.replay(&mut plate, self.revise(exit, wide), clock)?;
+                        }
+                        Ok(Some((
+                            state.cursor as u32,
+                            self.object(
+                                &plate,
+                                base,
+                                20 + state.cursor.saturating_sub(state.first).min(7),
+                                wide,
+                                None,
+                            )?
+                            .float_target(),
+                        )))
+                    }
                     // The price-row anchor is copied when quantity opens.
                     Focus::Quantity => {
                         let list = self.plate(base, entry, f32::MAX, wide)?;
@@ -210,7 +277,9 @@ impl CardCursorLayout {
                                 None,
                             )?
                             .position;
-                        let count = self.plate(110, 112, state.focus_clock(), wide)?;
+                        let Some(count) = modal(110, 116)? else {
+                            return Ok(None);
+                        };
                         Ok(Some((
                             0x10000,
                             self.object(&count, 110, 3, wide, Some(anchor))?
@@ -228,14 +297,20 @@ impl CardCursorLayout {
                         } else {
                             42
                         };
-                        self.target(
-                            base,
-                            base + 2,
-                            state.focus_clock(),
-                            if state.confirm_yes { 6 } else { 7 },
+                        let Some(plate) = modal(base, base + 4)? else {
+                            return Ok(None);
+                        };
+                        Ok(Some((
                             (u32::from(base) << 16) | u32::from(!state.confirm_yes),
-                            wide,
-                        )
+                            self.object(
+                                &plate,
+                                base,
+                                if state.confirm_yes { 6 } else { 7 },
+                                wide,
+                                None,
+                            )?
+                            .float_target(),
+                        )))
                     }
                     _ => Ok(None),
                 }
@@ -247,11 +322,21 @@ impl CardCursorLayout {
                 let Some(state) = window.snapshot() else {
                     return Ok(None);
                 };
-                if state.phase != Phase::Active {
+                let exiting = state.phase == Phase::Exiting;
+                if state.phase != Phase::Active && !exiting {
                     return Ok(None);
                 }
                 if state.focus == Focus::List && !state.rows.is_empty() {
-                    let mut plate = self.plate(270, 272, f32::MAX, wide)?;
+                    // Deleted, the list keeps its point while its exit plays.
+                    if exiting && !self.alive(274, state.clock(), wide) {
+                        return Ok(None);
+                    }
+                    let entry = if exiting {
+                        state.exit_entry()
+                    } else {
+                        f32::MAX
+                    };
+                    let mut plate = self.plate(270, 272, entry, wide)?;
                     let row = if let Some(first) = state.scroll_from {
                         plate = self.get(self.revise(276, wide))?.clone();
                         self.replay(
@@ -263,37 +348,60 @@ impl CardCursorLayout {
                     } else {
                         state.cursor.saturating_sub(state.first)
                     };
+                    if exiting {
+                        self.replay(&mut plate, self.revise(274, wide), state.clock())?;
+                    }
                     return Ok(Some((
                         state.cursor as u32,
                         self.object(&plate, 270, 13 + row, wide, None)?
                             .float_target(),
                     )));
                 }
-                // The cursor heads for Yes/No as the ask window slides in.
+                // The cursor heads for Yes/No as the ask window slides in,
+                // and keeps it while a frame-out's exit plays.
                 if matches!(state.focus, Focus::TakeAsk | Focus::EndAsk) {
                     let base = if state.focus == Focus::TakeAsk {
                         288
                     } else {
                         294
                     };
-                    return self.target(
-                        base,
-                        base + 2,
-                        state.focus_clock(),
-                        if state.yes { 6 } else { 7 },
+                    if exiting && !self.alive(base + 4, state.clock(), wide) {
+                        return Ok(None);
+                    }
+                    let entry = if exiting {
+                        state.exit_entry()
+                    } else {
+                        state.focus_clock()
+                    };
+                    let mut plate = self.plate(base, base + 2, entry, wide)?;
+                    if exiting {
+                        self.replay(&mut plate, self.revise(base + 4, wide), state.clock())?;
+                    }
+                    return Ok(Some((
                         (u32::from(base) << 16) | u32::from(!state.yes),
-                        wide,
-                    );
+                        self.object(&plate, base, if state.yes { 6 } else { 7 }, wide, None)?
+                            .float_target(),
+                    )));
                 }
                 Ok(None)
             }
             WindowProcessState::Training(window) => {
                 use crate::message::training_window::TrainingPhase;
                 let state = window.snapshot();
-                if state.phase != TrainingPhase::Active {
+                let exiting = state.phase == TrainingPhase::Exiting;
+                if state.phase != TrainingPhase::Active && !exiting {
                     return Ok(None);
                 }
-                let mut plate = self.plate(320, 322, f32::MAX, wide)?;
+                // Deleted, the list keeps its point while its exit plays.
+                if exiting && !self.alive(324, state.phase_clock(), wide) {
+                    return Ok(None);
+                }
+                let entry = if exiting {
+                    state.exit_entry()
+                } else {
+                    f32::MAX
+                };
+                let mut plate = self.plate(320, 322, entry, wide)?;
                 let row = if let Some(first) = state.scroll_from {
                     plate = self.get(self.revise(326, wide))?.clone();
                     self.replay(
@@ -305,6 +413,9 @@ impl CardCursorLayout {
                 } else {
                     state.cursor.saturating_sub(state.first)
                 };
+                if exiting {
+                    self.replay(&mut plate, self.revise(324, wide), state.phase_clock())?;
+                }
                 Ok(Some((
                     state.cursor as u32,
                     self.object(&plate, 320, 40 + row, wide, None)?
@@ -314,9 +425,9 @@ impl CardCursorLayout {
             WindowProcessState::CampStyle(window) => {
                 if let Some(state) = &window.event_item_replacement {
                     use crate::message::event_item_replace::Phase;
-                    // The list's cursor is back on its stop while the last
-                    // question window plays its exit.
-                    if state.exiting || state.finished {
+                    // The lists keep the cursor's point on the End stop while
+                    // their exits play; once they are destroyed it has none.
+                    if state.finished {
                         return Ok(None);
                     }
                     return match state.phase {
@@ -367,14 +478,14 @@ impl CardCursorLayout {
                         ),
                     };
                 }
-                // All party panels share one owner. The leave prompt Yes
-                // deleted keeps the point while it exits; once it is gone
-                // the cursor has no point.
+                // All party panels share one owner. A deleted panel keeps
+                // the point while its exit plays; once it is gone the cursor
+                // has no point.
                 for card in window
                     .camp_cards()
                     .into_iter()
                     .flatten()
-                    .filter(|c| c.visible && (!c.exiting || c.prompt_held) && !c.cursor_only)
+                    .filter(|c| c.visible && !c.cursor_only)
                 {
                     let index = match (card.party_panel, card.party_focus) {
                         (Some(law::PartyPanel::CurrentParty), law::PartyFocus::CurrentParty) => {

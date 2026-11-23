@@ -128,6 +128,9 @@ pub struct MissionWindow {
     /// exit plays on from that pose.
     #[serde(default = "settled_entry_bits")]
     exit_entry_bits: u32,
+    /// The manager's calls on its cursor.
+    #[serde(default)]
+    pub cursor_calls: crate::cursor_orbit::CursorCalls,
 }
 impl Default for MissionWindow {
     fn default() -> Self {
@@ -156,6 +159,7 @@ impl Default for MissionWindow {
             pending_sounds: Vec::new(),
             pending_result: None,
             exit_entry_bits: settled_entry_bits(),
+            cursor_calls: crate::cursor_orbit::CursorCalls::default(),
         }
     }
 }
@@ -178,6 +182,7 @@ impl MissionWindow {
             8 => self.suspended = true,
             9 => self.suspended = false,
             11 if matches!(self.phase, MissionPhase::Waiting | MissionPhase::Finished) => {
+                self.cursor_calls.create();
                 self.pending_sounds.push(15);
                 self.phase = MissionPhase::Entering;
                 self.clock_bits = 0;
@@ -214,6 +219,7 @@ impl MissionWindow {
             };
             self.phase = MissionPhase::Exiting;
             self.clock_bits = 0;
+            self.cursor_calls.delete();
         }
     }
     fn open_focus(&mut self, focus: MissionFocus) {

@@ -1491,17 +1491,28 @@ impl WindowRuntime {
                     });
                     self.card_cursors.len() - 1
                 });
+            let wide = self.session_widescreen;
+            run_card_cursor_calls(
+                &mut self.card_cursors[index].cursor,
+                card_cursor_calls(&process.state),
+                sync,
+                |id| layout.hand_duration(id, wide),
+            );
             let held_row = match &process.state {
+                // The held underline is the list's: it stays through the
+                // list's exit until the list is destroyed.
                 WindowProcessState::ItemSelect(window)
-                    if matches!(
+                    if (matches!(
                         window.phase,
                         item_select_window::ItemSelectPhase::Entering
                             | item_select_window::ItemSelectPhase::Active
-                    ) && matches!(
-                        window.focus,
-                        item_select_window::ItemSelectFocus::Quantity
-                            | item_select_window::ItemSelectFocus::Confirm
-                    ) && !window.rows.is_empty() =>
+                    ) || layout.item_list_exiting(window, self.session_widescreen))
+                        && matches!(
+                            window.focus,
+                            item_select_window::ItemSelectFocus::Quantity
+                                | item_select_window::ItemSelectFocus::Confirm
+                        )
+                        && !window.rows.is_empty() =>
                 {
                     Some(
                         window
@@ -2939,9 +2950,41 @@ fn auto_confirm_due(process: &WindowProcess, after: u32) -> bool {
     }
 }
 
+/// The calls a window's manager has made on its cursor.
+fn card_cursor_calls(state: &WindowProcessState) -> crate::cursor_orbit::CursorCalls {
+    match state {
+        WindowProcessState::ItemSelect(window) => window.cursor_calls,
+        WindowProcessState::Mission(window) => window.cursor_calls,
+        WindowProcessState::Training(window) => window.cursor_calls,
+        WindowProcessState::CampStyle(window) => window.cursor_calls,
+        _ => crate::cursor_orbit::CursorCalls::default(),
+    }
+}
+
+/// A newly made cursor starts fresh, with no position, orbit or point; the
+/// manager's deletions then play on its hand.
+fn run_card_cursor_calls(
+    cursor: &mut crate::cursor_orbit::CampCursor,
+    calls: crate::cursor_orbit::CursorCalls,
+    sync: f32,
+    duration: impl Fn(u16) -> Option<u16> + Copy,
+) {
+    if calls.made != cursor.hand.taken().made {
+        *cursor = crate::cursor_orbit::CampCursor::default();
+        cursor.hand = crate::cursor_orbit::CursorHand::created(calls.made);
+    }
+    if calls.made != 0 {
+        cursor.hand.run_calls(calls, sync, duration);
+    }
+}
+
 #[cfg(test)]
 #[path = "../../tests/unit/message/window_manager/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../../tests/unit/message/window_manager/card_cursor_hand_tests.rs"]
+mod card_cursor_hand_tests;
 
 #[cfg(test)]
 #[path = "../../tests/unit/message/window_manager/message_box_display_tests.rs"]

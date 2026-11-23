@@ -685,6 +685,9 @@ pub struct ItemSelectWindow {
     list_exit_bits: Option<u32>,
     #[serde(default = "settled_entry_bits")]
     list_exit_entry_bits: u32,
+    /// The manager's calls on its cursor.
+    #[serde(default)]
+    pub cursor_calls: crate::cursor_orbit::CursorCalls,
 }
 
 /// The warning window's setup, entry and exit PAFs.
@@ -767,11 +770,18 @@ impl Default for ItemSelectWindow {
             list_deleted: false,
             list_exit_bits: None,
             list_exit_entry_bits: settled_entry_bits(),
+            cursor_calls: crate::cursor_orbit::CursorCalls::default(),
         }
     }
 }
 
 impl ItemSelectWindow {
+    /// The list has been deleted before the frame-out.
+    #[must_use]
+    pub const fn list_deleted(&self) -> bool {
+        self.list_deleted
+    }
+
     #[must_use]
     pub const fn kind(&self) -> ItemSelectKind {
         ItemSelectKind::from_subtype(self.subtype)
@@ -851,6 +861,7 @@ impl ItemSelectWindow {
         self.list_exit_bits = None;
         if self.phase == ItemSelectPhase::Entering {
             self.frame_in_sinfo();
+            self.cursor_calls.create();
         }
     }
 
@@ -891,6 +902,8 @@ impl ItemSelectWindow {
                         self.phase = ItemSelectPhase::Entering;
                         self.phase_clock_bits = 0.0f32.to_bits();
                         self.frame_in_sinfo();
+                        // The frame-in makes the windows and their cursor.
+                        self.cursor_calls.create();
                     }
                 }
             }
@@ -1938,6 +1951,7 @@ impl ItemSelectWindow {
         };
         self.phase = ItemSelectPhase::Exiting;
         self.phase_clock_bits = 0.0f32.to_bits();
+        self.cursor_calls.delete();
         if self.result == RESULT_IDLE {
             self.result = RESULT_END;
         }
