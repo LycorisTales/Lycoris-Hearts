@@ -5671,12 +5671,18 @@ pub fn compose_presented_with_name_asset(
         .iter()
         .flat_map(|window| {
             [
-                window
-                    .detail_exit_older
-                    .map(|detail| ((detail.item, f32::MAX, Some(detail.clock())), detail.serial)),
-                window
-                    .detail_exit
-                    .map(|detail| ((detail.item, f32::MAX, Some(detail.clock())), detail.serial)),
+                window.detail_exit_older.map(|detail| {
+                    (
+                        (detail.item, detail.entry(), Some(detail.clock())),
+                        detail.serial,
+                    )
+                }),
+                window.detail_exit.map(|detail| {
+                    (
+                        (detail.item, detail.entry(), Some(detail.clock())),
+                        detail.serial,
+                    )
+                }),
                 window
                     .detail
                     .map(|detail| ((detail.item, detail.clock(), None), detail.serial)),
