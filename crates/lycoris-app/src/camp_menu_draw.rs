@@ -327,6 +327,9 @@ pub(crate) fn status_card_object(
 /// meantime follows at [`CAMP_ITEMS_REOPEN_SEQUENCE`].
 pub(crate) const CAMP_RETURN_SEQUENCE: u32 = 0x1B000;
 pub(crate) const CAMP_ITEMS_REOPEN_SEQUENCE: u32 = 0x1B800;
+/// Money and VP follow the status controller and cards in their ranges.
+const CAMP_MONEY_SEQUENCE: u32 = 0x18E00;
+const CAMP_RETURN_MONEY_SEQUENCE: u32 = 0x1B700;
 
 pub(crate) fn emit_source_member(
     items: &mut Vec<OverlayItem>,
@@ -904,6 +907,13 @@ fn draw_pages(
     }
 
     if let Some((entry_clock, exit_clock)) = party_list_clocks(menu) {
+        // The party list makes money and VP after the status controller and
+        // the cards, so they draw over those where depths tie.
+        let mut late = if menu.items_closing.is_some() {
+            CAMP_RETURN_MONEY_SEQUENCE
+        } else {
+            CAMP_MONEY_SEQUENCE
+        };
         draw_vp_money(
             items,
             images,
@@ -912,7 +922,7 @@ fn draw_pages(
             mode,
             entry_clock,
             exit_clock,
-            &mut sequence,
+            &mut late,
             diagnostics,
         )?;
     }
