@@ -2748,7 +2748,17 @@ pub fn draw_item_select_pooled(
                 replay_paf_animation(&mut switch, animation, switch_clock);
             }
             let offset = page.setup_offset(revise(item_select::SHOP_SINFO_SWITCH_PAF), widescreen);
+            // Object 1 only marks where the change icon goes: the PAF leaves it
+            // hidden, so it draws no still copy under the moving icon.
+            let authored = switch.evaluate(0.0, [0, 0]);
             for object in 1..=primitives(&switch).len() {
+                if authored
+                    .primitives
+                    .get(object - 1)
+                    .is_some_and(|primitive| primitive.hidden(paf::SEED_ATTRIBUTE))
+                {
+                    continue;
+                }
                 draw_select_primitive(items, images, page, &switch, object, offset, &mut seq)?;
             }
             let (icon_setup, icon_loop) = item_select::SHOP_SINFO_ICON_PAFS;
@@ -2765,7 +2775,15 @@ pub fn draw_item_select_pooled(
                     anchor.position[0].saturating_add(offset[0]),
                     anchor.position[1].saturating_add(offset[1]),
                 ];
+                let authored = icon.evaluate(0.0, [0, 0]);
                 for object in 1..=primitives(&icon).len() {
+                    if authored
+                        .primitives
+                        .get(object - 1)
+                        .is_some_and(|primitive| primitive.hidden(paf::SEED_ATTRIBUTE))
+                    {
+                        continue;
+                    }
                     draw_select_primitive(items, images, page, &icon, object, translate, &mut seq)?;
                 }
             }
