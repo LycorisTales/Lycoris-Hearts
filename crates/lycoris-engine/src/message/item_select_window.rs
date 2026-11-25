@@ -453,6 +453,9 @@ pub struct ItemSelectSnapshot {
     /// After a held scroll, the list's settle clock once its exit has ended.
     #[serde(default)]
     exit_settle_bits: Option<u32>,
+    /// The shop list's scroll hand.
+    #[serde(default)]
+    pub scroll_hand: Option<crate::world::camp_equipment::EquipmentScrollHand>,
 }
 
 impl ItemSelectSnapshot {
@@ -688,6 +691,9 @@ pub struct ItemSelectWindow {
     /// The lengths of [`SCROLL_PAF_IDS`], read from the camp PAF archive.
     #[serde(default)]
     scroll_paf_frames: [Option<u16>; 8],
+    /// The shop list's scroll hand: it slides to the cursor's row.
+    #[serde(default)]
+    scroll_hand: crate::world::camp_equipment::EquipmentScrollHand,
     /// Where the list's entry stood when the frame-out deleted it.
     #[serde(default = "settled_entry_bits")]
     exit_entry_bits: u32,
@@ -729,6 +735,7 @@ pub const SHOP_PURCHASE_WARNING_PACKET: u16 = 43;
 impl Default for ItemSelectWindow {
     fn default() -> Self {
         Self {
+            scroll_hand: Default::default(),
             shown: true,
             suspended: false,
             subtype: 0,
@@ -854,6 +861,7 @@ impl ItemSelectWindow {
         self.phase_clock_bits = 0.0f32.to_bits();
         self.focus_clock_bits = 0.0f32.to_bits();
         self.focus = ItemSelectFocus::List;
+        self.scroll_hand = Default::default();
         self.outgoing_focus = None;
         self.outgoing_values = None;
         self.outgoing_focus_clock_bits = 0.0f32.to_bits();
@@ -1076,6 +1084,18 @@ impl ItemSelectWindow {
             self.warning_exit_bits = None;
         }
         self.advance_scroll(sync);
+        if self.kind() == ItemSelectKind::Shop {
+            // The hand shows while the list has the focus, and slides in only
+            // while the list's own PAFs are still.
+            let count = u8::try_from(self.rows.len()).unwrap_or(u8::MAX);
+            let selected = u8::try_from(self.cursor).unwrap_or(u8::MAX);
+            let working = self.phase == ItemSelectPhase::Active
+                && self.focus == ItemSelectFocus::List
+                && !self.list_deleted;
+            let moving = self.scroll_pending || self.scroll_paf != 0;
+            self.scroll_hand
+                .tick(count, selected, moving, working, sync.max(0.0));
+        }
         // The cursor ends a waiting scroll once the list's PAFs stop, then
         // takes this Run's push. A frame-out's exit keeps the list moving.
         if self.scroll_pending && !self.list_animating() {
@@ -2287,6 +2307,7 @@ impl ItemSelectWindow {
                 && !self.list_deleted
                 && !self.list_alive_in_exit(),
             exit_settle_bits: self.exit_scroll_end().map(f32::to_bits),
+            scroll_hand: (self.kind() == ItemSelectKind::Shop).then_some(self.scroll_hand),
         }
     }
 }

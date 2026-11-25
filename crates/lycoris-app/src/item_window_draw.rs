@@ -2006,6 +2006,9 @@ pub fn draw_item_select_pooled(
     {
         draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
     }
+    if list_shown && let Some(hand) = state.scroll_hand.as_ref() {
+        draw_list_scroll_hand(items, images, page, &setup, hand, shift, &mut seq)?;
+    }
     let headings: Vec<(usize, u16)> = if !list_shown {
         Vec::new()
     } else if shop {
@@ -3718,6 +3721,64 @@ fn draw_shop_param(
         }
     }
     Ok(())
+}
+
+/// A list's scroll hand: PAF 364, with 360/362 replayed while it moves,
+/// placed 10 left of the list window's right edge and level with its first
+/// row; the first row's quarter height lifts it.
+fn draw_list_scroll_hand(
+    items: &mut Vec<OverlayItem>,
+    images: &mut Vec<OverlayImage>,
+    page: &CampCardPage,
+    list: &paf::Paf,
+    state: &lycoris_engine::world::camp_equipment::EquipmentScrollHand,
+    shift: [i16; 2],
+    seq: &mut u32,
+) -> io::Result<()> {
+    let x = f32::from_bits(state.x_bits);
+    if x == -42.0 {
+        return Ok(());
+    }
+    let (Some(base), Some(cursor)) = (page.member(364), page.member(2)) else {
+        return Ok(());
+    };
+    let mut hand = base.clone();
+    if state.animation != 4
+        && let Some(animation) = page.member(360 + u16::from(state.animation))
+    {
+        replay_paf_animation(&mut hand, animation, f32::from_bits(state.clock_bits) % 4.0);
+    }
+    let list_prims = primitives(list);
+    let (Some(window), Some(first)) = (list_prims.get(1), list_prims.get(11)) else {
+        return Ok(());
+    };
+    let position = [
+        (f32::from(window.position[0]) + f32::from(window.size[0]) * window.scale[0] - 10.0 + x)
+            .trunc() as i16,
+        (f32::from(first.position[1])
+            - (((f32::from(first.size[1]) * first.scale[1]) as i32) >> 2) as f32
+            + f32::from_bits(state.y_bits))
+        .trunc() as i16,
+    ];
+    // The hand takes the window cursor's alpha, as the equipment hand does.
+    let alpha = cursor
+        .evaluate(0.0, [0, 0])
+        .primitives
+        .first()
+        .and_then(|primitive| primitive.colours)
+        .map_or(0x8000_0000, |colours| colours[0] & 0xff00_0000);
+    let mut pool = hand.evaluate(0.0, [0, 0]);
+    let Some(sprite) = pool.primitives.get_mut(1) else {
+        return Ok(());
+    };
+    sprite.position = Some(position);
+    if let Some(colours) = sprite.colours.as_mut() {
+        for colour in colours {
+            *colour = (*colour & 0x00ff_ffff) | alpha;
+        }
+    }
+    sprite.depth = Some(window.depth + 2);
+    draw_select_primitive(items, images, page, &pool.snapshot(), 2, shift, seq)
 }
 
 pub(crate) fn draw_select_primitive(

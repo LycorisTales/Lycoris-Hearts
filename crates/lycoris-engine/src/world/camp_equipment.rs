@@ -52,7 +52,7 @@ impl EquipmentScrollHand {
             self.paused = false;
         }
     }
-    pub(super) fn tick(
+    pub(crate) fn tick(
         &mut self,
         count: u8,
         selected: u8,
@@ -117,7 +117,7 @@ impl EquipmentScrollHand {
         self.x_bits = x.to_bits();
         self.y_bits = y.to_bits();
     }
-    pub(super) fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+    pub(crate) fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
         for value in [
             self.x_bits,
             self.y_bits,
