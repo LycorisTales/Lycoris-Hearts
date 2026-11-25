@@ -2427,6 +2427,7 @@ impl World {
                             audio_pushed: false,
                         };
                         self.game_mode.environment = Some(environment);
+                        self.push_scene_lights_off();
                         self.map.world_clock.selected = 0;
                         self.map.animation.set_halt(
                             super::map_animation::HALT_SCENE_ENVIRONMENT,
@@ -2542,6 +2543,7 @@ impl World {
                         }
                     }
                     if let Some(mut environment) = self.game_mode.environment.take() {
+                        self.pop_scene_lights(false);
                         if environment.audio_pushed {
                             self.push_audio_request(super::audio::AudioRequestKind::SeStack {
                                 pushed: false,

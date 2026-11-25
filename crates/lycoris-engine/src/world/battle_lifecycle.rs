@@ -157,6 +157,7 @@ impl World {
                 self.battle.scene_environment = None;
                 self.battle.scene_environment_colour = None;
                 self.battle.scene_time_flag = 0;
+                self.pop_scene_lights(true);
                 return;
             }
             SaveEnvironment::BattleCharacters => {

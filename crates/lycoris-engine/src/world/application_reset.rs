@@ -336,6 +336,7 @@ impl World {
                 // restoring store, so the saved clock is dropped.
                 self.clock_environment.scripts_halted = false;
                 self.map.world_clock.saved = None;
+                self.pop_scene_lights(true);
                 // Running task 2 writes only the first field row's flags; a
                 // released row stays at status 8.
                 if let Some(row) = self
