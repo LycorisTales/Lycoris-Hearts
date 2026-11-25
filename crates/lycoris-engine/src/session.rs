@@ -6108,7 +6108,7 @@ impl PlaybackSession {
                             );
                         }
                         // The movie manager stops a skippable movie on the
-                        // repeat word (& 0x6008), not the held one.
+                        // repeat word's Start, not the held one.
                         input.buttons |= window_repeat;
                     }
                     self.world.warp_axis = self
