@@ -15,6 +15,7 @@ fn state() -> FeedState {
         actors: vec![[1, 120, -40, 0]],
         landscape: vec![[0, 0, 0]],
         battle: Vec::new(),
+        camera: Some([1000, 0, 0, 1000]),
     }
 }
 
@@ -27,11 +28,13 @@ fn changes_list_only_what_moved() {
     after.records[46][0x10] = 0x10;
     after.person_maps[33] = 658;
     after.clock = 101;
+    after.camera = Some([0, -1000, 1000, 0]);
     let changes = after.changes_since(&before).unwrap();
     let object = changes.as_object().unwrap();
     assert_eq!(object["flags"], json!({ "31": 1 << 21 }));
     assert_eq!(object["person_maps"], json!({ "33": 658 }));
     assert_eq!(object["clock"], json!(101));
+    assert_eq!(object["camera"], json!([0, -1000, 1000, 0]));
     assert!(object["records"]["46"].as_str().unwrap()[0x20..0x22] == *"10");
     assert!(!object.contains_key("values") && !object.contains_key("inventory"));
 }

@@ -74,6 +74,9 @@ pub struct FeedState {
     /// enemy variant, team, HP, max HP and a mark (1 the controlled
     /// character, 2 their target).
     pub battle: Vec<[i32; 6]>,
+    /// The field camera's screen-right and forward axes on the ground, each
+    /// as `x, z` of a unit vector times 1000; `None` before a camera frame.
+    pub camera: Option<[i32; 4]>,
 }
 
 impl FeedState {
@@ -224,6 +227,20 @@ impl FeedState {
                     .collect()
             })
             .unwrap_or_default();
+        let camera = world.camera_system.frame.and_then(|frame| {
+            let ground = |column: usize| {
+                let [x, z] = [frame.world[0][column], frame.world[2][column]];
+                let length = x.hypot(z);
+                (length > 1e-3).then(|| {
+                    [
+                        (x / length * 1000.0).round() as i32,
+                        (z / length * 1000.0).round() as i32,
+                    ]
+                })
+            };
+            let [right, forward] = [ground(0)?, ground(2)?];
+            Some([right[0], right[1], forward[0], forward[1]])
+        });
         let interpreter = session.interpreter();
         Some(Self {
             flags: interpreter.flags.words().to_vec(),
@@ -239,6 +256,7 @@ impl FeedState {
             actors,
             landscape,
             battle,
+            camera,
         })
     }
 
@@ -258,6 +276,7 @@ impl FeedState {
             "actors": self.actors,
             "landscape": self.landscape,
             "battle": self.battle,
+            "camera": self.camera,
         })
     }
 
@@ -315,6 +334,9 @@ impl FeedState {
         }
         if before.battle != self.battle {
             changes.insert("battle".into(), json!(self.battle));
+        }
+        if before.camera != self.camera {
+            changes.insert("camera".into(), json!(self.camera));
         }
         (!changes.is_empty()).then_some(Value::Object(changes))
     }

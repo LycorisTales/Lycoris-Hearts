@@ -119,6 +119,7 @@ All numbers are integers. Character numbers index `records`, `person_maps` and
 | `actors` | `[[character, x, z, enemy]]` | Characters drawn on the current map, at world `x, z` (rounded); `enemy` is 1 for a field enemy (gone once beaten), else 0 |
 | `landscape` | `[[flags, x, z]]` | The current map's landscape groups in file order, as the field holds them now: the group's flags (bit `0x8000` set: switched off) and its origin `x, z` |
 | `battle` | `[[character, variant, team, hp, max, mark]]` | The battle's fighters, empty outside battle. `variant` is the enemy variant; fighters on the controlled character's `team` are allies; `mark` is 1 for the controlled character, 2 for their target, else 0. A fighter not set up yet shows the HP setup will give it |
+| `camera` | `[right_x, right_z, forward_x, forward_z]` or `null` | The field camera's axes on the ground: the direction that points right on screen and the one it looks along (up on screen for a map seen from above), each a unit vector times 1000. `null` before the first camera frame |
 
 Known record bytes:
 
