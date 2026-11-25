@@ -144,6 +144,10 @@ pub struct BattleCharacter {
     /// Only the standard parameter set owns HP mutations. Base and shot sets
     /// expose constant 1 HP/max/live getters, and their HP setters are stubs.
     pub hp_writable: bool,
+    /// Set when a survival roll leaves 1 HP; the next Standard Process shows
+    /// the cure sparkle and number, then clears it.
+    #[serde(default)]
+    pub endured_pending: bool,
     pub damage_stats: DamageStats,
     /// A shot captures its creator's canonical status parameter. None identifies
     /// this actor's own standard status (or the base dummy).
@@ -222,6 +226,7 @@ impl BattleCharacter {
             hp: parameters.hp.min(parameters.hp_max),
             hp_max: parameters.hp_max,
             hp_writable: true,
+            endured_pending: false,
             damage_stats: parameters.damage,
             status_reference: None,
             volty: VoltyGauge {
@@ -357,6 +362,7 @@ impl BattleCharacter {
         {
             self.hp = 1.min(self.hp_max);
             result.endured = true;
+            self.endured_pending = true;
         }
         if self.hp == 0 {
             result.died = true;
