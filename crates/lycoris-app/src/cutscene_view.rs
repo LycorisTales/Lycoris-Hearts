@@ -759,6 +759,12 @@ impl PlaybackRuntime {
             .map_err(|error| error.to_string())
     }
 
+    pub fn set_confirm_swapped(&self, swapped: bool) -> Result<(), String> {
+        self.simulation
+            .set_confirm_swapped(swapped)
+            .map_err(|error| error.to_string())
+    }
+
     /// A verification pad schedule the simulation applies at exact Runs.
     pub fn set_scripted_pad(&self, schedule: Vec<(u64, u16, [u8; 4])>) -> Result<(), String> {
         self.simulation

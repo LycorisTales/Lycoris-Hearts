@@ -87,6 +87,7 @@ pub enum SettingId {
     AlternateAudioSource,
     ControllerDevice,
     BackgroundInput,
+    ConfirmButton,
     ControlBindings,
     Vibration,
     DualSenseFeedback,
@@ -108,7 +109,7 @@ pub enum SettingId {
 }
 
 impl SettingId {
-    pub const ALL: [Self; 39] = [
+    pub const ALL: [Self; 40] = [
         Self::AspectRatio,
         Self::KeepEventsFramed,
         Self::MovieAspect,
@@ -130,6 +131,7 @@ impl SettingId {
         Self::AlternateAudioSource,
         Self::ControllerDevice,
         Self::BackgroundInput,
+        Self::ConfirmButton,
         Self::ControlBindings,
         Self::Vibration,
         Self::DualSenseFeedback,
@@ -173,6 +175,7 @@ impl SettingId {
             Self::AlternateAudioSource => "sound.alternate_source",
             Self::ControllerDevice => "controls.device",
             Self::BackgroundInput => "controls.background_input",
+            Self::ConfirmButton => "controls.confirm_button",
             Self::ControlBindings => "controls.bindings",
             Self::Vibration => "controls.vibration",
             Self::DualSenseFeedback => "controls.dualsense_feedback",
@@ -217,6 +220,7 @@ impl SettingId {
             | Self::AlternateAudioSource => SettingsTab::Sound,
             Self::ControllerDevice
             | Self::BackgroundInput
+            | Self::ConfirmButton
             | Self::ControlBindings
             | Self::Vibration
             | Self::DualSenseFeedback
@@ -1588,6 +1592,7 @@ fn copy_setting(id: SettingId, source: &SettingsBundle, target: &mut SettingsBun
                 source.app.audio.alternate_voice_source.clone()
         }
         SettingId::BackgroundInput => target.game.background_input = source.game.background_input,
+        SettingId::ConfirmButton => target.game.confirm_swapped = source.game.confirm_swapped,
         SettingId::ControllerDevice => {
             target.game.selected_device = source.game.selected_device.clone();
             target.game.controls_initialized = source.game.controls_initialized;

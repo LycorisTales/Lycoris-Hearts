@@ -1,5 +1,5 @@
 use crate::flags::EventFlags;
-use crate::pad::{CIRCLE, CROSS, DOWN, LEFT, RIGHT, SQUARE, UP};
+use crate::pad::{DOWN, LEFT, RIGHT, SQUARE, UP, cancel_button, confirm_button};
 use crate::world::game_mode::CampSound;
 
 const SLOT_FIRST_FLAG: u32 = 1715;
@@ -734,7 +734,7 @@ impl LinkState {
             // window; directions/Start alone are silent.
             (pressed & 0xef0f != 0).then_some(CampSound::Ok)
         } else if matches!(stage, LinkStage::Navi | LinkStage::List | LinkStage::Rank) {
-            if pressed & CROSS != 0 {
+            if pressed & confirm_button() != 0 {
                 Some(
                     if stage == LinkStage::List && self.stage == LinkStage::List {
                         CampSound::Warning
@@ -742,7 +742,7 @@ impl LinkState {
                         CampSound::Ok
                     },
                 )
-            } else if pressed & CIRCLE != 0 {
+            } else if pressed & cancel_button() != 0 {
                 Some(CampSound::Cancel)
             } else if pressed & SQUARE != 0 && stage != LinkStage::Rank {
                 if guarded {
@@ -835,7 +835,7 @@ impl LinkState {
         repeat: u16,
         flags: &EventFlags,
     ) -> Result<LinkAction, LinkGap> {
-        if pressed & CROSS != 0 {
+        if pressed & confirm_button() != 0 {
             self.list_rows = Self::available_ids(flags);
             self.list_equipped_id = Self::slot_id(flags, self.slot).unwrap_or(0);
             self.list_cursor = initial_list_cursor(&self.list_rows, self.list_equipped_id);
@@ -844,7 +844,7 @@ impl LinkState {
             self.play_navi_work(NAVI_IDLE_PAF);
 
             self.show_rank(flags, self.list_hover_id());
-        } else if pressed & CIRCLE != 0 {
+        } else if pressed & cancel_button() != 0 {
             self.stage = LinkStage::Returning;
             return Ok(LinkAction::NaviClosed);
         } else if pressed & SQUARE != 0 {
@@ -881,7 +881,7 @@ impl LinkState {
         repeat: u16,
         flags: &EventFlags,
     ) -> Result<LinkAction, LinkGap> {
-        if pressed & CROSS != 0 {
+        if pressed & confirm_button() != 0 {
             let result = self.list_rows.get(usize::from(self.list_cursor)).copied();
             match result {
                 // On userdata 11 with captured equipped ID zero, the window
@@ -898,7 +898,7 @@ impl LinkState {
                     self.stage = LinkStage::ListResult;
                 }
             }
-        } else if pressed & CIRCLE != 0 {
+        } else if pressed & cancel_button() != 0 {
             self.list_result = -1;
             self.stage = LinkStage::ListResult;
         } else if pressed & SQUARE != 0 {
@@ -928,7 +928,7 @@ impl LinkState {
     }
 
     fn run_rank(&mut self, pressed: u16, repeat: u16, party: u8) -> Result<LinkAction, LinkGap> {
-        if pressed & CROSS != 0 {
+        if pressed & confirm_button() != 0 {
             if let Some(selected) = self.selected_rank.take() {
                 // The selected row slides back, whichever row was hovered.
                 self.play_rank_row(RANK_ROW_DESELECT_PAF, selected);
@@ -954,7 +954,7 @@ impl LinkState {
                 self.selected_rank = Some(self.rank_cursor);
                 self.play_rank_row(RANK_ROW_SELECT_PAF, self.rank_cursor);
             }
-        } else if pressed & CIRCLE != 0 {
+        } else if pressed & cancel_button() != 0 {
             if let Some(selected) = self.selected_rank.take() {
                 self.play_rank_row(RANK_ROW_DESELECT_PAF, selected);
             } else {

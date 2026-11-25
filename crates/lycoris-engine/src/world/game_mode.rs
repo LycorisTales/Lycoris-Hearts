@@ -1699,12 +1699,20 @@ pub struct CampCtrlInfo {
     clock_bits: u32,
 
     exit_bits: Option<u32>,
+    /// Circle confirmed when the bar opened ([`crate::pad::circle_confirms`]);
+    /// its prompts show the buttons so.
+    #[serde(default)]
+    circle_confirms: bool,
 }
 
 impl CampCtrlInfo {
     #[must_use]
     pub fn clock(&self) -> f32 {
         f32::from_bits(self.clock_bits)
+    }
+    #[must_use]
+    pub fn circle_confirms(&self) -> bool {
+        self.circle_confirms
     }
     #[must_use]
     pub fn exit_clock(&self) -> Option<f32> {
@@ -2224,6 +2232,7 @@ impl CampMenu {
                 self.ctrl_info = Some(CampCtrlInfo {
                     clock_bits: 0.0f32.to_bits(),
                     exit_bits: None,
+                    circle_confirms: crate::pad::circle_confirms(),
                 });
             }
             self.idle_clock_bits = f32::MAX.to_bits();

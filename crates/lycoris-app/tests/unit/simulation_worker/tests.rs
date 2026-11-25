@@ -307,6 +307,7 @@ fn preparing_worker_with_payload(
         window_capture_holds: VecDeque::new(),
         window_capture_fast_forward_lead: None,
         scripted_pad: Vec::new(),
+        confirm_swapped: false,
         awaiting_capture: None,
         capture_hold_started: None,
         capture_holds_released: 0,

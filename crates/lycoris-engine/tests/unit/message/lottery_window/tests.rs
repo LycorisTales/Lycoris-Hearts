@@ -60,16 +60,16 @@ fn new_press_cross_reveals_a_settled_card() {
     let mut window = LotteryWindow::default();
     assert!(window.send(11));
     assert!(window.start(false, &mut random).played);
-    window.run_with_cross(1.0, None, true, &mut random);
+    window.run_with_confirm(1.0, None, true, &mut random);
     assert_eq!(
         (window.phase, window.revealed),
         (LotteryPhase::Entering, 0),
         "no read while the card moves"
     );
-    window.run_with_cross(11.0, None, false, &mut random);
+    window.run_with_confirm(11.0, None, false, &mut random);
     assert_eq!(window.phase, LotteryPhase::Active);
     assert_eq!(
-        window.run_with_cross(1.0, None, true, &mut random).sound,
+        window.run_with_confirm(1.0, None, true, &mut random).sound,
         Some(LotterySound::Reveal)
     );
     assert_eq!(window.revealed, 1);

@@ -3343,6 +3343,10 @@ pub struct World {
     /// the camera's own window, across and down ([`World::set_view_extent`]).
     /// Checkpoints leave it with the live host session.
     pub(crate) view_extent: [f32; 2],
+    /// Host choice, not game state: Circle confirms and Cross cancels in
+    /// windows and menus ([`World::set_confirm_swapped`]). Checkpoints leave
+    /// it with the live host session.
+    pub(crate) confirm_swapped: bool,
     pub application: application::ApplicationTasks,
     pub game_mode: game_mode::GameMode,
     pub(crate) camp_cursor_layout: Option<Arc<camp_cursor_layout::CampCursorLayout>>,
@@ -3810,6 +3814,7 @@ impl World {
             camp_save: false,
             global_friend_exp: None,
             view_extent: [1.0; 2],
+            confirm_swapped: false,
             application: application::ApplicationTasks::default(),
             game_mode: game_mode::GameMode::default(),
             camp_technique_costs: std::collections::BTreeMap::new(),

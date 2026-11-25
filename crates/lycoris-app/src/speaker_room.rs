@@ -41,8 +41,8 @@ const FLAU_NODE: usize = 1;
 /// the window shadow (16) stay.
 const TEXT_NODES: [(usize, u32); 1] = [(0, 20)];
 /// The prompt panels' sheet (FPS segment 15, 256x128): `× = back` and
-/// `○ = pick a speaker`, the Japanese release's buttons. The menu confirms
-/// with × and backs out with ○, so the two glyphs trade places (same-size
+/// `○ = pick a speaker`, the Japanese release's buttons. While the menus
+/// confirm with × and back out with ○ the two glyphs trade places (same-size
 /// boxes on the sheet's plain ground).
 const PROMPT_SEGMENT: usize = 15;
 const PROMPT_SIZE: [u32; 2] = [256, 128];
@@ -94,9 +94,11 @@ const BACKGROUND: wgpu::Color = wgpu::Color {
 
 pub(crate) struct SpeakerRoom {
     package: Arc<Vec<u8>>,
-    /// The package's pixels with the prompts' × and ○ swapped and the
-    /// selector spike taken off the shadow card.
+    /// The package's pixels with the prompts' × and ○ swapped while × confirms
+    /// and the selector spike taken off the shadow card.
     materials: crate::materials::PreparedMaterials,
+    /// Whether `materials` has the prompts' × and ○ swapped.
+    prompts_traded: bool,
     /// A second copy of the package that draws only the selector spike.
     pointer: Arc<Vec<u8>>,
     pointer_hidden: Vec<(usize, u32)>,
@@ -187,6 +189,15 @@ fn mask_spike(package: &[u8], inside: bool) -> io::Result<Vec<u8>> {
     Ok(copy)
 }
 
+/// Trade the prompt sheet's × and ○.
+fn trade_prompts(materials: &mut crate::materials::PreparedMaterials) {
+    materials.edit_images(|segment, _, image| {
+        if segment == PROMPT_SEGMENT && image.dimensions == PROMPT_SIZE {
+            swap_boxes(image, PROMPT_SWAP, PROMPT_BOX);
+        }
+    });
+}
+
 /// Trade two same-size boxes of a decoded sheet.
 fn swap_boxes(image: &mut RgbaImage, at: [[u32; 2]; 2], size: [u32; 2]) {
     let width = image.dimensions[0] as usize;
@@ -210,11 +221,10 @@ impl SpeakerRoom {
             crate::materials::PredecodeLimits::default(),
             || false,
         )?;
-        materials.edit_images(|segment, _, image| {
-            if segment == PROMPT_SEGMENT && image.dimensions == PROMPT_SIZE {
-                swap_boxes(image, PROMPT_SWAP, PROMPT_BOX);
-            }
-        });
+        let prompts_traded = !lycoris_engine::pad::circle_confirms();
+        if prompts_traded {
+            trade_prompts(&mut materials);
+        }
         let segments = chain::segments(&package, NODE_LIMIT)?;
         let tree_segment = segments
             .iter()
@@ -249,6 +259,7 @@ impl SpeakerRoom {
         Ok(Self {
             package,
             materials,
+            prompts_traded,
             pointer,
             pointer_hidden,
             shadow,
@@ -287,6 +298,13 @@ impl SpeakerRoom {
         flau: [f32; 2],
         focus: Option<(usize, bool)>,
     ) -> io::Result<&OverlayImage> {
+        // The Confirm Button setting can change while the room is loaded.
+        if self.prompts_traded == lycoris_engine::pad::circle_confirms() {
+            trade_prompts(&mut self.materials);
+            self.prompts_traded = !self.prompts_traded;
+            self.view = None;
+            self.image = None;
+        }
         let key = (angles, flau.map(f32::to_bits), focus);
         if self.shown != Some(key) || self.image.is_none() {
             self.image = None;

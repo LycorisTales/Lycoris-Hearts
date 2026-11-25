@@ -811,10 +811,10 @@ impl World {
             }
             return true;
         }
-        // The equipment selection tests Cross before Square; Cross on a slot
+        // The equipment selection tests confirm before Square; confirm on a slot
         // always acts (equip list or Warning).
         if pressed & crate::pad::SQUARE == 0
-            || pressed & crate::pad::CROSS != 0
+            || pressed & crate::pad::confirm_button() != 0
             || !matches!(personal.focus, 3..=6)
             || personal.focus_move() > 0.0
         {
@@ -824,7 +824,7 @@ impl World {
             .personal_facts
             .as_ref()
             // Square inspects the selected member's gear.
-            // The hero/flag530 restrictions only guard Cross's equip branch.
+            // The hero/flag530 restrictions only guard confirm's equip branch.
             .and_then(|facts| facts.equipment[usize::from(personal.focus - 3)])
             .unwrap_or(0);
         // An empty slot (item 0) returns silently, and so does a window list
@@ -844,8 +844,8 @@ impl World {
         use crate::pad::*;
         let windows = self.game_mode.menu.camp_detail_windows();
         // The character manager's loading test walks every character slot
-        // (with its person children); while any read is pending Cross is not
-        // taken and the press goes on to the Circle/Square/L2/R2 tests.
+        // (with its person children); while any read is pending confirm is not
+        // taken and the press goes on to the cancel/Square/L2/R2 tests.
         let loading = self
             .actors
             .iter()
@@ -872,10 +872,10 @@ impl World {
             }
         } else {
             // The equipment list's press handling is an else-if chain on the
-            // new press: Cross, Circle and Square return before the fits guard
+            // new press: Confirm, cancel and Square return before the fits guard
             // and L2/R2. From eight rows the camp scroll pages, and the camp
             // cursor pages on the repeat word (`directions`) after the press
-            // unless it stopped the window. A warning Cross keeps the page.
+            // unless it stopped the window. A warning confirm keeps the page.
             let bound = list.count >= 8;
             let slot = list.selected.saturating_sub(list.top);
             // Up at the top point and Down at the bottom point scroll a row
@@ -887,7 +887,7 @@ impl World {
             } else {
                 crate::message::list_navigation::shoulder_page_bound(bound, pressed, directions)
             };
-            let (pushed, kept) = if pressed & CROSS != 0 && !loading {
+            let (pushed, kept) = if pressed & confirm_button() != 0 && !loading {
                 // Only the row's equipped byte warns; an empty list's zero row
                 // commits.
                 if list.cursor_row().equipped {
@@ -897,7 +897,7 @@ impl World {
                     list.commit_pending = true;
                     (true, false)
                 }
-            } else if pressed & CIRCLE != 0 {
+            } else if pressed & cancel_button() != 0 {
                 list.working = false;
                 sounds.push(CampSound::Cancel);
                 (true, false)

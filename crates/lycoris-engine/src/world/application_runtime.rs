@@ -32,6 +32,27 @@ impl World {
         self.camp_save = enabled;
     }
 
+    /// Swap the buttons that confirm and cancel in windows and menus
+    /// ([`crate::pad::confirm_button`]).
+    pub fn set_confirm_swapped(&mut self, swapped: bool) {
+        self.confirm_swapped = swapped;
+        self.apply_confirm_layout();
+    }
+
+    /// This thread's confirm layout: the setting over the disc's own, Circle
+    /// on the Japanese disc and Cross on the others.
+    pub(crate) fn apply_confirm_layout(&self) {
+        crate::pad::set_confirm_layout(
+            self.confirm_swapped,
+            self.build == lycoris_core::GameBuild::Japan,
+        );
+    }
+
+    #[must_use]
+    pub fn confirm_swapped(&self) -> bool {
+        self.confirm_swapped
+    }
+
     /// Whether the save screen open now is one the camp opened (mod feature
     /// `camp-save`): its saves record the place "Other" and the field the
     /// camp returns to.
@@ -235,7 +256,7 @@ impl World {
         match focus {
             CampItemsFocus::Tabs => {
                 let tab = self.game_mode.menu.items.as_ref().unwrap().tab.index();
-                let back = if pad.pressed & crate::pad::CROSS != 0 {
+                let back = if pad.pressed & crate::pad::confirm_button() != 0 {
                     Some(CampSound::Ok)
                 } else if fresh_directions & crate::pad::RIGHT != 0 {
                     Some(CampSound::Cursor)
@@ -247,7 +268,7 @@ impl World {
                     self.game_mode.menu.items_view.play_tab(tab, 124);
                     self.game_mode.menu.items_view.icons_armed = true;
                     self.play_camp_sound(sound);
-                } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                } else if pad.pressed & crate::pad::cancel_button() != 0 {
                     let items = self.game_mode.menu.items.as_mut().unwrap();
                     items.begin_return();
                     self.game_mode.menu.items_view.play_tab(tab, 124);
@@ -288,7 +309,7 @@ impl World {
                 }
                 let special = self.game_mode.menu.items.as_ref().unwrap().special_bank;
                 // The list's push handler is an else-if chain on the new press:
-                // Left, Square, Select (sort), Circle, Cross and L1/R1 return before
+                // Left, Square, Select (sort), cancel, confirm and L1/R1 return before
                 // the fits guard and L2/R2. Past eight rows the cursor points bind
                 // the scroll and the cursor's run pages on the repeat word
                 // (`directions`) after the push handler, unless it stopped the
@@ -357,12 +378,12 @@ impl World {
                         self.play_camp_sound(CampSound::Orderly);
                     }
                     (true, true)
-                } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                } else if pad.pressed & crate::pad::cancel_button() != 0 {
                     self.game_mode.menu.items.as_mut().unwrap().begin_return();
                     self.game_mode.menu.items_view.delete_icons();
                     self.play_camp_sound(CampSound::Cancel);
                     (true, false)
-                } else if pad.pressed & crate::pad::CROSS != 0 {
+                } else if pad.pressed & crate::pad::confirm_button() != 0 {
                     let items = self.game_mode.menu.items.as_ref().unwrap();
                     let row = self
                         .game_mode
@@ -446,13 +467,15 @@ impl World {
                 self.run_camp_book(pad.pressed, sync)?;
             }
             CampItemsFocus::Action => {
-                // The action window: Cross is tested before Circle, which plays
+                // The action window: confirm is tested before cancel, which plays
                 // Cancel; Use and Discard play OK once their child opens, else Warning.
-                if pad.pressed & crate::pad::CROSS == 0 && pad.pressed & crate::pad::CIRCLE != 0 {
+                if pad.pressed & crate::pad::confirm_button() == 0
+                    && pad.pressed & crate::pad::cancel_button() != 0
+                {
                     if self.game_mode.menu.cancel_items_action() {
                         self.play_camp_sound(CampSound::Cancel);
                     }
-                } else if pad.pressed & crate::pad::CROSS == 0
+                } else if pad.pressed & crate::pad::confirm_button() == 0
                     && directions & (crate::pad::UP | crate::pad::DOWN) != 0
                 {
                     let action = self.game_mode.menu.items_action.as_mut().unwrap();
@@ -461,7 +484,7 @@ impl World {
                     if action.selected != before {
                         self.play_camp_sound(CampSound::Cursor);
                     }
-                } else if pad.pressed & crate::pad::CROSS != 0 {
+                } else if pad.pressed & crate::pad::confirm_button() != 0 {
                     let action = self.game_mode.menu.items_action.unwrap();
                     let book = (action.selected != 2)
                         .then(|| {
@@ -500,7 +523,7 @@ impl World {
                 }
             }
             CampItemsFocus::Count => {
-                // The count window's push: Cross runs its OK then plays OK, Circle
+                // The count window's push: confirm runs its OK then plays OK, cancel
                 // runs its cancel then plays Cancel, and a quantity step plays
                 // Cursor. The cursor's run plays Cursor when the digit point moves.
                 let moving = self
@@ -509,12 +532,12 @@ impl World {
                     .items_action
                     .as_ref()
                     .is_some_and(|action| action.count_moving());
-                // Down and Up are tested before Cross and Circle; a new button
-                // drops the frame's directions, so Cross wins over Circle.
-                if pad.pressed & crate::pad::CROSS != 0 {
+                // Down and Up are tested before confirm and cancel; a new button
+                // drops the frame's directions, so confirm wins over cancel.
+                if pad.pressed & crate::pad::confirm_button() != 0 {
                     self.game_mode.menu.start_items_last_ask();
                     self.play_camp_sound(CampSound::Ok);
-                } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                } else if pad.pressed & crate::pad::cancel_button() != 0 {
                     self.game_mode.menu.cancel_items_count();
                     self.play_camp_sound(CampSound::Cancel);
                 } else if !moving && directions & (crate::pad::LEFT | crate::pad::RIGHT) != 0 {
@@ -561,14 +584,16 @@ impl World {
                 {
                     return Ok(());
                 }
-                // The last-ask push: Cross is tested before Circle. Circle plays
-                // Cancel, Cross on No plays OK, and Cross on Yes plays nothing (the
+                // The last-ask push: confirm is tested before cancel. Cancel plays
+                // Cancel, confirm on No plays OK, and confirm on Yes plays nothing (the
                 // list plays OK after the discard). The cursor's run plays Cursor
                 // on a move.
-                if pad.pressed & crate::pad::CROSS == 0 && pad.pressed & crate::pad::CIRCLE != 0 {
+                if pad.pressed & crate::pad::confirm_button() == 0
+                    && pad.pressed & crate::pad::cancel_button() != 0
+                {
                     self.game_mode.menu.finish_items_last_ask(false);
                     self.play_camp_sound(CampSound::Cancel);
-                } else if pad.pressed & crate::pad::CROSS == 0
+                } else if pad.pressed & crate::pad::confirm_button() == 0
                     && directions & (crate::pad::UP | crate::pad::DOWN) != 0
                 {
                     let action = self.game_mode.menu.items_action.as_mut().unwrap();
@@ -577,7 +602,7 @@ impl World {
                         action.ask_yes = yes;
                         self.play_camp_sound(CampSound::Cursor);
                     }
-                } else if pad.pressed & crate::pad::CROSS != 0 {
+                } else if pad.pressed & crate::pad::confirm_button() != 0 {
                     let yes = self.game_mode.menu.items_action.unwrap().ask_yes;
                     self.game_mode.menu.finish_items_last_ask(yes);
                     if !yes {
@@ -616,7 +641,7 @@ impl World {
         if map.working {
             match map.cursor() {
                 Some(_) => {
-                    // The castle map display's push returns at once (floors, Circle,
+                    // The castle map display's push returns at once (floors, cancel,
                     // R1 and L1 alike) while the floor number window is moving: its
                     // animation is moving or its PAF animation queue indices differ
                     // (nothing queues once this gate holds). It is the test the
@@ -632,7 +657,7 @@ impl World {
                         // The free cursor hands the push the unmasked repeat and
                         // new-press words. The castle map display tests the fresh
                         // Up/Down edge, then the repeat, and reaches the base map
-                        // display's push (Circle or R1 leaves, else L1 snaps home) only
+                        // display's push (its close buttons leave, else its shortcut snaps home) only
                         // when none is set. The stick drives the cursor, so only the
                         // D-pad steps floors.
                         let mut stepped = false;
@@ -655,10 +680,11 @@ impl World {
                             }
                         }
                         if !stepped {
-                            if pad.pressed & (crate::pad::CIRCLE | crate::pad::R1) != 0 {
+                            let (close, jump) = crate::pad::map_buttons();
+                            if pad.pressed & close != 0 {
                                 map.working = false;
                                 cancelled = true;
-                            } else if pad.pressed & crate::pad::L1 != 0 {
+                            } else if pad.pressed & jump != 0 {
                                 map.shortcut_move();
                             }
                         }
@@ -673,7 +699,7 @@ impl World {
                 // carries on. Without records there is no cursor position to
                 // move, so the stick moves nothing and the buttons still act.
                 None => {
-                    if pad.connected && pad.pressed & (crate::pad::CIRCLE | crate::pad::R1) != 0 {
+                    if pad.connected && pad.pressed & crate::pad::map_buttons().0 != 0 {
                         map.working = false;
                         cancelled = true;
                     }
@@ -752,7 +778,7 @@ impl World {
         };
         let mut commit = None;
         let mut sound = None;
-        if pressed & crate::pad::CROSS != 0 {
+        if pressed & crate::pad::confirm_button() != 0 {
             sound = Some(super::game_mode::CampSound::Warning);
             if tec.row == 10 {
                 if let Some(slots) = tec.edit.decide(&costs) {
@@ -767,7 +793,7 @@ impl World {
                 tec.after_add();
                 sound = Some(super::game_mode::CampSound::Ok);
             }
-        } else if pressed & crate::pad::CIRCLE != 0 {
+        } else if pressed & crate::pad::cancel_button() != 0 {
             sound = Some(super::game_mode::CampSound::Cancel);
             let (kept, restored) = tec.edit.sub(&costs);
             commit = restored;
@@ -1074,19 +1100,19 @@ impl World {
     }
 
     /// Mod feature `camp-save`: the pad on the Save/Load choice, read as the
-    /// action window reads Use/Discard: Cross before Circle, Circle closes with
-    /// Cancel, Up/Down move without wrapping and play Cursor. Cross plays OK and
+    /// action window reads Use/Discard: confirm before cancel, cancel closes with
+    /// Cancel, Up/Down move without wrapping and play Cursor. Confirm plays OK and
     /// starts the fade the Load row starts, then `run_camp_load` opens the save
     /// screen.
     fn run_camp_save_load_choice(&mut self, pressed: u16, directions: u16) -> io::Result<()> {
         use super::game_mode::CampSound;
-        if pressed & crate::pad::CROSS != 0 {
+        if pressed & crate::pad::confirm_button() != 0 {
             if self.game_mode.menu.choose_save_load().is_some() {
                 self.play_camp_sound(CampSound::Ok);
                 self.fade
                     .replace(0, ColorFade::new(0, 0x8000_0000, 20.0, 17, 0)?)?;
             }
-        } else if pressed & crate::pad::CIRCLE != 0 {
+        } else if pressed & crate::pad::cancel_button() != 0 {
             if self.game_mode.menu.close_save_load_choice() {
                 self.play_camp_sound(CampSound::Cancel);
             }
@@ -1862,7 +1888,7 @@ impl World {
             && child == CampPage::Top
             && self.game_mode.menu.request.is_none()
             && pad.connected
-            && pad.pressed & crate::pad::CROSS != 0
+            && pad.pressed & crate::pad::confirm_button() != 0
             && self.game_mode.menu.selected_tag_state() != Some(2)
             && self
                 .game_mode
@@ -1885,7 +1911,7 @@ impl World {
 
         let personal_source = if child == CampPage::Status
             && pad.connected
-            && pad.pressed & crate::pad::CROSS != 0
+            && pad.pressed & crate::pad::confirm_button() != 0
             && !self
                 .game_mode
                 .menu
@@ -2017,17 +2043,17 @@ impl World {
             } else if child == CampPage::Status {
                 // The cursor stands on a party card, so the press reaches the
                 // character status window first. With its list working and no
-                // warning up, Cross stops the card and plays OK, else Circle stops
+                // warning up, confirm stops the card and plays OK, else cancel stops
                 // it and plays Cancel; then the press goes on to the list. The
-                // party status list itself plays nothing: Cross sets result 2 and
-                // changes the party member, else Circle sets result 1. Up/Down are
+                // party status list itself plays nothing: confirm sets result 2 and
+                // changes the party member, else cancel sets result 1. Up/Down are
                 // cursor moves.
                 if let Some((character, facts)) = personal_source {
                     if self.game_mode.menu.begin_status_personal(character) {
                         self.game_mode.menu.personal_facts = Some(facts);
                         self.play_camp_sound(CampSound::Ok);
                     }
-                } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                } else if pad.pressed & crate::pad::cancel_button() != 0 {
                     if self.game_mode.menu.begin_status_return() {
                         self.play_camp_sound(CampSound::Cancel);
                     }
@@ -2087,11 +2113,11 @@ impl World {
                         if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
                             let before = personal.volty.map(|view| view.row);
                             let mut sound = None;
-                            if pad.pressed & crate::pad::CROSS != 0 {
-                                // The Volty window tests Cross first; with the
-                                // view open it returns at once, so Circle in the
+                            if pad.pressed & crate::pad::confirm_button() != 0 {
+                                // The Volty window tests confirm first; with the
+                                // view open it returns at once, so cancel in the
                                 // same frame does not close it.
-                            } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                            } else if pad.pressed & crate::pad::cancel_button() != 0 {
                                 personal.close_volty();
                                 sound = Some(CampSound::Cancel);
                             } else if directions & crate::pad::DOWN != 0 {
@@ -2108,12 +2134,12 @@ impl World {
                         }
                     }
                 } else if self.run_camp_personal_detail(pad.pressed) {
-                    // The point's own window reads the press first: Cross in the
+                    // The point's own window reads the press first: confirm in the
                     // personal status, equipment select (then Square), technique,
                     // Volty and order list windows. Anything else goes on to the
-                    // personal status base (Circle, Left, L1/R1), so Cross wins over
-                    // Circle in one frame.
-                } else if pad.pressed & crate::pad::CROSS != 0
+                    // personal status base (cancel, Left, L1/R1), so confirm wins over
+                    // cancel in one frame.
+                } else if pad.pressed & crate::pad::confirm_button() != 0
                     && self.game_mode.menu.status_personal.is_some_and(|personal| {
                         personal.focus_move() <= 0.0
                             && (personal.focus == 1
@@ -2128,7 +2154,7 @@ impl World {
                     })
                 {
                     self.play_camp_sound(CampSound::Warning);
-                } else if pad.pressed & crate::pad::CROSS != 0
+                } else if pad.pressed & crate::pad::confirm_button() != 0
                     && self.game_mode.menu.status_personal.is_some_and(|personal| {
                         personal.focus == 13 && personal.focus_move() <= 0.0
                     })
@@ -2138,13 +2164,13 @@ impl World {
                     {
                         self.play_camp_sound(CampSound::Ok);
                     }
-                } else if pad.pressed & crate::pad::CROSS != 0
+                } else if pad.pressed & crate::pad::confirm_button() != 0
                     && self.game_mode.menu.status_personal.is_some_and(|personal| {
                         matches!(personal.focus, 7..=11) && personal.focus_move() <= 0.0
                     })
                 {
                     self.open_camp_tec_edit()?;
-                } else if pad.pressed & crate::pad::CROSS != 0
+                } else if pad.pressed & crate::pad::confirm_button() != 0
                     && self
                         .game_mode
                         .menu
@@ -2152,7 +2178,7 @@ impl World {
                         .is_some_and(|p| matches!(p.focus, 3..=6) && p.focus_move() <= 0.0)
                 {
                     self.open_camp_equipment_with_scripts(interpreter)?;
-                } else if pad.pressed & crate::pad::CROSS != 0
+                } else if pad.pressed & crate::pad::confirm_button() != 0
                     && self
                         .game_mode
                         .menu
@@ -2165,7 +2191,7 @@ impl World {
                         .status_personal
                         .is_some_and(|p| p.focus == 2);
                     self.open_camp_status_list(interpreter, skills)?;
-                } else if pad.pressed & crate::pad::CIRCLE != 0 {
+                } else if pad.pressed & crate::pad::cancel_button() != 0 {
                     if self.game_mode.menu.begin_status_personal_return() {
                         self.play_camp_sound(CampSound::Cancel);
                     }
@@ -2215,11 +2241,12 @@ impl World {
             } else if self.game_mode.menu.save_load_choice.is_some() {
                 self.run_camp_save_load_choice(pad.pressed, directions)?;
             } else if self.game_mode.menu.selection_clock() < TOP_CURSOR_MOVE_FRAMES {
-            } else if self.game_mode.menu.request.is_none() && pad.pressed & crate::pad::CROSS != 0
+            } else if self.game_mode.menu.request.is_none()
+                && pad.pressed & crate::pad::confirm_button() != 0
             {
-                // The top loop tests Cross (or a constructor flag that is always
-                // zero) before Circle: with both pressed in one frame, Cross enters
-                // the tag and Circle is never read.
+                // The top loop tests confirm (or a constructor flag that is always
+                // zero) before cancel: with both pressed in one frame, confirm enters
+                // the tag and cancel is never read.
                 {
                     let tag = self.game_mode.menu.selection;
                     let denied = self.game_mode.menu.selected_tag_state() == Some(2);
@@ -2263,7 +2290,7 @@ impl World {
                         }
                     }
                 }
-            } else if pad.pressed & crate::pad::CIRCLE != 0 {
+            } else if pad.pressed & crate::pad::cancel_button() != 0 {
                 if self.game_mode.menu.cancel() {
                     self.play_camp_sound(CampSound::Cancel);
                 }

@@ -165,18 +165,18 @@ impl LotteryWindow {
         input: Option<WindowInput>,
         random: &mut EngineRandom,
     ) -> LotteryEffects {
-        self.run_with_cross(sync, input, false, random)
+        self.run_with_confirm(sync, input, false, random)
     }
 
-    /// `cross_pressed` is Cross in the Run's new-press pad word, which the
+    /// `confirm_pressed` is confirm in the Run's new-press pad word, which the
     /// card reads itself once its state is 0 and no animation moves, so a
     /// press another window also reads still reaches it. `input` stays for the
     /// queued and policy press.
-    pub fn run_with_cross(
+    pub fn run_with_confirm(
         &mut self,
         sync: f32,
         input: Option<WindowInput>,
-        cross_pressed: bool,
+        confirm_pressed: bool,
         random: &mut EngineRandom,
     ) -> LotteryEffects {
         let mut effects = self.start(false, random);
@@ -212,8 +212,8 @@ impl LotteryWindow {
             }
             LotteryPhase::Active => {
                 self.idle_runs = self.idle_runs.saturating_add(1);
-                // The card tests only Cross, and only after all movement settles.
-                if input != Some(WindowInput::Confirm) && !cross_pressed {
+                // The card tests only confirm, and only after all movement settles.
+                if input != Some(WindowInput::Confirm) && !confirm_pressed {
                     return effects;
                 }
                 if self.revealed < 4 {

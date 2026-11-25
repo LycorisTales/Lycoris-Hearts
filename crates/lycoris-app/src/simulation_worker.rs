@@ -763,6 +763,7 @@ enum WorkerCommand {
     MovieSkip,
 
     WideDisplay(bool),
+    ConfirmSwapped(bool),
     DialogueMode(lycoris_engine::game_state::DialogueMode),
     PrimaryVoiceSource(
         Option<std::path::PathBuf>,
@@ -903,6 +904,11 @@ impl SimulationWorker {
             })
     }
 
+    /// Swap the buttons that confirm and cancel in menus, from the next Run.
+    pub fn set_confirm_swapped(&self, swapped: bool) -> Result<(), TransportError> {
+        self.enqueue(WorkerCommand::ConfirmSwapped(swapped))
+    }
+
     pub fn set_dialogue_mode(
         &self,
         mode: lycoris_engine::game_state::DialogueMode,
@@ -1019,6 +1025,9 @@ impl SimulationWorker {
         let lens_flare_coverage = LensFlareCoverageSender::default();
         let view_extent = ViewExtentSlot::default();
         let host_frames = HostFrameSlot::default();
+        // The spawning thread holds the Confirm Button setting; the session
+        // puts it over its own disc's confirm button.
+        let confirm_swapped = lycoris_engine::pad::confirm_swapped();
         let thread = {
             let view_extent = view_extent.clone();
             let host_frames = host_frames.clone();
@@ -1049,6 +1058,7 @@ impl SimulationWorker {
                         window_capture_holds,
                         window_capture_fast_forward_lead,
                         scripted_pad: Vec::new(),
+                        confirm_swapped,
                         awaiting_capture: None,
                         capture_hold_started: None,
                         capture_holds_released: 0,
@@ -1467,6 +1477,8 @@ struct Worker {
     window_capture_fast_forward_lead: Option<u64>,
     /// [`SimulationWorker::set_scripted_pad`]; empty when the host owns the pad.
     scripted_pad: Vec<(u64, u16, [u8; 4])>,
+    /// The Confirm Button setting each session this worker opens starts with.
+    confirm_swapped: bool,
     /// The `(epoch, tick)` the session is holding at, and when the hold began.
     awaiting_capture: Option<(u64, Tick)>,
     capture_hold_started: Option<Instant>,
@@ -1981,6 +1993,14 @@ impl Worker {
                         // back halted must not lose the post-load host choice.
                         if let Some(session) = self.session.as_mut() {
                             session.set_wide_display(on);
+                        }
+                        true
+                    }
+                    WorkerCommand::ConfirmSwapped(swapped) => {
+                        // A host preference, kept for the next session too.
+                        self.confirm_swapped = swapped;
+                        if let Some(session) = self.session.as_mut() {
+                            session.set_confirm_swapped(swapped);
                         }
                         true
                     }
@@ -3610,6 +3630,7 @@ impl Worker {
                         saved_digest: snapshot.digest,
                     });
                 }
+                session.set_confirm_swapped(self.confirm_swapped);
                 self.clock = FixedStepClock::new(session.rate());
                 let generation = session.generation();
                 let parsed_clip_cache = session.parsed_clip_cache_stats();

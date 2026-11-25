@@ -275,10 +275,10 @@ impl MissionWindow {
         }
     }
     /// The mission list's push handler is an else-if chain on the new press:
-    /// Cross and Circle return before the fits guard and L2/R2. Past ten rows
+    /// confirm and cancel return before the fits guard and L2/R2. Past ten rows
     /// the cursor points bind a scroll and the camp cursor pages on the repeat
-    /// word after the push, unless Cross/Circle opened an ask window (whose
-    /// cursor points take the cursor). A warning-only Cross keeps the page.
+    /// word after the push, unless confirm/cancel opened an ask window (whose
+    /// cursor points take the cursor). A warning-only confirm keeps the page.
     fn run_list(&mut self, input: Option<WindowInput>, (pressed, repeated): (u16, u16)) {
         use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
         let bound = self.rows.len() > VISIBLE_ROWS;
@@ -362,14 +362,14 @@ impl MissionWindow {
     }
 
     /// What this Run's real pad words do. The detail reads only new-press
-    /// Cross. The list and the ask windows go through the camp cursor (repeat
+    /// confirm. The list and the ask windows go through the camp cursor (repeat
     /// and new-press words; a new button in 0xFF0F drops the directions),
-    /// whose push handlers test new-press Cross before Circle; the cursor
+    /// whose push handlers test new-press confirm before cancel; the cursor
     /// then moves on repeat Up, else Down. L2/R2 stay with `pad` itself.
     #[must_use]
     pub fn pad_input(&self, (pressed, repeated): (u16, u16)) -> Option<WindowInput> {
         if self.focus == MissionFocus::CurrentDetail {
-            (pressed & crate::pad::CROSS != 0).then_some(WindowInput::Confirm)
+            (pressed & crate::pad::confirm_button() != 0).then_some(WindowInput::Confirm)
         } else {
             crate::world::pad::window_input_from_words(pressed, repeated, None)
         }
@@ -458,7 +458,7 @@ impl MissionWindow {
                 if self.focus == MissionFocus::CurrentDetail {
                     let dwell = f32::from_bits(self.detail_dwell_bits) - sync;
                     self.detail_dwell_bits = dwell.to_bits();
-                    // The dwell test is strictly < 0, then the Cross edge.
+                    // The dwell test is strictly < 0, then the confirm edge.
                     // The manager deletes the detail; the cursor stays.
                     if dwell < 0.0 && input == Some(WindowInput::Confirm) {
                         self.delete_windows();

@@ -74,6 +74,11 @@ pub struct CampItemsPage {
     label_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
 
     ctrl_info_text: Vec<u8>,
+    /// The same packet with its Circle and Cross prompts traded, for a bar
+    /// opened with the other confirm button than the disc's own.
+    ctrl_info_swapped_text: Vec<u8>,
+    /// The disc's own prompts confirm with Circle.
+    ctrl_info_circle_confirms: bool,
     ctrl_info_tiles: Option<std::sync::Arc<lycoris_formats::font::TilePage>>,
     /// The save screen's titles, message data 4 packets 26 ("Save") and 27
     /// ("Load") with their local glyph tiles, for the Save/Load choice of mod
@@ -184,6 +189,8 @@ impl CampItemsPage {
             labels,
             label_tiles,
             ctrl_info_text: ctrl_info.packet.to_vec(),
+            ctrl_info_swapped_text: swap_confirm_glyphs(&ctrl_info.packet)?,
+            ctrl_info_circle_confirms: build == GameBuild::Japan,
             ctrl_info_tiles: ctrl_info.local_tiles.clone(),
             save_load_titles: crate::mods_state::feature_enabled("camp-save")
                 .then(|| load_save_load_titles(source, build))
@@ -323,6 +330,30 @@ pub fn draw_save_load_choice(
 /// travels the extra way at its own speed, reaching each authored position
 /// that much later. The engine's clock is untouched.
 #[allow(clippy::too_many_arguments)]
+/// The circle and cross button glyphs.
+const CIRCLE_GLYPH: u16 = 0xC010;
+const CROSS_GLYPH: u16 = 0xC011;
+
+/// `packet` with every circle glyph drawn as a cross and every cross glyph as
+/// a circle.
+fn swap_confirm_glyphs(packet: &[u8]) -> io::Result<Vec<u8>> {
+    let style = item_window_draw::camp_text_style([1.0, 1.0]);
+    let parsed = MessagePacket::parse(0, packet, style, MAX_TOKENS)?;
+    let mut swapped = packet.to_vec();
+    for token in &parsed.tokens {
+        let word = match token.glyph() {
+            Some(CIRCLE_GLYPH) => CROSS_GLYPH,
+            Some(CROSS_GLYPH) => CIRCLE_GLYPH,
+            _ => continue,
+        };
+        swapped
+            .get_mut(token.offset..token.offset + 2)
+            .ok_or_else(|| io::Error::other("control-info glyph outside its packet"))?
+            .copy_from_slice(&word.to_le_bytes());
+    }
+    Ok(swapped)
+}
+
 pub fn draw_ctrl_info(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
@@ -356,6 +387,11 @@ pub fn draw_ctrl_info(
         {
             continue;
         }
+        let packet = if window.circle_confirms() == source.ctrl_info_circle_confirms {
+            &source.ctrl_info_text
+        } else {
+            &source.ctrl_info_swapped_text
+        };
         // PAF352's relative 0 -> -60 lift (the same on all four objects)
         // lies over the running ticker.
         let lift = window
@@ -414,7 +450,7 @@ pub fn draw_ctrl_info(
                 raster,
                 base,
                 4,
-                Some(&source.ctrl_info_text),
+                Some(packet),
                 source.ctrl_info_tiles.as_deref(),
                 anchor,
                 0xC51A_0027,

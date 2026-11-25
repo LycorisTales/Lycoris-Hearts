@@ -290,6 +290,14 @@ on_help = "Allow controller inputs while the window is not in focus."
 off = "Off"
 off_help = "Controller inputs only works while the window is in focus."
 
+[confirm_button]
+title = "Confirm Button"
+default = "Default"
+swap = "Swap"
+# Each choice's help: the one naming the button it confirms with on the disc.
+cross = "Confirm will be on ×"
+circle = "Confirm will be on ○"
+
 [button_mapping]
 title = "Button Mapping"
 control_column = "PS2 Control"

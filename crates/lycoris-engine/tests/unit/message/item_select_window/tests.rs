@@ -1,4 +1,5 @@
 use super::*;
+use crate::pad::CROSS;
 
 #[test]
 fn non_shop_confirmation_retains_parent_and_present_waits_for_caller() {

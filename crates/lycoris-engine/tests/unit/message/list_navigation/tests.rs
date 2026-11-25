@@ -1,4 +1,5 @@
 use super::*;
+use crate::pad::{CIRCLE, CROSS};
 
 #[test]
 fn short_lists_reach_the_end_then_wrap_on_a_fresh_press() {
@@ -88,8 +89,8 @@ fn an_off_screen_cursor_drops_a_new_cross() {
     assert!(camp_cursor_offscreen(Some([0.0, 241.0]), true));
     assert!(!camp_cursor_offscreen(None, false));
     // The direction mask applies first; Cross then goes.
-    assert_eq!(drop_offscreen_cross(CROSS | DOWN, CROSS | DOWN), (0, 0));
-    assert_eq!(drop_offscreen_cross(CROSS | CIRCLE, CROSS), (CIRCLE, 0));
+    assert_eq!(drop_offscreen_confirm(CROSS | DOWN, CROSS | DOWN), (0, 0));
+    assert_eq!(drop_offscreen_confirm(CROSS | CIRCLE, CROSS), (CIRCLE, 0));
     // Without a new Cross the words pass untouched.
-    assert_eq!(drop_offscreen_cross(DOWN, DOWN), (DOWN, DOWN));
+    assert_eq!(drop_offscreen_confirm(DOWN, DOWN), (DOWN, DOWN));
 }

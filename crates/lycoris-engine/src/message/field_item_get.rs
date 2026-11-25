@@ -305,10 +305,10 @@ impl ItemGetWindow {
     pub const fn window_status(&self) -> i32 {
         self.visible as i32 | ((self.suspended as i32) << 1)
     }
-    /// `cross_held` is Cross in the update's held pad word: the card reads the
+    /// `confirm_held` is confirm in the update's held pad word: the card reads the
     /// held word itself, so a press another window also reads (the money card
     /// snapping its roll) still closes it.
-    pub fn run(&mut self, sync: f32, input: Option<WindowInput>, cross_held: bool) {
+    pub fn run(&mut self, sync: f32, input: Option<WindowInput>, confirm_held: bool) {
         if self.suspended {
             return;
         }
@@ -332,7 +332,7 @@ impl ItemGetWindow {
             }
             ItemGetPhase::Active => {
                 if input == Some(WindowInput::Confirm)
-                    || cross_held
+                    || confirm_held
                     || f32::from_bits(self.dwell_bits) >= DWELL_FRAMES
                 {
                     self.begin_exit();

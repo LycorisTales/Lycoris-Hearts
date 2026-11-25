@@ -731,7 +731,7 @@ fn party_select_opens_on_second_slot_and_shows_the_unlisted_hero() {
 #[test]
 fn reward_cards_read_held_cross_only_once_settled() {
     let held = CardPad {
-        held: CARD_SKIP_PAD_BIT,
+        held: crate::pad::CROSS,
         pressed: 0,
     };
     for id in [23, 24] {
@@ -801,11 +801,11 @@ fn reward_card_dwell_counts_600_from_the_settle() {
 fn money_card_snaps_its_roll_on_new_press_cross() {
     use super::super::camp_windows::money_status;
     let cross = CardPad {
-        held: CARD_SKIP_PAD_BIT,
-        pressed: CARD_SKIP_PAD_BIT,
+        held: crate::pad::CROSS,
+        pressed: crate::pad::CROSS,
     };
     let held = CardPad {
-        held: CARD_SKIP_PAD_BIT,
+        held: crate::pad::CROSS,
         pressed: 0,
     };
     let mut window = CampStyleWindow::for_window(2);

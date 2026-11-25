@@ -435,7 +435,7 @@ impl Replacement {
     /// Both lists read the cursor's press word; the common cursor permits
     /// endpoint wrapping on a new directional press only. `pad` is
     /// the cursor's (new-press, repeat) pair, which pages the owned list.
-    /// Returns the bank-0 sounds in order (a warning Cross can precede a page).
+    /// Returns the bank-0 sounds in order (a warning confirm can precede a page).
     pub fn input_with_pads(&mut self, input: Option<WindowInput>, pad: (u16, u16)) -> Vec<u32> {
         let (input, (pressed, repeated)) = super::list_navigation::tab_as_page(input, pad);
         if !self.accepting_input() {
@@ -468,10 +468,10 @@ impl Replacement {
                 }
                 return Vec::new();
             }
-            // An open caution closes on Cross or Circle, releases the cursor
+            // An open caution closes on confirm or cancel, releases the cursor
             // and plays OK.
             if let Some(entry) = self.caution {
-                if pressed & (crate::pad::CROSS | crate::pad::CIRCLE) != 0 {
+                if pressed & (crate::pad::confirm_button() | crate::pad::cancel_button()) != 0 {
                     self.caution = None;
                     self.caution_entry_bits = entry;
                     self.caution_exit = Some(0f32.to_bits());
@@ -479,11 +479,11 @@ impl Replacement {
                 }
                 return Vec::new();
             }
-            // Square, tested after Cross and before Circle: on the End stop it
+            // Square, tested after confirm and before cancel: on the End stop it
             // warns; on a reward whose item is not 0 it opens the item detail,
             // holds the cursor and plays OK. The rows' item table is read for
             // index <= count.
-            if pressed & crate::pad::CROSS == 0 && pressed & crate::pad::SQUARE != 0 {
+            if pressed & crate::pad::confirm_button() == 0 && pressed & crate::pad::SQUARE != 0 {
                 if self.incoming_cursor >= self.incoming_len {
                     return vec![3];
                 }
@@ -519,13 +519,13 @@ impl Replacement {
                     self.select_owned(true);
                     sound = Some(1);
                 }
-                // Circle away from the End stop (point 6) only jumps the
+                // Cancel away from the End stop (point 6) only jumps the
                 // cursor to it, with the Cancel sound.
                 WindowInput::Cancel if self.incoming_cursor < self.incoming_len => {
                     self.incoming_cursor = self.incoming_len;
                     sound = Some(2);
                 }
-                // On the End stop Cross and Circle do the same. When the list
+                // On the End stop confirm and cancel do the same. When the list
                 // may end, the ask window opens with the OK sound.
                 WindowInput::Confirm | WindowInput::Cancel if self.can_leave => {
                     self.open_confirmation();
@@ -566,10 +566,10 @@ impl Replacement {
             .collect()
     }
     /// The owned list's press handling is an else-if chain on the new press:
-    /// Cross, Circle and Square return before the fits guard and L2/R2. Past
+    /// confirm, cancel and Square return before the fits guard and L2/R2. Past
     /// eight rows the camp scroll pages, and the camp cursor pages on the
     /// repeat word after the press; the scroll's end plays reset 436. An
-    /// accepted Cross and Circle stop the window; a warning Cross keeps the
+    /// accepted confirm and cancel stop the window; a warning confirm keeps the
     /// page.
     fn input_owned(
         &mut self,

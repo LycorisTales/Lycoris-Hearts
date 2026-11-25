@@ -42,8 +42,8 @@ pub(super) fn append_navigation_events(events: &mut Vec<egui::Event>, previous: 
         (64, egui::Key::ArrowDown),
         (128, egui::Key::ArrowLeft),
         (32, egui::Key::ArrowRight),
-        (16384, egui::Key::Enter),
-        (8192, egui::Key::Escape),
+        (lycoris_engine::pad::confirm_button(), egui::Key::Enter),
+        (lycoris_engine::pad::cancel_button(), egui::Key::Escape),
         (1024, egui::Key::PageUp),
         (2048, egui::Key::PageDown),
         // L2 and R2: a list longer than its window pages, as the Camp's do.

@@ -834,6 +834,10 @@ struct Game {
     /// until it returns (an app drawing there is stopped by the system).
     suspended: bool,
     endpoint: Option<TitleEndpoint>,
+    /// The confirm layout last handed to this thread (the setting, the disc
+    /// confirms with Circle) and the runtime of that epoch
+    /// ([`Self::sync_confirm_buttons`]).
+    confirm_pushed: Option<(bool, bool, Option<u64>)>,
     /// Battle Camera chosen in New Game's initial settings. The game writes the
     /// live config byte 0 bits 6..7 there; the config reset keeps it.
     new_game_battle_camera_homing: Option<bool>,
@@ -1023,6 +1027,7 @@ impl Game {
         presenter.depth_of_field_enabled = playback_settings.depth_of_field.enabled();
         presenter.black_bars = playback_settings.black_bars;
         crate::save_load_draw::set_location_names(playback_settings.save_place_names.location());
+        lycoris_engine::pad::set_confirm_layout(settings.confirm_swapped, false);
         if args.data_feed {
             crate::data_feed::force_on();
         } else {
@@ -1183,6 +1188,7 @@ impl Game {
             paused: false,
             suspended: false,
             endpoint: None,
+            confirm_pushed: None,
             new_game_battle_camera_homing: None,
             new_game_vibration: None,
             title_load_menu: None,
@@ -4663,6 +4669,26 @@ impl ApplicationHandler for Game {
 impl Game {
     /// One pass of the event loop's per-frame work: device check, picker,
     /// boot ticks, polls and redraw scheduling.
+    /// Hand the Confirm Button setting to the app's own menus and touch
+    /// controls (this thread, over the loaded disc's own confirm button) and
+    /// the session whenever it, the disc or the runtime changes. A refused
+    /// send is retried next frame.
+    fn sync_confirm_buttons(&mut self) {
+        let swapped = self.settings.confirm_swapped;
+        let circle_default = self.normal_save_build == Some(lycoris_core::GameBuild::Japan);
+        let epoch = self.runtime.as_ref().map(|runtime| runtime.epoch());
+        if self.confirm_pushed == Some((swapped, circle_default, epoch)) {
+            return;
+        }
+        lycoris_engine::pad::set_confirm_layout(swapped, circle_default);
+        if let Some(runtime) = &self.runtime
+            && runtime.set_confirm_swapped(swapped).is_err()
+        {
+            return;
+        }
+        self.confirm_pushed = Some((swapped, circle_default, epoch));
+    }
+
     fn frame_work(&mut self, events: &ActiveEventLoop) {
         if self.suspended {
             return;
@@ -4676,6 +4702,7 @@ impl Game {
             return;
         }
         self.sync_motor_output();
+        self.sync_confirm_buttons();
         if let Some(result) = self
             .picker
             .as_mut()

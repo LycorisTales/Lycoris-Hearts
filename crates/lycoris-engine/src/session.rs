@@ -4681,6 +4681,13 @@ impl PlaybackSession {
         self.pending_wide_display = Some(on);
     }
 
+    /// Swap the buttons that confirm and cancel in windows and menus. A host
+    /// preference like the key bindings, so it is neither a recorded input
+    /// nor part of a snapshot; the next Run reads it.
+    pub fn set_confirm_swapped(&mut self, swapped: bool) {
+        self.world.set_confirm_swapped(swapped);
+    }
+
     /// Fit to window: how far the host's picture extends the camera's window
     /// ([`World::set_view_extent`]). The host's window, so it is neither a
     /// recorded input nor part of a snapshot.
@@ -5482,6 +5489,7 @@ impl PlaybackSession {
                 "a closed or failed session refuses further Runs",
             ));
         }
+        self.world.apply_confirm_layout();
         let title_after_reset = self
             .pending_title_after_reset
             .or_else(|| self.recorded_title_after_reset(self.tick().0.saturating_add(1)));

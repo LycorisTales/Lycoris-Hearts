@@ -1,4 +1,5 @@
 use super::*;
+use crate::pad::{CIRCLE, CROSS};
 
 fn flags() -> EventFlags {
     EventFlags::from_words([0; 256])

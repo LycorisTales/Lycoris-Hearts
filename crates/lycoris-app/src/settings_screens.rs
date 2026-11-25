@@ -394,6 +394,8 @@ pub(crate) enum OptionId {
     Controller,
     /// The controller works while the window is not in focus, or not.
     BackgroundInput,
+    /// Which of Cross and Circle confirms in menus.
+    ConfirmButton,
     StickDeadzone,
     BattleCamera,
     TextFont,
@@ -440,6 +442,7 @@ impl OptionId {
             Self::TouchControls => "touch_controls.title",
             Self::Controller => "controller.title",
             Self::BackgroundInput => "background_input.title",
+            Self::ConfirmButton => "confirm_button.title",
             Self::StickDeadzone => "stick_deadzone.title",
             Self::TextFont => "text_font.title",
             Self::SavePlaceNames => "save_place_names.title",
@@ -539,6 +542,7 @@ pub(crate) fn category_rows(
             // The touch controls send pad buttons directly: no bindings to
             // remap and no stick to calibrate, only their own rows.
             if game.selected_device.as_deref() == Some(crate::touch_overlay::DEVICE_ID) {
+                rows.push(CategoryRow::option(OptionId::ConfirmButton));
                 rows.push(CategoryRow::option(OptionId::TouchControls));
             } else {
                 rows.extend([
@@ -547,6 +551,7 @@ pub(crate) fn category_rows(
                         Page::SimpleBindings { details: false },
                     ),
                     CategoryRow::option(OptionId::StickDeadzone),
+                    CategoryRow::option(OptionId::ConfirmButton),
                 ]);
                 // A phone or tablet has no window that loses focus.
                 if !crate::touch_overlay::TOUCH_CONTROLS {
@@ -896,6 +901,27 @@ pub(crate) fn option_window(
             ],
             on_off(game.background_input),
         ),
+        OptionId::ConfirmButton => {
+            // Each choice names the button it confirms with on the loaded disc.
+            let (default_help, swap_help) = if lycoris_engine::pad::circle_default() {
+                ("confirm_button.circle", "confirm_button.cross")
+            } else {
+                ("confirm_button.cross", "confirm_button.circle")
+            };
+            (
+                vec![
+                    OptionRow {
+                        comment: words::screen(default_help),
+                        ..OptionRow::keyed("confirm_button.default")
+                    },
+                    OptionRow {
+                        comment: words::screen(swap_help),
+                        ..OptionRow::keyed("confirm_button.swap")
+                    },
+                ],
+                Some(usize::from(game.confirm_swapped)),
+            )
+        }
         OptionId::MovieAspect => (
             vec![
                 OptionRow::keyed("movie_aspect.4:3"),
@@ -1573,6 +1599,10 @@ pub(crate) fn choose(
         OptionId::BackgroundInput => {
             game.background_input = index == 0;
             edit(SettingId::BackgroundInput);
+        }
+        OptionId::ConfirmButton => {
+            game.confirm_swapped = index == 1;
+            edit(SettingId::ConfirmButton);
         }
         OptionId::MovieAspect => {
             game.movie_aspect = Some(

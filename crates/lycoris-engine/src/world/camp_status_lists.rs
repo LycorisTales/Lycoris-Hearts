@@ -573,12 +573,12 @@ impl World {
                 }
             }
         } else {
-            // The Skills list (Cross, Circle) and the Commands list (Circle,
+            // The Skills list (confirm, cancel) and the Commands list (cancel,
             // Square, L1/R1) are else-if chains on the new press that return
             // before their fits guards and L2/R2. The camp scroll pages eight
             // skills or nine commands, and the camp cursor then pages on the
             // repeat word (`directions`) after the press unless it stopped the
-            // window or rebuilt the points. A warning Cross keeps the page.
+            // window or rebuilt the points. A warning confirm keeps the page.
             let bound = list.count >= if list.skills { 8 } else { 9 };
             let slot = list.selected.saturating_sub(list.top);
             // Up at the top point and Down at the bottom point scroll a row
@@ -591,8 +591,8 @@ impl World {
             } else {
                 crate::message::list_navigation::shoulder_page_bound(bound, pressed, directions)
             };
-            let (pushed, kept) = if list.skills && pressed & pad::CROSS != 0 {
-                // Cross passes the cursor row's id, which is 0 on an empty
+            let (pushed, kept) = if list.skills && pressed & pad::confirm_button() != 0 {
+                // Confirm passes the cursor row's id, which is 0 on an empty
                 // list (ids zeroed, one cursor point kept); the swap returns 1
                 // for it too.
                 let id = list.ids[usize::from(list.selected).min(list.ids.len() - 1)];
@@ -615,7 +615,7 @@ impl World {
                         (true, true)
                     }
                 }
-            } else if pressed & pad::CIRCLE != 0 {
+            } else if pressed & pad::cancel_button() != 0 {
                 list.exit_bits = Some(0);
                 sounds.push(CampSound::Cancel);
                 (true, false)

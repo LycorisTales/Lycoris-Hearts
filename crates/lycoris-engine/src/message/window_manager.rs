@@ -1402,7 +1402,7 @@ impl WindowRuntime {
     /// 0x400/0x800. The mission, training, item-select/shop and event-item
     /// lists test no L1 (and the shop's R1 parameter switch is not
     /// simulated); they page L2/R2 from the raw (new-press, repeat) words, so
-    /// no shoulder becomes a semantic input for them and a Cross in the same
+    /// no shoulder becomes a semantic input for them and a confirm in the same
     /// Run still arrives.
     pub(crate) fn shoulder_input(&self, pressed: u16) -> Option<WindowInput> {
         let list = self.processes.iter().any(|process| match &process.state {
@@ -1555,7 +1555,7 @@ impl WindowRuntime {
                     owner.cursor.hand.set_alone(alone);
                     // With no current point the cursor reads no words at
                     // all; with one, its position decides the next Run's
-                    // Cross. The position only changes while the cursor
+                    // confirm. The position only changes while the cursor
                     // moves, and a moving cursor reads no words, so the value
                     // left here is the one the next Run's read sees.
                     owner.offscreen = stop.is_some()
@@ -2129,7 +2129,7 @@ impl WindowRuntime {
                     && owner.cursor.moving()
             });
             // The words a card cursor hands its stop window's push: without
-            // a new Cross while the cursor stands off the screen. Words a
+            // a new confirm while the cursor stands off the screen. Words a
             // window reads itself (cards, the mission detail, the shop's
             // money) stay whole.
             let cursor_pad = if self.card_cursors.iter().any(|owner| {
@@ -2137,7 +2137,7 @@ impl WindowRuntime {
                     && owner.opened_tick == process.opened_tick
                     && owner.offscreen
             }) {
-                super::list_navigation::drop_offscreen_cross(save_load_pad.0, save_load_pad.1)
+                super::list_navigation::drop_offscreen_confirm(save_load_pad.0, save_load_pad.1)
             } else {
                 save_load_pad
             };
@@ -2198,7 +2198,7 @@ impl WindowRuntime {
                     }
                 }
                 WindowProcessState::FieldItemGet(window) => {
-                    // The item get card reads held Cross itself. A Run with
+                    // The item get card reads held confirm itself. A Run with
                     // live words has its press there, so the Run's input is
                     // then the same press (or a queued one for a later
                     // window) and is neither used nor taken here; only a
@@ -2207,7 +2207,11 @@ impl WindowRuntime {
                     let delivered = input.filter(|button| {
                         !live_words && window.accepting_input() && *button == WindowInput::Confirm
                     });
-                    window.run(sync, delivered, held_pad & crate::pad::CROSS != 0);
+                    window.run(
+                        sync,
+                        delivered,
+                        held_pad & crate::pad::confirm_button() != 0,
+                    );
                     // The window answers 1 once its manager does: item get
                     // answers 1 in the Run its exit animation ends with no
                     // failure talk, or in the Run after the failure talk
@@ -2234,7 +2238,7 @@ impl WindowRuntime {
                     // The shop and present lists are card cursor windows:
                     // they read the repeat and new-press words themselves and
                     // clear nothing, and the shop's money window reads the
-                    // new-press Cross itself. With live words the push comes
+                    // new-press confirm itself. With live words the push comes
                     // from them, so every open window sees the press; the
                     // Run's input is then the same press (or a queued one for
                     // a later window) and is neither used nor taken. A
@@ -2259,9 +2263,14 @@ impl WindowRuntime {
                             )
                         })
                     };
-                    let money_cross = save_load_pad.0 & crate::pad::CROSS != 0;
-                    let detail_consumed =
-                        window.run_with_pad_words(sync, delivered, pressed, repeated, money_cross);
+                    let money_confirm = save_load_pad.0 & crate::pad::confirm_button() != 0;
+                    let detail_consumed = window.run_with_pad_words(
+                        sync,
+                        delivered,
+                        pressed,
+                        repeated,
+                        money_confirm,
+                    );
                     for sound in window.take_sounds() {
                         let (id, reason) = match sound {
                             item_select_window::ItemSelectSound::Cursor => {
@@ -2313,7 +2322,7 @@ impl WindowRuntime {
                                 self.lottery_effects.push(effects);
                             }
                         }
-                        // The lottery card reads new-press Cross (0x4000)
+                        // The lottery card reads new-press confirm
                         // itself, so no earlier window can take the press
                         // from it. With live words the Run's input is that
                         // press (or a queued one for a later window): neither
@@ -2324,9 +2333,10 @@ impl WindowRuntime {
                                 && window.accepting_input()
                                 && *button == WindowInput::Confirm
                         });
-                        let cross_pressed =
-                            window.accepting_input() && save_load_pad.0 & crate::pad::CROSS != 0;
-                        let effects = window.run_with_cross(sync, delivered, cross_pressed, random);
+                        let confirm_pressed = window.accepting_input()
+                            && save_load_pad.0 & crate::pad::confirm_button() != 0;
+                        let effects =
+                            window.run_with_confirm(sync, delivered, confirm_pressed, random);
                         if let Some(sound) = effects.sound {
                             let (id, reason) = match sound {
                                 lottery_window::LotterySound::Open => {

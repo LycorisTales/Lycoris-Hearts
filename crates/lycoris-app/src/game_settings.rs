@@ -916,6 +916,10 @@ pub(crate) struct GameSettings {
     /// not in focus. Off by default.
     #[serde(default)]
     pub background_input: bool,
+    /// Confirm Button: Circle confirms and Cross cancels in menus. Off by
+    /// default.
+    #[serde(default)]
+    pub confirm_swapped: bool,
     /// A saved explicit selection, including None, must not be replaced by
     /// first-controller initialization or disconnect discovery.
     pub controls_initialized: bool,
@@ -1004,6 +1008,7 @@ impl Default for GameSettings {
             exclusive_fullscreen: false,
             selected_device: None,
             background_input: false,
+            confirm_swapped: false,
             controls_initialized: false,
             profiles: Vec::new(),
             remember_boot_source: true,

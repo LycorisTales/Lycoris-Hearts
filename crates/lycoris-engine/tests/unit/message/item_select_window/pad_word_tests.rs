@@ -6,6 +6,7 @@ use crate::message::window::{
     MessageBoxParam, Overlay, WindowProcessState, box_kind, box_stage, message,
 };
 use crate::message::window_manager::WindowRuntime;
+use crate::pad::CROSS;
 
 const SHOP: u32 = 7;
 const BOX: u32 = 9;

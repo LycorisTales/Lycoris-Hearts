@@ -8,10 +8,10 @@
 //!   the repeat word, so a held L2/R2 repeats.
 //!
 //! Both page the same way. In the bound case the cursor first calls the
-//! window's push handler with both words, so a Cross or Circle pressed in the
+//! window's push handler with both words, so a confirm or cancel pressed in the
 //! same frame acts first.
 use super::window::WindowInput;
-use crate::pad::{CIRCLE, CROSS, DOWN, L2, R2, UP};
+use crate::pad::{DOWN, L2, R2, UP, cancel_button, confirm_button};
 
 /// When any button in 0xFF0F is newly pressed, the new-press and the repeat
 /// word both lose their directions for the Run; the buttons, L1/R1 and L2/R2
@@ -39,31 +39,31 @@ pub(crate) fn camp_cursor_offscreen(position: Option<[f32; 2]>, widescreen: bool
 }
 
 /// For a cursor that is off the screen: after the direction mask
-/// ([`camp_cursor_words`]), a new Cross is dropped from both the new-press
+/// ([`camp_cursor_words`]), a new confirm is dropped from both the new-press
 /// and the repeat word, so the push handler never sees it. Other buttons pass.
 #[must_use]
-pub(crate) fn drop_offscreen_cross(pressed: u16, repeated: u16) -> (u16, u16) {
-    if pressed & 0xff0f & CROSS == 0 {
+pub(crate) fn drop_offscreen_confirm(pressed: u16, repeated: u16) -> (u16, u16) {
+    if pressed & 0xff0f & confirm_button() == 0 {
         return (pressed, repeated);
     }
     let (pressed, repeated) = camp_cursor_words(pressed, repeated);
-    (pressed & !CROSS, repeated & !CROSS)
+    (pressed & !confirm_button(), repeated & !confirm_button())
 }
 
 /// The push a camp cursor makes of the Run's real words, named as this
 /// engine's windows name it. The cursor reads the repeat and new-press words
 /// itself every Run and consumes nothing, so every open window sees the same
 /// words. After the mask above it hands both words to the stop window's push
-/// handler, whose else-if chains test the new-press Cross before Circle (the
+/// handler, whose else-if chains test the new-press confirm before cancel (the
 /// shop, present, party select and item-get lists alike); only a push that
 /// left the cursor point alone then moves it, from the repeat word, Up before
 /// Down.
 #[must_use]
 pub(crate) fn camp_cursor_input(pressed: u16, repeated: u16) -> Option<WindowInput> {
     let (pressed, repeated) = camp_cursor_words(pressed, repeated);
-    if pressed & CROSS != 0 {
+    if pressed & confirm_button() != 0 {
         Some(WindowInput::Confirm)
-    } else if pressed & CIRCLE != 0 {
+    } else if pressed & cancel_button() != 0 {
         Some(WindowInput::Cancel)
     } else if repeated & UP != 0 {
         Some(WindowInput::Up)

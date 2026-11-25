@@ -22,8 +22,6 @@ pub const CAMP_RESULT_DONE: i32 = 1;
 
 pub const CARD_DWELL_FRAMES: f32 = 600.0;
 
-pub const CARD_SKIP_PAD_BIT: u16 = 0x4000;
-
 pub mod camp_state {
 
     pub const ON: i32 = 2;
@@ -341,9 +339,9 @@ impl CampCard {
     }
 
     /// The item-get and friend-get cards' shared step. While an animation
-    /// moves nothing is read and the timer does not count. Settled, held Cross
+    /// moves nothing is read and the timer does not count. Settled, held confirm
     /// closes; otherwise a timer below 600 adds the sync count and one at 600
-    /// closes. `close` is that held Cross, or the queued or policy press.
+    /// closes. `close` is that held confirm, or the queued or policy press.
     fn work(&mut self, sync: f32, settled: bool, close: bool) {
         if !self.working {
             return;
@@ -2329,7 +2327,7 @@ impl CampStyleWindow {
                             self.party_confirm_cursor = 1;
                             sound = Some(0);
                         }
-                        // Cross answers 1 on point 1, else 2, and plays OK
+                        // Confirm answers 1 on point 1, else 2, and plays OK
                         // unless this is the character in/out window and the
                         // answer is 1: the event window's Yes is silent.
                         Some(WindowInput::Confirm) if self.party_confirm_cursor == 0 => {
@@ -2337,7 +2335,7 @@ impl CampStyleWindow {
                             self.party_confirm_exit_choice = 1;
                             self.party_confirm_exit_clock_bits = 0.0f32.to_bits();
                         }
-                        // Cross on No plays OK; Circle answers 2 with the
+                        // Confirm on No plays OK; cancel answers 2 with the
                         // Cancel sound.
                         Some(choice @ (WindowInput::Confirm | WindowInput::Cancel)) => {
                             self.party_confirm_exiting = true;
@@ -2350,7 +2348,7 @@ impl CampStyleWindow {
                 }
             }
             Phase::In | Phase::Out | Phase::Breakup => {
-                // This branch requires BOTH settled animation and Cross.
+                // This branch requires BOTH settled animation and confirm.
                 let has_notice = self.card.is_some()
                     && !(self.event_party.phase == Phase::In
                         && self.event_party.incoming == 0
@@ -2776,9 +2774,9 @@ impl CampStyleWindow {
                 let settled = entry_duration
                     .is_none_or(|duration| card.clock() >= f32::from(duration))
                     && card.animation_current == card.animation_target;
-                // Held Cross (0x4000), read by the card itself. `skip` is the
+                // Held confirm, read by the card itself. `skip` is the
                 // queued or policy press.
-                let close = skip || card_pad.held & CARD_SKIP_PAD_BIT != 0;
+                let close = skip || card_pad.held & crate::pad::confirm_button() != 0;
                 card.work(sync, settled, close);
             }
             // Window20 has its own phase owner above. The remaining
@@ -2805,11 +2803,11 @@ impl CampStyleWindow {
                     return;
                 }
                 // Only while the shown amount differs from the party's,
-                // new-press Cross (0x4000) snaps the roll. The word is read
+                // new-press confirm snaps the roll. The word is read
                 // directly and nothing is consumed. `skip` is the queued or
                 // policy press.
                 if self.money_shown != self.money_target
-                    && (skip || card_pad.pressed & CARD_SKIP_PAD_BIT != 0)
+                    && (skip || card_pad.pressed & crate::pad::confirm_button() != 0)
                 {
                     self.money_shown = self.money_target;
                 }
@@ -2889,7 +2887,7 @@ impl CampStyleWindow {
             };
             // While the floor-number display still plays its slide (or has
             // the next one queued) the castle takes no push at all: no floor
-            // step and none of the base display's Circle, R1 or L1.
+            // step and none of the base display's close or shortcut buttons.
             let floor_moving = self.warp_region == Some(2)
                 && base.floor_number.as_ref().is_some_and(|number| {
                     number.slide().is_some_and(|(_, clock)| {
@@ -2897,10 +2895,13 @@ impl CampStyleWindow {
                     })
                 });
             if base.run_cursor(axis, sync) && !floor_moving {
-                // Circle or R1 exits; L1 returns to the first user point.
-                // Cross has no base-display arm.
+                // The close buttons exit; the shortcut returns to the first user
+                // point ([`crate::pad::map_buttons`]). Confirm has no
+                // base-display arm.
+                let closes = input == Some(WindowInput::Cancel)
+                    || input == Some(WindowInput::NextTab) && !crate::pad::circle_confirms();
                 match input {
-                    Some(WindowInput::Cancel | WindowInput::NextTab) => {
+                    _ if closes => {
                         base.working = false;
                         self.result = CAMP_RESULT_DONE;
                         se.push(WindowSe {
@@ -2909,7 +2910,7 @@ impl CampStyleWindow {
                             reason: WindowSeReason::Cancel,
                         });
                     }
-                    Some(WindowInput::PreviousTab) => base.shortcut_move(),
+                    Some(WindowInput::PreviousTab | WindowInput::NextTab) => base.shortcut_move(),
                     // Up/Down step the shown floor; the push plays the
                     // window-move sound (id 15). A new-press step wraps, a
                     // repeat step clamps; a queued press counts as new.
@@ -3169,10 +3170,10 @@ impl CampStyleWindow {
         };
 
         let mut input_se = None;
-        // The new press is an else-if chain: Cross and Circle return before
+        // The new press is an else-if chain: Confirm and cancel return before
         // the fits guard and L2/R2. Past ten rows the cursor's scroller pages
-        // on the repeat word afterwards, unless an accepted Cross or Circle
-        // stopped the window; a warning Cross keeps the page. L1/R1 sort in
+        // on the repeat word afterwards, unless an accepted confirm or cancel
+        // stopped the window; a warning confirm keeps the page. L1/R1 sort in
         // the manager, which runs before the cursor, so a sort and a page
         // share the Run. Pages play the cursor sound.
         use super::list_navigation::{page_survives, scroll_edge, shoulder_page_bound};
@@ -3329,7 +3330,7 @@ impl CampStyleWindow {
                 reason,
             });
         }
-        // Only the warning Cross (already joined or out of range) keeps the list.
+        // Only the warning confirm (already joined or out of range) keeps the list.
         let kept = !pushed || matches!(input_se, Some((3, _)));
         if let Some((next, fresh)) = page
             && page_survives(bound, pushed, kept)
@@ -3906,7 +3907,7 @@ impl CampStyleWindow {
     /// select 13, the event chr in/out list and confirm 20, the event item
     /// lists 24) go through the camp cursor
     /// ([`super::list_navigation::camp_cursor_input`]); window 20's notices
-    /// test the manager's copy of new-press Cross (0x4000), the same Cross
+    /// test the manager's copy of new-press confirm, the same confirm
     /// that push names. The warp window takes the free cursor's unmasked
     /// words. The cards read the words themselves ([`CardPad`]), so they get
     /// no push here.
@@ -3924,11 +3925,11 @@ impl CampStyleWindow {
 
     /// The warp push chains on the free cursor's words. A town or castle base:
     /// the castle (region 2) tests new-press Up, new-press Down, then the
-    /// repeat Up/Down, and only otherwise reaches the base display (Circle or
-    /// R1 leaves, else L1 snaps home). The world display tests Circle, else
-    /// Cross, else R1 or L1, R1 first.
+    /// repeat Up/Down, and only otherwise reaches the base display (its close
+    /// buttons leave, else its shortcut snaps home, [`crate::pad::map_buttons`]).
+    /// The world display tests cancel, else confirm, else R1 or L1, R1 first.
     fn warp_pad_input(&self, pressed: u16, repeated: u16) -> Option<WindowInput> {
-        use crate::pad::{CIRCLE, CROSS, DOWN, L1, R1, UP};
+        use crate::pad::{DOWN, L1, R1, UP};
         if self.warp_base.is_some() {
             if self.warp_region == Some(2) {
                 for word in [pressed, repeated] {
@@ -3940,17 +3941,18 @@ impl CampStyleWindow {
                     }
                 }
             }
-            return if pressed & (CIRCLE | R1) != 0 {
+            let (close, jump) = crate::pad::map_buttons();
+            return if pressed & close != 0 {
                 Some(WindowInput::Cancel)
-            } else if pressed & L1 != 0 {
+            } else if pressed & jump != 0 {
                 Some(WindowInput::PreviousTab)
             } else {
                 None
             };
         }
-        if pressed & CIRCLE != 0 {
+        if pressed & crate::pad::cancel_button() != 0 {
             Some(WindowInput::Cancel)
-        } else if pressed & CROSS != 0 {
+        } else if pressed & crate::pad::confirm_button() != 0 {
             Some(WindowInput::Confirm)
         } else if pressed & R1 != 0 {
             Some(WindowInput::NextTab)
@@ -3981,7 +3983,7 @@ impl CampStyleWindow {
         self.closed_by_policy = true;
         // Eligibility is decided before this helper is called. Once due,
         // press the button the class itself reads. This also preserves direct
-        // skip-button probes for card dwell classes, whose real Cross shortcut
+        // skip-button probes for card dwell classes, whose real confirm shortcut
         // exists even though auto-confirm does not target them.
         self.win_run(sync, self.session_input(), se);
         self.closed_by_policy = true;

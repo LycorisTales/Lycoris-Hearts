@@ -1,5 +1,5 @@
 use super::window::{WindowInput, WindowParam};
-use crate::pad::{CIRCLE, CROSS, DOWN, LEFT, RIGHT, SQUARE, UP};
+use crate::pad::{DOWN, LEFT, RIGHT, SQUARE, UP, cancel_button, confirm_button};
 
 pub const VISIBLE_ROWS: usize = 8;
 pub const SHOP_TRANSITION_FRAMES: f32 = 9.0;
@@ -441,7 +441,7 @@ pub struct ItemSelectSnapshot {
     /// Where a closed warning window's entry stood when it closed.
     #[serde(default = "settled_entry_bits")]
     warning_entry_bits: u32,
-    /// The shop list has been deleted by its Circle.
+    /// The shop list has been deleted by its cancel.
     #[serde(default)]
     pub list_deleted: bool,
     /// The deleted list's exit clock and entry pose while its exit plays.
@@ -701,7 +701,7 @@ pub struct ItemSelectWindow {
     /// The count card's entry length, read from the camp PAF archive.
     #[serde(default)]
     count_entry_frames: Option<u16>,
-    /// The shop list's Circle waits for the manager's next Run to delete it.
+    /// The shop list's cancel waits for the manager's next Run to delete it.
     #[serde(default)]
     list_close_pending: bool,
     /// The shop list has been deleted; the other windows wait for the
@@ -1030,8 +1030,8 @@ impl ItemSelectWindow {
         self.run_with_pad_words(sync, input, pressed, repeated, false)
     }
 
-    /// [`Self::run_with_pads`] with the Run's raw new-press Cross for the
-    /// shop's money window, which reads new-press Cross (0x4000) itself
+    /// [`Self::run_with_pads`] with the Run's raw new-press confirm for the
+    /// shop's money window, which reads new-press confirm itself
     /// whatever the cursor does. The cursor words get the cursor's direction
     /// mask here.
     pub fn run_with_pad_words(
@@ -1040,7 +1040,7 @@ impl ItemSelectWindow {
         input: Option<WindowInput>,
         pressed: u16,
         repeated: u16,
-        money_cross: bool,
+        money_confirm: bool,
     ) -> bool {
         if self.suspended {
             return false;
@@ -1083,7 +1083,7 @@ impl ItemSelectWindow {
         }
         let admitted = self.accepting_input();
         if self.detail.is_some() || self.warning_bits.is_some() {
-            self.run_base(sync, None, money_cross);
+            self.run_base(sync, None, money_confirm);
             let had_detail = self.detail.is_some();
             if let Some(detail) = &mut self.detail {
                 detail.clock_bits = (detail.clock() + sync.max(0.0)).to_bits();
@@ -1115,9 +1115,9 @@ impl ItemSelectWindow {
             // In the present list the same press then closes the warning
             // window (exit 354) and releases the cursor, silently. The shop
             // tests its warning only when no detail was open, and closes it on
-            // Cross alone, silently, releasing the cursor.
+            // confirm alone, silently, releasing the cursor.
             let warning_closes = if self.kind() == ItemSelectKind::Shop {
-                !had_detail && pressed & CROSS != 0
+                !had_detail && pressed & confirm_button() != 0
             } else {
                 pressed & 0xfffb != 0
             };
@@ -1137,10 +1137,10 @@ impl ItemSelectWindow {
             && self.kind() != ItemSelectKind::Invalid
             && self.focus == ItemSelectFocus::List
             && pressed & SQUARE != 0
-            && pressed & (CROSS | CIRCLE) == 0
+            && pressed & (confirm_button() | cancel_button()) == 0
             // Window type 6 has no detail for its first row.
             && !(self.subtype == 6 && self.cursor == 0);
-        self.run_base(sync, if opening { None } else { input }, money_cross);
+        self.run_base(sync, if opening { None } else { input }, money_confirm);
         // Shop: Square counts the manager's detail windows (closing ones
         // included) and opens a detail only below 2, for the row's item
         // whatever it is (item 0 on an empty list, whose row table was
@@ -1430,9 +1430,9 @@ impl ItemSelectWindow {
         self.carried_count = count;
     }
 
-    /// `money_cross` is the Run's raw new-press Cross the money window reads;
+    /// `money_confirm` is the Run's raw new-press confirm the money window reads;
     /// `input` may carry the queued or policy Confirm instead.
-    fn run_base(&mut self, sync: f32, input: Option<WindowInput>, money_cross: bool) {
+    fn run_base(&mut self, sync: f32, input: Option<WindowInput>, money_confirm: bool) {
         if self.suspended {
             return;
         }
@@ -1457,7 +1457,7 @@ impl ItemSelectWindow {
         }
 
         // Money window status: 1 when the shown money already equals the
-        // party's or a new Cross snaps it; 2 while it rolls.
+        // party's or a new confirm snaps it; 2 while it rolls.
         let mut money_settled = false;
         if self.kind() == ItemSelectKind::Shop
             && matches!(
@@ -1465,7 +1465,7 @@ impl ItemSelectWindow {
                 ItemSelectPhase::Active | ItemSelectPhase::Exiting
             )
         {
-            if money_cross || input == Some(WindowInput::Confirm) {
+            if money_confirm || input == Some(WindowInput::Confirm) {
                 self.money_shown = self.money;
                 self.money_roll_phase = 0;
                 money_settled = true;
@@ -1491,7 +1491,7 @@ impl ItemSelectWindow {
             ItemSelectPhase::Finished => self.advance_clock(sync),
             // The list takes its pushes while its entry still plays.
             ItemSelectPhase::Entering | ItemSelectPhase::Active => {
-                // The shop's Circle: the manager's next Run deletes the list
+                // The shop's cancel: the manager's next Run deletes the list
                 // alone; the other windows stay until the frame-out.
                 if std::mem::take(&mut self.list_close_pending) {
                     self.delete_list();
@@ -1606,7 +1606,7 @@ impl ItemSelectWindow {
     }
 
     /// The shop and present list pushes are else-if chains on the new press:
-    /// Cross, Circle, Square and (shop only) R1 return before the fits guard
+    /// confirm, cancel, Square and (shop only) R1 return before the fits guard
     /// and L2/R2. Past eight rows the list binds a scroll and the cursor pages
     /// on the repeat word after the push, unless the push opened a child (it
     /// takes the cursor), held the cursor or stopped the window.
@@ -1657,7 +1657,7 @@ impl ItemSelectWindow {
                 }
                 (false, true)
             }
-            // The shop list refuses Cross while any of its PAFs moves.
+            // The shop list refuses confirm while any of its PAFs moves.
             Some(WindowInput::Confirm) if shop && self.list_animating() => return,
             Some(WindowInput::Confirm) => (true, self.confirm_list()),
             Some(WindowInput::Cancel) => {
@@ -1716,7 +1716,7 @@ impl ItemSelectWindow {
         }
     }
 
-    /// The list's Cross. Return whether the cursor stays with the list: a
+    /// The list's confirm. Return whether the cursor stays with the list: a
     /// plain warning keeps it, while the warning window (a disabled buy or
     /// present row that cannot be received) holds it and an accepted row
     /// opens the count or ask child.

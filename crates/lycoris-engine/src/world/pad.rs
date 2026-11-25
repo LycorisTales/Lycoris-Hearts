@@ -19,6 +19,16 @@ pub const BUTTON_TABLE: [u16; 16] = [
     0x0000, 0x0000, 0xFFFF, 0xFFFF,
 ];
 
+/// [`BUTTON_TABLE`] with its confirm and cancel entries (0 and 1) on the
+/// buttons that confirm and cancel now; entries 2 and 3 name fixed buttons.
+#[must_use]
+pub fn button_table() -> [u16; 16] {
+    let mut table = BUTTON_TABLE;
+    table[0] = crate::pad::confirm_button();
+    table[1] = crate::pad::cancel_button();
+    table
+}
+
 /// The pad button bits this session can supply.
 pub mod bit {
     pub const SELECT: u16 = 0x0001;
@@ -51,9 +61,9 @@ pub fn window_input_from_words(
     if directions & bit::DOWN != 0 {
         return Some(WindowInput::Down);
     }
-    shoulder.or(if pressed & bit::CROSS != 0 {
+    shoulder.or(if pressed & crate::pad::confirm_button() != 0 {
         Some(WindowInput::Confirm)
-    } else if pressed & bit::CIRCLE != 0 {
+    } else if pressed & crate::pad::cancel_button() != 0 {
         Some(WindowInput::Cancel)
     } else {
         None
@@ -169,7 +179,8 @@ impl PadState {
     pub fn decide_bits(&self) -> u16 {
         match self.last_decisions & DECISION_BUTTONS {
             bit::CIRCLE => bit::CIRCLE,
-            _ => bit::CROSS,
+            bit::CROSS => bit::CROSS,
+            _ => crate::pad::confirm_button(),
         }
     }
 
@@ -270,7 +281,7 @@ pub fn evaluate(
     }
     let mut right = word0 & 0xffff;
     if logical != 0 {
-        for (index, mask) in BUTTON_TABLE.iter().enumerate() {
+        for (index, mask) in button_table().iter().enumerate() {
             if logical & (1u16 << index) != 0 {
                 right |= u32::from(*mask);
             }
