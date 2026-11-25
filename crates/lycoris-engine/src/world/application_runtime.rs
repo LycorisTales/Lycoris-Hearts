@@ -2001,7 +2001,13 @@ impl World {
             .run_idle(pad.held | self.pad.stick_directions, sync);
 
         if let Some(mut personal) = self.game_mode.menu.status_personal {
-            personal.run_equipment_work();
+            if personal.run_equipment_work() {
+                self.drop_unaffordable_techniques(
+                    personal.party_index,
+                    personal.character,
+                    &mut interpreter.flags,
+                )?;
+            }
             if personal.run_tec_work() && interpreter.flags.get(220) {
                 self.battle_camp_reflect_hero_combo(personal.character, &interpreter.flags)?;
             }

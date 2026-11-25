@@ -1424,15 +1424,18 @@ impl StatusPersonalChild {
         self.sections_exit_bits = Some(0);
         self.sections_rebuild_bits = None;
     }
-    pub fn run_equipment_work(&mut self) {
+    /// True on the Run the equipment list closes.
+    pub fn run_equipment_work(&mut self) -> bool {
         if let Some(list) = self.equipment.as_mut() {
             if !list.working && list.exit_bits.is_none() {
                 list.exit_bits = Some(0);
                 if self.rebuild_countdown < 0 {
                     self.rebuild_countdown = 2;
                 }
+                return true;
             }
         }
+        false
     }
 
     pub fn open_tec(&mut self, edit: super::camp_personal::TecEdit) -> bool {

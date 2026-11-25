@@ -388,6 +388,52 @@ impl World {
         .map(Some)
     }
 
+    /// After an equipment change the hero's technique slots whose running
+    /// cost exceeds the weapon's capacity are written back as empty (15), and
+    /// in a battle camp the hero's combo chain is refreshed.
+    pub(crate) fn drop_unaffordable_techniques(
+        &mut self,
+        party_index: u8,
+        character: u16,
+        flags: &mut crate::flags::EventFlags,
+    ) -> io::Result<()> {
+        let facts = self.prepare_camp_personal_presentation(party_index, character, 0, 0)?;
+        if !facts.current_hero {
+            return Ok(());
+        }
+        let Some(costs) = facts.technique_costs else {
+            return Ok(());
+        };
+        if let (Some(configured), Some(bases)) = (
+            facts.attacks.configured,
+            facts
+                .attacks
+                .weapon_class
+                .checked_sub(1)
+                .and_then(|row| TECHNIQUE_FLAG_BASES.get(usize::from(row))),
+        ) {
+            let (kept, _) =
+                admitted_attack_slots(Some(configured), &costs, facts.attacks.capacity)?;
+            let mut changed = false;
+            for row in 0..5 {
+                if configured[row] != 15 && kept[row] == 15 {
+                    for bit in 0..4 {
+                        flags.set(bases[row] + bit, true);
+                    }
+                    changed = true;
+                }
+            }
+            if changed && let Some(seed) = self.session_seed.as_mut() {
+                let values = seed.state.global_values;
+                seed.state.update_script_domains(flags, values);
+            }
+        }
+        if flags.get(220) {
+            self.battle_camp_reflect_hero_combo(character, flags)?;
+        }
+        Ok(())
+    }
+
     /// Session-owned fill of the immutable source Tec cost cache for the
     /// party members a Status or Personal page may present.
     pub fn fill_camp_technique_costs(
