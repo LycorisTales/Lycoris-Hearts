@@ -87,6 +87,25 @@ impl World {
             .ok_or_else(|| absent("motion freeze character was deleted"))?
             .action
             .freeze_flags |= mask;
+        // The Standard action plugin also ends any attack move on the first
+        // freeze.
+        if old == 0
+            && self
+                .battle
+                .plugins
+                .get(&id)
+                .is_some_and(|plugin| plugin.ids[2] == 0x301)
+        {
+            let mut effects = Vec::new();
+            self.battle
+                .character_mut(id)
+                .ok_or_else(|| absent("motion freeze character was deleted"))?
+                .action
+                .stop_attack_move(true, &mut effects);
+            for effect in &effects {
+                self.battle_control_action_effect(assets, id, effect)?;
+            }
+        }
         Ok(old == 0)
     }
 
