@@ -71,6 +71,8 @@ pub struct CampPersonalPage {
 
     tag: paf::Paf,
     tag_entry: paf::Paf,
+    /// The face swap's members 0x38..0x40, by member id.
+    tag_face_swap: Vec<(u16, paf::Paf)>,
 
     change_icons: [(paf::Paf, paf::Paf); 2],
     faces: lycoris_session_assets::item_window::FaceIcons,
@@ -150,6 +152,12 @@ impl CampPersonalPage {
             & 0xff00_0000;
         let tag = member(50)?;
         let tag_entry = member(52)?;
+        let mut tag_face_swap = Vec::new();
+        for id in [0x38u16, 0x3a, 0x3c, 0x3e, 0x40] {
+            if let Some(swap) = archive.member(usize::from(id), &limits)? {
+                tag_face_swap.push((id, swap));
+            }
+        }
         let section_exits = [member(174)?, member(194)?, member(294)?];
         let (volty_lift, volty_drop) = (member(216)?, member(218)?);
         let (sinfo, sinfo_entry, sinfo_exit) = (member(200)?, member(202)?, member(204)?);
@@ -226,6 +234,7 @@ impl CampPersonalPage {
             equip_hand_alpha,
             tag,
             tag_entry,
+            tag_face_swap,
             change_icons,
             faces: lycoris_session_assets::item_window::FaceIcons::load(source)?,
             aliases,
@@ -989,6 +998,7 @@ fn draw_character_tag(
     page: &CampPersonalPage,
     clock: f32,
     icons_deleted: bool,
+    face_change: Option<&lycoris_engine::world::game_mode::TagFaceChange>,
     facts: &CampPersonalPresentation,
     mode: DisplayMode,
     sequence: &mut u32,
@@ -996,6 +1006,19 @@ fn draw_character_tag(
 ) -> io::Result<()> {
     let mut tag = page.tag.clone();
     replay_paf_animation(&mut tag, &page.tag_entry, clock);
+    let mut face = (facts.character, facts.attacks.style);
+    if let Some(change) = face_change {
+        if let Some((_, swap)) = page
+            .tag_face_swap
+            .iter()
+            .find(|(id, _)| *id == change.animation)
+        {
+            replay_paf_animation(&mut tag, swap, change.clock());
+        }
+        if !change.swapped() {
+            face = (change.shown_character, change.shown_style);
+        }
+    }
 
     let shown: &[usize] = if facts.leader { &[3] } else { &[] };
     draw_shell_at(
@@ -1018,8 +1041,8 @@ fn draw_character_tag(
         &tag,
         2,
         [0, 0],
-        facts.character,
-        facts.attacks.style,
+        face.0,
+        face.1,
         sequence,
         diagnostics,
     )?;
@@ -1821,6 +1844,7 @@ pub fn draw(
         page,
         child.entry_clock(),
         child.sections_exit_clock().is_some(),
+        child.face_change.as_ref(),
         facts,
         mode,
         &mut sequence,

@@ -1298,6 +1298,76 @@ pub struct StatusPersonalChild {
     pub remembered_right: [Option<u8>; 2],
 
     focus_move_bits: u32,
+    /// The character tag's face swap after L1/R1.
+    #[serde(default)]
+    pub face_change: Option<TagFaceChange>,
+}
+
+/// The character tag plays 0x38, then the out animation, then the in
+/// animation with the new face, then 0x38 again; each waits for the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TagFaceChange {
+    /// The face shown until the in animation starts.
+    pub shown_character: u16,
+    pub shown_style: u8,
+    /// L1 plays the reverse pair.
+    reverse: bool,
+    step: u8,
+    pub animation: u16,
+    clock_bits: u32,
+}
+
+impl TagFaceChange {
+    #[must_use]
+    pub fn new(shown_character: u16, shown_style: u8, reverse: bool) -> Self {
+        Self {
+            shown_character,
+            shown_style,
+            reverse,
+            step: 1,
+            animation: 0x38,
+            clock_bits: 0,
+        }
+    }
+    #[must_use]
+    pub fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+    /// True once the new face is shown.
+    #[must_use]
+    pub fn swapped(&self) -> bool {
+        self.step >= 3
+    }
+    /// One Run: once the playing animation has ended the next one starts.
+    /// False when the final 0x38 has ended.
+    pub fn run(&mut self, sync: f32, length: impl Fn(u16) -> Option<f32>) -> bool {
+        let clock = self.clock() + sync.max(0.0);
+        if clock < length(self.animation).unwrap_or(0.0) {
+            self.clock_bits = clock.to_bits();
+            return true;
+        }
+        self.animation = match self.step {
+            1 => {
+                if self.reverse {
+                    0x3c
+                } else {
+                    0x40
+                }
+            }
+            2 => {
+                if self.reverse {
+                    0x3a
+                } else {
+                    0x3e
+                }
+            }
+            3 => 0x38,
+            _ => return false,
+        };
+        self.step += 1;
+        self.clock_bits = 0;
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -2836,6 +2906,7 @@ impl CampMenu {
             focus: 1,
             remembered_right: [None; 2],
             focus_move_bits: 0.0f32.to_bits(),
+            face_change: None,
             volty: None,
             tec: None,
             equipment: None,
@@ -3453,6 +3524,12 @@ impl CampMenu {
                 fold(link.map_or(u32::MAX, u32::from));
             }
             fold(personal.focus_move_bits);
+            if let Some(change) = personal.face_change {
+                fold(u32::from(change.shown_character));
+                fold(u32::from(change.step));
+                fold(u32::from(change.animation));
+                fold(change.clock_bits);
+            }
             match personal.volty {
                 Some(volty) => {
                     fold(u32::from(volty.row));

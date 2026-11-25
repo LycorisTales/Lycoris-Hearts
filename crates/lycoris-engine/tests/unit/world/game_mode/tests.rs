@@ -16,6 +16,7 @@ fn nested_volty_lifts_steps_rows_drops_and_rebuilds_sections() {
         focus: 13,
         remembered_right: [None; 2],
         focus_move_bits: 0.0f32.to_bits(),
+        face_change: None,
         volty: None,
         tec: None,
         equipment: None,

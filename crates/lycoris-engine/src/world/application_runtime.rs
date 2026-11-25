@@ -984,6 +984,21 @@ impl World {
                 })?;
             let points = super::camp_personal::personal_focus_points(&next)?;
             if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
+                // The tag keeps the face it shows until the swap's in
+                // animation.
+                let (shown, style) = match personal.face_change {
+                    Some(change) if !change.swapped() => {
+                        (change.shown_character, change.shown_style)
+                    }
+                    _ => (facts.character, facts.attacks.style),
+                };
+                if character > 0 {
+                    personal.face_change = Some(super::game_mode::TagFaceChange::new(
+                        shown,
+                        style,
+                        pressed & L1 != 0,
+                    ));
+                }
                 personal.change_character(index, character);
                 // L1/R1 keep the pushed point's user data and update the
                 // personal data, which settles it on the new member's points.
@@ -2010,6 +2025,17 @@ impl World {
             }
             if personal.run_tec_work() && interpreter.flags.get(220) {
                 self.battle_camp_reflect_hero_combo(personal.character, &interpreter.flags)?;
+            }
+            if let Some(change) = personal.face_change.as_mut() {
+                let layout = self.camp_cursor_layout.as_deref();
+                let running = change.run(sync, |id| {
+                    layout
+                        .and_then(|layout| layout.use_member(id))
+                        .map(|member| f32::from(member.duration))
+                });
+                if !running {
+                    personal.face_change = None;
+                }
             }
             // The personal data is updated once its countdown reaches zero;
             // its cursor points come from the refreshed page facts.
