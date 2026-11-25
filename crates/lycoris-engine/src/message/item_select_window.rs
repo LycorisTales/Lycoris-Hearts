@@ -453,9 +453,12 @@ pub struct ItemSelectSnapshot {
     /// After a held scroll, the list's settle clock once its exit has ended.
     #[serde(default)]
     exit_settle_bits: Option<u32>,
-    /// The shop list's scroll hand.
+    /// The list's scroll hand.
     #[serde(default)]
     pub scroll_hand: Option<crate::world::camp_equipment::EquipmentScrollHand>,
+    /// The hand is on the shop's reset rows.
+    #[serde(default)]
+    pub scroll_hand_reset: bool,
 }
 
 impl ItemSelectSnapshot {
@@ -694,6 +697,9 @@ pub struct ItemSelectWindow {
     /// The shop list's scroll hand: it slides to the cursor's row.
     #[serde(default)]
     scroll_hand: crate::world::camp_equipment::EquipmentScrollHand,
+    /// The shop list's reset moved the hand onto rows 0x15..0x1C.
+    #[serde(default)]
+    scroll_hand_reset: bool,
     /// Where the list's entry stood when the frame-out deleted it.
     #[serde(default = "settled_entry_bits")]
     exit_entry_bits: u32,
@@ -736,6 +742,7 @@ impl Default for ItemSelectWindow {
     fn default() -> Self {
         Self {
             scroll_hand: Default::default(),
+            scroll_hand_reset: false,
             shown: true,
             suspended: false,
             subtype: 0,
@@ -862,6 +869,7 @@ impl ItemSelectWindow {
         self.focus_clock_bits = 0.0f32.to_bits();
         self.focus = ItemSelectFocus::List;
         self.scroll_hand = Default::default();
+        self.scroll_hand_reset = false;
         self.outgoing_focus = None;
         self.outgoing_values = None;
         self.outgoing_focus_clock_bits = 0.0f32.to_bits();
@@ -913,6 +921,15 @@ impl ItemSelectWindow {
 
     /// Showing the icon: a new switch window only when none is live. Shop
     /// windows only.
+    /// After a purchase settles the shop list resets onto rows 0x15..0x1C,
+    /// whose anchors travel 224.
+    fn reset_shop_list(&mut self) {
+        if self.kind() == ItemSelectKind::Shop {
+            self.scroll_hand.rebind(224);
+            self.scroll_hand_reset = true;
+        }
+    }
+
     fn show_sinfo(&mut self) {
         if self.kind() == ItemSelectKind::Shop && self.sinfo_switch_bits.is_none() {
             self.sinfo_switch_bits = Some(0.0f32.to_bits());
@@ -1084,7 +1101,7 @@ impl ItemSelectWindow {
             self.warning_exit_bits = None;
         }
         self.advance_scroll(sync);
-        if self.kind() == ItemSelectKind::Shop {
+        if self.kind() != ItemSelectKind::Invalid {
             // The hand shows while the list has the focus, and slides in only
             // while the list's own PAFs are still.
             let count = u8::try_from(self.rows.len()).unwrap_or(u8::MAX);
@@ -1564,6 +1581,7 @@ impl ItemSelectWindow {
                             self.confirm_yes = true;
                             self.set_focus(ItemSelectFocus::Equip);
                         } else {
+                            self.reset_shop_list();
                             self.show_sinfo();
                         }
                     }
@@ -1571,6 +1589,7 @@ impl ItemSelectWindow {
                 }
                 if self.sinfo_after_equip && !self.equipment_pending {
                     self.sinfo_after_equip = false;
+                    self.reset_shop_list();
                     self.show_sinfo();
                 }
                 if !self.equipment_pending && !self.scroll_pending {
@@ -2030,11 +2049,13 @@ impl ItemSelectWindow {
             Some(WindowInput::Cancel) => {
                 self.pending_sounds.push(ItemSelectSound::Cancel);
                 self.set_focus(ItemSelectFocus::List);
+                self.reset_shop_list();
                 self.show_sinfo();
             }
             Some(WindowInput::Confirm) if !self.confirm_yes => {
                 self.pending_sounds.push(ItemSelectSound::Decide);
                 self.set_focus(ItemSelectFocus::List);
+                self.reset_shop_list();
                 self.show_sinfo();
             }
             Some(WindowInput::Confirm) => {
@@ -2307,7 +2328,8 @@ impl ItemSelectWindow {
                 && !self.list_deleted
                 && !self.list_alive_in_exit(),
             exit_settle_bits: self.exit_scroll_end().map(f32::to_bits),
-            scroll_hand: (self.kind() == ItemSelectKind::Shop).then_some(self.scroll_hand),
+            scroll_hand: (self.kind() != ItemSelectKind::Invalid).then_some(self.scroll_hand),
+            scroll_hand_reset: self.scroll_hand_reset,
         }
     }
 }

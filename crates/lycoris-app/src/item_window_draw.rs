@@ -2007,7 +2007,8 @@ pub fn draw_item_select_pooled(
         draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
     }
     if list_shown && let Some(hand) = state.scroll_hand.as_ref() {
-        draw_list_scroll_hand(items, images, page, &setup, hand, shift, &mut seq)?;
+        let first = if state.scroll_hand_reset { 20 } else { 11 };
+        draw_list_scroll_hand(items, images, page, &setup, 1, first, hand, shift, &mut seq)?;
     }
     let headings: Vec<(usize, u16)> = if !list_shown {
         Vec::new()
@@ -3726,11 +3727,14 @@ fn draw_shop_param(
 /// A list's scroll hand: PAF 364, with 360/362 replayed while it moves,
 /// placed 10 left of the list window's right edge and level with its first
 /// row; the first row's quarter height lifts it.
-fn draw_list_scroll_hand(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_list_scroll_hand(
     items: &mut Vec<OverlayItem>,
     images: &mut Vec<OverlayImage>,
     page: &CampCardPage,
     list: &paf::Paf,
+    window_index: usize,
+    first_index: usize,
     state: &lycoris_engine::world::camp_equipment::EquipmentScrollHand,
     shift: [i16; 2],
     seq: &mut u32,
@@ -3749,7 +3753,8 @@ fn draw_list_scroll_hand(
         replay_paf_animation(&mut hand, animation, f32::from_bits(state.clock_bits) % 4.0);
     }
     let list_prims = primitives(list);
-    let (Some(window), Some(first)) = (list_prims.get(1), list_prims.get(11)) else {
+    let (Some(window), Some(first)) = (list_prims.get(window_index), list_prims.get(first_index))
+    else {
         return Ok(());
     };
     let position = [

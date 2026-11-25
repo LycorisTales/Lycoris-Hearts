@@ -14,9 +14,9 @@ pub struct EquipRow {
     pub delta: Option<[i32; 5]>,
 }
 
-/// The equipment list's scroll hand. Dimensions are the equipment PAF 140
-/// anchors: rows 5..12 span 224, plus the game's inclusive endpoint; the PAF
-/// 364 hand is 32 wide.
+/// A list's scroll hand. Its travel is the list's last anchor row minus its
+/// first, plus the inclusive endpoint: 225 for the equipment PAF 140 rows
+/// 5..12. The PAF 364 hand is 32 wide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EquipmentScrollHand {
     pub x_bits: u32,
@@ -28,6 +28,11 @@ pub struct EquipmentScrollHand {
     pub clock_bits: u32,
     paused: bool,
     changed: bool,
+    #[serde(default = "equipment_span_bits")]
+    span_bits: u32,
+}
+fn equipment_span_bits() -> u32 {
+    225.0f32.to_bits()
 }
 impl Default for EquipmentScrollHand {
     fn default() -> Self {
@@ -41,10 +46,26 @@ impl Default for EquipmentScrollHand {
             clock_bits: 0,
             paused: false,
             changed: true,
+            span_bits: equipment_span_bits(),
         }
     }
 }
 impl EquipmentScrollHand {
+    /// A hand whose rows travel `span`.
+    #[must_use]
+    pub fn with_span(span: u16) -> Self {
+        Self {
+            span_bits: f32::from(span).to_bits(),
+            ..Self::default()
+        }
+    }
+    /// A list's reset binds new rows: the travel changes, the selection is
+    /// forgotten and the speed stops; the position stays.
+    pub fn rebind(&mut self, span: u16) {
+        self.span_bits = f32::from(span).to_bits();
+        self.selected = u8::MAX;
+        self.speed_bits = 0;
+    }
     fn play(&mut self, animation: u8) {
         if self.animation != animation {
             self.animation = animation;
@@ -66,7 +87,7 @@ impl EquipmentScrollHand {
             // R5900 uses finite saturation for division by zero. At the
             // sole/empty stop its multiplied index is zero, hence y=0.
             let target = if count > 1 {
-                225.0 / f32::from(count - 1) * f32::from(selected)
+                f32::from_bits(self.span_bits) / f32::from(count - 1) * f32::from(selected)
             } else {
                 0.0
             };
