@@ -32,11 +32,12 @@ fn art_paths_name_their_pictures() {
         }))
     );
     assert_eq!(
-        ArtRequest::parse("paf/5/746/at-750-12.png", record),
+        ArtRequest::parse("paf/5/746/at-750-12/area--16,-16,16,16.png", record),
         Some(ArtRequest::Paf(crate::data_feed_paf::PafRequest {
             archive: 5,
             member: 746,
             at: Some((750, 12)),
+            area: Some([-16, -16, 16, 16]),
             ..Default::default()
         }))
     );
@@ -61,6 +62,7 @@ fn art_paths_name_their_pictures() {
         "back.png",
         "paf/7/1.png",
         "paf/5/18/sideways.png",
+        "paf/5/18/area-4,4,2,8.png",
         "window/13/9/frame-2.png",
     ] {
         assert_eq!(ArtRequest::parse(refused, record), None, "{refused}");

@@ -86,8 +86,9 @@ const ARCHIVES: [ArchiveTable; 3] = [
 /// `play-A,B` (animations played in turn until each rests), `hide-I,J`,
 /// `only-I,J`, `show-I,J` (objects left out, kept alone, or shown although
 /// authored hidden), `join` (two turned panels joined as the camp joins its
-/// back), `common` (cut to the rows every piece covers), `opaque` (drawn
-/// over black, not transparent).
+/// back), `common` (cut to the rows every piece covers), `area-X0,Y0,X1,Y1`
+/// (cut to that plane area, so frames of one animation line up), `opaque`
+/// (drawn over black, not transparent).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct PafRequest {
     pub archive: u32,
@@ -101,6 +102,7 @@ pub struct PafRequest {
     pub show: Vec<u16>,
     pub join: bool,
     pub common: bool,
+    pub area: Option<[i16; 4]>,
     pub opaque: bool,
 }
 
@@ -116,6 +118,14 @@ impl PafRequest {
         };
         let list =
             |text: &str| -> Option<Vec<u16>> { text.split(',').map(|n| n.parse().ok()).collect() };
+        let area = |text: &str| -> Option<[i16; 4]> {
+            let values: Vec<i16> = text
+                .split(',')
+                .map(|n| n.parse().ok())
+                .collect::<Option<_>>()?;
+            let area: [i16; 4] = values.try_into().ok()?;
+            (area[0] < area[2] && area[1] < area[3]).then_some(area)
+        };
         for part in parts {
             let (name, value) = part.split_once('-').unwrap_or((part, ""));
             match name {
@@ -131,6 +141,7 @@ impl PafRequest {
                 "show" => request.show = list(value)?,
                 "join" => request.join = true,
                 "common" => request.common = true,
+                "area" => request.area = Some(area(value)?),
                 "opaque" => request.opaque = true,
                 _ => return None,
             }
@@ -279,6 +290,9 @@ impl PafLibrary {
                     area[3] = area[3].min(bottom);
                 }
             }
+        }
+        if let Some(area) = request.area {
+            region = Some(area.map(f64::from));
         }
         Ok(PafDrawing {
             items,

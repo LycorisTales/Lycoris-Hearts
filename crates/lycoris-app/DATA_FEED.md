@@ -179,6 +179,7 @@ segment) say otherwise:
 | `show-I,J` | Objects `I`, `J` shown although authored hidden |
 | `join` | Two turned panels joined where they overlap, as the camp joins its back |
 | `common` | Cut to the rows every piece covers |
+| `area-X0,Y0,X1,Y1` | Cut to that plane area (frames of one animation then line up) |
 | `opaque` | Drawn over black instead of transparent |
 
 The page's own pictures, for example:
@@ -189,7 +190,7 @@ The page's own pictures, for example:
 | Camp menu tab 0–5, resting | `paf/5/20/play-32/hide-2,3.png` (tabs 1–5: members 22–30) |
 | Camp menu tab 0–5, focused | `paf/5/20/play-32,36/hide-2,3.png` |
 | Message box parchment | `paf/6/1/end/only-0.png` |
-| Camp map sub goal | `paf/5/746/at-750-F.png` (`F` 0 up, looping) |
+| Camp map sub goal | `paf/5/746/at-750-F/area--16,-16,16,16.png` (`F` 0 up, looping) |
 | Party selector frame | `window/13/9/plates-2.png` |
 
 ### `names.json`
