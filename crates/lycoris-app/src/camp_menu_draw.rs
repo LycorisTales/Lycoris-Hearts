@@ -65,10 +65,6 @@ impl CampTextureCache {
 pub struct CampMenuPage {
     pub(crate) cursor_layout: lycoris_engine::world::camp_cursor_layout::CampCursorLayout,
     rows: [paf::Paf; 6],
-    /// The rows' set-in-place and focus animations, for the Data Feed's tab
-    /// plates; a disc without them only loses those plates.
-    row_set: Option<std::sync::Arc<paf::Paf>>,
-    row_focus: Option<std::sync::Arc<paf::Paf>>,
     back: paf::Paf,
     cursor_feather: paf::Paf,
 
@@ -182,16 +178,6 @@ impl CampMenuPage {
         let rows: [paf::Paf; 6] = rows
             .try_into()
             .map_err(|_| io::Error::other("six camp rows required"))?;
-        let row_set = archive
-            .member(32, &limits)
-            .ok()
-            .flatten()
-            .map(std::sync::Arc::new);
-        let row_focus = archive
-            .member(36, &limits)
-            .ok()
-            .flatten()
-            .map(std::sync::Arc::new);
         let back = archive
             .member(18, &limits)?
             .ok_or_else(|| io::Error::other("camp back PAF member 18 absent"))?;
@@ -267,7 +253,7 @@ impl CampMenuPage {
                 Ok(page) => (Some(page), None),
                 Err(error) => (None, Some(error.to_string())),
             };
-        Ok(Self { cursor_layout, rows, row_set, row_focus, back, cursor_feather, cursor_line, cursor_line_anim, money_plate, money_entry, clock_plate, clock_entry, vp_gauge, vp_entry, vp_exit, money_exit, party_positions, card_setup, card_entry, status_ctrl, status_enter, status_exit, personal, personal_error, pages, texture_cache: CampTextureCache::default(), aliases, dynamic, dynamic_error, summary: "camp menu archive 5: back18, feather2, clock12+14, VP502+504, money10+508, retained rows20..30 with queued32/34/36/38/40, retained cards252 with queued254/260/262 and exit258, Status controller514+284/286 and personal child512+280; texture slot1 disc190/1 and slots10/11/12 disc189/31/35/36".to_owned() })
+        Ok(Self { cursor_layout, rows, back, cursor_feather, cursor_line, cursor_line_anim, money_plate, money_entry, clock_plate, clock_entry, vp_gauge, vp_entry, vp_exit, money_exit, party_positions, card_setup, card_entry, status_ctrl, status_enter, status_exit, personal, personal_error, pages, texture_cache: CampTextureCache::default(), aliases, dynamic, dynamic_error, summary: "camp menu archive 5: back18, feather2, clock12+14, VP502+504, money10+508, retained rows20..30 with queued32/34/36/38/40, retained cards252 with queued254/260/262 and exit258, Status controller514+284/286 and personal child512+280; texture slot1 disc190/1 and slots10/11/12 disc189/31/35/36".to_owned() })
     }
 
     pub(crate) fn page(&self, slot: u16) -> Option<&paf::TexturePageImage> {
@@ -278,29 +264,6 @@ impl CampMenuPage {
     }
     pub(crate) fn dynamic(&self) -> Option<&crate::camp_dynamic_draw::CampDynamicPage> {
         self.dynamic.as_ref()
-    }
-    /// A top row as it rests once set in place, or focused.
-    pub(crate) fn row_pose(&self, row: usize, focused: bool) -> Option<paf::Paf> {
-        use lycoris_engine::world::camp_paf_window::CampPafWindow;
-        let mut window = CampPafWindow::new(self.rows.get(row)?);
-        let mut queue = vec![(32, self.row_set.as_ref()?)];
-        if focused {
-            queue.push((36, self.row_focus.as_ref()?));
-        }
-        for (id, source) in queue {
-            window.play(id, std::sync::Arc::clone(source), false, 1.0);
-            for _ in 0..600 {
-                if window.idle() {
-                    break;
-                }
-                window.run_primitives(1.0);
-                window.run_window(1.0);
-            }
-        }
-        Some(window.pose().clone())
-    }
-    pub(crate) fn back(&self) -> &paf::Paf {
-        &self.back
     }
     pub(crate) fn cursor_feather(&self) -> &paf::Paf {
         &self.cursor_feather

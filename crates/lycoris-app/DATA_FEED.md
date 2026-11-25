@@ -141,20 +141,56 @@ they answer only while a stream is connected and a game is loaded.
 
 | Path | Type | Content |
 |---|---|---|
+| `index.json` | JSON | What the generic paths can draw, see below |
+| `paf/ARCHIVE/MEMBER[/OPTION...].png` | PNG | Any member of an interface PAF archive, see below |
+| `window/WINDOW/VARIANT[/plates-N].png` | PNG | Camp window `WINDOW` in `VARIANT`, settled and empty; with `plates-N`, only its first `N` plates |
 | `names.json` | JSON | Names from the disc, see below |
 | `font.png`, `font.json` | PNG, JSON | The disc font's glyphs for page text, see below. `404` for a fixed-pitch font |
-| `back.png` | PNG | The camp menu's parchment back |
-| `tab/N.png`, `tab/N-on.png` | PNG | Camp menu tab `N` (0–5), resting or focused, whole (the camp shows only its right part) |
 | `portrait/N.png` | PNG | Character `N`'s camp face and name (*record*) |
 | `map/N.png` | PNG | Map `N`'s name plate, as shown on entering it |
 | `floor/N.json` | JSON | Map `N`'s floor and walls, see below |
-| `message.png` | PNG | The message box parchment, unscaled |
-| `party.png` | PNG | The frame of the party selector's Current Party window |
 | `card/N/VARIANT/DOWN.png` | PNG | A fighter's camp party card with an empty HP gauge, no HP number and no Left/EXP. `N` below 1000 is a character (*record*; `VARIANT` 0), 1000 and up a monster with its enemy variant; `DOWN` 1 draws it defeated |
 | `gauge-base.png` | PNG | The card's HP gauge, empty |
 | `gauge.png` | PNG | The gauge's fill alone |
 | `hp/HP/MAX.png` | PNG | `HP/MAX` in the card's digits. Up to 9999/9999 it fills the `hp.json` area exactly; longer numbers run on to the right at the same height |
 | `hp.json` | JSON | Where the card's HP pieces sit, see below |
+
+### `index.json` and `paf/...`
+
+```json
+{"paf":{"5":{"2":1,"18":1,…,"750":41,…},"6":{"1":1,"2":1,"3":6,…},"8":{…}}}
+```
+
+`paf` lists the members each served archive holds, with their length in
+frames: archive 5 (the camp menu
+and camp map), 6 (message windows) and 8 (camp cards and windows), each drawn
+with the 2-D texture pages the game binds for it. A member is drawn as it
+stands at frame 0, cut to what it draws, unless options (each its own path
+segment) say otherwise:
+
+| Option | Effect |
+|---|---|
+| `frame-N` | The member at frame `N` |
+| `end` | The member at its last frame |
+| `at-ANIM-N` | Animation member `ANIM` replayed onto it at frame `N` |
+| `play-A,B` | Animation members played in turn, each until it rests |
+| `hide-I,J` | Objects `I`, `J` left out |
+| `only-I,J` | Only objects `I`, `J` |
+| `show-I,J` | Objects `I`, `J` shown although authored hidden |
+| `join` | Two turned panels joined where they overlap, as the camp joins its back |
+| `common` | Cut to the rows every piece covers |
+| `opaque` | Drawn over black instead of transparent |
+
+The page's own pictures, for example:
+
+| Picture | Path |
+|---|---|
+| Camp menu back | `paf/5/18/hide-2,3/join/common/opaque.png` |
+| Camp menu tab 0–5, resting | `paf/5/20/play-32/hide-2,3.png` (tabs 1–5: members 22–30) |
+| Camp menu tab 0–5, focused | `paf/5/20/play-32,36/hide-2,3.png` |
+| Message box parchment | `paf/6/1/end/only-0.png` |
+| Camp map sub goal | `paf/5/746/at-750-F.png` (`F` 0 up, looping) |
+| Party selector frame | `window/13/9/plates-2.png` |
 
 ### `names.json`
 

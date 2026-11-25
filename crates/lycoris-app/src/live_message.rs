@@ -5176,54 +5176,6 @@ pub(crate) fn shop_detail_in_front(items: &mut [overlay::OverlayItem]) {
     }
 }
 
-/// The message box's parchment body alone, settled, in its own palette and at
-/// its authored size, centred on the origin; the box scales it to its frame.
-pub fn draw_message_box_body(
-    items: &mut Vec<OverlayItem>,
-    images: &mut Vec<OverlayImage>,
-    pages: &WindowFramePage,
-) -> io::Result<()> {
-    let binding = pages
-        .frame_bindings
-        .first()
-        .copied()
-        .unwrap_or(pages.frame_binding);
-    let rgba = pages
-        .page
-        .rgba(&binding, MAX_PAGE_BYTES, MAX_PAGE_TEXELS, MAX_PAGE_BYTES)?;
-    let key = WindowFramePage::key(&binding);
-    if !images.iter().any(|held| held.key == key) {
-        images.push(OverlayImage::new(key, &rgba)?);
-    }
-    let page = lycoris_render::paf_draw::PageRef {
-        key,
-        dimensions: rgba.dimensions,
-    };
-    let draw = lycoris_render::paf_draw::SequenceDraw {
-        paf: &pages.frame,
-        clock: f32::from(pages.frame.duration),
-        offset: [0, 0],
-        seed: 0,
-        priority: 0,
-        colour: None,
-        scale: None,
-        translate: [0, 0],
-    };
-    let shown = lycoris_render::paf_draw::PrimitiveOverride::default();
-    let hidden = lycoris_render::paf_draw::PrimitiveOverride {
-        hide: true,
-        ..Default::default()
-    };
-    let composed = lycoris_render::paf_draw::sequence_items_with(
-        &draw,
-        Some(page),
-        WINDOW_FRAME_FIRST_SEQUENCE,
-        &[shown, hidden],
-    )?;
-    items.extend(composed.items);
-    Ok(())
-}
-
 fn frame_priority(window: &lycoris_engine::message::window::MessageBoxSnapshot, step: u32) -> u16 {
     u16::try_from(window.priority.saturating_add(step)).unwrap_or(u16::MAX)
 }

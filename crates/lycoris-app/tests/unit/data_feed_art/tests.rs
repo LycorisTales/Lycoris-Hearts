@@ -16,8 +16,33 @@ fn art_paths_name_their_pictures() {
         Some(ArtRequest::GlyphMetrics)
     );
     assert_eq!(
-        ArtRequest::parse("back.png", record),
-        Some(ArtRequest::Back)
+        ArtRequest::parse("index.json", record),
+        Some(ArtRequest::Index)
+    );
+    assert_eq!(
+        ArtRequest::parse("paf/5/18/hide-2,3/join/common/opaque.png", record),
+        Some(ArtRequest::Paf(crate::data_feed_paf::PafRequest {
+            archive: 5,
+            member: 18,
+            hide: vec![2, 3],
+            join: true,
+            common: true,
+            opaque: true,
+            ..Default::default()
+        }))
+    );
+    assert_eq!(
+        ArtRequest::parse("paf/5/746/at-750-12.png", record),
+        Some(ArtRequest::Paf(crate::data_feed_paf::PafRequest {
+            archive: 5,
+            member: 746,
+            at: Some((750, 12)),
+            ..Default::default()
+        }))
+    );
+    assert_eq!(
+        ArtRequest::parse("window/13/9/plates-2.png", record),
+        Some(ArtRequest::Window(13, 9, Some(2)))
     );
     assert_eq!(
         ArtRequest::parse("map/412.png", record),
@@ -33,6 +58,10 @@ fn art_paths_name_their_pictures() {
         "face/46.png",
         "map/412",
         "quill.png",
+        "back.png",
+        "paf/7/1.png",
+        "paf/5/18/sideways.png",
+        "window/13/9/frame-2.png",
     ] {
         assert_eq!(ArtRequest::parse(refused, record), None, "{refused}");
     }

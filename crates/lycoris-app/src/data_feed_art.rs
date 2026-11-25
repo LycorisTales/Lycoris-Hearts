@@ -14,10 +14,7 @@ use lycoris_engine::{
     world::camp_presentation::CampPartyCard,
 };
 use lycoris_formats::{font::Font, source::AssetSource};
-use lycoris_render::{
-    overlay::{OverlayImage, OverlayItem},
-    view,
-};
+use lycoris_render::overlay::{OverlayImage, OverlayItem};
 use lycoris_session_assets::item_names::ENEMY_ID_BASE;
 use std::{
     collections::HashMap,
@@ -47,19 +44,19 @@ pub enum ArtRequest {
     /// sits with its advance (`font.json`); absent for a fixed-pitch font.
     GlyphAtlas,
     GlyphMetrics,
-    Back,
-    /// A camp menu tab's plate, resting or focused (`tab/N.png`,
-    /// `tab/N-on.png`), whole: the camp shows its right 81 (resting) or 97
-    /// (focused) of 134 units, the rest past the screen's edge.
-    Tab(u8, bool),
+    /// What the feed serves (`index.json`).
+    Index,
+    /// Any member of an interface PAF archive (`paf/...`).
+    Paf(crate::data_feed_paf::PafRequest),
+    /// A camp window settled (`window/WINDOW/VARIANT.png`), or its first
+    /// plates alone (`window/WINDOW/VARIANT/plates-N.png`).
+    Window(u8, u8, Option<u8>),
     /// A character's camp face and name, from their record.
     Portrait(u16, Box<[u8; 0x84]>),
     /// A map's name on the plate the field shows when it is entered.
     MapName(u32),
     /// A map's walkable floor and wall lines, as JSON (`floor/N.json`).
     Floor(u32),
-    /// The message box's parchment, unscaled (`message.png`).
-    MessageBox,
     /// A fighter's camp party card with an empty HP gauge and no HP number,
     /// standing or down (`card/N/VARIANT/DOWN.png`): a character's from their
     /// record, a monster's from its enemy row. The page lays the gauge's fill
@@ -73,17 +70,15 @@ pub enum ArtRequest {
     /// Where the card, the HP pictures and the gauge's fill sit, in plane
     /// units (`hp.json`).
     HpLayout,
-    /// The frame of the camp party selector's Current Party window
-    /// (`party.png`).
-    PartyWindow,
 }
 
 impl ArtRequest {
-    /// The request a path names (`back.png`, `portrait/46.png`, ...);
+    /// The request a path names (`paf/5/18.png`, `portrait/46.png`, ...);
     /// portraits take the character's record from `record`.
     pub fn parse(path: &str, record: impl Fn(u16) -> Option<[u8; 0x84]>) -> Option<Self> {
         match path {
             "names.json" => return Some(Self::Names),
+            "index.json" => return Some(Self::Index),
             "hp.json" => return Some(Self::HpLayout),
             "gauge.png" => return Some(Self::Gauge(true)),
             "gauge-base.png" => return Some(Self::Gauge(false)),
@@ -98,16 +93,23 @@ impl ArtRequest {
             return Some(Self::Floor(map.parse().ok()?));
         }
         let name = path.strip_suffix(".png")?;
-        if name == "back" {
-            return Some(Self::Back);
-        }
-        if name == "message" {
-            return Some(Self::MessageBox);
-        }
-        if name == "party" {
-            return Some(Self::PartyWindow);
-        }
         let (kind, number) = name.split_once('/')?;
+        if kind == "paf" {
+            return crate::data_feed_paf::PafRequest::parse(number).map(Self::Paf);
+        }
+        if kind == "window" {
+            let mut parts = number.split('/');
+            let window = parts.next()?.parse().ok()?;
+            let variant = parts.next()?.parse().ok()?;
+            let plates = match parts.next() {
+                Some(part) => Some(part.strip_prefix("plates-")?.parse().ok()?),
+                None => None,
+            };
+            return parts
+                .next()
+                .is_none()
+                .then_some(Self::Window(window, variant, plates));
+        }
         if kind == "card" {
             let mut parts = number.split('/').map(str::parse::<u32>);
             let mut next = || parts.next()?.ok();
@@ -131,14 +133,6 @@ impl ArtRequest {
         }
         if kind == "map" {
             return Some(Self::MapName(number.parse().ok()?));
-        }
-        if kind == "tab" {
-            let (row, focused) = match number.strip_suffix("-on") {
-                Some(row) => (row, true),
-                None => (number, false),
-            };
-            let row: u8 = row.parse().ok()?;
-            return (row < 6).then_some(Self::Tab(row, focused));
         }
         let character: u16 = number.parse().ok()?;
         (kind == "portrait").then_some(())?;
@@ -217,6 +211,7 @@ fn work(path: &Path, build: GameBuild, requests: &Receiver<(ArtRequest, Reply)>)
             }
             let png = Arc::new(match request {
                 ArtRequest::Names => art.names.clone(),
+                ArtRequest::Index => art.index.clone(),
                 ArtRequest::GlyphAtlas => art.glyphs.as_ref()?.0.clone(),
                 ArtRequest::GlyphMetrics => art.glyphs.as_ref()?.1.clone(),
                 ArtRequest::HpLayout => art.layout_json.clone(),
@@ -260,7 +255,10 @@ struct FeedArt {
     build: GameBuild,
     camp: CampMenuPage,
     cards: crate::item_window_draw::CampCardPage,
-    window: Option<crate::live_message::WindowFramePage>,
+    /// The interface PAF archives, for `paf/...` requests.
+    paf: Option<crate::data_feed_paf::PafLibrary>,
+    /// `index.json`.
+    index: Vec<u8>,
     /// Enemy rows as a battle finds them, by number and variant.
     enemies: std::collections::BTreeMap<(u16, u8), Vec<u8>>,
     /// Where the card and its HP pictures sit.
@@ -533,7 +531,8 @@ impl FeedArt {
         let mut art = Self {
             camp: CampMenuPage::load(disc, build)?,
             cards: crate::item_window_draw::CampCardPage::load(disc, build)?,
-            window: crate::live_message::WindowFramePage::load(disc).ok(),
+            paf: crate::data_feed_paf::PafLibrary::load(disc).ok(),
+            index: Vec::new(),
             enemies,
             layout: HpLayout::default(),
             layout_json: Vec::new(),
@@ -548,6 +547,10 @@ impl FeedArt {
             "card": art.layout.card,
             "hp": art.layout.hp,
             "fill": art.layout.fill,
+        }))
+        .map_err(io::Error::other)?;
+        art.index = serde_json::to_vec(&serde_json::json!({
+            "paf": art.paf.as_ref().map(crate::data_feed_paf::PafLibrary::index).transpose()?,
         }))
         .map_err(io::Error::other)?;
         let ink = art.name_ink(&codec)?;
@@ -734,6 +737,7 @@ impl FeedArt {
         };
         match request {
             ArtRequest::Names
+            | ArtRequest::Index
             | ArtRequest::GlyphAtlas
             | ArtRequest::GlyphMetrics
             | ArtRequest::HpLayout
@@ -742,16 +746,23 @@ impl FeedArt {
                 let region = self.map_name(&mut drawn, *map)?;
                 transparent_in(&drawn.items, &drawn.images, region)
             }
-            ArtRequest::MessageBox => {
-                let pages = self
-                    .window
+            ArtRequest::Paf(request) => {
+                let drawing = self
+                    .paf
                     .as_ref()
-                    .ok_or_else(|| io::Error::other("no message box frame"))?;
-                crate::live_message::draw_message_box_body(
-                    &mut drawn.items,
-                    &mut drawn.images,
-                    pages,
-                )?;
+                    .ok_or_else(|| io::Error::other("no PAF archives"))?
+                    .draw(request)?;
+                let area = drawing
+                    .region
+                    .ok_or_else(|| io::Error::other("nothing was drawn"))?;
+                if drawing.opaque {
+                    touch_bar_art::rasterize(&drawing.items, &drawing.images, area, SCALE, false)
+                } else {
+                    transparent_in(&drawing.items, &drawing.images, area)
+                }
+            }
+            ArtRequest::Window(window, variant, plates) => {
+                self.camp_window(&mut drawn, *window, *variant, *plates)?;
                 transparent(&drawn.items, &drawn.images)
             }
             ArtRequest::Card(character, variant, record, down) => {
@@ -800,61 +811,6 @@ impl FeedArt {
                 area[2] = area[2].max(region(digits)?[2]);
                 transparent_in(digits, &shown.images, area)
             }
-            ArtRequest::PartyWindow => {
-                self.party_window(&mut drawn)?;
-                transparent(&drawn.items, &drawn.images)
-            }
-            ArtRequest::Back => {
-                // The back's panels without the time-of-day wash (objects 2, 3).
-                crate::camp_menu_draw::emit_source_member(
-                    &mut drawn.items,
-                    &mut drawn.images,
-                    &self.camp,
-                    self.camp.back(),
-                    18,
-                    &mut drawn.sequence,
-                    40,
-                    [0, 0],
-                    view::DisplayMode::FourThree,
-                    &[],
-                    &[2, 3],
-                    &mut drawn.notes,
-                )?;
-                crate::camp_menu_draw::join_turned_panels(&mut drawn.items, 0, &mut drawn.sequence);
-                // Only the rows both panels cover: the panels sit a little
-                // apart vertically.
-                let mut region = region(&drawn.items)?;
-                for item in &drawn.items {
-                    if let Some([_, y0, _, y1]) = touch_bar_art::bounds(std::slice::from_ref(item))
-                    {
-                        region[1] = region[1].max(y0);
-                        region[3] = region[3].min(y1);
-                    }
-                }
-                touch_bar_art::rasterize(&drawn.items, &drawn.images, region, SCALE, false)
-            }
-            ArtRequest::Tab(row, focused) => {
-                let pose = self
-                    .camp
-                    .row_pose(usize::from(*row), *focused)
-                    .ok_or_else(|| io::Error::other("no such tab"))?;
-                // The plate and its shadow, without the camp's icon and label.
-                crate::camp_menu_draw::emit_source_member(
-                    &mut drawn.items,
-                    &mut drawn.images,
-                    &self.camp,
-                    &pose,
-                    20 + u16::from(*row) * 2,
-                    &mut drawn.sequence,
-                    42,
-                    [0, 0],
-                    view::DisplayMode::FourThree,
-                    &[],
-                    &[2, 3],
-                    &mut drawn.notes,
-                )?;
-                transparent(&drawn.items, &drawn.images)
-            }
             ArtRequest::Portrait(character, bytes) => {
                 // A face, not a condition: drawn at full HP and with no
                 // ailment, as a knocked-out or ailing card darkens.
@@ -895,12 +851,19 @@ impl FeedArt {
         }
     }
 
-    /// The party selector's Current Party window's frame, settled.
-    fn party_window(&self, drawn: &mut Drawn) -> io::Result<()> {
+    /// A camp window settled, with nobody in it; with `plates`, only its
+    /// first plates (each plate takes the next eight sequence numbers).
+    fn camp_window(
+        &self,
+        drawn: &mut Drawn,
+        window: u8,
+        variant: u8,
+        plates: Option<u8>,
+    ) -> io::Result<()> {
         let state = law::CampCardState::new(
-            13,
-            law::PARTY_SELECT_CURRENT_PARTY_VARIANT,
-            "party now list window",
+            u32::from(window),
+            variant,
+            "data feed window",
             true,
             SETTLED,
             0,
@@ -929,15 +892,17 @@ impl FeedArt {
             &mut drawn.notes,
             None,
         )?;
-        // Its first two plates, the frame and its panel: each plate takes the
-        // next eight sequence numbers.
-        let first = drawn
-            .items
-            .iter()
-            .map(|item| item.sequence)
-            .min()
-            .unwrap_or(0);
-        drawn.items.retain(|item| item.sequence < first + 16);
+        if let Some(plates) = plates {
+            let first = drawn
+                .items
+                .iter()
+                .map(|item| item.sequence)
+                .min()
+                .unwrap_or(0);
+            drawn
+                .items
+                .retain(|item| item.sequence < first + 8 * u32::from(plates));
+        }
         Ok(())
     }
 
