@@ -947,6 +947,9 @@ pub struct AudioState {
     pub voice_lengths_unavailable: u64,
 
     pub bgm_playing_bank: Option<i32>,
+    /// The save/load page's replay of the bank it paused, held while that
+    /// bank's pause fade is still stopping it (a Play then is ignored).
+    pub save_load_resume: Option<i32>,
     pub bgm: [BgmBankState; 3],
     /// None is the explicit compatibility path for providers without source
     /// qualification. Only this retained owner may answer wait13.
@@ -1276,6 +1279,7 @@ impl AudioState {
         word(self.voice.alias.unwrap_or(u32::MAX));
         word(u32::from(self.voice_state));
         word(self.bgm_playing_bank.map_or(u32::MAX, |bank| bank as u32));
+        word(self.save_load_resume.map_or(u32::MAX, |bank| bank as u32));
         for bank in &self.bgm {
             word(bank.staged_music.unwrap_or(u32::MAX));
             word(bank.staged_volume as u32);
