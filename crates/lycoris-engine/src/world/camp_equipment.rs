@@ -31,11 +31,18 @@ pub struct EquipmentScrollHand {
     #[serde(default = "equipment_span_bits")]
     span_bits: u32,
 }
-fn equipment_span_bits() -> u32 {
+const fn equipment_span_bits() -> u32 {
     225.0f32.to_bits()
 }
 impl Default for EquipmentScrollHand {
     fn default() -> Self {
+        Self::with_span(225)
+    }
+}
+impl EquipmentScrollHand {
+    /// A hand whose rows travel `span`.
+    #[must_use]
+    pub const fn with_span(span: u16) -> Self {
         Self {
             x_bits: (-42.0f32).to_bits(),
             y_bits: 0,
@@ -46,17 +53,7 @@ impl Default for EquipmentScrollHand {
             clock_bits: 0,
             paused: false,
             changed: true,
-            span_bits: equipment_span_bits(),
-        }
-    }
-}
-impl EquipmentScrollHand {
-    /// A hand whose rows travel `span`.
-    #[must_use]
-    pub fn with_span(span: u16) -> Self {
-        Self {
-            span_bits: f32::from(span).to_bits(),
-            ..Self::default()
+            span_bits: (span as f32).to_bits(),
         }
     }
     /// A list's reset binds new rows: the travel changes, the selection is

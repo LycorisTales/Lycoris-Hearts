@@ -1596,6 +1596,9 @@ pub struct CampCardState {
     /// That prompt was destroyed this Run: the cursor follows it once more.
     #[serde(default)]
     pub cursor_cleared: bool,
+    /// The friends list's scroll hand.
+    #[serde(default)]
+    pub list_hand: Option<crate::world::camp_equipment::EquipmentScrollHand>,
 }
 
 impl CampCardState {
@@ -1703,6 +1706,7 @@ impl CampCardState {
         cursor_row: u8,
     ) -> Self {
         Self {
+            list_hand: None,
             window,
             variant,
             class,

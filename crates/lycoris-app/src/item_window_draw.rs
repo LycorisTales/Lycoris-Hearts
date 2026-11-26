@@ -942,6 +942,19 @@ pub fn draw_camp_card(
         }
         return Ok(quads);
     }
+    if let Some(hand) = card.list_hand.as_ref().filter(|_| card.visible) {
+        draw_list_scroll_hand(
+            items,
+            images,
+            page,
+            setup,
+            1,
+            13,
+            hand,
+            layout.slide,
+            &mut sequence,
+        )?;
+    }
 
     // ---- the plate primitives, straight from the PAF ------------------------
     let hidden = paf_draw::PrimitiveOverride {

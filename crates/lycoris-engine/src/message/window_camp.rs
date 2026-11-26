@@ -519,6 +519,9 @@ pub struct CampStyleWindow {
     #[serde_as(as = "[_; 305]")]
     pub recruited_raw: [u16; 305],
     pub recruited_len: u16,
+    /// The friends list's scroll hand: rows 0x0E..0x17 of PAF 210 travel 288.
+    #[serde(default = "friends_hand")]
+    friends_hand: crate::world::camp_equipment::EquipmentScrollHand,
     /// Live drawn values and the game's non-drawn sort keys, indexed by character.
     #[serde_as(as = "[_; 305]")]
     pub party_roster: [super::camp_windows::PartyRosterEntry; 305],
@@ -871,6 +874,7 @@ impl CampStyleWindow {
             recruited: [0; 305],
             recruited_raw: [0; 305],
             recruited_len: 0,
+            friends_hand: friends_hand(),
             party_roster: [super::camp_windows::PartyRosterEntry {
                 info: super::camp_windows::PartyCharacterInfo {
                     character: 0,
@@ -3157,6 +3161,22 @@ impl CampStyleWindow {
         }
         self.now_list_select.advance(sync);
         self.friends_select.advance(sync);
+        {
+            use super::camp_windows::{FRIENDS_DESELECT_PAF, FRIENDS_SELECT_PAF};
+            let durations = self.friends_select_durations;
+            let moving = self.friends_select.moving(|id| match id {
+                FRIENDS_SELECT_PAF => durations[0],
+                FRIENDS_DESELECT_PAF => durations[1],
+                _ => None,
+            });
+            self.friends_hand.tick(
+                u8::try_from(count).unwrap_or(u8::MAX),
+                u8::try_from(self.selector_index).unwrap_or(u8::MAX),
+                moving,
+                self.party_focus == PartyFocus::Friends,
+                sync.max(0.0),
+            );
+        }
         let previous_info = self.selected_info_character();
         let previous_focus = self.party_focus;
         // The lists' pushes run after the manager in a Run, so the manager
@@ -3559,6 +3579,7 @@ impl CampStyleWindow {
                 state.set_select_paf(self.now_list_select.started());
             } else if super::camp_windows::friends_list_card(row.window, variant) {
                 state.set_select_paf(self.friends_select.started());
+                state.list_hand = Some(self.friends_hand);
             }
             state.info = self.party_character_info(self.selected_info_character());
             if panel == Some(super::camp_windows::PartyPanel::Confirm) {
@@ -4687,3 +4708,7 @@ mod tests;
 #[cfg(test)]
 #[path = "../../tests/unit/message/window_camp/pad_word_tests.rs"]
 mod pad_word_tests;
+
+const fn friends_hand() -> crate::world::camp_equipment::EquipmentScrollHand {
+    crate::world::camp_equipment::EquipmentScrollHand::with_span(288)
+}
