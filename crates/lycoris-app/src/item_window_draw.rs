@@ -131,7 +131,8 @@ impl CampCardPage {
             350, 351, 352, 353, 354, 355, 468, 469, 470, 471, 472, 473,
             // The shop info switch window (setup 0xA0, exit 0xA4) and its
             // change icon (pair 0x18C/0x190).
-            160, 161, 164, 165, 397, 401,
+            160, 161, 164, 165, 397, 401, // The list scroll hand and its two moves.
+            340, 342, 344,
         ] {
             if !members.iter().any(|(held, _)| *held == id)
                 && let Some(member) = archive.member(usize::from(id), &paf::Limits::default())?
@@ -3724,9 +3725,12 @@ fn draw_shop_param(
     Ok(())
 }
 
-/// A list's scroll hand: PAF 364, with 360/362 replayed while it moves,
+/// A list's scroll hand: the archive's hand base + 4, with base and base + 2
+/// replayed while it moves (340..344 here, 360..364 in the camp archive),
 /// placed 10 left of the list window's right edge and level with its first
 /// row; the first row's quarter height lifts it.
+const HAND_BASE: u16 = 340;
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_list_scroll_hand(
     items: &mut Vec<OverlayItem>,
@@ -3743,12 +3747,12 @@ pub(crate) fn draw_list_scroll_hand(
     if x == -42.0 {
         return Ok(());
     }
-    let (Some(base), Some(cursor)) = (page.member(364), page.member(2)) else {
+    let (Some(base), Some(cursor)) = (page.member(HAND_BASE + 4), page.member(2)) else {
         return Ok(());
     };
     let mut hand = base.clone();
     if state.animation != 4
-        && let Some(animation) = page.member(360 + u16::from(state.animation))
+        && let Some(animation) = page.member(HAND_BASE + u16::from(state.animation))
     {
         replay_paf_animation(&mut hand, animation, f32::from_bits(state.clock_bits) % 4.0);
     }
