@@ -1806,6 +1806,9 @@ impl ItemSelectWindow {
             | ItemSelectKind::Library
             | ItemSelectKind::Gramophone
             | ItemSelectKind::Present => {
+                // The choice resets the list (its hand binds again) before the
+                // ask opens.
+                self.scroll_hand.rebind(225);
                 self.confirm_yes = true;
                 self.set_focus(ItemSelectFocus::Confirm);
             }
