@@ -54,6 +54,13 @@ pub struct TrainingWindow {
     /// A held scroll's end PAF clock after the list was deleted, as bits.
     #[serde(default)]
     exit_scroll_end_bits: Option<u32>,
+    /// The list's scroll hand: rows 0x1E..0x27 of PAF 320 travel 289 over
+    /// the 20 lessons.
+    #[serde(default = "training_hand")]
+    pub hand: crate::world::camp_equipment::EquipmentScrollHand,
+}
+fn training_hand() -> crate::world::camp_equipment::EquipmentScrollHand {
+    crate::world::camp_equipment::EquipmentScrollHand::with_span(289)
 }
 /// An entry clock past its end: the list stands settled.
 fn settled_entry_bits() -> u32 {
@@ -87,6 +94,7 @@ impl TrainingWindow {
             framed_out: false,
             decision: None,
             exit_scroll_end_bits: None,
+            hand: training_hand(),
         };
         window.set_session(weapon, states);
         window
@@ -181,6 +189,7 @@ impl TrainingWindow {
                 self.framed_out = false;
                 self.decision = None;
                 self.exit_scroll_end_bits = None;
+                self.hand = training_hand();
             }
             12 if self.phase != TrainingPhase::Waiting => self.frame_out(),
             1 | 2 | 5 | 6 | 7 | 10 | 11 | 12 | 13 | 1000 | 1001 => {}
@@ -247,6 +256,15 @@ impl TrainingWindow {
             return open();
         }
         let sync = if sync.is_finite() { sync.max(0.0) } else { 0.0 };
+        // The hand shows while the list works and slides in while it is
+        // still.
+        self.hand.tick(
+            20,
+            u8::try_from(self.cursor).unwrap_or(u8::MAX),
+            self.phase != TrainingPhase::Active || self.scroll_from.is_some(),
+            self.phase == TrainingPhase::Active,
+            sync,
+        );
         match self.phase {
             TrainingPhase::Waiting => {}
             TrainingPhase::Entering | TrainingPhase::Exiting => {

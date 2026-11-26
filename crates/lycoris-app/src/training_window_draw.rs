@@ -110,6 +110,17 @@ pub fn draw_training_pooled(
     for object in [1, 2, 3, 4, 5, 6, 7, 54] {
         draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
     }
+    crate::item_window_draw::draw_list_scroll_hand(
+        items,
+        images,
+        page,
+        &setup,
+        1,
+        29,
+        &state.hand,
+        shift,
+        &mut seq,
+    )?;
     let mut runs = Vec::<CardRun>::new();
     for (object, id) in [(52, u16::from(state.weapon)), (53, 0)] {
         let bytes = packet(id)?;
