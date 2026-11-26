@@ -2,7 +2,7 @@
   "schema": 1,
   "target": "x86_64-pc-windows-msvc",
   "scope": "locked workspace default-feature graph, including build and development dependencies",
-  "cargo_lock_sha256": "d0982e0525a8cc223d213576fae34a92edea32bf3e92cebdf7c77f117c3cd0e9",
+  "cargo_lock_sha256": "4d54b22dd9f64864edc83db8ddc883e87fec233ef3f060dc80e02feb54506ddd",
   "packages": [
     {
       "name": "ab_glyph",
@@ -4708,8 +4708,8 @@
     },
     {
       "source": "vendor/wgpu-hal-30.0.1/PATCHES.md",
-      "sha256": "c1f997ed5faf7f78c183bf6d45b453785d6e601bcb06dd0fe98bb6afd3e08359",
-      "text_id": "c1f997ed5faf7f78c183bf6d45b453785d6e601bcb06dd0fe98bb6afd3e08359"
+      "sha256": "04614d1126b7600e1bdb985ac721e99a125da17fc6295c4488875212218c7085",
+      "text_id": "04614d1126b7600e1bdb985ac721e99a125da17fc6295c4488875212218c7085"
     }
   ],
   "rust_standard_library": {
