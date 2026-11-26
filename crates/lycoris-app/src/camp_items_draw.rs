@@ -1662,82 +1662,113 @@ pub fn draw(
     let prims = item_window_draw::primitives(&list);
     // The action and its nested children are separate camp windows.
     // Keep the parent browse surface visible beneath their source PAF plates.
-    if let (Some(focus), Some(action), Some(_card)) = (menu.items_focus, menu.items_action, card)
-        && matches!(
-            focus,
-            CampItemsFocus::Action
-                | CampItemsFocus::Count
-                | CampItemsFocus::LastAsk
-                | CampItemsFocus::AskResult
-                | CampItemsFocus::CountResult
-                | CampItemsFocus::ActionResult
-                | CampItemsFocus::Use
-        )
-    {
-        let mut panel = member(86)?.clone();
-        let action_shift = source.offset(86, mode);
-        item_window_draw::replay_paf_animation(&mut panel, member(88)?, action.action_clock());
-        camp_menu_draw::emit_source_member(
-            items,
-            images,
-            textures,
-            &panel,
-            86,
-            &mut sequence,
-            55,
-            [0, 0],
-            mode,
-            &[],
-            &[2, 4],
-            diagnostics,
-        )?;
-        for (object, packet, allowed) in [
-            (
-                3usize,
-                if action.facts.kind == 4 { 23 } else { 21 },
-                action.facts.can_use,
-            ),
-            (5usize, 22, action.facts.can_discard),
-        ] {
-            let start = items.len();
-            draw_packet_pooled(
+    // A deleted window plays its exit PAF from where it stood, under a newer
+    // one of its kind.
+    if card.is_some() {
+        let exits = menu.items_action_exits;
+        let live = menu.items_action.zip(menu.items_focus);
+        let live_row = child.selected_row.saturating_sub(window.start);
+        let actions = [
+            exits.action.map(|exit| (exit.window, Some(exit.clock()))),
+            live.filter(|(_, focus)| {
+                matches!(
+                    focus,
+                    CampItemsFocus::Action
+                        | CampItemsFocus::Count
+                        | CampItemsFocus::LastAsk
+                        | CampItemsFocus::AskResult
+                        | CampItemsFocus::CountResult
+                        | CampItemsFocus::ActionResult
+                        | CampItemsFocus::Use
+                )
+            })
+            .map(|(action, _)| (action, None)),
+        ];
+        // The last ask is the count window's child: the count stays drawn,
+        // not working, until the action window takes the result.
+        let counts = [
+            exits
+                .count
+                .map(|exit| (exit.window, exit.row, Some(exit.clock()))),
+            live.filter(|(_, focus)| {
+                matches!(
+                    focus,
+                    CampItemsFocus::Count
+                        | CampItemsFocus::LastAsk
+                        | CampItemsFocus::AskResult
+                        | CampItemsFocus::CountResult
+                )
+            })
+            .map(|(action, _)| (action, live_row, None)),
+        ];
+        let asks = [
+            exits.ask.map(|exit| (exit.window, Some(exit.clock()))),
+            live.filter(|(_, focus)| {
+                matches!(focus, CampItemsFocus::LastAsk | CampItemsFocus::AskResult)
+            })
+            .map(|(action, _)| (action, None)),
+        ];
+        for (action, exit) in actions.into_iter().flatten() {
+            let mut panel = member(86)?.clone();
+            let action_shift = source.offset(86, mode);
+            item_window_draw::replay_paf_animation(&mut panel, member(88)?, action.action_clock());
+            if let Some(clock) = exit {
+                item_window_draw::replay_paf_animation(&mut panel, member(90)?, clock);
+            }
+            camp_menu_draw::emit_source_member(
                 items,
                 images,
-                font,
-                raster,
+                textures,
                 &panel,
-                object,
-                source.label(packet),
-                source.label_tiles(),
-                action_shift,
-                0xC51A_4000 + u64::from(packet),
-                mode,
-                None,
-                None,
-                pooled(CampWindowKey::ItemAct, object).as_ref(),
+                86,
                 &mut sequence,
+                55,
+                [0, 0],
+                mode,
+                &[],
+                &[2, 4],
                 diagnostics,
             )?;
-            if !allowed {
-                for glyph in &mut items[start..] {
-                    glyph.corners = [0x8028_2828; 4];
+            for (object, packet, allowed) in [
+                (
+                    3usize,
+                    if action.facts.kind == 4 { 23 } else { 21 },
+                    action.facts.can_use,
+                ),
+                (5usize, 22, action.facts.can_discard),
+            ] {
+                let start = items.len();
+                draw_packet_pooled(
+                    items,
+                    images,
+                    font,
+                    raster,
+                    &panel,
+                    object,
+                    source.label(packet),
+                    source.label_tiles(),
+                    action_shift,
+                    0xC51A_4000 + u64::from(packet),
+                    mode,
+                    None,
+                    None,
+                    pooled(CampWindowKey::ItemAct, object).as_ref(),
+                    &mut sequence,
+                    diagnostics,
+                )?;
+                if !allowed {
+                    for glyph in &mut items[start..] {
+                        glyph.corners = [0x8028_2828; 4];
+                    }
                 }
             }
         }
-        // The last ask is the count window's child: the count stays drawn,
-        // not working, until the action window takes the result.
-        if matches!(
-            focus,
-            CampItemsFocus::Count
-                | CampItemsFocus::LastAsk
-                | CampItemsFocus::AskResult
-                | CampItemsFocus::CountResult
-        ) {
+        for (action, row, exit) in counts.into_iter().flatten() {
             let mut count = member(370)?.clone();
             // The nested Count setup keeps the selected quantity-row Y; its X
             // is the authored PAF370 value.
             let row_y = prims
-                .get(11 + child.selected_row.saturating_sub(window.start))
+                .get(11 + row)
                 .ok_or_else(|| io::Error::other("Camp count parent quantity object absent"))?
                 .position[1]
                 .wrapping_add(list_shift[1]);
@@ -1754,6 +1785,9 @@ pub fn draw(
                     member(action.count_paf)?,
                     action.count_clock(),
                 );
+            }
+            if let Some(clock) = exit {
+                item_window_draw::replay_paf_animation(&mut count, member(372)?, clock);
             }
             camp_menu_draw::emit_source_member(
                 items,
@@ -1794,10 +1828,13 @@ pub fn draw(
                 );
             }
         }
-        if matches!(focus, CampItemsFocus::LastAsk | CampItemsFocus::AskResult) {
+        for (action, exit) in asks.into_iter().flatten() {
             let mut ask = member(136)?.clone();
             let ask_shift = source.offset(136, mode);
             item_window_draw::replay_paf_animation(&mut ask, member(92)?, action.ask_clock());
+            if let Some(clock) = exit {
+                item_window_draw::replay_paf_animation(&mut ask, member(94)?, clock);
+            }
             camp_menu_draw::emit_source_member(
                 items,
                 images,

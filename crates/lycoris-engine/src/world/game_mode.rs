@@ -718,6 +718,65 @@ pub struct CampItemsAction {
     pub count_paf: u16,
 }
 
+/// An item action window deleted with its exit PAF still playing: the action
+/// (PAF90), its count (PAF372) or the count's last ask (PAF94).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CampItemsWindowExit {
+    pub window: CampItemsAction,
+    /// The count's list row object: the selected row less the first shown.
+    pub row: usize,
+    clock_bits: u32,
+}
+
+impl CampItemsWindowExit {
+    #[must_use]
+    pub fn new(window: CampItemsAction, row: usize) -> Self {
+        Self {
+            window,
+            row,
+            clock_bits: 0.0f32.to_bits(),
+        }
+    }
+    #[must_use]
+    pub fn clock(&self) -> f32 {
+        f32::from_bits(self.clock_bits)
+    }
+}
+
+/// The item action windows still playing their exits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CampItemsActionExits {
+    pub action: Option<CampItemsWindowExit>,
+    pub count: Option<CampItemsWindowExit>,
+    pub ask: Option<CampItemsWindowExit>,
+}
+
+impl CampItemsActionExits {
+    pub const ACTION_FRAMES: f32 = 9.0;
+    pub const COUNT_FRAMES: f32 = 11.0;
+    pub const ASK_FRAMES: f32 = 9.0;
+    fn tick(&mut self, delta: f32) {
+        for (slot, frames) in [
+            (&mut self.action, Self::ACTION_FRAMES),
+            (&mut self.count, Self::COUNT_FRAMES),
+            (&mut self.ask, Self::ASK_FRAMES),
+        ] {
+            if let Some(exit) = slot.as_mut() {
+                exit.clock_bits = (exit.clock() + delta).to_bits();
+                if exit.clock() >= frames {
+                    *slot = None;
+                }
+            }
+        }
+    }
+    fn fold_digest(&self, fold: &mut impl FnMut(u32)) {
+        for exit in [self.action, self.count, self.ask] {
+            fold(exit.map_or(u32::MAX, |exit| exit.clock_bits));
+        }
+    }
+}
+
 impl CampItemsAction {
     pub fn new(facts: super::camp_item_actions::CampItemActions) -> Self {
         Self {
@@ -1846,6 +1905,7 @@ pub struct CampMenu {
     pub items: Option<crate::message::window_items::CampItemsChild>,
     pub items_focus: Option<CampItemsFocus>,
     pub items_action: Option<CampItemsAction>,
+    pub items_action_exits: CampItemsActionExits,
     pub items_use: Option<super::camp_item_use::CampItemUse>,
     pub items_use_provider: Option<super::camp_item_use::CampUseProvider>,
     pub items_use_sequence: u64,
@@ -2228,6 +2288,7 @@ impl CampMenu {
             items: None,
             items_focus: None,
             items_action: None,
+            items_action_exits: CampItemsActionExits::default(),
             items_use: None,
             items_use_provider: None,
             items_use_sequence: self.items_use_sequence,
@@ -3079,7 +3140,9 @@ impl CampMenu {
         if self.items_focus != Some(CampItemsFocus::Action) {
             return false;
         }
-        self.items_action = None;
+        if let Some(action) = self.items_action.take() {
+            self.items_action_exits.action = Some(CampItemsWindowExit::new(action, 0));
+        }
         self.no_exit_shortcut = false;
         self.items_focus = Some(CampItemsFocus::List);
         true
@@ -3173,6 +3236,7 @@ impl CampMenu {
         self.items = None;
         self.items_focus = None;
         self.items_action = None;
+        self.items_action_exits = CampItemsActionExits::default();
         self.items_detail = None;
         self.items_rows = None;
         self.items_normal_usage = None;
@@ -3260,6 +3324,7 @@ impl CampMenu {
             self.items = None;
             self.items_focus = None;
             self.items_action = None;
+            self.items_action_exits = CampItemsActionExits::default();
             self.items_use = None;
             self.items_detail = None;
             self.items_rows = None;
@@ -3447,6 +3512,7 @@ impl CampMenu {
         if let (Some(action), Some(focus)) = (self.items_action.as_mut(), self.items_focus) {
             action.tick_animation(focus, sync);
         }
+        self.items_action_exits.tick(delta);
         if let Some(choice) = self.save_load_choice.as_mut() {
             choice.tick(delta);
         }
@@ -3633,6 +3699,7 @@ impl CampMenu {
         if let Some(action) = self.items_action {
             action.fold_digest(fold);
         }
+        self.items_action_exits.fold_digest(fold);
         fold(self.items_use_sequence as u32);
         fold((self.items_use_sequence >> 32) as u32);
         fold(u32::from(self.items_use_provider.is_some()));

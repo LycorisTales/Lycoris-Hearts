@@ -1283,7 +1283,12 @@ impl World {
         }
         match self.game_mode.menu.items_focus {
             Some(CampItemsFocus::AskResult) => {
-                self.game_mode.menu.items_focus = Some(CampItemsFocus::CountResult);
+                // The count's Work deletes the ask, which plays its exit.
+                let menu = &mut self.game_mode.menu;
+                menu.items_action_exits.ask = menu
+                    .items_action
+                    .map(|action| super::game_mode::CampItemsWindowExit::new(action, 0));
+                menu.items_focus = Some(CampItemsFocus::CountResult);
                 Ok(true)
             }
             Some(CampItemsFocus::CountResult) => {
@@ -1294,6 +1299,18 @@ impl World {
                     .as_ref()
                     .ok_or_else(|| io::Error::other("camp Count result lost Action child"))?
                     .result;
+                // The action's Work deletes the count, which plays its exit
+                // where it opened, beside the selected row.
+                let menu = &mut self.game_mode.menu;
+                let row = menu.items.as_ref().map_or(0, |items| {
+                    let rows = menu.items_rows.as_ref().map_or(0, Vec::len);
+                    items
+                        .selected_row
+                        .saturating_sub(items.visible_window(rows).start)
+                });
+                menu.items_action_exits.count = menu
+                    .items_action
+                    .map(|action| super::game_mode::CampItemsWindowExit::new(action, row));
                 self.game_mode.menu.items_focus = Some(if result == 2 {
                     CampItemsFocus::ActionResult
                 } else {
@@ -1324,6 +1341,8 @@ impl World {
                 // Item data result 3 plays OK after the possession change and
                 // flag 437.
                 self.play_camp_sound(CampSound::Ok);
+                self.game_mode.menu.items_action_exits.action =
+                    Some(super::game_mode::CampItemsWindowExit::new(action, 0));
                 self.game_mode.menu.items_action = None;
                 self.game_mode.menu.no_exit_shortcut = false;
                 self.game_mode.menu.items_focus = Some(CampItemsFocus::List);
