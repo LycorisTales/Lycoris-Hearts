@@ -2002,7 +2002,9 @@ pub fn draw(
     let mut pending = [false; 5];
     if let Some(tec) = child.tec {
         attack_ids = tec.edit.working;
-        total_cost = i64::from(tec.edit.total);
+        if let Some(technique) = technique.as_ref() {
+            total_cost = i64::from(tec.edit.shown_total(&technique.costs));
+        }
         pending = tec.edit.pending;
     }
     let attack_prims = primitives(&attacks);

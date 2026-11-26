@@ -44,6 +44,16 @@ impl TecEdit {
     pub fn available(requirements: &[u16; 11], level: u16, id: u8) -> bool {
         id < 10 && level >= requirements[usize::from(id)]
     }
+    /// The used points the technique window shows: the costs of the filled
+    /// slots that are not pending, summed afresh each frame, so the total
+    /// deciding leaves behind is never drawn.
+    #[must_use]
+    pub fn shown_total(&self, costs: &[u8; 12]) -> i32 {
+        (0..5)
+            .filter(|slot| self.working[*slot] != 15 && !self.pending[*slot])
+            .map(|slot| Self::cost(costs, self.working[slot]))
+            .sum()
+    }
     #[must_use]
     pub fn remaining(&self) -> i32 {
         i32::from(self.capacity) - self.total
