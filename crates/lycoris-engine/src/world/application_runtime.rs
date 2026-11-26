@@ -2007,6 +2007,30 @@ impl World {
             None
         };
         self.game_mode.menu.tick_animation(sync);
+        // The Items list's hand shows while the list has the focus and slides
+        // in while the list is still.
+        {
+            let menu = &self.game_mode.menu;
+            let count = menu.items_rows.as_ref().map_or(0, Vec::len).max(1);
+            let working = menu.items_focus == Some(super::game_mode::CampItemsFocus::List)
+                && menu.items_detail.is_none()
+                && menu.items_use.is_none();
+            let moving = menu.items_list_moving()
+                || menu
+                    .items_view
+                    .list_anim()
+                    .is_some_and(|(_, clock)| clock < super::game_mode::ITEMS_BANK_ANIM_FRAMES);
+            if let Some(items) = self.game_mode.menu.items.as_mut() {
+                let selected = u8::try_from(items.selected_row).unwrap_or(u8::MAX);
+                items.hand.tick(
+                    u8::try_from(count).unwrap_or(u8::MAX),
+                    selected,
+                    moving,
+                    working,
+                    sync.max(0.0),
+                );
+            }
+        }
         // The held word carries the left stick's directions while the
         // stick-as-D-pad byte is set (the camp's init writes 1), so steering
         // with the stick ends the idle wait and retires the scrolling control

@@ -528,6 +528,7 @@ fn items_return_plays_the_page_exits_over_top() {
         first_visible_row: 0,
         special_bank: false,
         phase: ItemsPhase::Returning,
+        hand: Default::default(),
     });
     menu.items_rows = Some(Vec::new());
     menu.items_normal_usage = Some((0, 40));

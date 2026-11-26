@@ -60,6 +60,9 @@ pub struct CampItemsChild {
     /// Selects the bank by bit 0 of the item parameter's byte 0x15.
     pub special_bank: bool,
     pub phase: ItemsPhase,
+    /// The list's scroll hand; rows 3..10 of the list PAF 70 travel 225.
+    #[serde(default)]
+    pub hand: crate::world::camp_equipment::EquipmentScrollHand,
 }
 
 impl CampItemsChild {
@@ -70,6 +73,7 @@ impl CampItemsChild {
             first_visible_row: 0,
             special_bank: false,
             phase: ItemsPhase::Active,
+            hand: Default::default(),
         };
         // Resolve every displayed item parameter at admission. A corrupt or
         // absent source record is an explicit error, never a blank item page.
@@ -123,6 +127,7 @@ impl CampItemsChild {
         self.tab = tab;
         self.selected_row = 0;
         self.first_visible_row = 0;
+        self.hand.rebind(225);
         true
     }
 
@@ -133,6 +138,7 @@ impl CampItemsChild {
         self.special_bank = special;
         self.selected_row = 0;
         self.first_visible_row = 0;
+        self.hand.rebind(225);
         true
     }
 
