@@ -61,6 +61,9 @@ pub struct FriendDictionarySnapshot {
     pub cursor_from: Option<u8>,
     cursor_move_bits: u32,
     pub native_cursor: crate::cursor_orbit::CampCursor,
+    /// The list's scroll hand: rows 8..0x27 of PAF 714 travel 311.
+    #[serde(default = "dictionary_hand")]
+    pub hand: crate::world::camp_equipment::EquipmentScrollHand,
     /// The detail's text objects 4..7 and 11 are empty (after a page change,
     /// until the texts are refilled).
     #[serde(default)]
@@ -127,6 +130,9 @@ pub struct FriendDictionaryWindow {
     cursor_from: Option<u8>,
     cursor_move_bits: u32,
     pub native_cursor: crate::cursor_orbit::CampCursor,
+    /// The list's scroll hand: rows 8..0x27 of PAF 714 travel 311.
+    #[serde(default = "dictionary_hand")]
+    pub hand: crate::world::camp_equipment::EquipmentScrollHand,
     /// The list cursor has a point and stands off the screen (a new confirm is
     /// dropped then).
     #[serde(default)]
@@ -190,6 +196,7 @@ impl Default for FriendDictionaryWindow {
             cursor_from: None,
             cursor_move_bits: 0.0f32.to_bits(),
             native_cursor: Default::default(),
+            hand: dictionary_hand(),
             cursor_offscreen: false,
             detail_texture_state: 0,
             detail_texture_alpha: 0,
@@ -329,6 +336,17 @@ impl FriendDictionaryWindow {
             .min(TRANSITION_FRAMES)
             .to_bits();
         self.view_clock_bits = (f32::from_bits(self.view_clock_bits) + sync.max(0.0)).to_bits();
+        // The hand shows while the list has the focus and slides in while the
+        // list is still.
+        self.hand.tick(
+            u8::try_from(self.rows.len()).unwrap_or(u8::MAX),
+            u8::try_from(self.cursor).unwrap_or(u8::MAX),
+            self.phase != DictionaryPhase::List
+                || self.outgoing_phase.is_some()
+                || self.entry_clock() < TRANSITION_FRAMES,
+            self.phase == DictionaryPhase::List,
+            sync.max(0.0),
+        );
         if self.outgoing_phase.is_some() {
             self.outgoing_clock_bits = (self.outgoing_clock() + sync.max(0.0)).to_bits();
             if self.outgoing_clock() >= TRANSITION_FRAMES {
@@ -840,6 +858,7 @@ impl FriendDictionaryWindow {
             cursor_from: self.cursor_from,
             cursor_move_bits: self.cursor_move_bits,
             native_cursor: self.native_cursor,
+            hand: self.hand,
             detail_message_hidden: self.detail_message_delay != 0,
             top_alpha: match self.top_texture_state {
                 1 | 2 => None,
@@ -853,3 +872,7 @@ impl FriendDictionaryWindow {
 #[cfg(test)]
 #[path = "../../tests/unit/message/friend_dictionary_window/tests.rs"]
 mod tests;
+
+fn dictionary_hand() -> crate::world::camp_equipment::EquipmentScrollHand {
+    crate::world::camp_equipment::EquipmentScrollHand::with_span(311)
+}
