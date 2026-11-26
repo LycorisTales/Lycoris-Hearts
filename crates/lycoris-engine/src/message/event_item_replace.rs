@@ -36,6 +36,9 @@ pub struct Replacement {
     pub scroll_clock_bits: u32,
 
     pub owned_layout_reset: bool,
+    /// The owned list's scroll hand: rows 0x0C..0x13 of PAF 430 travel 225.
+    #[serde(default)]
+    pub owned_hand: crate::world::camp_equipment::EquipmentScrollHand,
     /// Switching focus changes both list selections.
     pub focus_from_owned: bool,
     pub focus_owned: bool,
@@ -116,6 +119,7 @@ impl Replacement {
             scroll_from: None,
             scroll_clock_bits: 0,
             owned_layout_reset: false,
+            owned_hand: Default::default(),
             focus_from_owned: false,
             focus_owned: false,
             focus_changed: false,
@@ -352,6 +356,17 @@ impl Replacement {
         let sync = sync.max(0.0);
         self.gone |= self.finished;
         self.panel_clock_bits = (self.panel_clock() + sync).to_bits();
+        // The owned list's hand shows while that list has the cursor and
+        // slides in while the lists are still.
+        self.owned_hand.tick(
+            self.owned_len.max(1),
+            self.owned_cursor,
+            self.scroll_from.is_some()
+                || self.panel_clock() < 9.0
+                || self.focus_changed && self.focus_clock() < 5.0,
+            self.focus_owned && self.phase == Phase::Owned && !self.exiting,
+            sync,
+        );
         if let Some((_, bits)) = &mut self.detail {
             *bits = (f32::from_bits(*bits) + sync).to_bits();
         }
@@ -690,6 +705,8 @@ impl Replacement {
         let Some((incoming, index)) = self.pending_swap.take() else {
             return Ok(false);
         };
+        // The owned list's data reset binds its hand again.
+        self.owned_hand.rebind(225);
         let (item, count) = self.incoming[usize::from(incoming)];
         let Some(displaced) = swap(
             inventory,

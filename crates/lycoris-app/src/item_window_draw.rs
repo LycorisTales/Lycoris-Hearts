@@ -2894,6 +2894,19 @@ pub fn draw_event_item_replacement_pooled(
         for object in [1, 2] {
             draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
         }
+        if !incoming {
+            draw_list_scroll_hand(
+                items,
+                images,
+                page,
+                &setup,
+                1,
+                11,
+                &state.owned_hand,
+                shift,
+                &mut seq,
+            )?;
+        }
         let list = if incoming {
             FieldWindowKey::EvNewItemList
         } else {
