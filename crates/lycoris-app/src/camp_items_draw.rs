@@ -1780,11 +1780,24 @@ pub fn draw(
             } else {
                 let entry = member(370)?.clone();
                 item_window_draw::replay_paf_animation(&mut count, &entry, f32::MAX);
-                item_window_draw::replay_paf_animation(
-                    &mut count,
-                    member(action.count_paf)?,
-                    action.count_clock(),
-                );
+                // The PAFs move the live objects: the Left PAF's offset stays
+                // while the cursor is on the tens point, Right undoes it, and
+                // the Up/Down nudges net to zero on top of either.
+                if action.step == 10 || action.count_paf == 378 {
+                    let clock = if action.count_paf == 380 {
+                        action.count_clock()
+                    } else {
+                        f32::MAX
+                    };
+                    item_window_draw::replay_paf_animation(&mut count, member(380)?, clock);
+                }
+                if action.count_paf != 380 {
+                    item_window_draw::replay_paf_animation(
+                        &mut count,
+                        member(action.count_paf)?,
+                        action.count_clock(),
+                    );
+                }
             }
             if let Some(clock) = exit {
                 item_window_draw::replay_paf_animation(&mut count, member(372)?, clock);
