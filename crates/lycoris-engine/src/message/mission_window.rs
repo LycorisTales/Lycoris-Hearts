@@ -70,6 +70,12 @@ pub struct MissionSnapshot {
     exit_entry_bits: u32,
     #[serde(default)]
     exit_scroll_end_bits: Option<u32>,
+    #[serde(default = "mission_hand")]
+    pub hand: crate::world::camp_equipment::EquipmentScrollHand,
+}
+/// The list's scroll hand: rows 0x0E..0x17 of the list PAF 270 travel 288.
+fn mission_hand() -> crate::world::camp_equipment::EquipmentScrollHand {
+    crate::world::camp_equipment::EquipmentScrollHand::with_span(288)
 }
 /// An entry clock past its end: the window stands settled.
 fn settled_entry_bits() -> u32 {
@@ -147,10 +153,13 @@ pub struct MissionWindow {
     /// its exit has ended, before it is destroyed. Its clock as bits.
     #[serde(default)]
     exit_scroll_end_bits: Option<u32>,
+    #[serde(default = "mission_hand")]
+    hand: crate::world::camp_equipment::EquipmentScrollHand,
 }
 impl Default for MissionWindow {
     fn default() -> Self {
         Self {
+            hand: mission_hand(),
             rows: Vec::new(),
             cursor: 0,
             first: 0,
@@ -201,6 +210,7 @@ impl MissionWindow {
             9 => self.suspended = false,
             11 if matches!(self.phase, MissionPhase::Waiting | MissionPhase::Finished) => {
                 self.cursor_calls.create();
+                self.hand = mission_hand();
                 self.framed_out = false;
                 self.exit_scroll_end_bits = None;
                 self.pending_sounds.push(15);
@@ -392,6 +402,15 @@ impl MissionWindow {
         };
         let (input, pad) = super::list_navigation::tab_as_page(input, pad);
         let sync = sync.max(0.0);
+        // The hand shows while the list has the focus and slides in while the
+        // list is still.
+        self.hand.tick(
+            u8::try_from(self.rows.len()).unwrap_or(u8::MAX),
+            u8::try_from(self.cursor).unwrap_or(u8::MAX),
+            self.phase != MissionPhase::Active || self.scroll_from.is_some(),
+            self.phase == MissionPhase::Active && self.focus == MissionFocus::List,
+            sync,
+        );
         match self.phase {
             MissionPhase::Entering | MissionPhase::Exiting => {
                 self.clock_bits = (f32::from_bits(self.clock_bits) + sync).to_bits();
@@ -597,6 +616,7 @@ impl MissionWindow {
             outgoing_yes: self.outgoing_yes,
             exit_entry_bits: self.exit_entry_bits,
             exit_scroll_end_bits: self.exit_scroll_end_bits,
+            hand: self.hand,
         }
     }
 }

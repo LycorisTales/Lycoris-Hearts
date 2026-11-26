@@ -125,6 +125,17 @@ pub fn draw_mission_pooled(
             for object in [1, 2, 36] {
                 draw_select_primitive(items, images, page, &setup, object, shift, &mut seq)?;
             }
+            crate::item_window_draw::draw_list_scroll_hand(
+                items,
+                images,
+                page,
+                &setup,
+                1,
+                13,
+                &state.hand,
+                shift,
+                &mut seq,
+            )?;
             select_asset_run_pooled(
                 &mut runs,
                 font,
