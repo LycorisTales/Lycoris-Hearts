@@ -1724,7 +1724,15 @@ pub fn draw(
                 }
             }
         }
-        if matches!(focus, CampItemsFocus::Count | CampItemsFocus::CountResult) {
+        // The last ask is the count window's child: the count stays drawn,
+        // not working, until the action window takes the result.
+        if matches!(
+            focus,
+            CampItemsFocus::Count
+                | CampItemsFocus::LastAsk
+                | CampItemsFocus::AskResult
+                | CampItemsFocus::CountResult
+        ) {
             let mut count = member(370)?.clone();
             // The nested Count setup keeps the selected quantity-row Y; its X
             // is the authored PAF370 value.
