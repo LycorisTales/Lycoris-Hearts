@@ -1007,20 +1007,28 @@ fn draw_character_tag(
     let mut tag = page.tag.clone();
     replay_paf_animation(&mut tag, &page.tag_entry, clock);
     let mut face = (facts.character, facts.attacks.style);
+    let mut leader = facts.leader;
     if let Some(change) = face_change {
-        if let Some((_, swap)) = page
-            .tag_face_swap
-            .iter()
-            .find(|(id, _)| *id == change.animation)
-        {
-            replay_paf_animation(&mut tag, swap, change.clock());
+        let swap = |id: u16| {
+            page.tag_face_swap
+                .iter()
+                .find(|(member, _)| *member == id)
+                .map(|(_, swap)| swap)
+        };
+        // The relative swap tracks build on the pose the last one left.
+        if let Some(out) = change.preceding().and_then(swap) {
+            replay_paf_animation(&mut tag, out, f32::MAX);
+        }
+        if let Some(current) = swap(change.animation) {
+            replay_paf_animation(&mut tag, current, change.clock());
         }
         if !change.swapped() {
             face = (change.shown_character, change.shown_style);
+            leader = change.shown_leader;
         }
     }
 
-    let shown: &[usize] = if facts.leader { &[3] } else { &[] };
+    let shown: &[usize] = if leader { &[3] } else { &[] };
     draw_shell_at(
         items,
         images,

@@ -986,16 +986,19 @@ impl World {
             if let Some(personal) = self.game_mode.menu.status_personal.as_mut() {
                 // The tag keeps the face it shows until the swap's in
                 // animation.
-                let (shown, style) = match personal.face_change {
-                    Some(change) if !change.swapped() => {
-                        (change.shown_character, change.shown_style)
-                    }
-                    _ => (facts.character, facts.attacks.style),
+                let (shown, style, leader) = match personal.face_change {
+                    Some(change) if !change.swapped() => (
+                        change.shown_character,
+                        change.shown_style,
+                        change.shown_leader,
+                    ),
+                    _ => (facts.character, facts.attacks.style, facts.leader),
                 };
                 if character > 0 {
                     personal.face_change = Some(super::game_mode::TagFaceChange::new(
                         shown,
                         style,
+                        leader,
                         pressed & L1 != 0,
                     ));
                 }

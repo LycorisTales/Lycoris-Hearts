@@ -1310,6 +1310,9 @@ pub struct TagFaceChange {
     /// The face shown until the in animation starts.
     pub shown_character: u16,
     pub shown_style: u8,
+    /// The shown member leads: the Leader mark follows the shown face.
+    #[serde(default)]
+    pub shown_leader: bool,
     /// L1 plays the reverse pair.
     reverse: bool,
     step: u8,
@@ -1319,10 +1322,11 @@ pub struct TagFaceChange {
 
 impl TagFaceChange {
     #[must_use]
-    pub fn new(shown_character: u16, shown_style: u8, reverse: bool) -> Self {
+    pub fn new(shown_character: u16, shown_style: u8, shown_leader: bool, reverse: bool) -> Self {
         Self {
             shown_character,
             shown_style,
+            shown_leader,
             reverse,
             step: 1,
             animation: 0x38,
@@ -1337,6 +1341,16 @@ impl TagFaceChange {
     #[must_use]
     pub fn swapped(&self) -> bool {
         self.step >= 3
+    }
+    /// The animation that ran before the playing one: an in animation plays
+    /// over the pose its out animation left.
+    #[must_use]
+    pub fn preceding(&self) -> Option<u16> {
+        match self.animation {
+            0x3e => Some(0x40),
+            0x3a => Some(0x3c),
+            _ => None,
+        }
     }
     /// One Run: once the playing animation has ended the next one starts.
     /// False when the final 0x38 has ended.
