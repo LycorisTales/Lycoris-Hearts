@@ -2263,6 +2263,14 @@ impl ActorAnimation {
     pub(crate) fn stored_proxy_values(&self) -> (Option<[f32; 3]>, Option<[f32; 4]>) {
         (self.stored_proxy_position, self.stored_proxy_posture)
     }
+    /// The tick's published differential becomes the stored one: a clip
+    /// without a root rotation channel keeps the identity, so its endpoint
+    /// fold leaves the posture alone.
+    fn retain_published_differential(&mut self, position: [f32; 3]) {
+        let rotation = self.root_rotation_delta.unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        self.raw_proxy_rotation_delta = crate::vu0::micro_normalize4(rotation);
+        self.raw_proxy_position_delta = position;
+    }
     pub(crate) fn raw_proxy_differential(&self) -> ([f32; 3], [f32; 4]) {
         (self.raw_proxy_position_delta, self.raw_proxy_rotation_delta)
     }
@@ -5462,6 +5470,7 @@ impl AnimationDriver {
             actor.animation.root_delta = delta;
             actor.animation.root_delta_world_space = false;
             actor.anim.set_root_delta(delta);
+            actor.animation.retain_published_differential(delta);
             return;
         }
         let proxy_position = actor
@@ -5511,6 +5520,7 @@ impl AnimationDriver {
         actor.animation.root_delta = delta;
         actor.animation.root_delta_world_space = false;
         actor.anim.set_root_delta(delta);
+        actor.animation.retain_published_differential(delta);
     }
 
     pub fn head_look_step(&mut self, actors: &mut ActorStore) {
