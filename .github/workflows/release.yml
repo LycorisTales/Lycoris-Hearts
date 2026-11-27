@@ -1,8 +1,8 @@
 # Publishes a release of the game, started by hand: Actions tab -> Release ->
 # Run workflow, on main. Nothing here runs on push, pull request or tag.
 #
-# The Build workflow builds Windows and macOS (and iOS when "Include iOS" is
-# ticked) from the commit main is on,
+# The Build workflow builds Windows, Linux and macOS (and iOS when "Include
+# iOS" is ticked) from the commit main is on,
 # and the release is published under the version given, tagged on that same
 # commit. The title and description are defaults; edit them on the release
 # page afterwards. The downloads, their checksums and attestations stay as
@@ -128,6 +128,7 @@ jobs:
           mkdir -p release "stage/Lycoris Tales"
           cp -R "artifacts/lycoris-tales-windows-$RUN/." "stage/Lycoris Tales/"
           (cd stage && zip -qrX "$GITHUB_WORKSPACE/release/Lycoris-Tales-$VERSION-windows-x64.zip" "Lycoris Tales")
+          cp "artifacts/lycoris-tales-linux-$RUN/lycoris-tales-linux-x64.tar.gz" "release/Lycoris-Tales-$VERSION-linux-x64.tar.gz"
           cp "artifacts/lycoris-tales-macos-$RUN/Lycoris Tales macOS.zip" "release/Lycoris-Tales-$VERSION-macos-arm64.zip"
           if [ "$IOS" = "true" ]; then
             cp "artifacts/lycoris-tales-ios-$RUN/Lycoris Tales.ipa" "release/Lycoris-Tales-$VERSION-ios.ipa"
@@ -157,6 +158,9 @@ jobs:
             echo "## Downloads"
             echo
             echo "- **Windows** (64-bit): \`Lycoris-Tales-$VERSION-windows-x64.zip\`. Unzip it and run \`LycorisTales.exe\`. The program is not code-signed, so Windows may warn about an unknown publisher: choose **More info → Run anyway**."
+            # The glibc version is the one build.yml's Linux container provides
+            # (MAX_GLIBC in platform/linux/build-tarball.sh).
+            echo "- **Linux** (x86-64): \`Lycoris-Tales-$VERSION-linux-x64.tar.gz\`. It needs glibc 2.36 or newer and a Vulkan graphics driver. Extract it with \`tar xf\`, then run \`./LycorisTales\` from the \`Lycoris-Tales\` folder."
             echo "- **macOS** (Apple silicon): \`Lycoris-Tales-$VERSION-macos-arm64.zip\`. The app is not notarized, so macOS refuses to open a downloaded copy: unzip it, then run \`xattr -dr com.apple.quarantine \"Lycoris Tales.app\"\` once in Terminal from the unzipped folder."
             if [ "$IOS" = "true" ]; then
               echo "- **iPhone and iPad** (iOS 16 or later): \`Lycoris-Tales-$VERSION-ios.ipa\`. It is unsigned; install it with a sideloading app such as Feather, which signs it."

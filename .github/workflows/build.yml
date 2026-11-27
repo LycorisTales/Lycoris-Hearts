@@ -1,9 +1,12 @@
-# Release builds of the game for Windows, macOS and iOS, started by hand
+# Release builds of the game for Windows, Linux, macOS and iOS, started by hand
 # (Actions tab -> Build -> Run workflow) or by the Release workflow. Nothing
-# here runs on push or pull request. Each run uploads three downloads, kept
+# here runs on push or pull request. Each run uploads four downloads, kept
 # for 7 days:
 #
 #   lycoris-tales-windows-<run>  LycorisTales.exe and the licence notices
+#   lycoris-tales-linux-<run>    lycoris-tales-linux-x64.tar.gz: the program
+#                                and the licence notices, in a Lycoris-Tales
+#                                folder
 #   lycoris-tales-macos-<run>    Lycoris Tales.app (ad-hoc signed) and the
 #                                licence notices, zipped
 #   lycoris-tales-ios-<run>      Lycoris Tales.ipa (unsigned; sign with
@@ -13,6 +16,11 @@
 # The licence notices are generated for each platform's own target at build
 # time (tools/license-notices.py), so every package lists the dependencies
 # compiled into it.
+#
+# The Linux job builds inside a Debian container so the program links against
+# an older glibc and runs on more distributions; the checks live in
+# platform/linux/build-tarball.sh. To run the same steps on your own machine:
+# platform/linux/test-pipeline.sh.
 #
 # In a private repository every minute is billed against the account's
 # included Actions usage, and a macOS minute costs about six Windows minutes,
@@ -87,6 +95,49 @@ jobs:
         with:
           name: lycoris-tales-windows-${{ github.run_number }}
           path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # The oldest glibc this release supports is this image's. When the image
+    # changes, change MAX_GLIBC in platform/linux/build-tarball.sh, and the
+    # glibc line in release.yml's description, with it. test-pipeline.sh reads
+    # the image from here.
+    container:
+      image: debian:bookworm
+    steps:
+      # Before checkout, so it clones the repository with its history
+      # (the tarball's file times come from the commit).
+      - name: Git
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Also installs Rust, using rust-toolchain.toml.
+      - name: Build dependencies
+        run: |
+          bash platform/linux/install-deps.sh
+          echo "${CARGO_HOME:-$HOME/.cargo}/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux-release
+
+      # Builds, checks the glibc requirement, and packs the tarball. The
+      # artifact upload drops executable bits, so the program travels inside
+      # the tarball, which keeps them.
+      - name: Build and package
+        run: bash platform/linux/build-tarball.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lycoris-tales-linux-${{ github.run_number }}
+          path: dist/linux/
           if-no-files-found: error
           retention-days: 7
 

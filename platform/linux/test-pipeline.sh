@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Runs the Linux half of the Build workflow on this machine.
+#
+#   platform/linux/test-pipeline.sh          build in the same container image
+#                                            as CI (docker or podman)
+#   platform/linux/test-pipeline.sh --lint   only check the workflows and
+#                                            scripts, no build
+#
+# The container run keeps its Rust toolchain, crate downloads and build output
+# in named volumes (lycoris-linux-*), so the second run is fast. Delete them
+# with `docker volume rm lycoris-linux-cargo lycoris-linux-rustup lycoris-linux-target`.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+cd "$ROOT"
+
+TARBALL="dist/linux/lycoris-tales-linux-x64.tar.gz"
+mode="container"
+case "${1:-}" in
+    "") ;;
+    --lint) mode="lint" ;;
+    *) echo "usage: $0 [--lint]" >&2; exit 2 ;;
+esac
+
+log() { printf '==> %s\n' "$*"; }
+die() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+lint() {
+    if command -v actionlint > /dev/null 2>&1; then
+        log "actionlint"
+        actionlint .github/workflows/*.yml
+    else
+        echo "skipping workflow lint: actionlint is not installed"
+    fi
+    if command -v shellcheck > /dev/null 2>&1; then
+        log "shellcheck"
+        shellcheck platform/linux/*.sh
+    else
+        echo "skipping script lint: shellcheck is not installed"
+    fi
+}
+
+verify() {
+    log "Checking the tarball"
+    [[ -f "$TARBALL" ]] || die "missing $TARBALL"
+    local listing
+    listing="$(tar -tvzf "$TARBALL")"
+    grep -Eq '^-rwx[^ ]* .* Lycoris-Tales/LycorisTales$' <<< "$listing" ||
+        die "LycorisTales is missing or not executable in the tarball"
+    for path in LICENSE THIRD_PARTY_LICENSES.md licensing/rust/; do
+        grep -q " Lycoris-Tales/$path" <<< "$listing" || die "tarball lacks $path"
+    done
+    sha256sum "$TARBALL"
+    head -20 <<< "$listing"
+    log "Pipeline OK"
+}
+
+if [[ "$mode" == "lint" ]]; then
+    lint
+    exit 0
+fi
+
+lint
+
+# The image is read from build.yml so this run and CI use the same one.
+image="${LINUX_IMAGE:-$(awk '/^  linux:/ {f=1} f && /image:/ {print $2; exit}' .github/workflows/build.yml)}"
+[[ -n "$image" ]] || die "could not find the Linux job's container image in build.yml"
+
+engine=""
+for candidate in docker podman; do
+    if command -v "$candidate" > /dev/null 2>&1; then engine="$candidate"; break; fi
+done
+[[ -n "$engine" ]] || die "docker or podman is needed"
+
+log "Building in $image with $engine"
+# shellcheck disable=SC2016
+"$engine" run --rm \
+    -v "$ROOT:/src:Z" -w /src \
+    -v lycoris-linux-cargo:/cache/cargo \
+    -v lycoris-linux-rustup:/cache/rustup \
+    -v lycoris-linux-target:/cache/target \
+    -e CARGO_HOME=/cache/cargo -e RUSTUP_HOME=/cache/rustup \
+    -e CARGO_TARGET_DIR=/cache/target \
+    -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
+    ${MAX_GLIBC:+-e MAX_GLIBC="$MAX_GLIBC"} \
+    "$image" bash -c '
+        set -euo pipefail
+        bash platform/linux/install-deps.sh
+        bash platform/linux/build-tarball.sh
+        # Hand the generated files back to the user who started this.
+        chown -R "$HOST_UID:$HOST_GID" dist THIRD_PARTY_LICENSES.md licensing 2> /dev/null || true
+    '
+
+verify
