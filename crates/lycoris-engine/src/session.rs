@@ -5044,6 +5044,7 @@ impl PlaybackSession {
             )));
         }
         if self.world.policy.accuracy == crate::accuracy::AccuracyPolicy::Preview {
+            let native_bgm = self.world.audio.native_bgm.clone();
             let result = self.run_once_inner();
             if result.is_err() {
                 // Nothing rolls a failed Preview Run back, so World may differ
@@ -5051,6 +5052,9 @@ impl PlaybackSession {
                 // the failure latched must not refuse the next Run.
                 self.deferred_digest = None;
                 self.world.release_failed_run_guards();
+                // The aborted BGM Run hands its callbacks to the next Run, so
+                // the controller returns to before it observed them.
+                self.world.audio.native_bgm = native_bgm;
                 self.abort_native_bgm_run()?;
             } else {
                 self.finish_native_bgm_run()?;
