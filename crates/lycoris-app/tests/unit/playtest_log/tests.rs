@@ -392,3 +392,34 @@ fn queue_saturation_and_mark_disk_failure_never_acknowledge_unpersisted_marks() 
     );
     Ok(())
 }
+
+#[test]
+fn a_full_executable_archive_drops_its_oldest_other_builds() -> io::Result<()> {
+    let fixture = Fixture::new()?;
+    let builds = fixture.0.join("builds");
+    for (index, name) in ["old", "middle", "current"].iter().enumerate() {
+        let dir = builds.join(name);
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(ARCHIVED_EXECUTABLE), vec![0u8; 10])?;
+        // Distinct archive times, oldest first.
+        let file = File::options()
+            .write(true)
+            .open(dir.join(ARCHIVED_EXECUTABLE))?;
+        file.set_modified(
+            std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 + index as u64),
+        )?;
+    }
+    // 30 archived + 10 needed against a budget of 25: the two oldest other
+    // builds go, the running one stays.
+    evict_archived_builds(&builds, "current", 10, 25)?;
+    assert!(!builds.join("old").exists());
+    assert!(!builds.join("middle").exists());
+    assert!(builds.join("current").join(ARCHIVED_EXECUTABLE).exists());
+    // Room enough: nothing goes.
+    let dir = builds.join("other");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(ARCHIVED_EXECUTABLE), vec![0u8; 5])?;
+    evict_archived_builds(&builds, "current", 5, 25)?;
+    assert!(dir.join(ARCHIVED_EXECUTABLE).exists());
+    Ok(())
+}
