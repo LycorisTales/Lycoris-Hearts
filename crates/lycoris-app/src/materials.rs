@@ -1081,7 +1081,8 @@ impl MaterialLibrary {
             mip_texels: 0,
             binds: Vec::new(),
             bind_pixels: Vec::new(),
-            alpha_uploads: crate::scene_pass::alpha_probe::enabled().then(BTreeMap::new),
+            // The scene keeps Alpha known to pass 128 on the exact path.
+            alpha_uploads: Some(BTreeMap::new()),
             packages: BTreeMap::new(),
             next_package: 0,
             cache: BTreeMap::new(),
@@ -1208,6 +1209,26 @@ impl MaterialLibrary {
                 receipts.insert(index, extent);
             }
         }
+    }
+
+    /// The highest texel alpha (128 = 1.0) of every uploaded material whose
+    /// texels do not change between content builds: not a GPU target or a
+    /// camera scroll. Animated and morphed textures are re-uploaded in the
+    /// build that changes them, which reads this again.
+    pub(crate) fn fixed_alpha_peaks(&self) -> BTreeMap<usize, u8> {
+        let changing: std::collections::BTreeSet<usize> = self
+            .multipass_targets
+            .values()
+            .copied()
+            .chain(self.filter_texture)
+            .chain(self.camera_scroll.borrow().keys().copied())
+            .collect();
+        self.alpha_uploads
+            .iter()
+            .flatten()
+            .filter(|(index, _)| !changing.contains(index) && self.bind(**index).is_some())
+            .map(|(&index, extent)| (index, extent.maximum))
+            .collect()
     }
 
     pub fn bind(&self, index: usize) -> Option<&wgpu::BindGroup> {

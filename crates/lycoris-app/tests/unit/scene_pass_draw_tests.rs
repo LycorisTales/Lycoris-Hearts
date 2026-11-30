@@ -22,6 +22,7 @@ fn key() -> PipelineKey {
         cull: Cull::None,
         textured: true,
         destination_alpha: false,
+        hardware_alpha: false,
     }
 }
 

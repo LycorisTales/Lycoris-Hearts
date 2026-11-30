@@ -135,15 +135,23 @@ pub(crate) fn requested() -> bool {
 /// `LYCORIS_ORDERED_ALPHA_GROUP_DRAWS=0` keeps one draw per triangle. Preserve
 /// the complete existing device descriptor callback, including timestamp
 /// features and requested limits.
+///
+/// Hardware Alpha also asks for dual-source blending, which keeps the alpha
+/// byte a see-through record writes.
 pub(crate) fn configure(setup: &mut egui_wgpu::WgpuSetupCreateNew) {
-    if std::env::var_os("LYCORIS_ORDERED_ALPHA_GROUP_DRAWS").is_some_and(|value| value == "0") {
-        return;
-    }
+    let group_draws =
+        std::env::var_os("LYCORIS_ORDERED_ALPHA_GROUP_DRAWS").is_none_or(|value| value != "0");
     let previous = setup.device_descriptor.clone();
     setup.device_descriptor = Arc::new(move |adapter| {
         let mut descriptor = previous(adapter);
-        if adapter.features().contains(wgpu::Features::PRIMITIVE_INDEX) {
+        if group_draws && adapter.features().contains(wgpu::Features::PRIMITIVE_INDEX) {
             descriptor.required_features |= wgpu::Features::PRIMITIVE_INDEX;
+        }
+        if adapter
+            .features()
+            .contains(wgpu::Features::DUAL_SOURCE_BLENDING)
+        {
+            descriptor.required_features |= wgpu::Features::DUAL_SOURCE_BLENDING;
         }
         descriptor
     });
