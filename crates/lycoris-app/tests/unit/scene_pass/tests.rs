@@ -2265,3 +2265,28 @@ fn span_clears_load_into_the_first_pass_unless_a_capture_or_dx12_msaa_needs_thei
         assert!(!clear_in_first_group(true, separate));
     }
 }
+
+#[test]
+fn waiting_draws_need_footprints_apart_from_the_alpha_layers() {
+    let at = |x: f64, y: f64| PixelBounds {
+        minimum: [x, y],
+        maximum: [x + 4.0, y + 4.0],
+    };
+    let empty = PixelBounds {
+        minimum: [8.0, 8.0],
+        maximum: [8.0, 9.0],
+    };
+    assert!(!bounds_meet(&[at(0.0, 0.0)], &[at(4.0, 0.0)]));
+    assert!(bounds_meet(&[at(0.0, 0.0)], &[at(3.0, 3.0)]));
+    assert!(!bounds_meet(&[empty], &[PixelBounds::EVERYWHERE]));
+    assert!(bounds_meet(&[at(100.0, 9.0)], &[PixelBounds::EVERYWHERE]));
+    let mut waiting = Waiting::default();
+    waiting.units.push((2..3).into());
+    waiting.alpha.push(at(0.0, 0.0));
+    let mut result = Vec::new();
+    waiting.flush(&mut result);
+    assert_eq!(result.len(), 1);
+    assert!(waiting.units.is_empty() && waiting.alpha.is_empty());
+    waiting.flush(&mut result);
+    assert_eq!(result.len(), 1);
+}

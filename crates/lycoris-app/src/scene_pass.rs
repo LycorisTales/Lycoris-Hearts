@@ -131,6 +131,12 @@ struct PixelBounds {
 }
 
 impl PixelBounds {
+    /// A footprint that meets every other.
+    const EVERYWHERE: Self = Self {
+        minimum: [f64::NEG_INFINITY; 2],
+        maximum: [f64::INFINITY; 2],
+    };
+
     fn overlaps(self, other: Self) -> bool {
         self.maximum[0] > other.minimum[0]
             && other.maximum[0] > self.minimum[0]
@@ -1863,6 +1869,36 @@ fn scene_pass_isolation(
 /// pass unit per indexed triangle. This never mutates `ClipState::draws`, so
 /// shadow/filter insertion coordinates and near-clip diagnostics keep their
 /// canonical one-entry-per-record meaning.
+/// Triangles an ordinary unit may hold and still wait behind Alpha layers.
+const DEFERRED_TRIANGLE_LIMIT: u32 = 4096;
+
+/// Whether any footprint of `a` meets any of `b`; empty ones meet nothing.
+fn bounds_meet(a: &[PixelBounds], b: &[PixelBounds]) -> bool {
+    a.iter()
+        .filter(|x| !x.is_empty())
+        .any(|x| b.iter().any(|y| !y.is_empty() && x.overlaps(*y)))
+}
+
+/// Ordinary units waiting behind pending Alpha layers, their footprints and
+/// the pending layers' footprints.
+#[derive(Default)]
+struct Waiting {
+    units: Vec<ScenePassRange>,
+    ordinary: Vec<PixelBounds>,
+    alpha: Vec<PixelBounds>,
+}
+
+impl Waiting {
+    /// After the pending layers: the waiting units as one pass.
+    fn flush(&mut self, result: &mut Vec<Vec<ScenePassRange>>) {
+        if !self.units.is_empty() {
+            result.push(std::mem::take(&mut self.units));
+        }
+        self.ordinary.clear();
+        self.alpha.clear();
+    }
+}
+
 fn isolate_pass_ranges(
     draws: &[(usize, u32, u32)],
     span: std::ops::Range<usize>,
@@ -5542,6 +5578,10 @@ impl ScenePass {
         };
         let mut result = Vec::new();
         let mut feedback = Vec::new();
+        // Ordinary draws waiting behind the pending Alpha layers: none of
+        // their fragments meets a pending Alpha triangle, so drawing them
+        // after those layers leaves every pixel as the submitted order does.
+        let mut waiting = Waiting::default();
         for range in ranges {
             let units = if range.indices.is_some() {
                 vec![range]
@@ -5559,22 +5599,89 @@ impl ScenePass {
                     .get(unit.submissions.clone())
                     .ok_or_else(|| other("submission span is outside the prepared order"))?;
                 if selected.len() != 1 || !needs_feedback(selected[0])? {
+                    if !feedback.is_empty()
+                        && let Some(bounds) = self.deferrable_bounds(state, target, &unit)
+                        && !bounds_meet(&bounds, &waiting.alpha)
+                    {
+                        waiting.ordinary.extend(bounds);
+                        waiting.units.push(unit);
+                        continue;
+                    }
                     self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
+                    waiting.flush(&mut result);
                     result.push(vec![unit]);
                     continue;
                 }
+                // Unknown bounds meet everything.
+                let bounds = self
+                    .unit_bounds(state, target, &unit)
+                    .unwrap_or_else(|| vec![PixelBounds::EVERYWHERE]);
+                if bounds_meet(&bounds, &waiting.ordinary) {
+                    self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
+                    waiting.flush(&mut result);
+                }
+                waiting.alpha.extend(bounds);
                 feedback.push(unit);
             }
             if !one_partition {
                 self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
+                waiting.flush(&mut result);
             }
         }
         self.append_feedback_groups(state, target, &mut feedback, &mut result)?;
+        waiting.flush(&mut result);
         // Even a wholly clipped span can own the target clear and resolve.
         if result.is_empty() {
             result.push(vec![(0..0).into()]);
         }
         Ok(result)
+    }
+
+    /// Every triangle's fragment footprint in a unit, or `None` when one has
+    /// no known footprint or the unit is too large to bound.
+    fn unit_bounds(
+        &self,
+        state: &ClipState,
+        target: &SceneColourTarget<'_>,
+        unit: &ScenePassRange,
+    ) -> Option<Vec<PixelBounds>> {
+        let draws = if unit.indices.is_some() {
+            vec![self.range_triangle_draw(&state.draws, unit).ok()?]
+        } else {
+            state.draws.get(unit.submissions.clone())?.to_vec()
+        };
+        let mut bounds = Vec::new();
+        for (item, start, count) in draws {
+            if count / 3 > DEFERRED_TRIANGLE_LIMIT {
+                return None;
+            }
+            for triangle in (start..start.checked_add(count)?).step_by(3) {
+                bounds.push(self.feedback_triangle_bounds(state, target, item, triangle)?);
+            }
+        }
+        Some(bounds)
+    }
+
+    /// [`Self::unit_bounds`] of an ordinary unit that may wait behind Alpha
+    /// layers: whole submissions of colour draws, no shadow volumes.
+    fn deferrable_bounds(
+        &self,
+        state: &ClipState,
+        target: &SceneColourTarget<'_>,
+        unit: &ScenePassRange,
+    ) -> Option<Vec<PixelBounds>> {
+        if unit.indices.is_some() {
+            return None;
+        }
+        let plain = state
+            .draws
+            .get(unit.submissions.clone())?
+            .iter()
+            .all(|&(item, _, _)| self.items.get(item).is_some_and(|item| !item.shadow));
+        if !plain {
+            return None;
+        }
+        self.unit_bounds(state, target, unit)
     }
 
     fn append_feedback_groups(
