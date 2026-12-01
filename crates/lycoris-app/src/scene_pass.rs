@@ -11141,17 +11141,28 @@ fn prepare_package_content_inner(
         build.stats.authored_scale_flag_packages += 1;
     }
 
-    let package_fog = match lycoris_render::fog::package_enables_fog(&segments, 65536, 65536)? {
+    // A character's fog bit is set after its tree is created, from the attach
+    // flags, so it replaces whatever the package's own fog record chose: on
+    // for attached characters and their clones, off for talk bust-up clones.
+    let attached_fog = if package.bustup.is_some() {
+        Some(false)
+    } else {
+        package.model_camera_binding.map(|_| true)
+    };
+    let package_fog = match attached_fog {
         Some(enabled) => enabled,
-        None => {
-            if options.fog.is_some_and(|fog| fog.enabled) {
-                diagnostics.push(format!(
-                    "{}: no FSS opcode-4 record, so enable fog is not the source of its fog bit; attach modeling's default (on) is used and the caller's flags bit 1 is not modelled",
+        None => match lycoris_render::fog::package_enables_fog(&segments, 65536, 65536)? {
+            Some(enabled) => enabled,
+            None => {
+                if options.fog.is_some_and(|fog| fog.enabled) {
+                    diagnostics.push(format!(
+                    "{}: no FSS opcode-4 record and no character attach set its fog bit; it is kept on",
                     package.label
                 ));
+                }
+                true
             }
-            true
-        }
+        },
     };
     let package_fogged = match options.fog {
         None => false,
