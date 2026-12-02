@@ -281,6 +281,7 @@ pub struct MotorPublication {
     pub epoch: u64,
     pub completed_tick: Tick,
     pub pair: lycoris_engine::vibration::MotorPair,
+    pub feel: lycoris_engine::vibration::MotorFeel,
     pub eligible: bool,
 }
 
@@ -2603,6 +2604,7 @@ impl Worker {
             epoch: self.epoch.load(Ordering::Acquire),
             completed_tick: outcome.tick,
             pair: outcome.vibration,
+            feel: outcome.motor_feel,
             eligible: false,
         });
         self.committed_motor_unpaced = unpaced_run;

@@ -130,12 +130,22 @@ impl HapticRoute {
             }
         }
     }
-    fn set(&self, output: MotorOutput, strength: u8) {
+    fn set(&self, output: MotorOutput, strength: u8, feel: lycoris_engine::vibration::MotorFeel) {
+        use lycoris_engine::vibration::MotorSource;
+        use lycoris_input_windows::haptics::HapticProfile;
         if let Some(haptics) = &self.output {
             haptics.set(lycoris_input_windows::haptics::HapticTarget {
                 large: (output.low_frequency >> 8) as u8,
                 small: output.high_frequency != 0,
                 strength: f32::from(strength) / 100.0,
+                profile: match feel.source {
+                    MotorSource::None => HapticProfile::Plain,
+                    MotorSource::Character => HapticProfile::Character,
+                    MotorSource::Background => HapticProfile::Background,
+                    MotorSource::Script => HapticProfile::Script,
+                    MotorSource::Direct => HapticProfile::Direct,
+                },
+                balance: f32::from(feel.balance) / 127.0,
             });
         }
     }
@@ -161,7 +171,7 @@ fn map_motors(pair: lycoris_engine::vibration::MotorPair) -> MotorOutput {
 }
 impl Game {
     pub(super) fn stop_motor_output(&mut self, retire: bool) {
-        self.haptics.set(MotorOutput::ZERO, 0);
+        self.haptics.set(MotorOutput::ZERO, 0, Default::default());
         // A pad pulled mid-write fails here; that is not a player-facing error.
         if let Some(manager) = &mut self.controllers
             && let Err(error) = manager.stop_motors()
@@ -219,7 +229,13 @@ impl Game {
     }
     fn play_preview(&mut self, output: MotorOutput) {
         if self.haptics_selected() && self.haptics.ensure() {
-            self.haptics.set(output, self.settings.haptic_strength);
+            // The game plays this buzz as a direct sequence.
+            let feel = lycoris_engine::vibration::MotorFeel {
+                source: lycoris_engine::vibration::MotorSource::Direct,
+                balance: 0,
+            };
+            self.haptics
+                .set(output, self.settings.haptic_strength, feel);
         } else if let Some(manager) = &mut self.controllers
             && manager.motor_capability().rumble()
             && let Err(error) = manager.set_motors(output)
@@ -248,6 +264,7 @@ impl Game {
             epoch: s.epoch,
         });
         let publication = status.as_ref().and_then(|s| s.motor_publication);
+        let feel = publication.map(|p| p.feel).unwrap_or_default();
         let eligible = (self.focused || self.settings.background_input)
             && !self.paused
             && self.error.is_none()
@@ -280,10 +297,11 @@ impl Game {
             .decide(domain, publication, eligible, revision);
         if haptics {
             if decision.zero_first {
-                self.haptics.set(MotorOutput::ZERO, 0);
+                self.haptics.set(MotorOutput::ZERO, 0, Default::default());
             }
             if let Some(output) = decision.submit {
-                self.haptics.set(output, self.settings.haptic_strength);
+                self.haptics
+                    .set(output, self.settings.haptic_strength, feel);
             }
             return;
         }
@@ -350,6 +368,7 @@ mod tests {
                 small: false,
                 large,
             },
+            feel: Default::default(),
             eligible: true,
         }
     }

@@ -14,6 +14,31 @@ pub struct MotorPair {
     pub large: u8,
 }
 
+/// Which kind of sequence is driving the motors, for hosts that shape their
+/// output by it. It never changes what the motors are asked to do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum MotorSource {
+    #[default]
+    None,
+    /// A character's action sequence: attacks, hits, landings.
+    Character,
+    /// The map's own sequence: quakes and rumbling scenery.
+    Background,
+    /// An event script's sequence.
+    Script,
+    /// A fixed-length direct buzz.
+    Direct,
+}
+
+/// The motor source and where it sits across the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MotorFeel {
+    pub source: MotorSource,
+    /// -127 fully left ..= 127 fully right; 0 centred or unknown.
+    pub balance: i8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MotorWrite {
     pub port: u8,
@@ -187,6 +212,24 @@ impl VibrationRuntime {
     }
     pub fn requested_pair(&self) -> MotorPair {
         self.pad0.requested
+    }
+    /// What kind of sequence the player is running, if any.
+    pub fn source(&self) -> MotorSource {
+        if self.player.state == VibState::Stopped {
+            return MotorSource::None;
+        }
+        match self.player.cursor.map(|cursor| cursor.storage) {
+            Some(VibStorage::Direct) => MotorSource::Direct,
+            Some(VibStorage::Attached) => {
+                match self.player.attachment.as_ref().map(|a| &a.key.owner) {
+                    Some(VibSourceOwner::Character { .. }) => MotorSource::Character,
+                    Some(VibSourceOwner::Background { .. }) => MotorSource::Background,
+                    Some(VibSourceOwner::ScriptArchive { .. }) => MotorSource::Script,
+                    None => MotorSource::None,
+                }
+            }
+            None => MotorSource::None,
+        }
     }
 
     fn write_word(&mut self, word: u32, writes: &mut Vec<MotorWrite>) -> io::Result<()> {
@@ -658,6 +701,24 @@ mod tests {
             bytes.into(),
             VibRetention::Borrowed,
         )
+    }
+
+    #[test]
+    fn source_names_the_running_sequence_kind() -> io::Result<()> {
+        let mut runtime = VibrationRuntime::default();
+        assert_eq!(runtime.source(), MotorSource::None);
+        runtime.direct_play(10, 200, 0);
+        assert_eq!(runtime.source(), MotorSource::Direct);
+        runtime.stop()?;
+        assert_eq!(runtime.source(), MotorSource::None);
+        runtime.attach_qualified(attached(&[]))?;
+        runtime.player.cursor = Some(VibAddress {
+            storage: VibStorage::Attached,
+            offset: 16,
+        });
+        runtime.player.state = VibState::Playing;
+        assert_eq!(runtime.source(), MotorSource::Character);
+        Ok(())
     }
 
     #[test]

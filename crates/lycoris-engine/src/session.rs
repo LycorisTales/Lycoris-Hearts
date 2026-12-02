@@ -2989,6 +2989,8 @@ pub struct RunOutcome {
     pub audio: crate::world::AudioPublication,
     /// Final retained motor request after this Run commits. Host eligibility is separate.
     pub vibration: crate::vibration::MotorPair,
+    /// What drives that request, for hosts that shape their output by it.
+    pub motor_feel: crate::vibration::MotorFeel,
     pub generation: SessionGeneration,
     pub report: RunReport,
     /// The digest of the snapshot this Run published.
@@ -6517,6 +6519,7 @@ impl PlaybackSession {
                 tick: Tick(tick),
                 audio,
                 vibration: self.world.committed_vibration_pair(),
+                motor_feel: self.world.committed_motor_feel(),
                 generation: self.generation,
                 report,
                 digest,
