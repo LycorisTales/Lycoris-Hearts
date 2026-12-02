@@ -4944,6 +4944,7 @@ impl World {
             id: se,
             packed,
             positional: true,
+            in_world: true,
             spatial,
             params,
         });

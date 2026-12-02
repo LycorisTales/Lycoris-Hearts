@@ -295,6 +295,7 @@ impl crate::bgm_control::BgmController {
                     positional,
                     spatial,
                     params,
+                    in_world,
                 } => self.request_se(
                     crate::native_sound::NativeSePlay {
                         bank,
@@ -303,6 +304,7 @@ impl crate::bgm_control::BgmController {
                         positional,
                         spatial,
                         params,
+                        in_world,
                         reverb: spatial.map_or(0, |value| value.reverb),
                     },
                     origin,
@@ -324,6 +326,7 @@ impl crate::bgm_control::BgmController {
                         id: alias,
                         packed: key,
                         positional: spatial.is_some(),
+                        in_world: false,
                         spatial,
                         params,
                         reverb: 0,

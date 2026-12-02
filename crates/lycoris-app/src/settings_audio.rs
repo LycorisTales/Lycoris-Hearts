@@ -239,6 +239,7 @@ impl SettingsAudio {
                     id,
                     packed: 0,
                     positional: true,
+                    in_world: false,
                     spatial: Some(volume),
                     params: SeParams {
                         p5: 0,
@@ -439,6 +440,7 @@ fn menu_audio_publication(
             id: sound.id(),
             packed: 0,
             positional: false,
+            in_world: false,
             spatial: None,
             params: SeParams {
                 p5: 0,

@@ -46,6 +46,7 @@ fn native_camp_confirm(tick: u64) -> io::Result<AudioPublication> {
                     id: 1,
                     packed: 0,
                     positional: false,
+                    in_world: false,
                     spatial: None,
                     params: SeParams {
                         p5: 0,

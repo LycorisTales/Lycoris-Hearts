@@ -13023,6 +13023,7 @@ impl World {
                 id: u32::from(request.id),
                 packed: 0,
                 positional: false,
+                in_world: false,
                 spatial: None,
                 params: audio::SeParams {
                     p5: 0,
@@ -13788,6 +13789,7 @@ impl World {
                 id: request.id,
                 packed: 0,
                 positional: false,
+                in_world: false,
                 spatial: None,
                 params: audio::SeParams {
                     p5: 0,

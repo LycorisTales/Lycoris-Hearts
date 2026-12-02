@@ -549,6 +549,7 @@ impl World {
             id,
             packed,
             positional: true,
+            in_world: true,
             spatial: None,
             params: SeParams {
                 p5: 0,

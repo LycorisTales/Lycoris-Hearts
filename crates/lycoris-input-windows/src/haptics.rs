@@ -205,6 +205,7 @@ pub struct HapticSynth {
     small_hit: Hit,
     large_hit_decay: f32,
     small_hit_decay: f32,
+    sound: SoundFeel,
 }
 
 impl HapticSynth {
@@ -224,6 +225,7 @@ impl HapticSynth {
             small_hit: Hit::default(),
             large_hit_decay: decay(LARGE_HIT_SECONDS),
             small_hit_decay: decay(SMALL_HIT_SECONDS),
+            sound: SoundFeel::new(rate),
         }
     }
 
@@ -248,8 +250,16 @@ impl HapticSynth {
         self.previous = target;
     }
 
-    /// Render interleaved frames of `channels` samples into `output`.
-    pub fn render(&mut self, target: HapticTarget, channels: usize, output: &mut [f32]) {
+    /// Render interleaved frames of `channels` samples into `output`. `sound`
+    /// is the game's world-sound share for the same frames, left and right;
+    /// missing frames are silence.
+    pub fn render(
+        &mut self,
+        target: HapticTarget,
+        sound: &[[f32; 2]],
+        channels: usize,
+        output: &mut [f32],
+    ) {
         let strength = target.strength.clamp(0.0, 2.0);
         let shape = target.profile.shape();
         self.onsets(target, shape.hit * strength);
@@ -271,12 +281,15 @@ impl HapticSynth {
             0.0
         };
         let large_hz = (LARGE_MIN_HZ + (LARGE_MAX_HZ - LARGE_MIN_HZ) * speed) * shape.pitch;
-        for frame in output.chunks_mut(channels.max(1)) {
+        for (index, frame) in output.chunks_mut(channels.max(1)).enumerate() {
             Self::approach(&mut self.large_level, large_goal, attack, release);
             Self::approach(&mut self.small_level, small_goal, attack, release);
             for sample in frame.iter_mut() {
                 *sample = 0.0;
             }
+            let felt = self
+                .sound
+                .next(sound.get(index).copied().unwrap_or_default(), strength);
             let thump = self
                 .large_hit
                 .next(LARGE_HIT_HZ, self.large_hit_decay, self.rate);
@@ -284,6 +297,10 @@ impl HapticSynth {
                 .small_hit
                 .next(SMALL_HIT_HZ, self.small_hit_decay, self.rate);
             if self.large_level == 0.0 && self.small_level == 0.0 && thump == 0.0 && tick == 0.0 {
+                if frame.len() > RIGHT_ACTUATOR {
+                    frame[LEFT_ACTUATOR] = soft_clip(felt[0]);
+                    frame[RIGHT_ACTUATOR] = soft_clip(felt[1]);
+                }
                 continue;
             }
             let body = (self.large_phase * TAU).sin()
@@ -296,11 +313,116 @@ impl HapticSynth {
             self.small_phase = (self.small_phase + SMALL_HZ / self.rate).fract();
             self.swell_phase = (self.swell_phase + shape.swell_hz / self.rate).fract();
             if frame.len() > RIGHT_ACTUATOR {
-                frame[LEFT_ACTUATOR] = soft_clip(left_weight * (large + shape.cross_feed * small));
+                frame[LEFT_ACTUATOR] =
+                    soft_clip(left_weight * (large + shape.cross_feed * small) + felt[0]);
                 frame[RIGHT_ACTUATOR] =
-                    soft_clip(right_weight * (small + shape.cross_feed * large));
+                    soft_clip(right_weight * (small + shape.cross_feed * large) + felt[1]);
             }
         }
+    }
+}
+
+/// A second-order filter section (RBJ cookbook), direct form I.
+#[derive(Debug, Clone, Copy, Default)]
+struct Biquad {
+    b: [f32; 3],
+    a: [f32; 2],
+    x: [f32; 2],
+    y: [f32; 2],
+}
+
+impl Biquad {
+    fn new(rate: f32, hz: f32, high_pass: bool) -> Self {
+        let w = TAU * hz / rate;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / std::f32::consts::SQRT_2;
+        let a0 = 1.0 + alpha;
+        let b = if high_pass {
+            [(1.0 + cos) / 2.0, -(1.0 + cos), (1.0 + cos) / 2.0]
+        } else {
+            [(1.0 - cos) / 2.0, 1.0 - cos, (1.0 - cos) / 2.0]
+        };
+        Self {
+            b: b.map(|value| value / a0),
+            a: [-2.0 * cos / a0, (1.0 - alpha) / a0],
+            ..Self::default()
+        }
+    }
+    fn next(&mut self, x: f32) -> f32 {
+        let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1]
+            - self.a[0] * self.y[0]
+            - self.a[1] * self.y[1];
+        self.x = [x, self.x[0]];
+        self.y = [y, self.y[0]];
+        y
+    }
+}
+
+/// World sounds below this are rumble the actuators cannot move, above it
+/// buzz they would play out loud.
+const SOUND_LOW_HZ: f32 = 40.0;
+const SOUND_HIGH_HZ: f32 = 250.0;
+/// Make-up gain from the game's sound level to the actuators.
+const SOUND_GAIN: f32 = 2.5;
+/// Steady sound is felt at SOUND_BASE; a fresh onset adds up to SOUND_ONSET.
+const SOUND_BASE: f32 = 0.35;
+const SOUND_ONSET: f32 = 1.0;
+/// Fast and slow envelope followers; their gap marks an onset.
+const FAST_ATTACK_SECONDS: f32 = 0.001;
+const FAST_RELEASE_SECONDS: f32 = 0.025;
+const SLOW_ATTACK_SECONDS: f32 = 0.060;
+const SLOW_RELEASE_SECONDS: f32 = 0.250;
+
+/// One side of the world-sound share, band-limited and onset-weighted.
+#[derive(Debug, Clone, Copy)]
+struct SoundSide {
+    high_pass: Biquad,
+    low_pass: Biquad,
+    fast: f32,
+    slow: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SoundFeel {
+    sides: [SoundSide; 2],
+    fast: [f32; 2],
+    slow: [f32; 2],
+}
+
+impl SoundFeel {
+    fn new(rate: f32) -> Self {
+        let step = |seconds: f32| 1.0 - (-1.0 / (seconds * rate)).exp();
+        let side = SoundSide {
+            high_pass: Biquad::new(rate, SOUND_LOW_HZ, true),
+            low_pass: Biquad::new(rate, SOUND_HIGH_HZ, false),
+            fast: 0.0,
+            slow: 0.0,
+        };
+        Self {
+            sides: [side; 2],
+            fast: [step(FAST_ATTACK_SECONDS), step(FAST_RELEASE_SECONDS)],
+            slow: [step(SLOW_ATTACK_SECONDS), step(SLOW_RELEASE_SECONDS)],
+        }
+    }
+    fn next(&mut self, input: [f32; 2], strength: f32) -> [f32; 2] {
+        let (fast, slow) = (self.fast, self.slow);
+        let follow = |level: &mut f32, value: f32, [attack, release]: [f32; 2]| {
+            let coefficient = if value > *level { attack } else { release };
+            *level += (value - *level) * coefficient;
+        };
+        let mut out = [0.0; 2];
+        for (side, (value, out)) in self.sides.iter_mut().zip(input.iter().zip(&mut out)) {
+            let band = side.low_pass.next(side.high_pass.next(*value));
+            follow(&mut side.fast, band.abs(), fast);
+            follow(&mut side.slow, band.abs(), slow);
+            let onset = if side.fast > 1.0e-6 {
+                ((side.fast - side.slow) / side.fast).max(0.0)
+            } else {
+                0.0
+            };
+            *out = band * SOUND_GAIN * strength * (SOUND_BASE + SOUND_ONSET * onset);
+        }
+        out
     }
 }
 
@@ -313,6 +435,10 @@ fn soft_clip(value: f32) -> f32 {
     let headroom = 1.0 - KNEE;
     value.signum() * (KNEE + headroom * ((magnitude - KNEE) / headroom).tanh())
 }
+
+/// Fills a period with the game's world-sound share: the frames, their rate,
+/// and how many frames from now the first of them reaches the actuators.
+pub type SoundSource = Box<dyn FnMut(&mut [[f32; 2]], u32, u32) + Send>;
 
 /// Shared request word; the app writes it, the audio callback reads it.
 #[derive(Debug, Clone, Default)]
@@ -351,7 +477,7 @@ mod tests {
             strength: 1.0,
             ..HapticTarget::default()
         };
-        synth.render(large, 4, &mut buffer);
+        synth.render(large, &[], 4, &mut buffer);
         assert!(
             channel(0, &buffer)
                 .iter()
@@ -370,13 +496,13 @@ mod tests {
             strength: 1.0,
             ..HapticTarget::default()
         };
-        synth.render(small, 4, &mut buffer);
+        synth.render(small, &[], 4, &mut buffer);
         let left = rms(channel(2, &buffer).into_iter().skip(2400));
         let right = rms(channel(3, &buffer).into_iter().skip(2400));
         assert!(right > left, "small motor sits on the right actuator");
 
         for _ in 0..4 {
-            synth.render(HapticTarget::default(), 4, &mut buffer);
+            synth.render(HapticTarget::default(), &[], 4, &mut buffer);
         }
         assert!(
             buffer[4 * 2400..].iter().all(|&v| v == 0.0),
@@ -389,7 +515,7 @@ mod tests {
         };
         let mut strong = HapticSynth::new(48_000);
         let mut louder = vec![0.0; 4 * 4800];
-        strong.render(doubled, 4, &mut louder);
+        strong.render(doubled, &[], 4, &mut louder);
         assert!(rms(channel(2, &louder).into_iter().skip(2400)) > 0.6);
         assert!(louder.iter().all(|v| v.abs() <= 1.0));
 
@@ -407,15 +533,15 @@ mod tests {
         };
         let mut synth = HapticSynth::new(48_000);
         let mut start = vec![0.0; 4 * 480];
-        synth.render(target, 4, &mut start);
+        synth.render(target, &[], 4, &mut start);
         let mut steady = vec![0.0; 4 * 480];
         for _ in 0..10 {
-            synth.render(target, 4, &mut steady);
+            synth.render(target, &[], 4, &mut steady);
         }
         assert!(peak(2, &start) > peak(2, &steady) * 1.15);
         // An unchanged request fires no new hit.
         let mut again = vec![0.0; 4 * 480];
-        synth.render(target, 4, &mut again);
+        synth.render(target, &[], 4, &mut again);
         assert!(peak(2, &again) <= peak(2, &steady) * 1.05);
 
         // The map's own rumble swells in without a hit.
@@ -425,7 +551,7 @@ mod tests {
         };
         let mut synth = HapticSynth::new(48_000);
         let mut start = vec![0.0; 4 * 480];
-        synth.render(background, 4, &mut start);
+        synth.render(background, &[], 4, &mut start);
         assert!(peak(2, &start) < peak(2, &steady) * 0.5);
     }
 
@@ -444,7 +570,7 @@ mod tests {
         assert_eq!(unpacked.strength, 1.5);
         let mut synth = HapticSynth::new(48_000);
         let mut buffer = vec![0.0; 4 * 4800];
-        synth.render(target, 4, &mut buffer);
+        synth.render(target, &[], 4, &mut buffer);
         let left = rms(channel(2, &buffer).into_iter().skip(2400));
         let right = rms(channel(3, &buffer).into_iter().skip(2400));
         assert!(left > right * 1.5, "{left} {right}");
@@ -452,5 +578,30 @@ mod tests {
 
     fn peak(c: usize, b: &[f32]) -> f32 {
         channel(c, b).iter().fold(0.0f32, |m, v| m.max(v.abs()))
+    }
+
+    #[test]
+    fn world_sound_onsets_are_felt_on_their_side_and_steady_sound_less() {
+        // A 100 Hz tone on the left that starts abruptly, and a 2 kHz one on
+        // the right the band leaves out.
+        let tone = |hz: f32, i: usize| 0.3 * (TAU * hz * i as f32 / 48_000.0).sin();
+        let sound: Vec<[f32; 2]> = (0..9600)
+            .map(|i| [tone(100.0, i), tone(2000.0, i)])
+            .collect();
+        let mut synth = HapticSynth::new(48_000);
+        let mut buffer = vec![0.0; 4 * 9600];
+        let target = HapticTarget {
+            strength: 1.0,
+            ..HapticTarget::default()
+        };
+        synth.render(target, &sound, 4, &mut buffer);
+        let left = channel(2, &buffer);
+        let right = channel(3, &buffer);
+        let onset = rms(left[..1200].iter().copied());
+        let steady = rms(left[7200..].iter().copied());
+        assert!(onset > steady * 1.5, "{onset} {steady}");
+        assert!(steady > 0.05, "{steady}");
+        assert!(rms(right[7200..].iter().copied()) < steady * 0.2);
+        assert!(buffer.iter().all(|v| v.abs() <= 1.0));
     }
 }

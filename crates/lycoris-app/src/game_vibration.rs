@@ -94,6 +94,9 @@ pub(super) struct HapticRoute {
     output: Option<lycoris_input_windows::HapticOutput>,
     retry_after: Option<std::time::Instant>,
     pub(super) status: Option<String>,
+    /// Whether the game's world sounds reach the actuators: the same
+    /// eligibility as the motors.
+    sound_gate: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 impl HapticRoute {
     const RETRY: std::time::Duration = std::time::Duration::from_secs(3);
@@ -105,7 +108,17 @@ impl HapticRoute {
         if self.retry_after.is_some_and(|after| now < after) {
             return false;
         }
-        match lycoris_input_windows::HapticOutput::open() {
+        // The world-sound share of the game's sound, read as it plays.
+        let gate = std::sync::Arc::clone(&self.sound_gate);
+        let sound: lycoris_input_windows::haptics::SoundSource =
+            Box::new(move |out, rate, lead| {
+                if gate.load(std::sync::atomic::Ordering::Acquire) {
+                    lycoris_audio::haptic_tap::HapticTap::shared().read(out, rate, lead);
+                } else {
+                    out.fill([0.0; 2]);
+                }
+            });
+        match lycoris_input_windows::HapticOutput::open(sound) {
             Ok(output) => {
                 // Hand the actuators back from any earlier rumble report.
                 match lycoris_input_windows::arm_dualsense_haptics() {
@@ -148,6 +161,10 @@ impl HapticRoute {
                 balance: f32::from(feel.balance) / 127.0,
             });
         }
+    }
+    fn gate_sound(&self, open: bool) {
+        self.sound_gate
+            .store(open, std::sync::atomic::Ordering::Release);
     }
     fn close(&mut self) {
         self.output = None;
@@ -296,6 +313,15 @@ impl Game {
             .motor_gate
             .decide(domain, publication, eligible, revision);
         if haptics {
+            // World sounds follow the motors' eligibility and the game's own
+            // Vibration option.
+            self.haptics.gate_sound(
+                eligible
+                    && status
+                        .as_ref()
+                        .and_then(|s| s.native_vibration)
+                        .unwrap_or(false),
+            );
             if decision.zero_first {
                 self.haptics.set(MotorOutput::ZERO, 0, Default::default());
             }

@@ -82,6 +82,8 @@ pub enum AudioRequestKind {
         packed: u32,
 
         positional: bool,
+        /// A sound of the game world rather than of its menus and windows.
+        in_world: bool,
         spatial: Option<SpatialVolume>,
         params: SeParams,
     },
@@ -282,6 +284,7 @@ impl AudioPublication {
                     positional,
                     spatial,
                     params,
+                    in_world: _,
                 } => {
                     word(0);
                     word(bank as u32);
@@ -435,6 +438,17 @@ pub struct ScriptIdentity {
     /// (from word 1, or the slot's default speaker); `None` for modes 0/3,
     /// which resolve nothing ([`stop_se_character_word`]).
     pub stop_character: Option<(u32, u32)>,
+}
+
+/// The system bank's menu sounds, as the camp, battle menus, results and
+/// field controls play them: cursor, OK, cancel, warning, map, order,
+/// battle-control, page, count, growth and item use.
+const INTERFACE_SOUNDS: [u32; 11] = [0, 1, 2, 3, 5, 8, 12, 15, 16, 18, 94];
+
+/// Whether a script plays one of the system bank's menu sounds.
+#[must_use]
+pub fn interface_sound(bank: i32, id: u32) -> bool {
+    bank == 0 && INTERFACE_SOUNDS.contains(&id)
 }
 
 #[must_use]
@@ -634,6 +648,7 @@ pub fn decode(command: &DecodedCommand, identity: ScriptIdentity) -> Decoded {
                 packed: play_se_packed(word0, identity),
 
                 positional: matches!(argument >> 6, 1 | 2),
+                in_world: !interface_sound(bank, id),
                 spatial: None,
                 params: SeParams {
                     p5: (third >> 16) as i32,
@@ -1782,6 +1797,7 @@ impl crate::message::talk::VoiceSink for VoiceChannel<'_> {
 
             packed: 0x1000_0000,
             positional: false,
+            in_world: true,
             spatial: None,
             params: SeParams {
                 p5: 0,

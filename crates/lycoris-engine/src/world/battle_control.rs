@@ -1524,6 +1524,7 @@ impl World {
             id,
             packed: 0x5000_0000,
             positional: false,
+            in_world: false,
             spatial: None,
             params: super::audio::SeParams {
                 p5: 0,

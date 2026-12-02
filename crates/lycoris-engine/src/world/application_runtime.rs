@@ -85,6 +85,7 @@ impl World {
             id: sound.id(),
             packed: 0,
             positional: false,
+            in_world: false,
             spatial: None,
             params: super::audio::SeParams {
                 p5: 0,
