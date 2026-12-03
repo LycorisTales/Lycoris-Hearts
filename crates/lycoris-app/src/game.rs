@@ -1402,12 +1402,18 @@ impl Game {
                 if let BakeState::Failed(error) = state {
                     eprintln!("upscaled textures: the bake failed: {error}");
                 }
-                let UpscaleFlow { path, bake, .. } = flow;
+                let UpscaleFlow {
+                    path, cache, bake, ..
+                } = flow;
                 let stopped_by_player = bake.cancelling();
                 drop(bake);
-                // A preparation the player stopped leaves the setting off.
+                // A preparation the player stopped leaves the setting off
+                // and nothing of what it wrote.
                 if stopped_by_player {
                     self.persist_upscaled_off();
+                    if let Err(error) = self.start_upscale_removal(cache) {
+                        eprintln!("upscaled textures: the cache could not be removed: {error}");
+                    }
                 }
                 self.upscale_declined.insert(path.clone());
                 self.attach_now(path);
