@@ -2397,7 +2397,20 @@ impl NativeSettings {
         use crate::settings_audio::MenuSound;
         let page = self.current().clone();
         self.publish(&page, None);
-        self.paint(ui, map, [82.0, 30.0], &page.page.title(), 40.0, 470.0, 255);
+        // Where the option windows have their title.
+        let [title_x, title_y] = self
+            .artwork
+            .as_ref()
+            .map_or(screens::TITLE_AT, |artwork| artwork.layout().option_title);
+        self.paint(
+            ui,
+            map,
+            [title_x, title_y],
+            &page.page.title(),
+            40.0,
+            330.0,
+            255,
+        );
         let mut rows = self.rows(session, controls, devices, context);
         let count = rows.len();
         if let Focus::Row(index) = self.current().focus {
@@ -2659,7 +2672,9 @@ impl NativeSettings {
                 }
             }
         }
-        if page.first_row > 0 || rows.len() > PAGE_ROWS {
+        let paged = page.first_row > 0 || rows.len() > PAGE_ROWS;
+        // Binding lists scroll with the cursor and wheel, with no page count.
+        if paged && !bindings {
             let page_number = page.first_row / PAGE_ROWS + 1;
             let pages = rows.len().div_ceil(PAGE_ROWS);
             self.paint(
@@ -2686,20 +2701,21 @@ impl NativeSettings {
                 self.current_mut().focus = Focus::Row(next);
                 sound(actions, MenuSound::Cursor);
             }
-            if armed
-                && !controls.blocks_close()
-                && ui.input(|input| input.smooth_scroll_delta.y != 0.0)
-            {
-                let direction = ui.input(|input| {
-                    if input.smooth_scroll_delta.y > 0.0 {
-                        -1
-                    } else {
-                        1
-                    }
-                });
-                self.move_focus(direction, count);
-                sound(actions, MenuSound::Cursor);
-            }
+        }
+        if paged
+            && armed
+            && !controls.blocks_close()
+            && ui.input(|input| input.smooth_scroll_delta.y != 0.0)
+        {
+            let direction = ui.input(|input| {
+                if input.smooth_scroll_delta.y > 0.0 {
+                    -1
+                } else {
+                    1
+                }
+            });
+            self.move_focus(direction, count);
+            sound(actions, MenuSound::Cursor);
         }
         let mut help = String::new();
         if let Focus::Row(index) = self.current().focus

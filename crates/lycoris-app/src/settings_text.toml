@@ -309,12 +309,12 @@ circle = "Confirm will be on ○"
 
 [button_mapping]
 title = "Button Mapping"
-control_column = "PS2 Control"
+control_column = "Control"
 controller_column = "Controller Binding"
 keyboard_column = "Keyboard Binding"
 restore = "Restore Defaults"
 restore_value = "Confirm"
-restore_help = "Restore the standard PS2 controls."
+restore_help = "Restore the default controls."
 
 [stick_deadzone]
 title = "Stick Deadzone"
