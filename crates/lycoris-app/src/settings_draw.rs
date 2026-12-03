@@ -77,6 +77,8 @@ pub(crate) struct SettingsArtwork {
 /// [`PAD_GLYPH_FIRST`]: ○ × □ △ R1 R2 L1 L2.
 pub(crate) const PAD_GLYPH_FIRST: u16 = 0xC010;
 pub(crate) const PAD_GLYPH_COUNT: u16 = 8;
+/// The GS colour that leaves a glyph's own colours as they are.
+const NEUTRAL_COLOUR: u32 = 0x8080_8080;
 /// Speaker Settings over the room: the title where the floor's own title
 /// sat, as an anchor from its object. The floor's prompts say the rest.
 #[derive(Clone, Copy)]
@@ -726,6 +728,28 @@ impl SettingsArtwork {
             .glyphs
             .as_deref()
             .and_then(crate::live_message::OverlayAssets::glyph_raster);
+        // Pad glyphs keep their own colours; the rest take the object's.
+        let mut laid = laid;
+        let pad = |word: u16| (PAD_GLYPH_FIRST..PAD_GLYPH_FIRST + PAD_GLYPH_COUNT).contains(&word);
+        let message_colour = if laid
+            .lines
+            .iter()
+            .any(|line| line.glyphs.iter().any(|glyph| pad(glyph.word)))
+            && let Some(object) = crate::item_window_draw::primitives(pose)
+                .get(index)
+                .map(|primitive| primitive.colour)
+        {
+            for glyph in laid.lines.iter_mut().flat_map(|line| &mut line.glyphs) {
+                glyph.colour = if pad(glyph.word) {
+                    NEUTRAL_COLOUR
+                } else {
+                    object
+                };
+            }
+            Some(NEUTRAL_COLOUR)
+        } else {
+            None
+        };
         crate::camp_dynamic_draw::draw_laid_with_local(
             items,
             &mut self.text_images,
@@ -737,7 +761,7 @@ impl SettingsArtwork {
             anchor,
             laid,
             key,
-            None,
+            message_colour,
             crate::item_window_draw::camp_text_bank(),
             sequence,
             &mut diagnostics,
@@ -760,8 +784,8 @@ impl SettingsArtwork {
             BitmapText::upload(ctx, image)
         })
     }
-    /// Draw the pad glyph `word` in the square of side `height` at `position`,
-    /// in its own colours. `false` when the font has no such glyph.
+    /// Draw the pad glyph `word` in a cell `height` tall at `position`, in its
+    /// own colours. `false` when the font has no such glyph.
     pub(crate) fn paint_pad_glyph(
         &mut self,
         painter: &egui::Painter,
@@ -804,9 +828,15 @@ impl SettingsArtwork {
             return false;
         }
         let step = 1.0 / f32::from(PAD_GLYPH_COUNT);
+        // Cells draw at half width, as the English text's do.
+        let width = if font.fixed_pitch() {
+            height
+        } else {
+            height * 0.5
+        };
         painter.image(
             texture.id(),
-            egui::Rect::from_min_size(position, egui::vec2(height, height)),
+            egui::Rect::from_min_size(position, egui::vec2(width, height)),
             egui::Rect::from_min_max(
                 egui::pos2(f32::from(index) * step, 0.0),
                 egui::pos2(f32::from(index + 1) * step, 1.0),
