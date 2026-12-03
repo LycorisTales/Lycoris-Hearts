@@ -230,11 +230,43 @@ pub(crate) fn show_bake(
                     .size(20.0 * control_scale)
                     .color(accent),
             );
-            ui.add(
-                egui::ProgressBar::new(f32::from(view.permille) / 1000.0)
-                    .desired_width(width)
-                    .fill(accent)
-                    .text(format!("{}%", view.permille / 10)),
+            let bar = ui
+                .add(
+                    egui::ProgressBar::new(f32::from(view.permille) / 1000.0)
+                        .desired_width(width)
+                        .fill(accent),
+                )
+                .rect;
+            // White with a black outline, legible over the fill and the
+            // light track alike.
+            let percent = format!("{}%", view.permille / 10);
+            let font = egui::FontId::proportional(14.0 * control_scale);
+            let outline = (1.5 * control_scale).max(1.0);
+            let painter = ui.painter();
+            for (x, y) in [
+                (-1.0, -1.0),
+                (0.0, -1.0),
+                (1.0, -1.0),
+                (-1.0, 0.0),
+                (1.0, 0.0),
+                (-1.0, 1.0),
+                (0.0, 1.0),
+                (1.0, 1.0),
+            ] {
+                painter.text(
+                    bar.center() + egui::vec2(x, y) * outline,
+                    egui::Align2::CENTER_CENTER,
+                    &percent,
+                    font.clone(),
+                    egui::Color32::BLACK,
+                );
+            }
+            painter.text(
+                bar.center(),
+                egui::Align2::CENTER_CENTER,
+                &percent,
+                font,
+                egui::Color32::WHITE,
             );
             let seconds = view.elapsed.as_secs();
             body(
