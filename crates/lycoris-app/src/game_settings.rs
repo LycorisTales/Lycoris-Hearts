@@ -128,6 +128,21 @@ impl Ps2Button {
             Self::Select => "Select",
         }
     }
+    /// The game font's glyph word for this button, where it has one.
+    pub(crate) fn glyph_word(self) -> Option<u16> {
+        let index = match self {
+            Self::Circle => 0,
+            Self::Cross => 1,
+            Self::Square => 2,
+            Self::Triangle => 3,
+            Self::R1 => 4,
+            Self::R2 => 5,
+            Self::L1 => 6,
+            Self::L2 => 7,
+            _ => return None,
+        };
+        Some(crate::settings_draw::PAD_GLYPH_FIRST + index)
+    }
     pub(crate) fn bit(self) -> u16 {
         match self {
             Self::Select => 1,

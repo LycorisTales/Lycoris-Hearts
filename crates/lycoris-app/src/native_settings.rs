@@ -2510,15 +2510,42 @@ impl NativeSettings {
             } else {
                 215
             };
-            self.paint(
-                ui,
-                map,
-                [208.0, top],
-                &row.label,
-                if bindings { 26.0 } else { 32.0 },
-                if bindings { 195.0 } else { 237.0 },
-                alpha,
-            );
+            // A pad button the game's font has a glyph for is shown as it.
+            let glyph = match &row.action {
+                RowAction::Binding(binding) => match binding.target {
+                    crate::game_settings::BindingEditTarget::Simple(
+                        crate::game_settings::Ps2Target::Button(button),
+                    ) => button.glyph_word(),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let text_alpha = self.text_alpha(alpha);
+            let drawn = glyph.is_some_and(|word| {
+                self.artwork
+                    .as_mut()
+                    .filter(|art| !art.host_latin())
+                    .is_some_and(|artwork| {
+                        artwork.paint_pad_glyph(
+                            ui.painter(),
+                            map.point(208.0, top + 1.0),
+                            word,
+                            map.height(26.0),
+                            text_alpha,
+                        )
+                    })
+            });
+            if !drawn {
+                self.paint(
+                    ui,
+                    map,
+                    [208.0, top],
+                    &row.label,
+                    if bindings { 26.0 } else { 32.0 },
+                    if bindings { 195.0 } else { 237.0 },
+                    alpha,
+                );
+            }
             let response = ui.interact(
                 map.rect(201.0, top + 3.0, 424.0, 29.0),
                 ui.id().with(("settings-row", index)),

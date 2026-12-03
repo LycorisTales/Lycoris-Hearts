@@ -70,7 +70,13 @@ pub(crate) struct SettingsArtwork {
     /// The session's overlay assets: with the Smooth text font on, every
     /// text here is drawn with it, as the game's own windows are.
     glyphs: Option<std::sync::Arc<crate::live_message::OverlayAssets>>,
+    /// The font's pad button glyphs in one strip, made when first drawn.
+    pad_glyphs: Option<(egui::TextureHandle, [bool; PAD_GLYPH_COUNT as usize])>,
 }
+/// The font's pad button glyphs, in the order of their words from
+/// [`PAD_GLYPH_FIRST`]: ○ × □ △ R1 R2 L1 L2.
+pub(crate) const PAD_GLYPH_FIRST: u16 = 0xC010;
+pub(crate) const PAD_GLYPH_COUNT: u16 = 8;
 /// Speaker Settings over the room: the title where the floor's own title
 /// sat, as an anchor from its object. The floor's prompts say the rest.
 #[derive(Clone, Copy)]
@@ -147,6 +153,7 @@ impl SettingsArtwork {
             surface: None,
             room,
             glyphs: None,
+            pad_glyphs: None,
         })
     }
     /// Follow the session's text font. A change redraws every text.
@@ -753,6 +760,61 @@ impl SettingsArtwork {
             BitmapText::upload(ctx, image)
         })
     }
+    /// Draw the pad glyph `word` in the square of side `height` at `position`,
+    /// in its own colours. `false` when the font has no such glyph.
+    pub(crate) fn paint_pad_glyph(
+        &mut self,
+        painter: &egui::Painter,
+        position: egui::Pos2,
+        word: u16,
+        height: f32,
+        alpha: u8,
+    ) -> bool {
+        let Some(index) = word
+            .checked_sub(PAD_GLYPH_FIRST)
+            .filter(|index| *index < PAD_GLYPH_COUNT)
+        else {
+            return false;
+        };
+        let font = &self.font;
+        let (texture, present) = self.pad_glyphs.get_or_insert_with(|| {
+            let width = 32 * usize::from(PAD_GLYPH_COUNT);
+            let mut pixels = vec![egui::Color32::TRANSPARENT; width * 32];
+            let mut present = [false; PAD_GLYPH_COUNT as usize];
+            for cell in 0..PAD_GLYPH_COUNT {
+                let Some(image) = bitmap_glyph(font, PAD_GLYPH_FIRST + cell) else {
+                    continue;
+                };
+                present[usize::from(cell)] = ink_bounds(&image.pixels).is_some();
+                for (at, pixel) in image.pixels.iter().enumerate().take(32 * 32) {
+                    pixels[at / 32 * width + usize::from(cell) * 32 + at % 32] =
+                        egui::Color32::from_rgba_unmultiplied(
+                            pixel[0], pixel[1], pixel[2], pixel[3],
+                        );
+                }
+            }
+            let texture = painter.ctx().load_texture(
+                "native-settings-pad-glyphs",
+                egui::ColorImage::new([width, 32], pixels),
+                egui::TextureOptions::LINEAR,
+            );
+            (texture, present)
+        });
+        if !present[usize::from(index)] {
+            return false;
+        }
+        let step = 1.0 / f32::from(PAD_GLYPH_COUNT);
+        painter.image(
+            texture.id(),
+            egui::Rect::from_min_size(position, egui::vec2(height, height)),
+            egui::Rect::from_min_max(
+                egui::pos2(f32::from(index) * step, 0.0),
+                egui::pos2(f32::from(index + 1) * step, 1.0),
+            ),
+            egui::Color32::from_white_alpha(alpha),
+        );
+        true
+    }
     pub(crate) fn retire(&mut self, render: &egui_wgpu::RenderState) {
         if let Some(mut surface) = self.surface.take() {
             surface.retire(render);
@@ -845,15 +907,22 @@ fn plain_words(font: &Font, text: &str) -> Vec<u16> {
         .filter_map(|ch| match ch {
             ' ' => Some(1),
             ch if ch.is_ascii_graphic() => source_word(font, ch as u8),
-            // The pad symbols in the font's own SJIS row (low byte first,
-            // as the scroll triangles are looked up).
-            '\u{25B3}' => font.glyph_for_shift_jis(0xA281),
-            '\u{25CB}' => font.glyph_for_shift_jis(0x9B81),
-            '\u{00D7}' => font.glyph_for_shift_jis(0x7E81),
-            '\u{25A1}' => font.glyph_for_shift_jis(0xA081),
+            // The pad buttons as the font's button glyphs, else the plain
+            // symbols in its own SJIS row (low byte first, as the scroll
+            // triangles are looked up).
+            '\u{25CB}' => pad_word(font, 0).or_else(|| font.glyph_for_shift_jis(0x9B81)),
+            '\u{00D7}' => pad_word(font, 1).or_else(|| font.glyph_for_shift_jis(0x7E81)),
+            '\u{25A1}' => pad_word(font, 2).or_else(|| font.glyph_for_shift_jis(0xA081)),
+            '\u{25B3}' => pad_word(font, 3).or_else(|| font.glyph_for_shift_jis(0xA281)),
             _ => None,
         })
         .collect()
+}
+
+/// The pad glyph `index` from [`PAD_GLYPH_FIRST`], when the font holds it.
+fn pad_word(font: &Font, index: u16) -> Option<u16> {
+    let word = PAD_GLYPH_FIRST + index;
+    font.glyph_tile(word, 1).map(|_| word)
 }
 
 fn emit(
