@@ -645,7 +645,7 @@ impl SettingsArtwork {
         let width = |words: &[u16]| -> io::Result<i32> {
             Ok(crate::item_window_draw::lay_words(words, style, &metrics)?.extent[0])
         };
-        // Comments wrap at word boundaries into the comment's three lines.
+        // Comments wrap at word boundaries into the comment's lines.
         let mut lines: Vec<Vec<u16>> = Vec::new();
         for paragraph in text.english().split('\n') {
             let mut line: Vec<u16> = Vec::new();

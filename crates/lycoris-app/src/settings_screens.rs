@@ -95,7 +95,7 @@ pub(crate) const TITLE_AT: [f32; 2] = [291.0, 30.0];
 pub(crate) const COMMENT_AT: [f32; 2] = [156.0, 282.0];
 /// The option comment's line pitch, 0x1C.
 pub(crate) const COMMENT_PITCH: f32 = 28.0;
-pub(crate) const COMMENT_LINES: usize = 3;
+pub(crate) const COMMENT_LINES: usize = 5;
 /// Where a step row's value starts, right of its label.
 pub(crate) const VALUE_OFFSET: f32 = 170.0;
 /// Custom Voices' value column: past "Light Guardsman".
@@ -1471,8 +1471,8 @@ const MOD_LABEL_CHARS: usize = 26;
 
 /// Mods: Open Mods Folder, then each mod in the folder (in the order they
 /// apply) with its switch, or No Mods Found. A mod's description is its
-/// manifest's own `description`; the comment shows three lines of it, about
-/// 100 characters (roughly 35 to 40 a line), and cuts the rest. A mod that
+/// manifest's own `description`; the comment shows five lines of it, about
+/// 175 characters (roughly 35 to 40 a line), and cuts the rest. A mod that
 /// cannot be read says why instead, and a switched-on mod the last game
 /// load could not apply says so above its description.
 /// Off, This Device and Local Network, each of the last two with the address
