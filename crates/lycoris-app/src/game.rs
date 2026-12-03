@@ -1396,7 +1396,12 @@ impl Game {
                     eprintln!("upscaled textures: the bake failed: {error}");
                 }
                 let UpscaleFlow { path, bake, .. } = flow;
+                let stopped_by_player = bake.cancelling();
                 drop(bake);
+                // A preparation the player stopped leaves the setting off.
+                if stopped_by_player {
+                    self.persist_upscaled_off();
+                }
                 self.upscale_declined.insert(path.clone());
                 self.attach_now(path);
             }

@@ -1423,6 +1423,27 @@ impl Game {
         self.settings_service = Some(service);
     }
 
+    /// Turn Upscaled Textures off and save it, as when the player stops
+    /// the preparation the setting started.
+    pub(super) fn persist_upscaled_off(&mut self) {
+        let Some(mut service) = self.settings_service.take() else {
+            return;
+        };
+        let mut session = service.begin_session(SettingsCaller::Application);
+        session.draft.app.upscaled_textures = config::UpscaledTextures::Off;
+        session.mark_edited(SettingId::UpscaledTextures);
+        let known = service.effective_is_known;
+        let result = service.save(
+            &mut session,
+            &mut HostEffects::new(self).with_effective_known(known),
+        );
+        if let Err(error) = result {
+            eprintln!("upscaled textures: the setting could not be turned off: {error}");
+        }
+        self.settings_service = Some(service);
+        self.upscale_seen = self.playback_settings.upscaled_textures;
+    }
+
     /// Carry out an Upscaled Textures change. One that restarts the loaded
     /// game closes Settings, and the game loads again once it has closed
     /// (`Game::follow_upscaled_textures`).
