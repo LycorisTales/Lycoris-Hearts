@@ -1452,6 +1452,7 @@ impl Game {
             native_settings::NativeSettingsAction as A, settings_screens::UpscaledChange as C,
         };
         self.ui_redraw_pending = true;
+        self.upscale_disk = None;
         let cache = self
             .source
             .as_deref()

@@ -112,8 +112,17 @@ unavailable_help = "Load a game first."
 title = "Restart Game"
 restart = "Yes"
 restart_help = "Restart the game to apply the upscaled textures change. Any unsaved progress will be lost."
+prepare_help = "Restart the game and prepare the upscaled textures. They take about {size} GB of disk space. Any unsaved progress will be lost."
+rebuild_help = "Restart the game and prepare the upscaled textures again. They take about {size} GB of disk space. Any unsaved progress will be lost."
 keep = "No"
 keep_help = "Undo the change."
+
+# Deleting the loaded game's upscaled textures.
+[upscaled_remove]
+title = "Remove Upscaled Textures"
+remove_help = "Delete the upscaled textures, freeing {size} GB of disk space."
+restart_help = "Restart the game and delete the upscaled textures, freeing {size} GB of disk space. Any unsaved progress will be lost."
+keep_help = "Keep the upscaled textures."
 
 [depth_of_field]
 title = "Depth of Field"

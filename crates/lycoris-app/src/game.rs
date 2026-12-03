@@ -722,6 +722,9 @@ struct Game {
     upscale_remove_pending: Option<PathBuf>,
     /// The setting as last seen with Settings closed.
     upscale_seen: crate::config::UpscaledTextures,
+    /// What the loaded game's cache holds, read while Settings is open;
+    /// `None` once a change may have altered it.
+    upscale_disk: Option<(PathBuf, Option<crate::upscaled::DiskUse>)>,
     settings: GameSettings,
     controls_editor: ControlsEditor,
     settings_service: Option<SettingsService>,
@@ -1089,6 +1092,7 @@ impl Game {
                 .filter(|_| !cfg!(test))
                 .and_then(|root| crate::upscaled::Removal::stale(root).ok()),
             upscale_seen: playback_settings.upscaled_textures,
+            upscale_disk: None,
             controls_editor: ControlsEditor::default(),
             settings_service: Some(settings_service),
             settings_session: None,
@@ -1365,11 +1369,14 @@ impl Game {
             .as_ref()
             .is_some_and(crate::upscaled::Removal::finished)
             && let Some(removal) = self.upscale_removal.take()
-            && let Err(error) = removal.wait()
         {
-            eprintln!("upscaled textures: the cache could not be removed: {error}");
-            if let Some(session) = self.settings_session.as_mut() {
-                session.error = format!("The upscaled textures could not be removed: {error}");
+            self.upscale_disk = None;
+            self.ui_redraw_pending = true;
+            if let Err(error) = removal.wait() {
+                eprintln!("upscaled textures: the cache could not be removed: {error}");
+                if let Some(session) = self.settings_session.as_mut() {
+                    session.error = format!("The upscaled textures could not be removed: {error}");
+                }
             }
         }
         let Some(flow) = self.upscale_flow.take() else {
@@ -1428,6 +1435,26 @@ impl Game {
         if let Some(path) = self.source.clone() {
             self.attach(path);
         }
+    }
+
+    /// What the loaded game's cache holds, read once while Settings is open
+    /// and again after a change to it. Nothing is read with Settings closed.
+    fn upscaled_disk_use(&mut self) -> Option<crate::upscaled::DiskUse> {
+        if self.settings_session.is_none() {
+            self.upscale_disk = None;
+            return None;
+        }
+        let source = self.source.as_ref()?;
+        if let Some((path, disk)) = &self.upscale_disk
+            && path == source
+        {
+            return *disk;
+        }
+        let disk = crate::upscaled::cache_dir(source)
+            .map(|cache| crate::upscaled::DiskUse::of(&cache))
+            .ok();
+        self.upscale_disk = Some((source.clone(), disk));
+        disk
     }
 
     /// Start deleting `cache`, after any deletion still under way.
@@ -3149,6 +3176,7 @@ impl Game {
         let movie_owns_picture = self.movie_owns_picture();
         let mut playtest_context = self.playtest_boundary_context();
         playtest_context.presented_frame = Some(self.frames.saturating_add(1));
+        let upscaled_disk = self.upscaled_disk_use();
         let Some(state) = &mut self.window else {
             return Ok(());
         };
@@ -3713,6 +3741,7 @@ impl Game {
                                     menu_frame[1] as f32 / menu_canvas[1] as f32,
                                 ],
                                 source: self.source.as_deref(),
+                                upscaled_disk,
                                 audio_devices: &self.settings_audio_devices,
                                 audio_output_status: self.settings_output_status.as_deref(),
                                 pending_restart: &self.settings_service.as_ref().map_or_else(Vec::new, SettingsService::pending_restart),

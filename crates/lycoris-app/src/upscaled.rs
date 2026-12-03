@@ -137,6 +137,35 @@ pub fn bytes_on_disk(cache: &Path) -> u64 {
         .sum()
 }
 
+/// What a game's cache holds on disk, and what preparing it would write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskUse {
+    /// Bytes the cache holds now; 0 when there is none.
+    pub held: u64,
+    /// Bytes a bake that goes on from what is there would still write; 0
+    /// for a finished cache.
+    pub to_prepare: u64,
+}
+
+impl DiskUse {
+    #[must_use]
+    pub fn of(cache: &Path) -> Self {
+        let held = bytes_on_disk(cache);
+        let to_prepare = if is_complete(cache) {
+            0
+        } else {
+            room(cache, false).needed
+        };
+        Self { held, to_prepare }
+    }
+}
+
+/// `bytes` in gigabytes, to one decimal place, for the player.
+#[must_use]
+pub fn gigabytes(bytes: u64) -> String {
+    format!("{:.1}", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+}
+
 /// What a bake is told to have room for: a whole cache, rounded up.
 pub const BAKE_BYTES: u64 = 9 * 1024 * 1024 * 1024;
 

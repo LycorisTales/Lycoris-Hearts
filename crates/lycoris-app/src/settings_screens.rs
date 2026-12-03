@@ -361,6 +361,48 @@ impl UpscaledChange {
     }
 }
 
+/// The Yes and No rows confirming an Upscaled Textures change, with the
+/// disk space it takes or frees where it writes or deletes the cache.
+fn upscaled_confirm_rows(
+    change: UpscaledChange,
+    context: &NativeSettingsContext,
+) -> Vec<OptionRow> {
+    let disk = context.upscaled_disk.unwrap_or(crate::upscaled::DiskUse {
+        held: 0,
+        to_prepare: crate::upscaled::BAKE_BYTES,
+    });
+    let restarts = change.restarts(context.source.is_some());
+    let sized = |key: &str, bytes: u64| {
+        ScreenText::Plain(words::fill(
+            key,
+            &[("size", &crate::upscaled::gigabytes(bytes))],
+        ))
+    };
+    let mut yes = OptionRow::keyed_command(
+        "upscaled_restart.restart",
+        RowAction::ConfirmUpscaled(change),
+    );
+    let mut no = OptionRow::keyed_command("upscaled_restart.keep", RowAction::KeepPlaying);
+    match change {
+        UpscaledChange::On if disk.to_prepare > 0 => {
+            yes.comment = sized("upscaled_restart.prepare_help", disk.to_prepare);
+        }
+        UpscaledChange::Rebuild => {
+            yes.comment = sized("upscaled_restart.rebuild_help", crate::upscaled::BAKE_BYTES);
+        }
+        UpscaledChange::Remove => {
+            yes.comment = if restarts {
+                sized("upscaled_remove.restart_help", disk.held)
+            } else {
+                sized("upscaled_remove.remove_help", disk.held)
+            };
+            no.comment = words::screen("upscaled_remove.keep_help");
+        }
+        _ => {}
+    }
+    vec![yes, no]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OptionId {
     Screen,
@@ -427,6 +469,7 @@ impl OptionId {
             Self::AntiAliasing => "anti_aliasing.title",
             Self::TextureQuality => "texture_quality.title",
             Self::UpscaledTextures => "upscaled_textures.title",
+            Self::UpscaledRestart(UpscaledChange::Remove) => "upscaled_remove.title",
             Self::UpscaledRestart(_) => "upscaled_restart.title",
             Self::DepthOfField => "depth_of_field.title",
             Self::BlackBars => "black_bars.title",
@@ -988,16 +1031,12 @@ pub(crate) fn option_window(
             }),
         ),
         OptionId::UpscaledTextures => {
-            // Making the cache again or removing it needs a loaded game:
-            // the cache is the game's own.
-            let command = |key: &str, action: RowAction| {
-                let row = OptionRow::keyed_command(key, action);
-                if context.source.is_some() {
-                    row
-                } else {
-                    row.disabled(Some("upscaled_textures.unavailable_help"))
-                }
-            };
+            // Making the cache again or removing it is offered only for a
+            // loaded game that has one: the cache is the game's own.
+            let held = context
+                .source
+                .and(context.upscaled_disk)
+                .is_some_and(|disk| disk.held > 0);
             // On prepares the loaded game, so it needs one. On, with a game
             // loaded that still draws its own textures: its pictures are not
             // prepared, and the row says so.
@@ -1007,32 +1046,20 @@ pub(crate) fn option_window(
             } else if app.upscaled_textures.enabled() && crate::upscaled::active().is_none() {
                 on.comment = words::screen("upscaled_textures.on_unprepared_help");
             }
-            (
-                vec![
-                    on,
-                    OptionRow::keyed("upscaled_textures.off"),
-                    command(
-                        "upscaled_textures.rebuild",
-                        RowAction::Upscaled(UpscaledChange::Rebuild),
-                    ),
-                    command(
-                        "upscaled_textures.remove",
-                        RowAction::Upscaled(UpscaledChange::Remove),
-                    ),
-                ],
-                on_off(app.upscaled_textures.enabled()),
-            )
+            let mut rows = vec![on, OptionRow::keyed("upscaled_textures.off")];
+            if held {
+                rows.push(OptionRow::keyed_command(
+                    "upscaled_textures.rebuild",
+                    RowAction::Upscaled(UpscaledChange::Rebuild),
+                ));
+                rows.push(OptionRow::keyed_command(
+                    "upscaled_textures.remove",
+                    RowAction::Upscaled(UpscaledChange::Remove),
+                ));
+            }
+            (rows, on_off(app.upscaled_textures.enabled()))
         }
-        OptionId::UpscaledRestart(change) => (
-            vec![
-                OptionRow::keyed_command(
-                    "upscaled_restart.restart",
-                    RowAction::ConfirmUpscaled(change),
-                ),
-                OptionRow::keyed_command("upscaled_restart.keep", RowAction::KeepPlaying),
-            ],
-            None,
-        ),
+        OptionId::UpscaledRestart(change) => (upscaled_confirm_rows(change, context), None),
         OptionId::DepthOfField => (
             vec![
                 OptionRow::keyed("depth_of_field.on"),

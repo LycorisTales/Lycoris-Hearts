@@ -60,6 +60,8 @@ pub(crate) struct NativeSettingsContext<'a> {
     /// painted that much larger about the frame's centre.
     pub art_extent: [f32; 2],
     pub source: Option<&'a Path>,
+    /// The loaded game's upscaled textures on disk, `None` with no game.
+    pub upscaled_disk: Option<crate::upscaled::DiskUse>,
     pub audio_devices: &'a [String],
     pub audio_output_status: Option<&'a str>,
     pub pending_restart: &'a [SettingId],
@@ -88,6 +90,7 @@ impl Default for NativeSettingsContext<'_> {
             art: None,
             art_extent: [1.0; 2],
             source: None,
+            upscaled_disk: None,
             audio_devices: &[],
             audio_output_status: None,
             pending_restart: &[],
@@ -2906,8 +2909,11 @@ impl NativeSettings {
                 sound(actions, MenuSound::Confirm);
             }
             RowAction::Upscaled(change) if confirm => {
-                // A change that restarts the loaded game is confirmed first.
-                if change.restarts(context.source.is_some()) {
+                // A change that restarts the loaded game, or deletes its
+                // cache, is confirmed first.
+                if change.restarts(context.source.is_some())
+                    || *change == screens::UpscaledChange::Remove
+                {
                     self.push_option(
                         OptionId::UpscaledRestart(*change),
                         session,
@@ -2920,8 +2926,16 @@ impl NativeSettings {
                 sound(actions, MenuSound::Confirm);
             }
             RowAction::ConfirmUpscaled(change) if confirm => {
+                let restarts = change.restarts(context.source.is_some());
                 actions.push(NativeSettingsAction::ApplyUpscaled(*change));
                 sound(actions, MenuSound::Confirm);
+                // A change that leaves the game running returns to the
+                // option it was chosen from.
+                if !restarts {
+                    self.nested.pop();
+                    self.input_armed = false;
+                    actions.push(NativeSettingsAction::BlockInputUntilRelease);
+                }
             }
             RowAction::RestartForMods if confirm => {
                 actions.push(NativeSettingsAction::RestartForMods);
@@ -3380,7 +3394,8 @@ mod tests {
         );
         assert!(applied.open.is_none());
         assert!(session.draft.app.upscaled_textures.enabled());
-        // On, Rebuild and Remove need a game: On prepares the loaded one.
+        // On needs a game: it prepares the loaded one. Rebuild and Remove
+        // are offered only for a game that has a cache.
         let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &context);
         assert_eq!(
             window
@@ -3388,9 +3403,25 @@ mod tests {
                 .iter()
                 .map(|row| row.enabled)
                 .collect::<Vec<_>>(),
-            [false, true, false, false]
+            [false, true]
         );
         assert_eq!(window.rows[0].comment.english(), "Load a game first.");
+        let cached = NativeSettingsContext {
+            source: Some(std::path::Path::new("game.iso")),
+            upscaled_disk: Some(crate::upscaled::DiskUse {
+                held: 3 * 1024 * 1024 * 1024,
+                to_prepare: 0,
+            }),
+            ..NativeSettingsContext::default()
+        };
+        let window = screens::option_window(OptionId::UpscaledTextures, &session, &[], &cached);
+        assert_eq!(window.rows.len(), 4);
+        let remove =
+            screens::option_window(OptionId::UpscaledRestart(C::Remove), &session, &[], &cached);
+        assert_eq!(
+            remove.rows[0].comment.english(),
+            "Delete the upscaled textures, freeing 3.0 GB of disk space."
+        );
         // On says what it does; with a game loaded that still draws its own
         // textures, it also says they are not prepared. Off never does.
         let loaded = NativeSettingsContext {
@@ -3436,8 +3467,8 @@ mod tests {
         assert_eq!(prompt.rows[0].label.english(), "Yes");
         assert_eq!(
             prompt.rows[0].comment.english(),
-            "Restart the game to apply the upscaled textures change. Any unsaved progress will \
-             be lost."
+            "Restart the game and prepare the upscaled textures again. They take about 9.0 GB of \
+             disk space. Any unsaved progress will be lost."
         );
         assert_eq!(prompt.rows[1].label.english(), "No");
         assert_eq!(prompt.rows[1].comment.english(), "Undo the change.");
